@@ -1,0 +1,19 @@
+# Contributing
+
+Thank you for your interest in Ether. The project is in the design phase, so issues and design comments help most now.
+
+## Terms for contributions
+
+Ether is licensed under the PolyForm Noncommercial License 1.0.0. The copyright holder keeps the right to offer Ether commercially. So that this stays possible, each contribution needs these terms:
+
+1. You wrote the contribution, or you have the right to submit it.
+2. You keep the copyright of your contribution.
+3. You give the copyright holder of Ether a perpetual, worldwide, non-exclusive, royalty-free and irrevocable license to use, copy, change, sublicense and distribute your contribution, under any license, including commercial licenses.
+4. Others receive your contribution under the PolyForm Noncommercial License 1.0.0, the same as the rest of Ether.
+
+When you open a pull request, you agree to these terms.
+
+## Rules for every change
+
+- Do not commit private information: no email addresses, tenant or subscription IDs, keys, tokens, internal host names or names of real people.
+- Do not commit screenshots of real systems unless you checked that they show no private data.

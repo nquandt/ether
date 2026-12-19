@@ -1,0 +1,24 @@
+# Ether
+
+Ether is a distributed environment for agentic project and product work. People and team agents work together on threads, work items and pull requests. One daemon runs on one computer, on several home computers, or as replicas in the cloud.
+
+**Status: design phase.** This repo holds the design only. There is no code yet. Code starts when the owner says that the design is done.
+
+## What is here
+
+| Path | What it is |
+| --- | --- |
+| [docs/decisions.md](docs/decisions.md) | The owner's decisions and the open questions, in one list |
+| [docs/architecture/exploration.html](docs/architecture/exploration.html) | The architecture page: identity, spaces, nodes, sessions, inference, channels, plugins, build plan |
+| [docs/architecture/topology.html](docs/architecture/topology.html) | The topology study: one daemon, any number of nodes, leader by bucket lease |
+| [docs/research/](docs/research/) | Research notes (UI patterns, the node daemon, mesh and peer computing) and the independent design review |
+| [design/ui-v1-2026-12-19/](design/ui-v1-2026-12-19/) | UI v1, locked on 2026-12-19: 21 desktop and phone boards with PNG renders |
+| [design/tools/](design/tools/) | The scripts that generate and render the boards |
+
+Open the HTML pages in a browser. They need no build step.
+
+## License
+
+Ether is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). You may read, fork, change and share it for any noncommercial purpose. Commercial use is not permitted. Only the copyright holder may sell Ether or offer it as a paid product or service. For commercial terms, open an issue.
+
+Contributions are welcome under the terms in [CONTRIBUTING.md](CONTRIBUTING.md).

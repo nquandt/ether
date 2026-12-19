@@ -1,0 +1,284 @@
+{
+  "v": 3,
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-18T18:00:00Z"
+  },
+  "title": "Ether design drafts",
+  "launch": {
+    "view": "canvas"
+  },
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1440,
+      "h": 900,
+      "title": "Overview · final draft",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Start.dc.html": {
+      "x": 0,
+      "y": 1300,
+      "w": 1440,
+      "h": 900,
+      "title": "1 Threads home · desktop",
+      "expand": "fill"
+    },
+    "StartPhone.dc.html": {
+      "x": 1520,
+      "y": 1300,
+      "w": 390,
+      "h": 844,
+      "title": "1 Threads · phone"
+    },
+    "Inbox.dc.html": {
+      "x": 0,
+      "y": 2600,
+      "w": 1440,
+      "h": 900,
+      "title": "2 Inbox · desktop",
+      "expand": "fill"
+    },
+    "InboxPhone.dc.html": {
+      "x": 1520,
+      "y": 2600,
+      "w": 390,
+      "h": 844,
+      "title": "2 Inbox · phone"
+    },
+    "Thread.dc.html": {
+      "x": 0,
+      "y": 3900,
+      "w": 1440,
+      "h": 900,
+      "title": "3 Thread with a live run · desktop",
+      "expand": "fill"
+    },
+    "ThreadPhone.dc.html": {
+      "x": 1520,
+      "y": 3900,
+      "w": 390,
+      "h": 844,
+      "title": "3 Thread · phone"
+    },
+    "ThreadPhoneSession.dc.html": {
+      "x": 1990,
+      "y": 3900,
+      "w": 390,
+      "h": 844,
+      "title": "3 Run details sheet · phone"
+    },
+    "WorkItem.dc.html": {
+      "x": 0,
+      "y": 5200,
+      "w": 1440,
+      "h": 900,
+      "title": "4 Work item peek and PR loop · desktop",
+      "expand": "fill"
+    },
+    "WorkItemPhone.dc.html": {
+      "x": 1520,
+      "y": 5200,
+      "w": 390,
+      "h": 844,
+      "title": "4 Work item · phone"
+    },
+    "Project.dc.html": {
+      "x": 0,
+      "y": 6500,
+      "w": 1440,
+      "h": 900,
+      "title": "5 Project work, list · desktop",
+      "expand": "fill"
+    },
+    "ProjectPhone.dc.html": {
+      "x": 1520,
+      "y": 6500,
+      "w": 390,
+      "h": 844,
+      "title": "5 Work · phone"
+    },
+    "Agent.dc.html": {
+      "x": 0,
+      "y": 7800,
+      "w": 1440,
+      "h": 900,
+      "title": "6 Agent profile · desktop",
+      "expand": "fill"
+    },
+    "AgentPhone.dc.html": {
+      "x": 1520,
+      "y": 7800,
+      "w": 390,
+      "h": 844,
+      "title": "6 Agent profile · phone"
+    },
+    "Nodes.dc.html": {
+      "x": 0,
+      "y": 9100,
+      "w": 1440,
+      "h": 900,
+      "title": "7 Nodes · desktop",
+      "expand": "fill"
+    },
+    "PairPhone.dc.html": {
+      "x": 1520,
+      "y": 9100,
+      "w": 390,
+      "h": 844,
+      "title": "7 Pair a node · phone"
+    },
+    "ThreadDiff.dc.html": {
+      "x": 2460,
+      "y": 3900,
+      "w": 1440,
+      "h": 900,
+      "title": "3 Thread, changes open · desktop",
+      "expand": "fill"
+    },
+    "MenuPhone.dc.html": {
+      "x": 1990,
+      "y": 7800,
+      "w": 390,
+      "h": 844,
+      "title": "6 Avatar menu · phone"
+    },
+    "QuickChat.dc.html": {
+      "x": 0,
+      "y": 10400,
+      "w": 1440,
+      "h": 900,
+      "title": "8 Quick chat, floating · a question about the page",
+      "expand": "fill"
+    },
+    "QuickChatDock.dc.html": {
+      "x": 1520,
+      "y": 10400,
+      "w": 1440,
+      "h": 900,
+      "title": "8 Quick chat, docked · a code question and the hand-off",
+      "expand": "fill"
+    },
+    "QuickChatAsk.dc.html": {
+      "x": 3040,
+      "y": 10400,
+      "w": 1440,
+      "h": 900,
+      "title": "8 Quick chat · answer an agent from any page",
+      "expand": "fill"
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "Start.dc.html",
+    "StartPhone.dc.html",
+    "Inbox.dc.html",
+    "InboxPhone.dc.html",
+    "Thread.dc.html",
+    "ThreadPhone.dc.html",
+    "ThreadPhoneSession.dc.html",
+    "ThreadDiff.dc.html",
+    "WorkItem.dc.html",
+    "WorkItemPhone.dc.html",
+    "Project.dc.html",
+    "ProjectPhone.dc.html",
+    "Agent.dc.html",
+    "AgentPhone.dc.html",
+    "MenuPhone.dc.html",
+    "Nodes.dc.html",
+    "PairPhone.dc.html",
+    "QuickChat.dc.html",
+    "QuickChatDock.dc.html",
+    "QuickChatAsk.dc.html"
+  ],
+  "notes": {
+    "next": {
+      "x": 1520,
+      "y": 0,
+      "w": 560,
+      "fill": "orange",
+      "text": "Not locked: open items for round 4\n\n• Install coach: iOS has no install prompt; push and badge work only from the Home Screen app\n• Changes ordered for reading: key files first, tests and generated files muted\n• PR card with auto-fix for CI and review comments\n• Project overview with Ask the project\n• Spend page, First run, failure screens\n• Phone: offline queue for messages; keyboard-safe composer\n• Light theme check on every board\n• Quick chat (row 8): read-only or small writes; one Assistant per space or per user\n• Sidebar shortcuts: a project click opens its last tab, hover icons, pinned views"
+    },
+    "r1": {
+      "x": 0,
+      "y": 1040,
+      "text": "1 · Start (Threads home)",
+      "kind": "title1",
+      "maxW": 2400
+    },
+    "r2": {
+      "x": 0,
+      "y": 2340,
+      "text": "2 · Inbox",
+      "kind": "title1",
+      "maxW": 2400
+    },
+    "r3": {
+      "x": 0,
+      "y": 3640,
+      "text": "3 · Thread with a live run",
+      "kind": "title1",
+      "maxW": 2400
+    },
+    "r4": {
+      "x": 0,
+      "y": 4940,
+      "text": "4 · Work item and the PR loop",
+      "kind": "title1",
+      "maxW": 2400
+    },
+    "r5": {
+      "x": 0,
+      "y": 6240,
+      "text": "5 · Project work",
+      "kind": "title1",
+      "maxW": 2400
+    },
+    "r6": {
+      "x": 0,
+      "y": 7540,
+      "text": "6 · Agent profile",
+      "kind": "title1",
+      "maxW": 2400
+    },
+    "r7": {
+      "x": 0,
+      "y": 8840,
+      "text": "7 · Nodes and pairing",
+      "kind": "title1",
+      "maxW": 2400
+    },
+    "quick": {
+      "x": 4560,
+      "y": 10400,
+      "w": 560,
+      "fill": "green",
+      "text": "Quick chat: UI rules\n\n1. One surface, two states. Floating at the bottom right (400 × 620). One click docks it at the right as its own rounded panel. Ctrl+J opens it; Ctrl+Shift+J docks it.\n2. Floating covers the page and changes no layout. Docked makes the content panel narrower. Under 1280 px it can only float.\n3. When docked, a peek or a changes split opens inside the content panel, as before. There is never more than one column at the right of the page.\n4. The chat knows the page: a context chip shows what it sees (project, view, filter, selection). Remove the chip to ask without it. Answers point at items, and the page shows a ring around them.\n5. Heads at the top switch between open chats. A head is a quick chat or a real thread (for example Rook asks). A thread head is the thread itself, not a copy.\n6. Quick chats only read. A change goes to a thread: Start a thread with an agent, or Keep as thread. Quick chats are not in Threads and close after 24 h.\n7. The Inbox stays the list of what needs you. The chat shows only what you opened, or an agent question you chose to answer there.\n8. Not on the phone. There, a thread is already full screen; a later \"Ask about this\" can open a normal thread sheet."
+    },
+    "quickbe": {
+      "x": 4560,
+      "y": 11120,
+      "w": 560,
+      "fill": "green",
+      "text": "Quick chat: backend proposal\n\n• It is the Assistant of your space in a light mode, not a new agent. It acts as you, read-only.\n• Tier 1, no sandbox (most questions, time to first word ≈ model latency): a warm process in the node service. Tools: read the page context, search threads, work items, runs and spend through the Ether API, read repo files from the node git mirror.\n• Tier 2, only when a question needs a file system: take a sandbox from a warm pool (one ready on each node, read-only mount of the mirror), about 1 to 2 s. The chat shows \"Opened a read-only sandbox\". Idle stop after 10 min.\n• Page context: each page gives a small JSON (view, project, filter, visible ids, selection). The model gets it as the first tool result, not as a screenshot.\n• Fast model by default; a bigger model on request.\n• Storage: quick chats in the local store with a 24 h TTL, no run record. The cost goes to your spend.\n• Hand-off: Start a thread creates a normal agent run with its own Agent ID, and the chat text and findings as the brief."
+    },
+    "r8": {
+      "x": 0,
+      "y": 10140,
+      "text": "8 · Quick chat (desktop only, proposal)",
+      "kind": "title1",
+      "maxW": 2400
+    },
+    "locked": {
+      "x": 1520,
+      "y": -700,
+      "w": 560,
+      "fill": "green",
+      "text": "Locked: UI v1 (2026-12-19)\n\nThe owner locked rows 1–7, desktop and phone. Change these only with a new owner decision.\n\n• Three places: Threads, Inbox, Work. Agents and Nodes at the bottom of the sidebar (desktop) or in the avatar menu (phone).\n• Desktop frame: content in one rounded panel; the sidebar in a slightly different shade.\n• Flat project list in the sidebar; project tabs at the top of the panel.\n• Plain rows, one decision box, one accent (amber = needs you, red = failed, blue dot = runs).\n• Details on demand: Details button (desktop), run sheet (phone).\n• Breadcrumb header, board with peek, changes split, Compact/Detailed, Snooze, timeline.\n• Every desktop screen has a phone screen of equal care.\n\nNot locked: row 8 (quick chat), sidebar shortcuts (last tab, hover icons, pinned views), and the open items below."
+    }
+  },
+  "designSystems": []
+}

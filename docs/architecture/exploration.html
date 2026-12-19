@@ -1,0 +1,1356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ether architecture exploration</title>
+<meta name="claude:search" content="An architecture exploration for Ether, one self-hostable platform for agent work: personal threads, shared projects, team agents and personas, a built-in model and tool gateway, and sandboxes on local nodes or cloud. It explains who each session acts as with Entra Agent ID, and shows the server, node and sandbox parts as diagrams. Dark design document with SVG diagrams, tables and a build order.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f7f9,#0f1013);--panel:light-dark(#ffffff,#17181c);--panel2:light-dark(#eef0f4,#1e2024);--line:light-dark(#d5d8de,#2a2c32);--ink:light-dark(#15171b,#e8e9ec);--mute:light-dark(#5b5e66,#9a9ca5);--blue:light-dark(#2f6fd0,#6ea8f0);--blue2:light-dark(#dfe9fb,#2a3550);--amber:light-dark(#a86a00,#e9b44c);--amber2:light-dark(#fbefd6,#3a3020);--violet:light-dark(#6b4fc4,#c3aef5);--violet2:light-dark(#ece6fb,#2f2a45)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{line-height:1.08;margin:0;font-weight:700;letter-spacing:-.01em}
+h1{font-size:clamp(36px,6vw,56px)}
+h2{font-size:clamp(26px,3.4vw,36px);margin-bottom:12px}
+h3{font-size:20px;margin:32px 0 8px}
+p,li{max-width:72ch}
+p{margin:8px 0}
+code,.m{font:14px "JetBrains Mono",ui-monospace,monospace;overflow-wrap:anywhere}
+.band{padding-block:clamp(28px,4.5vw,64px);padding-left:max(5vw,16px);padding-right:max(5vw,16px);border-bottom:1px solid var(--line)}
+.wrap{max-width:1240px;margin:0 auto}
+header.band{background:linear-gradient(180deg,var(--blue2),var(--bg) 70%)}
+.lede{font-size:19px;max-width:66ch}
+.do{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px;margin:22px 0 6px}
+.do div{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.do b{display:block;color:var(--blue);margin-bottom:2px}
+nav.scroll{display:flex;gap:6px;overflow-x:auto;padding:10px max(5vw,16px);background:var(--panel);border-bottom:1px solid var(--line)}
+nav.scroll a{flex:none;color:var(--mute);text-decoration:none;padding:8px 12px;border-radius:6px;font-weight:500;min-height:40px}
+nav.scroll a:hover,nav.scroll a:focus-visible{background:var(--panel2);color:var(--ink);outline:none}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+figure{margin:18px 0 6px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:clamp(10px,2vw,22px)}
+.scroll{overflow-x:auto}
+figure svg{display:block;width:100%;height:auto;min-width:780px}
+figcaption{font-size:15px;color:var(--mute);margin-top:10px;max-width:92ch}
+svg text{font-family:Inter,sans-serif;fill:currentColor;font-size:13px}
+svg .t{font-weight:600;font-size:14px}
+svg .s{font-size:12px;fill:var(--mute)}
+svg .m{font:12px "JetBrains Mono",monospace}
+svg .bx{fill:var(--panel2);stroke:var(--line)}
+svg .bb{fill:var(--blue2);stroke:var(--blue)}
+svg .ba{fill:var(--amber2);stroke:var(--amber)}
+svg .bv{fill:var(--violet2);stroke:var(--violet)}
+svg .dash{fill:none;stroke:var(--line);stroke-dasharray:5 4}
+svg .ln{stroke:var(--mute);stroke-width:1.4;fill:none}
+svg .lb{stroke:var(--blue);stroke-width:2;fill:none}
+svg .la{stroke:var(--amber);stroke-width:2;fill:none}
+svg .lv{stroke:var(--violet);stroke-width:2;fill:none}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:12px;margin:14px 0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.card h4{margin:0 0 4px;font-size:16px}
+.card p,.card li{font-size:15px}
+.card ul{margin:6px 0;padding-left:18px}
+table{border-collapse:collapse;width:100%;background:var(--panel);font-size:15px;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:var(--panel2);font-weight:600}
+.pill{display:inline-block;font-size:13px;font-weight:600;padding:1px 9px;border-radius:99px}
+.keep{background:var(--blue2);color:var(--blue)}.drop{background:var(--amber2);color:var(--amber)}.new{background:var(--violet2);color:var(--violet)}
+.rule{background:var(--panel);border-left:4px solid var(--blue);padding:14px 18px;border-radius:0 10px 10px 0;margin:18px 0;font-size:17px;max-width:92ch}
+.steps{list-style:none;padding:0;margin:14px 0;display:grid;gap:8px}
+.steps li{display:grid;grid-template-columns:110px minmax(0,1fr);gap:14px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 16px;max-width:none}
+.steps b{color:var(--violet)}
+.bar{height:8px;border-radius:4px;background:var(--blue);margin-top:6px}
+footer{font-size:14px;color:var(--mute)}
+footer a{color:var(--blue)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:600}.stack td:empty{display:none}.steps li{grid-template-columns:1fr}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band"><div class="wrap">
+<p class="m" style="color:var(--mute)">Exploration · draft for discussion · updated 2026-12-18 after the design review</p>
+<h1>Ether</h1>
+<p class="lede">One product for agent work: one daemon, one web client, one data model. The same daemon runs on one PC, on several computers you own, or as replicas in Azure; when the leading computer turns off, another one takes over. Where a session lives decides whose identity it uses: your space acts as you (through your assistant), a project acts as one of its team agents.</p>
+<div class="do">
+<div><b>Collapse our products into one daemon</b>Sand, Switchboard, Orchestra and Agent Plane become modules of one program; Footing becomes an optional plugin. Most of our cross-product contracts become function calls.</div>
+<div><b>One node type</b>Every node serves and can lead the spaces it is a member of; its only setting is how many sandboxes it can run. A team can share its own computers peer to peer; a company runs nodes in the cloud.</div>
+<div><b>Make "acts as" a property of the space</b>Personal work uses your identity (Entra on-behalf-of). Project work uses the team agent's own Entra agent identity. No service grants for background work.</div>
+</div>
+</div></header>
+
+<nav class="scroll" aria-label="Sections">
+<a href="#shape">The shape</a><a href="#learned">What we learned</a><a href="#topology">Topology</a><a href="#nodes">Nodes</a><a href="#model">The model</a><a href="#identity">Identity</a><a href="#channels">Channels</a><a href="#inference">Inference</a><a href="#plugins">Plugins</a><a href="#sessions">Sessions</a><a href="#runtime">Runtime</a><a href="#hosting">Hosting</a><a href="#loop">Core loop</a><a href="#experience">Experience</a><a href="#build">Build order</a><a href="#decide">Decisions</a>
+</nav>
+
+<!-- SHAPE -->
+<section id="shape" class="band"><div class="wrap">
+<h2>The shape: one daemon, many nodes, disposable sandboxes</h2>
+<p>There is one kind of node. Every node serves the web app and the API and can lead the spaces it is a member of. Its sandbox capacity (0, 2, 4 …) says how much agent work it takes. A sandbox runs one harness through an adapter and talks only to its node.</p>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1200 640" role="img" aria-label="Ether architecture: clients and channels call any Ether node; one node leads each space. The nodes hold the workspace, agents, runs, automations, dispatcher, gateway, vault and audit. The leader writes the database and ships its log to a bucket. It sends work to node capacity or a cloud pool, which run sandboxes. All sandbox traffic returns through the node to the gateway, which adds credentials and calls model providers, Git hosts and tool upstreams.">
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+</defs>
+<!-- clients -->
+<text x="20" y="30" class="t">Clients and channels</text>
+<g id="clients"></g>
+<!-- server -->
+<rect x="230" y="44" width="540" height="420" rx="14" class="bb"/>
+<text x="250" y="72" class="t" style="font-size:16px">ether nodes</text>
+<text x="354" y="72" class="s">same daemon on each; one leads each space (writer, dispatcher)</text>
+<g id="mods"></g>
+<!-- edges clients→server -->
+<line x1="190" y1="200" x2="228" y2="200" class="ln" marker-end="url(#a)"/>
+<text x="196" y="190" class="s">HTTPS</text>
+<!-- providers -->
+<text x="830" y="30" class="t">Outside services (the gateway adds the credential)</text>
+<g id="outs"></g>
+<line x1="770" y1="140" x2="818" y2="140" class="lb" marker-end="url(#a)"/>
+<!-- compute -->
+<rect x="230" y="500" width="300" height="124" rx="14" class="ba"/>
+<text x="248" y="526" class="t">node capacity (sandboxes)</text>
+<text x="248" y="546" class="s">Linux sandboxes: Apple containers, WSL, gVisor</text>
+<text x="248" y="564" class="s">egress proxy per sandbox; no secrets</text>
+<rect x="248" y="576" width="80" height="36" rx="6" class="dash"/><text x="258" y="599" class="m">sandbox</text>
+<rect x="336" y="576" width="80" height="36" rx="6" class="dash"/><text x="346" y="599" class="m">sandbox</text>
+<rect x="424" y="576" width="80" height="36" rx="6" class="dash"/><text x="434" y="599" class="m">sandbox</text>
+<rect x="560" y="500" width="300" height="124" rx="14" class="ba"/>
+<text x="578" y="526" class="t">cloud pool (virtual node)</text>
+<text x="578" y="546" class="s">Azure Container Apps Sandboxes, one pool</text>
+<text x="578" y="564" class="s">per region; egress policy rewrites to gateway</text>
+<rect x="578" y="576" width="80" height="36" rx="6" class="dash"/><text x="588" y="599" class="m">eastus</text>
+<rect x="666" y="576" width="96" height="36" rx="6" class="dash"/><text x="676" y="599" class="m">centralus</text>
+<line x1="380" y1="464" x2="380" y2="498" class="la" marker-end="url(#a)"/>
+<text x="390" y="486" class="s">iroh link: dial a node by its key</text>
+<line x1="710" y1="464" x2="710" y2="498" class="la" marker-end="url(#a)"/>
+<text x="720" y="486" class="s">ARM API (from the leader)</text>
+<!-- bucket -->
+<rect x="20" y="500" width="190" height="124" rx="14" class="ba"/>
+<text x="36" y="526" class="t">Bucket</text>
+<text x="36" y="546" class="s">Blob, S3, R2, MinIO</text>
+<text x="36" y="564" class="s">or a local folder</text>
+<text x="36" y="588" class="m">lease + epoch</text>
+<text x="36" y="608" class="m">database log</text>
+<path d="M300 464 V482 H115 V498" class="la" marker-end="url(#a)"/>
+<!-- sandbox inset -->
+<rect x="900" y="360" width="280" height="264" rx="14" class="bv"/>
+<text x="918" y="386" class="t">Inside one sandbox</text>
+<g id="sbx"></g>
+<line x1="860" y1="560" x2="898" y2="560" class="ld" style="stroke:var(--violet);stroke-dasharray:4 4;stroke-width:1.4"/>
+</svg>
+</div>
+<figcaption>Blue is the nodes: every node runs the same modules, and the leader of a space is its only writer. Amber is what you can add or remove: node capacity, cloud pools and the bucket. Violet is the inside of a sandbox. All links between nodes use iroh: a node is addressed by its public key, not by an IP address, so it works behind NAT or a home router with no port open, in either direction.</figcaption>
+</figure>
+</div></section>
+
+<!-- LEARNED -->
+<section id="learned" class="band"><div class="wrap">
+<h2>What we learned from five products</h2>
+<p>Our current platform gives fine control, but much of the work goes into the seams between products. The identity model of ADR 0015 needed header renames in every product. Grants live in three stores. The owner facts are lost after one hop. Sand must sign its headers so that Switchboard can trust them (ADR 0018). Products send wake pings to each other because each scales to zero. In one server, most of these problems do not exist.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Learning</th><th>Where it came from</th><th>In Ether</th></tr></thead>
+<tbody id="learn"></tbody>
+</table>
+</div>
+</div></section>
+
+<!-- TOPOLOGY -->
+<section id="topology" class="band"><div class="wrap">
+<h2>Topology: roles, not machines</h2>
+<p>The test: if I turn off the computer that leads now, do the other computers continue, and is my running agent work safe? A fixed server fails this test. So every trusted node runs the same daemon, and the lead moves.</p>
+<div class="grid" id="topoRoles"></div>
+<h3>How the lead moves</h3>
+<ol class="steps" id="topoSteps"></ol>
+<h3>Links between nodes: iroh</h3>
+<p>Every node has an iroh key. Its public key is its address. A node connects to another node with that key only: no IP addresses, no open ports, and no rule about which side connects first. iroh tries a direct path first (hole punching) and uses a relay only when it must. Traffic is encrypted end to end, so a relay sees only encrypted bytes.</p>
+<div class="grid" id="links"></div>
+<h3>Why a lease on a bucket, not a vote</h3>
+<p>A Raft vote stops writes when most nodes are off, and at home that is the normal case at night. A lease on a bucket works with any one computer on, if it can reach the bucket. sqliteless already uses this method on Azure Blob: about 15 seconds after a crash, 1 to 2 seconds for a planned handover. Drover and celld use the same epoch fence.</p>
+<h3>Referee and store: two settings</h3>
+<p>The <b>referee</b> decides who leads each space. It holds only small records: leader, standby, epoch and log position, changed by conditional writes. The <b>store</b> holds data: the database log, session checkpoints and artifacts. They are two settings. A team can point both at one bucket, or keep a tiny referee in the cloud and the store on a NAS in its tailnet.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Setting</th><th>Holds</th><th>Options</th></tr></thead>
+<tbody id="refStore"></tbody>
+</table>
+</div>
+<h3>Leader and standby for each space</h3>
+<p>Drover's rule, kept and made stricter: there is always a leader and a named standby. The standby keeps a live copy of the space, so a failover never depends on the computer that just turned off.</p>
+<ol class="steps" id="standbySteps"></ol>
+<h3>Three shapes, one mechanism</h3>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th></th><th>Home</th><th>Indie team mesh</th><th>Company</th></tr></thead>
+<tbody id="meshShapes"></tbody>
+</table>
+</div>
+<p>The detailed study (research, four options, every failure step by step) is on the page <a href="topology.html" style="color:var(--blue)">Ether topology</a>. This section is the summary; where they differ, this page is current.</p>
+</div></section>
+
+<!-- NODES -->
+<section id="nodes" class="band"><div class="wrap">
+<h2>Nodes: one type, trust by space, many ways in</h2>
+<div class="rule">There is one node type. Every node serves and can lead. The only setting is its sandbox capacity: 0 for a light box that only serves, 2 or 4 for a computer that also runs agent work. What a node may hold and do comes from the spaces it is a member of, never from a role.</div>
+<p>A small team can run Ether on its own computers: four MacBooks and an always-on Mac mini. A project runs on any member's node with free capacity, so when Rachel reboots, Tim's node takes her project sessions. A company runs the same node as cloud replicas with Azure Container Apps sandboxes, and laptops are clients. GitHub Next's Ace 2 is the closest prior work: a node per person, but channels never move by themselves and access is "cooperative". Ether adds placement, failover and real membership.</p>
+
+<h3>Where each space runs</h3>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Space</th><th>Nodes that serve it</th><th>Who may lead</th><th>Secrets on a node</th></tr></thead>
+<tbody id="spaceRun"></tbody>
+</table>
+</div>
+
+<h3>Trust in a team mesh</h3>
+<div class="grid" id="meshTrust"></div>
+
+<h3>Pair a computer</h3>
+<ol class="steps" id="pairSteps"></ol>
+
+<h3>A node on each computer</h3>
+<p>Sandboxes are Linux on every OS. By default a node on a laptop runs as your user and only while you are logged in, because the sandbox stacks on macOS and Windows are per user. An always-on box or a cloud replica runs the node as a system service under its own account.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Host</th><th>Default sandbox</th><th>Fallback</th><th>Runs as</th></tr></thead>
+<tbody id="osTable"></tbody>
+</table>
+</div>
+
+<h3>Connect: ingress, sign-in, clients</h3>
+<p>Ether does not choose the ingress. Every node serves the same HTTPS app, and Ether always signs people in itself. Tunnels, Cloudflare Access, Easy Auth and Front Door are optional outer layers. Links between nodes never use the public URL.</p>
+<div class="grid" id="connectCards"></div>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Client</th><th>How it connects</th></tr></thead>
+<tbody id="clientTable"></tbody>
+</table>
+</div>
+<p class="note">Sources: <a href="https://github.com/githubnext/ace">githubnext/ace</a>, <a href="https://tailscale.com/kb/1226/tailnet-lock">Tailnet Lock</a>, <a href="https://docs.syncthing.net/users/security.html">Syncthing security</a>, <a href="https://www.inkandswitch.com/keyhive/notebook/">Keyhive</a>, <a href="https://www.rfc-editor.org/rfc/rfc9420">MLS</a>, <a href="https://magic-wormhole.readthedocs.io/">magic-wormhole</a>, <a href="https://docs.rs/iroh/latest/iroh/endpoint/trait.EndpointHooks.html">iroh EndpointHooks</a>, <a href="https://github.com/apple/containerization">Apple Containerization</a>, <a href="https://learn.microsoft.com/en-us/windows/wsl/">WSL</a>, <a href="https://gvisor.dev/">gVisor</a>, <a href="https://github.com/lima-vm/lima">Lima</a>, <a href="https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-availability/">Cloudflare Tunnel replicas</a>, <a href="https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/">Access JWT validation</a>, <a href="https://learn.microsoft.com/en-us/azure/container-apps/authentication">Container Apps auth</a>, <a href="https://learn.microsoft.com/en-us/azure/frontdoor/origin-security">Front Door origin security</a>, <a href="https://github.com/advisories/GHSA-8hqg-whrw-5xhf">Ollama DNS rebinding</a>, <a href="https://v2.tauri.app/">Tauri 2</a>. Full notes: research-mesh.md and research-node.md.</p>
+</div></section>
+
+<!-- MODEL -->
+<section id="model" class="band"><div class="wrap">
+<h2>The model: teams own agents; agents take personas</h2>
+<p>Every piece of work is a <b>thread</b>. A thread lives in a <b>space</b>: your personal space (history), a <b>project</b>, or a direct chat with one agent. A <b>team</b> owns projects and one or more <b>agents</b>. An agent is an identity with its own access and budget, for example the Platform agent or the Supply chain agent. A project adds the agents that may work in it. A <b>persona</b> is a role that an agent takes in one session: QA, worker, PO. Your <b>assistant</b> is the agent that works for you in your own space. A thread runs in a <b>session</b> on a <b>sandbox</b> built from an <b>environment</b>.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Word</th><th>Meaning</th><th>Example</th></tr></thead>
+<tbody id="words"></tbody>
+</table>
+</div>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1200 550" role="img" aria-label="Concept model: a workspace has teams and a personal space for each person. A team has projects and agents. A project has work items and threads, and adds agents. An agent takes personas. A project thread runs as an agent; a personal thread runs as you through your assistant. A thread has a session, which runs on a sandbox made from an environment.">
+<defs><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g id="concepts"></g>
+</svg>
+</div>
+<figcaption>Solid lines are "has". Dashed lines are "runs as". A project adds agents, usually its own team's agent and sometimes another team's, for example the Security agent. A session is always one agent plus one persona.</figcaption>
+</figure>
+<div class="grid">
+<div class="card"><h4>Team</h4><p>A group of people, usually one Entra group, that owns projects and agents. A team has a budget. A work org can have many teams, for example 15 software teams with 2 or 3 projects each.</p></div>
+<div class="card"><h4>Agent</h4><p>Who it is and what it may reach: its own Entra agent identity, its connections (GitHub App, model endpoint), its access, its budget, its sponsors, and who may call it. By default it gets least privilege: the team's repos and read-only Azure. More access (a group with production RBAC, Key Vault, admin roles) is a declared elevation that a sponsor approves. It works like a coworker of the team.</p></div>
+<div class="card"><h4>Persona</h4><p>A role that an agent takes in one session: instructions, model and harness defaults, a tool set, an output schema. Examples: QA, worker, PO. It does not change who the agent is. By default it has the full access of the agent; it can narrow it (a QA persona that cannot push to main), never widen it. Two personas on one task are two sessions of the same agent.</p></div>
+<div class="card"><h4>Assistant</h4><p>Your personal agent. One "Ether assistant" agent identity serves every person and always acts on behalf of the person who uses it. The work, the spend, and the pull requests are yours. At home, this can be the only agent you have.</p></div>
+<div class="card"><h4>Environment</h4><p>What is in the sandbox: a base OCI image by digest, toolchains, the harness and its pinned version, setup script, size, network rules, package feeds. Set by admins; a project picks one; a persona may narrow it.</p></div>
+<div class="card"><h4>Thread, session, run</h4><p>A <b>thread</b> is the conversation people see. A <b>session</b> is its live execution. A <b>run</b> is a typed thread started by an API, automation or another agent, with input, an output schema and an end state.</p></div>
+</div>
+</div></section>
+
+<!-- IDENTITY -->
+<section id="identity" class="band"><div class="wrap">
+<h2>Identity: the space decides who the work acts as</h2>
+<div class="rule">Your space is you: private, your rights, your bill, through your assistant. A project is its agents: shared, the agent's own rights, the agent's budget. To make an agent do something it cannot, ask a person who can; never lend it your rights in the background.</div>
+<p>This follows your point: if project sessions are visible to the project, they can use the agent's identity, and on-behalf-of grants are not needed there. On-behalf-of stays only where you are present and the work is yours. Project work no longer needs a service that acts for a person. Background work as you still exists in one named form, delegated background work (personal automations, a plugin run you start), with consent per automation, a visible label, an expiry and revocation.</p>
+
+<h3>One blueprint, many agents</h3>
+<p>Microsoft's rule is "one blueprint per trust boundary". The Ether server holds every credential, so one Ether deployment is one trust boundary and has one blueprint. Each agent is its own agent identity under it, with its own permissions. Microsoft's Copilot Studio uses the same model: one blueprint for all its agents. A persona is not an identity.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Entra object</th><th>What it is</th><th>In Ether</th><th>How many</th></tr></thead>
+<tbody id="entraObjects"></tbody>
+</table>
+</div>
+<h3>Three Entra flows</h3>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1200 520" role="img" aria-label="Entra objects: one agent identity blueprint per Ether deployment holds the credential, which only the Ether server has. An agent identity for each team agent comes from the blueprint, and one for the assistant. A team agent may have an agent user for Teams or mail. A person's token is exchanged on behalf of the person through the assistant agent identity.">
+<defs><marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g id="entra"></g>
+</svg>
+</div>
+<figcaption>One blueprint per deployment. Its credential is a managed identity in Azure, or a certificate in the local vault on a home server; only the Ether server holds it. Ether creates and retires agent identities through Microsoft Graph when an admin adds or removes an agent. For on-behalf-of, the person's token is for the blueprint; an admin gives consent once for the whole tenant, because a person cannot consent for this kind of agent. Refresh tokens work, so personal automations can run while you are away. That is delegated background work: each automation or plugin run that acts as you needs your consent, shows "acts as you while you are away", and you can revoke it in your settings.</figcaption>
+</figure>
+
+<h3>Who a session acts as</h3>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Where the work starts</th><th>Acts as (owner)</th><th>Actor recorded</th><th>Who sees it</th><th>Who pays</th></tr></thead>
+<tbody id="actas"></tbody>
+</table>
+</div>
+
+<h3>Which credential each call gets</h3>
+<p>The gateway selects the credential from the owner and the route. The sandbox sends a placeholder; the egress layer adds a session ticket; the gateway swaps the ticket for the real credential. A missing credential fails with a clear error; it never falls back to another owner.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Route</th><th>Owner: you (assistant)</th><th>Owner: an agent</th></tr></thead>
+<tbody id="creds"></tbody>
+</table>
+</div>
+
+<h3>Read follows the agent; write follows where the work starts</h3>
+<div class="rule">An agent can always read what its identity can read, for example other teams' repos in the org, to learn from their patterns. A project limits where it can write: in a project session, the agent pushes and opens pull requests only in the project's repos. A direct chat with the agent has no project, so the agent can use all of its own access.</div>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Where the session starts</th><th>Read (repos, work items, docs)</th><th>Write (push, pull requests, comments, work item changes)</th></tr></thead>
+<tbody id="rw"></tbody>
+</table>
+</div>
+<div class="grid" id="rwcards"></div>
+
+<h3>Permissions narrow in one place</h3>
+<p>All levels are in one server, so one function computes the effective policy of a session and the UI shows it. Each level can only narrow the levels above it. The project level narrows write access only; read access stays at the level of the identity.</p>
+<div id="narrow"></div>
+
+<h3>Who may call an agent, and who may read</h3>
+<div class="rule">To read a project's threads, you must be a member of the project. To make an agent do work, you must also be one of the agent's callers. A project that uses an agent does not make every member a caller.</div>
+<p>An agent can have more access than the person who calls it. We accept this risk, but only for people whom the agent's team has allowed. Every agent has three lists, and each list is a set of Entra groups (or people, at home):</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>List</th><th>What they can do</th><th>Default</th></tr></thead>
+<tbody id="agentRoles"></tbody>
+</table>
+</div>
+<p>One function in the identity module answers "may this person call this agent here?" Every entry point uses it, and it runs at each prompt, not only when a session starts. The table shows how each entry point finds the person first.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Entry point</th><th>How Ether knows the person</th><th>Then it checks</th></tr></thead>
+<tbody id="callCheck"></tbody>
+</table>
+</div>
+<div class="grid" id="callCards"></div>
+
+<h3>Agent controls: stop, budget, cost</h3>
+<p>Each agent can be stopped alone and has its own budget. The single blueprint does not change this: you disable one agent, never the blueprint, because a disabled blueprint stops every agent.</p>
+<div class="grid" id="controls"></div>
+
+<h3>Multiplayer</h3>
+<div class="grid">
+<div class="card"><h4>One thread, many people</h4><p>In a project thread, every message has an author. People see presence and who drives now. One person drives at a time; others can comment, queue a prompt or take over. The agent records each person as the actor.</p></div>
+<div class="card"><h4>Move with history</h4><p>A personal thread can move to a project. Ether asks first, because an agent of the project then continues with its own identity, and the history becomes visible to the project. The reverse is a private fork: your copy acts as you.</p></div>
+<div class="card"><h4>Agent transcripts are always kept</h4><p>A team agent never has an unrecorded conversation. A private question to an agent is "private but kept": its sponsors can read it. A personal assistant thread is yours only.</p></div>
+</div>
+</div></section>
+
+<!-- CHANNELS -->
+<section id="channels" class="band"><div class="wrap">
+<h2>Channels: one agent, many ways in</h2>
+<div class="rule">Ether is the home of the work: agents, projects, threads and the one transcript. Teams, Slack, email, GitHub and other agents are channels into it. A channel never owns state, credentials or a second copy of the conversation.</div>
+<p>You can talk to the Supply chain agent in the Ether web client, @mention it in a Teams channel, send it an email, or call it from Foundry. Each time it is the same agent, with the same identity, access and budget, and the work goes into an Ether thread. Vercel's Chat SDK and eve use this pattern, and so do Amp, Devin and Linear: an adapter per platform, normalized events, one session per thread, and output that each platform shows as well as it can. We use the pattern, not their code.</p>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1200 440" role="img" aria-label="Channel flow: the Ether web client, Teams, Slack, email, GitHub and Linear, other agents through A2A, MCP clients and the REST API send events to connectors. Connectors check the signature and make one normalized event. Platforms that need a public HTTPS address go through an optional cloud edge relay, which the home server pulls from. In the Ether server, a thread link finds or makes the Ether thread, the channel identity finds the person, and the server picks the agent and persona. The session sends one typed event stream. Renderers show it as a native stream, a post that is edited, or one message, and show approvals as cards.">
+<defs><marker id="ch" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g id="chflow"></g>
+</svg>
+</div>
+<figcaption>Solid lines: a request comes in. The dashed line: output goes back to where it came from. One Ether thread can have links to several channels: start it in Teams, continue it in the web client.</figcaption>
+</figure>
+
+<h3>The channels</h3>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Channel</th><th>How events arrive</th><th>At home, with no inbound port</th><th>Who the person is</th><th>How output looks</th><th>How the agent appears</th></tr></thead>
+<tbody id="chtable"></tbody>
+</table>
+</div>
+
+<h3>Six rules for every connector</h3>
+<div class="grid" id="chrules"></div>
+
+<h3>Teams, in more detail</h3>
+<p>Teams is the most valuable channel at work, and it has the most parts. Ether uses the Teams SDK (it was Teams AI Library v2; TypeScript, C# and Python). It uses the same activity model as the Microsoft 365 Agents SDK.</p>
+<div class="grid" id="teamsCards"></div>
+</div></section>
+
+<!-- INFERENCE -->
+<section id="inference" class="band"><div class="wrap">
+<h2>Inference: one endpoint, backends you can swap</h2>
+<div class="rule">The harness never knows the provider. Each sandbox gets one model URL and a session ticket. The inference layer decides which backend serves the call, which credential it uses, and who pays. To change providers, you change configuration, not the harness or the image.</div>
+<p>An indie developer signs in with a subscription they already pay for. An enterprise points everything at its own gateway (Microsoft AI Gateway, LiteLLM, OpenRouter, Bedrock, Foundry). Ether's own layer is the default, and you can replace it completely. Because the sandbox has an identity (its session ticket), the layer also solves authentication: the sandbox holds no provider token.</p>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1200 400" role="img" aria-label="Inference layer: the harness in the sandbox calls one URL in OpenAI chat, OpenAI Responses or Anthropic Messages shape, with a session ticket. The Ether inference API finds the session owner and its inference profile. The router resolves the model alias, checks policy, budget and rate limits, picks a backend with fallback, and translates the shape only when needed. Backends are personal logins, API keys, endpoints such as Foundry, Microsoft AI Gateway, LiteLLM, OpenRouter, Bedrock and Ollama, or a whole enterprise gateway in pass-through mode. Usage goes to the cost records.">
+<defs><marker id="inf" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g id="infflow"></g>
+</svg>
+</div>
+<figcaption>The front shapes are fixed. Everything to the right of the router is configuration. In pass-through mode the enterprise gateway does the routing and the limits, and Ether only adds identity and records usage.</figcaption>
+</figure>
+
+<h3>Backends</h3>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Kind</th><th>Examples</th><th>How Ether authenticates</th><th>Use it for</th><th>Notes</th></tr></thead>
+<tbody id="backends"></tbody>
+</table>
+</div>
+
+<h3>Inference profiles: who uses which backend</h3>
+<p>An inference profile is a named list of backends and model aliases. Profiles attach at four places. The session owner decides which one applies, the same way as for every other credential.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Attached to</th><th>Used by</th><th>Example</th></tr></thead>
+<tbody id="profiles"></tbody>
+</table>
+</div>
+<div class="grid" id="infCards"></div>
+
+<h3>One harness first</h3>
+<p>An agent's harness does not matter to the person who gets the result, so we start with one harness and maybe keep only one. It must accept both API shapes and a custom base URL, run without a person, and stream events that an adapter can read.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Harness</th><th>API shapes and base URL</th><th>Fit</th></tr></thead>
+<tbody id="harnesses"></tbody>
+</table>
+</div>
+</div></section>
+
+<!-- PLUGINS -->
+<section id="plugins" class="band"><div class="wrap">
+<h2>Plugins: features built inside Ether</h2>
+<div class="rule">A plugin is a versioned package that a project (or a personal workspace) installs. It adds pages, tabs and commands, it does its work only through Ether's own features (runs, automations, repos, threads, its own data), and it gives the project's agents context. A team builds a feature as a plugin, not as a separate app with its own sign-in.</div>
+<p>Footing becomes a plugin that any team adds to a project: a "Maturity" page with Understand and Improve tabs, judge and draft runs, a schedule. A company can make one project with every engineer and every repo and add it there; a team can add it to its own project, next to a security audit plugin and a deployment plugin. The lead agent of that project can then answer "how is our agentic maturity?", because the plugin is context, not only a page. This takes Orchestra's Canvas a level up: Canvas has the frame, the bridge, named queries and an agent that writes it, but no runs, schedules, storage or code.</p>
+
+<p><b>Plugins v1 is smaller than this section.</b> It is a skill pack, run templates with output schemas, triggers, a result store and declarative views from a small catalog. That covers Footing, a security audit and a deploy check. Frames, WASM, service links, metric provenance, in-app authoring and approval workflows each wait for a named second user. The rest of this section is the long-term design.</p>
+<h3>What a plugin declares</h3>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Part</th><th>What it holds</th><th>Footing example</th></tr></thead>
+<tbody id="plugParts"></tbody>
+</table>
+</div>
+
+<h3>Pages and the bridge</h3>
+<div class="grid" id="plugUi"></div>
+
+<h3>Where plugin code runs</h3>
+<p>Most plugins need no code of their own: an action is a chain of Ether capabilities, and long work is an agent run. Footing is the hard case: its rule engine, analyzers and scoring are deterministic code (today a CLI child process).</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Way</th><th>How</th><th>Good for</th><th>Cost and risk</th></tr></thead>
+<tbody id="plugCode"></tbody>
+</table>
+</div>
+
+<h3>Plugins are context for agents</h3>
+<div class="grid" id="plugCtx"></div>
+
+<h3>From a number to its source</h3>
+<p>A dashboard plugin declares its metrics, and each metric says how it is computed, what it reads, what produces that data, and who owns it. When someone says "we are missing orders", the agent follows that path as a person would after they look at the dashboard. It does not read pixels.</p>
+<pre style="overflow:auto;font-size:12px;line-height:1.5;padding:12px 14px;border:1px solid currentColor;border-radius:8px;opacity:.9"><code>metric: orders.received.count       # the views refer to this id
+  description: Orders accepted by warehouse intake, per hour
+  freshness: { expectedLagMinutes: 15 }
+  computedBy: { link: sql-ordersdb-ro, query: "SELECT ... FROM intake_events ..." }
+  readsFrom:  [ { link: sql-ordersdb-ro, dataset: dbo.intake_events } ]
+  producedBy: [ { service: order-intake, otelServiceName: order-intake, repo: order-intake, path: src/Intake },
+                { job: wms-sync, repo: wms-sync, schedule: "*/15 * * * *" } ]
+  owner: group:supply-chain-platform
+  signals: { dashboards: [grafana-prod/d/abc], alerts: [datadog-prod/monitor/123],
+             itsm: { link: servicenow, ci: Order Intake Service }, oncall: { link: pagerduty } }</code></pre>
+<ol class="steps" id="diagFlow"></ol>
+
+<h3>Service links</h3>
+<p>A service link is a connection that belongs to a project: Datadog, Grafana, Application Insights, Log Analytics, Resource Graph, ServiceNow, PagerDuty, a SQL database, an HTTP API. Plugins and agents refer to links by name; they never hold the credential.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Field</th><th>Rule</th></tr></thead>
+<tbody id="linkRules"></tbody>
+</table>
+</div>
+
+<h3>Make, test, approve, share</h3>
+<div class="grid" id="plugLife"></div>
+
+<h3>Footing as a plugin</h3>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Today in Footing (0.15, about 48k lines)</th><th>In Ether</th></tr></thead>
+<tbody id="footMap"></tbody>
+</table>
+</div>
+
+<h3>Footing, simpler: every rule is a skill</h3>
+<p>Each rule in a rule pack is a standard Agent Skill: a folder with SKILL.md (what the rule checks, why it matters, the rubric, how to fix it) and, where part of the check is deterministic, scripts that the skill tells the agent to run. A rule pack is a skill pack. The same pack goes to the plugin and to engineers, who install it in Claude Code, Copilot, Codex, OpenCode or Pi and get the same result locally. No custom CLI to build and ship.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Kind of rule</th><th>How it runs</th><th>Example</th></tr></thead>
+<tbody id="ruleKinds"></tbody>
+</table>
+</div>
+<div class="grid" id="ruleSkills"></div>
+<p class="note">Sources: Footing and Orchestra main in platform/repos; <a href="https://developer.atlassian.com/platform/forge/versions/">Forge versions</a>, <a href="https://developer.atlassian.com/platform/forge/custom-ui/">Forge Custom UI</a>, <a href="https://learn.microsoft.com/en-us/office/dev/add-ins/develop/unified-manifest-overview">Office unified manifest</a>, <a href="https://modelcontextprotocol.io/seps/1865-mcp-apps-interactive-user-interfaces-for-mcp">MCP Apps</a>, <a href="https://modelcontextprotocol.io/specification/2025-11-25/server/resources">MCP resources</a>, <a href="https://developers.openai.com/apps-sdk/build/state-management">Apps SDK state</a>, <a href="https://github.com/google/A2UI">A2UI</a>, <a href="https://github.com/vercel-labs/json-render">json-render</a>, <a href="https://www.figma.com/blog/how-we-built-the-figma-plugin-system/">Figma plugin sandbox</a>, <a href="https://docs.github.com/en/copilot/how-tos/github-copilot-app/working-with-canvas-extensions">Copilot canvases</a>, <a href="https://extism.org/docs/concepts/manifest">Extism</a>, <a href="https://grafana.com/docs/grafana-cloud/machine-learning/assistant/reference/typescript-sdk/">Grafana Assistant context</a>, <a href="https://grafana.com/docs/grafana-cloud/machine-learning/assistant/platform/investigation/">Grafana investigations</a>, <a href="https://docs.datadoghq.com/bits_ai/bits_ai_sre/help_bits_learn">Bits AI context</a>, <a href="https://docs.getdbt.com/reference/exposure-properties">dbt exposures</a>, <a href="https://openlineage.io/docs/guides/facets">OpenLineage facets</a>, <a href="https://backstage.io/docs/features/software-catalog/well-known-relations">Backstage relations</a>, <a href="https://opentelemetry.io/docs/specs/semconv/registry/attributes/vcs/">OTel VCS attributes</a>, <a href="https://docs.datadoghq.com/bits_ai/mcp_server">Datadog MCP</a>, <a href="https://learn.microsoft.com/en-us/azure/sre-agent/overview">Azure SRE Agent</a>.</p>
+</div></section>
+
+<!-- SESSIONS -->
+<section id="sessions" class="band"><div class="wrap">
+<h2>Sessions: durable, movable, placed where compute is free</h2>
+<div class="rule">A session is a lease, not a process. One node owns it at a time, with an epoch, the same fence as the leader. After every agent step the owner commits that step. If the owner goes away, another node with a free slot resumes from the last committed step and runs to the end. When the old node comes back, its next commit is refused, and it drops its extra work.</div>
+<p>Close the MacBook at a coffee shop, and the Linux box at home continues the work. Open the MacBook again, and it sees that another node owns the session, so it stops its sandbox. At most one step is lost, and the agent gets a note about that step. The leader moves in the same way (see Topology); this section is about the work itself.</p>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1200 380" role="img" aria-label="Session move timeline. On the MacBook the session has epoch 3 and commits steps 1 to 7 to the leader. Step 8 runs but is not committed when the lid closes. The session lease expires. The leader gives the session to the Linux node with epoch 4. It restores step 7: the transcript and the workspace commit, and runs steps 8 to 12 to the end. The MacBook wakes, tries to commit step 8 with epoch 3, gets a refusal, stops its sandbox and drops step 8.">
+<defs><marker id="dm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g id="movefig"></g>
+</svg>
+</div>
+<figcaption>If the node knows that it will stop (the lid closes, a reboot, an update), it commits the step, releases the lease and the move takes a second or two. A crash or a lost network waits for the lease to expire.</figcaption>
+</figure>
+
+<h3>What one step commit holds</h3>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Part</th><th>When</th><th>Where</th><th>On resume</th></tr></thead>
+<tbody id="stepparts"></tbody>
+</table>
+</div>
+
+<h3>The rules of resume</h3>
+<div class="grid" id="resumeRules"></div>
+
+<h3>Where durability lives</h3>
+<p>Durability can live in the harness, in a plugin for the harness, in Ether around any harness, or in the VM. These are not exclusive. Only the transcript and the files can move between an ARM Mac and an x86 Linux box, so the base must be a step log, not a process snapshot.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Option</th><th>How it works</th><th>Step size</th><th>Mac ARM ↔ x86</th><th>Without Ether</th><th>Verdict</th></tr></thead>
+<tbody id="durableWays"></tbody>
+</table>
+</div>
+<h3>Recommended: layers</h3>
+<div class="grid" id="durLayers"></div>
+
+<h3>Scheduling: slots, labels, park</h3>
+<div class="grid" id="schedCards"></div>
+
+<h3>A session network across nodes</h3>
+<p>Sand's Docker broker comes across unchanged: the agent has the docker CLI and Compose but no engine, and DOCKER_HOST points to a broker outside the sandbox. The broker reads every API call, refuses privileged containers, host networks and devices, adds labels and limits, and decides where each container runs. Containers of other sessions do not exist for the agent. What is new is that a container can run on another node.</p>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1200 400" role="img" aria-label="Session network: the agent sandbox on the MacBook calls postgres port 5432 and azurite.demo.ether.internal over HTTPS. A DNS stub in the sandbox gives each service a virtual IP. A user-space network stack catches the connection and sends it as an iroh stream to the node that runs the service. On the Linux node, the node agent dials the Postgres container on its local bridge. Docker exec, logs and cp go from the broker to the owning node's engine over iroh. Ether's session CA signs the certificates, and the sandbox trusts that CA.">
+<defs><marker id="dn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g id="netfig"></g>
+</svg>
+</div>
+<figcaption>No kernel overlay (VXLAN, WireGuard, tun on the host) is needed: they all need root or NET_ADMIN on the node. The virtual network lives in user space in the sandbox and rides on iroh, which already links the nodes.</figcaption>
+</figure>
+<div class="grid" id="netCards"></div>
+
+<h3>What we take from Cloudflare</h3>
+<p>Cloudflare does this well: Durable Object agents, Project Think fibers that checkpoint and resume after eviction, and the Sandbox SDK that saves a container file system before it sleeps. Self-hosted workerd now has an experimental cluster mode (December 2026) with the same design as our leader: SQLite per object in a bucket, and one owner per object by a conditional write. But it does not run Containers or Sandboxes outside Cloudflare, it has no Azure Blob support, and it is not a hardened sandbox. A Durable Object is, at its core, one owner, a small SQLite database and storage that survives the owner. We have all three already: the session lease, the leader's session log, and the bucket. So we take the pattern (one owner, an epoch, a commit per step, sleep and wake) and run it on ordinary Linux sandboxes.</p>
+</div></section>
+
+<!-- RUNTIME -->
+<section id="runtime" class="band"><div class="wrap">
+<h2>Runtime: adapters at every socket</h2>
+<p>Ether defines its own small, neutral interfaces and wraps each outside thing in an adapter. Four sockets carry almost all of the variation.</p>
+<div class="grid" id="sockets"></div>
+
+<h3>A sandbox, from request to result</h3>
+<ol class="steps" id="life"></ol>
+
+<h3>Egress: the same rule on every driver</h3>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1200 300" role="img" aria-label="Egress path: the harness in the sandbox calls a real URL with a placeholder. The egress layer outside the sandbox adds a session ticket and sends ruled hosts to the server gateway. The gateway checks the session policy, adds the owner's credential and calls the real host. Other hosts are allowed or denied by the environment's network rule.">
+<defs><marker id="d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g id="egress"></g>
+</svg>
+</div>
+<figcaption>Sand's best idea stays: credentials outside. The egress layer differs per driver (a proxy container on a node, the microVM proxy of Docker Sandboxes, the Azure egress policy), but its job is the same, and it is a driver detail, not a product boundary.</figcaption>
+</figure>
+</div></section>
+
+<!-- HOSTING -->
+<section id="hosting" class="band"><div class="wrap">
+<h2>Hosting: three shapes are one shape</h2>
+<p>One PC, three computers at home and three Container App replicas are the same topology. Only the number of nodes and the addresses change, so a user can climb from one to the next with no migration.</p>
+<p>Every outside service is also an adapter with a plain local version. Local mode needs only Docker. Entra is optional locally, but you need it for agent identities. Use floci-az in CI to test the Azure adapters (Blob, Key Vault, queues). Do not use it as a runtime part, and do not trust it as proof: our Azurite lesson says to check leases and metadata on real Azure.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Part</th><th>Local, one computer</th><th>Home lab</th><th>Azure</th></tr></thead>
+<tbody id="flavors"></tbody>
+</table>
+</div>
+<div class="grid">
+<div class="card"><h4>Placement</h4><p>Each node reports capacity and labels (<code>region</code>, <code>arch</code>, <code>gpu</code>, <code>os</code>). An environment or project can require labels. The dispatcher picks the node with room and the warmest image. A cloud pool is a node with no fixed capacity.</p></div>
+<div class="card"><h4>Sessions move, sandboxes do not</h4><p>A sandbox stays on its node until it ends. The session commits every step to the leader, so if a node turns off or a laptop closes, another node resumes the session from its last step (see Sessions). Live processes never move. This replaces Sand's move between backends.</p></div>
+<div class="card"><h4>Where the bucket is at home</h4><p>Recommended: a small cloud bucket (R2 or Azure Blob), which costs cents and is also your off-site backup. No cloud: MinIO on a NAS, but that box must stay on for writes. One PC: a local folder.</p></div>
+<div class="card"><h4>Exposure</h4><p>The cluster is one HTTPS origin, and any node accepts requests and forwards writes to the leader. Use localhost, a Tailscale Service with all nodes, or a Cloudflare Tunnel connector on each node (see Connect). Sign-in is always on. Previews of sandbox ports go through the server with sign-in, never as an open port.</p></div>
+</div>
+</div></section>
+
+<!-- LOOP -->
+<section id="loop" class="band"><div class="wrap">
+<h2>The core loop: from work item to merged change</h2>
+<div class="rule">The loop that people use every day comes first: a work item goes to an agent, the agent opens a PR, CI results and review comments go back to the same agent session, and a person reviews and merges in GitHub or ADO. Branch protection in the Git host is the control of record. Ether never merges by default.</div>
+<ol class="steps" id="loopSteps"></ol>
+<h3>What the loop needs around it</h3>
+<div class="grid" id="loopCards"></div>
+</div></section>
+
+<!-- EXPERIENCE -->
+<section id="experience" class="band"><div class="wrap">
+<h2>Experience: two rhythms, one inbox</h2>
+<p>The UI keeps Orchestra's look and its model: threads, not chats; an inbox; personal and project areas. The rhythm has two speeds. Quick: press a key, ask, get it done, and it goes to history. Focused: open a project, see its work, start or join threads, and let agents take work items.</p>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1200 470" role="img" aria-label="Main screen sketch: left sidebar with Inbox, History, and projects; centre thread with messages from two people and a team agent; right panel with the live work of the session: diff, terminal, preview, and run status.">
+<g id="screen"></g>
+</svg>
+</div>
+<figcaption>Sketch of the main screen, with sample people and content.The live panel shows what the sandbox does now. The header of the thread always shows who it acts as.</figcaption>
+</figure>
+<div class="grid" id="ux"></div>
+</div></section>
+
+<!-- BUILD -->
+<section id="build" class="band"><div class="wrap">
+<h2>Build order</h2>
+<p>Each milestone is usable alone. After the review, the first real milestone is the core loop for a team on one node, because that is what people use every day and what other tools already do well. The distributed parts come later, each when a real user needs it.</p>
+<ol class="steps" id="miles"></ol>
+</div></section>
+
+<!-- DECIDE -->
+<section id="decide" class="band"><div class="wrap">
+<h2>Decisions to make</h2>
+<p>Each has a recommendation. The first three change the shape of the code, so decide them before the first commit.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Question</th><th>Recommendation</th><th>Why</th></tr></thead>
+<tbody id="dec"></tbody>
+</table>
+</div>
+</div></section>
+
+<footer class="band"><div class="wrap">
+<p>Sources outside our repos: <a href="https://learn.microsoft.com/en-us/entra/agent-id/agent-identities">Entra agent identities</a>, <a href="https://learn.microsoft.com/en-us/entra/agent-id/agent-blueprint">blueprints</a>, <a href="https://learn.microsoft.com/en-us/entra/agent-id/how-to-plan-agent-identity-architecture">plan agent identity architecture</a>, <a href="https://learn.microsoft.com/en-us/entra/agent-id/concept-agent-id-design-patterns">design patterns</a>, <a href="https://learn.microsoft.com/en-us/microsoft-copilot-studio/admin-use-entra-agent-identities">Copilot Studio agent identities</a>, <a href="https://learn.microsoft.com/en-us/entra/agent-id/faq">Agent ID FAQ</a>, <a href="https://learn.microsoft.com/en-us/entra/agent-id/agent-owners-sponsors-managers">owners and sponsors</a>, <a href="https://learn.microsoft.com/en-us/azure/devops/integrate/get-started/authentication/service-principal-managed-identity">ADO service principals</a>, <a href="https://learn.microsoft.com/en-us/entra/agent-id/agent-users">agent user accounts</a>, <a href="https://learn.microsoft.com/en-us/entra/agent-id/agent-on-behalf-of-oauth-flow">agent on-behalf-of flow</a>, <a href="https://learn.microsoft.com/en-us/entra/agent-id/agent-autonomous-app-oauth-flow">autonomous app flow</a>, <a href="https://learn.microsoft.com/entra/agent-id/agent-user-oauth-flow">agent user flow</a>, <a href="https://docs.docker.com/ai/sandboxes/">Docker Sandboxes</a>, <a href="https://github.com/floci-io/floci-az">floci-az</a>, <a href="https://docs.warp.dev/oz">Warp Oz</a>, <a href="https://ampcode.com/docs/threads">Amp threads</a>, <a href="https://linear.app/agents">Linear agents</a>, <a href="https://learn.microsoft.com/en-us/microsoftteams/platform/teams-sdk/welcome">Teams SDK</a>, <a href="https://learn.microsoft.com/en-us/microsoft-365/agents-sdk/agents-sdk-overview">Microsoft 365 Agents SDK</a>, <a href="https://learn.microsoft.com/en-us/microsoftteams/platform/agents-in-teams/choose-agent-registration-type">Teams agent registration</a>, <a href="https://learn.microsoft.com/en-us/microsoftteams/platform/bots/streaming-ux">Teams streaming</a>, <a href="https://learn.microsoft.com/en-us/graph/change-notifications-delivery-event-hubs">Graph notifications through Event Hubs</a>, <a href="https://learn.microsoft.com/microsoft-agent-365/developer/identity">Agent 365 identity</a>, <a href="https://docs.slack.dev/apis/events-api/using-socket-mode">Slack Socket Mode</a>, <a href="https://docs.slack.dev/ai/developing-agents">Slack agents</a>, <a href="https://vercel.com/docs/chat-sdk/adapters">Vercel Chat SDK</a>, <a href="https://chat-sdk.dev/docs/streaming">Chat SDK streaming</a>, <a href="https://vercel.com/blog/introducing-eve">Vercel eve</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/tools/agent-to-agent">Foundry A2A tool</a>, <a href="https://learn.microsoft.com/en-us/microsoft-copilot-studio/add-agent-agent-to-agent">Copilot Studio A2A</a>, <a href="https://linear.app/developers/agents">Linear agent API</a>, <a href="https://ampcode.com/docs/puck/slack-integration">Amp in Slack</a>, <a href="https://docs.warp.dev/agent-platform/cloud-agents/integrations/slack/">Warp in Slack</a>, <a href="https://docs.devin.ai/integrations/microsoft-teams">Devin in Teams</a>, <a href="https://learn.microsoft.com/en-us/azure/ai-gateway/overview">Microsoft AI Gateway</a>, <a href="https://docs.github.com/en/copilot/concepts/models/copilot-fusion">Copilot Fusion</a>, <a href="https://github.blog/changelog/2026-01-16-github-copilot-now-supports-opencode/">Copilot in OpenCode</a>, <a href="https://code.claude.com/docs/en/legal-and-compliance">Claude Code legal and compliance</a>, <a href="https://code.claude.com/docs/en/llm-gateway">Claude Code LLM gateway</a>, <a href="https://openrouter.ai/docs/api/api-reference/anthropic-messages/create-a-message">OpenRouter Messages</a>, <a href="https://openrouter.ai/blog/announcements/auto-and-auto-code-routers/">OpenRouter auto routers</a>, <a href="https://docs.litellm.ai/docs/anthropic_unified">LiteLLM /v1/messages</a>, <a href="https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints.html">Bedrock endpoints</a>, <a href="https://omp.sh/docs/providers">OMP providers</a>, <a href="https://docs.pi.dev/latest/models">Pi models</a>, <a href="https://opencode.ai/docs/providers/">OpenCode providers</a>, <a href="https://thenewstack.io/microsoft-freehand-agent-harness/">Microsoft Freehand</a>, <a href="https://github.com/earendil-works/pi/blob/main/packages/durable/README.md">pi-durable</a>, <a href="https://docs.pi.dev/latest/rpc">Pi RPC</a>, <a href="https://docs.pi.dev/latest/extensions">Pi extensions</a>, <a href="https://www.infoq.com/news/2026/04/cloudflare-project-think/">Cloudflare Project Think</a>, <a href="https://developers.cloudflare.com/sandbox/files/save-a-sandbox-automatically/">Cloudflare Sandbox save</a>, <a href="https://docs.temporal.io/develop/python/integrations/openai-agents">Temporal agents</a>, <a href="https://useworkflow.dev/docs/worlds">Workflow worlds</a>, <a href="https://fly.io/sprites/checkpoint-restore/">Sprites checkpoints</a>, <a href="https://modal.com/docs/guide/sandbox-snapshots">Modal snapshots</a>, <a href="https://docs.runkiri.com/https/">Kiri HTTPS</a>, <a href="https://docs.runkiri.com/kiri-runtime/domains/">Kiri domains</a>, <a href="https://testcontainers.com/cloud/docs/">Testcontainers Cloud</a>, <a href="https://github.com/n0-computer/dumbpipe">dumbpipe</a>, <a href="https://github.com/n0-computer/iroh-proxy-utils">iroh-proxy-utils</a>, <a href="https://tailscale.com/kb/1112/userspace-networking">Tailscale user-space networking</a>, <a href="https://docs.docker.com/engine/security/rootless/troubleshoot.md">rootless Docker limits</a>. <a href="https://arxiv.org/abs/2612.00477">Session state recovery for crashed agents</a>, <a href="https://docs.pi.dev/latest/session-format">Pi session format</a>, <a href="https://docs.cline.bot/core-workflows/checkpoints">Cline checkpoints</a>, <a href="https://modal.com/blog/vm-sandbox-filesystem">Modal sandbox file system</a>, <a href="https://fly.io/blog/sprites-block-device/">Sprites block device</a>, <a href="https://gvisor.dev/docs/user_guide/checkpoint_restore/">gVisor checkpoint</a>, <a href="https://github.com/firecracker-microvm/firecracker/blob/main/docs/snapshotting/snapshot-support.md">Firecracker snapshots</a>, <a href="https://opencode.ai/docs/custom-tools">OpenCode custom tools</a>. Sand: docs/docker-design.md and docs/session-state.md. Topology sources are on the <a href="topology.html">Ether topology</a> page. Our own sources: Drover docs, sqliteless, platform ADRs 0004–0018, Sand, Switchboard, Orchestra, Agent Plane and Footing docs as of 2026-12-18.</p>
+</div></footer>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id);
+const tx=(x,y,s,c='',a='')=>`<text x="${x}" y="${y}" class="${c}" ${a?`text-anchor="${a}"`:''}>${esc(s)}</text>`;
+
+/* hero */
+$('clients').innerHTML=['Web client','REST API + CLI','Teams · Slack','GitHub · webhooks','Desktop · mobile (later)'].map((c,i)=>`<rect x="20" y="${46+i*62}" width="170" height="48" rx="9" class="${i==4?'dash':'bx'}"/>${tx(34,75+i*62,c,'t')}`).join('');
+const mods=[
+ ['Identity','people, agents, Entra, Agent ID'],['Workspace','spaces, projects, threads, work'],
+ ['Agents','definitions, personas, members'],['Runs engine','sessions, typed runs, resume'],
+ ['Automations','triggers → runs'],['Dispatcher','placement; runs on the leader'],
+ ['Gateway','models, MCP, Git, feeds, HTTP'],['Vault','sealed logins and connections'],
+ ['Inbox','questions, approvals, mentions'],['Audit · usage','one record shape, one bill'],
+ ['Connectors','Teams, Slack, GitHub, mail'],['Store','SQLite, log to bucket'],
+];
+$('mods').innerHTML=mods.map((m,i)=>{const c=i%2,r=Math.floor(i/2),x=250+c*262,y=90+r*60;const hot=m[0]==='Gateway';return `<rect x="${x}" y="${y}" width="246" height="50" rx="8" class="${hot?'bv':'bx'}"/>${tx(x+12,y+21,m[0],'t')}${tx(x+12,y+40,m[1],'s')}`}).join('');
+$('outs').innerHTML=[['Model providers','Copilot, API keys, Foundry, AI Gateway, LiteLLM, Bedrock'],['Git hosts','GitHub, Azure DevOps'],['Tool upstreams','MCP servers, APIs'],['Microsoft Entra','sign-in, Agent ID, Graph']].map((o,i)=>`<rect x="820" y="${46+i*72}" width="360" height="60" rx="9" class="bx"/>${tx(834,72+i*72,o[0],'t')}${tx(834,92+i*72,o[1],'s')}`).join('');
+$('sbx').innerHTML=[['ether-shim','supervisor: events, files, exec, pty, checkpoints'],['harness adapter','normalizes the harness to Ether events'],['harness','Pi first; any harness through the step log'],['placeholders only','one MCP URL, one model URL, no secret']].map((o,i)=>`<rect x="916" y="${400+i*54}" width="248" height="46" rx="7" class="${i==3?'dash':'bx'}"/>${tx(928,419+i*54,o[0],'m')}${tx(928,436+i*54,o[1],'s')}`).join('');
+
+/* links */
+$('links').innerHTML=[
+ ['Join with one string','ether join prints a ticket: the cluster key and a one-time grant. Paste it on the new computer and approve it in the UI. Drover uses the same flow.'],
+ ['Find the leader','The lease record in the bucket holds the leader\'s node key. Any node or CLI reads it and dials that key. No DNS and no fixed address.'],
+ ['Big data goes through the bucket','Checkpoints, images and artifacts go to the bucket. The link carries only a message with the object name. The relay rate limit then does not matter.'],
+ ['Your own relay','A company runs its own iroh relay, for example beside the Azure deployment. Home users start on the public relays. Nodes on one LAN connect directly.'],
+].map(c=>'<div class="card"><h4>'+esc(c[0])+'</h4><p>'+esc(c[1])+'</p></div>').join('');
+
+/* topology */
+$('topoRoles').innerHTML=[
+ ['Leader','The only writer. Runs dispatch, automations and schedules. Holds the lease; its epoch is in every write and every order.'],
+ ['Standby','A member node of the space picked to take over first: newest release, then your priority. Others wait longer, as Drover learned after false claims.'],
+ ['Follower','Any other member node. Replays the log from the bucket, serves reads at most one second old, forwards writes, runs the gateway and sandboxes up to its capacity.'],
+ ['Capacity','Not a role: the number of sandboxes a node runs. A node with capacity 0 still serves and can lead; a laptop can drop to 0 when you need it, and its sessions move.'],
+].map(c=>'<div class="card"><h4>'+esc(c[0])+'</h4><p>'+esc(c[1])+'</p></div>').join('');
+$('topoSteps').innerHTML=[
+ ['0 s','The leader computer turns off. Sandboxes on other nodes continue; the gateway on every node continues on cached policy; nodes buffer events; new writes wait.'],
+ ['~15 s','The lease runs out. The standby takes it, raises the epoch and applies the last part of the log (1 to 2 s).'],
+ ['~17 s','Settle window of about 30 s: nodes report what runs, and the new leader reconciles. Of two copies of one session, the copy with the newest epoch continues and the other stops.'],
+ ['~47 s','Normal. Buffered events go to the leader. Sessions that ran on the lost computer restart on another node from their last checkpoint.'],
+ ['Planned','For an update or reboot, the leader drains, writes a handoff record and releases the lease. The standby leads in 1 to 2 s.'],
+].map(s=>'<li><b>'+esc(s[0])+'</b><span>'+esc(s[1])+'</span></li>').join('');
+
+/* learned */
+const L=[
+ ['keep','Credentials stay outside the sandbox; the egress layer adds a ticket, the edge adds the credential','Sand','The gateway module and every driver\'s egress layer'],
+ ['keep','The owner of the work selects the identity; the owner pays; no fallback to another owner','ADR 0006, 0015 §7','"Acts as" comes from the space; one rule, enforced in one place'],
+ ['keep','Capabilities narrow at each level and never widen','ADR 0015 §4','One policy function; the UI shows the result'],
+ ['keep','Typed runs: output tools, at most 3 hints, durable resume, thin webhooks','ADR 0013, Agent Plane','The runs engine; every automation and API call is a run'],
+ ['keep','MCP gateway with rules, tiers, argument filters, per-owner connections, audit','Switchboard','A module of the gateway, in process'],
+ ['keep','Platform tools in the sandbox, scoped to the session (work items, memory, delegate, ask)','Orchestra relay tools','One built-in MCP server, ether, scoped by the session policy'],
+ ['keep','Threads not chats, inbox, personal and project areas, move with history','Orchestra web model','The base of the web client'],
+ ['keep','Agent definitions with sponsors, invoke lists and declared elevation','Agent Plane, agents repo','Agents module; Git import as an option'],
+ ['keep','Transcript and Git bundle checkpoints; a bridge that spools and reconnects','Sand bridge','ether-shim'],
+ ['keep','SQLite only; images in GHCR built by GitHub Actions; vetted harness versions pinned by SHA','ADR 0016, 0017','Same'],
+ ['drop','Owner, actor and via as headers between products, with aliases and renames','ADR 0015 ID-1, ID-2','One in-process context object; headers only to outside hosts'],
+ ['drop','Signed relay facts so that one product can trust another','ADR 0018','Not needed: the gateway is in the same process'],
+ ['drop','Service grants for background work on behalf of a person','ADR 0015 §3, R-7','Background work in a project is an agent\'s; personal automations use your assistant on your behalf'],
+ ['drop','Wake pings, deploy-order rules, compatibility matrix','releases.md','One deploy, one version'],
+ ['keep','iroh links: dial a machine by its key, NAT traversal, end-to-end encryption, either side can connect','Drover, Sand link','Every node-to-node link and the CLI-to-cluster link'],
+ ['drop','Per-sandbox backends; move between backends','Sand, ADR 0012','One driver per pool; restore instead of move'],
+ ['keep','Any node can lead; epoch fence; nodes report what runs; settle window after a takeover','Drover ADRs 013, 023, 027, 067','The lead of each space moves between its member nodes'],
+ ['keep','One writer by Blob lease, log shipped every second, handoff record, refuse to start behind it','sqliteless','The store of every shape'],
+ ['drop','A leader that keeps leading when it cannot reach the referee','Drover ADR 066 (3-hour split-brain)','The leader stops writes when it cannot renew the lease'],
+ ['new','Entra Agent ID: one blueprint per deployment, one agent identity per agent and one for the assistant, optional agent users','Microsoft Agent ID','Identity module'],
+ ['new','Teams own agents; one Basic ADO seat per team agent in a work org','Owner, 2026-12-18','Agents module, cost reports'],
+ ['new','One node type with a sandbox capacity; trust by space membership; placement by capacity and label','Drover, Ace 2','The ether daemon'],
+];
+$('learn').innerHTML=L.map(r=>`<tr><td><span class="pill ${r[0]}">${r[0]}</span> ${esc(r[1])}</td><td>${esc(r[2])}</td><td>${esc(r[3])}</td></tr>`).join('');
+
+/* concepts */
+const C={ws:[20,40,'Workspace','one deployment, one blueprint'],tm:[300,40,'Team','people (Entra group), budget'],pr:[580,40,'Project','members, agents, work items'],wi:[860,40,'Work item','board, status, owner'],me:[20,200,'Personal space','one per person: history'],th:[580,200,'Thread','messages, authors, artifacts'],se:[860,200,'Session','one agent + one persona'],as:[20,360,'Assistant','your agent: acts as you'],ag:[300,360,'Agent','own identity, access, budget'],pe:[580,360,'Persona','role: QA, worker, PO'],sb:[860,360,'Sandbox','on a node or pool'],en:[860,480,'Environment','image, harness, network']};
+const box=(k,cl='bx')=>{const[x,y,t,s]=C[k];return `<rect x="${x}" y="${y}" width="220" height="56" rx="9" class="${cl}"/>${tx(x+14,y+24,t,'t')}${tx(x+14,y+43,s,'s')}`};
+const E=[['ws','tm',240,68,298,68],['tm','pr',520,68,578,68],['pr','wi',800,68,858,68],['ws','me',130,96,130,198],['pr','th',690,96,690,198],['me','th',240,228,578,228],['th','se',800,228,858,228],['se','sb',970,256,970,358],['en','sb',970,480,970,418],['tm','ag',410,96,410,358],['ag','pe',520,388,578,388],['me','as',130,256,130,358]];
+let cs=Object.keys(C).map(k=>box(k,k==='ag'?'bb':k==='as'?'ba':k==='th'?'bv':'bx')).join('');
+cs+=E.map(e=>`<line x1="${e[2]}" y1="${e[3]}" x2="${e[4]}" y2="${e[5]}" class="ln" marker-end="url(#b)"/>`).join('');
+cs+=`<path d="M650 256 V322 H470 V358" class="lb" style="stroke-dasharray:6 4" marker-end="url(#b)"/>${tx(480,342,'project: as an agent','s')}`;
+cs+=`<path d="M610 256 V292 H200 V358" class="la" style="stroke-dasharray:6 4" marker-end="url(#b)"/>${tx(214,284,'personal: as you','s')}`;
+$('concepts').innerHTML=cs;
+
+/* entra */
+let en='';
+en+=`<rect x="20" y="20" width="1160" height="480" rx="14" class="dash"/>${tx(40,48,'Your Entra tenant','t')}`;
+en+=`<rect x="440" y="70" width="320" height="76" rx="10" class="bb"/>${tx(458,96,'Agent identity blueprint: "Ether"','t')}${tx(458,116,'one per deployment; holds the credential','s')}${tx(458,134,'MI in Azure · certificate in local vault','s')}`;
+en+=`<rect x="40" y="70" width="300" height="76" rx="10" class="bx"/>${tx(58,96,'ether server','t')}${tx(58,116,'the only holder of the','s')}${tx(58,134,'blueprint credential','s')}<line x1="340" y1="108" x2="438" y2="108" class="ln" marker-end="url(#c)"/>`;
+const cols=[
+ {x:40,c:'la',k:'ba',t:'Assistant agent identity',s:['one for everyone, from the blueprint','acts on behalf of each person'],f:'On-behalf-of',fs:['your token (aud = blueprint) →','OBO exchange →','token for you, via Ether assistant'],u:'Graph, ADO, Azure as you; the log shows the agent'},
+ {x:440,c:'lb',k:'bb',t:'Team agent identities',s:['one per agent, each with its own access','Platform, Supply chain, Security'],f:'Autonomous app',fs:['blueprint token →','agent identity token (app-only) →','its own app roles and RBAC'],u:'ADO, Azure, Graph app permissions as itself'},
+ {x:840,c:'lv',k:'bv',t:'Agent user (optional)',s:['1:1 with one agent identity','only for Teams or a mailbox'],f:'Agent user (user_fic)',fs:['blueprint → agent identity →','user_fic exchange →','delegated token as the agent user'],u:'Teams, mailbox, tools that need a user'},
+];
+en+=cols.map(o=>`<line x1="600" y1="146" x2="${o.x+150}" y2="180" class="${o.c}" marker-end="url(#c)"/>
+<rect x="${o.x}" y="182" width="320" height="70" rx="10" class="${o.k}"/>${tx(o.x+16,208,o.t,'t')}${tx(o.x+16,227,o.s[0],'s')}${tx(o.x+16,243,o.s[1],'s')}
+${tx(o.x+16,288,'Flow: '+o.f,'t')}${o.fs.map((l,j)=>tx(o.x+16,310+j*20,l,'m')).join('')}
+${tx(o.x+16,386,'Used for','t')}${tx(o.x+16,406,o.u,'s')}`).join('');
+en+=`<line x1="980" y1="252" x2="980" y2="268" class="ln"/>`;
+en+=`<rect x="40" y="430" width="1120" height="54" rx="10" class="bx"/>${tx(58,453,'Not Entra: GitHub App per agent (shows as its bot) · your GitHub OAuth (shows as you) · model logins and API keys · MCP connections.','s')}${tx(58,472,'All sealed in the Ether vault; the gateway picks one by owner and route.','s')}`;
+$('entra').innerHTML=en;
+
+/* words */
+$('words').innerHTML=[
+ ['Team','people (an Entra group) who own projects and agents','Supply chain team'],
+ ['Agent','an identity with access and a budget, owned by a team; works like a coworker','the Supply chain agent'],
+ ['Persona','a role an agent takes in one session; can narrow access, never widen it','QA, worker, PO'],
+ ['Assistant','your personal agent; acts on your behalf in your space','your assistant'],
+ ['Project','where work happens; has members, work items and agents','warehouse-api'],
+ ['Thread · session · run','what people see · its live execution · a typed thread from an API or automation','—'],
+].map(r=>'<tr>'+r.map((c,i)=>'<td>'+(i?esc(c):'<b>'+esc(c)+'</b>')+'</td>').join('')+'</tr>').join('');
+$('entraObjects').innerHTML=[
+ ['Agent identity blueprint','the template that holds the credential; it creates agent identities and gets tokens for them; disable it and every agent stops','"Ether (production)"','one per deployment (more only for a second trust boundary)'],
+ ['Agent identity','one agent: its own ID, name, sponsor and permissions (Graph, app roles, Azure RBAC, groups)','Platform agent, Supply chain agent, Ether assistant','one per agent; at most 250 per blueprint when created app-only'],
+ ['Agent user','an optional user account, 1:1 with one agent identity, with no password','the Platform agent in Teams, with a mailbox','zero or one per agent'],
+].map(r=>'<tr>'+r.map((c,i)=>'<td>'+(i?esc(c):'<b>'+esc(c)+'</b>')+'</td>').join('')+'</tr>').join('');
+$('controls').innerHTML=[
+ ['Suspend (Ether, immediate)','The gateway refuses every credential of that agent, Ether deletes its cached tokens and revokes its sandboxes\' egress tickets, new sessions and automations stop, and running sessions pause with a checkpoint. Re-enable reverses it.'],
+ ['Disable (Entra, second guard)','Disable the agent identity, or block it with Conditional Access. Entra gives it no new tokens. A sponsor can disable; only an owner can enable it again. Also suspend its GitHub App and disable its agent user.'],
+ ['Budgets','Per agent, and per team and project. At 80% a warning goes to the team inbox. At 100% Ether stops the agent\'s model calls with the same switch as Suspend.'],
+ ['Rate limits','Tokens per minute per agent, so a runaway loop stops in minutes, not at the end of the month.'],
+ ['Cost per agent','Every gateway call records owner, actor, project, persona and session. Cost = model tokens × price + sandbox minutes + fixed costs (the agent\'s ADO seat). Each agent also has its own AI Gateway subscription, so Azure reports show it too.'],
+ ['Who pays','An agent\'s work: the agent\'s budget, rolled up to its team. Your assistant\'s work: you.'],
+].map(c=>'<div class="card"><h4>'+esc(c[0])+'</h4><p>'+esc(c[1])+'</p></div>').join('');
+
+/* channels */
+const cards=(id,data)=>{$(id).innerHTML=data.map(c=>'<div class="card"><h4>'+esc(c[0])+'</h4><p>'+esc(c[1])+'</p></div>').join('')};
+{
+let c='';
+const bx=(x,y,w,h,cl,t,sub)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" class="${cl}"/>`+tx(x+12,y+21,t,'t')+(sub?tx(x+12,y+38,sub,'s'):'');
+const ins=['Ether web client','Teams','Slack','Email','GitHub · Linear','Other agents (A2A)','MCP clients','REST API'];
+ins.forEach((n,i)=>{c+=`<rect x="20" y="${40+i*44}" width="200" height="34" rx="7" class="${i?'bx':'bv'}"/>`+tx(32,62+i*44,n,'');c+=`<line x1="220" y1="${57+i*44}" x2="286" y2="${i<5?150:330}" class="ln" marker-end="url(#ch)"/>`});
+c+=bx(290,70,240,170,'bb','Connectors','one per platform');
+['check the signature','map to a ChannelEvent','send nothing alone','no state, no transcript'].forEach((l,i)=>c+=tx(302,130+i*24,'· '+l,'s'));
+c+=bx(290,280,240,110,'ba','Edge relay (optional)','small and stateless, in the cloud');
+['for Teams, Linear, A2A, MCP webhooks','queues events; the home','server pulls them out'].forEach((l,i)=>c+=tx(302,340+i*18,l,'s'));
+c+=`<line x1="530" y1="155" x2="586" y2="155" class="lb" marker-end="url(#ch)"/><line x1="530" y1="335" x2="586" y2="300" class="la" marker-end="url(#ch)"/>`;
+c+=`<rect x="590" y="30" width="330" height="380" rx="12" class="dash"/>`+tx(606,54,'Ether server','t');
+[['Thread link','channel + external thread → Ether thread'],['Channel identity','Slack or Teams user → Ether person'],['Who may call, acts as','agent, persona, policy, budget'],['Thread and session','one transcript, durable session'],['Typed event stream','text, plan, approval, final']].forEach((b,i)=>{c+=bx(606,70+i*66,298,52,i==3?'bv':'bx',b[0],b[1]);if(i<4)c+=`<line x1="755" y1="${122+i*66}" x2="755" y2="${134+i*66}" class="ln" marker-end="url(#ch)"/>`});
+c+=`<line x1="904" y1="360" x2="956" y2="200" class="lb" marker-end="url(#ch)"/>`;
+c+=bx(960,70,220,260,'bb','Renderers','per channel');
+[['native stream','web, Slack, Teams 1:1'],['post, then edit','Teams groups, Linear'],['one message','email, GitHub, A2A'],['approval','Adaptive Card, Block Kit, link']].forEach((r,i)=>{c+=tx(974,128+i*50,r[0],'m');c+=tx(974,146+i*50,r[1],'s')});
+c+=`<path d="M1070 330 V428 H120 V398" class="lb" style="stroke-dasharray:6 4" marker-end="url(#ch)"/>`+tx(600,422,'output goes back to the thread it came from','s','middle');
+$('chflow').innerHTML=c;
+}
+$('chtable').innerHTML=[
+ ['Ether web client','HTTPS and a live stream from any node','Tailscale or tunnel, as for the UI','Entra or local sign-in','full: stream, diffs, previews, cards','its name and its team'],
+ ['Teams','Bot messages to a public HTTPS endpoint (Azure Bot Service, now Agent Communication Service)','The edge relay. Fallback: Graph message notifications through Event Hubs (no cards, no stream)','Entra object ID in the activity; Teams SSO for on-behalf-of','stream in 1:1 chat; one post in channels and groups; Adaptive Cards','one Ether app that routes by @mention; later an agent user per agent (Agent 365, preview)'],
+ ['Slack','Socket Mode: a WebSocket from Ether to Slack','works with no inbound port','the person links Slack in Ether settings','native stream, plan and task blocks, Block Kit buttons','one Ether app that routes by @mention or channel; its own Slack app for an agent that needs its own name'],
+ ['Email','Graph mail notifications for the agent user\'s mailbox, or IMAP IDLE','Event Hubs delivery, or IMAP IDLE: both outbound','the sender address, matched to a person; others are refused','one reply in the same mail thread, with a link to Ether','its agent user address, in To or CC'],
+ ['GitHub and Linear','Webhooks; Linear agent sessions (assign or @mention)','the edge relay, or poll','the GitHub or Linear account linked in Ether','one comment or Linear agent activity, plus the PR','its GitHub App bot; a Linear app user'],
+ ['Other agents (A2A)','A2A v1.0 calls to the agent\'s endpoint, with its agent card','the edge relay','the caller\'s Entra app ID, which must be on the agent\'s list','one result (Foundry does not stream A2A)','an A2A agent in Foundry or Copilot Studio'],
+ ['MCP clients','an MCP server for each agent or project','the edge relay, or local only','OAuth sign-in as a person','tool results','tools such as "ask the Platform agent"'],
+ ['REST API','HTTPS, with a person token or a service token','as the web client','the token','typed run result and webhooks','a run with an output schema'],
+].map(r=>'<tr>'+r.map((x,i)=>'<td>'+(i?esc(x):'<b>'+esc(x)+'</b>')+'</td>').join('')+'</tr>').join('');
+cards('chrules',[
+ ['1 · A connector only translates','It checks the platform signature and makes one ChannelEvent: channel, external thread, external person, the agent that was named, text, files, a button action. Ether does all the rest, so a new channel is small work.'],
+ ['2 · A thread link joins the two threads','The first @mention makes a link from the external thread (a Slack thread, a Teams reply chain, a mail Message-ID, a Linear session) to an Ether thread. Later replies go to the same thread with no @mention. Each post has a link to open it in Ether.'],
+ ['3 · Every person is a known caller','The person links a Slack or GitHub account once in Ether; Teams and Graph mail give the Entra ID directly. An unknown person gets a sign-in card. A known person who is not a caller of the agent gets a short refusal. In both cases the agent does nothing.'],
+ ['4 · The same checks, every channel','Who may call the agent, who it acts as, its budget and its suspend switch are the same in Teams as in the web client. A channel can never give more access.'],
+ ['5 · One output stream, many views','The session sends one typed stream. Each renderer shows what its platform can do: a live stream, an edited post, or one message at the end. Nothing is lost: the full detail is in Ether.'],
+ ['6 · Approvals are cards that come back','One approval request shows as an Adaptive Card, Slack buttons, or a link. Ether checks that the person who clicks may approve, then the paused session continues. A paused session uses no sandbox time.'],
+]);
+cards('teamsCards',[
+ ['Registration','An Entra app, a bot registration in Azure (needed for SSO and on-behalf-of), and a Teams app package. One registration is one bot in Teams, so the first version is one "Ether" app that routes by @mention to many agents.'],
+ ['Agents that look like people','With Agent 365, each agent can have an agent user: people DM it, @mention it, see it in the org chart and people cards, and it has a mailbox. This is preview today. Our model already has one agent identity per agent, so this is an addition, not a change.'],
+ ['What people see','In a 1:1 chat the answer streams. In a channel the bot gets only messages that @mention it (or all, with a resource-specific permission), and replies in the reply chain. Approvals are Adaptive Cards.'],
+ ['At home','Teams needs a public HTTPS endpoint. The edge relay gives it one: it checks the request, queues it, and the home server pulls it. Credentials stay at home. In Azure, the replicas receive it directly.'],
+]);
+
+/* read and write */
+$('rw').innerHTML=[
+ ['A project thread or automation','the project\'s repos and the org\'s inner-source allowlist; other repos only if the caller can read them too, or by a sponsor-approved exception','only the project\'s repos and work items; a pull request to another repo fails with a clear error'],
+ ['A direct chat with an agent (no project)','the same read rule as a project thread','nothing: direct chat is read-only; to write, pick a project (the agent can suggest one)'],
+ ['Your personal space (assistant)','everything you can read','everything you can write, as you'],
+ ['Any session, with a persona','the same, or less if the persona narrows it','the same, or less: for example a QA persona that cannot push'],
+].map(r=>'<tr>'+r.map((x,i)=>'<td>'+(i?esc(x):'<b>'+esc(x)+'</b>')+'</td>').join('')+'</tr>').join('');
+$('rwcards').innerHTML=[
+ ['Learn from other teams','"Team B made a good retry pattern; do the same here." The agent reads Team B\'s repo if it is on the inner-source allowlist or the caller can read it, and writes only in its own project.'],
+ ['Large changes across repos','For a migration across many repos, make a project with those repos and an agent with that access. When the work is done, close the project, and remove or reuse the agent. Write access is visible in one place, the project.'],
+ ['Direct chat is read-only','When you message an agent with no project, it can read and answer but not write. The thread is kept, and the agent\'s sponsors can read it. A change needs a project, so write access stays visible in one place.'],
+ ['Reads do not leak','Content that the agent read with rights the thread\'s audience does not have is not posted in the thread. The agent says it found something and offers a private reply to the caller. This is the service-link leak rule, applied to every read.'],
+ ['How the gateway enforces it','Git and API calls go through the gateway. It mints GitHub App tokens limited to the allowed repos and permissions, and it checks each push and each write call against the session policy. An agent cannot go around it.'],
+].map(c=>'<div class="card"><h4>'+esc(c[0])+'</h4><p>'+esc(c[1])+'</p></div>').join('');
+
+/* callers */
+$('agentRoles').innerHTML=[
+ ['Callers','start a session with the agent, send it prompts, approve its requests in a thread they can see','the team that owns the agent'],
+ ['Sponsors','everything callers can do; read all of the agent\'s transcripts, also direct chats; suspend it; set its budget','the team leads'],
+ ['Owners','change the agent: its access, its lists, its personas; enable it again after a suspend','Ether admins'],
+ ['Services','call it through the REST API or A2A, with a service token','none'],
+].map(r=>'<tr>'+r.map((x,i)=>'<td>'+(i?esc(x):'<b>'+esc(x)+'</b>')+'</td>').join('')+'</tr>').join('');
+$('callCheck').innerHTML=[
+ ['Ether web client','the Entra sign-in (or the local owner at home)','caller of the agent; for a project thread, also a member of the project'],
+ ['Teams','the bot request is signed by Microsoft; Ether checks that signature, then reads the Entra object ID of the sender','caller; for a channel that is linked to a project, also a member'],
+ ['Slack','Slack signs the event with the app secret; the Slack user ID maps to an Ether person through the one-time account link (Entra sign-in)','caller; member if the channel is linked to a project'],
+ ['Email','Graph gives the sender. Ether accepts only senders from its own tenant whose mail passed the tenant\'s authentication (SPF, DKIM, DMARC)','caller; a reply goes only to that thread'],
+ ['GitHub, Linear','the platform signs the webhook; the account maps to a person through the account link','caller, and write access to the repo in GitHub, as GitHub does for @copilot'],
+ ['REST API, MCP','a person token (OAuth) or a service token','caller, or the service is on the Services list'],
+ ['Other agents (A2A, delegate)','the calling agent\'s identity','the calling agent is on the Services list, or is a child of a session that may call it'],
+ ['Automation','the person who made it is recorded','that person was a caller when they made it, and is still a caller at each run; if not, the automation pauses and tells its project'],
+].map(r=>'<tr>'+r.map((x,i)=>'<td>'+(i?esc(x):'<b>'+esc(x)+'</b>')+'</td>').join('')+'</tr>').join('');
+$('callCards').innerHTML=[
+ ['Project threads are open to members','A member who is not a caller can read the project\'s threads and add notes, which people see and the agent does not get as a prompt. Ether does not hide threads by agent. Project work is shared by design.'],
+ ['Group membership, checked fast','Ether reads each person\'s transitive Entra groups from Microsoft Graph and keeps them for a few minutes. The token\'s groups claim is not enough: it stops at a limit. When a person leaves a group, they stop as a caller within minutes.'],
+ ['Approvals need a caller','To approve a request of an agent, a person must be a caller of that agent and see the thread. A persona can require a sponsor for risky steps, for example a deploy.'],
+ ['The actor is always recorded','The agent acts as itself, but every message, approval and change records the person who caused it, from any channel. The agent\'s sponsors can see who asked for what.'],
+ ['Add an agent to a project','A project admin asks, and a sponsor of the agent approves. Without this step, any project admin could point the agent\'s write access at a project of their choice.'],
+ ['Add a repo to a project','Ether accepts the repo only if each agent of the project can already reach it. The project limits write access; it never adds access. To change many repos, make a project for that work with an agent that has the access.'],
+].map(c=>'<div class="card"><h4>'+esc(c[0])+'</h4><p>'+esc(c[1])+'</p></div>').join('');
+
+/* inference */
+const row=a=>a.map(r=>'<tr>'+r.map((x,i)=>'<td>'+(i?esc(x):'<b>'+esc(x)+'</b>')+'</td>').join('')+'</tr>').join('');
+{
+let c='';
+const bx=(x,y,w,h,cl,t,sub)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" class="${cl}"/>`+tx(x+12,y+21,t,'t')+(sub?tx(x+12,y+38,sub,'s'):'');
+c+=bx(20,120,200,130,'bv','Sandbox','harness: OMP, Pi, OpenCode');
+['one model URL','a session ticket','no provider token'].forEach((l,i)=>c+=tx(32,182+i*20,'· '+l,'s'));
+c+=`<line x1="220" y1="185" x2="266" y2="185" class="ln" marker-end="url(#inf)"/>`;
+c+=bx(270,60,240,250,'bb','Inference API','fixed front shapes');
+['/v1/chat/completions','/v1/responses','/v1/messages','/v1/models (aliases)'].forEach((l,i)=>c+=tx(282,120+i*26,l,'m'));
+['finds the session owner','and its profile'].forEach((l,i)=>c+=tx(282,250+i*20,l,'s'));
+c+=`<line x1="510" y1="185" x2="556" y2="185" class="ln" marker-end="url(#inf)"/>`;
+c+=bx(560,60,250,250,'bb','Router','per call');
+['resolve the alias','check policy and caller','check budget, rate limit','pick a backend, fall back','translate shape if needed','record usage and cost'].forEach((l,i)=>c+=tx(572,120+i*28,'· '+l,'s'));
+const bk=[['Personal login','GitHub Copilot (the person only)','ba'],['API key','Anthropic, OpenAI, OpenRouter','bx'],['Endpoint','Foundry, AI Gateway, LiteLLM, Bedrock, Ollama','bx'],['Pass-through','the enterprise gateway does it all','bv']];
+bk.forEach((b,i)=>{c+=bx(870,40+i*82,310,64,b[2],b[0],b[1]);c+=`<line x1="810" y1="185" x2="866" y2="${72+i*82}" class="ln" marker-end="url(#inf)"/>`});
+c+=`<path d="M685 310 V360 H120 V252" class="la" style="stroke-dasharray:6 4" marker-end="url(#inf)"/>`+tx(400,382,'usage: tokens × price, by owner, actor, agent, project, session','s','middle');
+$('infflow').innerHTML=c;
+}
+$('backends').innerHTML=row([
+ ['Personal login','GitHub Copilot (device sign-in), Claude Pro or Max (OMP login library)','the person\'s login, sealed in the vault','that person\'s own sessions only (the assistant); never an agent, never shared','GitHub supports Copilot in third-party clients such as OpenCode. A server that holds the token for the harness is not clearly covered: confirm with GitHub before we depend on it. Copilot Fusion (auto routing) is only in GitHub\'s own clients today.'],
+ ['Claude subscription','Claude Pro, Max (the person\'s own plan)','first version: the OMP login library, as in Sand today (an OAuth token; calls go straight to api.anthropic.com with Claude Code\'s headers). Option: a backend that runs the unmodified claude -p with the person\'s own sign-in','personal use only: one person, their own plan, their own sessions','Owner decision: plan on it; review the terms later. Whoever runs Ether is responsible for the terms of the logins they use. The claude -p backend is the path that Anthropic\'s terms describe; it is slower and gives less control.'],
+ ['API key','Anthropic, OpenAI, OpenRouter, any provider','a key in the vault, per person, agent, team or deployment','indie users, and agents of small teams','OpenRouter accepts both shapes and has auto routers (auto, auto-code).'],
+ ['Endpoint','Azure Foundry, Microsoft AI Gateway, Azure API Management, LiteLLM, AWS Bedrock, Ollama','a key, or an Entra token (the agent\'s identity, or on behalf of the person)','companies, and agents in general','Microsoft AI Gateway (preview) serves all three shapes on one endpoint, with model aliases, Entra or keys, and token quotas. Bedrock serves all three shapes. LiteLLM translates between them and has keys with budgets per team.'],
+ ['Pass-through','any of the endpoints above, as the only backend','as for Endpoint','an enterprise that wants its own gateway to own routing, limits and cost','Ether does not route. It still adds the identity, enforces the suspend switch and the caller rules, and records usage from each response.'],
+]);
+$('profiles').innerHTML=row([
+ ['The deployment','every session that has no other profile','home: "my Copilot login, then my Anthropic key"; company: "the AI Gateway"'],
+ ['A person','that person\'s assistant sessions','your Copilot login and your own API key'],
+ ['A team or an agent','that agent\'s sessions, from every channel','the Supply chain agent: its own AI Gateway key, so cost shows per agent'],
+ ['A persona','the alias only, never the backend','QA uses "fast"; worker uses "smart"'],
+]);
+cards('infCards',[
+ ['Model aliases','The harness sees aliases such as fast, smart and deep in /v1/models. Each alias is an ordered list of backend and model, for example "smart = Claude on Foundry, then Claude on Bedrock, then GPT on Copilot". The router falls back on a quota error or an outage.'],
+ ['Smart routing, later','An alias can point to a router backend: OpenRouter auto, an AI Gateway alias, or our own router. Our own router is not needed for the first version. Routing stays in the layer, never in the harness.'],
+ ['Shape translation','The router sends the call in its own shape when the backend accepts it. It translates between Anthropic Messages and OpenAI only when it must, because tool calls, thinking and prompt caching can lose detail. A test suite checks each translation.'],
+ ['Personal logins are personal','A person\'s login pays for that person\'s own work only. An agent never uses a person\'s login, so that cost and terms stay clear. Agents use keys or company endpoints.'],
+ ['Cost from every call','The layer reads token usage from each response and multiplies it by the price of that backend. For a subscription login, it counts use against the plan limit and not money.'],
+ ['The same controls','Suspend, caller checks, budgets and rate limits all run in the router, so they work with every backend, also in pass-through mode.'],
+]);
+$('harnesses').innerHTML=row([
+ ['Pi','OpenAI and Anthropic shapes (pi-ai), custom base URL; writes each message before its tools run; tools can be replaced; pi-durable as its durable track','first choice'],
+ ['oh-my-pi (OMP)','custom gateways in models.yml; many logins; the same extension shape as Pi and a better storage seam (SQL, Redis)','second choice; keep its login library for the inference layer'],
+ ['OpenCode','openai-compatible and anthropic-compatible providers; base URL override; official Copilot support','strong second choice'],
+ ['Microsoft Freehand','OpenAI chat with any base URL, Anthropic, Copilot (experimental); alpha, December 2026','watch; too new for the first version'],
+ ['Claude Code','Anthropic Messages only (ANTHROPIC_BASE_URL); no OpenAI shape; Claude models only','not the default harness; only for a person who brings their own Claude sign-in'],
+]);
+
+/* plugins */
+$("plugParts").innerHTML=row([
+ ["Surfaces","pages with tabs, menu and ribbon-style commands, side panels in a thread, cards on the project home, settings","a Maturity page with Understand and Improve tabs; a Draft command on a repo"],
+ ["Views","declarative views from Ether's component catalog by default; a frame view as the fallback","tables with bulk select, level badges, trend charts, a diff viewer, question cards"],
+ ["Actions","named server actions with input and output schemas; each one is a chain of Ether capabilities","snooze, won't adopt, claim, apply"],
+ ["Runs","prompt templates and personas with input and output schemas and an owner mode (service, or on behalf of the person who clicks)","judge (reader), draft (author, on behalf of), apply (publish, on behalf of)"],
+ ["Triggers","schedules and events (push, PR merged, run done) that start actions or runs; shown as normal automations","assess every 6 hours; PR state on merge"],
+ ["Storage","tables with migrations, in one SQLite database per install; data shared by the project or private to each member","about 20 tables: snapshots, facts, assessments, suggestions, proposals"],
+ ["Context","a summary, resources, read tools and view descriptions for the project's agents","\"12 repos, median level 2, 3 fell this week\"; get_scores(repo)"],
+ ["Metrics","the provenance of each number the views show","footing.maturity.score: from a judge run, rubric version, repo commit"],
+ ["Capabilities","what it may do: runs:start (with a cost cap), automations:manage, repos:read, repos:pushBranch, threads:read, links:use(name), storage","runs:start, repos:read, repos:pushBranch, pullRequests:draft"],
+ ["Egress","outside domains it may call; none by default","none"],
+]);
+cards("plugUi",[
+ ["Declarative first","Ether draws declarative views with its own components, so a plugin looks like Ether in both themes, and validation is a schema check. This is also the easiest UI for an agent to write (the A2UI and json-render idea)."],
+ ["A frame as the fallback","Free HTML runs in a sandboxed frame on its own origin per plugin (the MCP Apps double frame), with a CSP built from the declared egress and Ether's design tokens as CSS variables. A frame view can be a real MCP App, so it also works in other hosts."],
+ ["Calls, not credentials","A view can only call the bridge: run an action, query plugin data, navigate, open a thread, read the context (project, person, theme). No token or cookie is ever in the frame."],
+ ["The server decides","Each call runs on the server as the person, limited by the plugin's grants and by the install. Ether logs it and counts it against the plugin's budget. Runs that a plugin starts are normal runs, labeled with the plugin and the person."],
+ ["Writes ask first","As in Canvas: reads are named queries that run as the viewer; a write that the person did not click for (a work item, a prompt to the lead) shows a dialog first."],
+ ["A stuck frame is stopped","Canvas showed that a watchdog can only detect a loop. Ether runs frames on a separate origin, so the browser can put them in their own process, and the host removes a frame that stops answering."],
+]);
+$("plugCode").innerHTML=row([
+ ["No code","Actions chain Ether capabilities; long work is an agent run with an output schema","dashboards, audits, most plugins","none; the first step"],
+ ["Sandbox jobs","Deterministic code runs as a job in a sandbox (a node slot), with the plugin's image and no model","skill scripts that need no model; reports","a sandbox start per job; same isolation as agents"],
+ ["WASM in the server","Each plugin gets its own API (/plugins/{id}/api); its handlers run as WASM modules (Extism) whose host functions are only Ether capabilities, with memory and time limits","data work, transforms, webhooks","a new runtime to secure and validate; later, only if needed"],
+ ["The plugin's own MCP server","An outside service that Ether calls as a service link","plugins that a vendor hosts","the vendor holds data; treat as a link with its own review"],
+]);
+cards("plugCtx",[
+ ["A summary, always","Each installed and enabled plugin gives a short summary with a size budget, and the project's agents always get it. The plugin keeps it current (Grafana pushes page context the same way)."],
+ ["Resources and read tools, on demand","The agent pulls details with plugin resources (footing://repo/{repo}/scores) and typed read tools (count_orders(warehouse, status, window)). UI-only tools are hidden from the model."],
+ ["What the person sees","When a person writes in a thread with a plugin page open, Ether attaches a snapshot of the view: filters, time range, selection, and the values shown with their metric ids. Then \"these numbers are off\" means exact numbers."],
+ ["A guide for the agent","A guide file per plugin, like Datadog's bits.md: words, known delays (orders appear after a 15 minute load), and how to investigate."],
+ ["Model and UI payloads are separate","The plugin declares what the model sees and what only the UI sees. The MCP Apps and OpenAI docs disagree on structuredContent, so Ether does not depend on either."],
+ ["Every claim has a source","Connecting a link does not put it in every run. The provenance and the guide tell the agent when to query a link, and the agent cites each query that it used, as Grafana investigations do."],
+]);
+$("diagFlow").innerHTML=[
+ ["Snapshot","The view snapshot gives the metric id, the filters and the values the person saw."],
+ ["Explain","explain_metric returns the query, the link, the producers and their repos."],
+ ["Check","The agent runs the query again, checks freshness, and compares with the upstream API."],
+ ["Read","It reads the producer code in the project's repo at the deployed commit."],
+ ["Trace","It queries traces and logs by service name, and lists deploys and changes (pipelines, ServiceNow) and alerts in the window."],
+ ["Answer","It answers with a citation for each query, and opens a draft PR or a ticket only through the normal approvals."],
+].map(f=>"<li><b>"+esc(f[0])+"</b><span>"+esc(f[1])+"</span></li>").join("");
+$("linkRules").innerHTML=row([
+ ["Transport","the vendor's MCP server in its read-only setting (Datadog, Grafana, Azure MCP, PagerDuty), or an Ether adapter (SQL with a read-only role, HTTP API)"],
+ ["Credential","default: a project identity (a managed identity or agent identity per project and link, with no access until granted). Opt-in per link: on behalf of the caller, where the vendor applies per-person rights"],
+ ["Scope","filters per link: tags (service:order-*), resource groups, an assignment group, a schema allowlist; row, time range and call budgets"],
+ ["Read and write","links are read-only by default, and Ether enforces this with a tool allowlist too. Writes need a separate write link and an approval per tool"],
+ ["Who may use it","effective access = the project's links ∩ the agent's tools ∩ the caller's rights. Automations use the project identity only"],
+ ["Leak rule","data fetched with one caller's rights does not go into a thread with a wider audience; it is marked private to that caller"],
+ ["Audit","every call: project, thread, caller, agent, link, tool, a hash of the arguments, rows, result. A principal per project shows the same in the vendor's audit"],
+]);
+cards("plugLife",[
+ ["An agent writes it","In a draft, an agent of the project writes the manifest, views, actions and templates as files in a repo folder, so Git history and PRs are the review path (as Copilot canvases do). People can edit the same files."],
+ ["Ether checks it","Schema check, views against the component catalog, a capability lint (no more than the actions use), egress, a bundle scan and CSP for frames."],
+ ["Test install","A test install in the draft with copied or fake data, small budgets and stubbed outside calls. The agent runs the actions against fixtures and takes screenshots of each view for the reviewer."],
+ ["Approve","Versions do not change after release and move draft → test → published. The request shows the manifest diff, the capability diff and the test report. In a project with many owners, the policy is N of M owners or a named approver. An agent can draft and test, never approve or widen grants."],
+ ["Update","A version that adds a capability, an egress domain or a storage change is a major version and needs approval again (Forge's rule). Other versions update automatically unless the install is locked to a version."],
+ ["Install, enable, share","A project installs a pinned version or follows a channel. Each member can turn a plugin off for themselves unless the project marks it required. Plugin editors are separate from install admins. Publish to a team or company catalog so other projects can install it."],
+]);
+$("footMap").innerHTML=row([
+ ["Agent run client: submit, poll, cancel, webhooks, questions (about 5k lines)","Ether runs, from the plugin's declared templates"],
+ ["Sign-in, app roles, Easy Auth","Ether identity; plugin roles map to project roles"],
+ ["GitHub and ADO connectors, repo discovery, clone credentials","the project's repos through Ether's gateway"],
+ ["Scheduler and pollers","plugin triggers, shown as automations"],
+ ["Apply: branch and draft PR as the engineer","the run's on-behalf-of owner mode and the gateway"],
+ ["Usage, audit, deploy, dashboard registration","Ether"],
+ ["The footing CLI (5.4k lines) and its distribution","none: engineers install the skill pack in their own harness"],
+ ["Agent definitions in the agents registry","personas declared in the plugin"],
+ ["Rule packs, rubrics, topics, skills, levels","a skill pack: one Agent Skill per rule, also installable in any harness"],
+ ["Facts, analyzers, rule engine, scoring","the scripts in the skills (sandbox jobs or run by the agent) and a declared scoring formula"],
+ ["Suggestions, proposals, ownership claims, team packs","plugin storage and actions"],
+ ["Understand and Improve pages","declarative plugin views"],
+]);
+
+/* nodes */
+$("spaceRun").innerHTML=row([
+ ["Personal workspace","your own nodes; a shared node (for example the team Mac mini) only if you opt in to it","any of those nodes, the shared node too; it is the natural standby, so your agents continue when your laptop closes","your own secrets; on a shared node its owner can read them, and the UI says so"],
+ ["Project (team mesh)","each node that a project member added to the project","any of those nodes","the project's secrets only; every member node can read them"],
+ ["Personal workspace (company)","cloud nodes; optional: your own laptop node, if the company allows it","cloud nodes only","your own tokens only, never agent credentials"],
+ ["Project (company)","cloud nodes","cloud nodes only","agent credentials (the Agent ID blueprint) stay on cloud nodes"],
+]);
+cards("meshTrust",[
+ ["Membership is signed","Each space has a membership log. A node joins only with a signature from a member device that may sign; changing the signers needs two of them, as in Tailscale's Tailnet Lock."],
+ ["Unknown keys are dropped","iroh proves the peer's key in the TLS handshake. Ether's after_handshake hook then drops any key that is not a member, before a protocol handler runs. Each Ether protocol has its own ALPN."],
+ ["A key per space","Each space has a key, wrapped to each member node's public key. When a node leaves, Ether rotates the key and re-wraps it. Secrets that the node saw must also be rotated at their source."],
+ ["The host owner has root","Nothing on Tim's laptop can hide a secret from Tim. So project secrets go only to project members' nodes, sandboxes get short-lived tickets tied to the session and epoch, and the gateway adds real credentials outside the sandbox."],
+ ["The owner controls the machine","Capacity, idle-only and \"give me my machine back\": the node stops new work, checkpoints its sessions and moves them, as BOINC lets owners do."],
+ ["A referee or no failover","A takeover needs a conditional write to the bucket (or to the always-on box). With no referee, each node keeps its own sessions and nothing moves. In a network split, only the side that reaches the referee takes over."],
+]);
+$("pairSteps").innerHTML=[
+ ["Install","Install the node. Run ether setup: an interactive terminal setup that talks to the node over a local socket. The same steps exist as flags for scripts and cloud images."],
+ ["Show","On the new computer, ether setup prints a QR code in the terminal and a short code."],
+ ["Scan","On a node you already have, or on the phone app, scan the QR code or type the code. SPAKE2 checks it, as magic-wormhole does."],
+ ["Compare","Both screens show the same confirmation code. You confirm it."],
+ ["Sign","A device that may sign adds the node to your membership log."],
+ ["Choose","Pick the spaces the node serves, its capacity, and whether it is shared."],
+ ["Coworker","For a coworker: a single-use, expiring invite to one project. The project owner compares a fingerprint and approves. The coworker joins that project only, never your other spaces."],
+].map(s=>"<li><b>"+esc(s[0])+"</b><span>"+esc(s[1])+"</span></li>").join("");
+$("osTable").innerHTML=row([
+ ["macOS (Apple silicon, 26+)","Apple Containerization: one small VM per container","Lima with the VZ driver (also Intel Macs)","your user (LaunchAgent); a LaunchDaemon on an always-on box"],
+ ["Windows","WSL containers (wslc, GA 2026-09)","a private WSL2 distro with containerd and gVisor","your user (logon task); a service on an always-on box"],
+ ["Linux","rootless Podman or Docker with gVisor","Firecracker or Kata where /dev/kvm exists","a systemd user unit, or a system unit"],
+ ["Cloud","Azure Container Apps Sandboxes","—","a container replica, capacity 0"],
+]);
+cards("connectCards",[
+ ["Ingress on every node","A Cloudflare tunnel accepts many connectors. Each node runs one with the same tunnel token from the vault, so no node has a special ingress role. Tailscale Services work the same way; in Azure, Container Apps ingress spreads over replicas."],
+ ["Ether always signs in","OIDC with Entra by default, any OIDC provider at home. Ether never trusts a request only because a proxy let it through."],
+ ["Check the outer layer","With Cloudflare Access, Ether validates the Cf-Access-Jwt-Assertion token, so a request that went around Access fails. Easy Auth headers are trusted only behind Container Apps ingress. With Front Door, Ether locks the origin to it."],
+ ["Webhooks on their own path","/hooks/* skips Access by a bypass rule, or uses its own hostname. Ether checks each vendor's signature there and rejects all other traffic."],
+ ["Setup without a web page","First setup is ether setup, a terminal UI, never an unauthenticated web page on localhost (Ollama had a DNS-rebinding CVE for exactly that). The CLI, the TUI and a later desktop app talk to the node over a Unix socket or a named pipe that only the node owner can open. The web app on the node always needs sign-in and checks Host and Origin."],
+ ["Desktop and phone","The desktop app (Tauri 2 around the web UI) keeps a list of connections: a cloud URL, a home mesh, this computer. A phone app can join over iroh (Swift and Kotlin bindings) and scans pairing codes."],
+]);
+$("clientTable").innerHTML=row([
+ ["Browser","the URL; the outer layer if any, then Ether's sign-in"],
+ ["CLI, TUI, desktop, phone","OIDC device code or PKCE against Ether; behind Cloudflare Access also an Access token; on the same computer, the node's Unix socket or named pipe"],
+ ["Scripts and CI","workload identity federation (GitHub OIDC, managed identity) exchanged for a short Ether token; static tokens only when necessary: scoped, with an end date, stored as a hash"],
+ ["Webhooks","/hooks/* with the vendor's signature"],
+ ["Nodes","never the public URL; iroh with enrolled keys"],
+ ["Laptop node in a company","dials out to the cloud nodes over iroh; it never leads, and it can relay the desktop app's traffic"],
+]);
+
+/* referee */
+$("refStore").innerHTML=row([
+ ["Referee","per space: leader, standby, epoch, log position, lease end; a few kB","a bucket with conditional writes (Azure Blob, S3, R2, B2, MinIO or Garage in your tailnet); or ether referee, a tiny mode of the same binary on an always-on box; or a file lock for one PC"],
+ ["Store","the database log and snapshots, session checkpoints, artifacts","any S3-compatible bucket, Azure Blob, a NAS in your tailnet, or a local folder for one PC; the same bucket as the referee if you like"],
+ ["Live copy","the standby's own copy of the log, streamed from the leader over iroh","always on; it is what makes a failover safe when the store is slow or far away"],
+]);
+$("standbySteps").innerHTML=[
+ ["Claim","The first member node that reaches the referee takes the lead of a space. The next one becomes its standby. Others are followers."],
+ ["Copy","The standby streams the log from the leader over iroh and stays current. A write that matters (a grant, an approval, a vault change) is acknowledged only when it is in two places: on the standby or in the store."],
+ ["Prefer","The referee keeps the best standby: newest log, then an always-on node, then your priority. A better node can ask to become the standby; the leader approves it when its copy is current."],
+ ["Fail over","When the leader's lease ends, only the standby may take it during a short grace window, with epoch + 1. After the window, any member with a current copy may try. This stops the false claims Drover saw."],
+ ["Laptop closes","When the OS reports sleep or shutdown, the node hands the lead to its standby (1 to 2 s) and checkpoints its sessions, which continue on the standby or another member with capacity."],
+ ["Replace","When the standby goes away, the leader names the next best member, which copies the log first."],
+ ["No standby","If no other member is on, the leader runs alone and the UI shows that the space has one copy. Writes that matter wait for the store. If the store is also off, they wait."],
+ ["No referee","If the referee cannot be reached, the leader stops writes when its lease ends. Sandboxes and the gateway continue. Nothing fails over, so nothing splits."],
+].map(x=>"<li><b>"+esc(x[0])+"</b><span>"+esc(x[1])+"</span></li>").join("");
+$("meshShapes").innerHTML=row([
+ ["Nodes","1 to 4 of your own computers","each member's laptop plus an optional always-on box","cloud replicas; laptops are clients (option: capacity for their owner's personal workspace)"],
+ ["Referee","a small bucket (cents a month), or ether referee on the always-on box","one bucket the team owns, or ether referee on the always-on box","an Azure Blob container"],
+ ["Store","the same bucket, or a NAS in your tailnet","the same bucket, or the team NAS","Azure Blob"],
+ ["Leader of a space","any of your nodes","any member node of that space; a personal space on its owner's nodes and on shared nodes the owner opted in to","any replica"],
+ ["Standby","your always-on box if it exists","the always-on box first, then the member with the newest copy","another replica"],
+ ["Failover","about 15 s","about 15 s while the referee is reachable","about 15 s; planned handover 1 to 2 s"],
+]);
+
+/* rules as skills */
+$("ruleKinds").innerHTML=row([
+ ["Script only","The plugin runs the skill's script as a sandbox job, with no model. Cheap and exact.","AGENTS.md exists; CODEOWNERS covers the repo; CI runs tests"],
+ ["Script and judgment","The agent runs the script for the facts, then grades the rest with the rubric.","build commands in AGENTS.md really work"],
+ ["Judgment only","The agent reads the files and grades them with the rubric in SKILL.md.","AGENTS.md explains the architecture well"],
+ ["Fix skill","A paired skill that drafts the change; the run opens a draft PR as the engineer.","write a first AGENTS.md"],
+]);
+cards("ruleSkills",[
+ ["One result schema for all rules","Every rule skill ends with the same result: rule id and version, status (pass, fail, warn, not applicable), a score per criterion, evidence as file, line and quote, and suggestions. The plugin stores and shows results with no code per rule."],
+ ["The dispatch is one prompt","A run is \"use the skill footing/agents-md on this repo at this commit, and return the result\". The prompt is the same for every rule; only the skill name and the repo change."],
+ ["Ether checks that the skill ran","Ether sees every tool call in the step log. The run is accepted only if the agent loaded that skill version, ran its script (with its exit code), and returned a result that fits the schema."],
+ ["Trust, then verify","Ether runs a script-only part again by itself and compares. Each quote in the evidence must exist in the repo at that commit. Results are cached by commit and skill version hash."],
+ ["Each skill has tests","A skill ships test cases: small fixture repos with the expected result. A new skill version, or a new judge model, runs them first, and the plugin shows how much the results agree."],
+ ["Scores are declared","Levels and weights live in the pack file, so the roll-up for a repo, a team or the company is a declared formula, not plugin code."],
+]);
+
+/* sessions */
+{
+let m='';
+const X=i=>150+i*80;
+m+=tx(20,70,'MacBook','t')+tx(20,88,'epoch 3','s');
+m+=tx(20,210,'Linux node','t')+tx(20,228,'epoch 4','s');
+m+=tx(20,330,'Leader','t')+tx(20,348,'session log','s');
+for(let i=1;i<=8;i++){const done=i<8;m+=`<rect x="${X(i-1)}" y="52" width="66" height="40" rx="7" class="${done?'bb':'dash'}"/>`+tx(X(i-1)+33,77,'step '+i,'s','middle');if(done)m+=`<line x1="${X(i-1)+33}" y1="92" x2="${X(i-1)+33}" y2="308" class="ln" style="stroke-dasharray:2 4"/>`;}
+m+=`<rect x="${X(0)}" y="310" width="${X(6)+66-X(0)}" height="40" rx="7" class="ba"/>`+tx(X(0)+12,335,'committed: steps 1–7 (transcript + workspace commit)','s');
+m+=tx(X(7)+33,118,'lid closes','s','middle')+tx(X(7)+33,134,'not committed','s','middle');
+m+=`<rect x="${X(8)-10}" y="140" width="210" height="44" rx="7" class="bx"/>`+tx(X(8),160,'lease expires (30 s)','s')+tx(X(8),176,'leader: epoch 4 → Linux node','s');
+for(let i=8;i<=12;i++){m+=`<rect x="${X(i-1)+90}" y="192" width="66" height="40" rx="7" class="bv"/>`+tx(X(i-1)+123,217,'step '+i,'s','middle');}
+m+=`<rect x="${X(11)+90}" y="310" width="150" height="40" rx="7" class="ba"/>`+tx(X(11)+100,335,'steps 8–12','s');
+m+=`<path d="M${X(7)+33} 92 V100 H${X(8)+80} V${18} H1180" class="la" style="stroke-dasharray:6 4"/>`;
+m+=tx(1180,40,'MacBook wakes: commits step 8 with epoch 3 → refused; stops, drops step 8','s','end');
+$('movefig').innerHTML=m;
+}
+$('stepparts').innerHTML=row([
+ ['Transcript','each model request (the gateway sees it); with a durable harness, also each tool intent','the leader\'s step log; the gateway keeps each answer by a hash of its request','the harness resumes from it; a repeated request gets the stored answer'],
+ ['Harness session files','with each step','a copy in the bucket (Pi JSONL, OpenCode SQLite, Codex rollout)','restored before the harness starts with its own resume'],
+ ['Source files','after each tool call that can change files','content-addressed packs and trees, as in a shadow Git repo (Cline does this per tool call); edit tools give their paths, bash steps are found from the overlay upper folder','the new node writes that tree'],
+ ['Kept files','with the source files','ignored files that the environment marks as kept (secrets sealed)','restored with the tree'],
+ ['Derived files','when they change (a new lock file, an install step)','a layer keyed by the lock file, the package manager, the runtime and the os/arch, shared by all sessions; a second session with the same lock file uploads nothing','from the node cache or mounted lazily; rebuilt only if the layer is missing; the agent\'s commands are never replayed'],
+ ['Service data','when the session parks, if the environment asks for it','a volume archive in the bucket','services start again, empty or from the archive'],
+ ['Running processes','never','—','not moved: the agent starts dev servers and watchers again'],
+]);
+cards('resumeRules',[
+ ['Unknown outcomes are said, not guessed','A tool call that started but has no committed result is reported to the model as "interrupted, outcome unknown". Ether never runs it again unless the tool is marked safe to replay (read a file, list, search). This is Sand\'s rule, and pi-durable\'s too.'],
+ ['Model calls are retried','A model request cut off by the move is sent again from the new node, through the same inference layer.'],
+ ['Side effects carry keys','Writes to the outside world through the gateway (a push, a PR comment, a work item change) carry an idempotency key from the step, so a repeat is a no-op.'],
+ ['Crash loops stop','A session that fails to resume a few times in a row (default 3) stops and goes to the inbox with the error.'],
+ ['The fence is in the write','Every commit and every gateway call carries the session epoch. The leader and the gateway refuse an old epoch, so a node that wakes up cannot push, comment or spend.'],
+ ['Planned stops hand over','On a lid close, a sleep signal, a reboot or an update, the node finishes the current step, commits, and releases the lease. The new node starts in seconds, with nothing lost.'],
+]);
+cards('durLayers',[
+ ['1. The step log is the contract','At each model request Ether commits one step: the request, the answer, a file snapshot and the harness session files, with the session epoch. It works for any harness and moves across every node. An IBM study (arXiv 2612.00477) found that a conversation snapshot with the tool results recovers with no loss at every crash point.'],
+ ['2. The harness resumes itself','Resume restores the files and the session files, then runs the harness\'s own resume (pi --session, codex resume, ACP session/load). Pi writes each message to its file before its tools run, so its file is current at each request. For a harness that buffers (Codex), the gateway\'s copy of the transcript is the source of truth.'],
+ ['3. The gateway keeps the answers','The gateway stores each answer by a hash of its request. When the resumed harness sends the same request again, the gateway returns the stored answer, so a step is not paid twice. It also rebuilds full requests from delta requests (OpenAI WebSocket mode) and keeps compaction blocks.'],
+ ['4. A durable harness plugs in','A harness with built-in durability writes through the same log: pi-durable with an Ether storage commits each tool intent too, and refuses work when the epoch is old. The same harness runs alone with local storage, so durability is a feature of the harness, not of Ether.'],
+ ['5. Tools go through the shim where cheap','In Pi, OMP and OpenCode the bash and edit tools are replaced by ones that call ether-shim. Ether then sees each intent before the effect, cuts a step inside a long answer, and adds idempotency keys to outside writes.'],
+ ['6. Snapshots only make it faster','An ACA sandbox can park in memory, and a Mac can keep a session through sleep. Each such snapshot sits on top of a committed step, so its loss costs only time.'],
+]);
+$('durableWays').innerHTML=row([
+ ['A. A durable harness (pi-durable)','The harness commits each model response and each tool intent before it continues. Ether gives it a storage that checks the epoch in every commit, and the files through its env hook.','each model call and each tool call','yes','yes: local SQLite, a durapi-style CLI','a track: the best rules (replay policy, retries, parks), but the API is experimental and changes most releases; pin a version'],
+ ['B. A durability plugin (Pi or OMP extension)','The extension mirrors each message and tool intent to remote storage before it runs (Pi and OMP await tool_call and message_end), and repairs open calls on start.','each message','yes','yes','only "mirror and repair": no harness lets a plugin own its persistence, and Pi already resumes per message'],
+ ['C. Ether step log','The gateway sees each model request: the tools of the last answer are done. Ether saves the request, the answer, a file snapshot and the harness session files. Resume restores them and runs the harness\'s own resume.','each model request (one tool round)','yes','no','the base: works for any harness, KB to MB per step'],
+ ['C+. Tool interception','Pi, OMP and OpenCode let a tool replace a built-in, so bash and edit go through ether-shim; Claude Code and Codex hooks can see and block a call.','each tool call','yes','no','an add-on: intent before an effect, idempotency keys, cuts inside a long answer'],
+ ['D. Memory snapshot','gVisor, Firecracker, ACA memory suspend, Apple VM save state: the whole VM with its processes.','minutes (1–4 GiB; 6–14 min on a home uplink)','no','—','speed only: Azure parks and Mac sleep; never needed for correctness'],
+ ['E. A durable engine (Temporal, Restate, DBOS, Inngest)','The loop is written as workflow code, and the engine replays it.','each step','yes','—','no: the agent loop must be written again in its model, and it needs its own server'],
+ ['F. A fork of Pi\'s agent loop','Our own loop (about 950 lines) with commits at its awaited seams.','each step','yes','yes','no: pi-durable already holds the hard parts (tool intent, replay rules, recovery)'],
+]);
+cards('schedCards',[
+ ['Slots','Each node reports its capacity: session slots, CPU, memory, disk, and labels (os, arch, gpu, region, owner). The owner of a laptop can set "at most 1 session" or "only when on power".'],
+ ['A queue in the leader','Sessions wait in the leader\'s SQLite queue. The dispatcher places each one on a node with a free slot and the right labels, and prefers a node that already has the image and a Git cache.'],
+ ['A slot is held for a turn','The session holds its slot while its turn runs. When the turn ends, the sandbox stays warm for a few minutes for the next prompt, then parks: commit, stop, free the slot. The next prompt can run anywhere.'],
+ ['No Nomad, no Kubernetes','A lease per session and a slot count per node are enough for tens of sessions on home computers. In Azure the same dispatcher uses ACA Sandboxes pools as a node with many slots.'],
+]);
+{
+let n='';
+const bx=(x,y,w,h,cl,t,sub)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="9" class="${cl}"/>`+tx(x+12,y+21,t,'t')+(sub?tx(x+12,y+38,sub,'s'):'');
+n+=`<rect x="20" y="20" width="470" height="360" rx="12" class="dash"/>`+tx(36,44,'MacBook (owner of the session)','t');
+n+=bx(40,60,430,130,'bv','Agent sandbox','sees one network');
+['psql -h postgres  ·  https://azurite.demo.ether.internal','DNS stub: each service → a virtual IP','user-space network stack catches the connection','trusts the session CA'].forEach((l,i)=>n+=tx(52,118+i*18,l,i?'s':'m'));
+n+=bx(40,210,200,70,'bx','Docker broker','policy, placement');
+n+=bx(270,210,200,70,'bx','Node agent','iroh endpoint');
+n+=bx(40,300,430,60,'bx','Local engine','containers placed here (for example a web app)');
+n+=`<line x1="140" y1="190" x2="140" y2="208" class="ln" marker-end="url(#dn)"/><line x1="370" y1="190" x2="370" y2="208" class="ln" marker-end="url(#dn)"/>`+tx(150,203,'DOCKER_HOST','s')+tx(380,203,'service streams','s');
+n+=`<rect x="700" y="20" width="480" height="360" rx="12" class="dash"/>`+tx(716,44,'Linux node at home','t');
+n+=bx(720,60,440,70,'bx','Node agent','dials the container on its local bridge');
+n+=bx(720,160,210,90,'bb','postgres','volume stays on this node');
+n+=bx(950,160,210,90,'bb','azurite','TLS by the session CA');
+n+=bx(720,280,440,70,'bx','Engine','exec, logs, cp, wait from the broker');
+n+=`<line x1="470" y1="245" x2="718" y2="95" class="lv" marker-end="url(#dn)"/>`+tx(595,150,'iroh: ALPN ether-svc/1','s','middle')+tx(595,166,'service + port in the header','s','middle');
+n+=`<line x1="240" y1="260" x2="718" y2="315" class="lv" style="stroke-dasharray:6 4" marker-end="url(#dn)"/>`+tx(470,302,'Docker API calls for that node','s','middle');
+n+=`<line x1="830" y1="130" x2="830" y2="158" class="ln" marker-end="url(#dn)"/><line x1="1050" y1="130" x2="1050" y2="158" class="ln" marker-end="url(#dn)"/>`;
+$('netfig').innerHTML=n;
+}
+cards('netCards',[
+ ['Place a stack together first','By default all services of one Compose project go to one node: the session\'s node, or another node with room. Then their own Docker network just works, as in Testcontainers Cloud. A stack is split only when no node can hold it.'],
+ ['When a stack is split','Services that talk to each other a lot stay together. A container that must reach a service on another node gets a small proxy in its network on its node, which carries the connection over iroh. This is the hardest part, and no existing tool does it; build it after the single-node case.'],
+ ['Services outlive a move','If the session moves from the MacBook to the Linux node, a Postgres on a third node keeps running and keeps its data. Only services on the node that went away start again, from their volume archive if there is one.'],
+ ['Bind mounts become copies','A workspace bind works only when the container runs on the session\'s node. On another node the broker copies the files into a named volume when the container starts, as Testcontainers Cloud does. A named volume pins its service to its node.'],
+ ['HTTPS that the agent trusts','Each session has its own CA with name constraints, like Sand and Kiri: it can sign only names under ether.internal. A router terminates TLS. Ether puts the CA into the system bundle and sets NODE_EXTRA_CA_CERTS, REQUESTS_CA_BUNDLE, SSL_CERT_FILE and a Java trust store. Let\'s Encrypt only for a public share link.'],
+ ['Ports look normal','docker ps and inspect show normal port bindings, and a forwarder inside the sandbox listens on localhost, as in Sand. Testcontainers works; host networking is never offered.'],
+]);
+
+/* acts-as table */
+const A=[
+ ['A quick thread in your history','you, through your assistant','you','you','you'],
+ ['A project thread','the agent chosen for the thread (one of the project\'s agents)','each person who writes','project members, the agent\'s sponsors','the agent\'s budget (rolls up to its team)'],
+ ['A side thread in a project, "as me"','you','you','you (shareable as a read-only link)','you'],
+ ['A direct chat with an agent (no project)','that agent, with all of its own access','you','you and the agent\'s sponsors (private but kept)','the agent\'s budget'],
+ ['A project automation (event, schedule)','the agent named in the automation','system:automation, plus who made it','project members','the agent\'s budget'],
+ ['A personal automation','you, through your assistant','system:automation','you','you'],
+ ['@agent in Teams or Slack','that agent','the person who mentioned it (must be allowed to call it)','the channel and the project','the agent\'s budget'],
+ ['REST call with a person token','you, or an agent if you name a project and an agent','you','as above','as above'],
+ ['REST call with a service token','an agent that lists this service','service:<appId>','project members','the agent\'s budget'],
+ ['A child agent (delegate)','the same owner as its parent','the parent session','as the parent','as the parent'],
+];
+$('actas').innerHTML=A.map(r=>'<tr>'+r.map((c,i)=>`<td>${i?esc(c):'<b>'+esc(c)+'</b>'}</td>`).join('')+'</tr>').join('');
+
+/* creds */
+const K=[
+ ['Model inference','your profile: your Copilot login, your own API key, or the company endpoint on your behalf','the agent\'s own key or AI Gateway subscription (Foundry, Azure AI Gateway), so cost shows per agent'],
+ ['Git (push, fetch)','your GitHub OAuth; ADO through on-behalf-of (your own seat)','its GitHub App installation token, limited per session (read: all repos it can read; write: the project\'s repos, or all its repos in a direct chat); ADO as its agent identity (one Basic seat per agent in a work org)'],
+ ['GitHub API, other MCP tools','your connections','its connections; approvals stay with people'],
+ ['Azure, Graph, ADO APIs','on-behalf-of through the assistant identity','its agent identity (app-only) or its agent user'],
+ ['Teams, mail','not used; a personal assistant does not post as you by default','its agent user (Graph has no app permission to post a channel message)'],
+ ['Package feeds','your login, or a shared read credential marked shared','the deployment\'s managed identity'],
+ ['The ether MCP (platform tools)','your rights in your space and projects','its project, its persona\'s tools'],
+];
+$('creds').innerHTML=K.map(r=>'<tr>'+r.map((c,i)=>`<td>${i?esc(c):'<b>'+esc(c)+'</b>'}</td>`).join('')+'</tr>').join('');
+
+/* narrow */
+const N=[['Deployment','repo and host lists, protected branches, allowed providers',100],['Identity','your own rights, or the agent\'s identity and connections: this sets read access',90],['Project (when the session starts in one)','write only to the project\'s repos; its environments and budget',80],['Persona','its tools, Git level, network rules',68],['Session or run','the input: one repo, a time limit, a turn limit',56]];
+$('narrow').innerHTML=N.map(n=>`<div style="margin:8px 0"><b>${esc(n[0])}</b> <span style="color:var(--mute)">${esc(n[1])}</span><div class="bar" style="width:${n[2]}%"></div></div>`).join('');
+
+/* sockets */
+const S=[
+ ['Harness socket','start, prompt, interrupt, stream events, export and resume the transcript. Use the Agent Client Protocol where the harness has it; else wrap its JSON stream (Claude Code, Codex, Copilot CLI, OMP). The UI renders Ether events only.'],
+ ['Compute driver','create, start, stop, delete, exec, pty, files, ports, egress rules. Drivers: docker (OCI), docker-sandboxes (microVM), azure-sandboxes. A node driver runs in each node; a cloud pool driver runs on the leader.'],
+ ['Model provider','A backend of the inference layer: a personal login (Copilot), an API key, an endpoint (Foundry, Microsoft AI Gateway, LiteLLM, OpenRouter, Bedrock, Ollama), or pass-through to an enterprise gateway. The sandbox sees one endpoint in Anthropic, OpenAI chat and Responses shapes.'],
+ ['Channel connector','Teams, Slack, GitHub, mail. In: an authenticated event becomes a message in a thread. Out: progress, results and approval cards. The connector keeps delivery state only, never a second transcript.'],
+];
+$('sockets').innerHTML=S.map(s=>`<div class="card"><h4>${esc(s[0])}</h4><p>${esc(s[1])}</p></div>`).join('');
+
+/* life */
+const F=[
+ ['Request','A person, automation, channel or API asks for a thread or a run. The server resolves who it acts as and the effective policy.'],
+ ['Place','The dispatcher picks a node or pool with a free slot and the right labels, gives it the session lease with a new epoch, and sends the sandbox spec over iroh.'],
+ ['Create','The driver starts the sandbox from the environment\'s image digest, with egress rules and a session ticket outside it.'],
+ ['Prepare','ether-shim clones repos through the gateway, writes the MCP and model settings (placeholders), and restores a checkpoint if there is one.'],
+ ['Run','The harness adapter starts the harness. Each step is committed to the leader with the epoch; events stream up; prompts, interrupts and answers stream down. The shim spools if the link drops.'],
+ ['Park','When the turn ends and no prompt comes for a few minutes, the shim commits, the driver stops the sandbox and the slot is free. The next prompt can start it on any node.'],
+ ['Ask','A question or approval goes to the inbox of the right person, or to the parent agent. The session waits; the deadline pauses.'],
+ ['End','Outputs are checked against the schema. The server keeps the transcript and a Git bundle, then the driver deletes the sandbox. Webhooks fire.'],
+];
+$('life').innerHTML=F.map(f=>`<li><b>${esc(f[0])}</b><span>${esc(f[1])}</span></li>`).join('');
+
+/* egress */
+let eg='';
+const eb=[[20,'Sandbox','harness calls api.github.com,','models URL, MCP URL','bv'],[300,'Egress layer','adds the session ticket;','other hosts: allow or deny','ba'],[580,'Gateway','checks the policy, swaps the','ticket for the owner\'s credential','bb'],[880,'Real host','model provider, Git host,','MCP upstream, feed','bx']];
+eg+=eb.map(b=>`<rect x="${b[0]}" y="60" width="240" height="110" rx="10" class="${b[4]}"/>${tx(b[0]+16,90,b[1],'t')}${tx(b[0]+16,116,b[2],'s')}${tx(b[0]+16,134,b[3],'s')}`).join('');
+eg+=[260,540,820].map((x,i)=>`<line x1="${x}" y1="115" x2="${x+38}" y2="115" class="${['lv','la','lb'][i]}" marker-end="url(#d)"/>`).join('');
+eg+=tx(20,204,'The sandbox holds a placeholder token and the egress CA, never a credential.','s');
+eg+=tx(20,228,'The egress layer is a proxy container per sandbox on a node, the proxy of Docker Sandboxes, or the Azure egress policy.','s');
+eg+=tx(20,252,'The gateway records owner, actor, session, run, route and outcome, and the usage (tokens and cost) by owner.','s');
+$('egress').innerHTML=eg;
+
+/* flavors */
+const V=[
+ ['Daemon','one ether node on your PC','ether on each computer (yours, or each team member\'s), each with its capacity','3 Container App replicas of the same image, capacity 0'],
+ ['Leader','always this PC (a local file lock)','per space: any member node, by a lease on the bucket','any replica, by an Azure Blob lease; laptops never lead'],
+ ['Store','SQLite + log to a local folder','SQLite + log to a bucket (R2, Azure Blob, MinIO)','SQLite + log to Azure Blob'],
+ ['If a computer turns off','—','a standby leads in about 15 s; sandboxes on other nodes continue','a replica leads in about 15 s'],
+ ['Blobs (checkpoints, artifacts)','local folder','local folder or any S3-compatible store','Azure Blob'],
+ ['Vault seal key','key file or OS keychain','key file, backed up','Key Vault'],
+ ['Agents','the assistant (needs Entra for Agent ID)','usually only the assistant; team agents are optional','one agent per team, plus the assistant'],
+ ['People sign in','local owner account, or Entra','Entra (your personal tenant) or any OIDC','Entra'],
+ ['Agent identities','none without Entra (work runs as you); Agent ID if Entra is on','Entra Agent ID; blueprint credential is a certificate','Entra Agent ID; blueprint credential is the managed identity'],
+ ['Compute','the same PC: Docker or Docker Sandboxes','any node, placed by label','Azure Container Apps Sandboxes pools by region; optional: a laptop node gives capacity to its owner\'s personal workspace'],
+ ['Reach it','localhost','any node: Tailscale Service or a tunnel connector on each','Container Apps ingress to any replica'],
+ ['Cost','your subscriptions only','your subscriptions + electricity','your subscriptions + Azure compute'],
+];
+$('flavors').innerHTML=V.map(r=>'<tr>'+r.map((c,i)=>`<td>${i?esc(c):'<b>'+esc(c)+'</b>'}</td>`).join('')+'</tr>').join('');
+
+/* screen */
+let sc='';
+sc+=`<rect x="0" y="0" width="1200" height="470" rx="12" class="bx"/>`;
+sc+=`<rect x="0" y="0" width="220" height="470" rx="12" style="fill:var(--panel)" stroke="var(--line)"/>`;
+sc+=[['⌘K  Ask or start…',0],['Inbox  3',1],['History',0],['Projects',2],['  checkout-api',0],['  docs-site',0],['Agents',2],['  payments',0],['  docs',0]].map((r,i)=>tx(20,40+i*34,r[0],r[1]===2?'s':r[1]?'t':'')).join('');
+sc+=`<rect x="236" y="16" width="600" height="40" rx="8" style="fill:var(--panel)"/>${tx(250,41,'Fix flaky retry in order sync','t')}${tx(520,41,'acts as payments · reviewer persona','s')}`;
+const msgs=[['Dana','Can payments look at the order sync retries? They fail at night.',0],['payments','Found it: the backoff resets on each restart. Draft PR #212 opened.',1],['Sam','Keep the max at 5. Also add a test for the restart case.',0],['payments','Done. Test added; CI green. PR #212 is ready for review in GitHub.',1]];
+sc+=msgs.map((m,i)=>`<rect x="${m[2]?280:236}" y="${74+i*82}" width="556" height="68" rx="9" class="${m[2]?'bb':'bx'}" style="${m[2]?'':'fill:var(--panel)'}"/>${tx((m[2]?296:252),98+i*82,m[0],'t')}${tx((m[2]?296:252),118+i*82,m[1],'s')}`).join('');
+sc+=`<rect x="236" y="410" width="600" height="44" rx="9" style="fill:var(--panel)" stroke="var(--line)"/>${tx(252,437,'Message payments…  (Sam is driving)','s')}`;
+sc+=`<rect x="852" y="16" width="332" height="438" rx="10" style="fill:var(--panel)" stroke="var(--line)"/>${tx(868,42,'Live','t')}`;
+sc+=[['Status','waiting on review in GitHub'],['Sandbox','node mac-mini-2 · env node22'],['Changes','src/sync/retry.ts  +18 −6'],['','test/retry.test.ts  +41'],['Terminal','$ bun test  42 pass'],['Preview','port 3000 (sign-in)'],['Usage','58k tokens · project bill']].map((r,i)=>`${tx(868,74+i*30,r[0],'t')}${tx(960,74+i*30,r[1],'m')}`).join('');
+sc+=`<rect x="868" y="300" width="300" height="140" rx="8" class="bv"/>${tx(884,326,'Inbox card','t')}${tx(884,350,'PR #212 is ready for review.','s')}${tx(884,370,'Review and merge happen in GitHub.','s')}<rect x="884" y="390" width="90" height="34" rx="6" class="bb"/>${tx(898,412,'Open PR','t')}<rect x="984" y="390" width="90" height="34" rx="6" class="bx"/>${tx(1004,412,'Later','')}`;
+$('screen').innerHTML=sc;
+
+/* ux cards */
+const U=[
+ ['Quick','⌘K from anywhere, type, go. The thread goes to History. Pick a persona or environment only if you want to.'],
+ ['Focused','A project has Overview, Threads, Work, Agents, Automations, Settings. Assign a work item to an agent, and its thread appears on the card.'],
+ ['Delegate','An agent splits work into child threads with a persona each. The parent shows a thread map; children report back typed outputs.'],
+ ['Channels','A Teams or Slack thread is a mirror of an Ether thread: same messages, same authors, same approvals as cards.'],
+ ['Automations','When an event happens (issue labelled, PR opened, schedule, webhook, work item moved), start a run with an agent, a persona and an input.'],
+ ['API','POST a run with agent, persona, input and an output schema. Get a webhook and the typed result. The web uses the same API.'],
+];
+$('ux').innerHTML=U.map(u=>`<div class="card"><h4>${esc(u[0])}</h4><p>${esc(u[1])}</p></div>`).join('');
+
+/* core loop */
+$("loopSteps").innerHTML=[
+ ["Intake","A work item arrives: assigned in GitHub Issues or ADO Boards, a thread, a Teams message, or an automation. In a work org the tracker is the source of truth and Ether mirrors and links its items; native items are for solo and home use."],
+ ["Start","Ether starts a run in the project with a team agent and a persona. The work item links to the thread, so everyone sees who works on it and as whom."],
+ ["Pull request","The agent pushes a branch and opens a draft PR as the agent. The work item moves to In review."],
+ ["Feedback","CI results, review comments, requested changes and merge conflicts are events on the same run. The agent continues in the same thread, on the same branch."],
+ ["Review","People review and approve in the Git host. The Ether inbox card links there; it does not ask for a merge."],
+ ["Done","When the PR merges or closes, the work item and the thread close. The report counts it."],
+].map(x=>"<li><b>"+esc(x[0])+"</b><span>"+esc(x[1])+"</span></li>").join("");
+cards("loopCards",[
+ ["Artifacts, not only messages","Specs, plans, mockups and data answers are typed, versioned artifacts on a thread or a work item. Share one artifact to a project without moving the whole private thread."],
+ ["Agents report","A report per project and per agent each week: runs, PRs opened, merged and reverted, cost per merged PR, failed sessions, budget burn and forecast. It uses the audit and usage records that already exist."],
+ ["Quality bench","Each project keeps a bench: past issues with known fixes. A change of model alias, persona, harness or skill runs the bench first and shows how results changed. The harness is chosen by this bench, not by its seams."],
+ ["Memory and search","Project memory is editable artifacts (facts, conventions, decisions) that agents read and people can change. Full-text search covers threads, artifacts and work items that you can see."],
+ ["Notifications","Rules per person: inbox, Teams card, daily digest. Questions and approvals from agents go to the caller first."],
+ ["Retention","A policy per space: transcripts N days, step logs until the session ends plus N days, deletion when a person leaves, audit export, and a residency setting for the store and the relay."],
+ ["Failures have screens","Writes paused, session moved, budget stopped, agent suspended, caller refused, crash loop: each has a message and a next action, in the web and in Teams."],
+ ["First run","Solo: connect one repo and finish one real task in the first session. Work group: import Orchestra projects and Agent Plane agents, with a dated period when both run."],
+ ["Delegation limits","Child threads get a budget share, a maximum depth and a branch rule. A child that asks a question while its parent is parked goes to the parent's caller."],
+]);
+
+/* milestones */
+const M=[
+ ['V1 Team agent ships PRs','One node (a cloud replica or a Mac mini), Rust daemon. Entra sign-in; projects with members; work items mirrored from GitHub Issues or ADO Boards; a team agent per team (GitHub App and ADO identity; Agent ID behind an identity adapter with a plain app-registration fallback); personas; multiplayer threads; the core loop; inbox and Teams cards; inference gateway with profiles, aliases, budgets and suspend; one harness chosen by the bench; turn-end checkpoints and native resume; audit and the agents report. Channels: web, GitHub or ADO, Teams.'],
+ ['V2 Personal and plugins','The personal workspace with the assistant; delegated background work; automations; plugins v1 (skill packs, run templates, triggers, a result store, declarative views): Footing and a security audit first; Slack; artifacts and project memory.'],
+ ['V3 Nodes and mesh','More nodes with capacity, pairing and membership, the referee and the store, leader and standby per space, laptop handover, team mesh.'],
+ ['Later, each with a trigger','Per-step durability (when data shows lost turns matter), frame views, WASM, service links and metric provenance, in-app plugin authoring and approvals, email, A2A and MCP endpoints, Linear, personal-login backends, desktop and phone apps.'],
+ ['Older plan, kept for reference','The milestones below are the order before the review.'],
+ ['M0 Local core','Server, web client, SQLite, local owner sign-in. Personal threads with one harness on a local Docker node. Inference layer with a Copilot login, API keys and one generic endpoint; model aliases. Checkpoints and restore.'],
+ ['M1 Projects','Projects, members, work items, inbox, the ether MCP tools, move with history, Entra sign-in. Multiplayer threads (authors, presence, one driver).'],
+ ['M2 Agents','Entra Agent ID blueprint and agent identities, GitHub App per agent, agent controls and budgets, personas, environments in admin, typed runs API, webhooks.'],
+ ['M3 Reach','More harness adapters, automations, the channel layer (thread links, channel identities, renderers), Slack and Teams connectors, the edge relay, agent users, more nodes with slots and labels, sessions that move between nodes, a standby that takes over.'],
+ ['M3b Session networks','The Docker broker from Sand, the session CA and HTTPS names. Stacks split over nodes are cut: one stack, one node.'],
+ ['M4 Plugins','Manifest, declarative views from the component catalog, actions, runs from templates, triggers, plugin storage, context for agents, test installs and approvals. Footing as the first plugin; then frame views, service links and metric provenance.'],
+ ['M4 Cloud','Azure Container Apps Sandboxes pools by region, Foundry and AI Gateway providers, email, A2A and MCP endpoints for each agent, Azure Blob lease and Key Vault adapters, budgets.'],
+];
+$('miles').innerHTML=M.map(m=>`<li><b>${esc(m[0])}</b><span>${esc(m[1])}</span></li>`).join('');
+
+/* decisions */
+const D=[
+ ['V1 scope?','Decided after the review: V1 is "a team agent ships PRs" on one node; personal space and plugins v1 next; nodes and mesh after that; the rest waits for a trigger.','Owner, 2026-12-18. The daily loop first; distributed parts when users need them.'],
+ ['Daemon language?','Decided: Rust.','Owner, 2026-12-18: iroh-native and light.'],
+ ['Agent credentials on personal computers?','No in a work org: ADR 0006 is kept. Team agent credentials stay on managed compute; a personal or shared node runs only its members\' own and assistant sessions. Session tickets are bound to the node key, so a copied ticket fails on another host.','The blueprint can mint a token for every agent.'],
+ ['Work items?','Work orgs: GitHub Issues or ADO Boards is the source of truth, and Ether mirrors and links. Solo and home: native items.','A second board is not acceptable for teams that plan in ADO.'],
+ ['Agent ID?','Behind an identity adapter, with a plain fallback (an app registration or managed identity per agent, a GitHub App per agent). Run the tenant tests before V1 identity is fixed; record licensing per feature.','Licensing and preview risk must not block V1.'],
+ ['Store engine in Azure?','Open: sqliteless over Hrana (the platform\'s current store) or the embedded store with the bucket referee. Decide before V1.','The platform moved off per-product Litestream handoff; Ether must not repeat that work without a reason.'],
+
+ ['Shared node in a personal space?','Yes. Opting in to a shared node makes it a full member of your personal space: it can run, lead and be the standby. One opt-in, not separate levels, because a node that runs your sessions already sees your files and tokens. The UI says that the node owner can read them.','Owner, 2026-12-18: with one laptop, a shared always-on node keeps personal agents working while the laptop is closed.'],
+ ['Referee and store?','Two settings that can point at the same bucket: the referee (small records, conditional writes; a bucket or ether referee on an always-on box) and the store (log, checkpoints, artifacts; any S3-compatible bucket, Azure Blob, a NAS, a local folder).','Owner, 2026-12-18: something in the cloud must resolve the leader; Drover needed a small registry too.'],
+ ['Standby?','Each space has a leader and a named standby that keeps a live copy over iroh. Writes that matter need two copies. Only the standby may take over during a grace window.','Drover\'s leader + backup, with a copy so a failover never needs the lost computer.'],
+
+ ['First setup?','ether setup: an interactive terminal UI (with flags for scripts and cloud images) over the node\'s local socket or named pipe. No setup web page on localhost. A desktop app later uses the same socket.','No HTTP endpoint without sign-in, so no DNS rebinding or cross-site risk; works over SSH on a headless box.'],
+ ['Node types?','One. Every node serves and can lead its spaces; sandbox capacity is a number (0 = serve only). No server or worker roles.','Owner, 2026-12-18. Trust comes from space membership, not from a label.'],
+ ['Team mesh referee?','A cheap bucket per deployment (R2 or Azure Blob), or the always-on box. Without a referee, sessions stay where they are and nothing fails over.','No single writer is safe without a referee or a majority; laptops are mostly off.'],
+ ['Node membership?','A signed membership log per space; pairing by QR or a short code (SPAKE2); iroh after_handshake drops unknown keys; space keys wrapped per node and rotated on removal.','An endpoint ID is an address, not a permission.'],
+ ['Laptops in a company?','Clients by default. Option, off by default: a laptop node gives capacity to its owner\'s personal workspace only, never leads, holds no agent credentials.','Saves cloud spend for personal work without moving trust to laptops.'],
+ ['Desktop app?','A client with a list of connections (cloud URL, home mesh, this computer); Tauri 2 around the web UI first. It finds a local node if one exists and does not need one.','Same UI code as the web; OpenCode 2.x uses the same split.'],
+ ['Ingress?','Not chosen by Ether. Every node serves HTTPS; Ether always signs people in; it validates Cloudflare Access and Easy Auth tokens when configured.','Home, company and Azure deploy differently.'],
+
+ ['Footing rules?','Each rule is an Agent Skill with optional scripts and one shared result schema; a rule pack is a skill pack that the plugin uses and engineers install in any harness. No custom CLI.','Simpler plugin, one way to run a rule, and teams get the checks in their own tools.'],
+
+ ['Plugin UI?','Declarative views from Ether\'s component catalog first; a sandboxed frame on its own origin (MCP Apps compatible) as the fallback.','Same look, schema validation, easy for agents; frames for the rest.'],
+ ['Plugin code?','No plugin code first; deterministic work runs as sandbox jobs; WASM in the server only if needed.','Footing needs code for its rule engine; agents and dashboards do not.'],
+ ['Plugin approval?','Major version = new capability, egress or storage change = approval again (N of M owners or a named approver); others update unless locked. Agents never approve.','The Forge rule stops quiet widening of grants.'],
+ ['Service link credentials?','A project identity per link by default; on behalf of the caller as an opt-in per link; read-only unless a separate write link.','Automations need a project identity; per-person rights where the vendor has them.'],
+
+ ['Where does durability live?','V1: turn-end checkpoints, the harness\'s native resume, and an "interrupted, outcome unknown" note; agent work runs on always-on compute. Target, when data shows that lost turns matter, in layers: Ether\'s step log at the gateway and the shim is the base, for any harness; a durable harness (pi-durable with an Ether storage) gives finer steps and also works alone; tools through the shim where cheap; memory snapshots only for speed. No plugin as the base, no fork of Pi\'s loop, no durable engine.','Only transcripts and files move between ARM Macs and x86 Linux; no harness lets a plugin own its persistence.'],
+ ['Derived files on resume?','Copy by content hash as layers keyed by the lock file and the toolchain; rebuild only as a fallback; never replay the agent\'s commands.','A copy is exact and fast; a rebuild can differ; a replay is not safe.'],
+ ['Session lease?','Renewed with each commit and every 5 s; expires after 30 s. A planned stop releases it at once.','A closed laptop moves in about 30 s; a planned stop in seconds.'],
+ ['Compose placement?','One node per stack by default; split only when no node fits; proxies for cross-node traffic come later.','Most stacks fit on one node, and the split case has no existing tool.'],
+ ['Mac nodes?','Sandboxes on a Mac run in a Linux VM that Ether manages (or Docker Desktop, OrbStack). Decide which VM.','Root inside the VM is needed for the engine, never on the Mac itself.'],
+ ['Channels?','Ether owns agents and threads; Teams, Slack, email, GitHub, A2A and MCP are connectors that only translate. Teams and Slack first.','Same agent and checks everywhere; a new channel is small work.'],
+ ['One app or one per agent in Teams and Slack?','Start with one Ether app that routes by @mention. Add an agent user (Teams) or a Slack app only for an agent that must look like a person.','One registration is one bot name; agent users are in preview.'],
+ ['Webhooks at home?','A small stateless edge relay in the cloud, which the home server pulls from. Slack Socket Mode and IMAP IDLE need no relay.','Teams, Linear, A2A and MCP need a public HTTPS address.'],
+ ['One process or services?','One daemon (ether) on every node, as a modular monolith, and one node type with a sandbox capacity. A separate binary only for ether-shim in the sandbox.','Our seams cost more than they gave, and the lead must be able to move.'],
+ ['Who leads?','One leader per space, chosen by a lease on a bucket with an epoch fence; only member nodes of the space can take it. Each space has its own database file.','Works with one computer on; proven by sqliteless; the same in Azure.'],
+ ['Bucket not reachable?','The leader stops writes. Sandboxes and the gateway continue on cached policy for a limit, for example 30 minutes.','Drover kept leading in this case and got a split-brain.'],
+ ['Write acknowledgement?','After the local commit, shipped every second. Grants, approvals and vault changes wait for the upload.','One second of chat events can be lost; an approval cannot.'],
+ ['Language and runtime?','Decided: Rust for the daemon (iroh 1.0 is Rust; the Go binding is experimental; Bun has no Windows service story), with Litestream as a sidecar or our own log shipper, and a small Swift helper for Apple containers. The web client is TypeScript.','Litestream is Go and has no Windows support and no Azure leaser.'],
+ ['Windows nodes?','Yes, the same node: sandboxes in WSL containers (wslc), a private WSL2 distro as the fallback. Leading on Windows depends on the log shipper.','Drover ran a Windows leader; Litestream does not support Windows.'],
+ ['Who the work acts as?','By space: personal = you through your assistant, project = one of its agents, direct chat = that agent. A side thread "as me" in a project is private.','It removes background on-behalf-of and service grants.'],
+ ['Who may call an agent?','Each agent has Callers, Sponsors, Owners and Services lists of Entra groups. Callers default to the owning team. Project members can read every project thread; only callers can prompt the agent.','The agent can have more access than its caller; only its team decides who uses it.'],
+ ['Read and write scope?','Read: the project\'s repos and an inner-source allowlist; other repos only if the caller can read them too, or by a sponsor exception; the leak rule applies to every read. Write follows the project; direct chat is read-only.','Agents can learn from other teams; cross-repo changes go through a project made for them.'],
+ ['Harness?','Choose by the quality bench on our own repos. Pi is the first candidate for its seams; OpenCode, Claude Code and Codex are measured too, and a project can pick the harness that wins for it. Agent Client Protocol where it exists; adapters for the rest.','The harness changes result quality; engineers will compare with Claude Code and Codex on their own machines.'],
+ ['Inference layer?','Our own layer with fixed front shapes and swappable backends; profiles per deployment, person and agent; aliases with fallback; pass-through to an enterprise gateway.','Indie users use what they pay for; companies use their gateway; the harness never changes.'],
+ ['Claude subscription logins?','Decided: yes, for personal use, through the OMP login library as in Sand. Review the terms later; keep a claude -p backend as the option that follows them.','Personal users can use the plan they pay for. The deployer is responsible for the terms of its logins.'],
+ ['Copilot login through the layer?','Allowed for the person\'s own sessions if GitHub confirms it; else Copilot only through a supported client.','GitHub supports third-party clients; a token-holding proxy is not clearly covered.'],
+ ['Node link?','iroh for every node-to-node link and for the CLI. The node key is the node identity. Bulk data goes through the bucket; the link carries a message with the object name.','One string connects any two machines, with no network setup. Drover and Sand already run on it.'],
+ ['Which relays?','Home: the public n0 relays are acceptable to start, because most links become direct. Company and Azure: run your own iroh relay (or a paid n0 relay), with relay sign-in.','n0 says its public relays are rate-limited and not for production.'],
+ ['Browser access?','The web client uses HTTPS to any node (localhost, Tailscale, tunnel, ingress). Not iroh.','In a browser, iroh runs only through a relay, with no direct path.'],
+ ['Personal assistant identity?','One "Ether assistant" agent identity for everyone, on behalf of each person; tenant-wide admin consent.','Microsoft says not to make one agent identity per user. Logs show you as the subject and the assistant as the actor.'],
+ ['Agents per team?','One agent identity per team, with least privilege by default and declared elevations. Another team\'s agent can be added to a project and works as itself.','Matches how teams work; fewer objects than one agent per project.'],
+ ['ADO seats?','Work org: one Basic seat per team agent. Personal org: only the assistant, on your own seat.','Repos access needs Basic for a service principal.'],
+ ['Still to test in a tenant','Azure RBAC through a group for an agent identity; ADO accepts an agent identity and shows its name; inheritance of app permissions; Conditional Access licences.','The docs do not settle these.'],
+ ['Subscription logins from a server?','Allow them per person, and mark them in the UI. Check each provider\'s terms for server use.','Cost is the reason to host locally, but the terms can change.'],
+ ['Local mode without Entra?','Yes: one owner account, and work runs as you with your own logins; there are no agent identities without Entra. Entra adds people and Agent ID.','A new user can try Ether in five minutes.'],
+];
+$('dec').innerHTML=D.map(r=>'<tr>'+r.map((c,i)=>`<td>${i?esc(c):'<b>'+esc(c)+'</b>'}</td>`).join('')+'</tr>').join('');
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ether topology: one daemon, any number of nodes</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f7f9,#0f1013);--panel:light-dark(#ffffff,#17181c);--panel2:light-dark(#eef0f4,#1e2024);--line:light-dark(#d5d8de,#2a2c32);--ink:light-dark(#15171b,#e8e9ec);--mute:light-dark(#5b5e66,#9a9ca5);--blue:light-dark(#2f6fd0,#6ea8f0);--blue2:light-dark(#dfe9fb,#2a3550);--amber:light-dark(#a86a00,#e9b44c);--amber2:light-dark(#fbefd6,#3a3020);--violet:light-dark(#6b4fc4,#c3aef5);--violet2:light-dark(#ece6fb,#2f2a45)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{line-height:1.08;margin:0;font-weight:700;letter-spacing:-.01em}
+h1{font-size:clamp(36px,6vw,56px)}
+h2{font-size:clamp(26px,3.4vw,36px);margin-bottom:12px}
+h3{font-size:20px;margin:32px 0 8px}
+p,li{max-width:72ch}
+p{margin:8px 0}
+code,.m{font:14px "JetBrains Mono",ui-monospace,monospace;overflow-wrap:anywhere}
+.band{padding-block:clamp(28px,4.5vw,64px);padding-left:max(5vw,16px);padding-right:max(5vw,16px);border-bottom:1px solid var(--line)}
+.wrap{max-width:1240px;margin:0 auto}
+header.band{background:linear-gradient(180deg,var(--blue2),var(--bg) 70%)}
+.lede{font-size:19px;max-width:66ch}
+.do{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px;margin:22px 0 6px}
+.do div{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.do b{display:block;color:var(--blue);margin-bottom:2px}
+nav.scroll{display:flex;gap:6px;overflow-x:auto;padding:10px max(5vw,16px);background:var(--panel);border-bottom:1px solid var(--line)}
+nav.scroll a{flex:none;color:var(--mute);text-decoration:none;padding:8px 12px;border-radius:6px;font-weight:500;min-height:40px}
+nav.scroll a:hover,nav.scroll a:focus-visible{background:var(--panel2);color:var(--ink);outline:none}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+figure{margin:18px 0 6px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:clamp(10px,2vw,22px)}
+.scroll{overflow-x:auto}
+figure svg{display:block;width:100%;height:auto;min-width:780px}
+figcaption{font-size:15px;color:var(--mute);margin-top:10px;max-width:92ch}
+svg text{font-family:Inter,sans-serif;fill:currentColor;font-size:13px}
+svg .t{font-weight:600;font-size:14px}
+svg .s{font-size:12px;fill:var(--mute)}
+svg .m{font:12px "JetBrains Mono",monospace}
+svg .bx{fill:var(--panel2);stroke:var(--line)}
+svg .bb{fill:var(--blue2);stroke:var(--blue)}
+svg .ba{fill:var(--amber2);stroke:var(--amber)}
+svg .bv{fill:var(--violet2);stroke:var(--violet)}
+svg .dash{fill:none;stroke:var(--line);stroke-dasharray:5 4}
+svg .ln{stroke:var(--mute);stroke-width:1.4;fill:none}
+svg .lb{stroke:var(--blue);stroke-width:2;fill:none}
+svg .la{stroke:var(--amber);stroke-width:2;fill:none}
+svg .lv{stroke:var(--violet);stroke-width:2;fill:none}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:12px;margin:14px 0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.card h4{margin:0 0 4px;font-size:16px}
+.card p,.card li{font-size:15px}
+.card ul{margin:6px 0;padding-left:18px}
+table{border-collapse:collapse;width:100%;background:var(--panel);font-size:15px;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:var(--panel2);font-weight:600}
+.pill{display:inline-block;font-size:13px;font-weight:600;padding:1px 9px;border-radius:99px}
+.keep{background:var(--blue2);color:var(--blue)}.drop{background:var(--amber2);color:var(--amber)}.new{background:var(--violet2);color:var(--violet)}
+.rule{background:var(--panel);border-left:4px solid var(--blue);padding:14px 18px;border-radius:0 10px 10px 0;margin:18px 0;font-size:17px;max-width:92ch}
+.steps{list-style:none;padding:0;margin:14px 0;display:grid;gap:8px}
+.steps li{display:grid;grid-template-columns:110px minmax(0,1fr);gap:14px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 16px;max-width:none}
+.steps b{color:var(--violet)}
+.bar{height:8px;border-radius:4px;background:var(--blue);margin-top:6px}
+footer{font-size:14px;color:var(--mute)}
+footer a{color:var(--blue)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:600}.stack td:empty{display:none}.steps li{grid-template-columns:1fr}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band"><div class="wrap">
+<p class="m" style="color:var(--mute)">Ether design · topology study · 2026-12-18</p>
+<p style="color:var(--mute)">This is the detailed study behind the Topology section of the <a href="exploration.html" style="color:var(--blue)">Ether architecture</a> page. Its decisions are now in that page, which is the current design. Read this page for the research, the options we did not choose and the failures step by step.</p>
+<h1>One daemon, any number of nodes</h1>
+<p class="lede">Can the same program run on one PC, on three home computers that turn on and off, and as three replicas in Azure? Yes, if we get three things right: who may write, where the truth is kept, and what continues while a new leader takes over. Everything below is a proposal for you to argue with.</p>
+<div class="do">
+<div><b>Every node runs the same <code>ether</code> daemon</b>Any trusted node can lead. One node leads at a time and is the only writer. The other nodes run sandboxes, serve the gateway and keep a warm copy of the state.</div>
+<div><b>The bucket is the referee</b>The leader holds a lease on an object store (Azure Blob, S3, R2, MinIO) and ships its SQLite log there. If it stops renewing, the next node takes the lease, raises the epoch and continues.</div>
+<div><b>Work continues during a failover</b>Sandboxes keep running, the gateway keeps serving model calls, and nodes buffer their events. Only new writes (a new thread, an approval) wait 15 to 30 seconds.</div>
+</div>
+</div></header>
+
+<nav class="scroll" aria-label="Sections">
+<a href="#goal">The goal</a><a href="#learned">What others do</a><a href="#options">Options</a><a href="#shape">The proposal</a><a href="#fail">Failures</a><a href="#same">Three shapes</a><a href="#changes">Changes to draft 0</a><a href="#decide">Decisions</a>
+</nav>
+
+<section id="goal" class="band"><div class="wrap">
+<h2>The goal: it just works, at every size</h2>
+<p>A user climbs a ladder. Each step must work with no new concepts and no migration. The daemon, the data and the UI stay the same; only the number of nodes and the storage address change.</p>
+<ol class="steps" id="ladder"></ol>
+<div class="rule">The test for every design choice: if I turn off the computer that leads now, do the other computers continue, and is my running agent work safe?</div>
+</div></section>
+
+<section id="learned" class="band"><div class="wrap">
+<h2>What others do, and what we learned</h2>
+<p>Three of these are ours. Drover and sqliteless already solved parts of this problem, and their bugs are lessons we do not have to learn again.</p>
+<div class="grid" id="prior"></div>
+<h3>The central trade-off</h3>
+<p>There are two ways to decide who leads. Each one fails in a different situation.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Method</th><th>Works when</th><th>Stops writes when</th><th>Fit for home computers</th></tr></thead>
+<tbody id="tradeoff"></tbody>
+</table>
+</div>
+<p>At home, the usual case is "most computers are off". A quorum stops exactly then. A storage lease keeps working with one computer on, as long as that computer can reach the bucket. That is why the proposal uses a lease.</p>
+</div></section>
+
+<section id="options" class="band"><div class="wrap">
+<h2>Four options</h2>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Option</th><th>How it works</th><th>Server PC turned off</th><th>Azure replicas</th><th>Cost to build</th></tr></thead>
+<tbody id="opts"></tbody>
+</table>
+</div>
+<p><b>Recommendation: B now, with the data split so that C is possible later.</b> B solves the problem you named with one well-known mechanism, and sqliteless already proves its numbers on Azure. C is the elegant end state (one owner per project, like Durable Objects), but it makes queries across projects (the inbox, search) harder. If we give each space its own database file from day one, a later move from B to C needs no data migration.</p>
+</div></section>
+
+<section id="shape" class="band"><div class="wrap">
+<h2>The proposal: roles, not machines</h2>
+<p>A role is a job that a node does now. A node can have more than one role, and roles move when nodes come and go.</p>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1200 560" role="img" aria-label="Three nodes. Node A is the leader: it writes the SQLite database and ships the log to the bucket, and it holds the lease. Nodes B and C are followers: they apply the log from the bucket, serve the gateway and run sandboxes. Clients reach any node, which forwards writes to the leader. A cloud sandbox pool is called by the leader.">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g id="roles"></g>
+</svg>
+</div>
+<figcaption>Blue is the current leader. Amber is the bucket, the one shared thing. Every node runs the gateway and sandboxes. Followers replay the log, so each one is a warm standby and can serve reads that may be one second old.</figcaption>
+</figure>
+<div class="grid" id="roleCards"></div>
+<h3>Trusted and untrusted nodes</h3>
+<p>Drover's ADR 028 names the cost: a node that can lead must hold the vault key, so root on that node reads every secret. We keep that rule, and we make it visible.</p>
+<div class="grid">
+<div class="card"><h4>Server node</h4><p>Can lead. Holds the vault key and the bucket credential. Use it for computers you own and trust, and for Azure replicas.</p></div>
+<div class="card"><h4>Worker node</h4><p>Cannot lead. Has no vault key and no bucket credential. It only runs sandboxes and sends their traffic to a server node's gateway. Use it for a borrowed computer, a team member's PC or a GPU box.</p></div>
+</div>
+</div></section>
+
+<section id="fail" class="band"><div class="wrap">
+<h2>Failures, step by step</h2>
+<h3>The leader computer turns off</h3>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1200 300" role="img" aria-label="Timeline: at 0 seconds the leader turns off. From 0 to 15 seconds sandboxes and model calls continue, nodes buffer events and new writes wait. At about 15 seconds the lease expires and the standby takes it with epoch plus one. It applies the log tail in about 1 to 2 seconds. A settle window of 30 seconds follows, in which nodes report what runs. Then the cluster is normal.">
+<g id="timeline"></g>
+</svg>
+</div>
+<figcaption>Numbers come from sqliteless on Azure: about 15 seconds after a crash, 1 to 2 seconds for a planned handover. Drover needed a "settle" step after a real split-brain; the timeline keeps it.</figcaption>
+</figure>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Failure</th><th>What continues</th><th>What waits or is lost</th><th>How it recovers</th></tr></thead>
+<tbody id="failures"></tbody>
+</table>
+</div>
+</div></section>
+
+<section id="same" class="band"><div class="wrap">
+<h2>Three shapes are one shape</h2>
+<p>Your point holds: three replicas of a container app and three computers at home are the same topology. Only the addresses change.</p>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1200 330" role="img" aria-label="Three columns. One PC: one node, local disk as the bucket, local Docker sandboxes. Home: three nodes, a cloud bucket, Docker sandboxes on each node, reached through Tailscale or a Cloudflare Tunnel. Azure: three Container App replicas, Azure Blob, Azure Container Apps Sandboxes, reached through ingress.">
+<g id="shapes"></g>
+</svg>
+</div>
+</figure>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Setting</th><th>One PC</th><th>Home cluster</th><th>Azure</th></tr></thead>
+<tbody id="settings"></tbody>
+</table>
+</div>
+<h3>Where is the bucket at home?</h3>
+<div class="grid">
+<div class="card"><h4>A small cloud bucket (recommended)</h4><p>Cloudflare R2, Azure Blob or S3. It costs cents a month for a home cluster. It is outside the house, so it also is your backup. It needs internet access to change the leader.</p></div>
+<div class="card"><h4>A bucket on one home computer</h4><p>MinIO or another S3 server on a NAS. No cloud, but that computer becomes the one that must stay on. Sandboxes still continue if it is off; only writes stop.</p></div>
+<div class="card"><h4>No bucket</h4><p>Only for one PC. The local disk holds the log. A second node can join as a worker, but not as a standby.</p></div>
+</div>
+</div></section>
+
+<section id="changes" class="band"><div class="wrap">
+<h2>What this changed in the architecture page</h2>
+<p>All of these changes are now in the architecture page.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Draft 0 said</th><th>Now</th><th>Why</th></tr></thead>
+<tbody id="changes2"></tbody>
+</table>
+</div>
+</div></section>
+
+<section id="decide" class="band"><div class="wrap">
+<h2>Decisions to make</h2>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Question</th><th>Recommendation</th><th>Why</th></tr></thead>
+<tbody id="dec"></tbody>
+</table>
+</div>
+</div></section>
+
+<footer class="band"><div class="wrap">
+<p>Our sources: Drover docs (31-system-reference §4, ADRs 005, 013, 023, 027, 028, 066, 067, 083, 102), sqliteless (warden lease and handover code, research/07 harness results), platform ADRs 0016 and 0017. Outside sources: <a href="https://flaviocopes.com/celld.md">celld overview</a>, <a href="https://blog.cloudflare.com/deno-joins-cloudflare/">Deno joins Cloudflare</a>, <a href="https://flaviocopes.com/self-host-durable-objects.md">workerd cluster mode (third-party)</a>, <a href="https://blog.cloudflare.com/sqlite-in-durable-objects">SQLite in Durable Objects</a>, <a href="https://thenewstack.io/?p=22845528">Rex by Superlogical</a>, <a href="https://github.com/benbjohnson/litestream/releases">Litestream releases</a>, <a href="https://litestream.io/guides/vfs/">Litestream VFS</a>, <a href="https://fly.io/blog/litestream-revamped/">Litestream revamped</a>, <a href="https://rqlite.io/docs/clustering/general-guidelines/">rqlite clustering</a>, <a href="https://slatedb.io/rfcs/0001-manifest/">SlateDB manifest fencing</a>, <a href="https://morling.dev/blog/leader-election-with-s3-conditional-writes">leader election with S3 conditional writes</a>, <a href="https://learn.microsoft.com/en-us/rest/api/storageservices/lease-blob">Azure Blob lease</a>, <a href="https://docs.k3s.io/datastore">k3s datastore</a>, <a href="https://docs.docker.com/engine/swarm/admin_guide/">Docker Swarm admin</a>, <a href="https://developer.hashicorp.com/nomad/docs/job-specification/disconnect">Nomad disconnect</a>, <a href="https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-availability/">Cloudflare Tunnel replicas</a>, <a href="https://tailscale.com/blog/services-ga">Tailscale Services</a>. The workerd cluster details come from one third-party post and are not verified.</p>
+</div></footer>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id);
+const tx=(x,y,s,c='',a='')=>`<text x="${x}" y="${y}" class="${c}"${a?` text-anchor="${a}"`:''}>${esc(s)}</text>`;
+const rows=(id,data,bold=true)=>{$(id).innerHTML=data.map(r=>'<tr>'+r.map((c,i)=>`<td>${i||!bold?esc(c):'<b>'+esc(c)+'</b>'}</td>`).join('')+'</tr>').join('')};
+const cards=(id,data)=>{$(id).innerHTML=data.map(c=>`<div class="card"><h4>${esc(c[0])}</h4><p>${esc(c[1])}</p></div>`).join('')};
+
+$('ladder').innerHTML=[
+ ['1 · One PC','Install ether. It runs as leader with its data on the local disk, and sandboxes in local Docker. No cloud account is needed.'],
+ ['2 · Add a bucket','Give it a bucket address. Now the log goes off the PC, and you have a backup and the option of a standby. Nothing else changes.'],
+ ['3 · Add a computer','Run ether join on a second computer and approve it in the UI. It runs sandboxes at once. If you mark it as a server node, it becomes the standby.'],
+ ['4 · Turn one off','Turn off any computer. If it was the leader, the standby takes over in about 15 seconds. Running agents continue.'],
+ ['5 · Go to the cloud','Run the same image as three Container App replicas with Azure Blob. Same behavior, different addresses. Cloud sandboxes come from Azure Container Apps Sandboxes.'],
+].map(s=>`<li><b>${esc(s[0])}</b><span>${esc(s[1])}</span></li>`).join('');
+
+cards('prior',[
+ ['Drover (ours)','Every node can lead. The leader claims an epoch in a Cloudflare Durable Object, a fixed backup probes it and takes over in 14–17 s. Nodes report what runs; "the nodes are the truth for what runs, the database is the truth for what must run". A real split-brain ran for 3 hours, because a leader kept leading when it could not reach the register.'],
+ ['sqliteless (ours)','One writer per database through an Azure Blob lease (15 s, renewed every 2 s). Litestream ships the log every second. A planned handover takes 1–2 s with no lost writes; a crash takes about 15 s and can lose up to one second. Lesson: write a handoff record and refuse to start behind it.'],
+ ['celld and workerd cluster','Each Durable Object is a cell with its own SQLite. Nodes take cells by a conditional write to the bucket, with an epoch as the fence. Any node accepts a request and forwards it to the owner. About 20 s failover after a kill. Cloudflare now merges celld into workerd.'],
+ ['Raft stores (rqlite, dqlite, etcd)','Strong and need no bucket, but writes stop without a majority. k3s, Swarm and Proxmox all have the same home problem; Proxmox users add a third "vote" box. Swarm and Nomad keep running tasks alive when managers are lost.'],
+ ['Rex by Superlogical','Not a cluster. A terminal and multiplexer with one server per host, which agents can drive and you can watch from anywhere. A good idea for the session UX (sessions that survive disconnects), not for topology.'],
+ ['Warp Oz self-hosted workers','Workers keep one outbound connection to Warp\'s hosted control plane. The control plane is not self-hostable. This is the model Ether must improve on.'],
+]);
+
+rows('tradeoff',[
+ ['Quorum (Raft)','a majority of server nodes is on','most server nodes are off','Poor: 2 of 3 computers off is normal at night'],
+ ['Lease on a bucket','one server node is on and reaches the bucket','the bucket is not reachable','Good: any one computer can lead'],
+]);
+
+rows('opts',[
+ ['A · Fixed server','One server process, worker nodes dial in. This is draft 0.','Everything stops until it is back','One replica only','Low'],
+ ['B · Same daemon, one leader','Every server node can lead. Lease and log on a bucket. Any node forwards writes to the leader.','A standby takes over in about 15 s','Three replicas, same code','Medium'],
+ ['C · Cells','Each space (project, personal space) is a cell with its own database and its own owner node, like Durable Objects.','Only its cells move; others never stop','Spreads load over replicas','High'],
+ ['D · Raft','Server nodes vote. Database replicated by consensus (rqlite, dqlite or own).','Continues if most are on','Works','High; fails the home case'],
+]);
+
+/* roles svg */
+let g='';
+const node=(x,y,name,lead)=>{
+ let s=`<rect x="${x}" y="${y}" width="330" height="250" rx="14" class="${lead?'bb':'bx'}"/>`+tx(x+18,y+28,name,'t')+tx(x+312,y+28,lead?'leader · epoch 7':'follower · standby','s','end');
+ const parts=lead?[['writer','SQLite: the only writer'],['shipper','log to bucket every 1 s'],['dispatcher','places sessions on nodes'],['gateway','models, MCP, Git, feeds'],['sandboxes','local Docker or sbx']]:[['replica','applies the log from the bucket'],['reads','serves reads, max 1 s old'],['forwarder','sends writes to the leader'],['gateway','models, MCP, Git, feeds'],['sandboxes','local Docker or sbx']];
+ s+=parts.map((p,i)=>`<rect x="${x+16}" y="${y+44+i*40}" width="298" height="32" rx="6" class="bx" style="fill:var(--panel)"/>`+tx(x+28,y+65+i*40,p[0],'m')+tx(x+130,y+65+i*40,p[1],'s')).join('');
+ return s};
+g+=node(20,150,'Node A (Mac mini)',true)+node(435,150,'Node B (desktop)',false)+node(850,150,'Node C (laptop)',false);
+g+=`<rect x="390" y="440" width="420" height="100" rx="14" class="ba"/>`+tx(410,468,'Bucket (Azure Blob, S3, R2, MinIO, or a local folder)','t')+tx(410,492,'lease: held by A, epoch 7, renewed every 2 s','m')+tx(410,514,'log: snapshots + LTX segments + handoff record','m');
+g+=`<path d="M185 400 V490 H388" class="la" marker-end="url(#a)"/>`+tx(196,470,'lease + log','s');
+g+=`<path d="M600 400 V438" class="ln" marker-end="url(#a)"/><path d="M1015 400 V490 H812" class="ln" marker-end="url(#a)"/>`+tx(1000,470,'read log','s','end')+tx(610,424,'read log','s');
+g+=`<rect x="420" y="20" width="360" height="56" rx="10" class="bv"/>`+tx(438,44,'Clients: web, API, Teams, Slack','t')+tx(438,64,'reach any node (Tailscale Service, tunnel, ingress)','s');
+g+=`<path d="M520 76 V100 H185 V148" class="lv" marker-end="url(#a)"/><path d="M680 76 V100 H1015 V148" class="lv" marker-end="url(#a)"/><path d="M600 76 V148" class="lv" marker-end="url(#a)"/>`;
+g+=`<path d="M435 200 H352" class="lb" marker-end="url(#a)"/>`+tx(360,192,'writes','s');
+$('roles').innerHTML=g;
+
+cards('roleCards',[
+ ['Leader','The only writer of the database. Owns dispatch, automations, schedules and the vault writes. Chosen by the bucket lease; the epoch is in every write and every order it gives.'],
+ ['Standby','A follower that the rules pick to take over first: newest release, then a priority you set. Others wait longer before they try, as Drover learned after false claims.'],
+ ['Follower','Replays the log, serves reads, forwards writes, runs the gateway and sandboxes. Any follower can become the leader.'],
+ ['Worker','Runs sandboxes only. Holds no secrets. Talks to the gateway of a server node.'],
+]);
+
+/* timeline */
+let t='';
+const X=s=>60+s*15.5;
+t+=`<line x1="${X(0)}" y1="150" x2="${X(70)}" y2="150" class="ln"/>`;
+[0,15,17,47,70].forEach(s=>{t+=`<line x1="${X(s)}" y1="142" x2="${X(s)}" y2="158" class="ln"/>`+tx(X(s),180,s+' s','m','middle')});
+const seg=(a,b,y,cls,label,sub)=>`<rect x="${X(a)}" y="${y}" width="${X(b)-X(a)}" height="44" rx="7" class="${cls}"/>`+tx(X(a)+10,y+19,label,'t')+tx(X(a)+10,y+36,sub,'s');
+t+=seg(0,15,80,'ba','Leader gone, lease runs out','sandboxes + model calls continue; new writes wait');
+t+=seg(15,17,20,'bb','Take over','');
+t+=tx(X(15)+4,16,'standby takes lease, epoch 8, applies log tail','s');
+t+=seg(17,47,80,'bv','Settle window','nodes report what runs; no new dispatch');
+t+=seg(47,70,80,'bb','Normal','buffered events flushed');
+t+=tx(60,230,'Planned shutdown (update, reboot): the leader drains, writes a handoff record and releases the lease. The standby leads in 1–2 s, with no settle window.','s');
+t+=tx(60,254,'If a node also ran sandboxes, those sandboxes stop with it. The new leader restores those sessions on another node from their last checkpoint.','s');
+$('timeline').innerHTML=t;
+
+rows('failures',[
+ ['Leader computer turns off','Sandboxes on other nodes; the gateway on every node (cached policy); reads from followers','New threads, approvals, dispatch for about 15 s; at most 1 s of database writes','Standby takes the lease, epoch + 1, settle, reconcile from node reports'],
+ ['A worker or follower turns off','Everything on other nodes','Sandboxes that ran on it stop','The leader marks it offline after 45 s and restores those sessions elsewhere from checkpoints'],
+ ['Bucket not reachable','Sandboxes, gateway, reads','All writes stop after about 13 s: the leader fences itself','Writes start again when the lease can be renewed. Never "keep leading" (Drover\'s 3-hour split-brain)'],
+ ['Network split between nodes','Each side runs its own sandboxes','The side without the lease cannot write; its events buffer','When the link returns, buffers flush to the leader with their epoch'],
+ ['All computers off, then one on','—','Nothing is lost beyond the last second','The first server node that reaches the bucket takes the lease and restores from the log'],
+ ['Same session runs on two nodes','—','—','The older start wins and the newer copy stops (Drover and Nomad rule). Sessions are at-least-once; tools that change the world use idempotency keys'],
+]);
+
+/* shapes */
+let sh='';
+const col=(x,title,sub,items,cls)=>`<rect x="${x}" y="10" width="370" height="300" rx="14" class="bx"/>`+tx(x+18,38,title,'t')+tx(x+18,58,sub,'s')+items.map((it,i)=>`<rect x="${x+18}" y="${78+i*56}" width="334" height="44" rx="8" class="${it[1]}"/>`+tx(x+32,105+i*56,it[0],'')).join('');
+sh+=col(20,'One PC','ether start',[['ether node (leader)','bb'],['bucket: a local folder','ba'],['sandboxes: Docker or sbx','bx'],['reach: localhost','bv']]);
+sh+=col(415,'Home cluster','ether join, on each computer',[['3 ether nodes, 1 leader','bb'],['bucket: R2, Azure Blob or MinIO','ba'],['sandboxes: Docker or sbx on each node','bx'],['reach: Tailscale Service or tunnel','bv']]);
+sh+=col(810,'Azure','same image, 3 replicas',[['3 Container App replicas, 1 leader','bb'],['bucket: Azure Blob','ba'],['sandboxes: ACA Sandboxes by region','bx'],['reach: Container Apps ingress','bv']]);
+$('shapes').innerHTML=sh;
+
+rows('settings',[
+ ['Nodes','1','2 or more, any can turn off','2 or more replicas; scale to zero is possible'],
+ ['Lease','not needed (a local file lock)','bucket lease','Azure Blob lease'],
+ ['Sign-in','local owner, or Entra','Entra (personal tenant) or OIDC','Entra'],
+ ['Node link','none','iroh (public relays to start, direct on the LAN)','iroh with your own relay'],
+ ['Client reach','localhost','any node: Tailscale Service, or one tunnel connector on each node','ingress to any replica'],
+ ['Sandboxes','local Docker or Docker Sandboxes','the same, on any node; placement by labels','ACA Sandboxes; home nodes can also join as workers'],
+]);
+
+rows('changes2',[
+ ['One ether server process; nodes are separate ether-node programs','One ether daemon; a node is a server node or a worker node','The server must be able to move'],
+ ['Nodes dial out to the server','Nodes dial out to the cluster address; any server node accepts and forwards','There is no fixed server to dial'],
+ ['SQLite file locally, sqliteless in Azure','The same embedded engine everywhere: SQLite + log to a bucket + lease','One storage path in all shapes; sqliteless code and lessons as a reference'],
+ ['Gateway is a module of the server','Gateway runs on every server node, with cached policy','Model calls continue during a failover'],
+ ['Checkpoints when a sandbox ends','Also regular checkpoints of running sessions to the bucket','A session must survive the loss of its node'],
+ ['TypeScript on Bun for all parts','Open again: see decisions','Litestream is Go and has no Windows support'],
+]);
+
+rows('dec',[
+ ['Leader election?','Lease on the bucket with an epoch fence (option B). Keep the data split per space so that cells (option C) stay possible.','Works with one computer on; proven by sqliteless; same in Azure.'],
+ ['Write acknowledgement?','Acknowledge after the local commit; ship every second. For grants, approvals and vault changes, wait for the upload.','Loss of one second of chat events is acceptable; loss of an approval is not.'],
+ ['When the bucket is not reachable?','The leader stops writes (safety). Sandboxes and the gateway continue on cached policy for a limit, for example 30 minutes.','Drover chose to continue leading and got a split-brain.'],
+ ['Log shipping engine?','Option 1: Go daemon with Litestream as a library. Option 2: our own WAL shipper. Recommend Go for the daemon if Windows server nodes are required.','Litestream has no Windows support and no Azure leaser; sqliteless has the Azure lease code in Go.'],
+ ['Node link?','iroh for every node-to-node link (changed after review: the owner kept iroh). Bulk data goes through the bucket.','A node key is the address; no network setup. Drover and Sand already run on it.'],
+ ['Default bucket at home?','A small cloud bucket (R2 or Azure Blob). MinIO on a NAS as the no-cloud option.','It is also the off-site backup.'],
+ ['Windows server nodes?','Workers on Windows yes. Server role on Windows: decide with the engine choice.','Drover ran a Windows leader; Litestream does not support Windows.'],
+]);
+}
+</script>
+</body>
+</html>

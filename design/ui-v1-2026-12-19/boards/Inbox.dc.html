@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Inbox, desktop</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="../ether.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div class="o f-desk t-{{theme}}">
+<aside class="f-side">
+<div class="f-brand"><span class="f-mark">e</span><span style="flex: 1">Ether</span><span style="color: var(--faint); display: inline-flex"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></span></div>
+<a class="f-new" href="Start.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span style="flex: 1">New thread</span><span class="f-kbd">N</span></a>
+<a class="f-nav" href="Start.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5h16v10H9l-5 4z"/></svg><span>Threads</span></a>
+<a class="f-nav on" href="Inbox.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13h5l1.5 2.5h5L16 13h5"/><path d="M5.5 5h13L21 13v6H3v-6z"/></svg><span>Inbox</span><span class="n">3</span></a>
+<a class="f-nav" href="Project.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4" width="7" height="16" rx="1.5"/><rect x="13.5" y="4" width="7" height="10" rx="1.5"/></svg><span>Work</span></a>
+<p class="f-label">Projects</p>
+<a class="f-proj" href="Project.dc.html"><span class="l">S</span>Sam's space</a>
+<a class="f-proj" href="Project.dc.html"><span class="l">B</span>Billing</a>
+<a class="f-proj" href="Project.dc.html"><span class="l">M</span>Mobile app</a>
+<a class="f-proj" href="Project.dc.html"><span class="l">D</span>Docs site</a>
+<span style="flex: 1"></span>
+<a class="f-nav" href="Agent.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 7V4M9 13h.01M15 13h.01"/></svg><span>Agents</span><span class="n">2 running</span></a>
+<a class="f-nav" href="Nodes.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="11" rx="2"/><path d="M8 20h8M12 16v4"/></svg><span>Nodes</span><span class="n">3 online</span></a>
+<div style="display: flex; align-items: center; gap: 10px; padding: 10px 6px 0; margin-top: 8px; border-top: 1px solid var(--border); font-size: 14px"><span class="f-av" style="width: 26px; height: 26px; border-radius: 13px; font-size: 11px">SI</span><span style="flex: 1">Sam Ito</span><span style="color: var(--faint); display: inline-flex"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></svg></span></div>
+</aside>
+<div class="f-panel">
+<section class="f-list">
+<p class="f-ptitle">Inbox</p>
+<p class="f-psub">3 need you</p>
+<div class="f-row on"><span class="dot" style="background: var(--warn)"></span><span class="tx"><span class="t b">Keep the old PDF route?</span><span class="d">Rook · Billing</span></span><span class="w">4m</span></div>
+<a href="WorkItem.dc.html" class="f-row"><span class="dot" style="background: var(--warn)"></span><span class="tx"><span class="t b">Review PR #218</span><span class="d">Rook · Billing · CI passed</span></span><span class="w">22m</span></a>
+<a href="Agent.dc.html" class="f-row"><span class="dot" style="background: var(--warn)"></span><span class="tx"><span class="t b">Nightly deps is at 80% of budget</span><span class="d">Mobile app · $32 of $40</span></span><span class="w">1h</span></a>
+<p class="f-h">Updates</p>
+<div class="f-row"><span class="tx"><span class="t">CI fixed on PR #96</span><span class="d">Nightly deps · 2 tries</span></span><span class="w">2h</span></div>
+<div class="f-row"><span class="tx"><span class="t">Quill opened PR #41</span><span class="d">Docs site</span></span><span class="w">5h</span></div>
+<div class="f-row"><span class="tx"><span class="t">Rook finished run 41</span><span class="d">Billing · $1.97</span></span><span class="w">Yesterday</span></div>
+<a href="#" style="padding: 12px 24px; font-size: 13px; color: var(--muted-foreground)">9 more updates</a>
+</section>
+<main class="f-col">
+<div class="f-head"><span class="st"><span class="f-av ag">R</span>Rook asks · Billing · BIL-212</span><span class="grow"></span><button class="f-btn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="7"/><path d="M12 9.5V13l2.5 1.5M5 4.5 3 6.5M19 4.5l2 2"/></svg>Snooze</button><a class="f-btn" href="Thread.dc.html">Open the thread</a><button class="f-ib" aria-label="More"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5.5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg></button></div>
+<div style="max-width: 680px; padding: 48px 56px 0; display: flex; flex-direction: column; gap: 16px">
+<p style="font-size: 13px; color: var(--faint)">4 min ago · Retry failed payouts</p>
+<p style="font-size: 26px; line-height: 32px; font-weight: 700; letter-spacing: -0.01em">Keep the old PDF route?</p>
+<p style="font-size: 16px; line-height: 25px; color: var(--muted-foreground)">The old route <span class="mono" style="font-size: 14px">/invoices/:id/pdf</span> still gets 40 calls a day from the partner portal. I can keep it as a redirect to the new route, or remove it in this PR.</p>
+<div style="display: flex; gap: 10px; padding-top: 6px"><button class="f-btn pri lg">Keep as redirect</button><button class="f-btn lg">Remove it</button></div>
+<div style="height: 42px; border-radius: 8px; border: 1px solid var(--input); background: var(--field); display: flex; align-items: center; padding: 0 14px; font-size: 14px; color: var(--faint)">Or write an answer</div>
+<p style="font-size: 13px; line-height: 20px; color: var(--faint); padding-top: 14px">Rook waits up to 24 h, then pauses and keeps its work.<br>Run 41 · step 6 of ~9 · $1.84 so far</p>
+</div>
+</main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,74 @@
+# Decisions and open questions
+
+This file lists the owner's decisions up to 2026-12-19. The architecture page gives the detail and the reasons. "Draft" means a proposal that the owner has not decided yet.
+
+## Product
+
+- **One product.** One platform, one backend (some internal services are OK) and one web client. Desktop and phone apps come later, so the client and the server stay separate.
+- **Two rhythms.** Quick personal chats that go to history, and focused project work with platform tools (MCP) scoped to the project.
+- **Not a "factory".** Ether is a project and product environment where people and team agents work together.
+- **Design first.** Describe, diagram and decide everything before any build. No code until the owner says the design is done.
+
+## Vocabulary and identity
+
+- **Team** (an Entra group) owns projects and agents.
+- **Agent:** has its own Entra agent identity and the team's groups by default. It works like a coworker of the team.
+- **Persona:** a role in one session (QA, worker, PO). It is the same agent, and it may narrow access but never widen it.
+- **Assistant:** one "Ether assistant" identity for all users. It always acts on behalf of the person (their spend, their PRs).
+- One Agent ID blueprint per deployment. Agent ID sits behind an adapter.
+- Agent work is paid from the agent or team budget. Budgets warn at 80% and stop at 100%.
+- Per-agent kill switch: Ether suspends the agent (the gateway refuses, tokens are dropped, sessions pause), plus Entra disable. Never disable the blueprint.
+
+## Access
+
+- **Read** follows the agent's identity. Agents may read other teams' repos to learn patterns.
+- **Write** follows the project when a session starts in one: only the project's repos.
+- A direct chat with an agent (no project) is read-only.
+- Cross-repo changes (migrations) get a dedicated project and agent, closed afterwards.
+- Reading a project's threads needs project membership. Making an agent work also needs a place on the agent's caller list, checked at every prompt from every channel.
+- Adding an agent to a project needs a sponsor of the agent. A repo joins a project only if the project's agents can already reach it.
+- In work organizations, team-agent credentials never live on a computer that one person controls.
+
+## Nodes and topology
+
+- **One node type.** No server/worker split in the product: just "node", one distribution. Every node can serve. The only setting is sandbox capacity, a number (0 = serves or leads but runs no sandboxes).
+- **The daemon is written in Rust.**
+- **iroh stays** for node-to-node and CLI links. A node key is the address. Home users may use public relays; companies host their own relay. Browsers use HTTPS.
+- A cloud **referee** for leader resolution is acceptable. The referee configuration is separate from the store configuration.
+- A shared node that you opt in to can lead your personal space, so personal agents continue when your laptop closes.
+- First setup is `ether setup`, a terminal UI over the node's local socket. There is no localhost setup web page.
+- Draft: one leader per space chosen by a bucket lease with an epoch; the SQLite log ships to the bucket; any node forwards writes.
+
+## Sessions
+
+- A session is a lease (owner node + epoch), not a process. The leader follows available compute.
+- Commit every loop step, so that a session resumes on another node at the exact step. A returning node is fenced and drops its extra step.
+- Draft: an Ether step log per model request at the gateway and the shim; a durable harness as a separate track. Harness order: Pi first, OMP second.
+
+## Inference
+
+- A swappable system layer, not a harness feature. Fixed front shapes (OpenAI chat, Responses, Anthropic Messages, model list with aliases).
+- Backends: personal login, API key, an endpoint (Foundry, AI gateways, LiteLLM, OpenRouter, Bedrock), or pass-through to an enterprise gateway.
+- Personal model logins are for one person's own sessions only, never for agents. The deployer must check each provider's terms.
+
+## Channels and plugins
+
+- Ether is the client. Teams, Slack, email and others are channels into the same agents and threads.
+- Plugins let teams build features inside Ether (pages, menu entries, run templates, automations). Footing is an optional plugin, never built in. Each rule is an Agent Skill.
+
+## Scope after the review
+
+- V1: "a team agent ships PRs" on one node. Work item → agent → PR → CI and review comments back to the same run → people review and merge in the Git host. Ether never merges.
+- V2: personal space and plugins v1. V3: nodes and the mesh.
+- In work organizations, the tracker (GitHub or Azure DevOps) is the source of truth.
+
+## UI v1 (locked 2026-12-19)
+
+See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md).
+
+## Open questions
+
+- Store engine in Azure: sqliteless or embedded.
+- Quick chat: read-only or small writes; one Assistant per space or per user.
+- Sidebar shortcuts: last tab on project click, icons on hover, pinned views.
+- The open UI items for round 4 (listed in the design README).
