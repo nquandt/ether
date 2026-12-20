@@ -1,0 +1,23 @@
+[package]
+name = "ether-mesh"
+description = "Node identity, pairing and node-to-node links over iroh"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+data-encoding = "2"
+ether-lease = { path = "../ether-lease" }
+getrandom = "0.3"
+iroh = "1.7"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
