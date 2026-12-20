@@ -167,7 +167,7 @@ async fn main() {
 }
 
 async fn run_cli(cli: Cli) -> Res {
-    let data = cli.data.unwrap_or_else(default_data_dir);
+    let data = std::path::absolute(cli.data.unwrap_or_else(default_data_dir))?;
     match cli.cmd {
         Cmd::Setup {
             referee,

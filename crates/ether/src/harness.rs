@@ -86,6 +86,8 @@ pub struct Pi {
     events: mpsc::Receiver<Value>,
     container: Option<String>,
     pub home: PathBuf,
+    /// The last lines that Pi wrote to stderr, for the error of a failed run.
+    errors: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
 }
 
 fn cost_of(model: &str) -> (f64, f64) {
@@ -126,6 +128,7 @@ impl Pi {
         std::fs::write(spec.home.join("ETHER.md"), &spec.instructions)?;
         let resume = match &spec.session {
             Some(s) => {
+                let s = with_cwd(s, &work_dir_of(spec));
                 std::fs::write(spec.home.join("sessions").join("resume.jsonl"), s)?;
                 true
             }
@@ -208,10 +211,17 @@ impl Pi {
                 }
             }
         });
+        let errors = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        let errs = errors.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Ok(Some(l)) = lines.next_line().await {
                 eprintln!("[{run}] {l}");
+                let mut e = errs.lock().expect("lock");
+                if e.len() == 5 {
+                    e.pop_front();
+                }
+                e.push_back(l);
             }
         });
         Ok(Pi {
@@ -220,6 +230,7 @@ impl Pi {
             events,
             container,
             home: spec.home.clone(),
+            errors,
         })
     }
 
@@ -233,6 +244,19 @@ impl Pi {
     /// The next record from Pi; none when Pi exited.
     pub async fn next(&mut self) -> Option<Value> {
         self.events.recv().await
+    }
+
+    /// Why Pi stopped, from its last stderr lines.
+    pub fn exit_reason(&self) -> String {
+        let e = self.errors.lock().expect("lock");
+        if e.is_empty() {
+            "the harness stopped".into()
+        } else {
+            format!(
+                "the harness stopped: {}",
+                e.iter().cloned().collect::<Vec<_>>().join(" / ")
+            )
+        }
     }
 
     /// The saved session, to resume from on any node.
@@ -251,6 +275,27 @@ impl Pi {
                 .await;
         }
         let _ = self.child.kill().await;
+    }
+}
+
+/// The working folder as Pi sees it.
+fn work_dir_of(spec: &Spec) -> String {
+    match spec.kind {
+        SandboxKind::Docker => "/work".into(),
+        SandboxKind::Host => spec.workspace.to_string_lossy().into_owned(),
+    }
+}
+
+/// A saved session with its header moved to `cwd`: a resumed run works in a
+/// new folder (another run, or another node).
+pub fn with_cwd(session: &str, cwd: &str) -> String {
+    let (first, rest) = session.split_once('\n').unwrap_or((session, ""));
+    match serde_json::from_str::<Value>(first) {
+        Ok(mut h) if h["type"] == "session" => {
+            h["cwd"] = json!(cwd);
+            format!("{h}\n{rest}")
+        }
+        _ => session.to_string(),
     }
 }
 
@@ -339,5 +384,21 @@ pub async fn build_image(tmp: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err("docker build failed".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_resumed_session_moves_to_the_new_folder() {
+        let s = "{\"type\":\"session\",\"version\":3,\"id\":\"a\",\"cwd\":\"/old\"}\n{\"type\":\"message\"}\n";
+        let out = with_cwd(s, "/work");
+        let first: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+        assert_eq!(first["cwd"], "/work");
+        assert_eq!(first["id"], "a");
+        assert_eq!(out.lines().nth(1), Some("{\"type\":\"message\"}"));
+        assert_eq!(with_cwd("not json\n", "/work"), "not json\n");
     }
 }
