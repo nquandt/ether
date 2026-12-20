@@ -43,11 +43,13 @@ impl World {
     }
 
     fn config(&self, spaces: &[&str]) -> NodeConfig {
-        NodeConfig {
-            referee: self.tmp.path().join("referee"),
-            spaces: spaces.iter().map(|s| s.to_string()).collect(),
-            network: NetworkKind::Direct,
-        }
+        let mut c = NodeConfig::new(
+            self.tmp.path().join("referee"),
+            spaces.iter().map(|s| s.to_string()).collect(),
+            NetworkKind::Direct,
+        );
+        c.http = "127.0.0.1:0".into();
+        c
     }
 
     fn member(&self, name: &str, spaces: Spaces) -> Membership {

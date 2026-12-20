@@ -1,0 +1,504 @@
+//! The objects of the app. They are stored in the space files (see
+//! [`crate::model`]) and they are the types of the HTTP API.
+//!
+//! Secrets are never in these objects: they are objects of kind `secret`,
+//! which the API never returns.
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::model::Obj;
+
+macro_rules! obj {
+    ($t:ty, $kind:literal, parent: $p:ident, sort: $s:ident) => {
+        impl Obj for $t {
+            const KIND: &'static str = $kind;
+            fn id(&self) -> &str {
+                &self.id
+            }
+            fn parent(&self) -> Option<&str> {
+                Some(&self.$p)
+            }
+            fn sort(&self) -> i64 {
+                self.$s as i64
+            }
+        }
+    };
+    ($t:ty, $kind:literal, opt_parent: $p:ident, sort: $s:ident) => {
+        impl Obj for $t {
+            const KIND: &'static str = $kind;
+            fn id(&self) -> &str {
+                &self.id
+            }
+            fn parent(&self) -> Option<&str> {
+                self.$p.as_deref()
+            }
+            fn sort(&self) -> i64 {
+                self.$s as i64
+            }
+        }
+    };
+    ($t:ty, $kind:literal, sort: $s:ident) => {
+        impl Obj for $t {
+            const KIND: &'static str = $kind;
+            fn id(&self) -> &str {
+                &self.id
+            }
+            fn sort(&self) -> i64 {
+                self.$s as i64
+            }
+        }
+    };
+}
+
+// ---- Deployment space ----
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    pub email: Option<String>,
+    pub owner: bool,
+    /// The person's own space.
+    pub space: String,
+    pub created: u64,
+}
+obj!(Person, "person", sort: created);
+
+/// A sign-in session. The ID is the SHA-256 of the cookie value.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Session {
+    pub id: String,
+    pub person: String,
+    pub created: u64,
+    pub expires: u64,
+}
+obj!(Session, "session", sort: created);
+
+/// A one-time claim code from `ether setup`. The ID is the SHA-256 of the code.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Claim {
+    pub id: String,
+    pub expires: u64,
+    pub used: bool,
+}
+obj!(Claim, "claim", sort: expires);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Projects act as their owner.
+    JustMe,
+    /// Projects act as an agent.
+    Team,
+}
+
+/// The settings of the deployment (one object, ID `deployment`).
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct Deployment {
+    pub id: String,
+    pub name: String,
+    pub mode: Option<Mode>,
+    /// The team space where new projects go.
+    pub team_space: String,
+    pub created: u64,
+    /// The setup checklist on Threads home is hidden.
+    #[serde(default)]
+    pub checklist_done: bool,
+}
+obj!(Deployment, "deployment", sort: created);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BackendKind {
+    /// An Anthropic API key.
+    Anthropic,
+    /// An OpenAI API key.
+    Openai,
+    /// Any endpoint with the OpenAI chat shape (Foundry, LiteLLM, OpenRouter).
+    OpenaiCompatible,
+    /// A personal login that Pi holds on the node (`pi auth login`). Only for
+    /// the person's own runs, never for agents.
+    PiLogin,
+    /// A model that answers with fixed text. For tests and the demo.
+    Echo,
+}
+
+/// A model backend of the inference layer.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct Backend {
+    pub id: String,
+    pub name: String,
+    pub kind: BackendKind,
+    pub base_url: Option<String>,
+    pub models: Vec<String>,
+    pub default_model: String,
+    /// For `pi_login`: the Pi provider name (for example `anthropic`).
+    pub provider: Option<String>,
+    /// For `pi_login`: the person who owns the login.
+    pub person: Option<String>,
+    pub has_secret: bool,
+    pub created: u64,
+}
+obj!(Backend, "backend", sort: created);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitHost {
+    Github,
+    AzureDevops,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitAuth {
+    /// A GitHub App or Entra app connection.
+    App,
+    /// A personal access token.
+    Pat,
+}
+
+/// A Git host connection. The token is a separate secret.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct GitConn {
+    pub id: String,
+    pub host: GitHost,
+    pub auth: GitAuth,
+    /// The account name on the host.
+    pub login: String,
+    /// For Azure DevOps: the organization URL.
+    pub org: Option<String>,
+    /// The person who owns a personal connection; none for an agent connection.
+    pub person: Option<String>,
+    pub created: u64,
+}
+obj!(GitConn, "gitconn", sort: created);
+
+/// A secret value. The API never returns this kind.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Secret {
+    pub id: String,
+    pub value: String,
+    pub created: u64,
+}
+obj!(Secret, "secret", sort: created);
+
+// ---- Team and personal spaces ----
+
+/// Who a project's runs act as.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ActsAs {
+    Owner { person: String },
+    Agent { agent: String },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct Project {
+    pub id: String,
+    pub space: String,
+    pub name: String,
+    /// For example `BIL`; work item keys start with it.
+    pub key: String,
+    pub host: GitHost,
+    /// `owner/name` on GitHub, `project/repo` on Azure DevOps.
+    pub repo: String,
+    pub default_branch: String,
+    pub acts_as: ActsAs,
+    pub members: Vec<String>,
+    pub next_item: u64,
+    pub created: u64,
+}
+obj!(Project, "project", sort: created);
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct Agent {
+    pub id: String,
+    pub space: String,
+    pub name: String,
+    /// The instructions that every run of the agent gets.
+    pub persona: String,
+    pub backend: String,
+    pub model: String,
+    /// The projects that the agent may work on.
+    pub projects: Vec<String>,
+    pub budget_cents: i64,
+    pub spent_cents: i64,
+    /// The month of `spent_cents`, as `YYYY-MM`.
+    pub month: String,
+    /// The kill switch.
+    pub stopped: bool,
+    /// The month in which the 80% warning went to the Inbox.
+    #[serde(default)]
+    pub warned: Option<String>,
+    pub created: u64,
+}
+obj!(Agent, "agent", sort: created);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadState {
+    Idle,
+    Running,
+    NeedsYou,
+    Failed,
+    Done,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct Thread {
+    pub id: String,
+    pub space: String,
+    pub project: Option<String>,
+    /// For a personal thread: a repository to work on (`owner/name`).
+    pub repo: Option<String>,
+    pub title: String,
+    pub created_by: String,
+    /// The name of who works in it: an agent, or "Assistant".
+    pub worker: String,
+    pub state: ThreadState,
+    pub run: Option<String>,
+    pub work_item: Option<String>,
+    pub pr: Option<PrRef>,
+    pub created: u64,
+    pub updated: u64,
+}
+obj!(Thread, "thread", sort: updated);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorKind {
+    Person,
+    Agent,
+    System,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct Message {
+    pub id: String,
+    pub thread: String,
+    pub author: AuthorKind,
+    pub author_id: String,
+    pub author_name: String,
+    pub body: String,
+    /// Where the person wrote it, for example `phone`.
+    pub from: Option<String>,
+    pub created: u64,
+}
+obj!(Message, "message", parent: thread, sort: created);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    Queued,
+    Running,
+    NeedsInput,
+    Paused,
+    Done,
+    Failed,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Checks {
+    None,
+    Pending,
+    Passed,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct PrRef {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    pub branch: String,
+    /// `open`, `merged` or `closed`.
+    pub state: String,
+    pub checks: Checks,
+    pub failed_checks: Vec<String>,
+    pub review_comments: u64,
+    /// Ether fixes failed checks and review comments by itself.
+    pub auto_fix: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct PlanItem {
+    pub text: String,
+    /// `todo`, `doing` or `done`.
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
+pub struct Changes {
+    pub files: Vec<FileChange>,
+    pub additions: u64,
+    pub deletions: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct FileChange {
+    pub path: String,
+    pub additions: u64,
+    pub deletions: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct Run {
+    pub id: String,
+    pub space: String,
+    pub thread: String,
+    pub project: Option<String>,
+    pub acts_as: ActsAs,
+    pub worker: String,
+    pub backend: String,
+    pub model: String,
+    pub state: RunState,
+    /// The last committed step.
+    pub step: u64,
+    pub plan: Vec<PlanItem>,
+    /// The node that runs it now, and the session lease.
+    pub holder: String,
+    pub holder_name: String,
+    pub lease_epoch: u64,
+    pub lease_until: u64,
+    /// The repository (`owner/name`) and its base branch, if the run works
+    /// on code.
+    pub repo: Option<String>,
+    pub base: Option<String>,
+    pub branch: Option<String>,
+    pub pr: Option<PrRef>,
+    pub changes: Option<Changes>,
+    pub spent_cents: i64,
+    pub tokens: u64,
+    /// What the run waits for, in `needs_input`.
+    pub question: Option<Question>,
+    pub error: Option<String>,
+    /// What the run does now, in a few words.
+    pub activity: Option<String>,
+    pub started: u64,
+    pub updated: u64,
+    /// Set by Stop; the node that runs it stops at its next check.
+    #[serde(default)]
+    pub stop_requested: bool,
+    /// The answer to `question`, for the node that runs it.
+    #[serde(default)]
+    pub answer: Option<String>,
+    /// The Pi dialog that waits for the answer.
+    #[serde(default)]
+    pub ui_request: Option<String>,
+    /// The time of the last thread message that the run took in.
+    #[serde(default)]
+    pub seen_message: u64,
+    /// Ether retries a failed run one time by itself.
+    #[serde(default)]
+    pub retries: u32,
+    /// For the PR loop: the head commit whose failed checks were sent back,
+    /// the last review comment sent back, and how many fix runs there were.
+    #[serde(default)]
+    pub fixed_sha: Option<String>,
+    #[serde(default)]
+    pub seen_comment: u64,
+    #[serde(default)]
+    pub fix_runs: u32,
+}
+obj!(Run, "run", opt_parent: project, sort: started);
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct Question {
+    pub text: String,
+    pub options: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StepKind {
+    Setup,
+    Model,
+    Tool,
+    Question,
+    Answer,
+    Steer,
+    Push,
+    Pr,
+    Checks,
+    Review,
+    Note,
+    Error,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct Step {
+    pub id: String,
+    pub run: String,
+    pub seq: u64,
+    pub kind: StepKind,
+    pub title: String,
+    pub detail: Option<String>,
+    pub node: String,
+    pub created: u64,
+}
+obj!(Step, "step", parent: run, sort: seq);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemState {
+    Todo,
+    Doing,
+    Review,
+    Done,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct WorkItem {
+    pub id: String,
+    pub project: String,
+    /// For example `BIL-212`.
+    pub key: String,
+    pub title: String,
+    pub body: String,
+    pub state: ItemState,
+    pub thread: Option<String>,
+    pub pr: Option<PrRef>,
+    pub created: u64,
+    pub updated: u64,
+}
+obj!(WorkItem, "workitem", parent: project, sort: updated);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxKind {
+    /// A run asks a question.
+    Question,
+    /// A PR is ready for review.
+    Review,
+    /// A run failed and needs a decision.
+    Failed,
+    /// An agent reached 80% or 100% of its budget.
+    Budget,
+    /// Schedules and events while Ether was paused.
+    Paused,
+    /// A node certificate expires soon.
+    Certificate,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct InboxItem {
+    pub id: String,
+    pub space: String,
+    pub kind: InboxKind,
+    pub project: Option<String>,
+    pub thread: Option<String>,
+    pub run: Option<String>,
+    /// The person it is for; none means every member.
+    pub person: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub options: Vec<String>,
+    pub answer: Option<String>,
+    pub resolved: Option<u64>,
+    pub snoozed_until: Option<u64>,
+    pub created: u64,
+}
+obj!(InboxItem, "inbox", sort: created);

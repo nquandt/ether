@@ -242,3 +242,55 @@ fn only_the_node_user_can_read_the_node_key() {
         .mode();
     assert_eq!(mode & 0o777, 0o600);
 }
+
+/// The leader's side: echoes the caller's name, the space and the body.
+struct Echo;
+
+impl ether_mesh::AppHandler for Echo {
+    fn handle(
+        &self,
+        caller: CertBody,
+        space: String,
+        body: Vec<u8>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + Send + '_>>
+    {
+        Box::pin(async move {
+            let text = format!("{}/{space}/{}", caller.name, String::from_utf8_lossy(&body));
+            Ok(text.into_bytes())
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn proof_the_leader_checks_the_space_of_a_forwarded_request() {
+    let dir = TempDir::new().unwrap();
+    let wall = ManualWall::new(T0);
+    let owner = Owner::new();
+    let leader = node(&dir, &owner, "leader", &wall).await;
+    leader.set_app(std::sync::Arc::new(Echo));
+    let all = node(&dir, &owner, "all", &wall).await;
+    let only = owner.member(&dir, "only-sam", Spaces::Only(vec!["sam".into()]), T0);
+    let only = Mesh::start(cfg(&dir, "only-sam"), Some(only), wall.clone())
+        .await
+        .unwrap();
+    all.join(&leader.ticket()).await.unwrap();
+    only.join(&leader.ticket()).await.unwrap();
+
+    let out = all
+        .app_call(leader.id(), "team", b"hi".to_vec())
+        .await
+        .unwrap();
+    assert_eq!(out, b"all/team/hi");
+    let out = only
+        .app_call(leader.id(), "sam", b"x".to_vec())
+        .await
+        .unwrap();
+    assert_eq!(out, b"only-sam/sam/x");
+    refused(only.app_call(leader.id(), "team", b"x".to_vec()).await);
+    // A node with no handler refuses space requests.
+    refused(leader.app_call(all.id(), "team", b"x".to_vec()).await);
+
+    for n in [leader, all, only] {
+        n.shutdown().await;
+    }
+}

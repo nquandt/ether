@@ -1,35 +1,48 @@
 //! A running node: the mesh, one leader lease per configured space, and the
 //! local socket.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ether_lease::{Elector, ElectorConfig, FolderStore, Role, SystemClock};
 use ether_mesh::{Mesh, MeshConfig, Network, Ticket};
-use ether_trust::{Membership, Removal, Spaces, Wall};
+use ether_trust::{Membership, Removal, Wall};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::Error;
+use crate::app::App;
 use crate::config::{NetworkKind, NodeConfig};
+use crate::harness::SandboxKind;
 use crate::local::{
     LeaseStatus, LocalInfo, LocalRequest, LocalResponse, PeerStatus, Status, serve_one, socket_name,
 };
+use crate::model::DEPLOYMENT;
+use crate::runner::Runner;
+use crate::spaces::{Forwarded, SHIP_EVERY, SNAPSHOT_EVERY, Spaces};
+use crate::types::Person;
 
 struct Inner {
-    mesh: Mesh,
-    roles: Mutex<BTreeMap<String, Role>>,
+    mesh: Arc<Mesh>,
+    spaces: Arc<Spaces>,
+    app: Arc<App>,
+    leased: Mutex<BTreeSet<String>>,
+    leases: Mutex<Vec<JoinHandle<()>>>,
+    referee: PathBuf,
+    stopped: watch::Receiver<bool>,
 }
 
 pub struct Node {
     inner: Arc<Inner>,
     dir: PathBuf,
     stop: watch::Sender<bool>,
-    leases: Vec<JoinHandle<()>>,
+    tasks: Vec<JoinHandle<()>>,
     server: JoinHandle<()>,
+    http: std::net::SocketAddr,
 }
 
 impl Node {
@@ -49,7 +62,7 @@ impl Node {
             data_dir: dir.to_path_buf(),
             network,
         };
-        let mesh = Mesh::start(mesh_cfg, member, wall).await?;
+        let mesh = Arc::new(Mesh::start(mesh_cfg, member, wall).await?);
         if let Some(s) = cfg.spaces.iter().find(|s| !mesh.allows(s)) {
             mesh.shutdown().await;
             return Err(format!(
@@ -58,47 +71,122 @@ impl Node {
             )
             .into());
         }
-        let inner = Arc::new(Inner {
-            mesh,
-            roles: Mutex::new(BTreeMap::new()),
-        });
-        let (stop, stopped) = watch::channel(false);
+        let bucket = FolderStore::new(cfg.bucket.clone().unwrap_or(cfg.referee.clone()))?;
+        let spaces = Spaces::new(mesh.clone(), bucket, dir.join("spaces"));
+        mesh.set_app(Arc::new(Forwarded(spaces.clone())));
 
-        let mut leases = Vec::new();
+        let listener = tokio::net::TcpListener::bind(&cfg.http).await?;
+        let http = listener.local_addr()?;
+        let base_url = match &cfg.base_url {
+            Some(u) => u.clone(),
+            None => format!("http://{}", http).replace("0.0.0.0", "localhost"),
+        };
+        let web_dir = cfg
+            .web
+            .clone()
+            .or_else(find_web)
+            .filter(|d| d.join("index.html").exists());
+        let app = Arc::new(App {
+            spaces: spaces.clone(),
+            node_id: mesh.id().to_string(),
+            node_name: mesh.name().to_string(),
+            data_dir: dir.to_path_buf(),
+            base_url,
+            slots: cfg.slots,
+            web_dir,
+            version: env!("CARGO_PKG_VERSION"),
+        });
+
+        let (stop, stopped) = watch::channel(false);
+        let inner = Arc::new(Inner {
+            mesh: mesh.clone(),
+            spaces: spaces.clone(),
+            app: app.clone(),
+            leased: Mutex::new(BTreeSet::new()),
+            leases: Mutex::new(Vec::new()),
+            referee: cfg.referee.clone(),
+            stopped: stopped.clone(),
+        });
+        // Every member serves the deployment space.
+        inner.lease(DEPLOYMENT.to_string()).await?;
         for space in &cfg.spaces {
-            let store = FolderStore::new(cfg.referee.clone())?;
-            let ecfg = ElectorConfig::default();
-            let every = ecfg.ttl / 3;
-            let key = format!("spaces/{space}/lease");
-            let id = inner.mesh.id().to_string();
-            let mut elector = Elector::new(store, SystemClock::new(), &key, &id, ecfg);
-            let first = elector.tick().await?;
-            inner
-                .roles
-                .lock()
-                .expect("lock")
-                .insert(space.clone(), first);
-            let (inner, space, mut stopped) = (inner.clone(), space.clone(), stopped.clone());
-            leases.push(tokio::spawn(async move {
-                let mut timer = tokio::time::interval(every);
-                timer.tick().await;
+            inner.lease(space.clone()).await?;
+        }
+
+        let mut tasks = Vec::new();
+        // Ship the led spaces to the bucket.
+        {
+            let (spaces, mut stopped) = (spaces.clone(), stopped.clone());
+            tasks.push(tokio::spawn(async move {
+                let mut timer = tokio::time::interval(SHIP_EVERY);
+                let mut n: u32 = 0;
                 loop {
                     tokio::select! {
                         _ = timer.tick() => {
-                            match elector.tick().await {
-                                Ok(role) => {
-                                    inner.roles.lock().expect("lock").insert(space.clone(), role);
-                                }
-                                Err(e) => eprintln!("{space}: referee error: {e}"),
-                            }
+                            n = n.wrapping_add(1);
+                            spaces.ship_all(n.is_multiple_of(SNAPSHOT_EVERY)).await;
                         }
                         _ = stopped.changed() => {
-                            if let Err(e) = elector.release().await {
-                                eprintln!("{space}: release failed: {e}");
-                            }
+                            spaces.ship_all(false).await;
                             return;
                         }
                     }
+                }
+            }));
+        }
+        // Take part in the lease of each personal space that the certificate
+        // allows: at once when a request wants one, and from the people list.
+        {
+            let (tx, mut wanted) = tokio::sync::mpsc::unbounded_channel();
+            spaces.on_want(tx);
+            let (inner, mut stopped) = (inner.clone(), stopped.clone());
+            tasks.push(tokio::spawn(async move {
+                let mut timer = tokio::time::interval(Duration::from_secs(3));
+                loop {
+                    tokio::select! {
+                        Some(space) = wanted.recv() => {
+                            if let Err(e) = inner.lease(space.clone()).await {
+                                eprintln!("{space}: lease failed: {e}");
+                            }
+                        }
+                        _ = timer.tick() => {
+                            let Ok(people) = inner.spaces.list::<Person>(DEPLOYMENT, None).await else { continue };
+                            for p in people {
+                                if inner.mesh.allows(&p.space) {
+                                    let _ = inner.lease(p.space).await;
+                                }
+                            }
+                        }
+                        _ = stopped.changed() => return,
+                    }
+                }
+            }));
+        }
+        // The runner.
+        {
+            let gateway = match cfg.sandbox {
+                SandboxKind::Docker => format!("http://host.docker.internal:{}", http.port()),
+                SandboxKind::Host => format!("http://127.0.0.1:{}", http.port()),
+            };
+            let runner = Arc::new(Runner {
+                app: app.clone(),
+                sandbox: cfg.sandbox,
+                gateway,
+            });
+            tasks.push(runner.spawn(stopped.clone()));
+        }
+        // The web app and the API.
+        {
+            let router = crate::api::service(app.clone());
+            let mut stopped = stopped.clone();
+            tasks.push(tokio::spawn(async move {
+                let res = axum::serve(listener, router)
+                    .with_graceful_shutdown(async move {
+                        let _ = stopped.changed().await;
+                    })
+                    .await;
+                if let Err(e) = res {
+                    eprintln!("http: {e}");
                 }
             }));
         }
@@ -113,8 +201,9 @@ impl Node {
             inner,
             dir: dir.to_path_buf(),
             stop,
-            leases,
+            tasks,
             server,
+            http,
         })
     }
 
@@ -122,10 +211,23 @@ impl Node {
         &self.inner.mesh
     }
 
+    pub fn app(&self) -> &Arc<App> {
+        &self.inner.app
+    }
+
+    /// The address of the web app and the API.
+    pub fn http(&self) -> std::net::SocketAddr {
+        self.http
+    }
+
     /// Releases the leases, closes the socket and stops the mesh.
     pub async fn stop(self) {
         let _ = self.stop.send(true);
-        for l in self.leases {
+        for t in self.tasks {
+            let _ = t.await;
+        }
+        let leases = std::mem::take(&mut *self.inner.leases.lock().expect("lock"));
+        for l in leases {
             let _ = l.await;
         }
         let _ = self.server.await;
@@ -136,7 +238,61 @@ impl Node {
     }
 }
 
+fn find_web() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let mut dir = exe.parent()?.to_path_buf();
+    for _ in 0..4 {
+        let w = dir.join("web").join("dist");
+        if w.join("index.html").exists() {
+            return Some(w);
+        }
+        dir = dir.parent()?.to_path_buf();
+    }
+    None
+}
+
 impl Inner {
+    /// Joins the lease of `space`, once. The first turn runs before this
+    /// returns.
+    async fn lease(self: &Arc<Self>, space: String) -> Result<(), Error> {
+        if !self.leased.lock().expect("lock").insert(space.clone()) {
+            return Ok(());
+        }
+        let store = FolderStore::new(self.referee.clone())?;
+        let ecfg = ElectorConfig::default();
+        let every = ecfg.ttl / 3;
+        let key = format!("spaces/{space}/lease");
+        let id = self.mesh.id().to_string();
+        let mut elector = Elector::new(store, SystemClock::new(), &key, &id, ecfg);
+        let first = elector.tick().await?;
+        self.spaces.set_role(&space, first).await;
+        let (spaces, mut stopped) = (self.spaces.clone(), self.stopped.clone());
+        let task = tokio::spawn(async move {
+            let mut timer = tokio::time::interval(every);
+            timer.tick().await;
+            loop {
+                tokio::select! {
+                    _ = timer.tick() => {
+                        match elector.tick().await {
+                            Ok(role) => spaces.set_role(&space, role).await,
+                            Err(e) => eprintln!("{space}: referee error: {e}"),
+                        }
+                    }
+                    _ = stopped.changed() => {
+                        // Ship the last writes before another node takes over.
+                        spaces.ship_all(false).await;
+                        if let Err(e) = elector.release().await {
+                            eprintln!("{space}: release failed: {e}");
+                        }
+                        return;
+                    }
+                }
+            }
+        });
+        self.leases.lock().expect("lock").push(task);
+        Ok(())
+    }
+
     async fn handle(&self, req: LocalRequest) -> LocalResponse {
         match req {
             LocalRequest::Status => LocalResponse::Status(self.status().await),
@@ -147,6 +303,10 @@ impl Inner {
                     Ok(host) => LocalResponse::Joined { through: host.name },
                     Err(e) => LocalResponse::Error(e.to_string()),
                 },
+            },
+            LocalRequest::Claim => match self.app.new_claim().await {
+                Ok((code, link)) => LocalResponse::Claim { code, link },
+                Err(e) => LocalResponse::Error(e.to_string()),
             },
             LocalRequest::Remove(text) => match text.parse::<Removal>() {
                 Err(e) => LocalResponse::Error(e.to_string()),
@@ -170,6 +330,7 @@ impl Inner {
             });
         }
         let leases = self
+            .spaces
             .roles
             .lock()
             .expect("lock")
@@ -184,8 +345,8 @@ impl Inner {
             name: cert.name.clone(),
             deployment: cert.deployment.clone(),
             allowed: match &cert.spaces {
-                Spaces::All => "all".into(),
-                Spaces::Only(list) => list.join(", "),
+                ether_trust::Spaces::All => "all".into(),
+                ether_trust::Spaces::Only(list) => list.join(", "),
             },
             cert_expires: cert.expires,
             leases,

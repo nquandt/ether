@@ -70,6 +70,23 @@ enum Cmd {
     Remove { entry: String },
     /// Print the node ID (makes the key if needed).
     Id,
+    /// Print a one-time code and link: the first person to use it on a new
+    /// deployment becomes its owner; later codes invite people.
+    Claim,
+    /// One node on this computer for a try-out: set up, sign and run, with
+    /// the owner key and the referee in the data folder.
+    Up {
+        /// The address of the web app.
+        #[arg(long, default_value = "127.0.0.1:4747")]
+        http: String,
+        /// Where runs run.
+        #[arg(long, value_enum, default_value_t = Sandbox::Docker)]
+        sandbox: Sandbox,
+    },
+    /// Build the sandbox image with Docker.
+    SandboxImage,
+    /// Print the OpenAPI document of the HTTP API.
+    Openapi,
     /// The owner's device: the owner key, certificates and removals.
     Owner {
         /// The folder of the owner key. Keep it on the owner's computer.
@@ -123,6 +140,14 @@ enum OwnerCmd {
         #[arg(long)]
         node: EndpointId,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Sandbox {
+    /// A Docker container per run.
+    Docker,
+    /// Pi as a plain process on this computer, with no sandbox.
+    Host,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -183,6 +208,17 @@ async fn run_cli(cli: Cli) -> Res {
             Ok(())
         }
         Cmd::Owner { dir, cmd } => owner(&dir, cmd),
+        Cmd::Claim => answer(call(&data, LocalRequest::Claim).await?),
+        Cmd::Up { http, sandbox } => up(&data, http, sandbox).await,
+        Cmd::SandboxImage => {
+            ether::harness::build_image(&data.join("sandbox-build")).await?;
+            println!("built {}", ether::harness::IMAGE);
+            Ok(())
+        }
+        Cmd::Openapi => {
+            println!("{}", ether::api::openapi_json());
+            Ok(())
+        }
     }
 }
 
@@ -192,6 +228,11 @@ fn answer(resp: LocalResponse) -> Res {
         LocalResponse::Joined { through } => println!("joined through {through}"),
         LocalResponse::Removed { new } => println!("{new} new removal entries"),
         LocalResponse::Status(s) => println!("{s:?}"),
+        LocalResponse::Claim { code, link } => {
+            println!("Code: {code}");
+            println!("Open: {link}");
+            println!("The code works one time, for 10 minutes.");
+        }
         LocalResponse::Error(e) => return Err(e.into()),
     }
     Ok(())
@@ -299,12 +340,7 @@ fn setup(data: &Path, referee: PathBuf, spaces: Vec<String>, network: Net) -> Re
         Net::Public => NetworkKind::Public,
         Net::Direct => NetworkKind::Direct,
     };
-    NodeConfig {
-        referee,
-        spaces,
-        network,
-    }
-    .save(data)?;
+    NodeConfig::new(referee, spaces, network).save(data)?;
     let id = node_id(data)?;
     println!("Data folder: {}", data.display());
     println!("Node ID: {id}");
@@ -326,6 +362,88 @@ async fn run(data: &Path, member: Option<String>) -> Res {
     let node = Node::start(data, &cfg, member, SystemWall).await?;
     let name = node.mesh().name().to_string();
     println!("{name}: running, node {}", node.mesh().id());
+    stop_signal().await?;
+    node.stop().await;
+    println!("{name}: stopped, leases released");
+    Ok(())
+}
+
+async fn up(data: &Path, http: String, sandbox: Sandbox) -> Res {
+    if let Some(warning) = secure_dir(data)? {
+        eprintln!("warning: {warning}");
+    }
+    let owner_dir = data.join("owner");
+    if NodeConfig::load(data).is_err() {
+        let mut cfg = NodeConfig::new(
+            data.join("referee"),
+            vec!["default".into()],
+            NetworkKind::Public,
+        );
+        cfg.http = http;
+        cfg.sandbox = match sandbox {
+            Sandbox::Docker => ether::harness::SandboxKind::Docker,
+            Sandbox::Host => ether::harness::SandboxKind::Host,
+        };
+        cfg.save(data)?;
+    }
+    let cfg = NodeConfig::load(data)?;
+    fs::create_dir_all(&cfg.referee)?;
+    let member = if !data.join("member.json").exists() {
+        if !owner_dir.join("owner.key").exists() {
+            owner(&owner_dir, OwnerCmd::Init)?;
+            println!(
+                "The owner key is in {}. For a real deployment, keep it on your own computer only.",
+                owner_dir.display()
+            );
+        }
+        let (key, trust) = load_owner(&owner_dir)?;
+        let id = node_id(data)?;
+        let host = std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or_else(|_| "this computer".into());
+        let body = CertBody::new(
+            &trust.deployment,
+            &id.to_string(),
+            &host,
+            Spaces::All,
+            SystemWall.unix(),
+        );
+        Some(Membership {
+            cert: key.certify(&body),
+            trust,
+        })
+    } else {
+        None
+    };
+    if matches!(cfg.sandbox, ether::harness::SandboxKind::Docker) {
+        match ether::harness::docker_state().await {
+            Ok(true) => {}
+            Ok(false) => {
+                println!("Building the sandbox image (one time)...");
+                ether::harness::build_image(&data.join("sandbox-build")).await?;
+            }
+            Err(e) => eprintln!(
+                "warning: {e}. Runs need Docker, or `ether up --sandbox host` on a new data folder."
+            ),
+        }
+    }
+    let node = Node::start(data, &cfg, member, SystemWall).await?;
+    let name = node.mesh().name().to_string();
+    println!("{name}: running at {}", node.app().base_url);
+    // Wait for the deployment space, then print a claim link if nobody owns
+    // the deployment yet.
+    for _ in 0..50 {
+        match node.app().deployment().await {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                let (code, link) = node.app().new_claim().await?;
+                println!("Claim this deployment: open {link}");
+                println!("(code {code}, one time, 10 minutes; `ether claim` makes a new one)");
+                break;
+            }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
+        }
+    }
     stop_signal().await?;
     node.stop().await;
     println!("{name}: stopped, leases released");

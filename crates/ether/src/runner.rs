@@ -1,0 +1,1940 @@
+//! Runs: placement, the run loop with a commit after each model call and
+//! each tool call, resume on another node, and the PR loop.
+//!
+//! A run has a session lease with an epoch (`RunTake`). Every commit carries
+//! the epoch, so the leader refuses a commit from a node that lost the run.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::process::Command;
+
+use crate::app::*;
+use crate::gateway;
+use crate::harness::{Pi, SandboxKind, Spec};
+use crate::model::{Cmd, DEPLOYMENT, Query};
+use crate::spaces::{Res, SpaceError};
+use crate::types::*;
+
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+pub fn running_count() -> usize {
+    RUNNING.load(Ordering::SeqCst)
+}
+
+/// The session lease of a run: a node renews it every 10 s.
+const RUN_TTL_MS: u64 = 30_000;
+/// Ether fixes a PR by itself at most this many times.
+const MAX_FIX_RUNS: u32 = 3;
+
+pub fn title_of(text: &str) -> String {
+    let line = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("New thread")
+        .trim();
+    let mut t: String = line.chars().take(60).collect();
+    if line.chars().count() > 60 {
+        t.push('…');
+    }
+    t
+}
+
+/// `YYYY-MM` of a time in ms.
+pub fn month_of(ms: u64) -> String {
+    let days = (ms / 86_400_000) as i64;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}")
+}
+
+fn slug(text: &str) -> String {
+    let s: String = text
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let parts: Vec<&str> = s.split('-').filter(|p| !p.is_empty()).take(5).collect();
+    parts.join("-")
+}
+
+// ---- Starting and controlling runs (any node, through the store) ----
+
+/// Who a run acts as, its backend and its worker name.
+async fn actor(
+    app: &App,
+    starter: &Person,
+    space: &str,
+    thread: &Thread,
+    backend: Option<String>,
+    model: Option<String>,
+) -> Res<(ActsAs, Backend, String, String)> {
+    let team = app
+        .deployment()
+        .await?
+        .map(|d| d.team_space)
+        .unwrap_or_default();
+    let project = match &thread.project {
+        Some(p) => app.spaces.get::<Project>(&team, p).await?,
+        None => None,
+    };
+    let backends = app.spaces.list::<Backend>(DEPLOYMENT, None).await?;
+    let pick_person_backend = |want: Option<String>, person: &str| -> Res<Backend> {
+        let usable =
+            |b: &&Backend| b.kind != BackendKind::PiLogin || b.person.as_deref() == Some(person);
+        let found = match &want {
+            Some(id) => backends.iter().filter(usable).find(|b| &b.id == id),
+            None => backends
+                .iter()
+                .filter(usable)
+                .find(|b| b.kind == BackendKind::PiLogin)
+                .or_else(|| backends.iter().find(usable)),
+        };
+        found
+            .cloned()
+            .ok_or_else(|| refused("add a model first: Settings, Models"))
+    };
+    match project.as_ref().map(|p| p.acts_as.clone()) {
+        Some(ActsAs::Agent { agent }) => {
+            let a = app
+                .spaces
+                .get::<Agent>(&team, &agent)
+                .await?
+                .ok_or_else(|| refused("the project's agent is gone"))?;
+            if a.stopped {
+                return Err(refused(format!(
+                    "{} is stopped: start it on its Agent page",
+                    a.name
+                )));
+            }
+            if a.month == month_of(now_ms()) && a.spent_cents >= a.budget_cents {
+                return Err(refused(format!(
+                    "{} used its whole budget for this month",
+                    a.name
+                )));
+            }
+            let be = backends
+                .iter()
+                .find(|b| b.id == a.backend)
+                .cloned()
+                .ok_or_else(|| refused("the agent's model is gone"))?;
+            let model = model.unwrap_or(a.model.clone());
+            Ok((ActsAs::Agent { agent: a.id }, be, model, a.name))
+        }
+        Some(ActsAs::Owner { person }) => {
+            if person != starter.id {
+                return Err(refused(
+                    "this project acts as its owner, so only its owner can start runs",
+                ));
+            }
+            let be = pick_person_backend(backend, &person)?;
+            let model = model.unwrap_or(be.default_model.clone());
+            Ok((ActsAs::Owner { person }, be, model, "Assistant".into()))
+        }
+        None => {
+            if space != starter.space {
+                return Err(refused("a personal space is for its person only"));
+            }
+            let be = pick_person_backend(backend, &starter.id)?;
+            let model = model.unwrap_or(be.default_model.clone());
+            Ok((
+                ActsAs::Owner {
+                    person: starter.id.clone(),
+                },
+                be,
+                model,
+                "Assistant".into(),
+            ))
+        }
+    }
+}
+
+/// Queues a run for a thread. A node with a free slot takes it.
+pub async fn start_run(
+    app: &App,
+    starter: &Person,
+    space: &str,
+    thread_id: &str,
+    backend: Option<String>,
+    model: Option<String>,
+) -> Res<Run> {
+    let thread = app
+        .spaces
+        .get::<Thread>(space, thread_id)
+        .await?
+        .ok_or_else(|| refused("no such thread"))?;
+    let (acts_as, be, model, worker) = actor(app, starter, space, &thread, backend, model).await?;
+    let team = app
+        .deployment()
+        .await?
+        .map(|d| d.team_space)
+        .unwrap_or_default();
+    let project = match &thread.project {
+        Some(p) => app.spaces.get::<Project>(&team, p).await?,
+        None => None,
+    };
+    // A later run in the same thread goes on with the same branch and PR.
+    let prev = match &thread.run {
+        Some(r) => app.spaces.get::<Run>(space, r).await?,
+        None => None,
+    };
+    let repo = project
+        .as_ref()
+        .map(|p| p.repo.clone())
+        .or(thread.repo.clone());
+    let base = project.as_ref().map(|p| p.default_branch.clone());
+    let now = now_ms();
+    let run = Run {
+        id: new_id("run"),
+        space: space.into(),
+        thread: thread.id.clone(),
+        project: thread.project.clone(),
+        acts_as,
+        worker: worker.clone(),
+        backend: be.id.clone(),
+        model,
+        state: RunState::Queued,
+        step: 0,
+        plan: Vec::new(),
+        holder: String::new(),
+        holder_name: String::new(),
+        lease_epoch: 0,
+        lease_until: 0,
+        repo,
+        base: prev.as_ref().and_then(|p| p.base.clone()).or(base),
+        branch: prev.as_ref().and_then(|p| p.branch.clone()),
+        pr: prev.as_ref().and_then(|p| p.pr.clone()),
+        changes: prev.as_ref().and_then(|p| p.changes.clone()),
+        spent_cents: 0,
+        tokens: 0,
+        question: None,
+        error: None,
+        activity: Some("Waiting for a free node".into()),
+        started: now,
+        updated: now,
+        stop_requested: false,
+        answer: None,
+        ui_request: None,
+        seen_message: prev.as_ref().map(|p| p.seen_message).unwrap_or(0),
+        retries: 0,
+        fixed_sha: prev.as_ref().and_then(|p| p.fixed_sha.clone()),
+        seen_comment: prev.as_ref().map(|p| p.seen_comment).unwrap_or(0),
+        fix_runs: prev.as_ref().map(|p| p.fix_runs).unwrap_or(0),
+    };
+    app.spaces.put(space, &run).await?;
+    // The next run continues the Pi session of the previous one.
+    if let Some(p) = &prev {
+        let st = app
+            .spaces
+            .query(
+                space,
+                Query::Get {
+                    kind: "runstate".into(),
+                    id: p.id.clone(),
+                },
+            )
+            .await?;
+        if !st.is_null() {
+            app.spaces
+                .write(
+                    space,
+                    Cmd::Put {
+                        kind: "runstate".into(),
+                        id: run.id.clone(),
+                        parent: None,
+                        sort: 0,
+                        data: json!({"session": st["session"], "from": p.id, "fresh": true}),
+                    },
+                )
+                .await?;
+        }
+        let diff = app
+            .spaces
+            .query(
+                space,
+                Query::Get {
+                    kind: "diff".into(),
+                    id: p.id.clone(),
+                },
+            )
+            .await?;
+        if !diff.is_null() {
+            put_diff(
+                app,
+                space,
+                &run.id,
+                diff["text"].as_str().unwrap_or_default(),
+            )
+            .await?;
+        }
+    }
+    app.spaces
+        .patch::<Thread>(
+            space,
+            &thread.id,
+            json!({"run": run.id, "state": ThreadState::Running, "worker": worker, "updated": now}),
+        )
+        .await?;
+    Ok(run)
+}
+
+async fn put_diff(app: &App, space: &str, run: &str, text: &str) -> Res<()> {
+    app.spaces
+        .write(
+            space,
+            Cmd::Put {
+                kind: "diff".into(),
+                id: run.into(),
+                parent: None,
+                sort: 0,
+                data: json!({"text": text}),
+            },
+        )
+        .await
+        .map(|_| ())
+}
+
+pub async fn answer(app: &App, space: &str, run: &str, text: &str) -> Res<()> {
+    app.spaces
+        .patch::<Run>(space, run, json!({"answer": text}))
+        .await
+}
+
+pub async fn request_stop(app: &App, space: &str, run: &str) -> Res<()> {
+    let r = app
+        .spaces
+        .get::<Run>(space, run)
+        .await?
+        .ok_or_else(|| refused("no such run"))?;
+    if r.state == RunState::Queued {
+        app.spaces
+            .patch::<Run>(
+                space,
+                run,
+                json!({"state": RunState::Stopped, "activity": null}),
+            )
+            .await?;
+        app.spaces
+            .patch::<Thread>(space, &r.thread, json!({"state": ThreadState::Idle}))
+            .await?;
+        return Ok(());
+    }
+    app.spaces
+        .patch::<Run>(space, run, json!({"stop_requested": true}))
+        .await
+}
+
+pub async fn retry(app: &App, space: &str, run: &str) -> Res<()> {
+    let r = app
+        .spaces
+        .get::<Run>(space, run)
+        .await?
+        .ok_or_else(|| refused("no such run"))?;
+    app.spaces
+        .patch::<Run>(
+            space,
+            run,
+            json!({"state": RunState::Queued, "holder": "", "lease_until": 0, "error": null,
+                   "stop_requested": false, "activity": "Waiting for a free node"}),
+        )
+        .await?;
+    app.spaces
+        .patch::<Thread>(space, &r.thread, json!({"state": ThreadState::Running}))
+        .await
+}
+
+// ---- The runner on each node ----
+
+pub struct Runner {
+    pub app: Arc<App>,
+    pub sandbox: SandboxKind,
+    /// The gateway base as a sandbox sees it.
+    pub gateway: String,
+}
+
+impl Runner {
+    /// Places runs on this node while it has free slots, and runs the PR loop
+    /// for the spaces that it leads.
+    pub fn spawn(
+        self: Arc<Self>,
+        mut stop: tokio::sync::watch::Receiver<bool>,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(2));
+            let mut n: u64 = 0;
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = stop.changed() => return,
+                }
+                n += 1;
+                if let Err(e) = self.place().await
+                    && !matches!(e, SpaceError::Unavailable(_))
+                {
+                    eprintln!("runner: {e}");
+                }
+                if n % 15 == 1
+                    && let Err(e) = self.pr_loop().await
+                {
+                    eprintln!("PR loop: {e}");
+                }
+            }
+        })
+    }
+
+    async fn spaces(&self) -> Res<Vec<String>> {
+        let app = &self.app;
+        let Some(d) = app.deployment().await? else {
+            return Ok(Vec::new());
+        };
+        let mut out = vec![d.team_space];
+        for p in app.spaces.list::<Person>(DEPLOYMENT, None).await? {
+            out.push(p.space);
+        }
+        let mesh = app.spaces.mesh();
+        out.retain(|s| mesh.allows(s));
+        Ok(out)
+    }
+
+    async fn place(self: &Arc<Self>) -> Res<()> {
+        if running_count() >= self.app.slots {
+            return Ok(());
+        }
+        for space in self.spaces().await? {
+            let q = Query::List {
+                kind: "run".into(),
+                parent: None,
+                after: None,
+                limit: Some(100),
+                desc: true,
+            };
+            let runs = match self.app.spaces.list_q::<Run>(&space, q).await {
+                Ok(r) => r,
+                Err(SpaceError::Unavailable(_)) => continue,
+                Err(e) => return Err(e),
+            };
+            let now = now_ms();
+            for r in runs.into_iter().rev() {
+                if running_count() >= self.app.slots {
+                    return Ok(());
+                }
+                let free = match r.state {
+                    RunState::Queued => true,
+                    // The node that ran it stopped: resume here.
+                    RunState::Running | RunState::NeedsInput => r.lease_until < now,
+                    _ => false,
+                };
+                if !free {
+                    continue;
+                }
+                let take = Cmd::RunTake {
+                    id: r.id.clone(),
+                    node: self.app.node_id.clone(),
+                    now,
+                    ttl: RUN_TTL_MS,
+                };
+                let Ok(epoch) = self.app.spaces.write(&space, take).await else {
+                    continue;
+                };
+                let epoch = epoch.as_u64().unwrap_or(0);
+                RUNNING.fetch_add(1, Ordering::SeqCst);
+                let me = self.clone();
+                let space = space.clone();
+                tokio::spawn(async move {
+                    let id = r.id.clone();
+                    let mut job = Job::new(me, space.clone(), r, epoch);
+                    let res = job.run().await;
+                    job.finish(res).await;
+                    RUNNING.fetch_sub(1, Ordering::SeqCst);
+                    let _ = id;
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The PR loop: on the leader of a space, watch the open PRs of finished
+    /// runs. A failed check or a new review comment goes back to the thread,
+    /// and a new run in the same thread pushes a fix to the same PR.
+    async fn pr_loop(&self) -> Res<()> {
+        let app = &self.app;
+        for space in self.spaces().await? {
+            if !app.spaces.leads(&space) {
+                continue;
+            }
+            let threads = app
+                .spaces
+                .list_q::<Thread>(
+                    &space,
+                    Query::List {
+                        kind: "thread".into(),
+                        parent: None,
+                        after: None,
+                        limit: Some(200),
+                        desc: true,
+                    },
+                )
+                .await?;
+            for t in threads {
+                let Some(run_id) = &t.run else { continue };
+                let Some(run) = app.spaces.get::<Run>(&space, run_id).await? else {
+                    continue;
+                };
+                let Some(pr) = run.pr.clone() else { continue };
+                if pr.state != "open" || !matches!(run.state, RunState::Done) {
+                    continue;
+                }
+                if let Err(e) = self.watch_pr(&space, &t, &run, &pr).await {
+                    eprintln!("PR {}: {e}", pr.url);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn watch_pr(&self, space: &str, t: &Thread, run: &Run, pr: &PrRef) -> Result<(), String> {
+        let app = &self.app;
+        let repo = run.repo.clone().unwrap_or_default();
+        let git = GitCtx::for_run(app, run).await.map_err(|e| e.to_string())?;
+        let (pull, checks, comments) = match &git.host {
+            Host::Github(gh) => {
+                let pull = gh.pull(&repo, pr.number).await.map_err(|e| e.0)?;
+                let checks = gh.checks(&repo, &pull.head.sha).await.map_err(|e| e.0)?;
+                let comments = gh
+                    .review_comments(&repo, pr.number)
+                    .await
+                    .map_err(|e| e.0)?;
+                (pull, checks, comments)
+            }
+            Host::Ado(a) => {
+                let pull = a.pull(&repo, pr.number).await.map_err(|e| e.0)?;
+                let checks = a.checks(&repo, pr.number).await.map_err(|e| e.0)?;
+                let comments = a.review_comments(&repo, pr.number).await.map_err(|e| e.0)?;
+                (pull, checks, comments)
+            }
+        };
+        let mut next = pr.clone();
+        next.state = if pull.merged_at.is_some() {
+            "merged".into()
+        } else {
+            pull.state.clone()
+        };
+        next.checks = if !checks.failed.is_empty() {
+            Checks::Failed
+        } else if checks.pending > 0 {
+            Checks::Pending
+        } else if checks.passed > 0 {
+            Checks::Passed
+        } else {
+            Checks::None
+        };
+        next.failed_checks = checks.failed.clone();
+        let me_login = git.login.clone();
+        let fresh: Vec<_> = comments
+            .iter()
+            .filter(|c| {
+                c.id > run.seen_comment && c.user.login != me_login && !c.user.kind.eq("Bot")
+            })
+            .cloned()
+            .collect();
+        next.review_comments = comments.len() as u64;
+        if next.state != pr.state
+            || next.checks != pr.checks
+            || next.review_comments != pr.review_comments
+        {
+            app.spaces
+                .patch::<Run>(space, &run.id, json!({"pr": next}))
+                .await
+                .map_err(|e| e.to_string())?;
+            app.spaces
+                .patch::<Thread>(space, &t.id, json!({"pr": next}))
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Some(w) = &t.work_item {
+                let team = app
+                    .deployment()
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|d| d.team_space)
+                    .unwrap_or_default();
+                let state = if next.state == "merged" {
+                    ItemState::Done
+                } else {
+                    ItemState::Review
+                };
+                let _ = app
+                    .spaces
+                    .patch::<WorkItem>(&team, w, json!({"pr": next, "state": state}))
+                    .await;
+            }
+        }
+        if next.state != "open" || !pr.auto_fix || run.fix_runs >= MAX_FIX_RUNS {
+            return Ok(());
+        }
+        let starter = app
+            .spaces
+            .get::<Person>(DEPLOYMENT, &t.created_by)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("the thread's person is gone")?;
+        let mut note = None;
+        let mut patch = json!({});
+        if !checks.failed.is_empty()
+            && checks.pending == 0
+            && run.fixed_sha.as_deref() != Some(&pull.head.sha)
+        {
+            note = Some(format!(
+                "CI failed on the PR ({}). Fix it and push to the same branch.\n\n{}",
+                checks.failed.join(", "),
+                checks.details
+            ));
+            patch["fixed_sha"] = json!(pull.head.sha);
+        } else if !fresh.is_empty() {
+            let mut text = String::from(
+                "New review comments on the PR. Answer them with a fix on the same branch.\n",
+            );
+            for c in &fresh {
+                match (&c.path, c.line) {
+                    (Some(p), Some(l)) => {
+                        text.push_str(&format!("\n- {} on {p}:{l}: {}", c.user.login, c.body))
+                    }
+                    (Some(p), None) => {
+                        text.push_str(&format!("\n- {} on {p}: {}", c.user.login, c.body))
+                    }
+                    _ => text.push_str(&format!("\n- {}: {}", c.user.login, c.body)),
+                }
+            }
+            note = Some(text);
+            patch["seen_comment"] = json!(fresh.iter().map(|c| c.id).max().unwrap_or(0));
+        }
+        let Some(note) = note else { return Ok(()) };
+        app.spaces
+            .patch::<Run>(space, &run.id, patch)
+            .await
+            .map_err(|e| e.to_string())?;
+        app.add_message(
+            space,
+            &t.id,
+            AuthorKind::System,
+            "ether",
+            "Ether",
+            &note,
+            None,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let new = start_run(app, &starter, space, &t.id, None, None)
+            .await
+            .map_err(|e| e.to_string())?;
+        app.spaces
+            .patch::<Run>(space, &new.id, json!({"fix_runs": run.fix_runs + 1}))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+// ---- Git ----
+
+enum Host {
+    Github(crate::github::Github),
+    Ado(crate::ado::Ado),
+}
+
+struct GitCtx {
+    host: Host,
+    token: String,
+    login: String,
+    author: (String, String),
+}
+
+impl GitCtx {
+    async fn for_run(app: &App, run: &Run) -> Res<GitCtx> {
+        let team = app
+            .deployment()
+            .await?
+            .map(|d| d.team_space)
+            .unwrap_or_default();
+        let project = match &run.project {
+            Some(p) => app.spaces.get::<Project>(&team, p).await?,
+            None => None,
+        };
+        let host_kind = project.as_ref().map(|p| p.host).unwrap_or(GitHost::Github);
+        let conns = app.spaces.list::<GitConn>(DEPLOYMENT, None).await?;
+        let person = match &run.acts_as {
+            ActsAs::Owner { person } => Some(person.clone()),
+            ActsAs::Agent { .. } => None,
+        };
+        let conn = conns
+            .iter()
+            .filter(|c| c.host == host_kind)
+            .find(|c| c.person == person)
+            .or_else(|| {
+                // An owner may use the shared connection as their own.
+                let owner = person.is_some();
+                conns
+                    .iter()
+                    .filter(|c| c.host == host_kind)
+                    .find(|c| owner && c.person.is_none())
+            })
+            .cloned()
+            .ok_or_else(|| refused("connect GitHub first: Settings, Git"))?;
+        let token = app
+            .secret(&conn.id)
+            .await?
+            .ok_or_else(|| refused("the Git token is gone"))?;
+        let host = match conn.host {
+            GitHost::Github => Host::Github(crate::github::Github::new(&token)),
+            GitHost::AzureDevops => Host::Ado(crate::ado::Ado::new(
+                conn.org.as_deref().unwrap_or(""),
+                &token,
+            )),
+        };
+        let author = match (&run.acts_as, &host) {
+            (ActsAs::Agent { .. }, _) => (
+                format!("{} (Ether agent)", run.worker),
+                "agent@ether.invalid".to_string(),
+            ),
+            (ActsAs::Owner { .. }, Host::Github(gh)) => gh
+                .identity()
+                .await
+                .unwrap_or((conn.login.clone(), "ether@users.noreply.github.com".into())),
+            (ActsAs::Owner { .. }, Host::Ado(_)) => {
+                (conn.login.clone(), "ether@ether.invalid".into())
+            }
+        };
+        Ok(GitCtx {
+            host,
+            token,
+            login: conn.login,
+            author,
+        })
+    }
+
+    fn auth(&self, repo: &str) -> (String, String) {
+        match &self.host {
+            Host::Github(_) => crate::github::git_auth(repo, &self.token),
+            Host::Ado(a) => a.git_auth(repo, &self.token),
+        }
+    }
+}
+
+async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .await
+        .map_err(|e| format!("git: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        // Never show the auth header in an error.
+        let err: String = err
+            .lines()
+            .filter(|l| !l.contains("Authorization"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(format!(
+            "git {}: {}",
+            args.first().unwrap_or(&""),
+            err.trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+// ---- One run on this node ----
+
+struct Job {
+    r: Arc<Runner>,
+    space: String,
+    run: Run,
+    epoch: u64,
+    work: PathBuf,
+    token: String,
+    agent: Option<Agent>,
+}
+
+enum End {
+    Done,
+    Stopped,
+    Fenced,
+}
+
+impl Job {
+    fn new(r: Arc<Runner>, space: String, run: Run, epoch: u64) -> Self {
+        let work = r.app.data_dir.join("work").join(&run.id);
+        Job {
+            r,
+            space,
+            run,
+            epoch,
+            work,
+            token: random_hex(24),
+            agent: None,
+        }
+    }
+
+    fn app(&self) -> &App {
+        &self.r.app
+    }
+
+    /// A fenced commit: a step, a change to the run, and the harness state.
+    async fn commit(
+        &mut self,
+        step: Option<(StepKind, String, Option<String>)>,
+        patch: Value,
+        state: Option<Value>,
+    ) -> Result<(), String> {
+        let now = now_ms();
+        let mut patch = patch;
+        let (step_v, sid, seq) = match step {
+            Some((kind, title, detail)) => {
+                let seq = self.run.step + 1;
+                let s = Step {
+                    id: format!("{}-{seq:06}", self.run.id),
+                    run: self.run.id.clone(),
+                    seq,
+                    kind,
+                    title,
+                    detail,
+                    node: self.app().node_name.clone(),
+                    created: now,
+                };
+                patch["step"] = json!(seq);
+                (
+                    Some(serde_json::to_value(&s).expect("steps serialize")),
+                    Some(s.id),
+                    seq,
+                )
+            }
+            None => (None, None, 0),
+        };
+        patch["updated"] = json!(now);
+        let cmd = Cmd::RunCommit {
+            id: self.run.id.clone(),
+            epoch: self.epoch,
+            step: step_v,
+            sort: seq as i64,
+            step_id: sid,
+            patch: patch.clone(),
+            state,
+        };
+        self.app()
+            .spaces
+            .write(&self.space, cmd)
+            .await
+            .map_err(|e| e.to_string())?;
+        if seq > 0 {
+            self.run.step = seq;
+        }
+        // Keep the local copy in step with what was committed.
+        let mut v = serde_json::to_value(&self.run).expect("runs serialize");
+        if let (Some(o), Some(p)) = (v.as_object_mut(), patch.as_object()) {
+            for (k, x) in p {
+                o.insert(k.clone(), x.clone());
+            }
+        }
+        if let Ok(r) = serde_json::from_value(v) {
+            self.run = r;
+        }
+        Ok(())
+    }
+
+    async fn thread_patch(&self, patch: Value) {
+        let _ = self
+            .app()
+            .spaces
+            .patch::<Thread>(&self.space, &self.run.thread, patch)
+            .await;
+    }
+
+    async fn run(&mut self) -> Result<End, String> {
+        let app = self.r.app.clone();
+        let resumed = self.run.state != RunState::Queued;
+        self.commit(
+            None,
+            json!({"state": RunState::Running, "holder_name": app.node_name, "activity": "Setting up", "stop_requested": false}),
+            None,
+        )
+        .await?;
+        self.thread_patch(json!({"state": ThreadState::Running}))
+            .await;
+
+        // The lease renewal.
+        let (lost_tx, mut lost) = tokio::sync::watch::channel(false);
+        let renew = {
+            let app = app.clone();
+            let (space, id, epoch) = (self.space.clone(), self.run.id.clone(), self.epoch);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    let cmd = Cmd::RunRenew {
+                        id: id.clone(),
+                        node: app.node_id.clone(),
+                        epoch,
+                        now: now_ms(),
+                        ttl: RUN_TTL_MS,
+                    };
+                    match app.spaces.write(&space, cmd).await {
+                        Ok(_) => {}
+                        Err(SpaceError::Refused(_)) => {
+                            let _ = lost_tx.send(true);
+                            return;
+                        }
+                        Err(SpaceError::Unavailable(_)) => {}
+                    }
+                }
+            })
+        };
+        let res = self.run_inner(resumed, &mut lost).await;
+        renew.abort();
+        res
+    }
+
+    async fn run_inner(
+        &mut self,
+        resumed: bool,
+        lost: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<End, String> {
+        let app = self.r.app.clone();
+        let backend = app
+            .spaces
+            .get::<Backend>(DEPLOYMENT, &self.run.backend)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("the run's model is gone")?;
+        let team = app
+            .deployment()
+            .await
+            .map_err(|e| e.to_string())?
+            .map(|d| d.team_space)
+            .unwrap_or_default();
+        if let ActsAs::Agent { agent } = &self.run.acts_as {
+            self.agent = app
+                .spaces
+                .get::<Agent>(&team, agent)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+
+        // The workspace: a fresh clone; the saved diff comes back on top.
+        let _ = std::fs::remove_dir_all(&self.work);
+        std::fs::create_dir_all(&self.work).map_err(|e| e.to_string())?;
+        let ws = self.work.join("repo");
+        let mut git_ctx = None;
+        if let Some(repo) = self.run.repo.clone() {
+            let g = GitCtx::for_run(&app, &self.run)
+                .await
+                .map_err(|e| e.to_string())?;
+            let (url, header) = g.auth(&repo);
+            let parent = self.work.clone();
+            git(
+                &parent,
+                &[
+                    "-c",
+                    &header,
+                    "clone",
+                    "--filter=blob:none",
+                    "--no-checkout",
+                    &url,
+                    "repo",
+                ],
+            )
+            .await?;
+            let base = match &self.run.base {
+                Some(b) => b.clone(),
+                None => match &g.host {
+                    Host::Github(gh) => gh
+                        .default_branch(&repo)
+                        .await
+                        .unwrap_or_else(|_| "main".into()),
+                    Host::Ado(_) => "main".into(),
+                },
+            };
+            let branch = match self.run.branch.clone() {
+                Some(b) => b,
+                None => {
+                    let t = title_of_run(&app, &self.space, &self.run.thread).await;
+                    format!(
+                        "ether/{}-{}",
+                        slug(&t),
+                        &self.run.id[self.run.id.len() - 6..]
+                    )
+                }
+            };
+            git(&ws, &["checkout", "-q", &base]).await?;
+            git(&ws, &["checkout", "-q", "-B", &branch]).await?;
+            // A pushed branch: start from it.
+            if git(&ws, &["-c", &header, "fetch", "-q", "origin", &branch])
+                .await
+                .is_ok()
+            {
+                git(&ws, &["reset", "-q", "--hard", "FETCH_HEAD"]).await?;
+            }
+            let base_sha = git(&ws, &["rev-parse", &format!("origin/{base}")])
+                .await?
+                .trim()
+                .to_string();
+            std::fs::write(self.work.join("base"), &base_sha).map_err(|e| e.to_string())?;
+            let diff = app
+                .spaces
+                .query(
+                    &self.space,
+                    Query::Get {
+                        kind: "diff".into(),
+                        id: self.run.id.clone(),
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Some(text) = diff["text"].as_str().filter(|t| !t.is_empty()) {
+                // The diff is against the base; on a pushed branch, the part
+                // that is pushed is there already.
+                std::fs::write(self.work.join("saved.diff"), text).map_err(|e| e.to_string())?;
+                let p = self.work.join("saved.diff").to_string_lossy().into_owned();
+                git(&ws, &["reset", "-q", "--hard", &base_sha]).await?;
+                git(&ws, &["apply", "--index", "--whitespace=nowarn", &p]).await?;
+            }
+            self.run.base = Some(base);
+            self.run.branch = Some(branch.clone());
+            git_ctx = Some(g);
+        } else {
+            std::fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
+        }
+        let setup_title = format!("Set up on {}", app.node_name);
+        self.commit(
+            Some((StepKind::Setup, setup_title, self.run.branch.clone().map(|b| format!("Branch {b}")))),
+            json!({"base": self.run.base, "branch": self.run.branch, "activity": "Starting the sandbox"}),
+            None,
+        )
+        .await?;
+
+        // The harness.
+        let st = app
+            .spaces
+            .query(
+                &self.space,
+                Query::Get {
+                    kind: "runstate".into(),
+                    id: self.run.id.clone(),
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let session = st["session"].as_str().map(String::from);
+        let fresh_from_prev = st["fresh"].as_bool() == Some(true);
+        let secret = app.secret(&backend.id).await.map_err(|e| e.to_string())?;
+        let (api, upstream) = gateway::shape(
+            backend.kind,
+            backend.base_url.as_deref(),
+            backend.provider.as_deref(),
+        );
+        gateway::open(
+            &self.token,
+            gateway::Route {
+                kind: backend.kind,
+                upstream,
+                secret,
+                provider: backend.provider.clone(),
+            },
+        );
+        let spec = Spec {
+            run: self.run.id.clone(),
+            kind: self.r.sandbox,
+            workspace: ws.clone(),
+            home: self.work.join("pi"),
+            gateway: self.r.gateway.clone(),
+            token: self.token.clone(),
+            api: api.into(),
+            model: self.run.model.clone(),
+            instructions: self.instructions(),
+            session,
+        };
+        let mut pi = Pi::start(&spec)
+            .await
+            .map_err(|e| format!("the sandbox did not start: {e}"))?;
+        let res = self
+            .drive(&mut pi, &ws, resumed && !fresh_from_prev, lost)
+            .await;
+        let session = pi.session();
+        pi.stop().await;
+        gateway::close(&self.token);
+        let end = res?;
+        if matches!(end, End::Fenced) {
+            return Ok(End::Fenced);
+        }
+        if let Some(s) = session {
+            let _ = self
+                .commit(None, json!({}), Some(json!({"session": s})))
+                .await;
+        }
+        if matches!(end, End::Stopped) {
+            return Ok(End::Stopped);
+        }
+        if let Some(g) = git_ctx {
+            self.ship(&g, &ws).await?;
+        }
+        Ok(End::Done)
+    }
+
+    fn instructions(&self) -> String {
+        let mut s = String::from(
+            "You work inside Ether, in a sandbox, in the folder /work (the repository, if the task has one).\n\
+             - Do the task completely. Run the tests if the project has them.\n\
+             - Do not commit or push: Ether commits your changes, pushes the branch and opens the PR when you finish.\n\
+             - Start your first answer with a short plan as a checklist (`- [ ] step`), and send the checklist again with `- [x]` as you finish steps.\n\
+             - Use ask_person only when you cannot decide safely by yourself.\n\
+             - End with a short summary of what you changed.\n",
+        );
+        if let Some(a) = &self.agent
+            && !a.persona.trim().is_empty()
+        {
+            s.push_str(&format!(
+                "\nYou are {}, an agent of this team.\n{}\n",
+                a.name, a.persona
+            ));
+        }
+        s
+    }
+
+    /// The prompt: the person's messages that this run did not see yet.
+    async fn prompt(&mut self, resumed: bool) -> Result<String, String> {
+        let msgs = self
+            .app()
+            .spaces
+            .list::<Message>(&self.space, Some(&self.run.thread))
+            .await
+            .map_err(|e| e.to_string())?;
+        let new: Vec<&Message> = msgs
+            .iter()
+            .filter(|m| m.created > self.run.seen_message && m.author != AuthorKind::Agent)
+            .collect();
+        let last = msgs.last().map(|m| m.created).unwrap_or(0);
+        self.run.seen_message = last;
+        if resumed && new.is_empty() {
+            return Ok("Ether moved this run to another node after a stop. Your files are as you left them. Continue the task from where you stopped.".into());
+        }
+        Ok(new
+            .iter()
+            .map(|m| m.body.clone())
+            .collect::<Vec<_>>()
+            .join("\n\n"))
+    }
+
+    async fn drive(
+        &mut self,
+        pi: &mut Pi,
+        ws: &Path,
+        resumed: bool,
+        lost: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<End, String> {
+        let prompt = self.prompt(resumed).await?;
+        let seen = self.run.seen_message;
+        self.commit(
+            None,
+            json!({"seen_message": seen, "activity": "Thinking"}),
+            None,
+        )
+        .await?;
+        pi.send(json!({"id": "p1", "type": "prompt", "message": prompt}))
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut text_now = String::new();
+        // The end event of a tool has no arguments: keep them from the start.
+        let mut tool_args: std::collections::HashMap<String, Value> = Default::default();
+        loop {
+            tokio::select! {
+                _ = lost.changed() => return Ok(End::Fenced),
+                _ = tick.tick() => {
+                    if let Some(end) = self.check(pi).await? {
+                        return Ok(end);
+                    }
+                }
+                ev = pi.next() => {
+                    let Some(ev) = ev else {
+                        return Err("the harness stopped".into());
+                    };
+                    match ev["type"].as_str().unwrap_or_default() {
+                        "response" if ev["success"] == false => {
+                            return Err(format!("Pi refused {}: {}", ev["command"], ev["error"]));
+                        }
+                        "message_update" => {
+                            if ev["assistantMessageEvent"]["type"] == "text_delta" {
+                                text_now.push_str(ev["assistantMessageEvent"]["delta"].as_str().unwrap_or_default());
+                            }
+                        }
+                        "message_end" if ev["message"]["role"] == "assistant" => {
+                            text_now.clear();
+                            self.on_assistant(&ev["message"], pi).await?;
+                        }
+                        "tool_execution_start" => {
+                            let id = ev["toolCallId"].as_str().unwrap_or_default().to_string();
+                            tool_args.insert(id, ev["args"].clone());
+                            let title = tool_title(&ev["toolName"], &ev["args"], false);
+                            self.commit(None, json!({"activity": title}), None).await?;
+                        }
+                        "tool_execution_end" => {
+                            let mut ev = ev;
+                            if let Some(a) = tool_args.remove(ev["toolCallId"].as_str().unwrap_or_default())
+                                && ev["args"].is_null() {
+                                    ev["args"] = a;
+                                }
+                            self.on_tool(&ev, pi, ws).await?;
+                        }
+                        "extension_ui_request" => {
+                            self.on_ui(&ev).await?;
+                        }
+                        "agent_settled" => {
+                            return Ok(if ev["aborted"] == true { End::Stopped } else { End::Done });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// Each second: a stop, an answer, a steer message, the kill switch.
+    async fn check(&mut self, pi: &mut Pi) -> Result<Option<End>, String> {
+        let app = self.r.app.clone();
+        let Some(cur) = app
+            .spaces
+            .get::<Run>(&self.space, &self.run.id)
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(Some(End::Stopped));
+        };
+        if cur.lease_epoch != self.epoch {
+            return Ok(Some(End::Fenced));
+        }
+        if cur.stop_requested {
+            let _ = pi.send(json!({"type": "abort"})).await;
+            return Ok(Some(End::Stopped));
+        }
+        if let Some(a) = &self.agent {
+            let team = a.space.clone();
+            if let Ok(Some(now)) = app.spaces.get::<Agent>(&team, &a.id).await
+                && now.stopped
+            {
+                let _ = pi.send(json!({"type": "abort"})).await;
+                return Ok(Some(End::Stopped));
+            }
+        }
+        if let (Some(answer), Some(req)) = (cur.answer.clone(), cur.ui_request.clone()) {
+            pi.send(json!({"type": "extension_ui_response", "id": req, "value": answer}))
+                .await
+                .map_err(|e| e.to_string())?;
+            self.run.seen_message = now_ms();
+            self.commit(
+                Some((StepKind::Answer, format!("You answered: {answer}"), None)),
+                json!({"answer": null, "ui_request": null, "question": null, "state": RunState::Running,
+                       "activity": "Working", "seen_message": self.run.seen_message}),
+                None,
+            )
+            .await?;
+            self.thread_patch(json!({"state": ThreadState::Running}))
+                .await;
+            return Ok(None);
+        }
+        // Steer with new messages.
+        if cur.state == RunState::Running {
+            let msgs = app
+                .spaces
+                .list_q::<Message>(
+                    &self.space,
+                    Query::List {
+                        kind: "message".into(),
+                        parent: Some(self.run.thread.clone()),
+                        after: Some(self.run.seen_message as i64),
+                        limit: Some(50),
+                        desc: false,
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            let new: Vec<_> = msgs
+                .iter()
+                .filter(|m| m.author == AuthorKind::Person)
+                .collect();
+            if let Some(last) = msgs.last() {
+                self.run.seen_message = last.created;
+            }
+            if !new.is_empty() {
+                let text = new
+                    .iter()
+                    .map(|m| m.body.clone())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                pi.send(json!({"type": "steer", "message": text}))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let seen = self.run.seen_message;
+                self.commit(
+                    Some((StepKind::Steer, "You steered the run".into(), Some(text))),
+                    json!({"seen_message": seen}),
+                    None,
+                )
+                .await?;
+            }
+        }
+        Ok(None)
+    }
+
+    async fn on_assistant(&mut self, msg: &Value, pi: &Pi) -> Result<(), String> {
+        let text: String = msg["content"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter(|c| c["type"] == "text")
+                    .filter_map(|c| c["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        let usage = &msg["usage"];
+        let cost = usage["cost"]["total"].as_f64().unwrap_or(0.0);
+        let tokens = usage["totalTokens"].as_u64().unwrap_or(0);
+        let cents = (cost * 100.0).ceil() as i64;
+        let mut patch = json!({
+            "tokens": self.run.tokens + tokens,
+            "spent_cents": self.run.spent_cents + cents,
+        });
+        let plan = plan_of(&text);
+        if !plan.is_empty() {
+            patch["plan"] = json!(plan);
+        }
+        if msg["stopReason"] == "error" {
+            let e = msg["errorMessage"]
+                .as_str()
+                .unwrap_or("the model call failed")
+                .to_string();
+            return Err(e);
+        }
+        let title = if text.trim().is_empty() {
+            "Model call".to_string()
+        } else {
+            title_of(&text)
+        };
+        self.commit(
+            Some((
+                StepKind::Model,
+                title,
+                (!text.trim().is_empty()).then(|| text.clone()),
+            )),
+            patch,
+            pi.session().map(|s| json!({"session": s})),
+        )
+        .await?;
+        if !text.trim().is_empty() {
+            let (id, name) = (self.worker_id(), self.run.worker.clone());
+            self.app()
+                .add_message(
+                    &self.space,
+                    &self.run.thread,
+                    AuthorKind::Agent,
+                    &id,
+                    &name,
+                    &text,
+                    None,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            self.run.seen_message = now_ms();
+        }
+        if cents > 0 {
+            self.spend(cents).await?;
+        }
+        Ok(())
+    }
+
+    fn worker_id(&self) -> String {
+        match &self.run.acts_as {
+            ActsAs::Agent { agent } => agent.clone(),
+            ActsAs::Owner { .. } => "assistant".into(),
+        }
+    }
+
+    async fn spend(&mut self, cents: i64) -> Result<(), String> {
+        let Some(a) = self.agent.clone() else {
+            return Ok(());
+        };
+        let app = self.r.app.clone();
+        let month = month_of(now_ms());
+        if a.month != month {
+            let _ = app
+                .spaces
+                .patch::<Agent>(&a.space, &a.id, json!({"month": month, "spent_cents": 0}))
+                .await;
+        }
+        let spent = app
+            .spaces
+            .write(
+                &a.space,
+                Cmd::Spend {
+                    agent: a.id.clone(),
+                    cents,
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?
+            .as_i64()
+            .unwrap_or(0);
+        let fresh = app
+            .spaces
+            .get::<Agent>(&a.space, &a.id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let Some(fresh) = fresh else { return Ok(()) };
+        if spent * 100 >= fresh.budget_cents * 100 {
+            let _ = app
+                .spaces
+                .patch::<Agent>(&a.space, &a.id, json!({"stopped": true}))
+                .await;
+            let _ = app.inbox(budget_item(&fresh, 100, &self.run)).await;
+        } else if spent * 100 >= fresh.budget_cents * 80 && fresh.warned.as_deref() != Some(&month)
+        {
+            let _ = app
+                .spaces
+                .patch::<Agent>(&a.space, &a.id, json!({"warned": month}))
+                .await;
+            let _ = app.inbox(budget_item(&fresh, 80, &self.run)).await;
+        }
+        self.agent = Some(fresh);
+        Ok(())
+    }
+
+    async fn on_tool(&mut self, ev: &Value, pi: &Pi, ws: &Path) -> Result<(), String> {
+        let name = ev["toolName"].as_str().unwrap_or("tool");
+        if name == "ask_person" {
+            return Ok(());
+        }
+        let title = tool_title(&ev["toolName"], &ev["args"], true);
+        let out: String = ev["result"]["content"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|c| c["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        let detail = if out.len() > 4000 {
+            format!("{}\n…", &out[..floor(&out, 4000)])
+        } else {
+            out
+        };
+        let mut patch = json!({"activity": "Thinking"});
+        if matches!(name, "write" | "edit" | "bash")
+            && self.run.repo.is_some()
+            && let Ok((diff, changes)) = self.diff(ws).await
+        {
+            put_diff(self.app(), &self.space, &self.run.id, &diff)
+                .await
+                .map_err(|e| e.to_string())?;
+            patch["changes"] = json!(changes);
+        }
+        let kind = if ev["isError"] == true {
+            StepKind::Error
+        } else {
+            StepKind::Tool
+        };
+        self.commit(
+            Some((kind, title, Some(detail))),
+            patch,
+            pi.session().map(|s| json!({"session": s})),
+        )
+        .await
+    }
+
+    async fn on_ui(&mut self, ev: &Value) -> Result<(), String> {
+        let method = ev["method"].as_str().unwrap_or_default();
+        if !matches!(method, "select" | "input" | "confirm" | "editor") {
+            return Ok(());
+        }
+        let text = ev["title"].as_str().unwrap_or("A question").to_string();
+        let options: Vec<String> = match method {
+            "confirm" => vec!["Yes".into(), "No".into()],
+            _ => ev["options"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        let q = Question {
+            text: text.clone(),
+            options: options.clone(),
+        };
+        let id = ev["id"].as_str().unwrap_or_default().to_string();
+        self.commit(
+            Some((StepKind::Question, format!("{} asks: {text}", self.run.worker), None)),
+            json!({"state": RunState::NeedsInput, "question": q, "ui_request": id, "activity": "Waiting for you"}),
+            None,
+        )
+        .await?;
+        self.thread_patch(json!({"state": ThreadState::NeedsYou}))
+            .await;
+        let thread = self
+            .app()
+            .spaces
+            .get::<Thread>(&self.space, &self.run.thread)
+            .await
+            .map_err(|e| e.to_string())?;
+        let item = InboxItem {
+            id: new_id("ib"),
+            space: self.space.clone(),
+            kind: InboxKind::Question,
+            project: self.run.project.clone(),
+            thread: Some(self.run.thread.clone()),
+            run: Some(self.run.id.clone()),
+            person: thread.as_ref().map(|t| t.created_by.clone()),
+            title: text,
+            body: format!(
+                "{} · {}",
+                self.run.worker,
+                thread.map(|t| t.title).unwrap_or_default()
+            ),
+            options,
+            answer: None,
+            resolved: None,
+            snoozed_until: None,
+            created: now_ms(),
+        };
+        self.app().inbox(item).await.map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// The working tree against the base, with new files.
+    async fn diff(&self, ws: &Path) -> Result<(String, Changes), String> {
+        let base = std::fs::read_to_string(self.work.join("base")).map_err(|e| e.to_string())?;
+        let base = base.trim();
+        git(ws, &["add", "-A"]).await?;
+        let text = git(ws, &["diff", "--cached", "--binary", base]).await?;
+        let stat = git(ws, &["diff", "--cached", "--numstat", base]).await?;
+        let mut ch = Changes::default();
+        for l in stat.lines() {
+            let mut p = l.split('\t');
+            let a = p.next().unwrap_or("0").parse().unwrap_or(0);
+            let d = p.next().unwrap_or("0").parse().unwrap_or(0);
+            let path = p.next().unwrap_or_default().to_string();
+            ch.additions += a;
+            ch.deletions += d;
+            ch.files.push(FileChange {
+                path,
+                additions: a,
+                deletions: d,
+            });
+        }
+        Ok((text, ch))
+    }
+
+    /// Commits the changes, pushes the branch and opens the PR. Each part
+    /// checks what exists first, so a replay makes no second PR.
+    async fn ship(&mut self, g: &GitCtx, ws: &Path) -> Result<(), String> {
+        let repo = self.run.repo.clone().unwrap_or_default();
+        let branch = self.run.branch.clone().unwrap_or_default();
+        let base = self.run.base.clone().unwrap_or_else(|| "main".into());
+        let (diff, changes) = self.diff(ws).await?;
+        if diff.trim().is_empty() && self.run.pr.is_none() {
+            return Ok(());
+        }
+        let (url, header) = g.auth(&repo);
+        let thread = self
+            .app()
+            .spaces
+            .get::<Thread>(&self.space, &self.run.thread)
+            .await
+            .map_err(|e| e.to_string())?;
+        let title = thread
+            .as_ref()
+            .map(|t| t.title.clone())
+            .unwrap_or_else(|| "Changes from Ether".into());
+        let status = git(ws, &["status", "--porcelain"]).await?;
+        if !status.trim().is_empty() {
+            let msg = format!(
+                "{title}\n\nRun {} by {} in Ether.",
+                self.run.id, self.run.worker
+            );
+            git(
+                ws,
+                &[
+                    "-c",
+                    &format!("user.name={}", g.author.0),
+                    "-c",
+                    &format!("user.email={}", g.author.1),
+                    "commit",
+                    "-q",
+                    "-m",
+                    &msg,
+                ],
+            )
+            .await?;
+        }
+        let head = git(ws, &["rev-parse", "HEAD"]).await?.trim().to_string();
+        let remote = git(
+            ws,
+            &[
+                "-c",
+                &header,
+                "ls-remote",
+                &url,
+                &format!("refs/heads/{branch}"),
+            ],
+        )
+        .await
+        .unwrap_or_default();
+        if !remote.starts_with(&head) {
+            git(
+                ws,
+                &[
+                    "-c",
+                    &header,
+                    "push",
+                    "-q",
+                    &url,
+                    &format!("HEAD:refs/heads/{branch}"),
+                ],
+            )
+            .await?;
+            self.commit(
+                Some((
+                    StepKind::Push,
+                    format!("Pushed {branch}"),
+                    Some(head.clone()),
+                )),
+                json!({"changes": changes}),
+                None,
+            )
+            .await?;
+        }
+        let body = format!(
+            "{}\n\n---\nOpened by {} in Ether (run `{}`).",
+            thread.as_ref().map(|t| t.title.clone()).unwrap_or_default(),
+            self.run.worker,
+            self.run.id
+        );
+        let pull = match &g.host {
+            Host::Github(gh) => gh
+                .open_pull(&repo, &branch, &base, &title, &body)
+                .await
+                .map_err(|e| e.0)?,
+            Host::Ado(a) => a
+                .open_pull(&repo, &branch, &base, &title, &body)
+                .await
+                .map_err(|e| e.0)?,
+        };
+        let had = self.run.pr.is_some();
+        let pr = PrRef {
+            number: pull.number,
+            url: pull.html_url.clone(),
+            title: pull.title.clone(),
+            branch: branch.clone(),
+            state: "open".into(),
+            checks: Checks::Pending,
+            failed_checks: Vec::new(),
+            review_comments: self.run.pr.as_ref().map(|p| p.review_comments).unwrap_or(0),
+            auto_fix: self.run.pr.as_ref().map(|p| p.auto_fix).unwrap_or(true),
+        };
+        let step = if had {
+            (
+                StepKind::Pr,
+                format!("Updated PR #{}", pr.number),
+                Some(pr.url.clone()),
+            )
+        } else {
+            (
+                StepKind::Pr,
+                format!("Opened PR #{}", pr.number),
+                Some(pr.url.clone()),
+            )
+        };
+        self.commit(Some(step), json!({"pr": pr}), None).await?;
+        self.thread_patch(json!({"pr": pr})).await;
+        if let Some(t) = &thread {
+            if let Some(w) = &t.work_item {
+                let team = self
+                    .app()
+                    .deployment()
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|d| d.team_space)
+                    .unwrap_or_default();
+                let _ = self
+                    .app()
+                    .spaces
+                    .patch::<WorkItem>(
+                        &team,
+                        w,
+                        json!({"pr": pr, "state": ItemState::Review, "updated": now_ms()}),
+                    )
+                    .await;
+            }
+            if !had {
+                let item = InboxItem {
+                    id: new_id("ib"),
+                    space: self.space.clone(),
+                    kind: InboxKind::Review,
+                    project: self.run.project.clone(),
+                    thread: Some(t.id.clone()),
+                    run: Some(self.run.id.clone()),
+                    person: Some(t.created_by.clone()),
+                    title: format!("Review PR #{}: {}", pr.number, pr.title),
+                    body: format!(
+                        "{} opened it. Review and merge it on the Git host.",
+                        self.run.worker
+                    ),
+                    options: Vec::new(),
+                    answer: None,
+                    resolved: None,
+                    snoozed_until: None,
+                    created: now_ms(),
+                };
+                let _ = self.app().inbox(item).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn finish(&mut self, res: Result<End, String>) {
+        let app = self.r.app.clone();
+        let _ = std::fs::remove_dir_all(&self.work);
+        match res {
+            Ok(End::Fenced) => {
+                eprintln!(
+                    "run {}: another node took it; this node stopped its sandbox",
+                    self.run.id
+                );
+            }
+            Ok(End::Done) => {
+                let _ = self
+                    .commit(
+                        None,
+                        json!({"state": RunState::Done, "activity": null, "question": null}),
+                        None,
+                    )
+                    .await;
+                self.thread_patch(json!({"state": ThreadState::Done, "updated": now_ms()}))
+                    .await;
+            }
+            Ok(End::Stopped) => {
+                let _ = self
+                    .commit(
+                        Some((StepKind::Note, "Stopped".into(), None)),
+                        json!({"state": RunState::Stopped, "activity": null}),
+                        None,
+                    )
+                    .await;
+                self.thread_patch(json!({"state": ThreadState::Idle, "updated": now_ms()}))
+                    .await;
+            }
+            Err(e) => {
+                eprintln!("run {}: {e}", self.run.id);
+                if self.run.retries == 0 {
+                    // Rule: retry a failed step one time by itself.
+                    let _ = self
+                        .commit(
+                            Some((StepKind::Error, "Failed, retrying once".into(), Some(e.clone()))),
+                            json!({"state": RunState::Queued, "retries": 1, "holder": "", "lease_until": 0, "activity": "Retrying"}),
+                            None,
+                        )
+                        .await;
+                    return;
+                }
+                let _ = self
+                    .commit(
+                        Some((StepKind::Error, "Failed".into(), Some(e.clone()))),
+                        json!({"state": RunState::Failed, "error": e, "activity": null}),
+                        None,
+                    )
+                    .await;
+                self.thread_patch(json!({"state": ThreadState::Failed, "updated": now_ms()}))
+                    .await;
+                let thread = app
+                    .spaces
+                    .get::<Thread>(&self.space, &self.run.thread)
+                    .await
+                    .ok()
+                    .flatten();
+                let safe = match &self.run.pr {
+                    Some(p) => format!(
+                        "Saved: {} steps. The PR #{} is safe.",
+                        self.run.step, p.number
+                    ),
+                    None => format!("Saved: {} steps. No PR yet.", self.run.step),
+                };
+                let item = InboxItem {
+                    id: new_id("ib"),
+                    space: self.space.clone(),
+                    kind: InboxKind::Failed,
+                    project: self.run.project.clone(),
+                    thread: Some(self.run.thread.clone()),
+                    run: Some(self.run.id.clone()),
+                    person: thread.as_ref().map(|t| t.created_by.clone()),
+                    title: format!(
+                        "{} stopped: {}",
+                        self.run.worker,
+                        thread.map(|t| t.title).unwrap_or_default()
+                    ),
+                    body: format!("{e}\n\n{safe}"),
+                    options: vec!["Retry".into()],
+                    answer: None,
+                    resolved: None,
+                    snoozed_until: None,
+                    created: now_ms(),
+                };
+                let _ = app.inbox(item).await;
+            }
+        }
+    }
+}
+
+async fn title_of_run(app: &App, space: &str, thread: &str) -> String {
+    app.spaces
+        .get::<Thread>(space, thread)
+        .await
+        .ok()
+        .flatten()
+        .map(|t| t.title)
+        .unwrap_or_else(|| "task".into())
+}
+
+fn budget_item(a: &Agent, pct: u32, run: &Run) -> InboxItem {
+    let (title, body) = if pct >= 100 {
+        (
+            format!("{} used its budget and stopped", a.name),
+            "Raise the budget on the Agent page to start it again.".to_string(),
+        )
+    } else {
+        (
+            format!("{} used 80% of its budget", a.name),
+            format!(
+                "{:.2} of {:.2} this month.",
+                a.spent_cents as f64 / 100.0,
+                a.budget_cents as f64 / 100.0
+            ),
+        )
+    };
+    InboxItem {
+        id: new_id("ib"),
+        space: a.space.clone(),
+        kind: InboxKind::Budget,
+        project: run.project.clone(),
+        thread: Some(run.thread.clone()),
+        run: Some(run.id.clone()),
+        person: None,
+        title,
+        body,
+        options: Vec::new(),
+        answer: None,
+        resolved: None,
+        snoozed_until: None,
+        created: now_ms(),
+    }
+}
+
+fn floor(s: &str, mut i: usize) -> usize {
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn plan_of(text: &str) -> Vec<PlanItem> {
+    text.lines()
+        .filter_map(|l| {
+            let t = l.trim_start();
+            let (state, rest) = if let Some(r) = t.strip_prefix("- [ ] ") {
+                ("todo", r)
+            } else {
+                let r = t
+                    .strip_prefix("- [x] ")
+                    .or_else(|| t.strip_prefix("- [X] "))?;
+                ("done", r)
+            };
+            Some(PlanItem {
+                text: rest.trim().into(),
+                state: state.into(),
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .scan(false, |doing, mut p| {
+            if p.state == "todo" && !*doing {
+                p.state = "doing".into();
+                *doing = true;
+            }
+            Some(p)
+        })
+        .collect()
+}
+
+fn tool_title(name: &Value, args: &Value, done: bool) -> String {
+    let path = args["path"].as_str().unwrap_or_default();
+    match name.as_str().unwrap_or_default() {
+        "write" => format!("{} {path}", if done { "Wrote" } else { "Writing" }),
+        "edit" => format!("{} {path}", if done { "Edited" } else { "Editing" }),
+        "read" => format!("{} {path}", if done { "Read" } else { "Reading" }),
+        "bash" => {
+            let c = args["command"].as_str().unwrap_or_default();
+            let c: String = c.chars().take(80).collect();
+            format!("{} `{c}`", if done { "Ran" } else { "Running" })
+        }
+        "grep" | "find" | "ls" => format!(
+            "Searched {}",
+            args["pattern"]
+                .as_str()
+                .or(args["path"].as_str())
+                .unwrap_or("")
+        ),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn month_of_known_dates() {
+        assert_eq!(month_of(0), "1970-01");
+        assert_eq!(month_of(1_798_675_200_000), "2026-12");
+        assert_eq!(month_of(1_709_164_800_000), "2024-02");
+    }
+
+    #[test]
+    fn plan_marks_the_first_open_item_as_doing() {
+        let p = plan_of("Plan:\n- [x] read\n- [ ] edit\n- [ ] test\n");
+        let states: Vec<_> = p.iter().map(|x| x.state.as_str()).collect();
+        assert_eq!(states, ["done", "doing", "todo"]);
+    }
+
+    #[test]
+    fn titles_and_slugs() {
+        assert_eq!(
+            title_of("\n  Retry failed payouts\nmore"),
+            "Retry failed payouts"
+        );
+        assert_eq!(
+            slug("Retry failed payouts, please!"),
+            "retry-failed-payouts-please"
+        );
+    }
+}
