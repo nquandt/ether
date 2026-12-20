@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { MutationCache, QueryCache } from '@tanstack/react-query';
 import { isOffline } from '../api/client';
+import { AccessError } from '../pwa/access';
 
 /**
  * Whether the app reaches a node.
@@ -8,15 +9,19 @@ import { isOffline } from '../api/client';
  * - `live`: the last call got an answer (an error answer counts: a node sent it).
  * - `no-node`: the device is online, but no node answered.
  * - `no-connection`: the device itself is offline.
+ * - `reauth`: a sign-in proxy in front of the node (Cloudflare Access) stops
+ *   the calls: its session ran out. The app shows "Sign in again", not the
+ *   offline banner (see pwa/access.ts).
  *
  * In the two last states the app shows its read-only copy: the query cache
  * that the browser kept. Writes are off until a node answers again.
  */
-export type Reach = 'live' | 'no-node' | 'no-connection';
+export type Reach = 'live' | 'no-node' | 'no-connection' | 'reauth';
 
 export type ReachEvent =
   | { type: 'answer' }
   | { type: 'failed' }
+  | { type: 'access' }
   | { type: 'device'; online: boolean };
 
 export function nextReach(r: Reach, e: ReachEvent): Reach {
@@ -25,6 +30,8 @@ export function nextReach(r: Reach, e: ReachEvent): Reach {
       return 'live';
     case 'failed':
       return r === 'no-connection' ? r : 'no-node';
+    case 'access':
+      return 'reauth';
     case 'device':
       if (!e.online) return 'no-connection';
       // Back online: the node is not known yet. Keep the copy until it answers.
@@ -38,6 +45,7 @@ export function nextReach(r: Reach, e: ReachEvent): Reach {
  */
 export function eventOfError(e: unknown): ReachEvent | null {
   if (e instanceof WritesOffError) return null;
+  if (e instanceof AccessError) return { type: 'access' };
   return isOffline(e) ? { type: 'failed' } : { type: 'answer' };
 }
 
@@ -62,7 +70,8 @@ export function copyLabel(at: number, now: number): string {
 
 /** The banner of the read-only copy, or null while a node answers. */
 export function banner(r: Reach, copyAt: number | undefined, now: number): { lead: string; text: string } | null {
-  if (r === 'live') return null;
+  // A sign-in that ran out has its own banner (pwa/Prompts.tsx).
+  if (r === 'live' || r === 'reauth') return null;
   const copy = copyAt ? `you see the copy from ${copyLabel(copyAt, now)}` : 'you see the copy this browser kept';
   return r === 'no-node'
     ? { lead: 'Ether is paused.', text: `No node is on: ${copy}. Changes are off; new messages wait here.` }
@@ -124,12 +133,19 @@ export function reachCaches(store: ReachStore): { queryCache: QueryCache; mutati
 
 /** A write that is refused without a call while no node answers. */
 export function guarded<A, R>(fn: (a: A) => Promise<R>, store: ReachStore = reach): (a: A) => Promise<R> {
-  return (a) => (store.get() === 'live' ? fn(a) : Promise.reject(new WritesOffError()));
+  return (a) => {
+    const r = store.get();
+    return r === 'live' ? fn(a) : Promise.reject(new WritesOffError(r));
+  };
 }
 
 /** The error of a write tried while writes are off. */
 export class WritesOffError extends Error {
-  constructor() {
-    super('No node is on, so changes are off. Try again when a node answers.');
+  constructor(r: Reach = 'no-node') {
+    super(
+      r === 'reauth'
+        ? 'Your sign-in expired, so changes are off. Sign in again, then try again.'
+        : 'No node is on, so changes are off. Try again when a node answers.',
+    );
   }
 }

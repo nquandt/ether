@@ -6,6 +6,7 @@ import { keys, useMe } from '../api/hooks';
 import { useIsPhone } from '../lib/format';
 import { outbox } from '../lib/outbox';
 import { useReach } from '../lib/reach';
+import { Prompts } from '../pwa/Prompts';
 import { Claim, SignIn } from '../pages/SignIn';
 import { Who } from '../pages/Who';
 import { Paused } from '../pages/Paused';
@@ -15,14 +16,20 @@ import { DesktopShell, PhoneShell } from './Shell';
 
 export function Root() {
   const loc = useLocation();
-  if (loc.pathname === '/claim' || loc.pathname === '/sign-in') return <Claim />;
-  return <Gate />;
+  return (
+    <>
+      {loc.pathname === '/claim' || loc.pathname === '/sign-in' ? <Claim /> : <Gate />}
+      <Prompts />
+    </>
+  );
 }
 
 function Gate() {
   const me = useMe();
   // No answer from any call means no node: the app shows its read-only copy.
-  const offline = useReach() !== 'live';
+  // A sign-in that ran out (reauth) is read-only too, with its own banner.
+  const reach = useReach();
+  const offline = reach !== 'live';
   const phone = useIsPhone();
   const [menu, setMenu] = useState(false);
   const signedIn = !!me.data && !(me.error instanceof ApiError && me.error.status === 401);
@@ -41,6 +48,7 @@ function Gate() {
     return <SignIn unclaimed={me.error.status === 404} approving={approving} />;
   }
   if (!me.data) {
+    if (reach === 'reauth') return <div className="o f-desk t-dark" />;
     if (offline) return <Paused bare />;
     return <div className="o f-desk t-dark" />;
   }
