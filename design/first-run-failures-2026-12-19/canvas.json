@@ -1,0 +1,149 @@
+{
+  "v": 3,
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-18T18:00:00Z"
+  },
+  "title": "Ether design drafts",
+  "launch": {
+    "view": "canvas"
+  },
+  "pages": [],
+  "designSystems": [],
+  "boards": {
+    "SetupTerminal.dc.html": {
+      "x": 0,
+      "y": 12600,
+      "w": 1000,
+      "h": 640,
+      "title": "9 ether setup · terminal on the node"
+    },
+    "FirstRunWho.dc.html": {
+      "x": 1080,
+      "y": 12600,
+      "title": "9 Claim: who is it for · desktop",
+      "w": 1440,
+      "h": 900,
+      "expand": "fill"
+    },
+    "FirstRunWhoPhone.dc.html": {
+      "x": 2600,
+      "y": 12600,
+      "title": "9 Claim · phone",
+      "w": 390,
+      "h": 844
+    },
+    "FirstRunSetup.dc.html": {
+      "x": 3070,
+      "y": 12600,
+      "title": "9 Finish setting up · desktop",
+      "w": 1440,
+      "h": 900,
+      "expand": "fill"
+    },
+    "FirstRunSetupPhone.dc.html": {
+      "x": 4590,
+      "y": 12600,
+      "title": "9 Finish setting up · phone",
+      "w": 390,
+      "h": 844
+    },
+    "FirstRunTokenPhone.dc.html": {
+      "x": 5060,
+      "y": 12600,
+      "title": "9 Use a token instead · phone",
+      "w": 390,
+      "h": 844
+    },
+    "ThreadFailed.dc.html": {
+      "x": 0,
+      "y": 13900,
+      "title": "10 Thread, run failed · desktop",
+      "w": 1440,
+      "h": 900,
+      "expand": "fill"
+    },
+    "ThreadFailedPhone.dc.html": {
+      "x": 1520,
+      "y": 13900,
+      "title": "10 Run failed · phone",
+      "w": 390,
+      "h": 844
+    },
+    "OfflinePhone.dc.html": {
+      "x": 1990,
+      "y": 13900,
+      "title": "10 No connection · phone",
+      "w": 390,
+      "h": 844
+    },
+    "Problems.dc.html": {
+      "x": 2460,
+      "y": 13900,
+      "title": "10 Every problem, one shape (Inbox) · desktop",
+      "w": 1440,
+      "h": 900,
+      "expand": "fill"
+    },
+    "Degraded.dc.html": {
+      "x": 3980,
+      "y": 13900,
+      "title": "10 Store behind: banner, not a modal · desktop",
+      "w": 1440,
+      "h": 900,
+      "expand": "fill"
+    },
+    "Paused.dc.html": {
+      "x": 5500,
+      "y": 13900,
+      "title": "10 All nodes off: Ether is paused · desktop",
+      "w": 1440,
+      "h": 900,
+      "expand": "fill"
+    }
+  },
+  "order": [
+    "SetupTerminal.dc.html",
+    "FirstRunWho.dc.html",
+    "FirstRunWhoPhone.dc.html",
+    "FirstRunSetup.dc.html",
+    "FirstRunSetupPhone.dc.html",
+    "FirstRunTokenPhone.dc.html",
+    "ThreadFailed.dc.html",
+    "ThreadFailedPhone.dc.html",
+    "OfflinePhone.dc.html",
+    "Problems.dc.html",
+    "Degraded.dc.html",
+    "Paused.dc.html"
+  ],
+  "notes": {
+    "r9": {
+      "x": 0,
+      "y": 12340,
+      "kind": "title1",
+      "maxW": 2400,
+      "text": "9 · First run (locked 2026-12-19)"
+    },
+    "r10": {
+      "x": 0,
+      "y": 13640,
+      "kind": "title1",
+      "maxW": 2400,
+      "text": "10 · Failure screens (locked 2026-12-19)"
+    },
+    "firstrun": {
+      "x": 5540,
+      "y": 12600,
+      "w": 560,
+      "fill": "green",
+      "text": "First run: rules\n\n1. Setup runs only on the node, over the local socket (ether setup). No setup page on the network.\n2. The terminal prints a claim link and a one-time code (10 min). The first person who claims is the owner.\n3. One question: Just me or My team. Just me = projects act as you. My team = agents; a second member needs an agent.\n4. A short checklist stays on Threads home until done: model, GitHub, first project. Pair a node and add an agent are later.\n5. GitHub: the app is the main button. A token is a smaller link, with what it needs and why the app is safer."
+    },
+    "failrules": {
+      "x": 7020,
+      "y": 13900,
+      "w": 560,
+      "fill": "green",
+      "text": "Failure screens: rules\n\n1. Every problem has one shape: what happened, what is safe, one main action.\n2. Red = stopped, needs you. Amber = blocked, needs you. Blue = Ether handles it; info only.\n3. Ether retries once by itself. After that it stops and asks.\n4. Always say what is safe: saved steps, commits on GitHub, PR or not.\n5. Problems with the whole app are a banner, never a modal. Work continues where it can.\n6. A message written offline waits on the device and sends when online.\n7. All nodes off = Ether is paused, not broken. Turn on any node and it continues."
+    }
+  }
+}

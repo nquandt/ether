@@ -2,7 +2,7 @@
 
 Ether is a distributed environment for agentic project and product work. People and team agents work together on threads, work items and pull requests. One daemon runs on one computer, on several home computers, or as replicas in the cloud.
 
-**Status: design phase.** This repo holds the design only. There is no code yet. Code starts when the owner says that the design is done.
+**Status: the design is done (2026-12-19).** There is no code yet. The build starts with step 1 in [docs/v1-build-spec.md](docs/v1-build-spec.md).
 
 ## What is here
 
@@ -14,6 +14,7 @@ Ether is a distributed environment for agentic project and product work. People 
 | [docs/architecture/topology.html](docs/architecture/topology.html) | The topology study: one daemon, any number of nodes, leader by bucket lease |
 | [docs/research/](docs/research/) | Research notes (UI patterns, the node daemon, mesh and peer computing) and the independent design review |
 | [design/ui-v1-2026-12-19/](design/ui-v1-2026-12-19/) | UI v1, locked on 2026-12-19: 21 desktop and phone boards with PNG renders |
+| [design/first-run-failures-2026-12-19/](design/first-run-failures-2026-12-19/) | First run and failure screens, locked on 2026-12-19: 12 boards with PNG renders |
 | [design/tools/](design/tools/) | The scripts that generate and render the boards |
 
 Open the HTML pages in a browser. They need no build step.

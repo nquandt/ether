@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ether setup, terminal</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="/_blob/a8620b73575643b6191e41e2ec6518ff">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div class="o t-dark" style="width: 1000px; height: 640px; box-sizing: border-box; background: var(--canvas); padding: 28px; display: flex">
+<div style="flex: 1; border-radius: 12px; border: 1px solid var(--border); background: var(--code); display: flex; flex-direction: column; overflow: hidden">
+<div style="height: 36px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 14px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--faint)"><span style="width: 10px; height: 10px; border-radius: 5px; background: var(--input)"></span><span style="width: 10px; height: 10px; border-radius: 5px; background: var(--input)"></span><span style="width: 10px; height: 10px; border-radius: 5px; background: var(--input)"></span><span style="flex: 1; text-align: center">sam@mini-1: ~</span></div>
+<div class="mono" style="flex: 1; padding: 18px 22px; font-size: 13px; line-height: 21px; color: var(--muted-foreground); display: flex; flex-direction: column">
+<p><span style="color: var(--faint)">$</span> <span style="color: var(--foreground)">sudo ether setup</span></p>
+<p style="padding-top: 10px; color: var(--foreground); font-weight: 600">Ether 1.0 · set up this node</p>
+<p style="padding-top: 8px"><span style="color: var(--ok)">✓</span> Node name&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color: var(--foreground)">mini-1</span></p>
+<p><span style="color: var(--ok)">✓</span> Sandboxes&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color: var(--foreground)">4</span>&nbsp;&nbsp;Docker 28.4 found · 32 GB · 10 cores</p>
+<p><span style="color: var(--ok)">✓</span> Store&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color: var(--foreground)">r2://ito-ether</span>&nbsp;&nbsp;log, sessions, artifacts</p>
+<p><span style="color: var(--ok)">✓</span> Referee&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color: var(--foreground)">same as store</span></p>
+<p><span style="color: var(--ok)">✓</span> Address&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color: var(--foreground)">https://ether.ito.studio</span>&nbsp;&nbsp;Cloudflare Tunnel</p>
+<p><span style="color: var(--ok)">✓</span> Sign-in&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color: var(--foreground)">GitHub</span>&nbsp;&nbsp;OIDC, any provider later</p>
+<p><span style="color: var(--ok)">✓</span> Service&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color: var(--foreground)">running</span>&nbsp;&nbsp;starts with the computer</p>
+<p style="padding-top: 14px; color: var(--foreground)">Claim this Ether in a browser. The first person who claims it is the owner.</p>
+<div style="margin-top: 10px; align-self: flex-start; border: 1px solid var(--input); border-radius: 8px; padding: 12px 16px; display: flex; flex-direction: column; gap: 4px">
+<span style="color: var(--link)">https://ether.ito.studio/claim</span>
+<span>Code&nbsp;&nbsp;<span style="color: var(--foreground); font-size: 18px; letter-spacing: 0.12em">K7F-29Q</span>&nbsp;&nbsp;expires in 10 min</span>
+</div>
+<p style="padding-top: 14px">Press <span style="color: var(--foreground)">q</span> to show a QR code for a phone · <span style="color: var(--foreground)">r</span> for a new code · <span style="color: var(--foreground)">Esc</span> to quit</p>
+<span style="flex: 1"></span>
+<p style="color: var(--faint)">No setup page on localhost: setup runs only on this computer, over the local socket.</p>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1000,"height":640}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

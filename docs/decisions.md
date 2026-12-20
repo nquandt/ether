@@ -76,19 +76,24 @@ See [v1-build-spec.md](v1-build-spec.md).
 - Web client: web tooling (TypeScript, React, TanStack). A native desktop client, maybe GPUI, is for later.
 - Client contract: generated and checked in CI. OpenAPI made from the Rust types, with an RPC framework (ConnectRPC) as the alternative.
 - Personal Git identity: an app connection is preferred (GitHub App user token, Entra delegated access on Azure DevOps). A PAT is allowed if the person chooses it.
-- The V1 design is accepted (2026-12-19), except the first-run and failure screens, which get one more design pass.
+- The design is done (2026-12-19). Code starts with build step 1.
 - Agent Git identity: the deployer chooses one shared identity (one GitHub App or one service principal for all agents) or one identity per agent.
 - Write safety: one writer per space; Litestream-style shipping to the bucket in V1. Extended write safety later.
 - Who acts: the person in the personal space; the project's agent in a project. Agents are defined per permission scope (one agent for many projects, or many agents). A person who uses Ether only for themselves may set projects to act on behalf of the owner (the default in a single-user setup). This is allowed only while the project has one member; a project with more than one member requires an agent.
 
+- When no node is on, Ether is paused. Each schedule has a missed-run policy (default: run once). Each event trigger has a late-event policy (default: deliver late). Only a new leader catches up from the Git host, from a watermark per source. A gap longer than the pause limit (default 5 min) is a pause; a shorter gap is a failover. Event intake adapters come after V1.
+- Failed step: Ether retries one time by itself, then stops and asks.
+
 ## UI v1 (locked 2026-12-19)
 
-See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md).
+See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/first-run-failures-2026-12-19](../design/first-run-failures-2026-12-19/README.md).
+
+- The first-run and failure screens (rows 9 and 10) are locked.
+- The PR card with auto-fix is in V1. The install coach, changes ordered for reading, and the project overview with Ask the project come after V1.
+- Quick chat is V2. Sidebar shortcuts are polish after V1.
 
 ## Open questions
 
-- When no node is on: the missed-run policy per schedule, the late-event policy per trigger, catch-up from the Git host, and an optional event intake (Cloudflare, Azure Service Bus, or the bucket). Proposal in `docs/v1-build-spec.md`.
-- Store engine in Azure: sqliteless or embedded. V1 uses embedded SQLite.
+- Store engine: use sqliteless, or build Ether's own store with its patterns. V1 starts with embedded SQLite.
 - Quick chat: read-only or small writes; one Assistant per space or per user.
-- Sidebar shortcuts: last tab on project click, icons on hover, pinned views.
-- The open UI items for round 4 (listed in the design README).
+- Sidebar shortcuts (polish after V1): last tab on project click, icons on hover, pinned views.

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>First run, personal access token, phone</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="/_blob/a8620b73575643b6191e41e2ec6518ff">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div class="o ph-root t-{{theme}}">
+<div class="m-status"><span>9:41</span><span class="ic" aria-hidden="true">
+<svg width="18" height="12" viewBox="0 0 18 12" fill="currentColor"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5" y="5.5" width="3" height="6.5" rx="1"/><rect x="10" y="3" width="3" height="9" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg>
+<svg width="16" height="12" viewBox="0 0 16 12" fill="currentColor"><path d="M8 2.4c2.3 0 4.4.9 6 2.4l1.2-1.3A10.4 10.4 0 0 0 8 .6 10.4 10.4 0 0 0 .8 3.5L2 4.8a8.6 8.6 0 0 1 6-2.4Zm0 3.6c1.3 0 2.6.5 3.5 1.4l1.2-1.3A6.7 6.7 0 0 0 8 4.2a6.7 6.7 0 0 0-4.7 1.9l1.2 1.3C5.4 6.5 6.7 6 8 6Zm0 3.5a1.3 1.3 0 1 0 0 2.5A1.3 1.3 0 0 0 8 9.5Z"/></svg>
+<svg width="27" height="13" viewBox="0 0 27 13" fill="none"><rect x="0.5" y="0.5" width="23" height="12" rx="3.5" stroke="currentColor" opacity="0.4"/><rect x="2" y="2" width="17" height="9" rx="2" fill="currentColor"/><path d="M25 4.5v4a2 2 0 0 0 0-4Z" fill="currentColor" opacity="0.4"/></svg>
+</span></div>
+<div class="c-nav"><a class="c-back" href="FirstRunSetupPhone.dc.html"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg>Setup</a></div>
+<div class="c-scroll" style="padding: 0 20px; gap: 14px">
+<p style="font-size: 30px; line-height: 36px; font-weight: 700; letter-spacing: -0.02em; padding-top: 4px">Use a token</p>
+<p style="font-size: 16px; line-height: 23px; color: var(--muted-foreground)">Paste a GitHub personal access token. Ether uses it as you, in the same way as the app.</p>
+<label style="display: flex; flex-direction: column; gap: 8px"><span style="font-size: 14px; font-weight: 600; color: var(--muted-foreground)">Token</span><input type="password" value="github_pat_11AB" aria-label="GitHub personal access token" style="height: 50px; border-radius: 12px; border: 1px solid var(--input); background: var(--field); padding: 0 14px; font-size: 16px; color: var(--foreground)"></label>
+<div style="border-radius: 14px; background: var(--field); padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; font-size: 15px; line-height: 21px">
+<b style="font-weight: 600">What the token needs</b>
+<span style="color: var(--muted-foreground)">Fine-grained token · only the repos Ether may use · Contents, Pull requests, Checks: read and write</span>
+</div>
+<p style="font-size: 15px; line-height: 21px; color: var(--muted-foreground)">The app is the safer choice: its tokens expire and refresh by themselves. A token stays valid until it expires or you revoke it. Ether keeps it as a secret and never puts it in a sandbox.</p>
+<span style="flex: 1"></span>
+<a href="FirstRunSetupPhone.dc.html" style="font-size: 15px; color: var(--link); text-align: center; padding-bottom: 6px">Connect with the GitHub App instead</a>
+</div>
+<div style="padding: 12px 20px 40px; flex: none"><button class="c-cta">Check and save</button></div>
+<div class="c-home" aria-hidden="true"></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>

@@ -2,7 +2,7 @@
 
 This file records the decisions that the first code needs. The owner made them on 2026-12-19. "Draft" marks a proposal that the owner has not decided yet. [decisions.md](decisions.md) has the full list of decisions.
 
-**Status:** the owner accepted the V1 design on 2026-12-19. One design pass remains: the first-run and failure screens. Code starts when the owner says that the design is done.
+**Status:** the design is done (owner, 2026-12-19). UI v1 and the first-run and failure screens are locked. Code starts with build step 1. The store engine question is still open; it does not block steps 1 and 2, which use embedded SQLite.
 
 ## What V1 is
 
@@ -42,7 +42,8 @@ Multi-node support is in V1 from the start (owner, 2026-12-19). It was V3 before
 - The inference layer with the fixed front shapes. Backends: an API key, an endpoint, and personal logins (one person's own sessions only, never agents).
 - Teams, projects, agents, personas and callers as data, with the access rules in [decisions.md](decisions.md).
 - The Git host loop on GitHub and Azure DevOps: work items, branches, PRs, checks and review comments.
-- The web client (PWA) with UI v1, rows 1–7, desktop and phone.
+- The web client (PWA) with UI v1, rows 1–7, and the first-run and failure screens (rows 9 and 10), desktop and phone. The PR card with auto-fix for CI and review comments is in V1. The web client keeps a read-only copy of the app for when no node is on.
+- Schedules and event triggers with the pause rules in "When no node is on": the missed-run and late-event policies, and catch-up from GitHub and Azure DevOps.
 - Per-agent kill switch and budgets (warn at 80%, stop at 100%).
 - The personal space: private threads, the Assistant (always on behalf of the person: their spend, their PRs), personal model logins.
 - Shared nodes that you opt in to can lead and serve your personal space, so your personal work continues when your laptop closes.
@@ -54,6 +55,8 @@ Multi-node support is in V1 from the start (owner, 2026-12-19). It was V3 before
 - A session network that spreads a Compose stack over nodes. In V1 the Docker broker places all containers of a session on the session's node.
 - Teams, Slack and email channels. The web client is the only channel in V1.
 - Cloud sandbox pools (ACA sessions). In V1 a cloud replica is a node with its own capacity.
+- Event intake adapters (Cloudflare, Azure Service Bus, the bucket) and wake. V1 defines the intake interface only.
+- Round 4 UI items other than the PR card: the install coach, changes ordered for reading, the project overview with Ask the project.
 
 ## Adapters in the first commit
 
@@ -79,7 +82,7 @@ Each step ends with a test that proves it. The tests are deterministic: a contro
 5. **Resume.** Proof: stop the node in the middle of a run. The other node resumes at the last committed step and opens the same PR. The old node comes back, its commit is refused, and it stops its sandbox.
 6. **Personal space.** A private thread with the Assistant on the person's own login and Git access. Proof: the Assistant opens a PR as the person; a shared node that the person opted in to resumes the thread when the person's node stops; a node that the person did not opt in to cannot read the space.
 7. **Azure DevOps.** The same loop through the Azure DevOps adapter. Proof: steps 3–5 pass on Azure DevOps.
-8. **Web client.** UI v1 rows 1–7 on the real API. The first-run and failure screens get a design pass before this step.
+8. **Web client.** UI v1 rows 1–7, 9 and 10 on the real API.
 9. **Identity on Entra.** The Entra Agent ID adapter behind the identity interface, on the owner's tenant.
 
 ## Write safety (owner, 2026-12-19)
@@ -112,13 +115,13 @@ With one shared GitHub App, Ether requests an installation token narrowed to the
 - **Preferred:** an app connection. On GitHub, a user token through the deployment's GitHub App, so GitHub shows the person "via Ether". On Azure DevOps, Entra delegated access. These tokens expire, and Ether refreshes them.
 - **Allowed:** a personal access token (PAT), for people who want the easy way. The person chooses it. Ether shows that the app connection is the safer choice, stores the PAT as a secret, and never puts it in a sandbox.
 
-## When no node is on (open, proposal)
+## When no node is on (owner, 2026-12-19)
 
 When every node is off, Ether is paused. Nothing runs and nothing new is saved. When any node starts, it takes the lease, restores from the bucket if needed, and runs continue from their last saved step. Events and schedules need more rules.
 
 **Schedules need no cloud.** Ether knows each schedule and the time of its last run, so a starting node can compute the missed times. Each schedule has a "missed run" policy:
 
-- **Run once** (proposed default): one run when Ether is back, for all missed times together.
+- **Run once** (the default): one run when Ether is back, for all missed times together.
 - **Skip:** no run now; the next scheduled time runs as usual.
 - **Run if late by less than N:** run once if the latest missed time is newer than N (for example 2 h), otherwise skip.
 - **Run each missed time:** one run per missed time, with a cap. For jobs that work per period, for example a daily report.
@@ -128,19 +131,19 @@ The run gets the scheduled time and the actual time, so the agent knows that it 
 **Events need a place to wait.** A webhook that arrives while no node is on fails, and GitHub does not send it again by itself. Ether has two ways to get these events:
 
 1. **Catch-up from the source (no cloud, always on).** A starting node asks each Git host what changed since its last cursor: PRs, check runs, reviews, comments, pushes. This works for GitHub and Azure DevOps. Generic webhooks from other systems are lost without an intake.
-2. **An event intake (optional adapter).** A small always-on service outside the nodes takes webhooks, checks the signature, and keeps them until a node reads them. Candidates:
+2. **An event intake (optional adapter, after V1).** A small always-on service outside the nodes takes webhooks, checks the signature, and keeps them until a node reads them. Candidates:
    - A Cloudflare Worker with a Durable Object or a Queue. It fits a deployment that already uses R2.
    - Azure Service Bus Basic, about $0.05 for each million operations. Azure DevOps service hooks can post to Service Bus directly. GitHub needs a small receiver in front of it, for example an Azure Function.
    - The store bucket itself: a receiver writes each event as an object, and the node lists them.
 
-Each event trigger has a "late event" policy: **deliver late** (proposed default), or **drop if older than N**. Ether removes duplicates by the event ID, because an event can come from catch-up and from the intake.
+Each event trigger has a "late event" policy: **deliver late** (the default), or **drop if older than N**. Ether removes duplicates by the event ID, because an event can come from catch-up and from the intake.
 
 **Only the leader catches up.** A node that starts and joins as a follower does no catch-up. It forwards writes, and webhooks that it receives, to the leader. Catch-up starts when a node takes the lease with a new epoch:
 
 - The store keeps a watermark for each source: the time up to which Ether has all its events. The leader moves the watermark forward while it receives webhooks or catches up.
 - The new leader catches up from the watermark to now. The work depends on the length of the gap, not on the number of nodes.
 - **Failover:** the old leader stopped and another node took the lease within seconds. The gap is short, and the catch-up is small. The Inbox shows nothing.
-- **Resume after a pause:** no node held the lease for longer than the pause limit (for example 5 min). The new leader also runs the missed schedules, and the Inbox shows "While Ether was paused".
+- **Resume after a pause:** no node held the lease for longer than the pause limit (5 min by default; the deployer can change it). The new leader also runs the missed schedules, and the Inbox shows "While Ether was paused".
 - The new leader can lose the last second of writes, so its watermark can be a little old. Removal of duplicates by event ID makes this safe.
 
 **Wake (optional, later).** An intake with an alarm (a Durable Object alarm or a timer function) can start a stopped cloud node at a schedule or on an event, for example an Azure container or VM node. A computer at home cannot be started in this way.
@@ -149,7 +152,5 @@ Each event trigger has a "late event" policy: **deliver late** (proposed default
 
 ## Still open
 
-- When no node is on: the defaults above, and which intake adapter, if any, is in V1.
 - Store engine in Azure: sqliteless or embedded (V1 uses embedded SQLite).
-- Quick chat and sidebar shortcuts (V2 and polish).
-- Round 4 UI items. First run and failure screens are needed before build step 8.
+- Quick chat (V2) and sidebar shortcuts (polish after V1).
