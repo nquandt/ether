@@ -58,8 +58,8 @@ WORKDIR /work
 pub enum SandboxKind {
     /// A Docker container per run (the default).
     Docker,
-    /// Pi as a plain process on the node, with no sandbox. Only for tests
-    /// and for a node without Docker; the agent can read the node's files.
+    /// Pi as a plain process on the node, with no sandbox. Only for tests;
+    /// the agent can read the node's files. Ether never picks it by itself.
     Host,
 }
 
@@ -356,7 +356,17 @@ pub async fn pi_token(provider: &str) -> Option<String> {
 }
 
 /// Whether Docker runs and has the sandbox image.
+/// Whether the sandbox image is there: `Err` when no Docker engine answers,
+/// `Ok(false)` when the image must be built.
 pub async fn docker_state() -> Result<bool, String> {
+    let info = Command::new("docker")
+        .args(["info", "--format", "{{.ServerVersion}}"])
+        .output()
+        .await
+        .map_err(|e| format!("no `docker` command ({e})"))?;
+    if !info.status.success() {
+        return Err("the Docker engine does not answer".into());
+    }
     let out = Command::new("docker")
         .args(["image", "inspect", IMAGE, "--format", "{{.Id}}"])
         .output()
