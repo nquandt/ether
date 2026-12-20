@@ -43,9 +43,11 @@ body {
   }
 }
 
+/* The desktop shell fills #root (height 100%), not 100dvh: in a home-screen app
+   on iOS the dynamic viewport can be shorter than the screen. */
 .o.f-desk {
   width: 100%;
-  height: 100dvh;
+  height: 100%;
 }
 .o.f-desk.t-dark {
   background: var(--card);
@@ -322,7 +324,16 @@ body {
   flex: none;
 }
 
-/* The composer with a real text field */
+/* The composer with a real text field. Its row of pills and the send button is
+   `.bar`, and the design CSS also has a global `.bar` (the filter bar under a
+   page header: padding 8px 24px, min-height 44px, a rule under it). That rule
+   drew a second line inside the composer and pushed the pills in: one box only. */
+.o .f-composer .bar {
+  min-height: 0;
+  padding: 0;
+  border-bottom: 0;
+  flex-wrap: nowrap;
+}
 .o .f-composer textarea {
   font-size: 15px;
   line-height: 22px;
@@ -834,11 +845,14 @@ body {
    The shell fills the screen (viewport-fit=cover) and keeps its content out of the
    status bar, the notch or Dynamic Island, and the home indicator. Only the area
    inside scrolls; html and body never do. */
+/* Pinned to the four edges of the screen (position fixed, inset 0) instead of a
+   height of 100vh or 100dvh: in a home-screen app on iOS (black-translucent
+   status bar) those can be the screen minus the status bar, which left an empty
+   strip under the tab bar. */
 .o.ph-app {
   flex-direction: column;
-  width: 100%;
-  height: 100vh;
-  height: 100dvh;
+  position: fixed;
+  inset: 0;
   padding: var(--sat) var(--sar) 0 var(--sal);
   background: var(--background);
 }
@@ -892,6 +906,10 @@ body {
   padding-left: 8px;
   font-size: 16px;
 }
+/* No resize grip in the round phone field (it drew a mark near the bottom). */
+.o.ph-app .c-field textarea {
+  resize: none;
+}
 .o.ph-app .f-panel {
   margin: 0;
   border: 0;
@@ -941,4 +959,139 @@ body {
 }
 .o.ph-app .m-scrim {
   position: fixed;
+}
+
+/* Thin scroll bars in the theme's colors, for every scroll area. Chrome, Edge
+   and Safari use the ::-webkit-scrollbar rules (no arrow buttons); Firefox,
+   which has no such rules, uses the standard properties. Chrome ignores the
+   ::-webkit-scrollbar rules wherever the standard ones are set, and then draws
+   arrow buttons on Windows, so those are only for a browser without them. */
+.o {
+  --scroll-thumb: color-mix(in srgb, var(--muted-foreground) 32%, transparent);
+  --scroll-thumb-hover: color-mix(in srgb, var(--muted-foreground) 55%, transparent);
+}
+@supports not selector(::-webkit-scrollbar) {
+  .o,
+  .o * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scroll-thumb) transparent;
+  }
+  .o *:hover {
+    scrollbar-color: var(--scroll-thumb-hover) transparent;
+  }
+}
+.o ::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+  background: transparent;
+}
+.o ::-webkit-scrollbar-track,
+.o ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.o ::-webkit-scrollbar-thumb {
+  background-color: var(--scroll-thumb);
+  background-clip: padding-box;
+  border: 2px solid transparent;
+  border-radius: 999px;
+}
+.o ::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scroll-thumb-hover);
+}
+.o ::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Desktop page headers never draw outside their column: the texts truncate
+   (the breadcrumb first, then the state, the title last), the controls keep
+   their size, and a narrow column drops the less important parts. */
+.o .f-head,
+.o .pane-head {
+  min-width: 0;
+  overflow: hidden;
+}
+.o .f-head > b,
+.o .f-head > .crumb,
+.o .f-head > .st,
+.o .f-head > .muted,
+.o .pane-head > span:not(.f-ib) {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.o .f-head > .crumb {
+  flex-shrink: 1000;
+}
+.o .f-head > .crumb.sep {
+  flex-shrink: 0;
+}
+.o .f-head > .st {
+  flex-shrink: 100;
+}
+.o .f-head > .st:not(:has(> *)) {
+  display: block;
+}
+.o .f-head > .st > .tx {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.o .f-head > .st > :not(.tx) {
+  flex: none;
+}
+.o .f-head > .f-seg,
+.o .f-head > .f-utabs,
+.o .f-head > .hd-wide {
+  flex: none;
+}
+.o .f-head .hd-wide {
+  display: inline-flex;
+}
+.o .f-head .hd-narrow {
+  display: none;
+}
+.o .pane-head > b {
+  min-width: max-content;
+}
+/* The column of a desktop page is the query container of its header. */
+.o.f-desk .f-col,
+.o.f-desk .f-list {
+  container-type: inline-size;
+}
+@container (max-width: 720px) {
+  .o .f-head .hd-label {
+    display: none;
+  }
+}
+@container (max-width: 600px) {
+  .o .f-head .hd-wide {
+    display: none;
+  }
+  .o .f-head .hd-narrow {
+    display: inline-flex;
+  }
+  .o .f-head > .st > .tx {
+    display: none;
+  }
+}
+@container (max-width: 420px) {
+  .o .f-head {
+    gap: 8px;
+    padding-left: 16px;
+  }
+  .o .f-head > .crumb {
+    display: none;
+  }
+}
+/* A side pane gives way before the conversation goes below 360 px. */
+.o.f-desk .side-pane,
+.o.f-desk .peek {
+  flex: 0 1 auto;
+  min-width: 300px;
+}
+.o.f-desk .f-col:has(~ .side-pane, ~ .peek) {
+  min-width: 360px;
 }

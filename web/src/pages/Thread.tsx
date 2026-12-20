@@ -53,25 +53,41 @@ export function ThreadPage() {
         ) : (
           <div className="f-head">
             <span className="crumb">{whereName(v)}</span>
-            <span className="crumb">/</span>
-            <b style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{v.thread.title}</b>
-            <span className="st">
+            <span className="crumb sep">/</span>
+            <b title={v.thread.title}>{v.thread.title}</b>
+            <span className="st" title={stateText(v)}>
               <StateDot v={v} />
-              {stateText(v)}
+              <span className="tx">{stateText(v)}</span>
             </span>
             <span className="grow" />
-            <Seg
-              value={detail}
-              options={[
-                { value: 'compact', label: 'Compact' },
-                { value: 'detailed', label: 'Detailed' },
-              ]}
-              onChange={setDetail}
-            />
+            {/* A narrow column shows one button that switches the view. */}
+            <span className="hd-wide">
+              <Seg
+                value={detail}
+                options={[
+                  { value: 'compact', label: 'Compact' },
+                  { value: 'detailed', label: 'Detailed' },
+                ]}
+                onChange={setDetail}
+              />
+            </span>
+            <button
+              className="f-btn hd-narrow"
+              onClick={() => setDetail(detail === 'compact' ? 'detailed' : 'compact')}
+              title="Switch between compact and detailed"
+            >
+              {detail === 'compact' ? 'Compact' : 'Detailed'}
+            </button>
             {files > 0 && (
-              <button className={'f-btn' + (pane === 'diff' ? ' on' : '')} onClick={() => toggle('diff')}>
+              <button
+                className={'f-btn' + (pane === 'diff' ? ' on' : '')}
+                onClick={() => toggle('diff')}
+                aria-label={`Changes, ${plural(files, 'file')}`}
+                title="Changes"
+              >
                 <FileIc />
-                Changes · {files}
+                <span className="hd-label">Changes ·</span>
+                <span>{files}</span>
               </button>
             )}
             {run && isLive(run) && <StopButton v={v} />}
@@ -535,7 +551,7 @@ function DiffPane({ space, run, close }: { space: string; run: Run; close: () =>
     <div className="side-pane">
       <div className="pane-head">
         <b style={{ fontSize: 14, flex: 1 }}>Changes</b>
-        <span className="faint" style={{ fontSize: 13 }}>
+        <span className="faint" style={{ fontSize: 13 }} title={run.branch ?? undefined}>
           {run.branch}
         </span>
         <button className="f-ib" onClick={close} aria-label="Close">
