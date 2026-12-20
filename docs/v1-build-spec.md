@@ -25,6 +25,7 @@ Multi-node support is in V1 from the start (owner, 2026-12-19). It was V3 before
 | 7 | Rust parts | `tokio`, `axum` for HTTP, `rusqlite` for SQLite, `iroh` for links. |
 | 8 | Personal space | In V1, with the Assistant. |
 | 9 | Web client | Web tooling: TypeScript, React, TanStack Query and Router, as the Orchestra web. The Rust node serves the built files. A native desktop client (maybe GPUI on gpui-ce) comes later and is not decided. |
+| 10 | Client contract | A generated contract keeps the server and every client in step (owner). Choice: OpenAPI made from the Rust types (`utoipa`), including the event stream (SSE). The build generates the TypeScript client and TanStack Query hooks from it. CI fails on a breaking change (`oasdiff`). The owner may still pick an RPC framework (ConnectRPC) instead. Node-to-node calls over iroh are internal Rust types and are not part of this contract. |
 
 ## V1 scope
 
@@ -83,7 +84,6 @@ Each step ends with a test that proves it. The tests are deterministic: a contro
 
 ## Drafts to confirm
 
-- **Client contract:** the API types live in Rust, and the build generates the TypeScript types for the web client from them, so the client cannot drift from the API. A later native client uses the same Rust types.
 - **Write safety:** the leader acknowledges a write only after the log segment is in the bucket. The bucket is the second copy. A named standby with a live log copy over iroh comes later, if failover is too slow.
 - **GitHub identity of an agent:** with the local identity adapter, the agent pushes and comments through the deployment's GitHub App, and the commit names the agent. With Entra, the agent uses its own agent identity where the Git host supports it.
 

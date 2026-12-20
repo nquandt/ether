@@ -74,6 +74,7 @@ See [v1-build-spec.md](v1-build-spec.md).
 - Git host: GitHub first, and Azure DevOps through the same adapter in V1.
 - Durability: commit every loop step and resume on another node at the exact step, in V1.
 - Web client: web tooling (TypeScript, React, TanStack). A native desktop client, maybe GPUI, is for later.
+- Client contract: generated and checked in CI. OpenAPI made from the Rust types, with an RPC framework (ConnectRPC) as the alternative.
 
 ## UI v1 (locked 2026-12-19)
 
@@ -82,7 +83,7 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md).
 ## Open questions
 
 - Store engine in Azure: sqliteless or embedded. V1 uses embedded SQLite.
-- The drafts in [v1-build-spec.md](v1-build-spec.md): client contract (TypeScript types made from the Rust types), write safety, the GitHub identity of an agent.
+- The drafts in [v1-build-spec.md](v1-build-spec.md): write safety, the GitHub identity of an agent.
 - Quick chat: read-only or small writes; one Assistant per space or per user.
 - Sidebar shortcuts: last tab on project click, icons on hover, pinned views.
 - The open UI items for round 4 (listed in the design README).
