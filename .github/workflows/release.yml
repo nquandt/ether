@@ -1,0 +1,159 @@
+name: release
+
+# A tag `v<version>` builds the release: the `ether` binary for each target
+# with the web app, one archive per target, and the signed manifest
+# `ether-release.json` (+ `.sig`). All are assets of the GitHub release of
+# the tag. A tag with a pre-release part (v0.2.0-rc.1) is a preview release
+# and is marked as a pre-release. See docs/updates.md.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: v
+        name: The tag matches the workspace version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -r '.packages[] | select(.name == "ether") | .version')
+          tag="${GITHUB_REF_NAME}"
+          if [ "v$version" != "$tag" ]; then
+            echo "::error::tag $tag does not match the workspace version $version (Cargo.toml)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          case "$version" in
+            *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+  web:
+    needs: version
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+
+  build:
+    needs: [version, web]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+          - target: aarch64-apple-darwin
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --locked -p ether --target ${{ matrix.target }}
+      - uses: actions/download-artifact@v5
+        with:
+          name: web-dist
+          path: pkg/web/dist
+      - name: Package (tar.gz)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          root="ether-$VERSION-$TARGET"
+          mkdir -p "stage/$root"
+          cp "target/$TARGET/release/ether" "stage/$root/ether"
+          chmod 755 "stage/$root/ether"
+          cp -R pkg/web "stage/$root/web"
+          mkdir -p dist
+          tar -C stage -czf "dist/$root.tar.gz" "$root"
+      - name: Package (zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $root = "ether-$env:VERSION-$env:TARGET"
+          New-Item -ItemType Directory -Force "stage/$root" | Out-Null
+          Copy-Item "target/$env:TARGET/release/ether.exe" "stage/$root/ether.exe"
+          Copy-Item -Recurse pkg/web "stage/$root/web"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path "stage/$root" -DestinationPath "dist/$root.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+      - name: The manifest, with the binary of this release
+        run: |
+          root="ether-$VERSION-x86_64-unknown-linux-gnu"
+          mkdir tool
+          tar -C tool -xzf "dist/$root.tar.gz"
+          ether="tool/$root/ether"
+          test "$("$ether" --version)" = "ether $VERSION"
+          "$ether" release manifest --dir dist --version "$VERSION" \
+            --notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}"
+          echo "ETHER=$ether" >> "$GITHUB_ENV"
+      - name: Sign the manifest
+        env:
+          ETHER_RELEASE_SIGNING_KEY: ${{ secrets.ETHER_RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "$ETHER_RELEASE_SIGNING_KEY" ]; then
+            echo "::error::the secret ETHER_RELEASE_SIGNING_KEY is not set (docs/updates.md, Release key)"
+            exit 1
+          fi
+          "$ETHER" release sign --manifest dist/ether-release.json --key-env ETHER_RELEASE_SIGNING_KEY
+          # The key pinned in this build must accept it, or nodes would not.
+          "$ETHER" release verify --manifest dist/ether-release.json
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          flags=""
+          if [ "$PRERELEASE" = "true" ]; then flags="--prerelease"; fi
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            -R "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" \
+            --generate-notes $flags

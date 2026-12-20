@@ -169,6 +169,12 @@ enum Cmd {
     SandboxImage,
     /// Print the OpenAPI document of the HTTP API.
     Openapi,
+    /// Releases: make the key, list and sign the archives, check a
+    /// signature. CI and mirrors use the same commands (docs/updates.md).
+    Release {
+        #[command(subcommand)]
+        cmd: ReleaseCmd,
+    },
     /// The owner's device: the owner key, certificates and removals.
     Owner {
         /// The folder of the owner key. Keep it on the owner's computer.
@@ -194,6 +200,58 @@ enum ServiceCmd {
     Uninstall {
         #[arg(long)]
         print: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ReleaseCmd {
+    /// Make a release key pair. Writes the private key to
+    /// `<out>/ether-release.key` (only you can read it) and the public key to
+    /// `<out>/ether-release.pub`, and prints the public key only.
+    Keygen {
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+    },
+    /// Write `ether-release.json` into a folder of release archives: one
+    /// entry per target archive found there, with its SHA-256 and size.
+    Manifest {
+        #[arg(long, value_name = "DIR")]
+        dir: PathBuf,
+        /// Default: the version of this build.
+        #[arg(long)]
+        version: Option<String>,
+        /// RFC 3339. Default: now.
+        #[arg(long)]
+        published: Option<String>,
+        /// The release notes. Default: the GitHub release of the tag.
+        #[arg(long)]
+        notes_url: Option<String>,
+    },
+    /// Sign a manifest: writes `<manifest>.sig` next to it.
+    Sign {
+        #[arg(long, value_name = "FILE")]
+        manifest: PathBuf,
+        /// The private key file (the seed in base64).
+        #[arg(long, value_name = "FILE", conflicts_with = "key_env")]
+        key: Option<PathBuf>,
+        /// The environment variable that holds the private key (CI).
+        #[arg(long, value_name = "VAR")]
+        key_env: Option<String>,
+    },
+    /// Check the signature of a manifest with the pinned keys and any
+    /// `--key`, and print what it lists.
+    Verify {
+        #[arg(long, value_name = "FILE")]
+        manifest: PathBuf,
+        /// Default: `<manifest>.sig`.
+        #[arg(long, value_name = "FILE")]
+        sig: Option<PathBuf>,
+        /// One more trusted public key (base64). Can be given more than once.
+        #[arg(long)]
+        key: Vec<String>,
+        /// Trust only the `--key` keys, not the keys pinned in this build.
+        #[arg(long)]
+        no_upstream: bool,
     },
 }
 
@@ -395,6 +453,7 @@ async fn run_cli(cli: Cli) -> Res {
             Ok(())
         }
         Cmd::Owner { dir, cmd } => owner(&dir, cmd),
+        Cmd::Release { cmd } => release(cmd),
         Cmd::Claim => answer(call(&data, LocalRequest::Claim).await?),
         Cmd::Up {
             http,
@@ -746,6 +805,100 @@ fn owner(dir: &Path, cmd: OwnerCmd) -> Res {
         }
     }
     Ok(())
+}
+
+fn release(cmd: ReleaseCmd) -> Res {
+    use ether::release::{self as rel, SigningKey};
+    match cmd {
+        ReleaseCmd::Keygen { out } => {
+            fs::create_dir_all(&out)?;
+            let key_path = out.join("ether-release.key");
+            let pub_path = out.join("ether-release.pub");
+            if key_path.exists() || pub_path.exists() {
+                return Err(format!("{} has a key already", out.display()).into());
+            }
+            let (key, seed) = SigningKey::generate();
+            rel::write_private(&key_path, format!("{seed}\n").as_bytes())?;
+            drop(seed);
+            fs::write(&pub_path, format!("{}\n", key.public()))?;
+            println!("{}", key.public());
+            eprintln!(
+                "The private key is in {}; only you can read it. Keep it off shared computers.",
+                key_path.display()
+            );
+            Ok(())
+        }
+        ReleaseCmd::Manifest {
+            dir,
+            version,
+            published,
+            notes_url,
+        } => {
+            let version = version.unwrap_or_else(|| rel::VERSION.to_string());
+            let published = published.unwrap_or_else(rel::now_rfc3339);
+            let notes_url = notes_url.unwrap_or_else(|| {
+                format!("https://github.com/nquandt/ether/releases/tag/v{version}")
+            });
+            let m = rel::build_manifest(&dir, &version, &published, &notes_url)?;
+            let path = dir.join(rel::MANIFEST);
+            fs::write(&path, m.to_bytes())?;
+            for a in &m.artifacts {
+                println!("{} {} {} bytes", a.target, a.sha256, a.size);
+            }
+            println!("wrote {}", path.display());
+            Ok(())
+        }
+        ReleaseCmd::Sign {
+            manifest,
+            key,
+            key_env,
+        } => {
+            let text = match (key, key_env) {
+                (Some(f), _) => fs::read_to_string(f)?,
+                (None, Some(v)) => std::env::var(&v).map_err(|_| format!("{v} is not set"))?,
+                (None, None) => return Err("give --key or --key-env".into()),
+            };
+            let key = SigningKey::from_text(&text)?;
+            drop(text);
+            let bytes = fs::read(&manifest)?;
+            ether::release::Manifest::parse(&bytes)?;
+            let sig_path = sig_path(&manifest);
+            fs::write(&sig_path, format!("{}\n", key.sign(&bytes)))?;
+            println!("signed with {}; wrote {}", key.public(), sig_path.display());
+            Ok(())
+        }
+        ReleaseCmd::Verify {
+            manifest,
+            sig,
+            key,
+            no_upstream,
+        } => {
+            let mut keys = if no_upstream {
+                vec![]
+            } else {
+                rel::upstream_keys()
+            };
+            for k in key {
+                keys.push(k.parse()?);
+            }
+            let bytes = fs::read(&manifest)?;
+            let sig = fs::read_to_string(sig.unwrap_or_else(|| sig_path(&manifest)))?;
+            let signer = rel::verify(&keys, &bytes, &sig)?;
+            let m = rel::Manifest::parse(&bytes)?;
+            println!("ether {} ({}), signed by {signer}", m.version, m.channel);
+            for a in &m.artifacts {
+                println!("{} {} {} bytes", a.target, a.url, a.size);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// `<manifest>.sig`.
+fn sig_path(manifest: &Path) -> PathBuf {
+    let mut s = manifest.as_os_str().to_owned();
+    s.push(".sig");
+    PathBuf::from(s)
 }
 
 fn load_owner(dir: &Path) -> Res<(OwnerKey, TrustRoot)> {
