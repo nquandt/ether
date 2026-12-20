@@ -27,3 +27,6 @@ workspace = true
 ether-mesh = { path = "../ether-mesh" }
 ether-trust = { path = "../ether-trust" }
 tempfile.workspace = true
+
+[target."cfg(windows)".dependencies]
+windows-service = "0.8.1"
