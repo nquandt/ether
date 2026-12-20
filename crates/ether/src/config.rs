@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use ether_bucket::Location;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,8 +18,9 @@ pub enum NetworkKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeConfig {
-    /// The referee folder (a local disk or a NAS share).
-    pub referee: PathBuf,
+    /// The referee: a folder (a local disk or a NAS share), or an Azure Blob
+    /// or S3-compatible URL (`azure+https://…`, `s3+https://…`).
+    pub referee: Location,
     /// The spaces that this node takes part in the lease of.
     pub spaces: Vec<String>,
     pub network: NetworkKind,
@@ -31,9 +33,10 @@ pub struct NodeConfig {
     /// How many runs this node runs at the same time.
     #[serde(default = "default_slots")]
     pub slots: usize,
-    /// The bucket folder of the space stores. Default: the referee folder.
+    /// The bucket of the space stores, in the same forms as `referee`.
+    /// Default: the referee.
     #[serde(default)]
-    pub bucket: Option<PathBuf>,
+    pub bucket: Option<Location>,
     /// Where runs run: `docker` (default) or `host`.
     #[serde(default = "default_sandbox")]
     pub sandbox: crate::harness::SandboxKind,
@@ -129,9 +132,9 @@ fn default_sandbox() -> crate::harness::SandboxKind {
 }
 
 impl NodeConfig {
-    pub fn new(referee: PathBuf, spaces: Vec<String>, network: NetworkKind) -> Self {
+    pub fn new(referee: impl Into<Location>, spaces: Vec<String>, network: NetworkKind) -> Self {
         NodeConfig {
-            referee,
+            referee: referee.into(),
             spaces,
             network,
             http: default_http(),
@@ -146,6 +149,11 @@ impl NodeConfig {
             pr_poll_ms: default_pr_poll_ms(),
             git_hosts: GitHosts::default(),
         }
+    }
+
+    /// The bucket of the space stores: `bucket`, else the referee.
+    pub fn bucket(&self) -> &Location {
+        self.bucket.as_ref().unwrap_or(&self.referee)
     }
 
     pub fn base_url(&self) -> String {

@@ -1,0 +1,28 @@
+[package]
+name = "ether-bucket"
+description = "The bucket and referee adapters: a local folder, Azure Blob, S3-compatible"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+data-encoding = "2.11.1"
+ether-lease = { version = "0.1.0", path = "../ether-lease" }
+hmac = "0.13.0"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+serde.workspace = true
+sha2 = "0.11.3"
+time = "0.3"
+
+[dev-dependencies]
+ether-store = { path = "../ether-store" }
+getrandom = "0.3"
+serde_json.workspace = true
+rusqlite = "0.44.0"
+serde = { workspace = true, features = ["derive"] }
+tempfile.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

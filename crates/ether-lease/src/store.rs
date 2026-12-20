@@ -41,6 +41,10 @@ pub trait ObjectStore {
         data: &[u8],
         cond: Cond,
     ) -> impl Future<Output = Result<Version, StoreError>>;
+
+    /// The keys that start with `prefix`, sorted. Keys use only ASCII letters,
+    /// digits and `-`, `_`, `.` and `/`.
+    fn list(&self, prefix: &str) -> impl Future<Output = Result<Vec<String>, StoreError>>;
 }
 
 type Objects = Arc<Mutex<HashMap<String, (Vec<u8>, u64)>>>;
@@ -74,6 +78,17 @@ impl ObjectStore for MemStore {
         };
         map.insert(key.to_string(), (data.to_vec(), next));
         Ok(Version(next.to_string()))
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        let map = self.inner.lock().expect("lock");
+        let mut keys: Vec<String> = map
+            .keys()
+            .filter(|k| k.starts_with(prefix))
+            .cloned()
+            .collect();
+        keys.sort();
+        Ok(keys)
     }
 }
 
@@ -158,5 +173,23 @@ impl ObjectStore for FolderStore {
         Self::write_atomic(&self.path(key, "obj"), data)?;
         Self::write_atomic(&ver_path, next.to_string().as_bytes())?;
         Ok(Version(next.to_string()))
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        // A key is in the folder when its version file is. The file name maps
+        // '/' to '~', and keys use no other character that maps to '~'.
+        let mut keys = Vec::new();
+        for entry in fs::read_dir(&self.root)? {
+            let name = entry?.file_name();
+            let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".ver")) else {
+                continue;
+            };
+            let key = stem.replace('~', "/");
+            if key.starts_with(prefix) {
+                keys.push(key);
+            }
+        }
+        keys.sort();
+        Ok(keys)
     }
 }

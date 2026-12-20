@@ -17,6 +17,7 @@ use ether::local::call;
 use ether::{
     LocalRequest, LocalResponse, NetworkKind, Node, NodeConfig, default_data_dir, secure_dir,
 };
+use ether_bucket::Location;
 use ether_mesh::{EndpointId, node_id};
 use ether_trust::{CertBody, Membership, OwnerKey, Recovery, Spaces, SystemWall, TrustRoot, Wall};
 
@@ -36,9 +37,16 @@ struct Cli {
 enum Cmd {
     /// Set up this computer as a node: write the config and make the node key.
     Setup {
-        /// The referee folder (a local disk or a NAS share).
+        /// The referee: a folder (a local disk or a NAS share), or
+        /// `azure+https://<account>.blob.core.windows.net/<container>` or
+        /// `s3+https://<endpoint>/<bucket>`. Credentials come from the
+        /// environment (see docs/v1-progress.md, "Bucket and referee").
         #[arg(long)]
-        referee: PathBuf,
+        referee: Location,
+        /// The bucket of the space stores, in the same forms. Default: the
+        /// referee.
+        #[arg(long)]
+        bucket: Option<Location>,
         /// A space to take part in the lease of. Can be given more than once.
         #[arg(long, default_values_t = ["default".to_string()])]
         space: Vec<String>,
@@ -83,6 +91,14 @@ enum Cmd {
         /// new data folder uses microsandbox if it runs here, else Docker.
         #[arg(long, value_enum)]
         sandbox: Option<Sandbox>,
+        /// The referee, as in `ether setup`. Without this flag the node keeps
+        /// its setting (a folder in the data folder for a new one).
+        #[arg(long)]
+        referee: Option<Location>,
+        /// The bucket, as in `ether setup`. Without this flag the node keeps
+        /// its setting (the referee for a new data folder).
+        #[arg(long)]
+        bucket: Option<Location>,
     },
     /// Build the sandbox image with Docker, and load it into microsandbox.
     SandboxImage,
@@ -174,9 +190,10 @@ async fn run_cli(cli: Cli) -> Res {
     match cli.cmd {
         Cmd::Setup {
             referee,
+            bucket,
             space,
             network,
-        } => setup(&data, referee, space, network),
+        } => setup(&data, referee, bucket, space, network),
         Cmd::Run { member, service } => {
             if service {
                 return run_service(data);
@@ -212,7 +229,12 @@ async fn run_cli(cli: Cli) -> Res {
         }
         Cmd::Owner { dir, cmd } => owner(&dir, cmd),
         Cmd::Claim => answer(call(&data, LocalRequest::Claim).await?),
-        Cmd::Up { http, sandbox } => up(&data, http, sandbox).await,
+        Cmd::Up {
+            http,
+            sandbox,
+            referee,
+            bucket,
+        } => up(&data, http, sandbox, referee, bucket).await,
         Cmd::SandboxImage => {
             ether::harness::build_image(&data.join("sandbox-build")).await?;
             println!("built {}", ether::harness::IMAGE);
@@ -339,7 +361,13 @@ fn service(data: &Path, cmd: ServiceCmd) -> Res {
     Ok(())
 }
 
-fn setup(data: &Path, referee: PathBuf, spaces: Vec<String>, network: Net) -> Res {
+fn setup(
+    data: &Path,
+    referee: Location,
+    bucket: Option<Location>,
+    spaces: Vec<String>,
+    network: Net,
+) -> Res {
     if let Some(warning) = secure_dir(data)? {
         eprintln!("warning: {warning}");
     }
@@ -347,7 +375,9 @@ fn setup(data: &Path, referee: PathBuf, spaces: Vec<String>, network: Net) -> Re
         Net::Public => NetworkKind::Public,
         Net::Direct => NetworkKind::Direct,
     };
-    NodeConfig::new(referee, spaces, network).save(data)?;
+    let mut cfg = NodeConfig::new(referee, spaces, network);
+    cfg.bucket = bucket;
+    cfg.save(data)?;
     let id = node_id(data)?;
     println!("Data folder: {}", data.display());
     println!("Node ID: {id}");
@@ -375,7 +405,13 @@ async fn run(data: &Path, member: Option<String>) -> Res {
     Ok(())
 }
 
-async fn up(data: &Path, http: String, sandbox: Option<Sandbox>) -> Res {
+async fn up(
+    data: &Path,
+    http: String,
+    sandbox: Option<Sandbox>,
+    referee: Option<Location>,
+    bucket: Option<Location>,
+) -> Res {
     if let Some(warning) = secure_dir(data)? {
         eprintln!("warning: {warning}");
     }
@@ -401,7 +437,27 @@ async fn up(data: &Path, http: String, sandbox: Option<Sandbox>) -> Res {
         };
         cfg.save(data)?;
     }
-    fs::create_dir_all(&cfg.referee)?;
+    if referee.is_some() || bucket.is_some() {
+        if let Some(r) = referee {
+            cfg.referee = r;
+        }
+        if bucket.is_some() {
+            cfg.bucket = bucket;
+        }
+        cfg.save(data)?;
+    }
+    for loc in [&cfg.referee, cfg.bucket()] {
+        match loc {
+            Location::Folder(dir) => fs::create_dir_all(dir)?,
+            // A try-out may start with no container. A SAS for one container
+            // cannot make it; the node then reports what is missing.
+            _ => {
+                if let Err(e) = loc.open()?.create_if_missing().await {
+                    eprintln!("warning: could not make the container of {loc:?}: {e}");
+                }
+            }
+        }
+    }
     let member = if !data.join("member.json").exists() {
         if !owner_dir.join("owner.key").exists() {
             owner(&owner_dir, OwnerCmd::Init)?;

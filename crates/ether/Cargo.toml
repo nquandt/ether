@@ -15,6 +15,7 @@ axum = "0.8"
 axum-extra = { version = "0.12.6", features = ["cookie"] }
 clap.workspace = true
 data-encoding = "2.11.1"
+ether-bucket = { path = "../ether-bucket" }
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
 ether-store = { version = "0.1.0", path = "../ether-store" }

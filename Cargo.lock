@@ -855,6 +855,7 @@ dependencies = [
  "axum-extra",
  "clap",
  "data-encoding",
+ "ether-bucket",
  "ether-lease",
  "ether-mesh",
  "ether-store",
@@ -875,6 +876,25 @@ dependencies = [
  "utoipa",
  "utoipa-axum",
  "windows-service",
+]
+
+[[package]]
+name = "ether-bucket"
+version = "0.1.0"
+dependencies = [
+ "data-encoding",
+ "ether-lease",
+ "ether-store",
+ "getrandom 0.3.4",
+ "hmac",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
+ "tokio",
 ]
 
 [[package]]

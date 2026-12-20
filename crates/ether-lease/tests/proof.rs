@@ -188,6 +188,10 @@ impl ObjectStore for Stale {
     async fn put(&self, key: &str, data: &[u8], cond: Cond) -> Result<Version, StoreError> {
         self.inner.put(key, data, cond).await
     }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        self.inner.list(prefix).await
+    }
 }
 
 #[tokio::test]
