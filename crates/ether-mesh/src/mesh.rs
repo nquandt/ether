@@ -272,7 +272,7 @@ impl Mesh {
     }
 
     /// Stops the node and closes its connections.
-    pub async fn shutdown(self) {
+    pub async fn shutdown(&self) {
         let _ = self.router.shutdown().await;
     }
 

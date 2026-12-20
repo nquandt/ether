@@ -731,7 +731,10 @@ dependencies = [
  "ether-lease",
  "ether-mesh",
  "ether-trust",
+ "getrandom 0.3.4",
+ "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
