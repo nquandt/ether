@@ -9,6 +9,7 @@ Ether is a distributed environment for agentic project and product work. People 
 | Path | What it is |
 | --- | --- |
 | [docs/decisions.md](docs/decisions.md) | The owner's decisions and the open questions, in one list |
+| [docs/v1-build-spec.md](docs/v1-build-spec.md) | The V1 build spec: scope, adapters and the build order |
 | [docs/architecture/exploration.html](docs/architecture/exploration.html) | The architecture page: identity, spaces, nodes, sessions, inference, channels, plugins, build plan |
 | [docs/architecture/topology.html](docs/architecture/topology.html) | The topology study: one daemon, any number of nodes, leader by bucket lease |
 | [docs/research/](docs/research/) | Research notes (UI patterns, the node daemon, mesh and peer computing) and the independent design review |

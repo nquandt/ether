@@ -1,0 +1,88 @@
+# V1 build spec
+
+This file records the decisions that the first code needs. The owner made them on 2026-12-19. "Draft" marks a proposal that the owner has not decided yet. [decisions.md](decisions.md) has the full list of decisions.
+
+**Status:** design phase. Code starts when the owner says that the design is done.
+
+## What V1 is
+
+V1 is "a team agent ships PRs" on **one or more nodes**. A work item goes to an agent. The agent opens a PR. CI results and review comments go back to the same run. People review and merge in the Git host. Ether never merges.
+
+Multi-node support is in V1 from the start (owner, 2026-12-19). It was V3 before. The consequence: the leader lease, the session lease with its epoch fence, and resume at the exact step are V1 work, and the first proof test is a node that stops in the middle of a run.
+
+## Decisions (owner, 2026-12-19)
+
+| # | Question | Decision |
+| --- | --- | --- |
+| 1 | Server language | Rust for the whole node: daemon, API, leader, scheduler, gateway and the web server. One binary. |
+| 2 | Harness | Pi first, through the harness adapter. The quality bench runs later and can change the choice. |
+| 3 | Identity | An identity adapter from the first commit. V1 starts with a local adapter. The Entra Agent ID adapter follows behind the same interface. |
+| 4 | Git host | GitHub first. Azure DevOps through the same Git host adapter, also in V1, because the adapter makes it cheap. |
+| 5 | Durability | Full: commit every loop step, and resume on another node at the exact step. A returning node is fenced and drops its extra step. |
+| 6 | Nodes | Multi-node from the start. One node type; sandbox capacity is the only setting. |
+
+## V1 scope
+
+**In V1:**
+
+- One node type, one binary, installed as a service. `ether setup` over the local socket.
+- Two or more nodes linked by iroh. A node key is the address.
+- One leader per space, chosen by a lease with an epoch on the referee. Any node accepts requests and forwards writes to the leader.
+- The store: SQLite on the leader, with its log shipped to the bucket (a local folder, Azure Blob, S3, R2 or B2).
+- Session leases with an epoch. A commit after every model call and every tool call. Resume on another node with a free slot.
+- Planned handover (shutdown, update, laptop sleep): commit, release, move in a second or two. A crash waits for the lease to expire.
+- Placement by free sandbox capacity. Labels (`region`, `arch`, `os`) as data, used by the scheduler if a project asks for them.
+- Sandboxes: Linux containers on the node (Docker or another OCI runtime). Credentials stay outside the sandbox, behind the egress layer.
+- The inference layer with the fixed front shapes. Backends: an API key or an endpoint. Personal logins are V2, with the personal space.
+- Teams, projects, agents, personas and callers as data, with the access rules in [decisions.md](decisions.md).
+- The Git host loop on GitHub and Azure DevOps: work items, branches, PRs, checks and review comments.
+- The web client (PWA) with UI v1, rows 1–7, desktop and phone.
+- Per-agent kill switch and budgets (warn at 80%, stop at 100%).
+
+**Not in V1:**
+
+- The personal space, the Assistant, quick chat and personal model logins (V2).
+- Plugins (V2).
+- Shared nodes that lead a personal space (V2, with the personal space).
+- A session network that spreads a Compose stack over nodes. In V1 the Docker broker places all containers of a session on the session's node.
+- Teams, Slack and email channels. The web client is the only channel in V1.
+- Cloud sandbox pools (ACA sessions). In V1 a cloud replica is a node with its own capacity.
+
+## Adapters in the first commit
+
+Each outside thing sits behind a small Ether interface. V1 builds these adapters:
+
+| Socket | V1 adapters | Later |
+| --- | --- | --- |
+| Identity | Local (people sign in with OIDC; agents are local principals with their own keys) | Entra Agent ID |
+| Git host | GitHub (a GitHub App per deployment), Azure DevOps | Others on request |
+| Harness | Pi (Pi RPC) | OMP, then the bench result |
+| Sandbox driver | Local OCI runtime | Docker Sandboxes, ACA sessions |
+| Store and referee | Local folder, Azure Blob, S3-compatible | |
+| Inference backend | API key, endpoint (Foundry, AI gateways, LiteLLM, OpenRouter, Bedrock), pass-through | Personal logins (V2) |
+
+## Build order inside V1
+
+Each step ends with a test that proves it. The tests are deterministic: a controlled clock and fault injection, no timeouts and no retries.
+
+1. **Skeleton.** One binary, `ether setup`, two nodes paired over iroh, one leader by lease. Proof: stop the leader; the other node takes the lease with a higher epoch; the old leader's next write is refused.
+2. **Store.** SQLite on the leader, log shipped to the bucket, writes forwarded from any node. Proof: a new node restores from the bucket and reads the same data.
+3. **One run.** One agent, one repo, one work item. Pi in a sandbox, inference through the gateway, a step commit after each call. Proof: the run opens a PR on GitHub.
+4. **The loop.** CI results and review comments go back to the same run, and the agent pushes fixes. Proof: a failed check produces a new commit on the same PR.
+5. **Resume.** Proof: stop the node in the middle of a run. The other node resumes at the last committed step and opens the same PR. The old node comes back, its commit is refused, and it stops its sandbox.
+6. **Azure DevOps.** The same loop through the Azure DevOps adapter. Proof: steps 3–5 pass on Azure DevOps.
+7. **Web client.** UI v1 rows 1–7 on the real API. The first-run and failure screens get a design pass before this step.
+8. **Identity on Entra.** The Entra Agent ID adapter behind the identity interface, on the owner's tenant.
+
+## Drafts to confirm
+
+- **Web client stack:** TypeScript, React, TanStack Query and Router, as the Orchestra web. The Rust node serves the built files.
+- **Rust parts:** `tokio`, `axum` for HTTP, `rusqlite` for SQLite, `iroh` for links.
+- **Write safety:** the leader acknowledges a write only after the log segment is in the bucket. The bucket is the second copy. A named standby with a live log copy over iroh comes later, if failover is too slow.
+- **GitHub identity of an agent:** with the local identity adapter, the agent pushes and comments through the deployment's GitHub App, and the commit names the agent. With Entra, the agent uses its own agent identity where the Git host supports it.
+
+## Still open
+
+- Store engine in Azure: sqliteless or embedded (V1 uses embedded SQLite).
+- Quick chat and sidebar shortcuts (V2 and polish).
+- Round 4 UI items. First run and failure screens are needed before build step 7.

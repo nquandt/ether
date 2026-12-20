@@ -56,11 +56,22 @@ This file lists the owner's decisions up to 2026-12-19. The architecture page gi
 - Ether is the client. Teams, Slack, email and others are channels into the same agents and threads.
 - Plugins let teams build features inside Ether (pages, menu entries, run templates, automations). Footing is an optional plugin, never built in. Each rule is an Agent Skill.
 
-## Scope after the review
+## Scope
 
-- V1: "a team agent ships PRs" on one node. Work item → agent → PR → CI and review comments back to the same run → people review and merge in the Git host. Ether never merges.
-- V2: personal space and plugins v1. V3: nodes and the mesh.
+- V1: "a team agent ships PRs" on one or more nodes. Work item → agent → PR → CI and review comments back to the same run → people review and merge in the Git host. Ether never merges.
+- Multi-node support is in V1 from the start (2026-12-19). It was V3 after the review.
+- V2: personal space and plugins v1.
 - In work organizations, the tracker (GitHub or Azure DevOps) is the source of truth.
+
+## V1 build (2026-12-19)
+
+See [v1-build-spec.md](v1-build-spec.md).
+
+- Rust for the whole node: daemon, API, leader, gateway and web server.
+- Harness: Pi first. The quality bench runs later.
+- Identity: an adapter from the first commit. A local adapter first, then Entra Agent ID.
+- Git host: GitHub first, and Azure DevOps through the same adapter in V1.
+- Durability: commit every loop step and resume on another node at the exact step, in V1.
 
 ## UI v1 (locked 2026-12-19)
 
@@ -68,7 +79,8 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md).
 
 ## Open questions
 
-- Store engine in Azure: sqliteless or embedded.
+- Store engine in Azure: sqliteless or embedded. V1 uses embedded SQLite.
+- The drafts in [v1-build-spec.md](v1-build-spec.md): web client stack, Rust crates, write safety, the GitHub identity of an agent.
 - Quick chat: read-only or small writes; one Assistant per space or per user.
 - Sidebar shortcuts: last tab on project click, icons on hover, pinned views.
 - The open UI items for round 4 (listed in the design README).
