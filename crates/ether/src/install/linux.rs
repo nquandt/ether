@@ -42,6 +42,8 @@ pub fn unit(layout: &Layout) -> String {
     .map(|a| systemd_quote(a))
     .collect::<Vec<_>>()
     .join(" ");
+    // Above the node's own stop bound, so a stop ends by itself first.
+    let stop_timeout = crate::node::SERVICE_STOP_TIMEOUT.as_secs();
     let (account, restart, wanted) = match layout.scope {
         Scope::User => ("", "on-failure", "default.target"),
         Scope::System => (
@@ -61,7 +63,7 @@ After=network-online.target
 Restart={restart}
 RestartSec=5
 KillSignal=SIGTERM
-TimeoutStopSec=30
+TimeoutStopSec={stop_timeout}
 
 [Install]
 WantedBy={wanted}
@@ -211,6 +213,7 @@ mod tests {
         let unit = plan.file(Path::new(SYSTEM_UNIT)).unwrap();
         assert!(unit.contains("User=ether\nGroup=ether\n"));
         assert!(unit.contains("Restart=always"));
+        assert!(unit.contains("TimeoutStopSec=30\n"));
         assert!(unit.contains("WantedBy=multi-user.target"));
         assert!(unit.contains(r#"ExecStart="/opt/ether/ether" "--data" "/var/lib/ether" "run""#));
         let cmds = plan.commands();

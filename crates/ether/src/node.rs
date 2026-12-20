@@ -14,6 +14,7 @@ use ether_mesh::{Mesh, MeshConfig, Network, Ticket};
 use ether_trust::{Membership, Removal, Wall};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::Error;
 use crate::app::App;
@@ -48,7 +49,12 @@ pub struct Node {
     runner_stop: watch::Sender<bool>,
     runner: JoinHandle<()>,
     server: JoinHandle<()>,
+    /// The HTTP server (the web app and the API).
+    http_task: JoinHandle<()>,
     http: std::net::SocketAddr,
+    /// The bounds of a stop (see [`Node::stop`]).
+    stop_runs: Duration,
+    stop_drain: Duration,
     /// The lock on `node.lock` in the data folder: one node per data folder.
     /// The OS releases it when the process ends, also after a crash.
     _lock: fs::File,
@@ -97,6 +103,7 @@ impl Node {
             .clone()
             .or_else(find_web)
             .filter(|d| d.join("index.html").exists());
+        let (stop, stopped) = watch::channel(false);
         let app = Arc::new(App {
             spaces: spaces.clone(),
             node_id: mesh.id().to_string(),
@@ -110,9 +117,9 @@ impl Node {
             git_hosts: cfg.git_hosts.clone(),
             copilot: crate::copilot::Copilot::new(cfg.copilot_hosts.clone()),
             clock: crate::app::wall_clock(),
+            stopped: stopped.clone(),
         });
 
-        let (stop, stopped) = watch::channel(false);
         let inner = Arc::new(Inner {
             mesh: mesh.clone(),
             spaces: spaces.clone(),
@@ -202,21 +209,23 @@ impl Node {
             let (tx, rx) = watch::channel(false);
             (tx, runner.spawn(rx))
         };
-        // The web app and the API.
-        {
+        // The web app and the API. The graceful shutdown waits for every open
+        // connection; the event stream ends on `stopped`, and the stop aborts
+        // what is still open after its drain bound.
+        let http_task = {
             let router = crate::api::service(app.clone());
             let mut stopped = stopped.clone();
-            tasks.push(tokio::spawn(async move {
+            tokio::spawn(async move {
                 let res = axum::serve(listener, router)
                     .with_graceful_shutdown(async move {
-                        let _ = stopped.changed().await;
+                        let _ = stopped.wait_for(|s| *s).await;
                     })
                     .await;
                 if let Err(e) = res {
                     eprintln!("http: {e}");
                 }
-            }));
-        }
+            })
+        };
 
         let token = new_token();
         write_private(&dir.join("local.token"), token.as_bytes())?;
@@ -232,7 +241,10 @@ impl Node {
             runner_stop,
             runner,
             server,
+            http_task,
             http,
+            stop_runs: Duration::from_millis(cfg.stop_runs_ms),
+            stop_drain: Duration::from_millis(cfg.stop_drain_ms),
             _lock: lock,
         })
     }
@@ -251,23 +263,74 @@ impl Node {
     }
 
     /// Hands the runs over, releases the leases, closes the socket and stops
-    /// the mesh.
+    /// the mesh. Each phase is bounded, so a stop always ends, within
+    /// [`NodeConfig::stop_bound`]:
+    ///
+    /// 1. The runs hand over, for up to `stop_runs_ms`. A run that has not
+    ///    handed over by then is left as it is (its sandbox is stopped):
+    ///    another node, or this one after a restart, resumes it when its lease
+    ///    expires.
+    /// 2. The HTTP server drains, the led spaces ship, the leases are
+    ///    released and the local socket closes, together, for up to
+    ///    `stop_drain_ms`. What is still open then is aborted.
+    /// 3. The mesh shuts down, for up to `stop_drain_ms`.
     pub async fn stop(self) {
         let _ = self.runner_stop.send(true);
-        let _ = self.runner.await;
+        finish(
+            "the hand-over of the runs",
+            self.runner,
+            Instant::now() + self.stop_runs,
+        )
+        .await;
+
         let _ = self.stop.send(true);
+        let deadline = Instant::now() + self.stop_drain;
+        finish("the HTTP server", self.http_task, deadline).await;
         for t in self.tasks {
-            let _ = t.await;
+            finish("a background task", t, deadline).await;
         }
         let leases = std::mem::take(&mut *self.inner.leases.lock().expect("lock"));
         for l in leases {
-            let _ = l.await;
+            finish("the release of a lease", l, deadline).await;
         }
-        let _ = self.server.await;
+        finish("the local socket", self.server, deadline).await;
         let _ = fs::remove_file(self.dir.join("local.json"));
         #[cfg(unix)]
         let _ = fs::remove_file(self.dir.join("ether.sock"));
-        self.inner.mesh.shutdown().await;
+
+        if tokio::time::timeout(self.stop_drain, self.inner.mesh.shutdown())
+            .await
+            .is_err()
+        {
+            eprintln!("stop: the mesh did not shut down in time; left it");
+        }
+    }
+}
+
+/// How long the runs get to hand over at a stop, by default
+/// (`stop_runs_ms`).
+pub const STOP_RUNS: Duration = Duration::from_secs(10);
+
+/// How long each later phase of a stop gets, by default (`stop_drain_ms`).
+pub const STOP_DRAIN: Duration = Duration::from_secs(3);
+
+/// The longest that a stop takes with these bounds: the runs, then the
+/// drain, then the mesh.
+pub fn stop_bound(runs: Duration, drain: Duration) -> Duration {
+    runs + drain * 2
+}
+
+/// How long a service manager waits for the node to stop before it kills
+/// it (systemd `TimeoutStopSec`, launchd `ExitTimeOut`). Well above the stop
+/// bound with the default config, so a stop ends by itself.
+pub const SERVICE_STOP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Waits for `task` until `deadline`, then aborts it. A task that is aborted
+/// is not awaited: a task that never yields would hold the stop again.
+async fn finish(what: &str, mut task: JoinHandle<()>, deadline: Instant) {
+    if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
+        eprintln!("stop: {what} did not finish in time; aborted it");
+        task.abort();
     }
 }
 
@@ -283,8 +346,10 @@ impl Node {
             t.abort();
             let _ = t.await;
         }
-        self.server.abort();
-        let _ = self.server.await;
+        for t in [self.server, self.http_task] {
+            t.abort();
+            let _ = t.await;
+        }
         let _ = fs::remove_file(self.dir.join("local.json"));
         self.inner.mesh.shutdown().await;
     }
@@ -539,4 +604,18 @@ fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
         opts.mode(0o600);
     }
     opts.open(path)?.write_all(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The service managers wait longer than a stop with the default config
+    /// can take, with room to spare.
+    #[test]
+    fn the_service_stop_timeout_covers_the_stop_bound() {
+        let cfg = NodeConfig::new(Path::new("referee"), vec![], NetworkKind::Direct);
+        assert_eq!(cfg.stop_bound(), Duration::from_secs(16));
+        assert!(cfg.stop_bound() + Duration::from_secs(10) <= SERVICE_STOP_TIMEOUT);
+    }
 }

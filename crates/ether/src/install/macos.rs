@@ -47,6 +47,9 @@ pub fn plist(layout: &Layout) -> String {
         Scope::User => "<dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>",
         Scope::System => "<true/>",
     };
+    // Above the node's own stop bound, so a stop ends by itself first
+    // (launchd's default is 20 s).
+    let exit_timeout = crate::node::SERVICE_STOP_TIMEOUT.as_secs();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -68,6 +71,8 @@ pub fn plist(layout: &Layout) -> String {
   {keep_alive}
   <key>ThrottleInterval</key>
   <integer>5</integer>
+  <key>ExitTimeOut</key>
+  <integer>{exit_timeout}</integer>
   <key>StandardOutPath</key>
   <string>{log}</string>
   <key>StandardErrorPath</key>
@@ -214,6 +219,7 @@ mod tests {
         assert!(p.contains("<string>/Library/Application Support/ether</string>"));
         assert!(p.contains("<key>KeepAlive</key>\n  <true/>"));
         assert!(p.contains("<key>RunAtLoad</key>\n  <true/>"));
+        assert!(p.contains("<key>ExitTimeOut</key>\n  <integer>30</integer>"));
         let cmds = plan.commands();
         assert!(cmds.contains(
             &"launchctl bootstrap system /Library/LaunchDaemons/ether.node.plist".to_string()

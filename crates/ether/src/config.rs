@@ -73,6 +73,18 @@ pub struct NodeConfig {
     /// folder in the machine data folder.
     #[serde(default)]
     pub msb_home: Option<PathBuf>,
+    /// At a stop, how long the runs get to hand over, in ms. A run that has
+    /// not handed over by then is left: runs are durable, so another node
+    /// (or this one after a restart) resumes it when its lease expires.
+    /// Default 10 s.
+    #[serde(default = "default_stop_runs_ms")]
+    pub stop_runs_ms: u64,
+    /// At a stop, how long each later phase gets, in ms: the HTTP server, the
+    /// last ship and the release of the leases, and the local socket (these
+    /// run together), then the mesh. A phase that is not done by then is
+    /// aborted. Default 3 s.
+    #[serde(default = "default_stop_drain_ms")]
+    pub stop_drain_ms: u64,
 }
 
 /// The addresses that a GitHub Copilot login uses, for a test or GitHub
@@ -175,6 +187,12 @@ fn default_scheduler() -> bool {
 fn default_pr_poll_ms() -> u64 {
     30_000
 }
+fn default_stop_runs_ms() -> u64 {
+    crate::node::STOP_RUNS.as_millis() as u64
+}
+fn default_stop_drain_ms() -> u64 {
+    crate::node::STOP_DRAIN.as_millis() as u64
+}
 fn default_sandbox() -> crate::harness::SandboxKind {
     crate::harness::SandboxKind::Microsandbox
 }
@@ -198,7 +216,18 @@ impl NodeConfig {
             git_hosts: GitHosts::default(),
             copilot_hosts: CopilotHosts::default(),
             msb_home: None,
+            stop_runs_ms: default_stop_runs_ms(),
+            stop_drain_ms: default_stop_drain_ms(),
         }
+    }
+
+    /// The longest that a stop of a node with this config takes: the runs,
+    /// then the drain, then the mesh, each bounded.
+    pub fn stop_bound(&self) -> std::time::Duration {
+        crate::node::stop_bound(
+            std::time::Duration::from_millis(self.stop_runs_ms),
+            std::time::Duration::from_millis(self.stop_drain_ms),
+        )
     }
 
     /// The bucket of the space stores: `bucket`, else the referee.

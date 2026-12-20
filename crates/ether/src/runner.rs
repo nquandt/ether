@@ -830,6 +830,8 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
+        // A run that a stop leaves (see `Node::stop`) ends its git too.
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(|e| format!("git: {e}"))?;
