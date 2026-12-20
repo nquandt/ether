@@ -4,6 +4,7 @@
 pub mod config;
 pub mod local;
 pub mod node;
+pub mod service;
 
 pub use config::{NetworkKind, NodeConfig, default_data_dir, secure_dir};
 pub use local::{LeaseStatus, LocalRequest, LocalResponse, PeerStatus, Status};

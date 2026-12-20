@@ -166,31 +166,8 @@ impl Mesh {
     ) -> Result<Self, MeshError> {
         fs::create_dir_all(&cfg.data_dir)?;
         let key = load_or_create_key(&cfg.data_dir)?;
-        let id = key.public();
-        let member_path = cfg.data_dir.join("member.json");
-        let member = match membership {
-            Some(m) => m,
-            None => match fs::read(&member_path) {
-                Ok(raw) => serde_json::from_slice(&raw)?,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    return Err(MeshError::NotMember(id));
-                }
-                Err(e) => return Err(e.into()),
-            },
-        };
+        let (member, me, removals) = load_membership(&cfg.data_dir, &key, membership, &wall)?;
         let removals_path = cfg.data_dir.join("removals.json");
-        let mut removals: Removals = match fs::read(&removals_path) {
-            Ok(raw) => serde_json::from_slice(&raw)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Removals::default(),
-            Err(e) => return Err(e.into()),
-        };
-        let now = wall.unix();
-        removals.prune(now);
-        let me = member
-            .cert
-            .check(&member.trust, &id.to_string(), now, &removals)
-            .map_err(MeshError::BadMembership)?;
-        save_json(&member_path, &member)?;
 
         let builder = match cfg.network {
             Network::Public => Endpoint::builder(presets::N0),
@@ -312,6 +289,52 @@ impl Mesh {
         conn.close(0u32.into(), b"done");
         res
     }
+}
+
+/// Checks a new or renewed membership against the node key in `data_dir`,
+/// and saves it. A node that is not running uses it at its next start.
+pub fn adopt_membership(
+    data_dir: &Path,
+    membership: Membership,
+    wall: &impl Wall,
+) -> Result<CertBody, MeshError> {
+    fs::create_dir_all(data_dir)?;
+    let key = load_or_create_key(data_dir)?;
+    let (_, me, _) = load_membership(data_dir, &key, Some(membership), wall)?;
+    Ok(me)
+}
+
+/// Loads the saved membership, or checks and saves a new one, and loads the
+/// removal entries.
+fn load_membership(
+    dir: &Path,
+    key: &SecretKey,
+    new: Option<Membership>,
+    wall: &impl Wall,
+) -> Result<(Membership, CertBody, Removals), MeshError> {
+    let id = key.public();
+    let member_path = dir.join("member.json");
+    let member = match new {
+        Some(m) => m,
+        None => match fs::read(&member_path) {
+            Ok(raw) => serde_json::from_slice(&raw)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(MeshError::NotMember(id)),
+            Err(e) => return Err(e.into()),
+        },
+    };
+    let mut removals: Removals = match fs::read(dir.join("removals.json")) {
+        Ok(raw) => serde_json::from_slice(&raw)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Removals::default(),
+        Err(e) => return Err(e.into()),
+    };
+    let now = wall.unix();
+    removals.prune(now);
+    let me = member
+        .cert
+        .check(&member.trust, &id.to_string(), now, &removals)
+        .map_err(MeshError::BadMembership)?;
+    save_json(&member_path, &member)?;
+    Ok((member, me, removals))
 }
 
 /// The node key is the node's identity. Only the node's user can read it.

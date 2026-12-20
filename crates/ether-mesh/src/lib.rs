@@ -15,7 +15,7 @@ mod peers;
 mod ticket;
 
 pub use iroh::EndpointId;
-pub use mesh::{Mesh, MeshConfig, MeshError, Network, node_id};
+pub use mesh::{Mesh, MeshConfig, MeshError, Network, adopt_membership, node_id};
 pub use peers::Peer;
 pub use ticket::{BadTicket, Ticket};
 

@@ -46,11 +46,19 @@ enum Cmd {
         #[arg(long, value_enum, default_value_t = Net::Public)]
         network: Net,
     },
-    /// Run the node until Ctrl+C.
+    /// Run the node until Ctrl+C (or until the service manager stops it).
     Run {
         /// A new or renewed membership from `ether owner sign`.
         #[arg(long)]
         member: Option<String>,
+        /// Run under the Windows service manager. `ether service install` sets this.
+        #[arg(long, hide = true)]
+        service: bool,
+    },
+    /// Install or remove the node as a service that starts with the computer.
+    Service {
+        #[command(subcommand)]
+        cmd: ServiceCmd,
     },
     /// Show the state of the running node.
     Status,
@@ -69,6 +77,24 @@ enum Cmd {
         dir: PathBuf,
         #[command(subcommand)]
         cmd: OwnerCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum ServiceCmd {
+    /// Install and start the service.
+    Install {
+        /// A membership from `ether owner sign`, saved before the service starts.
+        #[arg(long)]
+        member: Option<String>,
+        /// Show what would change, and change nothing.
+        #[arg(long)]
+        print: bool,
+    },
+    /// Stop and remove the service. The data folder stays.
+    Uninstall {
+        #[arg(long)]
+        print: bool,
     },
 }
 
@@ -123,7 +149,13 @@ async fn run_cli(cli: Cli) -> Res {
             space,
             network,
         } => setup(&data, referee, space, network),
-        Cmd::Run { member } => run(&data, member).await,
+        Cmd::Run { member, service } => {
+            if service {
+                return run_service(data);
+            }
+            run(&data, member).await
+        }
+        Cmd::Service { cmd } => service(&data, cmd),
         Cmd::Status => match call(&data, LocalRequest::Status).await? {
             LocalResponse::Status(s) => {
                 println!("{} ({})", s.name, s.id);
@@ -165,6 +197,100 @@ fn answer(resp: LocalResponse) -> Res {
     Ok(())
 }
 
+/// Waits for Ctrl+C, or for SIGTERM from systemd or launchd.
+async fn stop_signal() -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate())?;
+        tokio::select! {
+            r = tokio::signal::ctrl_c() => r,
+            _ = term.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
+}
+
+#[cfg(windows)]
+fn run_service(data: PathBuf) -> Res {
+    ether::service::windows::run_as_service(data)
+}
+
+#[cfg(not(windows))]
+fn run_service(_data: PathBuf) -> Res {
+    Err("--service is for the Windows service manager only".into())
+}
+
+fn service(data: &Path, cmd: ServiceCmd) -> Res {
+    use ether::service as svc;
+    let exe = std::env::current_exe()?;
+    let data = &std::path::absolute(data)?;
+    let home = || {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or("HOME is not set")
+    };
+    match cmd {
+        ServiceCmd::Install { member, print } => {
+            NodeConfig::load(data)?;
+            if let Some(m) = member {
+                let me = ether_mesh::adopt_membership(data, m.parse()?, &SystemWall)?;
+                println!(
+                    "membership saved: {} in deployment {}",
+                    me.name, me.deployment
+                );
+            }
+            let plan = if cfg!(windows) {
+                svc::windows_grants(&exe, data)
+            } else if cfg!(target_os = "macos") {
+                svc::launchd_install(&exe, data, &home()?, svc::current_uid()?)
+            } else {
+                svc::systemd_install(&exe, data, &home()?)
+            };
+            if print {
+                if cfg!(windows) {
+                    println!(
+                        "create the Windows service `ether` (automatic start, account NT SERVICE\\ether), then:"
+                    );
+                }
+                print!("{plan}");
+                return Ok(());
+            }
+            #[cfg(windows)]
+            svc::windows::install(&exe, data)?;
+            #[cfg(not(windows))]
+            plan.apply()?;
+            for n in &plan.notes {
+                println!("note: {n}");
+            }
+            println!("the node service is installed and started");
+        }
+        ServiceCmd::Uninstall { print } => {
+            let plan = if cfg!(windows) {
+                svc::Plan::default()
+            } else if cfg!(target_os = "macos") {
+                svc::launchd_uninstall(&home()?, svc::current_uid()?)
+            } else {
+                svc::systemd_uninstall(&home()?)
+            };
+            if print {
+                if cfg!(windows) {
+                    println!("stop and delete the Windows service `ether`");
+                }
+                print!("{plan}");
+                return Ok(());
+            }
+            #[cfg(windows)]
+            svc::windows::uninstall()?;
+            #[cfg(not(windows))]
+            plan.apply()?;
+            println!("the node service is removed; the data folder stays");
+        }
+    }
+    Ok(())
+}
+
 fn setup(data: &Path, referee: PathBuf, spaces: Vec<String>, network: Net) -> Res {
     if let Some(warning) = secure_dir(data)? {
         eprintln!("warning: {warning}");
@@ -200,7 +326,7 @@ async fn run(data: &Path, member: Option<String>) -> Res {
     let node = Node::start(data, &cfg, member, SystemWall).await?;
     let name = node.mesh().name().to_string();
     println!("{name}: running, node {}", node.mesh().id());
-    tokio::signal::ctrl_c().await?;
+    stop_signal().await?;
     node.stop().await;
     println!("{name}: stopped, leases released");
     Ok(())
