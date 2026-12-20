@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Agent, BackendKind, GitConn, Project } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, useAgents, useBackends, useGit, usePiLogins, useRepos } from '../api/hooks';
+import { keys, useAct, useAgents, useBackends, useGit, usePiLogins, useRepos } from '../api/hooks';
 import { useCtx } from '../shell/me';
 import { ErrorLine, Field, Seg } from './bits';
+import { Copy } from './icons';
 
 const kinds: { value: BackendKind; label: string }[] = [
   { value: 'anthropic', label: 'Anthropic' },
@@ -18,6 +20,7 @@ const kindNames: Record<BackendKind, string> = {
   openai: 'OpenAI',
   openai_compatible: 'Endpoint',
   pi_login: 'Pi login',
+  github_copilot: 'GitHub Copilot',
   echo: 'Echo',
 };
 
@@ -125,6 +128,118 @@ export function ModelForm({ onDone }: { onDone?: () => void }) {
         </button>
       </div>
     </form>
+  );
+}
+
+/**
+ * The person's GitHub Copilot login: a device sign-in on GitHub, then the
+ * default model. Only for the person's own threads, never for agents.
+ */
+export function CopilotLogin() {
+  const { me } = useCtx();
+  const qc = useQueryClient();
+  const backends = useBackends();
+  const mine = backends.data?.find((b) => b.kind === 'github_copilot' && b.person === me.person.id);
+  const start = useMutation({
+    mutationFn: () => call(api.POST('/copilot/sign-in')),
+    onMutate: () => qc.removeQueries({ queryKey: keys.copilotSignIn }),
+  });
+  const waiting = !!start.data;
+  // The node polls GitHub; the page follows the node.
+  const status = useQuery({
+    queryKey: keys.copilotSignIn,
+    queryFn: () => call(api.GET('/copilot/sign-in')),
+    enabled: waiting,
+    refetchInterval: (q) => (q.state.data && q.state.data.state !== 'pending' ? false : 2000),
+  });
+  const state = waiting ? (status.data?.state ?? 'pending') : undefined;
+  useEffect(() => {
+    if (state === 'signed_in') {
+      start.reset();
+      void qc.invalidateQueries();
+    }
+  }, [state, start, qc]);
+  const cancel = useMutation({
+    mutationFn: () => call(api.DELETE('/copilot/sign-in')),
+    onSettled: () => start.reset(),
+  });
+  const signOut = useAct(() => call(api.DELETE('/copilot')));
+  const setModel = useAct((m: string) =>
+    call(api.PATCH('/backends/{id}', { params: { path: { id: mine?.id ?? '' } }, body: { default_model: m } })),
+  );
+
+  if (waiting && start.data) {
+    const d = start.data;
+    const done = state !== 'pending';
+    return (
+      <div className="form">
+        <Field label="Enter this code on GitHub" hint="Ether waits until you approve it on GitHub.">
+          <span className="copy-line" style={{ maxWidth: 420 }}>
+            <span style={{ fontFamily: 'var(--mono, monospace)', fontSize: 16 }}>{d.user_code}</span>
+            <button type="button" className="f-ib" aria-label="Copy" onClick={() => void navigator.clipboard?.writeText(d.user_code)}>
+              <Copy />
+            </button>
+          </span>
+        </Field>
+        <a href={d.verification_uri} target="_blank" rel="noreferrer">
+          {d.verification_uri}
+        </a>
+        {!done && <p className="muted" style={{ fontSize: 14 }}>Waiting for GitHub…</p>}
+        {done && status.data?.error && <p className="err">{status.data.error}</p>}
+        <ErrorLine error={status.error} />
+        <div className="acts">
+          {done ? (
+            <button type="button" className="f-btn" onClick={() => start.mutate()}>
+              Try again
+            </button>
+          ) : (
+            <button type="button" className="f-btn" disabled={cancel.isPending} onClick={() => cancel.mutate()}>
+              Cancel
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (mine) {
+    return (
+      <div className="form">
+        <p style={{ fontSize: 14 }}>
+          GitHub Copilot · Signed in as <b>{mine.account ?? 'you'}</b>
+        </p>
+        <Field label="Default model" hint="For your own threads only, never for agents.">
+          <select className="inp" value={mine.default_model} disabled={setModel.isPending} onChange={(e) => setModel.mutate(e.target.value)}>
+            {mine.models.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <ErrorLine error={setModel.error ?? signOut.error} />
+        <div className="acts">
+          <button type="button" className="f-btn" onClick={() => start.mutate()} disabled={start.isPending}>
+            Sign in again
+          </button>
+          <button type="button" className="f-btn danger" disabled={signOut.isPending} onClick={() => signOut.mutate(undefined)}>
+            Sign out of Copilot
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="acts" style={{ alignItems: 'center' }}>
+      <button type="button" className="f-btn" disabled={start.isPending} onClick={() => start.mutate()}>
+        Sign in with GitHub Copilot
+      </button>
+      <span className="faint" style={{ fontSize: 12 }}>
+        Your Copilot subscription, for your own threads only.
+      </span>
+      <ErrorLine error={start.error} />
+    </div>
   );
 }
 
@@ -389,7 +504,7 @@ export function ProjectForm({ onDone }: { onDone?: (p: Project) => void }) {
 /** Adds an agent (POST /agents) or changes one (PATCH /agents/{id}). */
 export function AgentForm({ agent, projects, onDone }: { agent?: Agent; projects: Project[]; onDone?: (a: Agent) => void }) {
   const backends = useBackends();
-  const usable = (backends.data ?? []).filter((b) => b.kind !== 'pi_login');
+  const usable = (backends.data ?? []).filter((b) => !b.person);
   const [name, setName] = useState(agent?.name ?? '');
   const [backend, setBackend] = useState(agent?.backend ?? '');
   const [model, setModel] = useState(agent?.model ?? '');

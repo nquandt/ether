@@ -169,8 +169,19 @@ pub enum BackendKind {
     /// A personal login that Pi holds on the node (`pi auth login`). Only for
     /// the person's own runs, never for agents.
     PiLogin,
+    /// A person's GitHub Copilot subscription, signed in from the web with
+    /// the GitHub device flow. Ether keeps the GitHub token as a secret.
+    /// Only for the person's own runs, never for agents.
+    GithubCopilot,
     /// A model that answers with fixed text. For tests and the demo.
     Echo,
+}
+
+impl BackendKind {
+    /// A personal login: one person's own runs only, never an agent's.
+    pub fn is_personal(self) -> bool {
+        matches!(self, BackendKind::PiLogin | BackendKind::GithubCopilot)
+    }
 }
 
 /// A model backend of the inference layer.
@@ -184,8 +195,12 @@ pub struct Backend {
     pub default_model: String,
     /// For `pi_login`: the Pi provider name (for example `anthropic`).
     pub provider: Option<String>,
-    /// For `pi_login`: the person who owns the login.
+    /// For a personal login (`pi_login`, `github_copilot`): the person who
+    /// owns it.
     pub person: Option<String>,
+    /// For `github_copilot`: the GitHub login that signed in.
+    #[serde(default)]
+    pub account: Option<String>,
     pub has_secret: bool,
     pub created: u64,
 }

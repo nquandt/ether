@@ -87,14 +87,22 @@ async fn actor(
     };
     let backends = app.spaces.list::<Backend>(DEPLOYMENT, None).await?;
     let pick_person_backend = |want: Option<String>, person: &str| -> Res<Backend> {
-        let usable =
-            |b: &&Backend| b.kind != BackendKind::PiLogin || b.person.as_deref() == Some(person);
+        // A personal login serves only its own person; with no choice, the
+        // person's own login comes first.
+        let usable = |b: &&Backend| !b.kind.is_personal() || b.person.as_deref() == Some(person);
+        if let Some(id) = &want
+            && backends.iter().any(|b| &b.id == id && !usable(&b))
+        {
+            return Err(refused(
+                "that model is another person's personal login: choose another model",
+            ));
+        }
         let found = match &want {
             Some(id) => backends.iter().filter(usable).find(|b| &b.id == id),
             None => backends
                 .iter()
                 .filter(usable)
-                .find(|b| b.kind == BackendKind::PiLogin)
+                .find(|b| b.kind.is_personal())
                 .or_else(|| backends.iter().find(usable)),
         };
         found
@@ -125,6 +133,11 @@ async fn actor(
                 .find(|b| b.id == a.backend)
                 .cloned()
                 .ok_or_else(|| refused("the agent's model is gone"))?;
+            if be.kind.is_personal() {
+                return Err(refused(
+                    "a personal login is for its person only: give the agent an API key or an endpoint",
+                ));
+            }
             let model = model.unwrap_or(a.model.clone());
             Ok((ActsAs::Agent { agent: a.id }, be, model, a.name))
         }
@@ -1206,20 +1219,9 @@ impl Job {
         let session = st["session"].as_str().map(String::from);
         let fresh_from_prev = st["fresh"].as_bool() == Some(true);
         let secret = app.secret(&backend.id).await.map_err(|e| e.to_string())?;
-        let (api, upstream) = gateway::shape(
-            backend.kind,
-            backend.base_url.as_deref(),
-            backend.provider.as_deref(),
-        );
-        gateway::open(
-            &self.token,
-            gateway::Route {
-                kind: backend.kind,
-                upstream,
-                secret,
-                provider: backend.provider.clone(),
-            },
-        );
+        let (api, route) =
+            gateway::route_for(&backend, &self.run.acts_as, &self.run.model, secret)?;
+        gateway::open(&self.token, route);
         let spec = Spec {
             run: self.run.id.clone(),
             kind: self.r.sandbox,

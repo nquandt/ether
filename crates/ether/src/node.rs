@@ -104,6 +104,7 @@ impl Node {
             version: env!("CARGO_PKG_VERSION"),
             running: Default::default(),
             git_hosts: cfg.git_hosts.clone(),
+            copilot: crate::copilot::Copilot::new(cfg.copilot_hosts.clone()),
         });
 
         let (stop, stopped) = watch::channel(false);

@@ -4,15 +4,16 @@
 //! the call, so no credential is in the sandbox.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::body::Body;
-use axum::extract::{Path, Request};
+use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
-use crate::types::BackendKind;
+use crate::app::App;
+use crate::types::{ActsAs, Backend, BackendKind};
 
 /// What one run token may call.
 #[derive(Clone, Debug)]
@@ -23,6 +24,11 @@ pub struct Route {
     pub secret: Option<String>,
     /// For `pi_login`: the Pi provider.
     pub provider: Option<String>,
+    /// The backend's ID. A `github_copilot` route reads the person's GitHub
+    /// token from the store at each call, so a sign-out ends it at once.
+    pub backend: String,
+    /// For a personal login: the person who owns it.
+    pub person: Option<String>,
 }
 
 static ROUTES: LazyLock<Mutex<HashMap<String, Route>>> = LazyLock::new(Default::default);
@@ -49,6 +55,8 @@ pub fn shape(
             base_url.unwrap_or_default().trim_end_matches('/').into(),
         ),
         BackendKind::Echo => ("openai-completions", String::new()),
+        // The API base comes from the Copilot token at each call.
+        BackendKind::GithubCopilot => ("openai-completions", String::new()),
         BackendKind::PiLogin => match provider.unwrap_or_default() {
             "anthropic" => ("anthropic-messages", "https://api.anthropic.com".into()),
             "github-copilot" => (
@@ -60,7 +68,85 @@ pub fn shape(
     }
 }
 
-pub async fn handle(Path((token, rest)): Path<(String, String)>, req: Request) -> Response {
+/// The Pi `api` value and the route of a run's backend. A personal login
+/// serves only runs that act as its own person.
+pub fn route_for(
+    backend: &Backend,
+    acts_as: &ActsAs,
+    model: &str,
+    secret: Option<String>,
+) -> Result<(&'static str, Route), String> {
+    if backend.kind.is_personal() {
+        let own = matches!(acts_as, ActsAs::Owner { person } if backend.person.as_deref() == Some(person.as_str()));
+        if !own {
+            return Err(format!(
+                "{} is a personal login: it serves only its own person's runs",
+                backend.name
+            ));
+        }
+    }
+    let (mut api, upstream) = shape(
+        backend.kind,
+        backend.base_url.as_deref(),
+        backend.provider.as_deref(),
+    );
+    let mut secret = secret;
+    if backend.kind == BackendKind::GithubCopilot {
+        api = crate::copilot::api_of(model);
+        secret = None;
+    }
+    Ok((
+        api,
+        Route {
+            kind: backend.kind,
+            upstream,
+            secret,
+            provider: backend.provider.clone(),
+            backend: backend.id.clone(),
+            person: backend.person.clone(),
+        },
+    ))
+}
+
+/// `user` when the last message is the person's, else `agent` (a follow-up
+/// after tool results). Copilot counts premium requests by it.
+fn initiator(body: &Value) -> &'static str {
+    let items = body["messages"].as_array().or(body["input"].as_array());
+    let Some(last) = items.and_then(|a| a.last()) else {
+        return "user";
+    };
+    let tool_part = last["content"].as_array().is_some_and(|parts| {
+        parts
+            .iter()
+            .any(|p| p["type"] == "tool_result" || p["type"] == "function_call_output")
+    });
+    if last["role"] == "user" && !tool_part {
+        "user"
+    } else {
+        "agent"
+    }
+}
+
+/// Whether a request has an image, for the Copilot vision header.
+fn has_image(body: &Value) -> bool {
+    let items = body["messages"].as_array().or(body["input"].as_array());
+    items.into_iter().flatten().any(|m| {
+        m["content"].as_array().is_some_and(|parts| {
+            parts.iter().any(|p| {
+                matches!(
+                    p["type"].as_str(),
+                    Some("image" | "image_url" | "input_image")
+                )
+            })
+        })
+    })
+}
+
+pub async fn handle(
+    State(app): State<Arc<App>>,
+    Path((token, rest)): Path<(String, String)>,
+    req: Request,
+) -> Response {
     let Some(route) = ROUTES.lock().expect("lock").get(&token).cloned() else {
         return (StatusCode::UNAUTHORIZED, "unknown run token").into_response();
     };
@@ -72,7 +158,30 @@ pub async fn handle(Path((token, rest)): Path<(String, String)>, req: Request) -
     if route.kind == BackendKind::Echo {
         return echo(&body);
     }
-    let url = format!("{}/{rest}", route.upstream);
+    let mut upstream = route.upstream.clone();
+    let mut copilot = None;
+    if route.kind == BackendKind::GithubCopilot {
+        let person = route.person.clone().unwrap_or_default();
+        let github_token = match app.secret(&route.backend).await {
+            Ok(Some(t)) => t,
+            Ok(None) => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    "the GitHub Copilot login is gone: sign in again in Settings, Models",
+                )
+                    .into_response();
+            }
+            Err(e) => return (StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response(),
+        };
+        match app.copilot.token(&person, &github_token).await {
+            Ok(t) => {
+                upstream = t.api.clone();
+                copilot = Some(t.token);
+            }
+            Err(e) => return (StatusCode::UNAUTHORIZED, e).into_response(),
+        }
+    }
+    let url = format!("{upstream}/{rest}");
     let client = reqwest::Client::new();
     let mut out = client.post(&url).body(body.to_vec());
     for (k, v) in headers.iter() {
@@ -88,6 +197,17 @@ pub async fn handle(Path((token, rest)): Path<(String, String)>, req: Request) -
     out = match (route.kind, route.secret.as_deref()) {
         (BackendKind::Anthropic, Some(k)) => out.header("x-api-key", k),
         (BackendKind::Openai | BackendKind::OpenaiCompatible, Some(k)) => out.bearer_auth(k),
+        (BackendKind::GithubCopilot, _) => {
+            let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let mut o = crate::copilot::with_copilot_headers(out)
+                .bearer_auth(copilot.unwrap_or_default())
+                .header("Openai-Intent", "conversation-edits")
+                .header("X-Initiator", initiator(&v));
+            if has_image(&v) {
+                o = o.header("Copilot-Vision-Request", "true");
+            }
+            o
+        }
         (BackendKind::PiLogin, _) => {
             let provider = route.provider.clone().unwrap_or_default();
             match crate::harness::pi_token(&provider).await {

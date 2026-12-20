@@ -62,6 +62,47 @@ pub struct NodeConfig {
     /// Where the Git hosts are. Default: the public hosts.
     #[serde(default)]
     pub git_hosts: GitHosts,
+    /// Where GitHub Copilot sign-in and the Copilot API are. Default: the
+    /// public hosts.
+    #[serde(default)]
+    pub copilot_hosts: CopilotHosts,
+}
+
+/// The addresses that a GitHub Copilot login uses, for a test or GitHub
+/// Enterprise. Each one falls back to its environment variable
+/// (`ETHER_COPILOT_GITHUB`, `ETHER_COPILOT_GITHUB_API`, `ETHER_COPILOT_API`),
+/// then to the public host.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopilotHosts {
+    /// The GitHub web base of the device sign-in, for example
+    /// `https://github.com` (`/login/device/code`, `/login/oauth/access_token`).
+    #[serde(default)]
+    pub github: Option<String>,
+    /// The GitHub REST API base, for example `https://api.github.com`
+    /// (`/copilot_internal/v2/token`, `/user`).
+    #[serde(default)]
+    pub github_api: Option<String>,
+    /// The Copilot API base. Default: the endpoint that the token exchange
+    /// names.
+    #[serde(default)]
+    pub api: Option<String>,
+}
+
+impl CopilotHosts {
+    pub fn github(&self) -> String {
+        GitHosts::pick(&self.github, "ETHER_COPILOT_GITHUB")
+            .unwrap_or_else(|| "https://github.com".into())
+    }
+
+    pub fn github_api(&self) -> String {
+        GitHosts::pick(&self.github_api, "ETHER_COPILOT_GITHUB_API")
+            .unwrap_or_else(|| "https://api.github.com".into())
+    }
+
+    /// A fixed Copilot API base, if set.
+    pub fn api(&self) -> Option<String> {
+        GitHosts::pick(&self.api, "ETHER_COPILOT_API")
+    }
 }
 
 /// The addresses of the Git hosts, for a test or a self-hosted host. Each
@@ -148,6 +189,7 @@ impl NodeConfig {
             scheduler: default_scheduler(),
             pr_poll_ms: default_pr_poll_ms(),
             git_hosts: GitHosts::default(),
+            copilot_hosts: CopilotHosts::default(),
         }
     }
 

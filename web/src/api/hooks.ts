@@ -17,6 +17,7 @@ export const keys = {
   git: ['git'] as const,
   repos: (id: string) => ['repos', id] as const,
   piLogins: ['pi-logins'] as const,
+  copilotSignIn: ['copilot-sign-in'] as const,
   work: ['work'] as const,
   nodes: ['nodes'] as const,
   people: ['people'] as const,

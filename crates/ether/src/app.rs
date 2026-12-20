@@ -28,6 +28,8 @@ pub struct App {
     pub version: &'static str,
     /// Where the Git hosts are.
     pub git_hosts: crate::config::GitHosts,
+    /// GitHub Copilot logins: sign-ins in progress and Copilot tokens.
+    pub copilot: crate::copilot::Copilot,
 }
 
 /// Milliseconds since 1970. App objects use it for times.

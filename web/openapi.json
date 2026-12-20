@@ -222,6 +222,53 @@
         "responses": {
           "204": {}
         }
+      },
+      "patch": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Changes a backend: its default model. An owner, or the person of a\npersonal login.",
+        "operationId": "patch_backend",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackendPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Backend"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/claim": {
@@ -260,6 +307,84 @@
               }
             }
           }
+        }
+      }
+    },
+    "/copilot": {
+      "delete": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Signs the person out of GitHub Copilot: removes their `github_copilot`\nbackend and its GitHub token.",
+        "operationId": "copilot_sign_out",
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/copilot/sign-in": {
+      "get": {
+        "tags": [
+          "models"
+        ],
+        "summary": "The signed-in person's device sign-in on this node.",
+        "operationId": "copilot_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopilotSignIn"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Starts a GitHub device sign-in for the signed-in person's Copilot\nsubscription. The node polls GitHub; follow it with\n`GET /copilot/sign-in`. The login serves only this person's own runs.",
+        "operationId": "copilot_sign_in",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceSignIn"
+                }
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Stops the signed-in person's device sign-in.",
+        "operationId": "copilot_cancel",
+        "responses": {
+          "204": {}
         }
       }
     },
@@ -1711,6 +1836,13 @@
           "created"
         ],
         "properties": {
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For `github_copilot`: the GitHub login that signed in."
+          },
           "base_url": {
             "type": [
               "string",
@@ -1748,7 +1880,7 @@
               "string",
               "null"
             ],
-            "description": "For `pi_login`: the person who owns the login."
+            "description": "For a personal login (`pi_login`, `github_copilot`): the person who\nowns it."
           },
           "provider": {
             "type": [
@@ -1766,8 +1898,21 @@
           "openai",
           "openai_compatible",
           "pi_login",
+          "github_copilot",
           "echo"
         ]
+      },
+      "BackendPatch": {
+        "type": "object",
+        "properties": {
+          "default_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The default model; one of the backend's models."
+          }
+        }
       },
       "Change": {
         "type": "object",
@@ -1842,6 +1987,69 @@
           }
         }
       },
+      "CopilotSignIn": {
+        "type": "object",
+        "description": "A device sign-in to GitHub Copilot. The device code stays on the node.",
+        "required": [
+          "state",
+          "user_code",
+          "verification_uri",
+          "expires_in",
+          "expires_at",
+          "interval"
+        ],
+        "properties": {
+          "backend": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The person's `github_copilot` backend, once signed in."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the code expires (ms since 1970).",
+            "minimum": 0
+          },
+          "expires_in": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds that the code lives, from the start.",
+            "minimum": 0
+          },
+          "interval": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds between two polls of GitHub now. It grows when GitHub asks\nto slow down.",
+            "minimum": 0
+          },
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The GitHub login, once signed in."
+          },
+          "state": {
+            "$ref": "#/components/schemas/SignInState"
+          },
+          "user_code": {
+            "type": "string",
+            "description": "The code that the person enters on GitHub."
+          },
+          "verification_uri": {
+            "type": "string",
+            "description": "Where the person enters the code."
+          }
+        }
+      },
       "Deployment": {
         "type": "object",
         "description": "The settings of the deployment (one object, ID `deployment`).",
@@ -1907,6 +2115,38 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "DeviceSignIn": {
+        "type": "object",
+        "description": "The code of a new device sign-in.",
+        "required": [
+          "user_code",
+          "verification_uri",
+          "expires_in",
+          "interval"
+        ],
+        "properties": {
+          "expires_in": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds that the code lives.",
+            "minimum": 0
+          },
+          "interval": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds between two polls of GitHub.",
+            "minimum": 0
+          },
+          "user_code": {
+            "type": "string",
+            "description": "The code that the person enters on GitHub."
+          },
+          "verification_uri": {
+            "type": "string",
+            "description": "Where the person enters the code."
           }
         }
       },
@@ -3483,6 +3723,17 @@
             ]
           }
         }
+      },
+      "SignInState": {
+        "type": "string",
+        "description": "The state of a device sign-in.",
+        "enum": [
+          "pending",
+          "signed_in",
+          "failed",
+          "expired",
+          "cancelled"
+        ]
       },
       "Step": {
         "type": "object",

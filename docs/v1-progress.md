@@ -27,6 +27,7 @@ A working V1 that runs locally: one or more nodes on this computer, the web clie
 | 3b | GitHub App per deployment: an app connection (app ID, private key, installation), the app JWT (RS256), installation tokens narrowed to the run's repository and cached until 5 minutes before expiry; agent runs push and open PRs as the app's bot, a person's own token stays for their own runs. Settings, Git: "GitHub App" | `tests/githost.rs` (`the_pr_loop_works_with_a_github_app`): the fake GitHub checks the JWT with the app's public key and the PR loop runs on the installation token only; unit tests for the claims and the cache with a test clock. Not checked on github.com yet. No manifest flow: create the app by hand (below) |
 | 9a | Local identity adapter, people: OIDC sign-in (authorization code + PKCE) against any standard provider set per deployment (Settings → Sign-in); an owner code, an invite or "Link my account" links a person to an issuer and subject; an unknown account without an invite is refused; claim codes still work | PR #23. `tests/oidc.rs` runs the whole flow against an in-process fake provider (discovery, JWKS, token endpoint with PKCE and a client secret): owner and invite linking, an unknown account, and a bad signature, audience, nonce or an expired token. Not checked against a real provider yet |
 | 10 | Schedules and event triggers on a project, with the missed-run and late-event policies and catch-up from GitHub and Azure DevOps from a watermark per project; the "While Ether was paused" Inbox item; a form in project Settings | PR #19. `tests/triggers.rs` drives the leader's tick with a test clock against a fake GitHub; the Azure DevOps catch-up is checked by unit tests of its parsers only |
+| 6b | GitHub Copilot as a personal login: Settings, Models, "Sign in with GitHub Copilot" runs the GitHub device flow from the node (code, link, wait, then "Signed in as" and the default model). The GitHub token is the person's secret in the deployment store, so any node can serve them; the gateway exchanges it for a Copilot token, cached per person until 5 minutes before expiry, and adds the Copilot client headers. Only runs that act as that person use it; agents and other people are refused | `tests/copilot.rs` against a fake GitHub: sign-in with `authorization_pending` and `slow_down`, the stored secret, chat calls through the gateway with the Copilot token and headers, a new token after expiry (test clock), refusal for another person's run and for an agent, cancel and sign-out. Not checked against github.com yet |
 
 ## Store format (2a)
 
@@ -96,10 +97,21 @@ Ether checks the key and gets one installation token before it saves the connect
 
 Azure DevOps build validation policies count as checks of a PR next to the statuses: Ether reads the PR's policy evaluations, so the token needs Code (read) for them.
 
+## Sign in with GitHub Copilot
+
+A person's Copilot plan can be the model of their own threads (the personal space, the Assistant, projects that act as them). Never an agent's, never another person's.
+
+1. Settings, Models, **Sign in with GitHub Copilot**. The node asks GitHub for a device code and shows it with the link (`https://github.com/login/device`).
+2. Enter the code on GitHub and approve. The node polls GitHub at the interval that GitHub names (longer after `slow_down`); the page follows the node.
+3. The page shows "Signed in as <login>" and the models of the account; pick the default model. "Sign out of Copilot" removes the login and its token.
+
+The node keeps the device code in memory, so the page must stay on the same node until the sign-in ends. The GitHub token (scope `read:user`) is a secret of the deployment store. For a Copilot plan on GitHub Enterprise or for a test, set `copilot_hosts` in `config.json` (`github`, `github_api`, `api`) or `ETHER_COPILOT_GITHUB`, `ETHER_COPILOT_GITHUB_API`, `ETHER_COPILOT_API`. Claude models go through Copilot's messages API, the newer GPT, Grok and MAI models through its responses API, the rest through chat completions. Ether does not turn on models that the account's policy leaves unconfigured; turn them on in GitHub's Copilot settings.
+
 ## Needs from the owner
 
 - A GitHub App for the check on github.com (see above), and a repository with a CI check to fail and pass.
 - An Azure DevOps project with a build validation policy on the target branch, for the check on dev.azure.com.
-- A model credential for real runs: an API key (Anthropic, OpenAI or an OpenAI-compatible endpoint) added in Settings, or `pi auth login <provider>` on the node for a personal Pi login.
+- A model credential for real runs: an API key (Anthropic, OpenAI or an OpenAI-compatible endpoint) added in Settings, "Sign in with GitHub Copilot" in Settings, Models (a GitHub account with a Copilot plan), or `pi auth login <provider>` on the node for a personal Pi login.
+- A real GitHub Copilot sign-in to check the device flow, the model list and a run on github.com (see "Sign in with GitHub Copilot"). The design asks to confirm with GitHub that a server holding the token for a harness is allowed before we depend on it.
 
 Local first: the bucket and the referee are local folders by default. Azure Blob and S3-compatible stores are adapters (see "Bucket and referee"); a domain or Cloudflare come only when a slice needs them.
