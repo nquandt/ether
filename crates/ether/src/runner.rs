@@ -358,6 +358,8 @@ pub struct Runner {
     pub run_lease: Duration,
     /// Fire schedules and catch up events, on the leader of the team space.
     pub scheduler: bool,
+    /// How often the leader reads the open PRs.
+    pub pr_poll: Duration,
 }
 
 impl Runner {
@@ -371,8 +373,13 @@ impl Runner {
         mut stop: tokio::sync::watch::Receiver<bool>,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(2));
-            let mut n: u64 = 0;
+            let mut tick = tokio::time::interval(
+                Duration::from_secs(2)
+                    .min(self.pr_poll)
+                    .max(Duration::from_millis(50)),
+            );
+            let mut next_pr = tokio::time::Instant::now();
+            let mut next_tick = tokio::time::Instant::now();
             let mut jobs = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
@@ -383,23 +390,24 @@ impl Runner {
                     }
                 }
                 while jobs.try_join_next().is_some() {}
-                n += 1;
                 if let Err(e) = self.place(&mut jobs, &stop).await
                     && !matches!(e, SpaceError::Unavailable(_))
                 {
                     eprintln!("runner: {e}");
                 }
-                if n % 15 == 1
-                    && let Err(e) = self.pr_loop().await
-                {
-                    eprintln!("PR loop: {e}");
+                if tokio::time::Instant::now() >= next_pr {
+                    next_pr = tokio::time::Instant::now() + self.pr_poll;
+                    if let Err(e) = self.pr_loop().await {
+                        eprintln!("PR loop: {e}");
+                    }
                 }
-                if self.scheduler
-                    && n % 15 == 1
-                    && let Err(e) = crate::triggers::tick(&self.app, now_ms()).await
-                    && !matches!(e, SpaceError::Unavailable(_))
-                {
-                    eprintln!("schedules: {e}");
+                if self.scheduler && tokio::time::Instant::now() >= next_tick {
+                    next_tick = tokio::time::Instant::now() + Duration::from_secs(30);
+                    if let Err(e) = crate::triggers::tick(&self.app, now_ms()).await
+                        && !matches!(e, SpaceError::Unavailable(_))
+                    {
+                        eprintln!("schedules: {e}");
+                    }
                 }
             }
         })
@@ -695,8 +703,9 @@ pub(crate) async fn git_conn(
         .await?
         .ok_or_else(|| refused("the Git token is gone"))?;
     let host = match conn.host {
-        GitHost::Github => Host::Github(crate::github::Github::new(&token)),
+        GitHost::Github => Host::Github(crate::github::Github::new(&app.git_hosts, &token)),
         GitHost::AzureDevops => Host::Ado(crate::ado::Ado::new(
+            &app.git_hosts,
             conn.org.as_deref().unwrap_or(""),
             &token,
         )),
@@ -752,7 +761,7 @@ impl GitCtx {
 
     fn auth(&self, repo: &str) -> (String, String) {
         match &self.host {
-            Host::Github(_) => crate::github::git_auth(repo, &self.token),
+            Host::Github(gh) => gh.git_auth(repo, &self.token),
             Host::Ado(a) => a.git_auth(repo, &self.token),
         }
     }

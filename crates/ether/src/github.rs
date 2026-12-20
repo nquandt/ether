@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::Repo;
+use crate::config::GitHosts;
 use crate::triggers::{HostEvent, iso_of, ms_of_iso};
 use crate::types::{EventKind, ReviewState};
 
@@ -13,6 +14,7 @@ pub struct Github {
     token: String,
     http: reqwest::Client,
     base: String,
+    git: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -74,10 +76,10 @@ pub struct User {
 }
 
 impl Github {
-    pub fn new(token: &str) -> Self {
-        let base =
-            std::env::var("ETHER_GITHUB_API").unwrap_or_else(|_| "https://api.github.com".into());
-        Self::with_base(token, &base)
+    pub fn new(hosts: &GitHosts, token: &str) -> Self {
+        let mut g = Self::with_base(token, &hosts.github_api());
+        g.git = hosts.github_git();
+        g
     }
 
     /// A client for the API at `base` (for example a fake in a test).
@@ -90,6 +92,7 @@ impl Github {
                 .build()
                 .expect("the HTTP client builds"),
             base,
+            git: GitHosts::default().github_git(),
         }
     }
 
@@ -291,6 +294,16 @@ impl Github {
         })
     }
 
+    /// The HTTPS clone URL and the extra header that carries the token, so
+    /// the token is never written to `.git/config`.
+    pub fn git_auth(&self, repo: &str, token: &str) -> (String, String) {
+        let basic = data_encoding::BASE64.encode(format!("x-access-token:{token}").as_bytes());
+        (
+            format!("{}/{repo}.git", self.git),
+            format!("http.extraHeader=Authorization: Basic {basic}"),
+        )
+    }
+
     /// New issues and PRs of a repository that changed since `since` (ms),
     /// newest first (one page of 100). The caller keeps those created after
     /// its watermark.
@@ -356,17 +369,6 @@ pub fn review_state(reviews: &[Value]) -> ReviewState {
     } else {
         ReviewState::None
     }
-}
-
-/// The HTTPS clone URL and the extra header that carries the token, so the
-/// token is never written to `.git/config`.
-pub fn git_auth(repo: &str, token: &str) -> (String, String) {
-    let base = std::env::var("ETHER_GITHUB_GIT").unwrap_or_else(|_| "https://github.com".into());
-    let basic = data_encoding::BASE64.encode(format!("x-access-token:{token}").as_bytes());
-    (
-        format!("{base}/{repo}.git"),
-        format!("http.extraHeader=Authorization: Basic {basic}"),
-    )
 }
 
 #[cfg(test)]

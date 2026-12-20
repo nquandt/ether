@@ -40,8 +40,9 @@ jobs:
       - run: npm run build
 
   resume:
-    # The cross-node resume proof needs Pi; it runs Pi on the host with the
-    # Echo model, so no model account and no Docker.
+    # The cross-node resume proof and the Git host proof need Pi; they run
+    # Pi on the host with the Echo model, so no model account and no Docker.
+    # The Git hosts are fakes in the test.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -52,5 +53,8 @@ jobs:
           node-version: 22
       - run: npm i -g @earendil-works/pi-coding-agent@1.5.2
       - run: cargo test --locked -p ether --test resume
+        env:
+          ETHER_TEST_PI: "1"
+      - run: cargo test --locked -p ether --test githost
         env:
           ETHER_TEST_PI: "1"

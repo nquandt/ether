@@ -53,6 +53,54 @@ pub struct NodeConfig {
     /// with their own clock.
     #[serde(default = "default_scheduler")]
     pub scheduler: bool,
+    /// How often the leader reads the open PRs, in ms. Default 30 s.
+    #[serde(default = "default_pr_poll_ms")]
+    pub pr_poll_ms: u64,
+    /// Where the Git hosts are. Default: the public hosts.
+    #[serde(default)]
+    pub git_hosts: GitHosts,
+}
+
+/// The addresses of the Git hosts, for a test or a self-hosted host. Each
+/// one falls back to its environment variable (`ETHER_GITHUB_API`,
+/// `ETHER_GITHUB_GIT`, `ETHER_ADO_GIT`), then to the public host.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHosts {
+    /// The GitHub REST API base, for example `https://api.github.com`.
+    #[serde(default)]
+    pub github_api: Option<String>,
+    /// The base of GitHub clone URLs: `{base}/{owner}/{repo}.git`.
+    #[serde(default)]
+    pub github_git: Option<String>,
+    /// The base of Azure DevOps clone URLs in place of the organization URL:
+    /// `{base}/{project}/_git/{repo}`. The REST API is the connection's
+    /// organization URL.
+    #[serde(default)]
+    pub ado_git: Option<String>,
+}
+
+impl GitHosts {
+    fn pick(v: &Option<String>, var: &str) -> Option<String> {
+        v.clone()
+            .or_else(|| std::env::var(var).ok())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.trim_end_matches('/').to_string())
+    }
+
+    pub fn github_api(&self) -> String {
+        Self::pick(&self.github_api, "ETHER_GITHUB_API")
+            .unwrap_or_else(|| "https://api.github.com".into())
+    }
+
+    pub fn github_git(&self) -> String {
+        Self::pick(&self.github_git, "ETHER_GITHUB_GIT")
+            .unwrap_or_else(|| "https://github.com".into())
+    }
+
+    /// The clone base of Azure DevOps, if it is not the organization URL.
+    pub fn ado_git(&self) -> Option<String> {
+        Self::pick(&self.ado_git, "ETHER_ADO_GIT")
+    }
 }
 
 /// The team space of a deployment.
@@ -73,6 +121,9 @@ fn default_run_lease_ms() -> u64 {
 fn default_scheduler() -> bool {
     true
 }
+fn default_pr_poll_ms() -> u64 {
+    30_000
+}
 fn default_sandbox() -> crate::harness::SandboxKind {
     crate::harness::SandboxKind::Microsandbox
 }
@@ -92,6 +143,8 @@ impl NodeConfig {
             space_lease_ms: default_space_lease_ms(),
             run_lease_ms: default_run_lease_ms(),
             scheduler: default_scheduler(),
+            pr_poll_ms: default_pr_poll_ms(),
+            git_hosts: GitHosts::default(),
         }
     }
 

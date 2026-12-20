@@ -515,7 +515,7 @@ async fn git_conns(State(app): S, _me: Me) -> R<Vec<GitConn>> {
 async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitConn> {
     let token = b.token.trim().to_string();
     let login = match b.host {
-        GitHost::Github => crate::github::Github::new(&token)
+        GitHost::Github => crate::github::Github::new(&app.git_hosts, &token)
             .login()
             .await
             .map_err(|e| bad(format!("GitHub refused the token: {e}")))?,
@@ -524,7 +524,7 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
                 .org
                 .clone()
                 .ok_or_else(|| bad("enter the organization URL"))?;
-            crate::ado::Ado::new(&org, &token)
+            crate::ado::Ado::new(&app.git_hosts, &org, &token)
                 .login()
                 .await
                 .map_err(|e| bad(format!("Azure DevOps refused the token: {e}")))?
@@ -582,14 +582,16 @@ async fn git_repos(State(app): S, _me: Me, Path(id): Path<String>) -> R<Vec<Repo
         .ok_or_else(|| not_found("connection"))?;
     let token = app.secret(&id).await?.ok_or_else(|| not_found("token"))?;
     let repos = match conn.host {
-        GitHost::Github => crate::github::Github::new(&token)
+        GitHost::Github => crate::github::Github::new(&app.git_hosts, &token)
             .repos()
             .await
             .map_err(|e| bad(e.to_string()))?,
-        GitHost::AzureDevops => crate::ado::Ado::new(conn.org.as_deref().unwrap_or(""), &token)
-            .repos()
-            .await
-            .map_err(|e| bad(e.to_string()))?,
+        GitHost::AzureDevops => {
+            crate::ado::Ado::new(&app.git_hosts, conn.org.as_deref().unwrap_or(""), &token)
+                .repos()
+                .await
+                .map_err(|e| bad(e.to_string()))?
+        }
     };
     Ok(Json(repos))
 }

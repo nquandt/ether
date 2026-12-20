@@ -26,6 +26,8 @@ pub struct App {
     /// The folder of the built web client, if any.
     pub web_dir: Option<PathBuf>,
     pub version: &'static str,
+    /// Where the Git hosts are.
+    pub git_hosts: crate::config::GitHosts,
 }
 
 /// Milliseconds since 1970. App objects use it for times.
