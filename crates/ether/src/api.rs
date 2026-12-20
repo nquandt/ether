@@ -3044,58 +3044,68 @@ pub struct Change {
 async fn events(State(app): S, Me(p): Me) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let spaces = app.spaces_of(&p).await.unwrap_or_default();
     let mut rx = app.spaces.subscribe();
+    let mut stopped = app.stopped.clone();
     let stream = async_stream(move |tx| async move {
-        let mut seen: std::collections::HashMap<String, u64> = Default::default();
-        let mut dep_seq = None;
-        let mut open_pairs: Option<Vec<String>> = None;
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
-        loop {
-            for s in &spaces {
-                if let Ok(seq) = app.spaces.seq(s).await
-                    && seen.get(s) != Some(&seq)
-                {
-                    seen.insert(s.clone(), seq);
-                    let ev = Event::default()
-                        .event("change")
-                        .json_data(Change {
-                            space: s.clone(),
-                            seq,
-                        })
-                        .expect("json");
-                    if tx.send(Ok(ev)).await.is_err() {
-                        return;
+        let changes = async move {
+            let mut seen: std::collections::HashMap<String, u64> = Default::default();
+            let mut dep_seq = None;
+            let mut open_pairs: Option<Vec<String>> = None;
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                for s in &spaces {
+                    if let Ok(seq) = app.spaces.seq(s).await
+                        && seen.get(s) != Some(&seq)
+                    {
+                        seen.insert(s.clone(), seq);
+                        let ev = Event::default()
+                            .event("change")
+                            .json_data(Change {
+                                space: s.clone(),
+                                seq,
+                            })
+                            .expect("json");
+                        if tx.send(Ok(ev)).await.is_err() {
+                            return;
+                        }
                     }
                 }
-            }
-            // The deployment space changes for sessions too: only a change
-            // of the waiting requests makes an event.
-            if let Ok(seq) = app.spaces.seq(DEPLOYMENT).await
-                && dep_seq != Some(seq)
-            {
-                dep_seq = Some(seq);
-                if let Ok(list) = app.spaces.list::<Pairing>(DEPLOYMENT, None).await {
-                    let now = app.now();
-                    let ids: Vec<String> = list
-                        .into_iter()
-                        .filter(|x| x.state == PairState::Pending && x.expires > now)
-                        .map(|x| x.id)
-                        .collect();
-                    if open_pairs.as_ref() != Some(&ids) {
-                        let first = open_pairs.is_none();
-                        open_pairs = Some(ids);
-                        if !first {
-                            let ev = Event::default().event("pairing").data("{}");
-                            if tx.send(Ok(ev)).await.is_err() {
-                                return;
+                // The deployment space changes for sessions too: only a change
+                // of the waiting requests makes an event.
+                if let Ok(seq) = app.spaces.seq(DEPLOYMENT).await
+                    && dep_seq != Some(seq)
+                {
+                    dep_seq = Some(seq);
+                    if let Ok(list) = app.spaces.list::<Pairing>(DEPLOYMENT, None).await {
+                        let now = app.now();
+                        let ids: Vec<String> = list
+                            .into_iter()
+                            .filter(|x| x.state == PairState::Pending && x.expires > now)
+                            .map(|x| x.id)
+                            .collect();
+                        if open_pairs.as_ref() != Some(&ids) {
+                            let first = open_pairs.is_none();
+                            open_pairs = Some(ids);
+                            if !first {
+                                let ev = Event::default().event("pairing").data("{}");
+                                if tx.send(Ok(ev)).await.is_err() {
+                                    return;
+                                }
                             }
                         }
                     }
                 }
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = rx.recv() => {}
+                }
             }
-            tokio::select! {
-                _ = tick.tick() => {}
-                _ = rx.recv() => {}
-            }
+        };
+        // The stream ends when the node stops (or is gone): the response
+        // ends, so the graceful shutdown of the HTTP server can finish. The
+        // client connects again, to this node after a restart or to another.
+        tokio::select! {
+            _ = changes => {}
+            _ = stopped.wait_for(|s| *s) => {}
         }
     });
     Sse::new(stream).keep_alive(KeepAlive::default())

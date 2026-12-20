@@ -36,18 +36,7 @@ pub mod windows {
 
     fn service_main(_args: Vec<OsString>) {
         if let Err(e) = serve() {
-            // A service has no console: the error goes to ether.log in the
-            // data folder.
-            if let Some(data) = DATA.get() {
-                use std::io::Write;
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(data.join("ether.log"))
-                {
-                    let _ = writeln!(f, "ether service: {e}");
-                }
-            }
+            log(&e.to_string());
         }
     }
 
@@ -60,6 +49,39 @@ pub mod windows {
             checkpoint: 0,
             wait_hint: Duration::from_secs(30),
             process_id: None,
+        }
+    }
+
+    /// StopPending, with a checkpoint that goes up each time and a wait hint
+    /// that covers the rest of the hard bound, so the service manager keeps
+    /// waiting while the stop goes on.
+    fn stopping(checkpoint: u32, rest: Duration) -> ServiceStatus {
+        ServiceStatus {
+            checkpoint,
+            wait_hint: rest + STATUS_EVERY * 2,
+            ..status(ServiceState::StopPending, ServiceControlAccept::empty(), 0)
+        }
+    }
+
+    /// How often the service reports StopPending while the node stops.
+    const STATUS_EVERY: Duration = Duration::from_secs(1);
+
+    /// Past the node's own stop bound: if the stop is still not done then,
+    /// the process reports Stopped and exits.
+    const HARD_MARGIN: Duration = Duration::from_secs(4);
+
+    /// Writes a line to ether.log in the data folder: a service has no
+    /// console.
+    fn log(line: &str) {
+        if let Some(data) = DATA.get() {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(data.join("ether.log"))
+            {
+                let _ = writeln!(f, "ether service: {line}");
+            }
         }
     }
 
@@ -82,6 +104,10 @@ pub mod windows {
             ServiceControlAccept::empty(),
             0,
         ))?;
+        // Dropped when the service has reported Stopped: the watchdog then
+        // has nothing to do.
+        let (done, watch) = std::sync::mpsc::channel::<()>();
+        let mut watch = Some(watch);
         let rt = tokio::runtime::Runtime::new()?;
         let res = rt.block_on(async {
             let cfg = crate::NodeConfig::load(&data)?;
@@ -92,20 +118,55 @@ pub mod windows {
                 0,
             ))?;
             let _ = stop_rx.await;
-            handle.set_service_status(status(
-                ServiceState::StopPending,
-                ServiceControlAccept::empty(),
-                0,
-            ))?;
-            node.stop().await;
+
+            // The node's stop is bounded; the hard bound past it holds even
+            // if the runtime is stuck: a thread of its own reports Stopped
+            // and ends the process.
+            let hard = cfg.stop_bound() + HARD_MARGIN;
+            let started = std::time::Instant::now();
+            let mut checkpoint = 1;
+            let _ = handle.set_service_status(stopping(checkpoint, hard));
+            if let Some(watch) = watch.take() {
+                std::thread::spawn(move || {
+                    if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                        watch.recv_timeout(hard)
+                    {
+                        log("the node did not stop in time; the process exits");
+                        let _ = handle.set_service_status(status(
+                            ServiceState::Stopped,
+                            ServiceControlAccept::empty(),
+                            1,
+                        ));
+                        std::process::exit(1);
+                    }
+                });
+            }
+            let stop = node.stop();
+            tokio::pin!(stop);
+            let mut tick =
+                tokio::time::interval_at(tokio::time::Instant::now() + STATUS_EVERY, STATUS_EVERY);
+            loop {
+                tokio::select! {
+                    _ = &mut stop => break,
+                    _ = tick.tick() => {
+                        checkpoint += 1;
+                        let rest = hard.saturating_sub(started.elapsed());
+                        let _ = handle.set_service_status(stopping(checkpoint, rest));
+                    }
+                }
+            }
             Ok::<(), Error>(())
         });
+        // Tasks that did not end with the node (a blocking call, a
+        // connection that the HTTP server let go) must not hold the process.
+        rt.shutdown_timeout(Duration::from_secs(1));
         let code = if res.is_ok() { 0 } else { 1 };
         handle.set_service_status(status(
             ServiceState::Stopped,
             ServiceControlAccept::empty(),
             code,
         ))?;
+        drop(done);
         res
     }
 }

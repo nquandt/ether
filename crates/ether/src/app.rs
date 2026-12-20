@@ -33,6 +33,9 @@ pub struct App {
     /// The clock of sessions and pairing requests (ms since 1970). Tests set
     /// it with [`App::set_clock`].
     pub clock: std::sync::Mutex<Clock>,
+    /// True once the node stops. Long-lived answers (the event stream) end
+    /// on it, so the HTTP server can drain.
+    pub stopped: tokio::sync::watch::Receiver<bool>,
 }
 
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;

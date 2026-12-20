@@ -300,9 +300,12 @@ async fn resume_on_another_node(stop: StopKind) {
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    // The end of a run is two writes: the run, then its thread. Wait for
+    // both, or a read between them sees a done run in a running thread.
     let done = c
         .wait("end of the run", &path, |v| {
             matches!(v["run"]["state"].as_str(), Some("done" | "failed"))
+                && v["thread"]["state"] != "running"
         })
         .await;
     assert_eq!(done["run"]["state"], "done", "{:#}", done["run"]);
