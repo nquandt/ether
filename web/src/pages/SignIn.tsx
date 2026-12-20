@@ -12,8 +12,10 @@ export function Bare({ children, side }: { children: ReactNode; side?: ReactNode
   const phone = useIsPhone();
   if (phone) {
     return (
-      <div className="o ph t-dark" style={{ height: '100dvh', overflowY: 'auto' }}>
-        <div style={{ padding: '24px 20px 40px', display: 'flex', flexDirection: 'column', gap: 8 }}>{children}</div>
+      <div className="o ph-app no-tabs t-dark">
+        <div className="scroll">
+          <div style={{ padding: '24px 20px 40px', display: 'flex', flexDirection: 'column', gap: 8 }}>{children}</div>
+        </div>
       </div>
     );
   }
