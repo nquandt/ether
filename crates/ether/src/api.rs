@@ -1451,7 +1451,7 @@ async fn nodes(State(app): S, _me: Me) -> R<NodesView> {
         leads: leads_of(&app.node_id),
         cert_expires: Some(mesh.cert().expires * 1000),
         slots: Some(app.slots),
-        running: Some(crate::runner::running_count()),
+        running: Some(crate::runner::running_count(&app)),
     }];
     for p in mesh.peers() {
         let problem = mesh.ping(p.id).await.err().map(|e| e.to_string());

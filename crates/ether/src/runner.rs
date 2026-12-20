@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -19,14 +19,11 @@ use crate::model::{Cmd, DEPLOYMENT, Query};
 use crate::spaces::{Res, SpaceError};
 use crate::types::*;
 
-static RUNNING: AtomicUsize = AtomicUsize::new(0);
-
-pub fn running_count() -> usize {
-    RUNNING.load(Ordering::SeqCst)
+/// The runs that run on the node of `app` now.
+pub fn running_count(app: &App) -> usize {
+    app.running.load(Ordering::SeqCst)
 }
 
-/// The session lease of a run: a node renews it every 10 s.
-const RUN_TTL_MS: u64 = 30_000;
 /// Ether fixes a PR by itself at most this many times.
 const MAX_FIX_RUNS: u32 = 3;
 
@@ -357,11 +354,16 @@ pub struct Runner {
     pub sandbox: SandboxKind,
     /// The gateway base as a sandbox sees it.
     pub gateway: String,
+    /// The session lease of a run; the node renews it at a third of this.
+    pub run_lease: Duration,
 }
 
 impl Runner {
     /// Places runs on this node while it has free slots, and runs the PR loop
-    /// for the spaces that it leads.
+    /// for the spaces that it leads. At a stop, each run hands over: it saves
+    /// its session and frees its lease, so another node resumes it at once.
+    /// The task ends when the runs have handed over; an abort of the task
+    /// aborts the runs too.
     pub fn spawn(
         self: Arc<Self>,
         mut stop: tokio::sync::watch::Receiver<bool>,
@@ -369,13 +371,18 @@ impl Runner {
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(2));
             let mut n: u64 = 0;
+            let mut jobs = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
                     _ = tick.tick() => {}
-                    _ = stop.changed() => return,
+                    _ = stop.changed() => {
+                        while jobs.join_next().await.is_some() {}
+                        return;
+                    }
                 }
+                while jobs.try_join_next().is_some() {}
                 n += 1;
-                if let Err(e) = self.place().await
+                if let Err(e) = self.place(&mut jobs, &stop).await
                     && !matches!(e, SpaceError::Unavailable(_))
                 {
                     eprintln!("runner: {e}");
@@ -403,8 +410,12 @@ impl Runner {
         Ok(out)
     }
 
-    async fn place(self: &Arc<Self>) -> Res<()> {
-        if running_count() >= self.app.slots {
+    async fn place(
+        self: &Arc<Self>,
+        jobs: &mut tokio::task::JoinSet<()>,
+        stop: &tokio::sync::watch::Receiver<bool>,
+    ) -> Res<()> {
+        if running_count(&self.app) >= self.app.slots {
             return Ok(());
         }
         for space in self.spaces().await? {
@@ -422,7 +433,7 @@ impl Runner {
             };
             let now = now_ms();
             for r in runs.into_iter().rev() {
-                if running_count() >= self.app.slots {
+                if running_count(&self.app) >= self.app.slots {
                     return Ok(());
                 }
                 let free = match r.state {
@@ -438,22 +449,22 @@ impl Runner {
                     id: r.id.clone(),
                     node: self.app.node_id.clone(),
                     now,
-                    ttl: RUN_TTL_MS,
+                    ttl: self.run_lease.as_millis() as u64,
                 };
                 let Ok(epoch) = self.app.spaces.write(&space, take).await else {
                     continue;
                 };
                 let epoch = epoch.as_u64().unwrap_or(0);
-                RUNNING.fetch_add(1, Ordering::SeqCst);
+                self.app.running.fetch_add(1, Ordering::SeqCst);
                 let me = self.clone();
                 let space = space.clone();
-                tokio::spawn(async move {
-                    let id = r.id.clone();
-                    let mut job = Job::new(me, space.clone(), r, epoch);
+                let stop = stop.clone();
+                jobs.spawn(async move {
+                    let app = me.app.clone();
+                    let mut job = Job::new(me, space.clone(), r, epoch, stop);
                     let res = job.run().await;
                     job.finish(res).await;
-                    RUNNING.fetch_sub(1, Ordering::SeqCst);
-                    let _ = id;
+                    app.running.fetch_sub(1, Ordering::SeqCst);
                 });
             }
         }
@@ -762,16 +773,28 @@ struct Job {
     work: PathBuf,
     token: String,
     agent: Option<Agent>,
+    /// The node stops: hand the run over.
+    stop: tokio::sync::watch::Receiver<bool>,
+    /// A message for Pi when the run resumes.
+    note: Option<String>,
 }
 
 enum End {
     Done,
     Stopped,
     Fenced,
+    /// The node stops; another node resumes the run.
+    Handover,
 }
 
 impl Job {
-    fn new(r: Arc<Runner>, space: String, run: Run, epoch: u64) -> Self {
+    fn new(
+        r: Arc<Runner>,
+        space: String,
+        run: Run,
+        epoch: u64,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Self {
         let work = r.app.data_dir.join("work").join(&run.id);
         Job {
             r,
@@ -781,6 +804,8 @@ impl Job {
             work,
             token: random_hex(24),
             agent: None,
+            stop,
+            note: None,
         }
     }
 
@@ -861,29 +886,34 @@ impl Job {
     async fn run(&mut self) -> Result<End, String> {
         let app = self.r.app.clone();
         let resumed = self.run.state != RunState::Queued;
-        self.commit(
-            None,
-            json!({"state": RunState::Running, "holder_name": app.node_name, "activity": "Setting up", "stop_requested": false}),
-            None,
-        )
-        .await?;
-        self.thread_patch(json!({"state": ThreadState::Running}))
-            .await;
+        // A run that waits on a question keeps waiting here.
+        let waiting = self.run.state == RunState::NeedsInput && self.run.ui_request.is_some();
+        let mut patch = json!({"holder_name": app.node_name, "stop_requested": false});
+        if !waiting {
+            patch["state"] = json!(RunState::Running);
+            patch["activity"] = json!("Setting up");
+        }
+        self.commit(None, patch, None).await?;
+        if !waiting {
+            self.thread_patch(json!({"state": ThreadState::Running}))
+                .await;
+        }
 
         // The lease renewal.
         let (lost_tx, mut lost) = tokio::sync::watch::channel(false);
         let renew = {
             let app = app.clone();
             let (space, id, epoch) = (self.space.clone(), self.run.id.clone(), self.epoch);
+            let ttl = self.r.run_lease;
             tokio::spawn(async move {
                 loop {
-                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    tokio::time::sleep(ttl / 3).await;
                     let cmd = Cmd::RunRenew {
                         id: id.clone(),
                         node: app.node_id.clone(),
                         epoch,
                         now: now_ms(),
-                        ttl: RUN_TTL_MS,
+                        ttl: ttl.as_millis() as u64,
                     };
                     match app.spaces.write(&space, cmd).await {
                         Ok(_) => {}
@@ -896,9 +926,83 @@ impl Job {
                 }
             })
         };
-        let res = self.run_inner(resumed, &mut lost).await;
+        let res = match waiting {
+            true => self.wait_for_answer(&mut lost).await,
+            false => Ok(None),
+        };
+        let res = match res {
+            Ok(None) => self.run_inner(resumed, &mut lost).await,
+            Ok(Some(end)) => Ok(end),
+            Err(e) => Err(e),
+        };
         renew.abort();
         res
+    }
+
+    /// A resumed run that waits on a question: wait for the answer here, then
+    /// save it in the session as the result of the question, in the same
+    /// commit as the answer step. Pi then goes on from that point, as the
+    /// first node's Pi would have. Some(end) when the run ends first.
+    async fn wait_for_answer(
+        &mut self,
+        lost: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<Option<End>, String> {
+        let app = self.r.app.clone();
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut stop = self.stop.clone();
+        let answer = loop {
+            tokio::select! {
+                _ = lost.changed() => return Ok(Some(End::Fenced)),
+                _ = async { stop.wait_for(|s| *s).await.is_ok() } => return Ok(Some(End::Handover)),
+                _ = tick.tick() => {}
+            }
+            let Some(cur) = app
+                .spaces
+                .get::<Run>(&self.space, &self.run.id)
+                .await
+                .map_err(|e| e.to_string())?
+            else {
+                return Ok(Some(End::Stopped));
+            };
+            if cur.lease_epoch != self.epoch {
+                return Ok(Some(End::Fenced));
+            }
+            if cur.stop_requested {
+                return Ok(Some(End::Stopped));
+            }
+            if let Some(a) = cur.answer {
+                break a;
+            }
+        };
+        let st = app
+            .spaces
+            .query(
+                &self.space,
+                Query::Get {
+                    kind: "runstate".into(),
+                    id: self.run.id.clone(),
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let session = st["session"]
+            .as_str()
+            .and_then(|s| crate::harness::with_answer(s, &answer));
+        if session.is_none() {
+            // No open question in the session: give the answer as a message.
+            self.note = Some(format!("The answer to your question: {answer}"));
+        }
+        self.run.seen_message = now_ms();
+        self.commit(
+            Some((StepKind::Answer, format!("You answered: {answer}"), None)),
+            json!({"answer": null, "ui_request": null, "question": null, "state": RunState::Running,
+                   "activity": "Setting up", "seen_message": self.run.seen_message}),
+            session.map(|s| json!({"session": s})),
+        )
+        .await?;
+        self.thread_patch(json!({"state": ThreadState::Running}))
+            .await;
+        Ok(None)
     }
 
     async fn run_inner(
@@ -1082,8 +1186,8 @@ impl Job {
                 .commit(None, json!({}), Some(json!({"session": s})))
                 .await;
         }
-        if matches!(end, End::Stopped) {
-            return Ok(End::Stopped);
+        if matches!(end, End::Stopped | End::Handover) {
+            return Ok(end);
         }
         if let Some(g) = git_ctx {
             self.ship(&g, &ws).await?;
@@ -1129,7 +1233,7 @@ impl Job {
             0
         };
         self.run.seen_message = last;
-        let new: Vec<String> = msgs
+        let mut new: Vec<String> = msgs
             .iter()
             .filter(|m| m.created > seen)
             .filter(|m| !(has_session && m.author == AuthorKind::Agent))
@@ -1138,6 +1242,9 @@ impl Job {
                 _ => m.body.clone(),
             })
             .collect();
+        if let Some(n) = self.note.take() {
+            new.insert(0, n);
+        }
         if resumed && new.is_empty() {
             return Ok("Ether moved this run to another node after a stop. Your files are as you left them. Continue the task from where you stopped.".into());
         }
@@ -1167,9 +1274,11 @@ impl Job {
         let mut text_now = String::new();
         // The end event of a tool has no arguments: keep them from the start.
         let mut tool_args: std::collections::HashMap<String, Value> = Default::default();
+        let mut stop = self.stop.clone();
         loop {
             tokio::select! {
                 _ = lost.changed() => return Ok(End::Fenced),
+                _ = async { stop.wait_for(|s| *s).await.is_ok() } => return Ok(End::Handover),
                 _ = tick.tick() => {
                     if let Some(end) = self.check(pi).await? {
                         return Ok(end);
@@ -1745,6 +1854,17 @@ impl Job {
                     "run {}: another node took it; this node stopped its sandbox",
                     self.run.id
                 );
+            }
+            Ok(End::Handover) => {
+                // Free the lease: another node takes the run at once, in the
+                // state that it was in.
+                let _ = self
+                    .commit(
+                        None,
+                        json!({"lease_until": 0, "activity": "Moving to another node"}),
+                        None,
+                    )
+                    .await;
             }
             Ok(End::Done) => {
                 let _ = self

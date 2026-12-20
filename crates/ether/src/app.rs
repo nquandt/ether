@@ -21,6 +21,8 @@ pub struct App {
     pub base_url: String,
     /// Sandbox slots on this node.
     pub slots: usize,
+    /// The runs that run on this node now.
+    pub running: std::sync::atomic::AtomicUsize,
     /// The folder of the built web client, if any.
     pub web_dir: Option<PathBuf>,
     pub version: &'static str,
