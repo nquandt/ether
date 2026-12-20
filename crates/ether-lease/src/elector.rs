@@ -1,0 +1,230 @@
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::clock::Clock;
+use crate::store::{Cond, ObjectStore, StoreError, Version};
+
+/// The lease record of one space on the referee.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeaseRecord {
+    /// The node that leads the space.
+    pub holder: String,
+    /// Goes up by one at each change of leader.
+    pub epoch: u64,
+    /// Goes up by one at each renewal, so followers see that the leader lives.
+    pub beat: u64,
+    /// The leader gave the lease up (planned handover). Any node may take it now.
+    pub released: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ElectorConfig {
+    /// How long a renewal keeps the lease, measured on the leader's own clock
+    /// from the start of the renewal.
+    pub ttl: Duration,
+    /// Extra time that a follower waits after `ttl` before a takeover. It covers
+    /// a difference in clock rate between nodes.
+    pub grace: Duration,
+}
+
+impl Default for ElectorConfig {
+    fn default() -> Self {
+        Self {
+            ttl: Duration::from_secs(15),
+            grace: Duration::from_secs(3),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Role {
+    Follower { leader: Option<String> },
+    Leader { epoch: u64 },
+}
+
+enum State {
+    Follower {
+        /// The last record version seen, and when this node first saw it.
+        seen: Option<(Version, Duration)>,
+        leader: Option<String>,
+    },
+    Leader {
+        record: LeaseRecord,
+        version: Version,
+        /// After this time on our clock, we may no longer act as leader.
+        valid_until: Duration,
+    },
+}
+
+/// Runs the leader lease of one space for one node.
+///
+/// Call [`Elector::tick`] about three times per `ttl`. A follower takes over
+/// only when the record has not changed for `ttl + grace` on its own clock, so
+/// nodes never compare clocks. A leader stops at `valid_until` even when the
+/// referee cannot be reached.
+pub struct Elector<S, C> {
+    store: S,
+    clock: C,
+    key: String,
+    me: String,
+    cfg: ElectorConfig,
+    state: State,
+}
+
+impl<S: ObjectStore, C: Clock> Elector<S, C> {
+    pub fn new(store: S, clock: C, key: &str, me: &str, cfg: ElectorConfig) -> Self {
+        Self {
+            store,
+            clock,
+            key: key.to_string(),
+            me: me.to_string(),
+            cfg,
+            state: State::Follower {
+                seen: None,
+                leader: None,
+            },
+        }
+    }
+
+    pub fn role(&self) -> Role {
+        match &self.state {
+            State::Follower { leader, .. } => Role::Follower {
+                leader: leader.clone(),
+            },
+            State::Leader { record, .. } => Role::Leader {
+                epoch: record.epoch,
+            },
+        }
+    }
+
+    /// Renews the lease, or checks whether this node can take it.
+    pub async fn tick(&mut self) -> Result<Role, StoreError> {
+        let now = self.clock.now();
+        match &self.state {
+            State::Leader { valid_until, .. } if now >= *valid_until => {
+                // The last renewal is too old: another node may lead already.
+                self.step_down(None);
+            }
+            State::Leader {
+                record, version, ..
+            } => {
+                let next = LeaseRecord {
+                    beat: record.beat + 1,
+                    ..record.clone()
+                };
+                let cond = Cond::IfMatch(version.clone());
+                match self.store.put(&self.key, &encode(&next), cond).await {
+                    Ok(v) => {
+                        self.state = State::Leader {
+                            record: next,
+                            version: v,
+                            valid_until: now + self.cfg.ttl,
+                        };
+                    }
+                    Err(StoreError::Conflict) => self.step_down(None),
+                    // The referee is not reachable: keep the lease until valid_until.
+                    Err(e) => return Err(e),
+                }
+            }
+            State::Follower { .. } => self.follow(now).await?,
+        }
+        Ok(self.role())
+    }
+
+    /// Gives the lease up, so another node can take it at once.
+    pub async fn release(&mut self) -> Result<(), StoreError> {
+        if let State::Leader {
+            record, version, ..
+        } = &self.state
+        {
+            let next = LeaseRecord {
+                released: true,
+                beat: record.beat + 1,
+                ..record.clone()
+            };
+            let res = self
+                .store
+                .put(&self.key, &encode(&next), Cond::IfMatch(version.clone()))
+                .await;
+            self.step_down(None);
+            match res {
+                Ok(_) | Err(StoreError::Conflict) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    async fn follow(&mut self, now: Duration) -> Result<(), StoreError> {
+        let Some((raw, version)) = self.store.get(&self.key).await? else {
+            let first = LeaseRecord {
+                holder: self.me.clone(),
+                epoch: 1,
+                beat: 0,
+                released: false,
+            };
+            return self.take(first, Cond::IfAbsent, now).await;
+        };
+        let record: LeaseRecord = decode(&raw)?;
+        let State::Follower { seen, .. } = &self.state else {
+            unreachable!()
+        };
+        let since = match seen {
+            Some((v, at)) if *v == version => *at,
+            _ => now,
+        };
+        let expired = now.saturating_sub(since) >= self.cfg.ttl + self.cfg.grace;
+        if record.released || expired {
+            let next = LeaseRecord {
+                holder: self.me.clone(),
+                epoch: record.epoch + 1,
+                beat: 0,
+                released: false,
+            };
+            return self.take(next, Cond::IfMatch(version), now).await;
+        }
+        self.state = State::Follower {
+            seen: Some((version, since)),
+            leader: Some(record.holder),
+        };
+        Ok(())
+    }
+
+    async fn take(
+        &mut self,
+        record: LeaseRecord,
+        cond: Cond,
+        now: Duration,
+    ) -> Result<(), StoreError> {
+        match self.store.put(&self.key, &encode(&record), cond).await {
+            Ok(version) => {
+                self.state = State::Leader {
+                    record,
+                    version,
+                    valid_until: now + self.cfg.ttl,
+                };
+                Ok(())
+            }
+            // Another node was faster. Read the new record at the next tick.
+            Err(StoreError::Conflict) => {
+                self.step_down(None);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn step_down(&mut self, leader: Option<String>) {
+        self.state = State::Follower { seen: None, leader };
+    }
+}
+
+fn encode(r: &LeaseRecord) -> Vec<u8> {
+    serde_json::to_vec(r).expect("a lease record always encodes")
+}
+
+fn decode(raw: &[u8]) -> Result<LeaseRecord, StoreError> {
+    serde_json::from_slice(raw)
+        .map_err(|e| StoreError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
+}
