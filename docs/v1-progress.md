@@ -40,8 +40,10 @@ Why: it needs no WAL capture, it is the same on every OS, and replay is determin
 ```
 cargo build -p ether
 target/debug/ether up                  # Docker sandbox; builds the image one time
-target/debug/ether up --sandbox host   # no Docker: Pi runs as a plain process
+target/debug/ether up --sandbox host   # tests only: Pi runs as a plain process, no sandbox
 ```
+
+With no Docker engine, the node starts with 0 slots: it serves the web app and leads, and runs no agents. `--sandbox` changes the setting of an existing data folder.
 
 `ether up` makes a one-node deployment in the data folder: the referee, the bucket and (for a try-out only) the owner key. It prints a claim link. Open it, then add a model in Settings. The **Echo** model needs no account: it writes one file and asks one question when the task says "ask me".
 

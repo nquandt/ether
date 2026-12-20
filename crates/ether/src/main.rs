@@ -79,9 +79,10 @@ enum Cmd {
         /// The address of the web app.
         #[arg(long, default_value = "127.0.0.1:4747")]
         http: String,
-        /// Where runs run.
-        #[arg(long, value_enum, default_value_t = Sandbox::Docker)]
-        sandbox: Sandbox,
+        /// Where runs run. Without this flag the node keeps its setting
+        /// (Docker for a new data folder).
+        #[arg(long, value_enum)]
+        sandbox: Option<Sandbox>,
     },
     /// Build the sandbox image with Docker.
     SandboxImage,
@@ -368,7 +369,7 @@ async fn run(data: &Path, member: Option<String>) -> Res {
     Ok(())
 }
 
-async fn up(data: &Path, http: String, sandbox: Sandbox) -> Res {
+async fn up(data: &Path, http: String, sandbox: Option<Sandbox>) -> Res {
     if let Some(warning) = secure_dir(data)? {
         eprintln!("warning: {warning}");
     }
@@ -380,13 +381,16 @@ async fn up(data: &Path, http: String, sandbox: Sandbox) -> Res {
             NetworkKind::Public,
         );
         cfg.http = http;
-        cfg.sandbox = match sandbox {
+        cfg.save(data)?;
+    }
+    let mut cfg = NodeConfig::load(data)?;
+    if let Some(s) = sandbox {
+        cfg.sandbox = match s {
             Sandbox::Docker => ether::harness::SandboxKind::Docker,
             Sandbox::Host => ether::harness::SandboxKind::Host,
         };
         cfg.save(data)?;
     }
-    let cfg = NodeConfig::load(data)?;
     fs::create_dir_all(&cfg.referee)?;
     let member = if !data.join("member.json").exists() {
         if !owner_dir.join("owner.key").exists() {
@@ -415,17 +419,24 @@ async fn up(data: &Path, http: String, sandbox: Sandbox) -> Res {
     } else {
         None
     };
-    if matches!(cfg.sandbox, ether::harness::SandboxKind::Docker) {
-        match ether::harness::docker_state().await {
+    match cfg.sandbox {
+        ether::harness::SandboxKind::Docker => match ether::harness::docker_state().await {
             Ok(true) => {}
             Ok(false) => {
                 println!("Building the sandbox image (one time)...");
                 ether::harness::build_image(&data.join("sandbox-build")).await?;
             }
-            Err(e) => eprintln!(
-                "warning: {e}. Runs need Docker, or `ether up --sandbox host` on a new data folder."
-            ),
-        }
+            Err(e) => {
+                // No sandbox, no runs: the node still serves and leads.
+                eprintln!(
+                    "This node cannot run sandboxes: {e}. It serves and leads, and runs no agents. Start Docker (or Podman with a Docker-compatible socket), then restart the node."
+                );
+                cfg.slots = 0;
+            }
+        },
+        ether::harness::SandboxKind::Host => eprintln!(
+            "warning: runs use no sandbox (--sandbox host). The agent can read and change this computer's files. Use this only for tests."
+        ),
     }
     let node = Node::start(data, &cfg, member, SystemWall).await?;
     let name = node.mesh().name().to_string();

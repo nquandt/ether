@@ -87,6 +87,13 @@ See [v1-build-spec.md](v1-build-spec.md).
 - Node trust (2026-12-19): iroh proves the node key; Ether decides membership. The owner key signs node certificates on the owner's device, and no node holds a signing key. Removal list entries last until the node's last certificate expires. Space checks on the leader, a key for each space in the bucket, and the person's own token in a personal space.
 - Owner key: a synced passkey by default, a recovery key shown one time, and `ether setup --reset-trust` as the last option. Optional for indie and personal users: Azure Key Vault as the signer. Cloudflare keeps only an encrypted backup: it has no service that signs with a key that never leaves it (checked 2026-12-19).
 
+## Sandboxes (2026-12-20)
+
+- Sandbox drivers sit behind one interface: an OCI image, mounts, ports, limits and stdio.
+- V1: a Docker-compatible engine (Docker Desktop, Docker Engine, Podman, OrbStack, Colima, nerdctl with a Docker socket).
+- No engine: the node cannot run sandboxes. It serves and leads with 0 slots. Ether never falls back to host mode by itself; `--sandbox host` is for tests only.
+- Later drivers: Docker Sandboxes (`sbx`, microVMs) first, then ACA sessions in the cloud, then OS-native drivers (Apple Containerization, WSL containers, gVisor or Firecracker on Linux). Other people can write drivers for the same interface.
+
 ## UI v1 (locked 2026-12-19)
 
 See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/first-run-failures-2026-12-19](../design/first-run-failures-2026-12-19/README.md).
