@@ -38,3 +38,19 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npm run build
+
+  resume:
+    # The cross-node resume proof needs Pi; it runs Pi on the host with the
+    # Echo model, so no model account and no Docker.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm i -g @earendil-works/pi-coding-agent@1.5.2
+      - run: cargo test --locked -p ether --test resume
+        env:
+          ETHER_TEST_PI: "1"

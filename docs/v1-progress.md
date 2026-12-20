@@ -18,7 +18,7 @@ A working V1 that runs locally: one or more nodes on this computer, the web clie
 | 8b | UI rows 1–7 on the real API | Done (PR #11), without the parts listed in "Not in V1 yet" |
 | 3 | One run: Pi in a container sandbox, the inference gateway, step commits, a PR on GitHub | Done (PRs #8, #10). Checked with the Echo model in the Docker sandbox and in host mode, and against a fake GitHub on this computer. A PR on github.com not yet |
 | 4 | The loop: CI results and review comments back to the run; the PR card with auto-fix | Done (PRs #8, #10). Checked against a fake GitHub: failed CI, a fix run in the same thread, a second push, checks passed |
-| 5 | Resume on another node at the last committed step | |
+| 5 | Resume on another node at the last committed step | Done (PR #16): `tests/resume.rs`, a clean stop and a hard stop, with Pi and the Echo model; the CI job `resume` runs it |
 | 6 | Personal space and the Assistant | Code in PR #8; checked locally with the Echo model |
 | 8c | UI rows 9–10: first run and failures | Done (PR #11); the failure screens are not checked live yet |
 | 7 | Azure DevOps adapter | |
