@@ -66,6 +66,13 @@ pub struct NodeConfig {
     /// public hosts.
     #[serde(default)]
     pub copilot_hosts: CopilotHosts,
+    /// The microsandbox home (`MSB_HOME`): where `msb` is (`bin/msb`) and
+    /// where it keeps its images and VMs. The node sets `MSB_HOME` to it for
+    /// every `msb` command. Default: none, so `msb` on the PATH and its own
+    /// default (`~/.microsandbox`). A system-scope install sets it to a
+    /// folder in the machine data folder.
+    #[serde(default)]
+    pub msb_home: Option<PathBuf>,
 }
 
 /// The addresses that a GitHub Copilot login uses, for a test or GitHub
@@ -190,6 +197,7 @@ impl NodeConfig {
             pr_poll_ms: default_pr_poll_ms(),
             git_hosts: GitHosts::default(),
             copilot_hosts: CopilotHosts::default(),
+            msb_home: None,
         }
     }
 

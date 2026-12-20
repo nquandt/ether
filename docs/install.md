@@ -1,0 +1,129 @@
+# Install Ether
+
+`ether up` runs a node in a terminal for a try-out. To have the node start by itself, install it in one of two scopes:
+
+| | User scope | System scope |
+| --- | --- | --- |
+| Rights | none | admin, once, at install |
+| Runs as | you | a service account |
+| Starts | at your sign-in | at boot, with no one signed in; back after a crash or a restart |
+| Windows | a scheduled task (`Ether\node`), hidden | the service `ether` (automatic, delayed start; restart on failure), account `NT SERVICE\ether` or LocalSystem |
+| macOS | a LaunchAgent (`~/Library/LaunchAgents/ether.node.plist`) | a LaunchDaemon (`/Library/LaunchDaemons/ether.node.plist`), as root |
+| Linux | a systemd user unit (`~/.config/systemd/user/ether.service`) | a systemd system unit (`/etc/systemd/system/ether.service`), `Restart=always`, user `ether` |
+| Program | where you put `ether` | Windows `%ProgramFiles%\Ether`, macOS `/usr/local/lib/ether`, Linux `/opt/ether` (with `web/dist` next to `ether`) |
+| Data | Windows `%LOCALAPPDATA%\ether`, macOS `~/Library/Application Support/ether`, Linux `~/.local/share/ether` | Windows `%ProgramData%\ether`, macOS `/Library/Application Support/ether`, Linux `/var/lib/ether`; only the service account and the admins can read it |
+| microsandbox | yours (`MSB_HOME`, default `~/.microsandbox`) | in the data folder: `<data>/microsandbox`, used with `MSB_HOME` set to it |
+
+The decision is in [decisions.md](decisions.md), "Install scopes".
+
+## Commands
+
+```
+ether install --scope user|system [--base-url URL] [--http ADDR] [--account virtual|system]
+              [--msb DIR] [--from-user [DIR]] [--member MEMBERSHIP] [--print]
+ether uninstall --scope user|system [--purge] [--print]
+ether doctor [--scope user|system]
+```
+
+- `--print` shows every change (files with their text, commands, access lists) and changes nothing. Use it first.
+- `--base-url` is the public address of the web app when a tunnel or a proxy is in front of the node (as in `ether up --base-url`). `--http` is the address the node listens on. Both are written into `config.json`.
+- `--data DIR` (before the command: `ether --data DIR install ...`) installs another data folder than the scope's default.
+- A data folder with no node gets a one-node deployment, as `ether up` makes it: the config, an owner key in `owner/` and a membership. The install prints the recovery key one time. Then `ether --data <data> claim` prints a claim link.
+- `--member` saves a membership from `ether owner sign` (a node of an existing deployment).
+- `ether uninstall` removes the start of the node (and in the system scope the program folder). The data folder stays unless `--purge`.
+- `ether doctor` shows which scopes are installed, the data folder, whether a node runs, the `msb` in use, whether `msb doctor` passes, whether the sandbox image is there, Docker, and on Linux KVM access. It ends with what is missing and the command that fixes it.
+- `ether service install` and `ether service uninstall` still work: the system scope on Windows, the user scope on Linux and macOS.
+
+Only one node runs on a data folder: the node holds a lock on `node.lock` in it.
+
+## Sandboxes
+
+Runs use microsandbox (`msb` 0.8.7) where it runs, else Docker. See [decisions.md](decisions.md), "Sandboxes".
+
+- **User scope**: install microsandbox for yourself with its own installer, pinned to 0.8.7:
+  - Windows (PowerShell): `$env:MSB_INSTALL_VERSION='0.8.7'; irm https://github.com/superradcompany/microsandbox/releases/download/v0.8.7/install.ps1 | iex`
+  - macOS and Linux: `curl -fsSL https://github.com/superradcompany/microsandbox/releases/download/v0.8.7/install.sh | MSB_INSTALL_VERSION=0.8.7 sh`
+- **System scope**: the installer puts `msb` and `libkrunfw` into `<data>/microsandbox`. By default it downloads the microsandbox 0.8.7 bundle for this computer from GitHub and checks it against the SHA-256 pinned in the code (`crates/ether/src/install/msb.rs`, taken from the release's `checksums.sha256`), then unpacks it with `tar`. With `--msb DIR` it copies `bin/` and `lib/` of a microsandbox home on this computer instead (for example your own `~/.microsandbox`); images and VMs are not copied. Then it pulls the sandbox image into the new home. The node sets `msb_home` in `config.json`, and runs every `msb` command with `MSB_HOME` set to it.
+
+What each OS needs:
+
+| | Needs | Fix (admin, once) |
+| --- | --- | --- |
+| Windows | Windows Hypervisor Platform | `dism /online /enable-feature /featurename:HypervisorPlatform /all /norestart`, then restart Windows |
+| Linux, user scope | you can open `/dev/kvm` | `sudo usermod -aG kvm <you>`, then sign in again |
+| Linux, system scope | the `ether` user is in the group `kvm` | the installer does it; else `sudo usermod -aG kvm ether` |
+| macOS | Apple silicon | nothing more |
+
+Docker is the fallback. In the Linux system scope, `sudo usermod -aG docker ether` lets the node use it (the `docker` group is as strong as root, so the installer only prints this).
+
+## Windows
+
+User scope (a normal terminal):
+
+```
+ether install --scope user --print
+ether install --scope user
+```
+
+The task runs `ether --data <data> run` at your sign-in in a hidden console (`conhost.exe --headless`), with the output in `<data>\ether.log`.
+
+System scope (an elevated terminal: "Run as administrator"), from a folder with `ether.exe` and `web\dist`:
+
+```
+ether install --scope system --print
+ether install --scope system
+ether doctor --scope system
+```
+
+The steps: stop the service if it runs, copy `ether.exe` and `web\dist` to `%ProgramFiles%\Ether`, create the service with `sc.exe` (delayed automatic start; restart after 5 s, 10 s, then 60 s, also when the node exits with an error), set the access list of `%ProgramData%\ether` (no inherited entries; Administrators and SYSTEM full control; the service account change), make or move the node, install microsandbox, pull the image, reset the access lists of the files inside to inherit from the folder, start the service.
+
+The account: `--account virtual` (default) is `NT SERVICE\ether`; it needs no password and has fewer rights than LocalSystem. **Not confirmed yet:** whether microsandbox and Windows Hypervisor Platform work under the virtual account. The first real install confirms it. If runs fail to start, reinstall with `--account system` (LocalSystem). The service writes start errors to `%ProgramData%\ether\ether.log`.
+
+## macOS
+
+User scope:
+
+```
+ether install --scope user
+```
+
+System scope:
+
+```
+sudo ether install --scope system --print
+sudo ether install --scope system
+```
+
+The LaunchDaemon runs `/usr/local/lib/ether/ether --data "/Library/Application Support/ether" run` as root, at boot, kept alive; the output goes to `ether.log` in the data folder. The data folder is `root:wheel`, mode 0700. `/usr/local/bin/ether` links to the program.
+
+## Linux
+
+User scope:
+
+```
+ether install --scope user
+sudo loginctl enable-linger "$USER"   # optional: run without a session
+```
+
+System scope:
+
+```
+sudo ether install --scope system --print
+sudo ether install --scope system
+```
+
+The installer makes the system user `ether` (no shell, home `/var/lib/ether`), adds it to `kvm`, copies the program to `/opt/ether` (and links `/usr/local/bin/ether`), makes `/var/lib/ether` (mode 0700, owner `ether`), and writes `/etc/systemd/system/ether.service` (`User=ether`, `Restart=always`, `UMask=0077`). Logs: `journalctl -u ether`.
+
+## Move a user-scope node to the system scope
+
+`--from-user` copies your user-scope data folder (keys, config, membership, store, referee folder, owner folder) into the machine data folder. It leaves out the files of a running node (`local.json`, `local.token`, `node.lock`), the work folders of runs and build output. It rewrites the folder paths in `config.json` (`referee`, `bucket`, `web`, `msb_home`) that pointed into the old folder, keeps every other key, and sets the access list. The old folder stays as it was; delete it when the system node works.
+
+It refuses while a node runs on the old folder. Stop it first and keep it from starting again:
+
+1. Stop the user-scope node, and remove what starts it: `ether uninstall --scope user` (or your own task or unit).
+2. In an elevated terminal (Windows) or with `sudo`: `ether install --scope system --from-user <old data folder> --base-url <public address> --print`, then the same without `--print`. Pass `--msb <your microsandbox home>` to copy your `msb` instead of downloading it.
+3. `ether doctor --scope system`.
+
+With `sudo` on Linux and macOS, `--from-user` with no folder would mean root's folder: give the folder.
+
+A tunnel or proxy (for example cloudflared) that points at the node's address keeps working when `--http` stays the same; it is not part of Ether.

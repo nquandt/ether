@@ -49,6 +49,9 @@ pub struct Node {
     runner: JoinHandle<()>,
     server: JoinHandle<()>,
     http: std::net::SocketAddr,
+    /// The lock on `node.lock` in the data folder: one node per data folder.
+    /// The OS releases it when the process ends, also after a crash.
+    _lock: fs::File,
 }
 
 impl Node {
@@ -60,6 +63,7 @@ impl Node {
         member: Option<Membership>,
         wall: impl Wall,
     ) -> Result<Self, Error> {
+        let lock = lock_data_dir(dir)?;
         let network = match cfg.network {
             NetworkKind::Public => Network::Public,
             NetworkKind::Direct => Network::Direct,
@@ -192,6 +196,7 @@ impl Node {
                 run_lease: Duration::from_millis(cfg.run_lease_ms),
                 scheduler: cfg.scheduler,
                 pr_poll: Duration::from_millis(cfg.pr_poll_ms),
+                msb_home: cfg.msb_home.clone(),
             });
             let (tx, rx) = watch::channel(false);
             (tx, runner.spawn(rx))
@@ -227,6 +232,7 @@ impl Node {
             runner,
             server,
             http,
+            _lock: lock,
         })
     }
 
@@ -283,7 +289,43 @@ impl Node {
     }
 }
 
-fn find_web() -> Option<PathBuf> {
+/// The name of the lock file in the data folder.
+pub const LOCK_FILE: &str = "node.lock";
+
+/// Takes the lock of the data folder, or says that another node holds it.
+fn lock_data_dir(dir: &Path) -> Result<fs::File, Error> {
+    fs::create_dir_all(dir)?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(LOCK_FILE))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => {
+            Err(format!("another node runs on the data folder {}", dir.display()).into())
+        }
+        Err(fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+/// Whether a node holds the lock of the data folder now.
+pub fn data_dir_locked(dir: &Path) -> io::Result<bool> {
+    let file = match fs::OpenOptions::new().write(true).open(dir.join(LOCK_FILE)) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(false),
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// The folder of the web app next to the running executable: `web/dist` in
+/// its folder or up to three folders above it.
+pub fn find_web() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let mut dir = exe.parent()?.to_path_buf();
     for _ in 0..4 {

@@ -116,6 +116,45 @@ pub async fn call(dir: &Path, req: LocalRequest) -> io::Result<LocalResponse> {
     exchange(stream, &line).await
 }
 
+/// Why a node seems to run on the data folder `dir`, or `None` when none
+/// does. It checks the lock of the data folder (`node.lock`), then the local
+/// socket that `local.json` names: an older node takes no lock, and a
+/// crashed node leaves a `local.json` whose socket is gone.
+pub async fn node_running(dir: &Path) -> io::Result<Option<String>> {
+    if crate::node::data_dir_locked(dir)? {
+        return Ok(Some(format!(
+            "a node holds the lock of {}",
+            dir.join(crate::node::LOCK_FILE).display()
+        )));
+    }
+    let info: LocalInfo = match fs::read(dir.join("local.json")) {
+        Ok(raw) => serde_json::from_slice(&raw).map_err(io::Error::other)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    #[cfg(unix)]
+    let open = tokio::net::UnixStream::connect(&info.socket)
+        .await
+        .map(drop);
+    #[cfg(windows)]
+    let open = tokio::net::windows::named_pipe::ClientOptions::new()
+        .open(&info.socket)
+        .map(drop);
+    match open {
+        Ok(()) => Ok(Some(format!("a node answers on {}", info.socket))),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            Ok(None)
+        }
+        // Busy or not allowed: the pipe or socket is there, so a node runs.
+        Err(e) => Ok(Some(format!("the socket {} is in use ({e})", info.socket))),
+    }
+}
+
 async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     line: &[u8],

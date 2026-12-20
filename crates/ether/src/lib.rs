@@ -10,6 +10,7 @@ pub mod gateway;
 pub mod github;
 pub mod github_app;
 pub mod harness;
+pub mod install;
 pub mod local;
 pub mod model;
 pub mod node;

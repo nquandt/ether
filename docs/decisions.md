@@ -96,6 +96,20 @@ See [v1-build-spec.md](v1-build-spec.md).
 - Later drivers: Docker Sandboxes (`sbx`), ACA sessions in the cloud, OS-native drivers. Other people can write drivers for the same interface.
 - microsandbox: https://microsandbox.dev/, source at https://github.com/superradcompany/microsandbox. It is beta, and its Windows support is a preview.
 
+## Install scopes (2026-12-20)
+
+See [install.md](install.md).
+
+- Ether installs in one of two scopes, on Windows, macOS and Linux: `ether install --scope user|system`.
+- **User scope**: no admin rights. The node runs as the signed-in person and starts at their sign-in: a per-user scheduled task on Windows (hidden), a LaunchAgent on macOS, a systemd user unit on Linux (`loginctl enable-linger` keeps it running without a session; that needs admin once). Data in the person's data folder.
+- **System scope**: admin rights once, at install. A system daemon that starts at boot with no one signed in and comes back after a crash or an automatic restart: a Windows service (automatic, delayed start; restart on failure), a LaunchDaemon on macOS, a systemd system unit with `Restart=always` and a dedicated `ether` user on Linux. Program and data in machine folders. Only the service account and the admins can read the data folder, because the keys live there.
+- Why: a node on a shared or always-on computer must run with no one signed in, and must not depend on one person's profile. A person who only tries Ether, or has no admin rights, still gets a node that starts by itself.
+- **The sandbox follows the scope.** In the system scope, microsandbox lives in the machine data folder (`msb` and its images and VMs), and the node runs every `msb` command with `MSB_HOME` set to it (`msb_home` in the config). So the service account owns the image store and the VMs. The installer downloads the pinned microsandbox release (0.8.7, SHA-256 pinned in the code from the release's checksums file) or copies a local one (`--msb <dir>`). Docker stays the fallback.
+- **Windows service account**: the virtual account `NT SERVICE\ether` by default, LocalSystem with `--account system`. Not confirmed yet: whether microsandbox and Windows Hypervisor Platform work under the virtual account. The first real install confirms it; LocalSystem is the fallback.
+- macOS system scope runs as root for now; a dedicated account comes later.
+- The public address and the tunnel stay outside Ether for now. `--base-url` on `ether install` writes the public address into the config.
+- A user-scope node moves to the system scope with `ether install --scope system --from-user`. It refuses while a node runs on the user data folder (the node holds a lock on `node.lock` in its data folder).
+
 ## UI v1 (locked 2026-12-19)
 
 See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/first-run-failures-2026-12-19](../design/first-run-failures-2026-12-19/README.md).
