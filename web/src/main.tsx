@@ -83,7 +83,9 @@ createRoot(document.getElementById('root')!).render(
             q.state.status === 'success' &&
             q.queryKey[0] !== 'diff' &&
             q.queryKey[0] !== 'repos' &&
-            q.queryKey[0] !== 'copilot-sign-in',
+            q.queryKey[0] !== 'copilot-sign-in' &&
+            // A claim code is a one-time secret: never kept.
+            q.queryKey[0] !== 'claim-check',
         },
       }}
     >

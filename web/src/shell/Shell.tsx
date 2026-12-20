@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
@@ -41,8 +41,6 @@ export function DesktopShell({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const projects = useProjects();
   const counts = useCounts();
-  const [menu, setMenu] = useState(false);
-  const signOut = useSignOut();
 
   const on = (test: boolean) => (test ? ' on' : '');
   const inProject = (id: string) => path.startsWith(`/projects/${id}`);
@@ -113,36 +111,94 @@ export function DesktopShell({ children }: { children: ReactNode }) {
             display: 'flex',
             alignItems: 'center',
             gap: 10,
-            padding: '10px 6px 0',
+            padding: '8px 0 0',
             marginTop: 8,
             borderTop: '1px solid var(--border)',
             fontSize: 14,
             position: 'relative',
           }}
         >
-          <span className="f-av" style={{ width: 26, height: 26, borderRadius: 13, fontSize: 11 }}>
-            {initials(me.person.name)}
-          </span>
-          <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {me.person.name}
-          </span>
-          <button className="f-ib" style={{ width: 26, height: 26 }} aria-label="Settings" onClick={() => setMenu(!menu)}>
-            <Gear />
-          </button>
-          {menu && (
-            <div className="menu" onMouseLeave={() => setMenu(false)}>
-              <Link to="/settings" onClick={() => setMenu(false)}>
-                Settings
-              </Link>
-              <button onClick={() => void signOut()}>Sign out</button>
-            </div>
-          )}
+          <AccountMenu />
         </div>
       </aside>
       <div className="f-panel" style={{ flexDirection: 'column' }}>
         {offline && <OfflineBanner />}
         <div style={{ flex: 1, minHeight: 0, display: 'flex', position: 'relative' }}>{children}</div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * The avatar and name at the bottom of the sidebar: one button that opens
+ * the menu (Settings, Sign out). Escape or a click outside closes it.
+ */
+function AccountMenu() {
+  const { me } = useCtx();
+  const signOut = useSignOut();
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const first = useRef<HTMLAnchorElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    first.current?.focus();
+    const away = (e: PointerEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', away);
+    return () => document.removeEventListener('pointerdown', away);
+  }, [open]);
+
+  const close = () => {
+    setOpen(false);
+    button.current?.focus();
+  };
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+      return;
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const items = Array.from(box.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    const next = e.key === 'ArrowDown' ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
+    e.preventDefault();
+    items[next]?.focus();
+  };
+
+  return (
+    <div ref={box} onKeyDown={onKey} style={{ position: 'relative', flex: 1, minWidth: 0 }}>
+      <button
+        ref={button}
+        className="s-me"
+        title="Settings"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <span className="f-av" style={{ width: 26, height: 26, borderRadius: 13, fontSize: 11 }}>
+          {initials(me.person.name)}
+        </span>
+        <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {me.person.name}
+        </span>
+        <span className="faint" style={{ display: 'inline-flex' }}>
+          <Gear />
+        </span>
+      </button>
+      {open && (
+        <div className="menu" role="menu" aria-label="Account" style={{ left: 0, bottom: 44 }}>
+          <Link ref={first} role="menuitem" to="/settings" onClick={() => setOpen(false)}>
+            Settings
+          </Link>
+          <button role="menuitem" onClick={() => void signOut()}>
+            Sign out
+          </button>
+        </div>
+      )}
     </div>
   );
 }

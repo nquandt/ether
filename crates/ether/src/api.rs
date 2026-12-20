@@ -175,11 +175,15 @@ pub struct SetupState {
 #[utoipa::path(get, path = "/setup", tag = "setup", responses((status = 200, body = SetupState)))]
 async fn setup_state(State(app): S) -> R<SetupState> {
     let d = app.deployment().await?;
-    let has_model = !app
+    // In a team, projects act as agents, and an agent cannot use a personal
+    // login: only a shared model counts. Just me: a personal login counts.
+    let team = d.as_ref().and_then(|d| d.mode) == Some(Mode::Team);
+    let has_model = app
         .spaces
         .list::<Backend>(DEPLOYMENT, None)
         .await?
-        .is_empty();
+        .iter()
+        .any(|b| !team || !b.kind.is_personal());
     let has_git = !app
         .spaces
         .list::<GitConn>(DEPLOYMENT, None)
@@ -206,6 +210,9 @@ async fn setup_state(State(app): S) -> R<SetupState> {
 #[derive(Deserialize, ToSchema)]
 pub struct ClaimBody {
     pub code: String,
+    /// The name of a new person (first claim or invite); an owner code on a
+    /// claimed deployment ignores it (see `POST /claim/check`).
+    #[serde(default)]
     pub name: String,
     pub email: Option<String>,
 }
@@ -220,9 +227,6 @@ async fn claim(
     Json(b): Json<ClaimBody>,
 ) -> Result<(CookieJar, Json<Person>), Fail> {
     let name = b.name.trim();
-    if name.is_empty() {
-        return Err(bad("enter your name"));
-    }
     let code = b.code.trim().to_uppercase();
     let hash = sha256_hex(&code);
     let owner_code = app
@@ -230,6 +234,12 @@ async fn claim(
         .get::<Claim>(DEPLOYMENT, &hash)
         .await?
         .is_some_and(|c| c.owner);
+    // The name is for a new person only: an owner code on a claimed
+    // deployment signs the existing owner in.
+    let returning = owner_code && app.deployment().await?.is_some();
+    if name.is_empty() && !returning {
+        return Err(bad("enter your name"));
+    }
     app.spaces
         .write(
             DEPLOYMENT,
@@ -242,6 +252,54 @@ async fn claim(
     let person = admit(&app, owner_code, name, b.email).await?;
     let jar = new_session(&app, &person.id, jar).await?;
     Ok((jar, Json(person)))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct ClaimCheckBody {
+    pub code: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClaimKind {
+    /// The first claim: it makes the owner and the deployment.
+    NewOwner,
+    /// An owner code on a claimed deployment: it signs the owner in again.
+    OwnerSignIn,
+    /// An invite: it makes a member.
+    Invite,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ClaimCheck {
+    pub kind: ClaimKind,
+}
+
+/// What a claim code does, without using it, so the sign-in form asks for a
+/// name only when the code makes a new person. Only a valid, unused code that
+/// has not expired gets an answer; any other code gets the same refusal as
+/// `POST /claim`.
+#[utoipa::path(post, path = "/claim/check", tag = "setup", request_body = ClaimCheckBody,
+    responses((status = 200, body = ClaimCheck), (status = 400, body = ApiError)))]
+async fn claim_check(State(app): S, Json(b): Json<ClaimCheckBody>) -> R<ClaimCheck> {
+    let hash = sha256_hex(&b.code.trim().to_uppercase());
+    let Some(c) = app.spaces.get::<Claim>(DEPLOYMENT, &hash).await? else {
+        return Err(bad("this code is not valid"));
+    };
+    if c.used {
+        return Err(bad("this code was used"));
+    }
+    if c.expires <= now_ms() {
+        return Err(bad(
+            "this code expired: run `ether setup` again for a new one",
+        ));
+    }
+    let kind = match (c.owner, app.deployment().await?.is_some()) {
+        (true, true) => ClaimKind::OwnerSignIn,
+        (true, false) => ClaimKind::NewOwner,
+        (false, _) => ClaimKind::Invite,
+    };
+    Ok(Json(ClaimCheck { kind }))
 }
 
 /// The person that a used claim code stands for. An owner code signs the
@@ -333,6 +391,32 @@ async fn me(State(app): S, Me(p): Me) -> R<MeInfo> {
         spaces,
         oidc_linked,
     }))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct MePatch {
+    pub name: Option<String>,
+    /// An empty string removes the email.
+    pub email: Option<String>,
+}
+
+/// Changes the signed-in person's own name or email.
+#[utoipa::path(patch, path = "/me", tag = "setup", request_body = MePatch,
+    responses((status = 200, body = Person), (status = 400, body = ApiError)))]
+async fn patch_me(State(app): S, Me(mut p): Me, Json(b): Json<MePatch>) -> R<Person> {
+    if let Some(n) = b.name {
+        let n = n.trim();
+        if n.is_empty() {
+            return Err(bad("enter your name"));
+        }
+        p.name = n.into();
+    }
+    if let Some(e) = b.email {
+        let e = e.trim();
+        p.email = (!e.is_empty()).then(|| e.to_string());
+    }
+    app.spaces.put(DEPLOYMENT, &p).await?;
+    Ok(Json(p))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -827,9 +911,38 @@ pub struct NewBackend {
     pub secret: Option<String>,
 }
 
+/// A personal object (a login, a token) belongs to its person: only they see
+/// and change it, an owner included. A shared one has no person.
+fn visible_to(person: Option<&str>, personal_kind: bool, me: &Person) -> bool {
+    match person {
+        Some(x) => x == me.id,
+        None => !personal_kind,
+    }
+}
+
+/// The shared models and the signed-in person's own personal logins. Other
+/// people's personal logins are not listed.
 #[utoipa::path(get, path = "/backends", tag = "models", responses((status = 200, body = Vec<Backend>)))]
-async fn backends(State(app): S, _me: Me) -> R<Vec<Backend>> {
-    Ok(Json(app.spaces.list::<Backend>(DEPLOYMENT, None).await?))
+async fn backends(State(app): S, Me(p): Me) -> R<Vec<Backend>> {
+    let all = app.spaces.list::<Backend>(DEPLOYMENT, None).await?;
+    Ok(Json(
+        all.into_iter()
+            .filter(|b| visible_to(b.person.as_deref(), b.kind.is_personal(), &p))
+            .collect(),
+    ))
+}
+
+/// May the person change or remove the backend: their own personal login,
+/// or (an owner) a shared model. Nobody else's personal login.
+fn may_change_backend(be: &Backend, p: &Person) -> Result<(), Fail> {
+    match be.person.as_deref() {
+        Some(x) if x == p.id => Ok(()),
+        Some(_) => Err(forbidden(
+            "a personal login belongs to its person: only they can change it",
+        )),
+        None if p.owner => Ok(()),
+        None => Err(forbidden("only an owner can change a shared model")),
+    }
 }
 
 /// Adds a model backend. A `pi_login` backend needs a ready Pi login on this
@@ -896,11 +1009,10 @@ async fn delete_backend(
     Path(id): Path<String>,
 ) -> Result<StatusCode, Fail> {
     let be = app.spaces.get::<Backend>(DEPLOYMENT, &id).await?;
-    let mine = be
-        .as_ref()
-        .is_some_and(|b| b.person.as_deref() == Some(p.id.as_str()));
-    if !p.owner && !mine {
-        return Err(forbidden("only an owner can remove a model"));
+    match &be {
+        Some(b) => may_change_backend(b, &p)?,
+        None if !p.owner => return Err(forbidden("only an owner can remove a model")),
+        None => {}
     }
     remove_backend(&app, &id).await?;
     if let Some(person) = be.and_then(|b| b.person) {
@@ -931,8 +1043,8 @@ pub struct BackendPatch {
     pub default_model: Option<String>,
 }
 
-/// Changes a backend: its default model. An owner, or the person of a
-/// personal login.
+/// Changes a backend: its default model. A shared model: an owner. A
+/// personal login: its person only (an owner too cannot).
 #[utoipa::path(patch, path = "/backends/{id}", tag = "models", params(("id" = String, Path)),
     request_body = BackendPatch,
     responses((status = 200, body = Backend), (status = 400, body = ApiError)))]
@@ -947,9 +1059,7 @@ async fn patch_backend(
         .get::<Backend>(DEPLOYMENT, &id)
         .await?
         .ok_or_else(|| not_found("model"))?;
-    if !p.owner && be.person.as_deref() != Some(p.id.as_str()) {
-        return Err(forbidden("only an owner can change a model"));
-    }
+    may_change_backend(&be, &p)?;
     if let Some(m) = b.default_model {
         if !be.models.contains(&m) {
             return Err(bad(format!("{m} is not one of the models of {}", be.name)));
@@ -1082,8 +1192,13 @@ pub struct NewGitConn {
 }
 
 #[utoipa::path(get, path = "/git", tag = "git", responses((status = 200, body = Vec<GitConn>)))]
-async fn git_conns(State(app): S, _me: Me) -> R<Vec<GitConn>> {
-    Ok(Json(app.spaces.list::<GitConn>(DEPLOYMENT, None).await?))
+async fn git_conns(State(app): S, Me(p): Me) -> R<Vec<GitConn>> {
+    let all = app.spaces.list::<GitConn>(DEPLOYMENT, None).await?;
+    Ok(Json(
+        all.into_iter()
+            .filter(|g| visible_to(g.person.as_deref(), false, &p))
+            .collect(),
+    ))
 }
 
 /// Adds a Git host connection: a token, or a GitHub App (owner only). Ether
@@ -1208,7 +1323,22 @@ async fn add_github_app(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn,
 }
 
 #[utoipa::path(delete, path = "/git/{id}", tag = "git", params(("id" = String, Path)), responses((status = 204)))]
-async fn delete_git(State(app): S, Me(_p): Me, Path(id): Path<String>) -> Result<StatusCode, Fail> {
+async fn delete_git(State(app): S, Me(p): Me, Path(id): Path<String>) -> Result<StatusCode, Fail> {
+    let conn = app.spaces.get::<GitConn>(DEPLOYMENT, &id).await?;
+    match conn.as_ref().and_then(|c| c.person.as_deref()) {
+        Some(x) if x == p.id => {}
+        Some(_) => {
+            return Err(forbidden(
+                "a personal token belongs to its person: only they can remove it",
+            ));
+        }
+        None if !p.owner => {
+            return Err(forbidden(
+                "only an owner can remove a shared Git connection",
+            ));
+        }
+        None => {}
+    }
     for kind in ["gitconn", "secret"] {
         app.spaces
             .write(
@@ -2398,8 +2528,9 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(version))
         .routes(routes!(setup_state))
         .routes(routes!(claim))
+        .routes(routes!(claim_check))
         .routes(routes!(sign_out))
-        .routes(routes!(me))
+        .routes(routes!(me, patch_me))
         .routes(routes!(patch_deployment))
         .routes(routes!(invite))
         .routes(routes!(people))
