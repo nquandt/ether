@@ -9,10 +9,19 @@
 // - The API (/api/, /gw/) never goes through this worker's cache. The
 //   read-only copy of the data is the query cache that the app keeps itself,
 //   so an old answer is never shown as a live one.
+// - /version.json (the build id the app checks for a new build) and
+//   /cdn-cgi/ (a sign-in proxy such as Cloudflare Access) are never kept or
+//   answered here either.
+// - A page load that the network answers with a redirect (a sign-in proxy
+//   whose session ran out) gets that redirect as it is, so the browser goes to
+//   the sign-in page; the kept page is only for no answer at all.
+// - A new worker takes over at once (skipWaiting, clients.claim). The app
+//   reloads itself for the new build only after that (src/pwa/updater.ts).
 
 const VERSION = '__VERSION__';
 const SHELL = __SHELL__;
 const CACHE = `ether-shell-${VERSION}`;
+const BYPASS = ['/api/', '/gw/', '/cdn-cgi/', '/version.json'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -37,7 +46,7 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/gw/')) return;
+  if (BYPASS.some((p) => url.pathname.startsWith(p))) return;
 
   if (req.mode === 'navigate') {
     // Network first: a node that answers serves the newest page. No answer,

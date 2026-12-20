@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
 import { ApiError } from '../api/client';
+import { AccessError } from '../pwa/access';
 import {
   banner,
   copyLabel,
@@ -24,6 +25,13 @@ describe('nextReach', () => {
     expect(nextReach('no-connection', { type: 'failed' })).toBe('no-connection');
   });
 
+  it('goes to reauth when a sign-in proxy stops the calls, and back on an answer', () => {
+    expect(nextReach('live', { type: 'access' })).toBe('reauth');
+    expect(nextReach('no-node', { type: 'access' })).toBe('reauth');
+    expect(nextReach('reauth', { type: 'device', online: true })).toBe('reauth');
+    expect(nextReach('reauth', { type: 'answer' })).toBe('live');
+  });
+
   it('waits for an answer after the device is back online', () => {
     expect(nextReach('no-connection', { type: 'device', online: true })).toBe('no-node');
     expect(nextReach('live', { type: 'device', online: true })).toBe('live');
@@ -40,6 +48,10 @@ describe('eventOfError', () => {
     expect(eventOfError(new TypeError('Failed to fetch'))).toEqual({ type: 'failed' });
     expect(eventOfError(new ApiError(502, 'error', 'Bad gateway'))).toEqual({ type: 'failed' });
     expect(eventOfError(new ApiError(503, 'unavailable', 'No leader'))).toEqual({ type: 'failed' });
+  });
+
+  it('tells a sign-in that ran out from no node', () => {
+    expect(eventOfError(new AccessError('ether.example.com'))).toEqual({ type: 'access' });
   });
 
   it('ignores a write that was refused here', () => {
@@ -65,6 +77,16 @@ describe('ReachStore', () => {
     expect(s.get()).toBe('live');
     expect(live).toBe(1);
     expect(changes).toBe(2);
+  });
+
+  it('fetches again and sends the outbox when the sign-in is back', () => {
+    const s = new ReachStore('live');
+    let live = 0;
+    s.onLive = () => live++;
+    s.send({ type: 'access' });
+    expect(s.get()).toBe('reauth');
+    s.send({ type: 'answer' });
+    expect(live).toBe(1);
   });
 });
 
@@ -103,6 +125,12 @@ describe('guarded', () => {
     s.send({ type: 'answer' });
     await expect(write(undefined)).resolves.toBe(1);
   });
+
+  it('says to sign in again while the sign-in ran out', async () => {
+    const s = new ReachStore('reauth');
+    const e = await guarded(() => Promise.resolve(1), s)(undefined).catch((x: unknown) => x);
+    expect((e as Error).message).toMatch(/Sign in again/);
+  });
 });
 
 describe('the copy', () => {
@@ -128,6 +156,8 @@ describe('the copy', () => {
       text: 'No node is on: you see the copy from 14:02. Changes are off; new messages wait here.',
     });
     expect(banner('no-connection', at, now)?.text).toBe('This device is offline: you see the copy from 14:02. Changes are off; new messages wait here.');
+    // A sign-in that ran out is not "offline": it has its own banner.
+    expect(banner('reauth', at, now)).toBeNull();
     expect(banner('no-node', undefined, now)?.text).toBe('No node is on: you see the copy this browser kept. Changes are off; new messages wait here.');
   });
 });

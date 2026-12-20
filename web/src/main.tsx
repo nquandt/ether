@@ -5,6 +5,9 @@ import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client
 import { createSyncStoragePersister } from '@tanstack/query-sync-storage-persister';
 import { RouterProvider } from '@tanstack/react-router';
 import { ApiError, api, call } from './api/client';
+import { AccessError, withoutReauthMark } from './pwa/access';
+import { isBusy, watchTyping } from './pwa/activity';
+import { startUpdater } from './pwa/updater';
 import { keys } from './api/hooks';
 import { outbox } from './lib/outbox';
 import { eventOfError, reach, reachCaches } from './lib/reach';
@@ -22,7 +25,7 @@ const queryClient = new QueryClient({
       gcTime: WEEK,
       staleTime: 5_000,
       // A refusal does not change on a second try; a lost connection may.
-      retry: (n, e) => !(e instanceof ApiError && e.status < 500) && n < 1,
+      retry: (n, e) => !(e instanceof ApiError && e.status < 500) && !(e instanceof AccessError) && n < 1,
     },
   },
 });
@@ -60,10 +63,24 @@ window.addEventListener('storage', (e) => {
 window.addEventListener('online', () => reach.send({ type: 'device', online: true }));
 window.addEventListener('offline', () => reach.send({ type: 'device', online: false }));
 
+// Back from "Sign in again" (pwa/access.ts): take the mark out of the URL.
+// The page is new, so the calls run again and the outbox sends what waits
+// once the shell opens it.
+const clean = withoutReauthMark(window.location.href);
+if (clean !== null) window.history.replaceState(window.history.state, '', clean);
+
 // The service worker keeps the app shell, so the app opens with no node on.
-// It never answers an API call (see public/sw.js).
+// It never answers an API call (see web/sw.js). The updater looks for a new
+// build and reloads into it when nothing would be lost (pwa/updater.ts).
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => void navigator.serviceWorker.register('/sw.js'));
+  const registered = new Promise<ServiceWorkerRegistration | null>((resolve) => {
+    const register = () =>
+      navigator.serviceWorker.register('/sw.js').then(resolve, () => resolve(null));
+    if (document.readyState === 'complete') register();
+    else window.addEventListener('load', register, { once: true });
+  });
+  watchTyping();
+  startUpdater(registered, { isBusy });
 }
 
 // The cache stays in the browser, so a page switch or a reload never starts

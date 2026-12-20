@@ -1,5 +1,6 @@
 import createClient from 'openapi-fetch';
 import type { components, paths } from './schema';
+import { AccessError, accessFetch, probeOnce } from '../pwa/access';
 
 export type S = components['schemas'];
 export type Person = S['Person'];
@@ -36,7 +37,26 @@ export type PairRequest = S['PairRequest'];
 export type PairStart = S['PairStart'];
 export type PairStatus = S['PairStatus'];
 
-export const api = createClient<paths>({ baseUrl: '/api/v1', credentials: 'same-origin' });
+/** One probe at a time: many calls fail together when a sign-in runs out. */
+let probing: ReturnType<typeof probeOnce> | null = null;
+
+// The API calls follow no redirect: a sign-in proxy whose session ran out
+// gives an AccessError, not a lost connection (see pwa/access.ts).
+const fetchApi =
+  typeof window === 'undefined'
+    ? undefined
+    : accessFetch({
+        fetch: (r) => globalThis.fetch(r),
+        origin: window.location.origin,
+        host: window.location.host,
+        online: () => navigator.onLine !== false,
+        probe: () =>
+          (probing ??= probeOnce(window.location.origin).finally(() => {
+            probing = null;
+          })),
+      });
+
+export const api = createClient<paths>({ baseUrl: '/api/v1', credentials: 'same-origin', fetch: fetchApi });
 
 /** An error answer of the API (`{code, message}`), with its HTTP status. */
 export class ApiError extends Error {
@@ -56,6 +76,7 @@ export function isOffline(e: unknown): boolean {
 }
 
 export function errorText(e: unknown): string {
+  if (e instanceof AccessError) return `${e.message} Sign in again.`;
   if (e instanceof ApiError) return e.message;
   if (e instanceof TypeError) return 'Ether did not answer. Is a node on?';
   return e instanceof Error ? e.message : String(e);

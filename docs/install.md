@@ -127,3 +127,5 @@ It refuses while a node runs on the old folder. Stop it first and keep it from s
 With `sudo` on Linux and macOS, `--from-user` with no folder would mean root's folder: give the folder.
 
 A tunnel or proxy (for example cloudflared) that points at the node's address keeps working when `--http` stays the same; it is not part of Ether.
+
+With Cloudflare Access (or another sign-in proxy) in front of the node, the web app and the installed app (PWA) tell an expired Access session from a node that is off: they show "Your sign-in to <host> expired · Sign in again", and Sign in again goes through the Access login and back to the same page. Keep `/version.json` and `/sw.js` behind the same Access application as the app (no bypass rule is needed). A longer Access session duration means fewer sign-ins on a phone. See "The web client with no node on" in `docs/v1-progress.md`.

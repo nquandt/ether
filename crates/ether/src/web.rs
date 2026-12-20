@@ -4,7 +4,8 @@
 //! node is on. For that, `index.html` and `sw.js` are never cached by the
 //! HTTP cache (`no-cache`: the browser asks again each time), and the hashed
 //! files under `/assets/` are cached for good, because a new build gives
-//! them new names.
+//! them new names. `version.json` (the build id that the running app checks
+//! to find a new build) is `no-cache` too.
 
 use std::path::Path;
 
@@ -105,6 +106,7 @@ mod tests {
         std::fs::write(d.join("index.html"), "<!doctype html>").unwrap();
         std::fs::write(d.join("sw.js"), "self.addEventListener('fetch', () => {});").unwrap();
         std::fs::write(d.join("manifest.webmanifest"), "{}").unwrap();
+        std::fs::write(d.join("version.json"), r#"{"build":"b1"}"#).unwrap();
         std::fs::create_dir(d.join("assets")).unwrap();
         std::fs::write(d.join("assets").join("index-abc123.js"), "1").unwrap();
 
@@ -125,6 +127,12 @@ mod tests {
         let manifest = get(d, "/manifest.webmanifest").await;
         assert_eq!(manifest.content_type, "application/manifest+json");
         assert_eq!(manifest.cache, "no-cache");
+
+        // The build id: never kept, or the app would not see a new build.
+        let version = get(d, "/version.json").await;
+        assert_eq!(version.status, StatusCode::OK);
+        assert_eq!(version.content_type, "application/json");
+        assert_eq!(version.cache, "no-cache");
 
         let asset = get(d, "/assets/index-abc123.js").await;
         assert_eq!(asset.content_type, "text/javascript; charset=utf-8");
