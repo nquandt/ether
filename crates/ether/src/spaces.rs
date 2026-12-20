@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ether_lease::{FolderStore, Role};
+use ether_bucket::Bucket;
+use ether_lease::Role;
 use ether_mesh::{AppHandler, CertBody, EndpointId, Mesh};
 use ether_store::SpaceStore;
 use serde::de::DeserializeOwned;
@@ -16,7 +17,7 @@ use tokio::sync::broadcast;
 
 use crate::model::{self, Cmd, Model, Obj, Query};
 
-type Store = SpaceStore<Model, FolderStore>;
+type Store = SpaceStore<Model, Bucket>;
 
 /// A request for a space.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -47,7 +48,7 @@ enum Wire {
 
 pub struct Spaces {
     mesh: Arc<Mesh>,
-    bucket: FolderStore,
+    bucket: Bucket,
     dir: PathBuf,
     led: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Store>>>>,
     pub roles: Mutex<BTreeMap<String, Role>>,
@@ -57,7 +58,7 @@ pub struct Spaces {
 }
 
 impl Spaces {
-    pub fn new(mesh: Arc<Mesh>, bucket: FolderStore, dir: PathBuf) -> Arc<Self> {
+    pub fn new(mesh: Arc<Mesh>, bucket: Bucket, dir: PathBuf) -> Arc<Self> {
         let (changes, _) = broadcast::channel(256);
         Arc::new(Spaces {
             mesh,

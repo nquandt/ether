@@ -14,6 +14,7 @@ A working V1 that runs locally: one or more nodes on this computer, the web clie
 | 2a | Store: SQLite per space on the leader, command log and snapshots shipped to the bucket, restore, fence | Done (PR #7) |
 | 2b | Forwarded writes over iroh to the leader, with the leader's space check | Done (PR #8) |
 | 2c | Node HTTP API (axum) and OpenAPI (utoipa); the node serves the web files | Done (PR #8) |
+| 2d | Bucket and referee adapters: Azure Blob and S3-compatible (S3, R2, B2, MinIO) next to the local folder; `--referee` and `--bucket` on `ether setup` and `ether up` | In review: contract suite on the folder, Azurite and MinIO (CI job `bucket`). Real Azure Blob, S3, R2 and B2 not checked yet |
 | 8a | Web client skeleton: React, TanStack Query and Router, generated client; sign-in and the shell | Done (PR #11) |
 | 8b | UI rows 1–7 on the real API | Done (PR #11), without the parts listed in "Not in V1 yet" |
 | 3 | One run: Pi in a container sandbox, the inference gateway, step commits, a PR on GitHub | Done (PRs #8, #10). Checked with the Echo model in the Docker sandbox and in host mode. `tests/githost.rs` proves the push and the PR against a fake GitHub (CI job `resume`). A PR on github.com not yet |
@@ -35,6 +36,25 @@ Decision 11 asks for the Litestream LTX format "where practical". For V1 the sto
 - A new leader claims the manifest with its higher epoch, then restores: the snapshot, then each segment in order. Only segments that the manifest lists count, so a segment that a fenced leader wrote is ignored.
 
 Why: it needs no WAL capture, it is the same on every OS, and replay is deterministic, so the tests need no timing. The patterns of sqliteless stay: the lease as the one-writer lock, restore before serving, shipping about once a second, and the fence. The cost: a backup is not readable with Litestream tools. LTX can come later as a second backup writer if needed.
+
+## Bucket and referee
+
+The referee (the lease of each space) and the bucket (segments, snapshots and the manifest of each store) are one interface: an object store with conditional writes and a list by prefix (`ObjectStore` in `ether-lease`). The adapters are in `crates/ether-bucket`:
+
+| Location (in `config.json` `referee` and `bucket`, or `--referee` and `--bucket`) | Store |
+| --- | --- |
+| a folder path (the default) | Local disk or a NAS share. One machine only, unless the share supports file locks |
+| `azure+https://<account>.blob.core.windows.net/<container>[/<prefix>]` | Azure Blob |
+| `s3+https://<endpoint>/<bucket>[/<prefix>][?region=<region>]` | S3, R2 (`region=auto`), B2, MinIO (path-style requests) |
+
+The bucket defaults to the referee. Both are a compare-and-swap on the object's ETag: `If-None-Match: *` to create, `If-Match: <ETag>` to change. Azure needs no blob lease for this, and S3 needs no lock table.
+
+Credentials come from the node's environment, never from the repo:
+
+- Azure: a SAS in the URL (a container SAS with read, create, write and list), or `ETHER_AZURE_SAS`, or the account key in `ETHER_AZURE_ACCOUNT_KEY`. Entra (managed identity) is not built yet.
+- S3: `ETHER_S3_ACCESS_KEY_ID` and `ETHER_S3_SECRET_ACCESS_KEY` (or the `AWS_` names); the region from `?region=`, `ETHER_S3_REGION` or `AWS_REGION`, else `us-east-1`. The key needs list access to the bucket, so that a missing object is a 404.
+
+Proof: `crates/ether-bucket/tests/contract.rs` runs one suite on every adapter: conditional writes, list with paging, two writers racing on one version (exactly one wins, five rounds), two nodes racing for the lease (exactly one leads, and again after a release), a fenced leader's manifest write refused, and a later leader restoring only the segments that the manifest lists. The folder always runs. Azurite and MinIO run when `ETHER_TEST_AZURITE`, `ETHER_TEST_AZURITE_SAS` and `ETHER_TEST_S3` point at them, as in the CI job `bucket`.
 
 ## Run it locally
 
@@ -62,4 +82,4 @@ From the locked boards, the web client does not have these yet: GitHub App conne
 
 - A model credential for real runs: an API key (Anthropic, OpenAI or an OpenAI-compatible endpoint) added in Settings, or `pi auth login <provider>` on the node for a personal Pi login.
 
-Local first: the bucket and the referee are local folders. Azure Blob, a domain or Cloudflare come only when a slice needs them.
+Local first: the bucket and the referee are local folders by default. Azure Blob and S3-compatible stores are adapters (see "Bucket and referee"); a domain or Cloudflare come only when a slice needs them.

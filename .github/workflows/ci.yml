@@ -58,3 +58,67 @@ jobs:
       - run: cargo test --locked -p ether --test githost
         env:
           ETHER_TEST_PI: "1"
+
+  bucket:
+    # The bucket and referee contract (crates/ether-bucket/tests/contract.rs)
+    # against Azurite (Azure Blob) and MinIO (S3). Credentials are random per
+    # run. MinIO no longer publishes binaries or images, so the job builds a
+    # pinned release from source and caches it.
+    runs-on: ubuntu-latest
+    env:
+      MINIO_TAG: RELEASE.2025-10-15T17-29-55Z
+      AZURITE_IMAGE: mcr.microsoft.com/azure-storage/azurite:3.38.0
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - id: minio
+        uses: actions/cache@v4
+        with:
+          path: ~/minio-bin
+          key: minio-${{ env.MINIO_TAG }}
+      - if: steps.minio.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - if: steps.minio.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"
+          cd "$RUNNER_TEMP/minio-src"
+          CGO_ENABLED=0 go build -trimpath -o "$HOME/minio-bin/minio" .
+      - name: Start Azurite and MinIO
+        run: |
+          key=$(openssl rand -base64 32)
+          pw=$(openssl rand -hex 16)
+          echo "::add-mask::$key"
+          echo "::add-mask::$pw"
+          docker run -d --name azurite -p 127.0.0.1:10000:10000 \
+            -e "AZURITE_ACCOUNTS=ethertest:$key" "$AZURITE_IMAGE" \
+            azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck
+          MINIO_ROOT_USER=ethertest MINIO_ROOT_PASSWORD="$pw" \
+            nohup "$HOME/minio-bin/minio" server "$RUNNER_TEMP/minio-data" \
+            --address 127.0.0.1:9000 > "$RUNNER_TEMP/minio.log" 2>&1 &
+          # Wait for both to answer before the tests start.
+          curl -sf -o /dev/null --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:9000/minio/health/live
+          curl -s -o /dev/null --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:10000/
+          conn="DefaultEndpointsProtocol=http;AccountName=ethertest;AccountKey=$key;BlobEndpoint=http://127.0.0.1:10000/ethertest;"
+          az storage container create --connection-string "$conn" -n ether-test -o none
+          sas=$(az storage container generate-sas --account-name ethertest --account-key "$key" \
+            -n ether-test --permissions rcwl --expiry 2099-01-01T00:00Z -o tsv)
+          echo "::add-mask::$sas"
+          {
+            echo "ETHER_AZURE_ACCOUNT_KEY=$key"
+            echo "ETHER_S3_SECRET_ACCESS_KEY=$pw"
+            echo "ETHER_TEST_AZURITE_SAS=azure+http://127.0.0.1:10000/ethertest/ether-test?$sas"
+          } >> "$GITHUB_ENV"
+      - run: cargo test --locked -p ether-bucket --test contract -- --nocapture
+        env:
+          ETHER_TEST_AZURITE: azure+http://127.0.0.1:10000/ethertest/ether-test
+          ETHER_TEST_S3: s3+http://127.0.0.1:9000/ether-test
+          ETHER_S3_ACCESS_KEY_ID: ethertest
+          ETHER_TEST_BUCKETS_REQUIRED: "1"
+      - if: failure()
+        run: |
+          docker logs azurite | tail -50
+          tail -50 "$RUNNER_TEMP/minio.log"

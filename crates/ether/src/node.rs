@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ether_lease::{Elector, ElectorConfig, FolderStore, Role, SystemClock};
+use ether_bucket::Bucket;
+use ether_lease::{Elector, ElectorConfig, Role, SystemClock};
 use ether_mesh::{Mesh, MeshConfig, Network, Ticket};
 use ether_trust::{Membership, Removal, Wall};
 use tokio::sync::watch;
@@ -32,7 +33,7 @@ struct Inner {
     app: Arc<App>,
     leased: Mutex<BTreeSet<String>>,
     leases: Mutex<Vec<JoinHandle<()>>>,
-    referee: PathBuf,
+    referee: Bucket,
     elector: ElectorConfig,
     stopped: watch::Receiver<bool>,
 }
@@ -76,7 +77,8 @@ impl Node {
             )
             .into());
         }
-        let bucket = FolderStore::new(cfg.bucket.clone().unwrap_or(cfg.referee.clone()))?;
+        let bucket = cfg.bucket().open()?;
+        let referee = cfg.referee.open()?;
         let spaces = Spaces::new(mesh.clone(), bucket, dir.join("spaces"));
         mesh.set_app(Arc::new(Forwarded(spaces.clone())));
 
@@ -111,7 +113,7 @@ impl Node {
             app: app.clone(),
             leased: Mutex::new(BTreeSet::new()),
             leases: Mutex::new(Vec::new()),
-            referee: cfg.referee.clone(),
+            referee,
             elector: ElectorConfig {
                 ttl: Duration::from_millis(cfg.space_lease_ms),
                 grace: Duration::from_millis(cfg.space_lease_ms / 5),
@@ -300,7 +302,7 @@ impl Inner {
         if !self.leased.lock().expect("lock").insert(space.clone()) {
             return Ok(());
         }
-        let store = FolderStore::new(self.referee.clone())?;
+        let store = self.referee.clone();
         let ecfg = self.elector.clone();
         let every = ecfg.ttl / 3;
         let key = format!("spaces/{space}/lease");
