@@ -352,6 +352,19 @@ fn err(e: impl fmt::Display) -> StoreError {
     StoreError::Io(io::Error::other(e.to_string()))
 }
 
+/// An HTTP error with its causes, so a log says why a request failed (a
+/// reset, a closed connection, a timeout) and not only which URL.
+fn http_err(e: reqwest::Error) -> StoreError {
+    let mut msg = e.to_string();
+    let mut cause = std::error::Error::source(&e);
+    while let Some(c) = cause {
+        msg.push_str(": ");
+        msg.push_str(&c.to_string());
+        cause = c.source();
+    }
+    err(msg)
+}
+
 fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg.to_string())
 }

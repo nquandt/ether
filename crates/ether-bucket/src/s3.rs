@@ -16,7 +16,7 @@ use reqwest::{Method, StatusCode, Url};
 use time::OffsetDateTime;
 
 use crate::sign::{amz_date, enc, hmac, sha256_hex, tags};
-use crate::{check_key, err, http_client};
+use crate::{check_key, err, http_client, http_err};
 
 #[derive(Clone)]
 pub struct S3Credentials {
@@ -230,6 +230,13 @@ impl S3 {
         if method == Method::PUT {
             req = req.header("content-length", body.len());
         }
+        if signed.contains_key("if-match") || signed.contains_key("if-none-match") {
+            // A conditional write goes on a connection of its own. MinIO
+            // ends the connection after a 412 without a `Connection: close`
+            // in the answer, so a request that reused it next failed with a
+            // reset. Not signed: it is a hop-by-hop header.
+            req = req.header(reqwest::header::CONNECTION, "close");
+        }
         for (k, v) in signed {
             // reqwest sets Host from the URL.
             if k != "host" {
@@ -240,7 +247,7 @@ impl S3 {
             .body(body)
             .send()
             .await
-            .map_err(err)
+            .map_err(http_err)
     }
 }
 
