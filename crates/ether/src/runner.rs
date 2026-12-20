@@ -269,13 +269,7 @@ pub async fn start_run(
             )
             .await?;
         if !diff.is_null() {
-            put_diff(
-                app,
-                space,
-                &run.id,
-                diff["text"].as_str().unwrap_or_default(),
-            )
-            .await?;
+            put_diff(app, space, &run.id, diff).await?;
         }
     }
     app.spaces
@@ -288,7 +282,10 @@ pub async fn start_run(
     Ok(run)
 }
 
-async fn put_diff(app: &App, space: &str, run: &str, text: &str) -> Res<()> {
+/// The diff object of a run: `text` is the whole change against the base
+/// (for people); `restore` is the change against `start`, the commit that
+/// the run started from (for a resume).
+async fn put_diff(app: &App, space: &str, run: &str, data: Value) -> Res<()> {
     app.spaces
         .write(
             space,
@@ -297,7 +294,7 @@ async fn put_diff(app: &App, space: &str, run: &str, text: &str) -> Res<()> {
                 id: run.into(),
                 parent: None,
                 sort: 0,
-                data: json!({"text": text}),
+                data,
             },
         )
         .await
@@ -989,6 +986,8 @@ impl Job {
                 .trim()
                 .to_string();
             std::fs::write(self.work.join("base"), &base_sha).map_err(|e| e.to_string())?;
+            let start = git(&ws, &["rev-parse", "HEAD"]).await?.trim().to_string();
+            std::fs::write(self.work.join("start"), &start).map_err(|e| e.to_string())?;
             let diff = app
                 .spaces
                 .query(
@@ -1000,12 +999,13 @@ impl Job {
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-            if let Some(text) = diff["text"].as_str().filter(|t| !t.is_empty()) {
-                // The diff is against the base; on a pushed branch, the part
-                // that is pushed is there already.
+            // The saved change goes back on top only when the branch is
+            // where the run started; else it is pushed already.
+            if let Some(text) = diff["restore"].as_str().filter(|t| !t.is_empty())
+                && diff["start"].as_str() == Some(start.as_str())
+            {
                 std::fs::write(self.work.join("saved.diff"), text).map_err(|e| e.to_string())?;
                 let p = self.work.join("saved.diff").to_string_lossy().into_owned();
-                git(&ws, &["reset", "-q", "--hard", &base_sha]).await?;
                 git(&ws, &["apply", "--index", "--whitespace=nowarn", &p]).await?;
             }
             self.run.base = Some(base);
@@ -1063,11 +1063,12 @@ impl Job {
             instructions: self.instructions(),
             session,
         };
+        let has_session = spec.session.is_some();
         let mut pi = Pi::start(&spec)
             .await
             .map_err(|e| format!("the sandbox did not start: {e}"))?;
         let res = self
-            .drive(&mut pi, &ws, resumed && !fresh_from_prev, lost)
+            .drive(&mut pi, &ws, resumed && !fresh_from_prev, has_session, lost)
             .await;
         let session = pi.session();
         pi.stop().await;
@@ -1111,27 +1112,36 @@ impl Job {
     }
 
     /// The prompt: the person's messages that this run did not see yet.
-    async fn prompt(&mut self, resumed: bool) -> Result<String, String> {
+    /// The prompt. With a saved Pi session: the messages that the session
+    /// did not see yet. With no session (a first run, or a retry before the
+    /// first commit): the whole thread.
+    async fn prompt(&mut self, resumed: bool, has_session: bool) -> Result<String, String> {
         let msgs = self
             .app()
             .spaces
             .list::<Message>(&self.space, Some(&self.run.thread))
             .await
             .map_err(|e| e.to_string())?;
-        let new: Vec<&Message> = msgs
-            .iter()
-            .filter(|m| m.created > self.run.seen_message && m.author != AuthorKind::Agent)
-            .collect();
         let last = msgs.last().map(|m| m.created).unwrap_or(0);
+        let seen = if has_session {
+            self.run.seen_message
+        } else {
+            0
+        };
         self.run.seen_message = last;
+        let new: Vec<String> = msgs
+            .iter()
+            .filter(|m| m.created > seen)
+            .filter(|m| !(has_session && m.author == AuthorKind::Agent))
+            .map(|m| match m.author {
+                AuthorKind::Agent if !has_session => format!("(Your earlier answer) {}", m.body),
+                _ => m.body.clone(),
+            })
+            .collect();
         if resumed && new.is_empty() {
             return Ok("Ether moved this run to another node after a stop. Your files are as you left them. Continue the task from where you stopped.".into());
         }
-        Ok(new
-            .iter()
-            .map(|m| m.body.clone())
-            .collect::<Vec<_>>()
-            .join("\n\n"))
+        Ok(new.join("\n\n"))
     }
 
     async fn drive(
@@ -1139,9 +1149,10 @@ impl Job {
         pi: &mut Pi,
         ws: &Path,
         resumed: bool,
+        has_session: bool,
         lost: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<End, String> {
-        let prompt = self.prompt(resumed).await?;
+        let prompt = self.prompt(resumed, has_session).await?;
         let seen = self.run.seen_message;
         self.commit(
             None,
@@ -1166,7 +1177,9 @@ impl Job {
                 }
                 ev = pi.next() => {
                     let Some(ev) = ev else {
-                        return Err("the harness stopped".into());
+                        // Let the stderr reader take in the last lines.
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        return Err(pi.exit_reason());
                     };
                     match ev["type"].as_str().unwrap_or_default() {
                         "response" if ev["success"] == false => {
@@ -1443,7 +1456,7 @@ impl Job {
             && self.run.repo.is_some()
             && let Ok((diff, changes)) = self.diff(ws).await
         {
-            put_diff(self.app(), &self.space, &self.run.id, &diff)
+            put_diff(self.app(), &self.space, &self.run.id, diff)
                 .await
                 .map_err(|e| e.to_string())?;
             patch["changes"] = json!(changes);
@@ -1521,12 +1534,16 @@ impl Job {
         Ok(())
     }
 
-    /// The working tree against the base, with new files.
-    async fn diff(&self, ws: &Path) -> Result<(String, Changes), String> {
+    /// The working tree against the base and against the start, with new
+    /// files, as a diff object.
+    async fn diff(&self, ws: &Path) -> Result<(Value, Changes), String> {
         let base = std::fs::read_to_string(self.work.join("base")).map_err(|e| e.to_string())?;
         let base = base.trim();
+        let start = std::fs::read_to_string(self.work.join("start")).map_err(|e| e.to_string())?;
+        let start = start.trim();
         git(ws, &["add", "-A"]).await?;
         let text = git(ws, &["diff", "--cached", "--binary", base]).await?;
+        let restore = git(ws, &["diff", "--cached", "--binary", start]).await?;
         let stat = git(ws, &["diff", "--cached", "--numstat", base]).await?;
         let mut ch = Changes::default();
         for l in stat.lines() {
@@ -1542,7 +1559,10 @@ impl Job {
                 deletions: d,
             });
         }
-        Ok((text, ch))
+        Ok((
+            json!({"text": text, "restore": restore, "start": start}),
+            ch,
+        ))
     }
 
     /// Commits the changes, pushes the branch and opens the PR. Each part
@@ -1552,7 +1572,7 @@ impl Job {
         let branch = self.run.branch.clone().unwrap_or_default();
         let base = self.run.base.clone().unwrap_or_else(|| "main".into());
         let (diff, changes) = self.diff(ws).await?;
-        if diff.trim().is_empty() && self.run.pr.is_none() {
+        if diff["text"].as_str().unwrap_or_default().trim().is_empty() && self.run.pr.is_none() {
             return Ok(());
         }
         let (url, header) = g.auth(&repo);

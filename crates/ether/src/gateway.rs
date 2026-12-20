@@ -172,7 +172,8 @@ fn echo(body: &[u8]) -> Response {
             .map(|m| text_of(&m["content"]))
             .next()
             .unwrap_or_default();
-        let mut content = format!("# Notes from Ether\n\nTask: {first_line}\n");
+        let rounds = msgs.iter().filter(|m| m["role"] == "user").count();
+        let mut content = format!("# Notes from Ether\n\nTask: {first_line}\n\nRound {rounds}.\n");
         if asked {
             content.push_str(&format!("\nAnswer from the person: {answer}\n"));
         }
