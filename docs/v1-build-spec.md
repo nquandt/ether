@@ -6,7 +6,9 @@ This file records the decisions that the first code needs. The owner made them o
 
 ## What V1 is
 
-V1 is "a team agent ships PRs" on **one or more nodes**. A work item goes to an agent. The agent opens a PR. CI results and review comments go back to the same run. People review and merge in the Git host. Ether never merges.
+V1 is "a team agent ships PRs" on **one or more nodes**, plus **the personal space**. A work item goes to an agent. The agent opens a PR. CI results and review comments go back to the same run. People review and merge in the Git host. Ether never merges.
+
+The personal space is in V1 (owner, 2026-12-19). It was V2 before. Each person has a private space for quick chats that go to history, with the Assistant, which always acts on behalf of the person.
 
 Multi-node support is in V1 from the start (owner, 2026-12-19). It was V3 before. The consequence: the leader lease, the session lease with its epoch fence, and resume at the exact step are V1 work, and the first proof test is a node that stops in the middle of a run.
 
@@ -21,6 +23,7 @@ Multi-node support is in V1 from the start (owner, 2026-12-19). It was V3 before
 | 5 | Durability | Full: commit every loop step, and resume on another node at the exact step. A returning node is fenced and drops its extra step. |
 | 6 | Nodes | Multi-node from the start. One node type; sandbox capacity is the only setting. |
 | 7 | Rust parts | `tokio`, `axum` for HTTP, `rusqlite` for SQLite, `iroh` for links. |
+| 8 | Personal space | In V1, with the Assistant. |
 
 ## V1 scope
 
@@ -34,17 +37,18 @@ Multi-node support is in V1 from the start (owner, 2026-12-19). It was V3 before
 - Planned handover (shutdown, update, laptop sleep): commit, release, move in a second or two. A crash waits for the lease to expire.
 - Placement by free sandbox capacity. Labels (`region`, `arch`, `os`) as data, used by the scheduler if a project asks for them.
 - Sandboxes: Linux containers on the node (Docker or another OCI runtime). Credentials stay outside the sandbox, behind the egress layer.
-- The inference layer with the fixed front shapes. Backends: an API key or an endpoint. Personal logins are V2, with the personal space.
+- The inference layer with the fixed front shapes. Backends: an API key, an endpoint, and personal logins (one person's own sessions only, never agents).
 - Teams, projects, agents, personas and callers as data, with the access rules in [decisions.md](decisions.md).
 - The Git host loop on GitHub and Azure DevOps: work items, branches, PRs, checks and review comments.
 - The web client (PWA) with UI v1, rows 1–7, desktop and phone.
 - Per-agent kill switch and budgets (warn at 80%, stop at 100%).
+- The personal space: private threads, the Assistant (always on behalf of the person: their spend, their PRs), personal model logins.
+- Shared nodes that you opt in to can lead and serve your personal space, so your personal work continues when your laptop closes.
 
 **Not in V1:**
 
-- The personal space, the Assistant, quick chat and personal model logins (V2).
 - Plugins (V2).
-- Shared nodes that lead a personal space (V2, with the personal space).
+- Quick chat (row 8 is a proposal; not decided).
 - A session network that spreads a Compose stack over nodes. In V1 the Docker broker places all containers of a session on the session's node.
 - Teams, Slack and email channels. The web client is the only channel in V1.
 - Cloud sandbox pools (ACA sessions). In V1 a cloud replica is a node with its own capacity.
@@ -60,7 +64,7 @@ Each outside thing sits behind a small Ether interface. V1 builds these adapters
 | Harness | Pi (Pi RPC) | OMP, then the bench result |
 | Sandbox driver | Local OCI runtime | Docker Sandboxes, ACA sessions |
 | Store and referee | Local folder, Azure Blob, S3-compatible | |
-| Inference backend | API key, endpoint (Foundry, AI gateways, LiteLLM, OpenRouter, Bedrock), pass-through | Personal logins (V2) |
+| Inference backend | API key, endpoint (Foundry, AI gateways, LiteLLM, OpenRouter, Bedrock), pass-through, personal logins | |
 
 ## Build order inside V1
 
@@ -71,9 +75,10 @@ Each step ends with a test that proves it. The tests are deterministic: a contro
 3. **One run.** One agent, one repo, one work item. Pi in a sandbox, inference through the gateway, a step commit after each call. Proof: the run opens a PR on GitHub.
 4. **The loop.** CI results and review comments go back to the same run, and the agent pushes fixes. Proof: a failed check produces a new commit on the same PR.
 5. **Resume.** Proof: stop the node in the middle of a run. The other node resumes at the last committed step and opens the same PR. The old node comes back, its commit is refused, and it stops its sandbox.
-6. **Azure DevOps.** The same loop through the Azure DevOps adapter. Proof: steps 3–5 pass on Azure DevOps.
-7. **Web client.** UI v1 rows 1–7 on the real API. The first-run and failure screens get a design pass before this step.
-8. **Identity on Entra.** The Entra Agent ID adapter behind the identity interface, on the owner's tenant.
+6. **Personal space.** A private thread with the Assistant on the person's own login and Git access. Proof: the Assistant opens a PR as the person; a shared node that the person opted in to resumes the thread when the person's node stops; a node that the person did not opt in to cannot read the space.
+7. **Azure DevOps.** The same loop through the Azure DevOps adapter. Proof: steps 3–5 pass on Azure DevOps.
+8. **Web client.** UI v1 rows 1–7 on the real API. The first-run and failure screens get a design pass before this step.
+9. **Identity on Entra.** The Entra Agent ID adapter behind the identity interface, on the owner's tenant.
 
 ## Drafts to confirm
 
@@ -85,4 +90,4 @@ Each step ends with a test that proves it. The tests are deterministic: a contro
 
 - Store engine in Azure: sqliteless or embedded (V1 uses embedded SQLite).
 - Quick chat and sidebar shortcuts (V2 and polish).
-- Round 4 UI items. First run and failure screens are needed before build step 7.
+- Round 4 UI items. First run and failure screens are needed before build step 8.

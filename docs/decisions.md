@@ -60,7 +60,8 @@ This file lists the owner's decisions up to 2026-12-19. The architecture page gi
 
 - V1: "a team agent ships PRs" on one or more nodes. Work item → agent → PR → CI and review comments back to the same run → people review and merge in the Git host. Ether never merges.
 - Multi-node support is in V1 from the start (2026-12-19). It was V3 after the review.
-- V2: personal space and plugins v1.
+- The personal space, with the Assistant and personal model logins, is in V1 (2026-12-19). It was V2.
+- V2: plugins v1.
 - In work organizations, the tracker (GitHub or Azure DevOps) is the source of truth.
 
 ## V1 build (2026-12-19)
