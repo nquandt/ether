@@ -495,6 +495,10 @@ pub struct InboxItem {
     pub project: Option<String>,
     pub thread: Option<String>,
     pub run: Option<String>,
+    /// The agent it is about: the agent of a budget item, or the agent that
+    /// the run acts as. None for older items and for runs of a person.
+    #[serde(default)]
+    pub agent: Option<String>,
     /// The person it is for; none means every member.
     pub person: Option<String>,
     pub title: String,

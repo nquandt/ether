@@ -1517,6 +1517,7 @@ impl Job {
             project: self.run.project.clone(),
             thread: Some(self.run.thread.clone()),
             run: Some(self.run.id.clone()),
+            agent: agent_of(&self.run),
             person: thread.as_ref().map(|t| t.created_by.clone()),
             title: text,
             body: format!(
@@ -1715,6 +1716,7 @@ impl Job {
                     project: self.run.project.clone(),
                     thread: Some(t.id.clone()),
                     run: Some(self.run.id.clone()),
+                    agent: agent_of(&self.run),
                     person: Some(t.created_by.clone()),
                     title: format!("Review PR #{}: {}", pr.number, pr.title),
                     body: format!(
@@ -1807,6 +1809,7 @@ impl Job {
                     project: self.run.project.clone(),
                     thread: Some(self.run.thread.clone()),
                     run: Some(self.run.id.clone()),
+                    agent: agent_of(&self.run),
                     person: thread.as_ref().map(|t| t.created_by.clone()),
                     title: format!(
                         "{} stopped: {}",
@@ -1836,6 +1839,14 @@ async fn title_of_run(app: &App, space: &str, thread: &str) -> String {
         .unwrap_or_else(|| "task".into())
 }
 
+/// The agent that a run acts as, if any.
+fn agent_of(run: &Run) -> Option<String> {
+    match &run.acts_as {
+        ActsAs::Agent { agent } => Some(agent.clone()),
+        ActsAs::Owner { .. } => None,
+    }
+}
+
 fn budget_item(a: &Agent, pct: u32, run: &Run) -> InboxItem {
     let (title, body) = if pct >= 100 {
         (
@@ -1859,6 +1870,7 @@ fn budget_item(a: &Agent, pct: u32, run: &Run) -> InboxItem {
         project: run.project.clone(),
         thread: Some(run.thread.clone()),
         run: Some(run.id.clone()),
+        agent: Some(a.id.clone()),
         person: None,
         title,
         body,

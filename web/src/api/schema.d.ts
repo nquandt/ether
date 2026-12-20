@@ -679,6 +679,11 @@ export interface components {
             snooze_until?: number | null;
         };
         InboxItem: {
+            /**
+             * @description The agent it is about: the agent of a budget item, or the agent that
+             *     the run acts as. None for older items and for runs of a person.
+             */
+            agent?: string | null;
             answer?: string | null;
             body: string;
             /** Format: int64 */

@@ -1661,6 +1661,13 @@
           "created"
         ],
         "properties": {
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The agent it is about: the agent of a budget item, or the agent that\nthe run acts as. None for older items and for runs of a person."
+          },
           "answer": {
             "type": [
               "string",
