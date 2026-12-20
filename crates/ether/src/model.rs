@@ -104,6 +104,32 @@ pub enum Cmd {
         agent: String,
         cents: i64,
     },
+    /// A patch that also sets the parent. Refused if the object is gone, so
+    /// a renewal never brings back a session that was signed out.
+    Touch {
+        kind: String,
+        id: String,
+        parent: Option<String>,
+        patch: Value,
+    },
+    /// An approver approves or denies a pairing request. Refused unless it
+    /// is pending at `now` and `code` is its code. Approval records the
+    /// approver as the person to sign in.
+    DecidePairing {
+        id: String,
+        person: String,
+        approve: bool,
+        code: String,
+        now: u64,
+    },
+    /// The requester picks up an approved pairing: refused unless the
+    /// secret matches and it is approved, unused and not expired. Marks it
+    /// used and returns it.
+    UsePairing {
+        id: String,
+        secret_hash: String,
+        now: u64,
+    },
 }
 
 /// What a write returns: for `RunTake`, the new lease epoch.
@@ -348,6 +374,73 @@ fn apply(tx: &Transaction<'_>, cmd: &Cmd) -> Result<Out, Refuse> {
             merge(&mut a, &serde_json::json!({"spent_cents": spent}));
             set_data(tx, "agent", agent, &a)?;
             return Ok(Value::from(spent));
+        }
+        Cmd::Touch {
+            kind,
+            id,
+            parent,
+            patch,
+        } => {
+            let Some(mut data) = get_raw(tx, kind, id)? else {
+                return refuse(format!("no {kind} {id}"));
+            };
+            merge(&mut data, patch);
+            tx.execute(
+                "UPDATE obj SET data = ?3, parent = ?4 WHERE kind = ?1 AND id = ?2",
+                params![kind, id, data.to_string(), parent],
+            )?;
+        }
+        Cmd::DecidePairing {
+            id,
+            person,
+            approve,
+            code,
+            now,
+        } => {
+            let Some(mut p) = get_raw(tx, "pairing", id)? else {
+                return refuse("this sign-in request is gone");
+            };
+            if p["state"].as_str() != Some("pending") {
+                return refuse("this sign-in request was already answered");
+            }
+            if p["expires"].as_u64().unwrap_or(0) <= *now {
+                return refuse("this sign-in request expired");
+            }
+            if p["code"].as_str() != Some(code.as_str()) {
+                return refuse("the code does not match this sign-in request");
+            }
+            let patch = if *approve {
+                serde_json::json!({"state": "approved", "person": person})
+            } else {
+                serde_json::json!({"state": "denied"})
+            };
+            merge(&mut p, &patch);
+            set_data(tx, "pairing", id, &p)?;
+            return Ok(p);
+        }
+        Cmd::UsePairing {
+            id,
+            secret_hash,
+            now,
+        } => {
+            let Some(mut p) = get_raw(tx, "pairing", id)? else {
+                return refuse("this sign-in request is gone: start again");
+            };
+            if p["secret_hash"].as_str() != Some(secret_hash.as_str()) {
+                return refuse("this sign-in request belongs to another browser");
+            }
+            if p["used"].as_bool() == Some(true) {
+                return refuse("this sign-in request was used: start again");
+            }
+            if p["expires"].as_u64().unwrap_or(0) <= *now {
+                return refuse("this sign-in request expired: start again");
+            }
+            if p["state"].as_str() != Some("approved") {
+                return refuse("this sign-in request is not approved");
+            }
+            merge(&mut p, &serde_json::json!({"used": true}));
+            set_data(tx, "pairing", id, &p)?;
+            return Ok(p);
         }
     }
     Ok(Value::Null)

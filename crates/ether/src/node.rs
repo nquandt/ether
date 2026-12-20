@@ -109,6 +109,7 @@ impl Node {
             running: Default::default(),
             git_hosts: cfg.git_hosts.clone(),
             copilot: crate::copilot::Copilot::new(cfg.copilot_hosts.clone()),
+            clock: crate::app::wall_clock(),
         });
 
         let (stop, stopped) = watch::channel(false);
@@ -392,7 +393,12 @@ impl Inner {
                 },
             },
             LocalRequest::Claim => match self.app.new_claim(true).await {
-                Ok((code, link)) => LocalResponse::Claim { code, link },
+                Ok((code, link)) => LocalResponse::Claim {
+                    // After the first claim the code signs the owner in.
+                    sign_in: matches!(self.app.deployment().await, Ok(Some(_))),
+                    code,
+                    link,
+                },
                 Err(e) => LocalResponse::Error(e.to_string()),
             },
             LocalRequest::Remove(text) => match text.parse::<Removal>() {

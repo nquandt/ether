@@ -85,7 +85,11 @@ createRoot(document.getElementById('root')!).render(
             q.queryKey[0] !== 'repos' &&
             q.queryKey[0] !== 'copilot-sign-in' &&
             // A claim code is a one-time secret: never kept.
-            q.queryKey[0] !== 'claim-check',
+            q.queryKey[0] !== 'claim-check' &&
+            // Pairing requests live 10 minutes: never kept.
+            q.queryKey[0] !== 'pair-start' &&
+            q.queryKey[0] !== 'pairings' &&
+            q.queryKey[0] !== 'pairing',
         },
       }}
     >

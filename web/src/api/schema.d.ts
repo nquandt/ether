@@ -207,7 +207,8 @@ export interface paths {
         };
         /**
          * Server-sent events: one `change` event when a space that the person sees
-         *     changes. The client then fetches again.
+         *     changes. The client then fetches again. A `pairing` event says that the
+         *     pairing requests changed (see `GET /pairings`).
          */
         get: operations["events"];
         put?: never;
@@ -320,6 +321,64 @@ export interface paths {
         patch: operations["patch_me"];
         trace?: never;
     };
+    "/me/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The devices where the signed-in person is signed in, newest first. Only
+         *     the person's own: an owner too never sees another person's devices.
+         */
+        get: operations["devices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/devices/sign-out-others": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Signs the person out on every device but this one. */
+        post: operations["sign_out_others"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/devices/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Signs one of the person's own devices out. This device too: then the
+         *     cookie goes.
+         */
+        delete: operations["sign_out_device"];
+        options?: never;
+        head?: never;
+        /** Names one of the person's own devices. */
+        patch: operations["name_device"];
+        trace?: never;
+    };
     "/nodes": {
         parameters: {
             query?: never;
@@ -395,6 +454,92 @@ export interface paths {
         get: operations["oidc_start"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A new device asks to be signed in by a signed-in one. It gets a short
+         *     code and the request ID for the QR link; its secret goes into an
+         *     HttpOnly cookie. A new request from the same browser replaces the old
+         *     one. At most 20 requests wait at one time (429 after that).
+         */
+        post: operations["pair_start"];
+        /** The new device stops waiting: its request goes. */
+        delete: operations["pair_cancel"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pair/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The new device asks how its request is. When it is approved, this answer
+         *     signs the browser in (the session cookie) and uses the request. Only the
+         *     browser with the request's secret cookie gets the session. With `wait`,
+         *     the node answers when the request changes, or after `wait` seconds.
+         */
+        post: operations["pair_status"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pairings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The pairing requests that wait for an answer, newest first. Every
+         *     signed-in person sees them: approval signs the device in as the approver.
+         */
+        get: operations["pairings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/pairings/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One pairing request: the page that the QR link opens. */
+        get: operations["get_pairing"];
+        put?: never;
+        /**
+         * Approves or denies a pairing request. Approval signs the new device in
+         *     as the signed-in person, and nobody else: the body names no person.
+         */
+        post: operations["answer_pairing"];
         delete?: never;
         options?: never;
         head?: never;
@@ -796,7 +941,10 @@ export interface components {
             stopped?: boolean | null;
         };
         ApiError: {
-            /** @description `refused`, `unavailable`, `not_found`, `unauthorized` or `forbidden`. */
+            /**
+             * @description `refused`, `unavailable`, `not_found`, `unauthorized`, `forbidden` or
+             *     `too_many`.
+             */
             code: string;
             message: string;
         };
@@ -905,6 +1053,35 @@ export interface components {
             checklist_done?: boolean | null;
             mode?: components["schemas"]["Mode"] | null;
             name?: string | null;
+        };
+        /**
+         * @description A device where the person is signed in: one session. The ID is not the
+         *     cookie: it cannot sign anyone in.
+         */
+        Device: {
+            /** Format: int64 */
+            created: number;
+            /**
+             * Format: int64
+             * @description The session ends then, unless the device is used before.
+             */
+            expires: number;
+            id: string;
+            /** @description From the user agent at sign-in: "Chrome on Windows". */
+            label: string;
+            /**
+             * Format: int64
+             * @description The last renewal: the device was used then or within a day after.
+             */
+            last_used: number;
+            /** @description A name that the person gave it. */
+            name?: string | null;
+            /** @description The device of this request. */
+            this_device: boolean;
+        };
+        DevicePatch: {
+            /** @description A name for the device; empty removes it. */
+            name: string;
         };
         /** @description The code of a new device sign-in. */
         DeviceSignIn: {
@@ -1222,6 +1399,47 @@ export interface components {
             /** @description The name on the sign-in button, for example `Google`. */
             name: string;
         };
+        PairAnswer: {
+            approve: boolean;
+            /** @description The code that the approver saw: it must be the request's code. */
+            code: string;
+        };
+        /** @enum {string} */
+        PairOutcome: "pending" | "signed_in" | "denied" | "expired";
+        /** @description A pairing request as signed-in people see it: never its secret. */
+        PairRequest: {
+            /** @description The signed-in person approved it. */
+            approved_by_you: boolean;
+            code: string;
+            /** Format: int64 */
+            created: number;
+            /** @description It expired before anyone answered. */
+            expired: boolean;
+            /** Format: int64 */
+            expires: number;
+            id: string;
+            label: string;
+            state: components["schemas"]["PairState"];
+        };
+        PairStart: {
+            /** @description The code to compare on both devices, `K7F-29Q`. */
+            code: string;
+            /** Format: int64 */
+            expires: number;
+            /** @description The request ID, for the approval link `/pair/<id>`. */
+            id: string;
+            /** @description This device, as approvers see it. */
+            label: string;
+        };
+        /**
+         * @description The state of a device pairing request.
+         * @enum {string}
+         */
+        PairState: "pending" | "approved" | "denied";
+        PairStatus: {
+            outcome: components["schemas"]["PairOutcome"];
+            person?: components["schemas"]["Person"] | null;
+        };
         Person: {
             /** Format: int64 */
             created: number;
@@ -1414,6 +1632,10 @@ export interface components {
          * @enum {string}
          */
         SignInState: "pending" | "signed_in" | "failed" | "expired" | "cancelled";
+        SignedOut: {
+            /** @description How many devices were signed out. */
+            count: number;
+        };
         Step: {
             /** Format: int64 */
             created: number;
@@ -1887,7 +2109,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description text/event-stream of `change` events */
+            /** @description text/event-stream of `change` and `pairing` events */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2084,6 +2306,118 @@ export interface operations {
             };
         };
     };
+    devices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Device"][];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    sign_out_others: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignedOut"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    sign_out_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    name_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DevicePatch"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     nodes: {
         parameters: {
             query?: never;
@@ -2216,6 +2550,172 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    pair_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairStart"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    pair_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    pair_status: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Wait up to this many seconds (at most 25) for an answer. 0 answers
+                 *     at once.
+                 */
+                wait?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairStatus"];
+                };
+            };
+        };
+    };
+    pairings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairRequest"][];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_pairing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairRequest"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    answer_pairing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairAnswer"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairRequest"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
         };
     };

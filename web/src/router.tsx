@@ -9,6 +9,7 @@ import { SpacePage } from './pages/Space';
 import { AgentsPage } from './pages/Agents';
 import { NodesPage } from './pages/Nodes';
 import { SettingsPage } from './pages/Settings';
+import { PairApprovePage } from './ui/pairing';
 
 const rootRoute = createRootRoute({ component: Root });
 
@@ -22,6 +23,18 @@ export const claimRoute = createRoute({
   validateSearch: (s: Record<string, unknown>): { code?: string } => ({ code: str(s.code) }),
   component: Claim,
 });
+
+/** The sign-in page with a code: the link of an owner sign-in code or an
+ * invite, once the deployment has an owner. */
+export const signInRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/sign-in',
+  validateSearch: (s: Record<string, unknown>): { code?: string } => ({ code: str(s.code) }),
+  component: Claim,
+});
+
+/** The approval page that the QR code of a new device opens. */
+const pair = createRoute({ getParentRoute: () => rootRoute, path: '/pair/$id', component: PairApprovePage });
 
 export const threadRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -60,6 +73,8 @@ const settings = createRoute({ getParentRoute: () => rootRoute, path: '/settings
 const routeTree = rootRoute.addChildren([
   home,
   claimRoute,
+  signInRoute,
+  pair,
   threadRoute,
   inbox,
   work,

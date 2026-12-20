@@ -65,19 +65,60 @@ pub struct Person {
 }
 obj!(Person, "person", sort: created);
 
-/// A sign-in session. The ID is the SHA-256 of the cookie value.
+/// A sign-in session: one device of a person. The ID is the SHA-256 of the
+/// cookie value. A session renews on use (at most one write a day): it
+/// expires 30 days after its last use.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
     pub person: String,
     pub created: u64,
     pub expires: u64,
+    /// The last renewal (ms); 0 for a session from before renewal.
+    #[serde(default)]
+    pub last_used: u64,
+    /// What signed in, from the user agent: "Chrome on Windows".
+    #[serde(default)]
+    pub label: String,
+    /// A name that the person gave the device.
+    #[serde(default)]
+    pub name: Option<String>,
 }
-obj!(Session, "session", sort: created);
+obj!(Session, "session", parent: person, sort: created);
 
-/// A one-time code: from `ether claim` (owner: it signs in the owner, or
-/// makes the first one) or from an invite (a member). The ID is the SHA-256
-/// of the code.
+/// The state of a device pairing request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PairState {
+    Pending,
+    Approved,
+    Denied,
+}
+
+/// A new device asks to be signed in by a signed-in one. The ID is public
+/// (it is in the QR link); the requester proves itself with a secret that
+/// only it holds, stored here as `secret_hash`. Approval signs the device in
+/// as the approver.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Pairing {
+    pub id: String,
+    pub secret_hash: String,
+    /// The short code that both devices show, `K7F-29Q`.
+    pub code: String,
+    /// The requesting device, from its user agent.
+    pub label: String,
+    pub created: u64,
+    pub expires: u64,
+    pub state: PairState,
+    /// The approver: the person the device signs in as.
+    pub person: Option<String>,
+    pub used: bool,
+}
+obj!(Pairing, "pairing", sort: created);
+
+/// A one-time code: from `ether claim` (owner: it makes the first owner, or
+/// later it is a sign-in code for the owner) or from an invite (a member).
+/// The ID is the SHA-256 of the code.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Claim {
     pub id: String,

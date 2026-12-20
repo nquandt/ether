@@ -1,8 +1,9 @@
 import { useId, useState, type ReactNode } from 'react';
-import type { Backend, GitConn, Mode } from '../api/client';
+import type { Backend, Device, GitConn, Mode } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, useAgents, useBackends, useGit, useOidc, usePeople, useVersion } from '../api/hooks';
+import { useAct, useAgents, useBackends, useDevices, useGit, useOidc, usePairings, usePeople, useVersion } from '../api/hooks';
 import { initials, useIsPhone } from '../lib/format';
+import { deviceRow } from '../lib/pairing';
 import { backendRow, joined, removeModelEffect } from '../lib/settings';
 import { useCtx } from '../shell/me';
 import { PhoneTop, useSignOut } from '../shell/Shell';
@@ -10,6 +11,7 @@ import { oidcStart } from './SignIn';
 import { Confirm, ErrorLine, Field, Group, QueryState, Seg, useConfirm } from '../ui/bits';
 import { GitForm, kindName, ModelForm, useCopilotSignIn } from '../ui/forms';
 import { ChevDown, ChevRight, Copy, Plus } from '../ui/icons';
+import { PairRequestRow } from '../ui/pairing';
 
 function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   const id = useId();
@@ -169,7 +171,102 @@ function YouSection() {
         </div>
         {addGit && <GitForm personal onDone={() => setAddGit(false)} />}
       </Part>
+
+      <DevicesPart />
     </Section>
+  );
+}
+
+/**
+ * The devices where you are signed in: one row per session, this device
+ * first. A row opens to a name and "Sign out". New devices that wait for an
+ * approval are on top. Only your own devices: an owner too never sees
+ * another person's.
+ */
+function DevicesPart() {
+  const devices = useDevices();
+  const pairings = usePairings();
+  const confirm = useConfirm<'others'>();
+  const others = useAct(() => call(api.POST('/me/devices/sign-out-others')));
+  const [open, setOpen] = useState<string | null>(null);
+  const list = devices.data ?? [];
+  const otherCount = list.filter((d) => !d.this_device).length;
+  return (
+    <Part
+      title="Your devices"
+      action={
+        otherCount > 0 ? (
+          <button className="f-btn danger" disabled={others.blocked} onClick={() => confirm.ask('others')}>
+            Sign out of all other devices
+          </button>
+        ) : undefined
+      }
+    >
+      {(pairings.data ?? []).map((r) => (
+        <div key={r.id} className="banner warn" style={{ margin: 0, alignItems: 'flex-start' }}>
+          <PairRequestRow r={r} />
+        </div>
+      ))}
+      <Confirm
+        open={confirm.is('others')}
+        title="Sign out of all other devices?"
+        effect={`${otherCount === 1 ? 'One device needs' : `${otherCount} devices need`} to sign in again. This device stays signed in.`}
+        action="Sign out"
+        busy={others.blocked}
+        onConfirm={() => others.mutate(undefined, { onSettled: confirm.close })}
+        onCancel={confirm.close}
+      />
+      <ErrorLine error={others.error} />
+      <QueryState q={devices} what="your devices" />
+      <div>
+        {list.map((d) => (
+          <DeviceRow key={d.id} d={d} open={open === d.id} onToggle={() => setOpen(open === d.id ? null : d.id)} />
+        ))}
+      </div>
+      <EmptyLine>To sign in on a new device, open Ether there: this device gets a prompt to approve it. A device that is not used for 30 days is signed out.</EmptyLine>
+    </Part>
+  );
+}
+
+function DeviceRow({ d, open, onToggle }: { d: Device; open: boolean; onToggle: () => void }) {
+  const { title, detail } = deviceRow(d);
+  const [name, setName] = useState(d.name ?? '');
+  const signOut = useSignOut();
+  const confirm = useConfirm<'out'>();
+  const rename = useAct(() => call(api.PATCH('/me/devices/{id}', { params: { path: { id: d.id } }, body: { name: name.trim() } })));
+  const out = useAct(() => call(api.DELETE('/me/devices/{id}', { params: { path: { id: d.id } } })));
+  return (
+    <ExpandRow title={title} detail={detail} open={open} onToggle={onToggle}>
+      <form
+        className="form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          rename.mutate(undefined);
+        }}
+      >
+        <Field label="Name" hint={`Optional. Without one the row shows ${d.label}.`}>
+          <input className="inp" value={name} onChange={(e) => setName(e.target.value)} maxLength={60} />
+        </Field>
+        <div className="acts">
+          <button className="f-btn" disabled={rename.blocked || name.trim() === (d.name ?? '')}>
+            Save the name
+          </button>
+          <button type="button" className="f-btn danger" disabled={out.blocked} onClick={() => confirm.ask('out')}>
+            {d.this_device ? 'Sign out of this device' : 'Sign out'}
+          </button>
+        </div>
+      </form>
+      <Confirm
+        open={confirm.is('out')}
+        title={`Sign out of ${title}?`}
+        effect={d.this_device ? 'You need to sign in again here.' : 'It needs to sign in again: approve it from here, or use a code.'}
+        action="Sign out"
+        busy={out.blocked}
+        onConfirm={() => (d.this_device ? void signOut() : out.mutate(undefined, { onSettled: confirm.close }))}
+        onCancel={confirm.close}
+      />
+      <ErrorLine error={rename.error ?? out.error} />
+    </ExpandRow>
   );
 }
 
@@ -579,7 +676,7 @@ function SignInSection() {
           <Confirm
             open={confirm.is('del')}
             title={`Remove sign-in with ${info.name}?`}
-            effect="People can no longer sign in with their account. They need a one-time code again: ether claim for an owner, an invite for a member."
+            effect="People can no longer sign in with their account. They sign in by approval from a signed-in device, or with a code: ether claim for the owner, an invite for a member."
             action="Remove"
             busy={del.blocked}
             onConfirm={() => del.mutate(undefined, { onSettled: confirm.close })}
@@ -589,7 +686,7 @@ function SignInSection() {
       ) : (
         info &&
         !edit && (
-          <EmptyLine>People sign in with one-time codes. Set up an OpenID Connect provider to let them sign in with an account.</EmptyLine>
+          <EmptyLine>People sign in by approval from a signed-in device, or with a one-time code. Set up an OpenID Connect provider to let them sign in with an account.</EmptyLine>
         )
       )}
       <ErrorLine error={del.error} />

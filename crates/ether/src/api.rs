@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{FromRequestParts, Path, Query as Q, State};
-use axum::http::StatusCode;
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::CookieJar;
@@ -35,7 +35,8 @@ const COOKIE: &str = "ether_session";
 
 #[derive(Serialize, ToSchema)]
 pub struct ApiError {
-    /// `refused`, `unavailable`, `not_found`, `unauthorized` or `forbidden`.
+    /// `refused`, `unavailable`, `not_found`, `unauthorized`, `forbidden` or
+    /// `too_many`.
     pub code: String,
     pub message: String,
 }
@@ -107,38 +108,90 @@ impl FromRequestParts<Arc<App>> for Me {
 
 /// The person of the session cookie, if it is valid.
 async fn signed_in(app: &App, jar: &CookieJar) -> Result<Option<Person>, Fail> {
+    Ok(session_of(app, jar).await?.map(|(_, p)| p))
+}
+
+/// The session of the cookie and its person, if it is valid. A session in
+/// use renews: at most once a day it gets a new `last_used` and expires 30
+/// days after it, so only a session idle for 30 days expires.
+async fn session_of(app: &App, jar: &CookieJar) -> Result<Option<(Session, Person)>, Fail> {
     let Some(token) = jar.get(COOKIE).map(|c| c.value().to_string()) else {
         return Ok(None);
     };
-    let Some(s) = app
+    let Some(mut s) = app
         .spaces
         .get::<Session>(DEPLOYMENT, &sha256_hex(&token))
         .await?
     else {
         return Ok(None);
     };
-    if s.expires <= now_ms() {
+    let now = app.now();
+    if s.expires <= now {
         return Ok(None);
     }
-    Ok(app.spaces.get::<Person>(DEPLOYMENT, &s.person).await?)
+    let Some(person) = app.spaces.get::<Person>(DEPLOYMENT, &s.person).await? else {
+        return Ok(None);
+    };
+    if now.saturating_sub(s.last_used) >= SESSION_RENEW_MS {
+        s.last_used = now;
+        s.expires = now + SESSION_LIFE_MS;
+        let renew = crate::model::Cmd::Touch {
+            kind: "session".into(),
+            id: s.id.clone(),
+            // Sessions from before renewal have no parent: this adds it, so
+            // they are in the person's device list.
+            parent: Some(s.person.clone()),
+            patch: json!({"last_used": s.last_used, "expires": s.expires}),
+        };
+        match app.spaces.write(DEPLOYMENT, renew).await {
+            Ok(_) => {}
+            // Signed out in the meantime.
+            Err(SpaceError::Refused(_)) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(Some((s, person)))
 }
 
-async fn new_session(app: &App, person: &str, jar: CookieJar) -> Result<CookieJar, Fail> {
+/// Makes a session for a person and puts its cookie into the jar. `label`
+/// names the device: see [`device_label`].
+async fn new_session(
+    app: &App,
+    person: &str,
+    label: String,
+    jar: CookieJar,
+) -> Result<CookieJar, Fail> {
     let token = random_hex(32);
+    let now = app.now();
     let s = Session {
         id: sha256_hex(&token),
         person: person.into(),
-        created: now_ms(),
-        expires: now_ms() + SESSION_LIFE_MS,
+        created: now,
+        expires: now + SESSION_LIFE_MS,
+        last_used: now,
+        label,
+        name: None,
     };
     app.spaces.put(DEPLOYMENT, &s).await?;
+    // The node decides when a session ends (30 days after its last use), so
+    // the cookie lives as long as browsers allow.
     let c = Cookie::build((COOKIE, token))
         .path("/")
         .http_only(true)
         .secure(app.base_url.starts_with("https://"))
         .same_site(SameSite::Lax)
-        .max_age(time_days(30));
+        .max_age(time_days(400));
     Ok(jar.add(c))
+}
+
+/// The device label of a request, from its `User-Agent` header.
+fn label_of(headers: &HeaderMap) -> String {
+    device_label(
+        headers
+            .get(axum::http::header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or(""),
+    )
 }
 
 fn time_days(d: i64) -> time::Duration {
@@ -224,6 +277,7 @@ pub struct ClaimBody {
 async fn claim(
     State(app): S,
     jar: CookieJar,
+    headers: HeaderMap,
     Json(b): Json<ClaimBody>,
 ) -> Result<(CookieJar, Json<Person>), Fail> {
     let name = b.name.trim();
@@ -250,7 +304,7 @@ async fn claim(
         )
         .await?;
     let person = admit(&app, owner_code, name, b.email).await?;
-    let jar = new_session(&app, &person.id, jar).await?;
+    let jar = new_session(&app, &person.id, label_of(&headers), jar).await?;
     Ok((jar, Json(person)))
 }
 
@@ -480,6 +534,521 @@ async fn invite(State(app): S, Me(p): Me) -> R<Invite> {
 #[utoipa::path(get, path = "/people", tag = "setup", responses((status = 200, body = Vec<Person>)))]
 async fn people(State(app): S, _me: Me) -> R<Vec<Person>> {
     Ok(Json(app.spaces.list::<Person>(DEPLOYMENT, None).await?))
+}
+
+// ---- Your devices ----
+
+/// A device where the person is signed in: one session. The ID is not the
+/// cookie: it cannot sign anyone in.
+#[derive(Serialize, ToSchema)]
+pub struct Device {
+    pub id: String,
+    /// From the user agent at sign-in: "Chrome on Windows".
+    pub label: String,
+    /// A name that the person gave it.
+    pub name: Option<String>,
+    pub created: u64,
+    /// The last renewal: the device was used then or within a day after.
+    pub last_used: u64,
+    /// The session ends then, unless the device is used before.
+    pub expires: u64,
+    /// The device of this request.
+    pub this_device: bool,
+}
+
+/// The person's own sessions that have not expired. Expired ones go.
+async fn my_sessions(app: &App, person: &str) -> Result<Vec<Session>, Fail> {
+    let now = app.now();
+    let mut out = Vec::new();
+    for s in app.spaces.list::<Session>(DEPLOYMENT, Some(person)).await? {
+        if s.expires > now {
+            out.push(s);
+        } else {
+            delete_session(app, &s.id).await?;
+        }
+    }
+    Ok(out)
+}
+
+async fn delete_session(app: &App, id: &str) -> Result<(), Fail> {
+    app.spaces
+        .write(
+            DEPLOYMENT,
+            crate::model::Cmd::Delete {
+                kind: "session".into(),
+                id: id.into(),
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+/// The signed-in person and the session of this request.
+async fn me_and_session(app: &App, jar: &CookieJar) -> Result<(Session, Person), Fail> {
+    session_of(app, jar)
+        .await?
+        .ok_or_else(|| Fail::new(StatusCode::UNAUTHORIZED, "unauthorized", "sign in first"))
+}
+
+/// The devices where the signed-in person is signed in, newest first. Only
+/// the person's own: an owner too never sees another person's devices.
+#[utoipa::path(get, path = "/me/devices", tag = "setup",
+    responses((status = 200, body = Vec<Device>), (status = 401, body = ApiError)))]
+async fn devices(State(app): S, jar: CookieJar) -> R<Vec<Device>> {
+    let (this, p) = me_and_session(&app, &jar).await?;
+    let mut list: Vec<Device> = my_sessions(&app, &p.id)
+        .await?
+        .into_iter()
+        .map(|s| Device {
+            this_device: s.id == this.id,
+            id: s.id,
+            label: if s.label.is_empty() {
+                "A browser".into()
+            } else {
+                s.label
+            },
+            name: s.name,
+            created: s.created,
+            last_used: if s.last_used == 0 {
+                s.created
+            } else {
+                s.last_used
+            },
+            expires: s.expires,
+        })
+        .collect();
+    list.sort_by_key(|d| std::cmp::Reverse((d.this_device, d.last_used)));
+    Ok(Json(list))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct DevicePatch {
+    /// A name for the device; empty removes it.
+    pub name: String,
+}
+
+/// Names one of the person's own devices.
+#[utoipa::path(patch, path = "/me/devices/{id}", tag = "setup", params(("id" = String, Path)),
+    request_body = DevicePatch, responses((status = 204), (status = 404, body = ApiError)))]
+async fn name_device(
+    State(app): S,
+    Me(p): Me,
+    Path(id): Path<String>,
+    Json(b): Json<DevicePatch>,
+) -> Result<StatusCode, Fail> {
+    own_session(&app, &p, &id).await?;
+    let name = b.name.trim();
+    let name: Option<String> = (!name.is_empty()).then(|| name.chars().take(60).collect());
+    app.spaces
+        .write(
+            DEPLOYMENT,
+            crate::model::Cmd::Touch {
+                kind: "session".into(),
+                id,
+                parent: Some(p.id.clone()),
+                patch: json!({ "name": name }),
+            },
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A session of the person; another person's is "not found", as if it did
+/// not exist.
+async fn own_session(app: &App, p: &Person, id: &str) -> Result<Session, Fail> {
+    app.spaces
+        .get::<Session>(DEPLOYMENT, id)
+        .await?
+        .filter(|s| s.person == p.id && s.expires > app.now())
+        .ok_or_else(|| not_found("device"))
+}
+
+/// Signs one of the person's own devices out. This device too: then the
+/// cookie goes.
+#[utoipa::path(delete, path = "/me/devices/{id}", tag = "setup", params(("id" = String, Path)),
+    responses((status = 204), (status = 404, body = ApiError)))]
+async fn sign_out_device(
+    State(app): S,
+    jar: CookieJar,
+    Path(id): Path<String>,
+) -> Result<(CookieJar, StatusCode), Fail> {
+    let (this, p) = me_and_session(&app, &jar).await?;
+    own_session(&app, &p, &id).await?;
+    delete_session(&app, &id).await?;
+    let jar = if id == this.id {
+        jar.remove(Cookie::build(COOKIE).path("/"))
+    } else {
+        jar
+    };
+    Ok((jar, StatusCode::NO_CONTENT))
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct SignedOut {
+    /// How many devices were signed out.
+    pub count: usize,
+}
+
+/// Signs the person out on every device but this one.
+#[utoipa::path(post, path = "/me/devices/sign-out-others", tag = "setup",
+    responses((status = 200, body = SignedOut), (status = 401, body = ApiError)))]
+async fn sign_out_others(State(app): S, jar: CookieJar) -> R<SignedOut> {
+    let (this, p) = me_and_session(&app, &jar).await?;
+    let mut count = 0;
+    for s in my_sessions(&app, &p.id).await? {
+        if s.id != this.id {
+            delete_session(&app, &s.id).await?;
+            count += 1;
+        }
+    }
+    Ok(Json(SignedOut { count }))
+}
+
+// ---- Device pairing ----
+//
+// A new device asks the node for a pairing request and shows its short code
+// and a QR code of the approval link. Every signed-in device sees the
+// request; a signed-in person who sees the same code on both screens
+// approves it, and the new device is signed in as that person. The new
+// device holds a secret in an HttpOnly cookie: only it can pick up the
+// session. See "Sign in on a new device" in docs/v1-progress.md for the
+// threat model.
+
+/// The cookie of the requesting browser: `<request id>.<secret>`.
+const PAIR_COOKIE: &str = "ether_pair";
+const PAIR_PATH: &str = "/api/v1/pair";
+
+#[derive(Serialize, ToSchema)]
+pub struct PairStart {
+    /// The request ID, for the approval link `/pair/<id>`.
+    pub id: String,
+    /// The code to compare on both devices, `K7F-29Q`.
+    pub code: String,
+    /// This device, as approvers see it.
+    pub label: String,
+    pub expires: u64,
+}
+
+/// A pairing request as signed-in people see it: never its secret.
+#[derive(Serialize, ToSchema)]
+pub struct PairRequest {
+    pub id: String,
+    pub code: String,
+    pub label: String,
+    pub created: u64,
+    pub expires: u64,
+    pub state: PairState,
+    /// It expired before anyone answered.
+    pub expired: bool,
+    /// The signed-in person approved it.
+    pub approved_by_you: bool,
+}
+
+fn pair_view(p: Pairing, me: &Person, now: u64) -> PairRequest {
+    PairRequest {
+        expired: p.state == PairState::Pending && p.expires <= now,
+        approved_by_you: p.person.as_deref() == Some(me.id.as_str()),
+        id: p.id,
+        code: p.code,
+        label: p.label,
+        created: p.created,
+        expires: p.expires,
+        state: p.state,
+    }
+}
+
+/// The request and secret in this browser's pairing cookie.
+fn pair_cookie(jar: &CookieJar) -> Option<(String, String)> {
+    let v = jar.get(PAIR_COOKIE)?.value().to_string();
+    let (id, secret) = v.split_once('.')?;
+    Some((id.into(), secret.into()))
+}
+
+fn remove_pair_cookie(jar: CookieJar) -> CookieJar {
+    jar.remove(Cookie::build(PAIR_COOKIE).path(PAIR_PATH))
+}
+
+async fn delete_pairing(app: &App, id: &str) -> Result<(), Fail> {
+    app.spaces
+        .write(
+            DEPLOYMENT,
+            crate::model::Cmd::Delete {
+                kind: "pairing".into(),
+                id: id.into(),
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+/// A new device asks to be signed in by a signed-in one. It gets a short
+/// code and the request ID for the QR link; its secret goes into an
+/// HttpOnly cookie. A new request from the same browser replaces the old
+/// one. At most 20 requests wait at one time (429 after that).
+#[utoipa::path(post, path = "/pair", tag = "setup",
+    responses((status = 200, body = PairStart), (status = 400, body = ApiError), (status = 429, body = ApiError)))]
+async fn pair_start(
+    State(app): S,
+    jar: CookieJar,
+    headers: HeaderMap,
+) -> Result<(CookieJar, Json<PairStart>), Fail> {
+    if app.deployment().await?.is_none() {
+        return Err(bad(
+            "nobody has claimed this Ether yet: run `ether setup` on the node",
+        ));
+    }
+    let now = app.now();
+    // A new request from this browser replaces its old one. The request ID
+    // is public, so only the secret proves the old one is this browser's.
+    if let Some((old, secret)) = pair_cookie(&jar)
+        && let Some(o) = app.spaces.get::<Pairing>(DEPLOYMENT, &old).await?
+        && o.secret_hash == sha256_hex(&secret)
+    {
+        delete_pairing(&app, &old).await?;
+    }
+    // Requests that nobody will pick up any more go.
+    let mut open = 0;
+    for p in app.spaces.list::<Pairing>(DEPLOYMENT, None).await? {
+        if p.expires <= now || p.used {
+            delete_pairing(&app, &p.id).await?;
+        } else if p.state == PairState::Pending {
+            open += 1;
+        }
+    }
+    if open >= PAIR_OPEN_MAX {
+        return Err(Fail::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many",
+            "too many devices wait to sign in: try again in a few minutes, or enter a code",
+        ));
+    }
+    let secret = random_hex(32);
+    let p = Pairing {
+        id: new_id("pair"),
+        secret_hash: sha256_hex(&secret),
+        code: new_pair_code(),
+        label: label_of(&headers),
+        created: now,
+        expires: now + PAIR_LIFE_MS,
+        state: PairState::Pending,
+        person: None,
+        used: false,
+    };
+    app.spaces.insert(DEPLOYMENT, &p).await?;
+    let c = Cookie::build((PAIR_COOKIE, format!("{}.{secret}", p.id)))
+        .path(PAIR_PATH)
+        .http_only(true)
+        .secure(app.base_url.starts_with("https://"))
+        .same_site(SameSite::Strict)
+        .max_age(time::Duration::milliseconds(PAIR_LIFE_MS as i64));
+    Ok((
+        jar.add(c),
+        Json(PairStart {
+            id: p.id,
+            code: p.code,
+            label: p.label,
+            expires: p.expires,
+        }),
+    ))
+}
+
+/// The new device stops waiting: its request goes.
+#[utoipa::path(delete, path = "/pair", tag = "setup", responses((status = 204)))]
+async fn pair_cancel(State(app): S, jar: CookieJar) -> Result<(CookieJar, StatusCode), Fail> {
+    if let Some((id, secret)) = pair_cookie(&jar)
+        && let Some(p) = app.spaces.get::<Pairing>(DEPLOYMENT, &id).await?
+        && p.secret_hash == sha256_hex(&secret)
+    {
+        delete_pairing(&app, &id).await?;
+    }
+    Ok((remove_pair_cookie(jar), StatusCode::NO_CONTENT))
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct PairWait {
+    /// Wait up to this many seconds (at most 25) for an answer. 0 answers
+    /// at once.
+    #[serde(default)]
+    pub wait: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PairOutcome {
+    /// Nobody answered yet.
+    Pending,
+    /// Approved: this answer signed the browser in.
+    SignedIn,
+    Denied,
+    /// It expired, was used, or this browser holds no request: start again.
+    Expired,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PairStatus {
+    pub outcome: PairOutcome,
+    /// The person this browser is now signed in as.
+    pub person: Option<Person>,
+}
+
+/// The new device asks how its request is. When it is approved, this answer
+/// signs the browser in (the session cookie) and uses the request. Only the
+/// browser with the request's secret cookie gets the session. With `wait`,
+/// the node answers when the request changes, or after `wait` seconds.
+#[utoipa::path(post, path = "/pair/status", tag = "setup", params(PairWait),
+    responses((status = 200, body = PairStatus)))]
+async fn pair_status(
+    State(app): S,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Q(q): Q<PairWait>,
+) -> Result<(CookieJar, Json<PairStatus>), Fail> {
+    let gone = |jar: CookieJar| {
+        Ok((
+            remove_pair_cookie(jar),
+            Json(PairStatus {
+                outcome: PairOutcome::Expired,
+                person: None,
+            }),
+        ))
+    };
+    let Some((id, secret)) = pair_cookie(&jar) else {
+        return gone(jar);
+    };
+    let secret_hash = sha256_hex(&secret);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(q.wait.min(25));
+    let mut changes = app.spaces.subscribe();
+    let p = loop {
+        let Some(p) = app.spaces.get::<Pairing>(DEPLOYMENT, &id).await? else {
+            return gone(jar);
+        };
+        if p.secret_hash != secret_hash || p.used || p.expires <= app.now() {
+            return gone(jar);
+        }
+        if p.state != PairState::Pending {
+            break p;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok((
+                jar,
+                Json(PairStatus {
+                    outcome: PairOutcome::Pending,
+                    person: None,
+                }),
+            ));
+        }
+        // A write on this node wakes the wait at once; a write that another
+        // node leads shows at the next check, within a second.
+        let next = (tokio::time::Instant::now() + Duration::from_secs(1)).min(deadline);
+        tokio::select! {
+            _ = changes.recv() => {}
+            _ = tokio::time::sleep_until(next) => {}
+        }
+    };
+    if p.state == PairState::Denied {
+        delete_pairing(&app, &id).await?;
+        return Ok((
+            remove_pair_cookie(jar),
+            Json(PairStatus {
+                outcome: PairOutcome::Denied,
+                person: None,
+            }),
+        ));
+    }
+    let used = app
+        .spaces
+        .write(
+            DEPLOYMENT,
+            crate::model::Cmd::UsePairing {
+                id,
+                secret_hash,
+                now: app.now(),
+            },
+        )
+        .await?;
+    let used: Pairing = serde_json::from_value(used).map_err(|e| bad(e.to_string()))?;
+    let person_id = used
+        .person
+        .ok_or_else(|| bad("the request has no approver"))?;
+    let person = app
+        .spaces
+        .get::<Person>(DEPLOYMENT, &person_id)
+        .await?
+        .ok_or_else(|| not_found("person"))?;
+    let jar = new_session(&app, &person.id, label_of(&headers), jar).await?;
+    Ok((
+        remove_pair_cookie(jar),
+        Json(PairStatus {
+            outcome: PairOutcome::SignedIn,
+            person: Some(person),
+        }),
+    ))
+}
+
+/// The pairing requests that wait for an answer, newest first. Every
+/// signed-in person sees them: approval signs the device in as the approver.
+#[utoipa::path(get, path = "/pairings", tag = "setup",
+    responses((status = 200, body = Vec<PairRequest>), (status = 401, body = ApiError)))]
+async fn pairings(State(app): S, Me(p): Me) -> R<Vec<PairRequest>> {
+    let now = app.now();
+    let mut out: Vec<PairRequest> = app
+        .spaces
+        .list::<Pairing>(DEPLOYMENT, None)
+        .await?
+        .into_iter()
+        .filter(|x| x.state == PairState::Pending && x.expires > now)
+        .map(|x| pair_view(x, &p, now))
+        .collect();
+    out.sort_by_key(|x| std::cmp::Reverse(x.created));
+    Ok(Json(out))
+}
+
+/// One pairing request: the page that the QR link opens.
+#[utoipa::path(get, path = "/pairings/{id}", tag = "setup", params(("id" = String, Path)),
+    responses((status = 200, body = PairRequest), (status = 404, body = ApiError)))]
+async fn get_pairing(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<PairRequest> {
+    let x = app
+        .spaces
+        .get::<Pairing>(DEPLOYMENT, &id)
+        .await?
+        .ok_or_else(|| not_found("sign-in request"))?;
+    Ok(Json(pair_view(x, &p, app.now())))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct PairAnswer {
+    pub approve: bool,
+    /// The code that the approver saw: it must be the request's code.
+    pub code: String,
+}
+
+/// Approves or denies a pairing request. Approval signs the new device in
+/// as the signed-in person, and nobody else: the body names no person.
+#[utoipa::path(post, path = "/pairings/{id}", tag = "setup", params(("id" = String, Path)),
+    request_body = PairAnswer,
+    responses((status = 200, body = PairRequest), (status = 400, body = ApiError)))]
+async fn answer_pairing(
+    State(app): S,
+    Me(p): Me,
+    Path(id): Path<String>,
+    Json(b): Json<PairAnswer>,
+) -> R<PairRequest> {
+    let x = app
+        .spaces
+        .write(
+            DEPLOYMENT,
+            crate::model::Cmd::DecidePairing {
+                id,
+                person: p.id.clone(),
+                approve: b.approve,
+                code: b.code.trim().to_uppercase(),
+                now: app.now(),
+            },
+        )
+        .await?;
+    let x: Pairing = serde_json::from_value(x).map_err(|e| bad(e.to_string()))?;
+    Ok(Json(pair_view(x, &p, app.now())))
 }
 
 // ---- OIDC sign-in ----
@@ -727,12 +1296,13 @@ pub struct OidcCallback {
 async fn oidc_callback(
     State(app): S,
     jar: CookieJar,
+    headers: HeaderMap,
     Q(q): Q<OidcCallback>,
 ) -> (CookieJar, Response) {
     let done = finish_login(&app, &jar, q).await;
     let jar = jar.remove(Cookie::build(OIDC_COOKIE).path("/api/v1/oidc"));
     match done {
-        Ok(person) => match new_session(&app, &person, jar.clone()).await {
+        Ok(person) => match new_session(&app, &person, label_of(&headers), jar.clone()).await {
             Ok(jar) => (jar, to_web(&app, None)),
             Err(e) => (jar, to_web(&app, Some(&e.2))),
         },
@@ -2467,14 +3037,17 @@ pub struct Change {
 }
 
 /// Server-sent events: one `change` event when a space that the person sees
-/// changes. The client then fetches again.
+/// changes. The client then fetches again. A `pairing` event says that the
+/// pairing requests changed (see `GET /pairings`).
 #[utoipa::path(get, path = "/events", tag = "events",
-    responses((status = 200, description = "text/event-stream of `change` events", body = Change)))]
+    responses((status = 200, description = "text/event-stream of `change` and `pairing` events", body = Change)))]
 async fn events(State(app): S, Me(p): Me) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let spaces = app.spaces_of(&p).await.unwrap_or_default();
     let mut rx = app.spaces.subscribe();
     let stream = async_stream(move |tx| async move {
         let mut seen: std::collections::HashMap<String, u64> = Default::default();
+        let mut dep_seq = None;
+        let mut open_pairs: Option<Vec<String>> = None;
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             for s in &spaces {
@@ -2491,6 +3064,31 @@ async fn events(State(app): S, Me(p): Me) -> Sse<impl Stream<Item = Result<Event
                         .expect("json");
                     if tx.send(Ok(ev)).await.is_err() {
                         return;
+                    }
+                }
+            }
+            // The deployment space changes for sessions too: only a change
+            // of the waiting requests makes an event.
+            if let Ok(seq) = app.spaces.seq(DEPLOYMENT).await
+                && dep_seq != Some(seq)
+            {
+                dep_seq = Some(seq);
+                if let Ok(list) = app.spaces.list::<Pairing>(DEPLOYMENT, None).await {
+                    let now = app.now();
+                    let ids: Vec<String> = list
+                        .into_iter()
+                        .filter(|x| x.state == PairState::Pending && x.expires > now)
+                        .map(|x| x.id)
+                        .collect();
+                    if open_pairs.as_ref() != Some(&ids) {
+                        let first = open_pairs.is_none();
+                        open_pairs = Some(ids);
+                        if !first {
+                            let ev = Event::default().event("pairing").data("{}");
+                            if tx.send(Ok(ev)).await.is_err() {
+                                return;
+                            }
+                        }
                     }
                 }
             }
@@ -2534,6 +3132,13 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(patch_deployment))
         .routes(routes!(invite))
         .routes(routes!(people))
+        .routes(routes!(devices))
+        .routes(routes!(name_device, sign_out_device))
+        .routes(routes!(sign_out_others))
+        .routes(routes!(pair_start, pair_cancel))
+        .routes(routes!(pair_status))
+        .routes(routes!(pairings))
+        .routes(routes!(get_pairing, answer_pairing))
         .routes(routes!(oidc_info, set_oidc, delete_oidc))
         .routes(routes!(oidc_start))
         .routes(routes!(oidc_callback))
