@@ -11,15 +11,15 @@ A working V1 that runs locally: one or more nodes on this computer, the web clie
 | # | Slice | State |
 | --- | --- | --- |
 | 1 | Skeleton: lease, fence, iroh mesh, node trust, local socket, service install | Done (PRs #1–#6) |
-| 2a | Store: SQLite per space on the leader, command log and snapshots shipped to the bucket, restore, fence | In progress |
-| 2b | Forwarded writes over iroh to the leader, with the leader's space check | |
-| 2c | Node HTTP API (axum) and OpenAPI (utoipa); the node serves the web files | |
+| 2a | Store: SQLite per space on the leader, command log and snapshots shipped to the bucket, restore, fence | Done (PR #7) |
+| 2b | Forwarded writes over iroh to the leader, with the leader's space check | Done (PR #8) |
+| 2c | Node HTTP API (axum) and OpenAPI (utoipa); the node serves the web files | Done (PR #8) |
 | 8a | Web client skeleton: React, TanStack Query and Router, generated client; sign-in and the shell | |
 | 8b | UI rows 1–7 on the real API | |
-| 3 | One run: Pi in a container sandbox, the inference gateway, step commits, a PR on GitHub | |
-| 4 | The loop: CI results and review comments back to the run; the PR card with auto-fix | |
+| 3 | One run: Pi in a container sandbox, the inference gateway, step commits, a PR on GitHub | Code in PR #8; checked locally with the Echo model, a GitHub PR not yet |
+| 4 | The loop: CI results and review comments back to the run; the PR card with auto-fix | Code in PR #8 (polling); not checked live yet |
 | 5 | Resume on another node at the last committed step | |
-| 6 | Personal space and the Assistant | |
+| 6 | Personal space and the Assistant | Code in PR #8; checked locally with the Echo model |
 | 8c | UI rows 9–10: first run and failures | |
 | 7 | Azure DevOps adapter | |
 | 9 | Entra Agent ID adapter | |
@@ -35,6 +35,20 @@ Decision 11 asks for the Litestream LTX format "where practical". For V1 the sto
 
 Why: it needs no WAL capture, it is the same on every OS, and replay is deterministic, so the tests need no timing. The patterns of sqliteless stay: the lease as the one-writer lock, restore before serving, shipping about once a second, and the fence. The cost: a backup is not readable with Litestream tools. LTX can come later as a second backup writer if needed.
 
+## Run it locally
+
+```
+cargo build -p ether
+target/debug/ether up                  # Docker sandbox; builds the image one time
+target/debug/ether up --sandbox host   # no Docker: Pi runs as a plain process
+```
+
+`ether up` makes a one-node deployment in the data folder: the referee, the bucket and (for a try-out only) the owner key. It prints a claim link. Open it, then add a model in Settings. The **Echo** model needs no account: it writes one file and asks one question when the task says "ask me".
+
+Runs use Pi (`@earendil-works/pi-coding-agent` 1.5.2) in RPC mode. Pi calls models only through the node's gateway at `/gw/<run token>/`, so no model key or Git token is in the sandbox. The node clones, commits and pushes outside the sandbox.
+
 ## Needs from the owner
 
-None yet. Local first: the bucket and the referee are local folders. Azure Blob, a domain or Cloudflare come only when a slice needs them.
+- A model credential for real runs: an API key (Anthropic, OpenAI or an OpenAI-compatible endpoint) added in Settings, or `pi auth login <provider>` on the node for a personal Pi login.
+
+Local first: the bucket and the referee are local folders. Azure Blob, a domain or Cloudflare come only when a slice needs them.

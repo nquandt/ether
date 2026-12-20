@@ -175,7 +175,10 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
             _ => now,
         };
         let expired = now.saturating_sub(since) >= self.cfg.ttl + self.cfg.grace;
-        if record.released || expired {
+        // A record with this node's own ID is from an earlier process of this
+        // node, which stopped without a release: a node runs one process.
+        let mine = record.holder == self.me;
+        if record.released || expired || mine {
             let next = LeaseRecord {
                 holder: self.me.clone(),
                 epoch: record.epoch + 1,

@@ -1,8 +1,10 @@
 use std::fmt;
 use std::fs;
+use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use ether_trust::{CertBody, Membership, Removal, Removals, TrustError, Wall};
 use iroh::endpoint::{Connection, presets};
@@ -15,7 +17,19 @@ use crate::peers::{Peer, Peers, save_json};
 use crate::ticket::Ticket;
 
 /// The largest message that a node reads from one stream.
-const MAX_MESSAGE: usize = 256 * 1024;
+const MAX_MESSAGE: usize = 16 * 1024 * 1024;
+
+/// Answers the space requests that other nodes forward to this node. The
+/// mesh calls it only after it checked the caller's certificate and that the
+/// certificate allows the space.
+pub trait AppHandler: Send + Sync + 'static {
+    fn handle(
+        &self,
+        caller: CertBody,
+        space: String,
+        body: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + '_>>;
+}
 
 /// How the node reaches other nodes.
 #[derive(Clone, Copy, Debug)]
@@ -69,12 +83,18 @@ enum Request {
     /// Add me to your address book, and give me yours.
     Join,
     Ping,
+    /// A request for a space, forwarded to the node that leads it.
+    App {
+        space: String,
+        body: Vec<u8>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
 enum Response {
     Joined { peers: Vec<Peer> },
     Pong,
+    App(Vec<u8>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -84,6 +104,7 @@ struct Call {
 }
 
 #[derive(Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)] // one value per call; boxing gains nothing
 enum Reply {
     Ok { hello: Hello, resp: Response },
     Refused(String),
@@ -98,6 +119,7 @@ struct State {
     removals: Mutex<Removals>,
     removals_path: PathBuf,
     wall: Arc<dyn Wall>,
+    app: OnceLock<Arc<dyn AppHandler>>,
 }
 
 impl State {
@@ -182,6 +204,7 @@ impl Mesh {
             removals: Mutex::new(removals),
             removals_path,
             wall: Arc::new(wall),
+            app: OnceLock::new(),
         });
         let router = Router::builder(endpoint)
             .accept(NODE_ALPN, Handler(state.clone()))
@@ -246,6 +269,31 @@ impl Mesh {
         };
         let (peer, _) = self.call(peer.addr, Request::Ping).await?;
         Ok(peer.name)
+    }
+
+    /// Sets the handler of forwarded space requests. Only the first call counts.
+    pub fn set_app(&self, handler: Arc<dyn AppHandler>) {
+        let _ = self.state.app.set(handler);
+    }
+
+    /// Forwards a space request to a known peer, and returns its answer.
+    pub async fn app_call(
+        &self,
+        id: EndpointId,
+        space: &str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, MeshError> {
+        let Some(peer) = self.state.peers.get(&id) else {
+            return Err(MeshError::Refused("not a known peer of this node".into()));
+        };
+        let req = Request::App {
+            space: space.to_string(),
+            body,
+        };
+        match self.call(peer.addr, req).await? {
+            (_, Response::App(out)) => Ok(out),
+            _ => Err(MeshError::Refused("unexpected answer".into())),
+        }
     }
 
     /// Stops the node and closes its connections.
@@ -392,16 +440,31 @@ impl ProtocolHandler for Handler {
             Ok(call) => match self.0.check(remote, &call.hello) {
                 Err(MeshError::Refused(why)) => Reply::Refused(why),
                 Err(e) => return Err(AcceptError::from_err(io::Error::other(e.to_string()))),
-                Ok(_) => {
+                Ok(caller) => {
                     let resp = match call.req {
-                        Request::Join => Response::Joined {
+                        Request::Join => Ok(Response::Joined {
                             peers: self.0.peers.list(),
-                        },
-                        Request::Ping => Response::Pong,
+                        }),
+                        Request::Ping => Ok(Response::Pong),
+                        Request::App { space, body } => {
+                            if !caller.allows(&space) {
+                                Err(format!(
+                                    "the certificate of {} does not allow space {space}",
+                                    caller.name
+                                ))
+                            } else if let Some(app) = self.0.app.get() {
+                                app.handle(caller, space, body).await.map(Response::App)
+                            } else {
+                                Err("this node does not serve spaces yet".into())
+                            }
+                        }
                     };
-                    Reply::Ok {
-                        hello: self.0.hello(),
-                        resp,
+                    match resp {
+                        Ok(resp) => Reply::Ok {
+                            hello: self.0.hello(),
+                            resp,
+                        },
+                        Err(why) => Reply::Refused(why),
                     }
                 }
             },

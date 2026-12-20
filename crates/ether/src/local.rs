@@ -24,6 +24,8 @@ pub enum LocalRequest {
     Join(String),
     /// A removal entry from the owner.
     Remove(String),
+    /// A one-time code to claim the deployment (first owner) or to join it.
+    Claim,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -32,6 +34,7 @@ pub enum LocalResponse {
     Ticket(String),
     Joined { through: String },
     Removed { new: usize },
+    Claim { code: String, link: String },
     Error(String),
 }
 

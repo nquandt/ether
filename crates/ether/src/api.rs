@@ -1,0 +1,1542 @@
+//! The HTTP API of a node (`/api/v1`), its OpenAPI document, the event
+//! stream, and the web client files.
+//!
+//! Every node serves the same API. A request for a space that another node
+//! leads goes to that node over iroh (see [`crate::spaces`]).
+
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::{FromRequestParts, Path, Query as Q, State};
+use axum::http::StatusCode;
+use axum::http::request::Parts;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum_extra::extract::CookieJar;
+use axum_extra::extract::cookie::{Cookie, SameSite};
+use futures_util::Stream;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use utoipa::{IntoParams, OpenApi, ToSchema};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use crate::app::*;
+use crate::model::{DEPLOYMENT, Query};
+use crate::spaces::SpaceError;
+use crate::types::*;
+
+type S = State<Arc<App>>;
+const COOKIE: &str = "ether_session";
+
+// ---- Errors ----
+
+#[derive(Serialize, ToSchema)]
+pub struct ApiError {
+    /// `refused`, `unavailable`, `not_found`, `unauthorized` or `forbidden`.
+    pub code: String,
+    pub message: String,
+}
+
+pub struct Fail(StatusCode, String, String);
+
+impl Fail {
+    fn new(status: StatusCode, code: &str, msg: impl Into<String>) -> Self {
+        Fail(status, code.into(), msg.into())
+    }
+}
+
+fn bad(msg: impl Into<String>) -> Fail {
+    Fail::new(StatusCode::BAD_REQUEST, "refused", msg)
+}
+
+fn not_found(what: &str) -> Fail {
+    Fail::new(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        format!("no such {what}"),
+    )
+}
+
+fn forbidden(msg: impl Into<String>) -> Fail {
+    Fail::new(StatusCode::FORBIDDEN, "forbidden", msg)
+}
+
+impl From<SpaceError> for Fail {
+    fn from(e: SpaceError) -> Self {
+        match e {
+            SpaceError::Refused(w) => bad(w),
+            SpaceError::Unavailable(w) => {
+                Fail::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", w)
+            }
+        }
+    }
+}
+
+impl IntoResponse for Fail {
+    fn into_response(self) -> Response {
+        (
+            self.0,
+            Json(ApiError {
+                code: self.1,
+                message: self.2,
+            }),
+        )
+            .into_response()
+    }
+}
+
+type R<T> = Result<Json<T>, Fail>;
+
+// ---- Sign-in ----
+
+/// The signed-in person.
+pub struct Me(pub Person);
+
+impl FromRequestParts<Arc<App>> for Me {
+    type Rejection = Fail;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, Fail> {
+        let jar = CookieJar::from_headers(&parts.headers);
+        let unauth = || Fail::new(StatusCode::UNAUTHORIZED, "unauthorized", "sign in first");
+        let token = jar.get(COOKIE).ok_or_else(unauth)?.value().to_string();
+        let s = app
+            .spaces
+            .get::<Session>(DEPLOYMENT, &sha256_hex(&token))
+            .await?
+            .ok_or_else(unauth)?;
+        if s.expires <= now_ms() {
+            return Err(unauth());
+        }
+        let p = app
+            .spaces
+            .get::<Person>(DEPLOYMENT, &s.person)
+            .await?
+            .ok_or_else(unauth)?;
+        Ok(Me(p))
+    }
+}
+
+async fn new_session(app: &App, person: &str, jar: CookieJar) -> Result<CookieJar, Fail> {
+    let token = random_hex(32);
+    let s = Session {
+        id: sha256_hex(&token),
+        person: person.into(),
+        created: now_ms(),
+        expires: now_ms() + SESSION_LIFE_MS,
+    };
+    app.spaces.put(DEPLOYMENT, &s).await?;
+    let c = Cookie::build((COOKIE, token))
+        .path("/")
+        .http_only(true)
+        .same_site(SameSite::Lax)
+        .max_age(time_days(30));
+    Ok(jar.add(c))
+}
+
+fn time_days(d: i64) -> time::Duration {
+    time::Duration::days(d)
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct VersionInfo {
+    pub version: String,
+    pub node: String,
+    pub node_name: String,
+}
+
+#[utoipa::path(get, path = "/version", tag = "node", responses((status = 200, body = VersionInfo)))]
+async fn version(State(app): S) -> Json<VersionInfo> {
+    Json(VersionInfo {
+        version: app.version.into(),
+        node: app.node_id.clone(),
+        node_name: app.node_name.clone(),
+    })
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct SetupState {
+    /// Someone claimed this Ether.
+    pub claimed: bool,
+    pub mode: Option<Mode>,
+    pub has_model: bool,
+    pub has_git: bool,
+    pub has_project: bool,
+    pub checklist_done: bool,
+}
+
+#[utoipa::path(get, path = "/setup", tag = "setup", responses((status = 200, body = SetupState)))]
+async fn setup_state(State(app): S) -> R<SetupState> {
+    let d = app.deployment().await?;
+    let has_model = !app
+        .spaces
+        .list::<Backend>(DEPLOYMENT, None)
+        .await?
+        .is_empty();
+    let has_git = !app
+        .spaces
+        .list::<GitConn>(DEPLOYMENT, None)
+        .await?
+        .is_empty();
+    let has_project = match &d {
+        Some(d) => !app
+            .spaces
+            .list::<Project>(&d.team_space, None)
+            .await?
+            .is_empty(),
+        None => false,
+    };
+    Ok(Json(SetupState {
+        claimed: d.is_some(),
+        mode: d.as_ref().and_then(|d| d.mode),
+        has_model,
+        has_git,
+        has_project,
+        checklist_done: d.map(|d| d.checklist_done).unwrap_or(false),
+    }))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct ClaimBody {
+    pub code: String,
+    pub name: String,
+    pub email: Option<String>,
+}
+
+/// Uses a one-time code from `ether setup` (the first owner) or from an
+/// invite (a team member), and signs in.
+#[utoipa::path(post, path = "/claim", tag = "setup", request_body = ClaimBody,
+    responses((status = 200, body = Person), (status = 400, body = ApiError)))]
+async fn claim(
+    State(app): S,
+    jar: CookieJar,
+    Json(b): Json<ClaimBody>,
+) -> Result<(CookieJar, Json<Person>), Fail> {
+    let name = b.name.trim();
+    if name.is_empty() {
+        return Err(bad("enter your name"));
+    }
+    let code = b.code.trim().to_uppercase();
+    app.spaces
+        .write(
+            DEPLOYMENT,
+            crate::model::Cmd::UseClaim {
+                code_hash: sha256_hex(&code),
+                now: now_ms(),
+            },
+        )
+        .await?;
+    let first = app.deployment().await?.is_none();
+    let id = new_id("p");
+    let person = Person {
+        space: format!("me-{}", &id[2..]),
+        id,
+        name: name.into(),
+        email: b.email.filter(|e| !e.trim().is_empty()),
+        owner: first,
+        created: now_ms(),
+    };
+    app.spaces.put(DEPLOYMENT, &person).await?;
+    if first {
+        let d = Deployment {
+            id: "deployment".into(),
+            name: "Ether".into(),
+            mode: None,
+            team_space: crate::config::DEFAULT_SPACE.into(),
+            created: now_ms(),
+            checklist_done: false,
+        };
+        app.spaces.put(DEPLOYMENT, &d).await?;
+    }
+    let jar = new_session(&app, &person.id, jar).await?;
+    Ok((jar, Json(person)))
+}
+
+#[utoipa::path(post, path = "/sign-out", tag = "setup", responses((status = 204)))]
+async fn sign_out(State(app): S, jar: CookieJar) -> Result<(CookieJar, StatusCode), Fail> {
+    if let Some(c) = jar.get(COOKIE) {
+        let id = sha256_hex(c.value());
+        app.spaces
+            .write(
+                DEPLOYMENT,
+                crate::model::Cmd::Delete {
+                    kind: "session".into(),
+                    id,
+                },
+            )
+            .await?;
+    }
+    Ok((jar.remove(Cookie::from(COOKIE)), StatusCode::NO_CONTENT))
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct MeInfo {
+    pub person: Person,
+    pub deployment: Deployment,
+    /// The spaces that this person sees: the team space first.
+    pub spaces: Vec<String>,
+}
+
+#[utoipa::path(get, path = "/me", tag = "setup", responses((status = 200, body = MeInfo), (status = 401, body = ApiError)))]
+async fn me(State(app): S, Me(p): Me) -> R<MeInfo> {
+    let d = app
+        .deployment()
+        .await?
+        .ok_or_else(|| not_found("deployment"))?;
+    let spaces = app.spaces_of(&p).await?;
+    Ok(Json(MeInfo {
+        person: p,
+        deployment: d,
+        spaces,
+    }))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct DeploymentPatch {
+    pub mode: Option<Mode>,
+    pub checklist_done: Option<bool>,
+    pub name: Option<String>,
+}
+
+#[utoipa::path(patch, path = "/deployment", tag = "setup", request_body = DeploymentPatch,
+    responses((status = 200, body = Deployment)))]
+async fn patch_deployment(
+    State(app): S,
+    Me(p): Me,
+    Json(b): Json<DeploymentPatch>,
+) -> R<Deployment> {
+    if !p.owner {
+        return Err(forbidden("only an owner can change the deployment"));
+    }
+    let mut patch = serde_json::Map::new();
+    if let Some(m) = b.mode {
+        patch.insert("mode".into(), json!(m));
+    }
+    if let Some(c) = b.checklist_done {
+        patch.insert("checklist_done".into(), json!(c));
+    }
+    if let Some(n) = b.name {
+        patch.insert("name".into(), json!(n));
+    }
+    app.spaces
+        .patch::<Deployment>(DEPLOYMENT, "deployment", Value::Object(patch))
+        .await?;
+    Ok(Json(
+        app.deployment()
+            .await?
+            .ok_or_else(|| not_found("deployment"))?,
+    ))
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Invite {
+    pub code: String,
+    pub link: String,
+    pub expires: u64,
+}
+
+/// Makes a one-time invite for a team member (10 minutes).
+#[utoipa::path(post, path = "/invites", tag = "setup", responses((status = 200, body = Invite)))]
+async fn invite(State(app): S, Me(p): Me) -> R<Invite> {
+    if !p.owner {
+        return Err(forbidden("only an owner can invite people"));
+    }
+    let (code, link) = app.new_claim().await?;
+    Ok(Json(Invite {
+        code,
+        link,
+        expires: now_ms() + CLAIM_LIFE_MS,
+    }))
+}
+
+#[utoipa::path(get, path = "/people", tag = "setup", responses((status = 200, body = Vec<Person>)))]
+async fn people(State(app): S, _me: Me) -> R<Vec<Person>> {
+    Ok(Json(app.spaces.list::<Person>(DEPLOYMENT, None).await?))
+}
+
+// ---- Model backends ----
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewBackend {
+    pub name: String,
+    pub kind: BackendKind,
+    pub base_url: Option<String>,
+    pub models: Vec<String>,
+    pub default_model: String,
+    pub provider: Option<String>,
+    /// The API key. It is stored as a secret and never returned.
+    pub secret: Option<String>,
+}
+
+#[utoipa::path(get, path = "/backends", tag = "models", responses((status = 200, body = Vec<Backend>)))]
+async fn backends(State(app): S, _me: Me) -> R<Vec<Backend>> {
+    Ok(Json(app.spaces.list::<Backend>(DEPLOYMENT, None).await?))
+}
+
+#[utoipa::path(post, path = "/backends", tag = "models", request_body = NewBackend,
+    responses((status = 200, body = Backend)))]
+async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<Backend> {
+    if b.kind != BackendKind::PiLogin && !p.owner {
+        return Err(forbidden("only an owner can add a shared model"));
+    }
+    let needs_key = matches!(b.kind, BackendKind::Anthropic | BackendKind::Openai);
+    let secret = b.secret.filter(|s| !s.trim().is_empty());
+    if needs_key && secret.is_none() {
+        return Err(bad("enter the API key"));
+    }
+    if b.kind == BackendKind::OpenaiCompatible && b.base_url.is_none() {
+        return Err(bad("enter the endpoint URL"));
+    }
+    if b.kind == BackendKind::PiLogin && b.provider.is_none() {
+        return Err(bad("choose the Pi provider"));
+    }
+    let id = new_id("be");
+    if let Some(s) = &secret {
+        app.set_secret(&id, s.trim()).await?;
+    }
+    let backend = Backend {
+        id,
+        name: b.name,
+        kind: b.kind,
+        base_url: b.base_url,
+        models: if b.models.is_empty() {
+            vec![b.default_model.clone()]
+        } else {
+            b.models
+        },
+        default_model: b.default_model,
+        provider: b.provider,
+        person: (b.kind == BackendKind::PiLogin).then(|| p.id.clone()),
+        has_secret: secret.is_some(),
+        created: now_ms(),
+    };
+    app.spaces.put(DEPLOYMENT, &backend).await?;
+    Ok(Json(backend))
+}
+
+#[utoipa::path(delete, path = "/backends/{id}", tag = "models", params(("id" = String, Path)),
+    responses((status = 204)))]
+async fn delete_backend(
+    State(app): S,
+    Me(p): Me,
+    Path(id): Path<String>,
+) -> Result<StatusCode, Fail> {
+    if !p.owner {
+        return Err(forbidden("only an owner can remove a model"));
+    }
+    for kind in ["backend", "secret"] {
+        app.spaces
+            .write(
+                DEPLOYMENT,
+                crate::model::Cmd::Delete {
+                    kind: kind.into(),
+                    id: id.clone(),
+                },
+            )
+            .await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PiLogin {
+    pub provider: String,
+    pub ready: bool,
+}
+
+/// The Pi providers with a login on this node (`pi auth login <provider>`).
+#[utoipa::path(get, path = "/pi-logins", tag = "models", responses((status = 200, body = Vec<PiLogin>)))]
+async fn pi_logins(_me: Me) -> Json<Vec<PiLogin>> {
+    let mut out = Vec::new();
+    for p in [
+        "anthropic",
+        "github-copilot",
+        "openai-codex",
+        "google-gemini-cli",
+    ] {
+        let ready = crate::harness::pi_ready(p).await;
+        out.push(PiLogin {
+            provider: p.into(),
+            ready,
+        });
+    }
+    Json(out)
+}
+
+// ---- Git ----
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewGitConn {
+    pub host: GitHost,
+    pub token: String,
+    pub org: Option<String>,
+    /// A personal connection of the signed-in person; else a shared one.
+    #[serde(default)]
+    pub personal: bool,
+}
+
+#[utoipa::path(get, path = "/git", tag = "git", responses((status = 200, body = Vec<GitConn>)))]
+async fn git_conns(State(app): S, _me: Me) -> R<Vec<GitConn>> {
+    Ok(Json(app.spaces.list::<GitConn>(DEPLOYMENT, None).await?))
+}
+
+/// Adds a Git host connection with a token. Ether checks the token first.
+#[utoipa::path(post, path = "/git", tag = "git", request_body = NewGitConn,
+    responses((status = 200, body = GitConn), (status = 400, body = ApiError)))]
+async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitConn> {
+    let token = b.token.trim().to_string();
+    let login = match b.host {
+        GitHost::Github => crate::github::Github::new(&token)
+            .login()
+            .await
+            .map_err(|e| bad(format!("GitHub refused the token: {e}")))?,
+        GitHost::AzureDevops => {
+            let org = b
+                .org
+                .clone()
+                .ok_or_else(|| bad("enter the organization URL"))?;
+            crate::ado::Ado::new(&org, &token)
+                .login()
+                .await
+                .map_err(|e| bad(format!("Azure DevOps refused the token: {e}")))?
+        }
+    };
+    let id = new_id("git");
+    app.set_secret(&id, &token).await?;
+    let conn = GitConn {
+        id,
+        host: b.host,
+        auth: GitAuth::Pat,
+        login,
+        org: b.org,
+        person: if b.personal || !p.owner {
+            Some(p.id.clone())
+        } else {
+            None
+        },
+        created: now_ms(),
+    };
+    app.spaces.put(DEPLOYMENT, &conn).await?;
+    Ok(Json(conn))
+}
+
+#[utoipa::path(delete, path = "/git/{id}", tag = "git", params(("id" = String, Path)), responses((status = 204)))]
+async fn delete_git(State(app): S, Me(_p): Me, Path(id): Path<String>) -> Result<StatusCode, Fail> {
+    for kind in ["gitconn", "secret"] {
+        app.spaces
+            .write(
+                DEPLOYMENT,
+                crate::model::Cmd::Delete {
+                    kind: kind.into(),
+                    id: id.clone(),
+                },
+            )
+            .await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Repo {
+    pub full_name: String,
+    pub default_branch: String,
+    pub private: bool,
+}
+
+#[utoipa::path(get, path = "/git/{id}/repos", tag = "git", params(("id" = String, Path)),
+    responses((status = 200, body = Vec<Repo>)))]
+async fn git_repos(State(app): S, _me: Me, Path(id): Path<String>) -> R<Vec<Repo>> {
+    let conn = app
+        .spaces
+        .get::<GitConn>(DEPLOYMENT, &id)
+        .await?
+        .ok_or_else(|| not_found("connection"))?;
+    let token = app.secret(&id).await?.ok_or_else(|| not_found("token"))?;
+    let repos = match conn.host {
+        GitHost::Github => crate::github::Github::new(&token)
+            .repos()
+            .await
+            .map_err(|e| bad(e.to_string()))?,
+        GitHost::AzureDevops => crate::ado::Ado::new(conn.org.as_deref().unwrap_or(""), &token)
+            .repos()
+            .await
+            .map_err(|e| bad(e.to_string()))?,
+    };
+    Ok(Json(repos))
+}
+
+// ---- Projects and agents ----
+
+async fn team(app: &App) -> Result<String, Fail> {
+    Ok(app
+        .deployment()
+        .await?
+        .ok_or_else(|| not_found("deployment"))?
+        .team_space)
+}
+
+#[utoipa::path(get, path = "/projects", tag = "projects", responses((status = 200, body = Vec<Project>)))]
+async fn projects(State(app): S, _me: Me) -> R<Vec<Project>> {
+    let t = team(&app).await?;
+    Ok(Json(app.spaces.list::<Project>(&t, None).await?))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewProject {
+    pub name: String,
+    pub key: Option<String>,
+    pub host: GitHost,
+    pub repo: String,
+    pub default_branch: Option<String>,
+    /// An agent ID; none means the project acts as its owner.
+    pub agent: Option<String>,
+}
+
+#[utoipa::path(post, path = "/projects", tag = "projects", request_body = NewProject,
+    responses((status = 200, body = Project)))]
+async fn add_project(State(app): S, Me(p): Me, Json(b): Json<NewProject>) -> R<Project> {
+    let t = team(&app).await?;
+    let d = app
+        .deployment()
+        .await?
+        .ok_or_else(|| not_found("deployment"))?;
+    let acts_as = match b.agent {
+        Some(a) => {
+            app.spaces
+                .get::<Agent>(&t, &a)
+                .await?
+                .ok_or_else(|| not_found("agent"))?;
+            ActsAs::Agent { agent: a }
+        }
+        None if d.mode == Some(Mode::Team) => {
+            return Err(bad("in a team, a project acts as an agent: choose one"));
+        }
+        None => ActsAs::Owner {
+            person: p.id.clone(),
+        },
+    };
+    let repo = b.repo.trim().trim_end_matches(".git").to_string();
+    if !repo.contains('/') {
+        return Err(bad("enter the repository as owner/name"));
+    }
+    let key = b
+        .key
+        .filter(|k| !k.trim().is_empty())
+        .unwrap_or_else(|| {
+            b.name
+                .chars()
+                .filter(|c| c.is_ascii_alphabetic())
+                .take(3)
+                .collect::<String>()
+        })
+        .to_uppercase();
+    let project = Project {
+        id: new_id("prj"),
+        space: t.clone(),
+        name: b.name.trim().into(),
+        key,
+        host: b.host,
+        repo,
+        default_branch: b.default_branch.unwrap_or_else(|| "main".into()),
+        acts_as,
+        members: vec![p.id.clone()],
+        next_item: 1,
+        created: now_ms(),
+    };
+    app.spaces.put(&t, &project).await?;
+    Ok(Json(project))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct ProjectPatch {
+    pub name: Option<String>,
+    pub agent: Option<String>,
+    /// Acts as the signed-in owner (only while the project has one member).
+    pub acts_as_owner: Option<bool>,
+    pub add_member: Option<String>,
+    pub default_branch: Option<String>,
+}
+
+#[utoipa::path(patch, path = "/projects/{id}", tag = "projects", params(("id" = String, Path)),
+    request_body = ProjectPatch, responses((status = 200, body = Project)))]
+async fn patch_project(
+    State(app): S,
+    Me(p): Me,
+    Path(id): Path<String>,
+    Json(b): Json<ProjectPatch>,
+) -> R<Project> {
+    let t = team(&app).await?;
+    let mut pr = app
+        .spaces
+        .get::<Project>(&t, &id)
+        .await?
+        .ok_or_else(|| not_found("project"))?;
+    if let Some(n) = b.name {
+        pr.name = n;
+    }
+    if let Some(bch) = b.default_branch {
+        pr.default_branch = bch;
+    }
+    if let Some(a) = b.agent {
+        app.spaces
+            .get::<Agent>(&t, &a)
+            .await?
+            .ok_or_else(|| not_found("agent"))?;
+        pr.acts_as = ActsAs::Agent { agent: a };
+    }
+    if b.acts_as_owner == Some(true) {
+        if pr.members.len() > 1 {
+            return Err(bad(
+                "a project with more than one member acts as an agent, never as a person",
+            ));
+        }
+        pr.acts_as = ActsAs::Owner {
+            person: p.id.clone(),
+        };
+    }
+    if let Some(m) = b.add_member {
+        if matches!(pr.acts_as, ActsAs::Owner { .. }) {
+            return Err(bad(
+                "set an agent first: other members must never start runs on the owner's credentials",
+            ));
+        }
+        if !pr.members.contains(&m) {
+            pr.members.push(m);
+        }
+    }
+    app.spaces.put(&t, &pr).await?;
+    Ok(Json(pr))
+}
+
+#[utoipa::path(get, path = "/agents", tag = "agents", responses((status = 200, body = Vec<Agent>)))]
+async fn agents(State(app): S, _me: Me) -> R<Vec<Agent>> {
+    let t = team(&app).await?;
+    Ok(Json(app.spaces.list::<Agent>(&t, None).await?))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewAgent {
+    pub name: String,
+    pub persona: Option<String>,
+    pub backend: String,
+    pub model: Option<String>,
+    pub projects: Vec<String>,
+    pub budget_cents: Option<i64>,
+}
+
+#[utoipa::path(post, path = "/agents", tag = "agents", request_body = NewAgent,
+    responses((status = 200, body = Agent)))]
+async fn add_agent(State(app): S, Me(p): Me, Json(b): Json<NewAgent>) -> R<Agent> {
+    if !p.owner {
+        return Err(forbidden("only an owner can add an agent"));
+    }
+    let t = team(&app).await?;
+    let be = app
+        .spaces
+        .get::<Backend>(DEPLOYMENT, &b.backend)
+        .await?
+        .ok_or_else(|| not_found("model"))?;
+    if be.kind == BackendKind::PiLogin {
+        return Err(bad(
+            "a personal login is for its person only: give the agent an API key or an endpoint",
+        ));
+    }
+    let a = Agent {
+        id: new_id("ag"),
+        space: t.clone(),
+        name: b.name.trim().into(),
+        persona: b.persona.unwrap_or_default(),
+        model: b.model.unwrap_or(be.default_model),
+        backend: be.id,
+        projects: b.projects,
+        budget_cents: b.budget_cents.unwrap_or(5000),
+        spent_cents: 0,
+        month: crate::runner::month_of(now_ms()),
+        stopped: false,
+        created: now_ms(),
+        warned: None,
+    };
+    app.spaces.put(&t, &a).await?;
+    Ok(Json(a))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct AgentPatch {
+    pub persona: Option<String>,
+    pub model: Option<String>,
+    pub backend: Option<String>,
+    pub projects: Option<Vec<String>>,
+    pub budget_cents: Option<i64>,
+    /// The kill switch: true stops every run of the agent.
+    pub stopped: Option<bool>,
+}
+
+#[utoipa::path(patch, path = "/agents/{id}", tag = "agents", params(("id" = String, Path)),
+    request_body = AgentPatch, responses((status = 200, body = Agent)))]
+async fn patch_agent(
+    State(app): S,
+    Me(p): Me,
+    Path(id): Path<String>,
+    Json(b): Json<AgentPatch>,
+) -> R<Agent> {
+    if !p.owner {
+        return Err(forbidden("only an owner can change an agent"));
+    }
+    let t = team(&app).await?;
+    let mut a = app
+        .spaces
+        .get::<Agent>(&t, &id)
+        .await?
+        .ok_or_else(|| not_found("agent"))?;
+    if let Some(x) = b.persona {
+        a.persona = x;
+    }
+    if let Some(x) = b.model {
+        a.model = x;
+    }
+    if let Some(x) = b.backend {
+        a.backend = x;
+    }
+    if let Some(x) = b.projects {
+        a.projects = x;
+    }
+    if let Some(x) = b.budget_cents {
+        a.budget_cents = x;
+    }
+    if let Some(x) = b.stopped {
+        a.stopped = x;
+    }
+    app.spaces.put(&t, &a).await?;
+    Ok(Json(a))
+}
+
+// ---- Threads ----
+
+#[derive(Deserialize, IntoParams)]
+pub struct ThreadFilter {
+    /// Only the threads of this project (or a personal space ID).
+    pub project: Option<String>,
+}
+
+#[utoipa::path(get, path = "/threads", tag = "threads", params(ThreadFilter),
+    responses((status = 200, body = Vec<Thread>)))]
+async fn threads(State(app): S, Me(p): Me, Q(f): Q<ThreadFilter>) -> R<Vec<Thread>> {
+    let mut out = Vec::new();
+    for space in app.spaces_of(&p).await? {
+        if let Some(pr) = &f.project
+            && pr.starts_with("me-")
+            && *pr != space
+        {
+            continue;
+        }
+        let q = Query::List {
+            kind: "thread".into(),
+            parent: None,
+            after: None,
+            limit: Some(200),
+            desc: true,
+        };
+        match app.spaces.list_q::<Thread>(&space, q).await {
+            Ok(list) => out.extend(list),
+            // A personal space can be paused while the team space is on.
+            Err(SpaceError::Unavailable(_)) if space == p.space => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if let Some(pr) = &f.project
+        && !pr.starts_with("me-")
+    {
+        out.retain(|t| t.project.as_deref() == Some(pr));
+    }
+    out.sort_by_key(|t| std::cmp::Reverse(t.updated));
+    Ok(Json(out))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewThread {
+    /// A project ID; none means the person's own space.
+    pub project: Option<String>,
+    /// For a personal thread: a repository to work on (`owner/name`).
+    pub repo: Option<String>,
+    pub text: String,
+    /// A model backend for a personal thread; else the first one.
+    pub backend: Option<String>,
+    pub model: Option<String>,
+    pub from: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ThreadView {
+    pub thread: Thread,
+    pub messages: Vec<Message>,
+    pub run: Option<Run>,
+    pub steps: Vec<Step>,
+    pub project: Option<Project>,
+    pub work_item: Option<WorkItem>,
+}
+
+#[utoipa::path(post, path = "/threads", tag = "threads", request_body = NewThread,
+    responses((status = 200, body = ThreadView)))]
+async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<ThreadView> {
+    let text = b.text.trim();
+    if text.is_empty() {
+        return Err(bad("describe the task"));
+    }
+    let t = team(&app).await?;
+    let (space, project) = match &b.project {
+        Some(id) if !id.starts_with("me-") => {
+            let pr = app
+                .spaces
+                .get::<Project>(&t, id)
+                .await?
+                .ok_or_else(|| not_found("project"))?;
+            (t.clone(), Some(pr))
+        }
+        _ => (p.space.clone(), None),
+    };
+    let title = crate::runner::title_of(text);
+    let now = now_ms();
+    let thread = Thread {
+        id: new_id("th"),
+        space: space.clone(),
+        project: project.as_ref().map(|x| x.id.clone()),
+        repo: if project.is_some() {
+            None
+        } else {
+            b.repo.clone().filter(|r| r.contains('/'))
+        },
+        title,
+        created_by: p.id.clone(),
+        worker: String::new(),
+        state: ThreadState::Idle,
+        run: None,
+        work_item: None,
+        pr: None,
+        created: now,
+        updated: now,
+    };
+    app.spaces.put(&space, &thread).await?;
+    app.add_message(
+        &space,
+        &thread.id,
+        AuthorKind::Person,
+        &p.id,
+        &p.name,
+        text,
+        b.from.clone(),
+    )
+    .await?;
+    crate::runner::start_run(&app, &p, &space, &thread.id, b.backend, b.model).await?;
+    Ok(Json(thread_view(&app, &p, &space, &thread.id).await?))
+}
+
+async fn thread_view(app: &App, p: &Person, space: &str, id: &str) -> Result<ThreadView, Fail> {
+    let t = team(app).await?;
+    if !app.can_see(p, space, &t) {
+        return Err(forbidden("this space is private"));
+    }
+    let thread = app
+        .spaces
+        .get::<Thread>(space, id)
+        .await?
+        .ok_or_else(|| not_found("thread"))?;
+    let messages = app.spaces.list::<Message>(space, Some(id)).await?;
+    let run = match &thread.run {
+        Some(r) => app.spaces.get::<Run>(space, r).await?,
+        None => None,
+    };
+    let steps = match &thread.run {
+        Some(r) => app.spaces.list::<Step>(space, Some(r)).await?,
+        None => Vec::new(),
+    };
+    let project = match &thread.project {
+        Some(pid) => app.spaces.get::<Project>(&t, pid).await?,
+        None => None,
+    };
+    let work_item = match &thread.work_item {
+        Some(w) => app.spaces.get::<WorkItem>(&t, w).await?,
+        None => None,
+    };
+    Ok(ThreadView {
+        thread,
+        messages,
+        run,
+        steps,
+        project,
+        work_item,
+    })
+}
+
+#[utoipa::path(get, path = "/s/{space}/threads/{id}", tag = "threads",
+    params(("space" = String, Path), ("id" = String, Path)), responses((status = 200, body = ThreadView)))]
+async fn get_thread(
+    State(app): S,
+    Me(p): Me,
+    Path((space, id)): Path<(String, String)>,
+) -> R<ThreadView> {
+    Ok(Json(thread_view(&app, &p, &space, &id).await?))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewMessage {
+    pub text: String,
+    pub from: Option<String>,
+}
+
+/// Adds a message. While a run works, the message steers it; else it starts
+/// a new run in the same thread.
+#[utoipa::path(post, path = "/s/{space}/threads/{id}/messages", tag = "threads",
+    params(("space" = String, Path), ("id" = String, Path)), request_body = NewMessage,
+    responses((status = 200, body = ThreadView)))]
+async fn post_message(
+    State(app): S,
+    Me(p): Me,
+    Path((space, id)): Path<(String, String)>,
+    Json(b): Json<NewMessage>,
+) -> R<ThreadView> {
+    let view = thread_view(&app, &p, &space, &id).await?;
+    let text = b.text.trim();
+    if text.is_empty() {
+        return Err(bad("write a message"));
+    }
+    app.add_message(
+        &space,
+        &id,
+        AuthorKind::Person,
+        &p.id,
+        &p.name,
+        text,
+        b.from,
+    )
+    .await?;
+    let active = view.run.as_ref().is_some_and(|r| {
+        matches!(
+            r.state,
+            RunState::Queued | RunState::Running | RunState::NeedsInput
+        )
+    });
+    if !active {
+        crate::runner::start_run(&app, &p, &space, &id, None, None).await?;
+    } else if let Some(r) = &view.run
+        && r.state == RunState::NeedsInput
+    {
+        crate::runner::answer(&app, &space, &r.id, text).await?;
+    }
+    Ok(Json(thread_view(&app, &p, &space, &id).await?))
+}
+
+#[utoipa::path(post, path = "/s/{space}/threads/{id}/stop", tag = "threads",
+    params(("space" = String, Path), ("id" = String, Path)), responses((status = 200, body = ThreadView)))]
+async fn stop_thread(
+    State(app): S,
+    Me(p): Me,
+    Path((space, id)): Path<(String, String)>,
+) -> R<ThreadView> {
+    let view = thread_view(&app, &p, &space, &id).await?;
+    if let Some(r) = view.run {
+        crate::runner::request_stop(&app, &space, &r.id).await?;
+    }
+    Ok(Json(thread_view(&app, &p, &space, &id).await?))
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Diff {
+    pub text: String,
+}
+
+#[utoipa::path(get, path = "/s/{space}/runs/{id}/diff", tag = "threads",
+    params(("space" = String, Path), ("id" = String, Path)), responses((status = 200, body = Diff)))]
+async fn run_diff(State(app): S, Me(p): Me, Path((space, id)): Path<(String, String)>) -> R<Diff> {
+    let t = team(&app).await?;
+    if !app.can_see(&p, &space, &t) {
+        return Err(forbidden("this space is private"));
+    }
+    let v = app
+        .spaces
+        .query(
+            &space,
+            Query::Get {
+                kind: "diff".into(),
+                id,
+            },
+        )
+        .await?;
+    Ok(Json(Diff {
+        text: v["text"].as_str().unwrap_or_default().to_string(),
+    }))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct PrPatch {
+    pub auto_fix: bool,
+}
+
+#[utoipa::path(post, path = "/s/{space}/runs/{id}/auto-fix", tag = "threads",
+    params(("space" = String, Path), ("id" = String, Path)), request_body = PrPatch,
+    responses((status = 200, body = Run)))]
+async fn set_auto_fix(
+    State(app): S,
+    Me(p): Me,
+    Path((space, id)): Path<(String, String)>,
+    Json(b): Json<PrPatch>,
+) -> R<Run> {
+    let t = team(&app).await?;
+    if !app.can_see(&p, &space, &t) {
+        return Err(forbidden("this space is private"));
+    }
+    let mut run = app
+        .spaces
+        .get::<Run>(&space, &id)
+        .await?
+        .ok_or_else(|| not_found("run"))?;
+    let Some(pr) = run.pr.as_mut() else {
+        return Err(bad("the run has no PR yet"));
+    };
+    pr.auto_fix = b.auto_fix;
+    app.spaces
+        .patch::<Run>(&space, &id, json!({"pr": run.pr}))
+        .await?;
+    Ok(Json(run))
+}
+
+// ---- Work ----
+
+#[derive(Deserialize, IntoParams)]
+pub struct WorkFilter {
+    pub project: Option<String>,
+}
+
+#[utoipa::path(get, path = "/work", tag = "work", params(WorkFilter),
+    responses((status = 200, body = Vec<WorkItem>)))]
+async fn work(State(app): S, _me: Me, Q(f): Q<WorkFilter>) -> R<Vec<WorkItem>> {
+    let t = team(&app).await?;
+    let mut items = app
+        .spaces
+        .list::<WorkItem>(&t, f.project.as_deref())
+        .await?;
+    items.reverse();
+    Ok(Json(items))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewWorkItem {
+    pub project: String,
+    pub title: String,
+    pub body: Option<String>,
+    /// Start a run for it at once.
+    #[serde(default)]
+    pub start: bool,
+}
+
+#[utoipa::path(post, path = "/work", tag = "work", request_body = NewWorkItem,
+    responses((status = 200, body = WorkItem)))]
+async fn add_work(State(app): S, Me(p): Me, Json(b): Json<NewWorkItem>) -> R<WorkItem> {
+    let t = team(&app).await?;
+    let mut pr = app
+        .spaces
+        .get::<Project>(&t, &b.project)
+        .await?
+        .ok_or_else(|| not_found("project"))?;
+    let n = pr.next_item;
+    pr.next_item += 1;
+    app.spaces.put(&t, &pr).await?;
+    let now = now_ms();
+    let item = WorkItem {
+        id: new_id("wi"),
+        project: pr.id.clone(),
+        key: format!("{}-{n}", pr.key),
+        title: b.title.trim().into(),
+        body: b.body.unwrap_or_default(),
+        state: ItemState::Todo,
+        thread: None,
+        pr: None,
+        created: now,
+        updated: now,
+    };
+    app.spaces.put(&t, &item).await?;
+    if b.start {
+        return Ok(Json(start_item(&app, &p, &t, item).await?));
+    }
+    Ok(Json(item))
+}
+
+async fn start_item(app: &App, p: &Person, t: &str, mut item: WorkItem) -> Result<WorkItem, Fail> {
+    if item.thread.is_some() {
+        return Err(bad("the work item has a thread"));
+    }
+    let now = now_ms();
+    let text = if item.body.is_empty() {
+        format!("{}\n\nWork item {}.", item.title, item.key)
+    } else {
+        format!("{}\n\n{}\n\nWork item {}.", item.title, item.body, item.key)
+    };
+    let thread = Thread {
+        id: new_id("th"),
+        space: t.into(),
+        project: Some(item.project.clone()),
+        repo: None,
+        title: item.title.clone(),
+        created_by: p.id.clone(),
+        worker: String::new(),
+        state: ThreadState::Idle,
+        run: None,
+        work_item: Some(item.id.clone()),
+        pr: None,
+        created: now,
+        updated: now,
+    };
+    app.spaces.put(t, &thread).await?;
+    app.add_message(
+        t,
+        &thread.id,
+        AuthorKind::Person,
+        &p.id,
+        &p.name,
+        &text,
+        None,
+    )
+    .await?;
+    item.thread = Some(thread.id.clone());
+    item.state = ItemState::Doing;
+    item.updated = now;
+    app.spaces.put(t, &item).await?;
+    crate::runner::start_run(app, p, t, &thread.id, None, None).await?;
+    Ok(item)
+}
+
+#[utoipa::path(post, path = "/work/{id}/start", tag = "work", params(("id" = String, Path)),
+    responses((status = 200, body = WorkItem)))]
+async fn start_work(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<WorkItem> {
+    let t = team(&app).await?;
+    let item = app
+        .spaces
+        .get::<WorkItem>(&t, &id)
+        .await?
+        .ok_or_else(|| not_found("work item"))?;
+    Ok(Json(start_item(&app, &p, &t, item).await?))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct WorkPatch {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub state: Option<ItemState>,
+}
+
+#[utoipa::path(patch, path = "/work/{id}", tag = "work", params(("id" = String, Path)),
+    request_body = WorkPatch, responses((status = 200, body = WorkItem)))]
+async fn patch_work(
+    State(app): S,
+    _me: Me,
+    Path(id): Path<String>,
+    Json(b): Json<WorkPatch>,
+) -> R<WorkItem> {
+    let t = team(&app).await?;
+    let mut item = app
+        .spaces
+        .get::<WorkItem>(&t, &id)
+        .await?
+        .ok_or_else(|| not_found("work item"))?;
+    if let Some(x) = b.title {
+        item.title = x;
+    }
+    if let Some(x) = b.body {
+        item.body = x;
+    }
+    if let Some(x) = b.state {
+        item.state = x;
+    }
+    item.updated = now_ms();
+    app.spaces.put(&t, &item).await?;
+    Ok(Json(item))
+}
+
+// ---- Inbox ----
+
+#[utoipa::path(get, path = "/inbox", tag = "inbox", responses((status = 200, body = Vec<InboxItem>)))]
+async fn inbox(State(app): S, Me(p): Me) -> R<Vec<InboxItem>> {
+    let mut out = Vec::new();
+    for space in app.spaces_of(&p).await? {
+        let q = Query::List {
+            kind: "inbox".into(),
+            parent: None,
+            after: None,
+            limit: Some(200),
+            desc: true,
+        };
+        match app.spaces.list_q::<InboxItem>(&space, q).await {
+            Ok(list) => out.extend(list),
+            Err(SpaceError::Unavailable(_)) if space == p.space => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    out.retain(|i| i.person.as_ref().is_none_or(|x| *x == p.id));
+    out.sort_by_key(|t| std::cmp::Reverse(t.created));
+    Ok(Json(out))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct InboxAnswer {
+    /// An answer to a question, or an option of the item. None dismisses it.
+    pub answer: Option<String>,
+    /// Snooze until this time (ms) instead.
+    pub snooze_until: Option<u64>,
+}
+
+#[utoipa::path(post, path = "/s/{space}/inbox/{id}", tag = "inbox",
+    params(("space" = String, Path), ("id" = String, Path)), request_body = InboxAnswer,
+    responses((status = 200, body = InboxItem)))]
+async fn answer_inbox(
+    State(app): S,
+    Me(p): Me,
+    Path((space, id)): Path<(String, String)>,
+    Json(b): Json<InboxAnswer>,
+) -> R<InboxItem> {
+    let t = team(&app).await?;
+    if !app.can_see(&p, &space, &t) {
+        return Err(forbidden("this space is private"));
+    }
+    let mut item = app
+        .spaces
+        .get::<InboxItem>(&space, &id)
+        .await?
+        .ok_or_else(|| not_found("inbox item"))?;
+    if let Some(until) = b.snooze_until {
+        item.snoozed_until = Some(until);
+    } else {
+        item.answer = b.answer.clone();
+        item.resolved = Some(now_ms());
+        if let (Some(run), Some(a)) = (&item.run, &b.answer) {
+            match item.kind {
+                InboxKind::Question => {
+                    if let Some(th) = &item.thread {
+                        app.add_message(&space, th, AuthorKind::Person, &p.id, &p.name, a, None)
+                            .await?;
+                    }
+                    crate::runner::answer(&app, &space, run, a).await?;
+                }
+                InboxKind::Failed if a == "Retry" => {
+                    crate::runner::retry(&app, &space, run).await?;
+                }
+                _ => {}
+            }
+        }
+    }
+    app.spaces.put(&space, &item).await?;
+    Ok(Json(item))
+}
+
+// ---- Nodes ----
+
+#[derive(Serialize, ToSchema)]
+pub struct NodeInfo {
+    pub id: String,
+    pub name: String,
+    pub this_node: bool,
+    pub online: bool,
+    pub problem: Option<String>,
+    /// The spaces it leads.
+    pub leads: Vec<String>,
+    pub cert_expires: Option<u64>,
+    pub slots: Option<usize>,
+    pub running: Option<usize>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct NodesView {
+    pub nodes: Vec<NodeInfo>,
+    pub deployment_id: String,
+    /// A join ticket of this node, for `ether join` on a new node.
+    pub ticket: String,
+}
+
+#[utoipa::path(get, path = "/nodes", tag = "nodes", responses((status = 200, body = NodesView)))]
+async fn nodes(State(app): S, _me: Me) -> R<NodesView> {
+    let mesh = app.spaces.mesh();
+    let roles = app.spaces.roles.lock().expect("lock").clone();
+    let leads_of = |id: &str| -> Vec<String> {
+        roles
+            .iter()
+            .filter_map(|(s, r)| match r {
+                ether_lease::Role::Leader { .. } if id == app.node_id => Some(s.clone()),
+                ether_lease::Role::Follower { leader: Some(l) } if l == id => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut nodes = vec![NodeInfo {
+        id: app.node_id.clone(),
+        name: app.node_name.clone(),
+        this_node: true,
+        online: true,
+        problem: None,
+        leads: leads_of(&app.node_id),
+        cert_expires: Some(mesh.cert().expires),
+        slots: Some(app.slots),
+        running: Some(crate::runner::running_count()),
+    }];
+    for p in mesh.peers() {
+        let problem = mesh.ping(p.id).await.err().map(|e| e.to_string());
+        let id = p.id.to_string();
+        nodes.push(NodeInfo {
+            leads: leads_of(&id),
+            id,
+            name: p.name,
+            this_node: false,
+            online: problem.is_none(),
+            problem,
+            cert_expires: None,
+            slots: None,
+            running: None,
+        });
+    }
+    Ok(Json(NodesView {
+        nodes,
+        deployment_id: mesh.cert().deployment.clone(),
+        ticket: mesh.ticket().to_string(),
+    }))
+}
+
+// ---- Events ----
+
+#[derive(Serialize, ToSchema)]
+pub struct Change {
+    pub space: String,
+    pub seq: u64,
+}
+
+/// Server-sent events: one `change` event when a space that the person sees
+/// changes. The client then fetches again.
+#[utoipa::path(get, path = "/events", tag = "events",
+    responses((status = 200, description = "text/event-stream of `change` events", body = Change)))]
+async fn events(State(app): S, Me(p): Me) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let spaces = app.spaces_of(&p).await.unwrap_or_default();
+    let mut rx = app.spaces.subscribe();
+    let stream = async_stream(move |tx| async move {
+        let mut seen: std::collections::HashMap<String, u64> = Default::default();
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            for s in &spaces {
+                if let Ok(seq) = app.spaces.seq(s).await
+                    && seen.get(s) != Some(&seq)
+                {
+                    seen.insert(s.clone(), seq);
+                    let ev = Event::default()
+                        .event("change")
+                        .json_data(Change {
+                            space: s.clone(),
+                            seq,
+                        })
+                        .expect("json");
+                    if tx.send(Ok(ev)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = rx.recv() => {}
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+/// A small stream from a task that sends into a channel.
+fn async_stream<F, Fut>(f: F) -> impl Stream<Item = Result<Event, Infallible>>
+where
+    F: FnOnce(tokio::sync::mpsc::Sender<Result<Event, Infallible>>) -> Fut,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::mpsc::channel(16);
+    tokio::spawn(f(tx));
+    tokio_stream::wrappers::ReceiverStream::new(rx)
+}
+
+// ---- Router ----
+
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "Ether node API", description = "The API of an Ether node. Every node serves it."),
+    servers((url = "/api/v1"))
+)]
+struct ApiDoc;
+
+pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
+    OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .routes(routes!(version))
+        .routes(routes!(setup_state))
+        .routes(routes!(claim))
+        .routes(routes!(sign_out))
+        .routes(routes!(me))
+        .routes(routes!(patch_deployment))
+        .routes(routes!(invite))
+        .routes(routes!(people))
+        .routes(routes!(backends, add_backend))
+        .routes(routes!(delete_backend))
+        .routes(routes!(pi_logins))
+        .routes(routes!(git_conns, add_git))
+        .routes(routes!(delete_git))
+        .routes(routes!(git_repos))
+        .routes(routes!(projects, add_project))
+        .routes(routes!(patch_project))
+        .routes(routes!(agents, add_agent))
+        .routes(routes!(patch_agent))
+        .routes(routes!(threads, new_thread))
+        .routes(routes!(get_thread))
+        .routes(routes!(post_message))
+        .routes(routes!(stop_thread))
+        .routes(routes!(run_diff))
+        .routes(routes!(set_auto_fix))
+        .routes(routes!(work, add_work))
+        .routes(routes!(start_work))
+        .routes(routes!(patch_work))
+        .routes(routes!(inbox))
+        .routes(routes!(answer_inbox))
+        .routes(routes!(nodes))
+        .routes(routes!(events))
+        .split_for_parts()
+}
+
+/// The OpenAPI document as JSON (for `ether openapi` and the client build).
+pub fn openapi_json() -> String {
+    router_and_doc()
+        .1
+        .to_pretty_json()
+        .expect("the document serializes")
+}
+
+/// The whole HTTP service: `/api/v1`, `/api/openapi.json`, and the web client.
+pub fn service(app: Arc<App>) -> axum::Router {
+    let (api, doc) = router_and_doc();
+    let doc = Arc::new(doc.to_pretty_json().expect("the document serializes"));
+    let mut r = axum::Router::new()
+        .nest("/api/v1", api)
+        .route(
+            "/gw/{token}/{*rest}",
+            axum::routing::post(crate::gateway::handle),
+        )
+        .route(
+            "/api/openapi.json",
+            axum::routing::get(move || {
+                let d = doc.clone();
+                async move { ([("content-type", "application/json")], (*d).clone()) }
+            }),
+        );
+    if let Some(dir) = &app.web_dir {
+        let index = dir.join("index.html");
+        let files = tower_http::services::ServeDir::new(dir)
+            .not_found_service(tower_http::services::ServeFile::new(index));
+        r = r.fallback_service(files);
+    } else {
+        r = r.fallback(|| async {
+            (
+                StatusCode::NOT_FOUND,
+                "The web client is not built on this node. Build it with `npm run build` in web/, or set --web.",
+            )
+        });
+    }
+    r.with_state(app)
+}

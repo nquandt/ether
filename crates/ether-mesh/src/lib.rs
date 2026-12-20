@@ -14,8 +14,9 @@ mod mesh;
 mod peers;
 mod ticket;
 
+pub use ether_trust::CertBody;
 pub use iroh::EndpointId;
-pub use mesh::{Mesh, MeshConfig, MeshError, Network, adopt_membership, node_id};
+pub use mesh::{AppHandler, Mesh, MeshConfig, MeshError, Network, adopt_membership, node_id};
 pub use peers::Peer;
 pub use ticket::{BadTicket, Ticket};
 

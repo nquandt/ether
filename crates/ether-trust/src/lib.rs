@@ -235,13 +235,21 @@ impl CertBody {
         }
     }
 
+    /// Every member serves the deployment space (people, sessions and
+    /// connections), so `deployment` is always allowed.
     pub fn allows(&self, space: &str) -> bool {
+        if space == DEPLOYMENT_SPACE {
+            return true;
+        }
         match &self.spaces {
             Spaces::All => true,
             Spaces::Only(list) => list.iter().any(|s| s == space),
         }
     }
 }
+
+/// The space of the deployment's own data.
+pub const DEPLOYMENT_SPACE: &str = "deployment";
 
 /// A node certificate: the body as signed, and the owner's signature.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

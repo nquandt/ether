@@ -22,6 +22,59 @@ pub struct NodeConfig {
     /// The spaces that this node takes part in the lease of.
     pub spaces: Vec<String>,
     pub network: NetworkKind,
+    /// The address of the web app and the API.
+    #[serde(default = "default_http")]
+    pub http: String,
+    /// The public URL of the web app, for claim links. Default: from `http`.
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// How many runs this node runs at the same time.
+    #[serde(default = "default_slots")]
+    pub slots: usize,
+    /// The bucket folder of the space stores. Default: the referee folder.
+    #[serde(default)]
+    pub bucket: Option<PathBuf>,
+    /// Where runs run: `docker` (default) or `host`.
+    #[serde(default = "default_sandbox")]
+    pub sandbox: crate::harness::SandboxKind,
+    /// The folder of the built web app. Default: `web/dist` next to the binary.
+    #[serde(default)]
+    pub web: Option<PathBuf>,
+}
+
+/// The team space of a deployment.
+pub const DEFAULT_SPACE: &str = "default";
+
+fn default_http() -> String {
+    "127.0.0.1:4747".into()
+}
+fn default_slots() -> usize {
+    2
+}
+fn default_sandbox() -> crate::harness::SandboxKind {
+    crate::harness::SandboxKind::Docker
+}
+
+impl NodeConfig {
+    pub fn new(referee: PathBuf, spaces: Vec<String>, network: NetworkKind) -> Self {
+        NodeConfig {
+            referee,
+            spaces,
+            network,
+            http: default_http(),
+            base_url: None,
+            slots: default_slots(),
+            bucket: None,
+            sandbox: default_sandbox(),
+            web: None,
+        }
+    }
+
+    pub fn base_url(&self) -> String {
+        self.base_url
+            .clone()
+            .unwrap_or_else(|| format!("http://{}", self.http.replace("0.0.0.0", "localhost")))
+    }
 }
 
 impl NodeConfig {

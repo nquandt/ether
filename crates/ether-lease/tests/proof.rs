@@ -50,6 +50,18 @@ async fn the_first_node_leads_and_the_second_follows() {
 }
 
 #[tokio::test]
+async fn a_restarted_node_takes_its_own_lease_back_at_once() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let mut a = node(&store, &clock, "a");
+    assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 1 });
+    // The process stops with no release, and the node starts again.
+    drop(a);
+    let mut again = node(&store, &clock, "a");
+    assert_eq!(again.tick().await.unwrap(), Role::Leader { epoch: 2 });
+}
+
+#[tokio::test]
 async fn a_live_leader_keeps_the_lease() {
     let store = MemStore::new();
     let clock = ManualClock::new();

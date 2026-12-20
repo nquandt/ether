@@ -1,10 +1,20 @@
 //! The Ether node as a library: the node config, the running node, and the
 //! local socket that the CLI uses to talk to a running node.
 
+pub mod ado;
+pub mod api;
+pub mod app;
 pub mod config;
+pub mod gateway;
+pub mod github;
+pub mod harness;
 pub mod local;
+pub mod model;
 pub mod node;
+pub mod runner;
 pub mod service;
+pub mod spaces;
+pub mod types;
 
 pub use config::{NetworkKind, NodeConfig, default_data_dir, secure_dir};
 pub use local::{LeaseStatus, LocalRequest, LocalResponse, PeerStatus, Status};
