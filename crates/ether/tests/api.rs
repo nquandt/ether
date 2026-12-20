@@ -1,0 +1,167 @@
+//! The HTTP API on a running node: claim the deployment, add a model and an
+//! agent, start a thread. The node has no run slots, so no run starts and the
+//! test needs no Docker and no Pi.
+
+use ether::{NetworkKind, Node, NodeConfig};
+use ether_mesh::node_id;
+use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const T0: u64 = 1_800_000_000;
+
+struct Client {
+    http: reqwest::Client,
+    base: String,
+    cookie: Option<String>,
+}
+
+impl Client {
+    async fn send(&mut self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let url = format!("{}/api/v1{path}", self.base);
+        let mut req = self.http.request(method.parse().unwrap(), url);
+        if let Some(c) = &self.cookie {
+            req = req.header("cookie", c);
+        }
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        let resp = req.send().await.unwrap();
+        if let Some(c) = resp.headers().get("set-cookie") {
+            let c = c.to_str().unwrap();
+            self.cookie = Some(c.split(';').next().unwrap().to_string());
+        }
+        let status = resp.status();
+        let text = resp.text().await.unwrap();
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+}
+
+async fn start(tmp: &TempDir) -> Node {
+    let owner = OwnerKey::generate();
+    let trust = TrustRoot {
+        deployment: "dep-1".into(),
+        owners: vec![owner.id()],
+    };
+    let dir = tmp.path().join("node-1");
+    let id = node_id(&dir).unwrap().to_string();
+    let body = CertBody::new("dep-1", &id, "node-1", Spaces::All, T0);
+    let member = Membership {
+        trust,
+        cert: owner.certify(&body),
+    };
+    let mut cfg = NodeConfig::new(
+        tmp.path().join("referee"),
+        vec!["default".into()],
+        NetworkKind::Direct,
+    );
+    cfg.http = "127.0.0.1:0".into();
+    cfg.slots = 0;
+    Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
+        .await
+        .expect("node starts")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claim_then_set_up_then_start_a_thread() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let mut c = Client {
+        http: reqwest::Client::new(),
+        base: format!("http://{}", node.http()),
+        cookie: None,
+    };
+
+    let (s, _) = c.send("GET", "/me", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    let (code, _) = node.app().new_claim().await.unwrap();
+    let (s, v) = c
+        .send(
+            "POST",
+            "/claim",
+            Some(json!({"code": "WRONG-CODE", "name": "Ana"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let (s, me) = c
+        .send("POST", "/claim", Some(json!({"code": code, "name": "Ana"})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{me}");
+    assert_eq!(me["owner"], true);
+
+    // A code works one time.
+    let mut other = Client {
+        http: reqwest::Client::new(),
+        base: c.base.clone(),
+        cookie: None,
+    };
+    let (s, _) = other
+        .send("POST", "/claim", Some(json!({"code": code, "name": "Ben"})))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    let (s, v) = c
+        .send("PATCH", "/deployment", Some(json!({"mode": "team"})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, be) = c
+        .send(
+            "POST",
+            "/backends",
+            Some(json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{be}");
+    let (s, agent) = c
+        .send(
+            "POST",
+            "/agents",
+            Some(json!({"name": "Rook", "backend": be["id"], "projects": [], "budget_cents": 500})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{agent}");
+
+    // A personal thread runs as its person, with the person's model.
+    let (s, t) = c
+        .send("POST", "/threads", Some(json!({"text": "Tidy the README"})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    assert_eq!(t["thread"]["title"], "Tidy the README");
+    assert_eq!(t["run"]["state"], "queued");
+    assert_eq!(t["run"]["acts_as"]["kind"], "owner");
+    let space = t["thread"]["space"].as_str().unwrap().to_string();
+    assert_eq!(space, me["space"]);
+
+    let (s, list) = c.send("GET", "/threads", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    // Stop a queued run: it stops at once.
+    let id = t["thread"]["id"].as_str().unwrap();
+    let (s, v) = c
+        .send("POST", &format!("/s/{space}/threads/{id}/stop"), None)
+        .await;
+    assert!(s.is_success(), "{v}");
+    let (_, view) = c
+        .send("GET", &format!("/s/{space}/threads/{id}"), None)
+        .await;
+    assert_eq!(view["run"]["state"], "stopped");
+
+    // Another person's space is refused.
+    let (s, _) = c
+        .send("GET", &format!("/s/me-someone-else/threads/{id}"), None)
+        .await;
+    assert!(s.is_client_error());
+
+    let doc: Value = reqwest::get(format!("{}/api/openapi.json", c.base))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(doc["paths"]["/api/v1/threads"].is_object() || doc["paths"]["/threads"].is_object());
+
+    node.stop().await;
+}
