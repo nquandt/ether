@@ -143,6 +143,8 @@ fn bare_repo(tmp: &Path, bare: &Path) {
     std::fs::create_dir_all(bare).unwrap();
     git(bare, &["init", "-q", "--bare"]);
     git(bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    // Like GitHub and Azure DevOps: the host honours a partial clone.
+    git(bare, &["config", "uploadpack.allowFilter", "true"]);
     let seed = tmp.join("seed");
     std::fs::create_dir_all(&seed).unwrap();
     git(&seed, &["init", "-q"]);

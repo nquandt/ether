@@ -818,6 +818,13 @@ impl GitCtx {
     }
 }
 
+/// The clone of a run's workspace: a full clone. Never a partial clone
+/// (`--filter`): git fetches missing objects later, at checkout or in the
+/// sandbox, and only the clone carries the token.
+fn clone_args<'a>(header: &'a str, url: &'a str) -> [&'a str; 7] {
+    ["-c", header, "clone", "--no-checkout", "-q", url, "repo"]
+}
+
 async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
         .args(args)
@@ -1111,7 +1118,7 @@ impl Job {
                 .map_err(|e| e.to_string())?;
         }
 
-        // The workspace: a fresh clone; the saved diff comes back on top.
+        // The workspace: a fresh full clone; the saved diff comes back on top.
         let _ = std::fs::remove_dir_all(&self.work);
         std::fs::create_dir_all(&self.work).map_err(|e| e.to_string())?;
         let ws = self.work.join("repo");
@@ -1122,19 +1129,7 @@ impl Job {
                 .map_err(|e| e.to_string())?;
             let (url, header) = g.auth(&repo);
             let parent = self.work.clone();
-            git(
-                &parent,
-                &[
-                    "-c",
-                    &header,
-                    "clone",
-                    "--filter=blob:none",
-                    "--no-checkout",
-                    &url,
-                    "repo",
-                ],
-            )
-            .await?;
+            git(&parent, &clone_args(&header, &url)).await?;
             let base = match &self.run.base {
                 Some(b) => b.clone(),
                 None => match &g.host {
@@ -2135,6 +2130,16 @@ fn tool_title(name: &Value, args: &Value, done: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A partial clone broke the first real run on GitHub: the checkout
+    /// fetched the files without the token and git asked for a username.
+    #[test]
+    fn the_workspace_is_a_full_clone_with_the_token() {
+        let args = clone_args("http.extraheader=AUTHORIZATION: x", "https://h/r.git");
+        assert!(!args.iter().any(|a| a.starts_with("--filter")), "{args:?}");
+        assert_eq!(&args[..2], &["-c", "http.extraheader=AUTHORIZATION: x"]);
+        assert!(args.contains(&"https://h/r.git"));
+    }
 
     #[test]
     fn month_of_known_dates() {
