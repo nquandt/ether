@@ -14,13 +14,13 @@ A working V1 that runs locally: one or more nodes on this computer, the web clie
 | 2a | Store: SQLite per space on the leader, command log and snapshots shipped to the bucket, restore, fence | Done (PR #7) |
 | 2b | Forwarded writes over iroh to the leader, with the leader's space check | Done (PR #8) |
 | 2c | Node HTTP API (axum) and OpenAPI (utoipa); the node serves the web files | Done (PR #8) |
-| 8a | Web client skeleton: React, TanStack Query and Router, generated client; sign-in and the shell | |
-| 8b | UI rows 1–7 on the real API | |
-| 3 | One run: Pi in a container sandbox, the inference gateway, step commits, a PR on GitHub | Code in PR #8; checked locally with the Echo model in the Docker sandbox and in host mode; a GitHub PR not yet |
-| 4 | The loop: CI results and review comments back to the run; the PR card with auto-fix | Code in PR #8 (polling); not checked live yet |
+| 8a | Web client skeleton: React, TanStack Query and Router, generated client; sign-in and the shell | Done (PR #11) |
+| 8b | UI rows 1–7 on the real API | Done (PR #11), without the parts listed in "Not in V1 yet" |
+| 3 | One run: Pi in a container sandbox, the inference gateway, step commits, a PR on GitHub | Done (PRs #8, #10). Checked with the Echo model in the Docker sandbox and in host mode, and against a fake GitHub on this computer. A PR on github.com not yet |
+| 4 | The loop: CI results and review comments back to the run; the PR card with auto-fix | Done (PRs #8, #10). Checked against a fake GitHub: failed CI, a fix run in the same thread, a second push, checks passed |
 | 5 | Resume on another node at the last committed step | |
 | 6 | Personal space and the Assistant | Code in PR #8; checked locally with the Echo model |
-| 8c | UI rows 9–10: first run and failures | |
+| 8c | UI rows 9–10: first run and failures | Done (PR #11); the failure screens are not checked live yet |
 | 7 | Azure DevOps adapter | |
 | 9 | Entra Agent ID adapter | |
 
@@ -46,6 +46,14 @@ target/debug/ether up --sandbox host   # no Docker: Pi runs as a plain process
 `ether up` makes a one-node deployment in the data folder: the referee, the bucket and (for a try-out only) the owner key. It prints a claim link. Open it, then add a model in Settings. The **Echo** model needs no account: it writes one file and asks one question when the task says "ask me".
 
 Runs use Pi (`@earendil-works/pi-coding-agent` 1.5.2) in RPC mode. Pi calls models only through the node's gateway at `/gw/<run token>/`, so no model key or Git token is in the sandbox. The node clones, commits and pushes outside the sandbox.
+
+## Not in V1 yet
+
+From the locked boards, the web client does not have these yet: GitHub App connect (the API takes tokens), the Terminal and Preview tabs, comments on a line, "Ask the project", the Overview tab, the bench score, node standby and node events, QR pairing, the store-degraded banner, voice input, the offline message queue and Quick chat.
+
+## Sign in on a new browser
+
+`ether claim` on a node makes a one-time owner code. If the deployment has an owner, the code signs that owner in. An invite (Settings → People) makes a member.
 
 ## Needs from the owner
 
