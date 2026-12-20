@@ -436,7 +436,7 @@ async fn up(data: &Path, http: String, sandbox: Sandbox) -> Res {
         match node.app().deployment().await {
             Ok(Some(_)) => break,
             Ok(None) => {
-                let (code, link) = node.app().new_claim().await?;
+                let (code, link) = node.app().new_claim(true).await?;
                 println!("Claim this deployment: open {link}");
                 println!("(code {code}, one time, 10 minutes; `ether claim` makes a new one)");
                 break;

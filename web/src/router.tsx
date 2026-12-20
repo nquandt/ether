@@ -1,0 +1,81 @@
+import { createRootRoute, createRoute, createRouter, Navigate } from '@tanstack/react-router';
+import { Root } from './shell/Root';
+import { Home } from './pages/Home';
+import { Claim } from './pages/SignIn';
+import { ThreadPage } from './pages/Thread';
+import { InboxPage } from './pages/Inbox';
+import { ProjectPage, WorkHome } from './pages/Project';
+import { SpacePage } from './pages/Space';
+import { AgentsPage } from './pages/Agents';
+import { NodesPage } from './pages/Nodes';
+import { SettingsPage } from './pages/Settings';
+
+const rootRoute = createRootRoute({ component: Root });
+
+const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+
+const home = createRoute({ getParentRoute: () => rootRoute, path: '/', component: Home });
+
+export const claimRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/claim',
+  validateSearch: (s: Record<string, unknown>): { code?: string } => ({ code: str(s.code) }),
+  component: Claim,
+});
+
+export const threadRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/threads/$space/$id',
+  component: ThreadPage,
+});
+
+const inbox = createRoute({ getParentRoute: () => rootRoute, path: '/inbox', component: InboxPage });
+const work = createRoute({ getParentRoute: () => rootRoute, path: '/work', component: WorkHome });
+const space = createRoute({ getParentRoute: () => rootRoute, path: '/space', component: SpacePage });
+
+export const projectRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/projects/$id/$tab',
+  validateSearch: (s: Record<string, unknown>): { item?: string; view?: string } => ({
+    item: str(s.item),
+    view: str(s.view),
+  }),
+  component: ProjectPage,
+});
+
+const projectIndex = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/projects/$id',
+  component: function ProjectIndex() {
+    const { id } = projectIndex.useParams();
+    return <Navigate to="/projects/$id/$tab" params={{ id, tab: 'work' }} search={{}} replace />;
+  },
+});
+
+const agents = createRoute({ getParentRoute: () => rootRoute, path: '/agents', component: AgentsPage });
+export const agentRoute = createRoute({ getParentRoute: () => rootRoute, path: '/agents/$id', component: AgentsPage });
+const nodes = createRoute({ getParentRoute: () => rootRoute, path: '/nodes', component: NodesPage });
+const settings = createRoute({ getParentRoute: () => rootRoute, path: '/settings', component: SettingsPage });
+
+const routeTree = rootRoute.addChildren([
+  home,
+  claimRoute,
+  threadRoute,
+  inbox,
+  work,
+  space,
+  projectRoute,
+  projectIndex,
+  agents,
+  agentRoute,
+  nodes,
+  settings,
+]);
+
+export const router = createRouter({ routeTree, defaultPreload: false });
+
+declare module '@tanstack/react-router' {
+  interface Register {
+    router: typeof router;
+  }
+}

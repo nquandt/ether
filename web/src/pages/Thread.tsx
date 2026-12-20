@@ -1,0 +1,560 @@
+import { useMemo, useState } from 'react';
+import { Link, useParams } from '@tanstack/react-router';
+import type { InboxItem, Message, PrRef, Run, Step, ThreadView } from '../api/client';
+import { api, call } from '../api/client';
+import { useAct, useDiff, useInbox, useThread } from '../api/hooks';
+import { ago, clock, money, since, useIsPhone } from '../lib/format';
+import { spaceName, useCtx } from '../shell/me';
+import { Dot, ErrorLine, PlanList, Seg } from '../ui/bits';
+import { TextBox } from '../ui/Composer';
+import { ArrowUp, Back, Close, DetailsIc, External, FileIc, Retry, StopIc } from '../ui/icons';
+
+type Pane = 'diff' | 'details' | null;
+
+export function ThreadPage() {
+  const { space, id } = useParams({ from: '/threads/$space/$id' });
+  const phone = useIsPhone();
+  const q = useThread(space, id);
+  const [detail, setDetail] = useState<'compact' | 'detailed'>('compact');
+  const [pane, setPane] = useState<Pane>(null);
+
+  if (!q.data) {
+    return (
+      <div className="f-col">
+        <div className="f-head">{q.error ? <ErrorLine error={q.error} /> : <span className="muted">Loading…</span>}</div>
+      </div>
+    );
+  }
+  const v = q.data;
+  const run = v.run ?? undefined;
+  const files = run?.changes?.files.length ?? 0;
+
+  const toggle = (p: Pane) => setPane(pane === p ? null : p);
+
+  return (
+    <div style={{ display: 'flex', flex: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
+      <div className="f-col">
+        {phone ? (
+          <div className="c-nav">
+            <Link to="/" className="c-back">
+              <Back />
+            </Link>
+            <div className="mid">
+              <b>{v.thread.title}</b>
+              <span>{stateText(v)}</span>
+            </div>
+            <span className="grow" />
+            <button className="f-ib" onClick={() => toggle('details')} aria-label="Details">
+              <DetailsIc />
+            </button>
+          </div>
+        ) : (
+          <div className="f-head">
+            <span className="crumb">{whereName(v)}</span>
+            <span className="crumb">/</span>
+            <b style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{v.thread.title}</b>
+            <span className="st">
+              <StateDot v={v} />
+              {stateText(v)}
+            </span>
+            <span className="grow" />
+            <Seg
+              value={detail}
+              options={[
+                { value: 'compact', label: 'Compact' },
+                { value: 'detailed', label: 'Detailed' },
+              ]}
+              onChange={setDetail}
+            />
+            {files > 0 && (
+              <button className={'f-btn' + (pane === 'diff' ? ' on' : '')} onClick={() => toggle('diff')}>
+                <FileIc />
+                Changes · {files}
+              </button>
+            )}
+            {run && isLive(run) && <StopButton v={v} />}
+            <button className={'f-ib' + (pane === 'details' ? ' on' : '')} onClick={() => toggle('details')} aria-label="Details">
+              <DetailsIc />
+            </button>
+          </div>
+        )}
+        <div className="scroll" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+          <Conversation v={v} detail={detail} setDetail={setDetail} openDiff={() => setPane('diff')} />
+        </div>
+        <ThreadComposer v={v} />
+      </div>
+      {pane === 'diff' && run && <DiffPane space={space} run={run} close={() => setPane(null)} />}
+      {pane === 'details' && <DetailsPane v={v} close={() => setPane(null)} phone={phone} />}
+    </div>
+  );
+}
+
+function isLive(r: Run): boolean {
+  return r.state === 'queued' || r.state === 'running' || r.state === 'needs_input' || r.state === 'paused';
+}
+
+function whereName(v: ThreadView): string {
+  return v.project?.name ?? 'Your space';
+}
+
+function stateText(v: ThreadView): string {
+  const r = v.run;
+  if (!r) return v.thread.state === 'idle' ? 'No run yet' : v.thread.state;
+  switch (r.state) {
+    case 'queued':
+      return 'Waiting for a sandbox';
+    case 'running':
+      return `${r.worker} is working · ${since(r.started)}`;
+    case 'needs_input':
+      return `${r.worker} asks you`;
+    case 'paused':
+      return 'Paused';
+    case 'failed':
+      return 'Failed';
+    case 'stopped':
+      return 'Stopped';
+    case 'done':
+      return r.pr ? `PR #${r.pr.number} open` : 'Done';
+  }
+}
+
+function StateDot({ v }: { v: ThreadView }) {
+  const s = v.run?.state;
+  if (s === 'running' || s === 'queued') return <Dot tone="info" />;
+  if (s === 'needs_input') return <Dot tone="warn" />;
+  if (s === 'failed') return <Dot tone="danger" />;
+  if (s === 'done') return <Dot tone="ok" />;
+  return null;
+}
+
+function StopButton({ v }: { v: ThreadView }) {
+  const stop = useAct(() =>
+    call(api.POST('/s/{space}/threads/{id}/stop', { params: { path: { space: v.thread.space, id: v.thread.id } } })),
+  );
+  return (
+    <button className="f-btn" disabled={stop.isPending || !!v.run?.stop_requested} onClick={() => stop.mutate(undefined)}>
+      <StopIc />
+      {v.run?.stop_requested ? 'Stopping…' : 'Stop'}
+    </button>
+  );
+}
+
+/** The open inbox item of a run, of a kind: answering it answers the run. */
+function useRunItem(run: Run | undefined, kind: InboxItem['kind']): InboxItem | undefined {
+  const inbox = useInbox();
+  if (!run) return undefined;
+  return inbox.data?.find((i) => i.run === run.id && i.kind === kind && i.resolved == null);
+}
+
+function Conversation({
+  v,
+  detail,
+  setDetail,
+  openDiff,
+}: {
+  v: ThreadView;
+  detail: 'compact' | 'detailed';
+  setDetail: (d: 'compact' | 'detailed') => void;
+  openDiff: () => void;
+}) {
+  const { me } = useCtx();
+  const run = v.run ?? undefined;
+  const setup = v.steps.filter((s) => s.kind === 'setup');
+  const node = setup[0]?.node ?? run?.holder_name;
+  // Messages after the run started come after its steps; earlier ones before.
+  const before = run ? v.messages.filter((m) => m.created <= run.started) : v.messages;
+  const after = run ? v.messages.filter((m) => m.created > run.started) : [];
+
+  return (
+    <div className="convo" style={{ padding: '32px 24px 20px' }}>
+      {before.map((m) => (
+        <MessageView key={m.id} m={m} mine={m.author_id === me.person.id} />
+      ))}
+      {run && (
+        <>
+          {detail === 'compact' ? (
+            v.steps.length > 0 && (
+              <button className="f-fold q" style={{ background: 'none', cursor: 'pointer' }} onClick={() => setDetail('detailed')}>
+                {node ? `Set up on ${node}` : 'Run'} · {v.steps.length} steps
+              </button>
+            )
+          ) : (
+            <StepList steps={v.steps} />
+          )}
+          {run.plan.length > 0 && <PlanList plan={run.plan} failed={run.state === 'failed'} />}
+          {run.changes && run.changes.files.length > 0 && (
+            <button className="f-fold" style={{ background: 'none', cursor: 'pointer' }} onClick={openDiff}>
+              <FileIc />
+              {run.changes.files.length} files changed
+              <span style={{ color: 'var(--ok)' }}>+{run.changes.additions}</span>
+              <span style={{ color: 'var(--danger)' }}>−{run.changes.deletions}</span>
+            </button>
+          )}
+          {after.map((m) => (
+            <MessageView key={m.id} m={m} mine={m.author_id === me.person.id} />
+          ))}
+          {run.pr && <PrCard v={v} pr={run.pr} run={run} />}
+          {run.state === 'needs_input' && run.question && <QuestionBox v={v} run={run} />}
+          {run.state === 'failed' && <FailedBox v={v} run={run} />}
+          {run.state === 'stopped' && <p className="sys-msg">Stopped. The work so far is saved on the branch.</p>}
+          {(run.state === 'running' || run.state === 'queued') && (
+            <div className="live-line">
+              <span className="f-live" />
+              <span>{run.activity || (run.state === 'queued' ? 'Waiting for a free sandbox' : 'Working')}</span>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function MessageView({ m, mine }: { m: Message; mine: boolean }) {
+  if (m.author === 'system') return <p className="sys-msg">{m.body}</p>;
+  if (mine) return <div className="me-msg">{m.body}</div>;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <span className="faint" style={{ fontSize: 13 }}>
+        {m.author_name} · {clock(m.created)}
+      </span>
+      <div className={m.author === 'agent' ? 'ag-msg' : 'me-msg'} style={m.author === 'person' ? { alignSelf: 'flex-start' } : undefined}>
+        {m.body}
+      </div>
+    </div>
+  );
+}
+
+function StepList({ steps }: { steps: Step[] }) {
+  return (
+    <div className="steps">
+      {steps.map((s) => (
+        <div key={s.id} className="sp">
+          <span className="k">{s.kind}</span>
+          <span className="x">
+            {s.title}
+            {s.detail && <pre>{s.detail}</pre>}
+          </span>
+          <time>{clock(s.created)}</time>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const checkText: Record<PrRef['checks'], string> = {
+  none: 'No checks',
+  pending: 'Checks running',
+  passed: 'Checks passed',
+  failed: 'Checks failed',
+};
+
+function PrCard({ v, pr, run }: { v: ThreadView; pr: PrRef; run: Run }) {
+  const fix = useAct((on: boolean) =>
+    call(
+      api.POST('/s/{space}/runs/{id}/auto-fix', {
+        params: { path: { space: v.thread.space, id: run.id } },
+        body: { auto_fix: on },
+      }),
+    ),
+  );
+  const tone = pr.checks === 'failed' ? 'danger' : pr.checks === 'passed' ? 'ok' : pr.checks === 'pending' ? 'info' : 'faint';
+  return (
+    <div className="box">
+      <div className="bt">
+        <span className="grow">
+          PR #{pr.number} · {pr.title}
+        </span>
+        <a className="f-btn" href={pr.url} target="_blank" rel="noreferrer">
+          Open on host
+          <External />
+        </a>
+      </div>
+      <div className="bs" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <Dot tone={tone} />
+        {checkText[pr.checks]}
+        {pr.failed_checks.length > 0 && <span>· {pr.failed_checks.join(', ')}</span>}
+        <span>· {pr.state}</span>
+        <span className="mono">· {pr.branch}</span>
+        {pr.review_comments > 0 && <span>· {pr.review_comments} review comments</span>}
+      </div>
+      <label className="switch">
+        <input type="checkbox" checked={pr.auto_fix} disabled={fix.isPending} onChange={(e) => fix.mutate(e.target.checked)} />
+        Fix failed checks and review comments by itself
+      </label>
+      <ErrorLine error={fix.error} />
+    </div>
+  );
+}
+
+function useSend(v: ThreadView) {
+  return useAct((text: string) =>
+    call(
+      api.POST('/s/{space}/threads/{id}/messages', {
+        params: { path: { space: v.thread.space, id: v.thread.id } },
+        body: { text },
+      }),
+    ),
+  );
+}
+
+/** Answers a run through its inbox item when there is one, so the item
+ * resolves too; otherwise as a message in the thread. */
+async function answerRun(v: ThreadView, item: InboxItem | undefined, text: string): Promise<void> {
+  if (item) {
+    await call(
+      api.POST('/s/{space}/inbox/{id}', { params: { path: { space: item.space, id: item.id } }, body: { answer: text } }),
+    );
+  } else {
+    await call(
+      api.POST('/s/{space}/threads/{id}/messages', {
+        params: { path: { space: v.thread.space, id: v.thread.id } },
+        body: { text },
+      }),
+    );
+  }
+}
+
+function QuestionBox({ v, run }: { v: ThreadView; run: Run }) {
+  const item = useRunItem(run, 'question');
+  const answer = useAct((text: string) => answerRun(v, item, text));
+  const q = run.question;
+  if (!q) return null;
+  return (
+    <div className="box warn">
+      <div className="bt">
+        <Dot tone="warn" />
+        {run.worker} asks you
+      </div>
+      <div className="bb">{q.text}</div>
+      {q.options.length > 0 && (
+        <div className="acts">
+          {q.options.map((o, i) => (
+            <button key={o} className={'f-btn' + (i === 0 ? ' pri' : '')} disabled={answer.isPending} onClick={() => answer.mutate(o)}>
+              {o}
+            </button>
+          ))}
+        </div>
+      )}
+      <span className="bs">Or write your answer below.</span>
+      <ErrorLine error={answer.error} />
+    </div>
+  );
+}
+
+function FailedBox({ v, run }: { v: ThreadView; run: Run }) {
+  const item = useRunItem(run, 'failed');
+  const retry = useAct(() => answerRun(v, item, 'Retry'));
+  const saved = v.steps.length;
+  return (
+    <div className="box danger">
+      <div className="bt">
+        <Dot tone="danger" />
+        {run.worker} stopped
+      </div>
+      <div className="bb">{run.error || 'The run failed.'}</div>
+      <span className="bs">
+        Saved: {saved} steps
+        {run.branch ? `, and the work so far on ${run.branch}` : ''}. Nothing was lost.
+      </span>
+      <div className="acts">
+        <button className="f-btn pri" disabled={retry.isPending} onClick={() => retry.mutate(undefined)}>
+          <Retry />
+          Retry from the last step
+        </button>
+      </div>
+      <ErrorLine error={retry.error} />
+    </div>
+  );
+}
+
+function ThreadComposer({ v }: { v: ThreadView }) {
+  const { offline } = useCtx();
+  const phone = useIsPhone();
+  const [text, setText] = useState('');
+  const send = useSend(v);
+  const run = v.run;
+  const ph =
+    run?.state === 'needs_input'
+      ? 'Reply'
+      : run && isLive(run)
+        ? `Steer ${run.worker}`
+        : run?.pr
+          ? `Tell ${run.worker} what to change`
+          : 'Write a message';
+  const go = () => send.mutate(text.trim(), { onSuccess: () => setText('') });
+  if (phone) {
+    return (
+      <div className="c-comp" style={{ paddingBottom: 12 }}>
+        <div className="c-field">
+          <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} />
+          <button className="c-round send" disabled={!text.trim() || send.isPending || offline} onClick={go} aria-label="Send">
+            <ArrowUp />
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div style={{ display: 'flex', justifyContent: 'center', padding: '0 24px 18px', flex: 'none' }}>
+      <div style={{ width: '100%', maxWidth: 720 }}>
+        <div className="f-composer">
+          <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} />
+          <div className="bar">
+            <span className="grow" />
+            <button className="send" disabled={!text.trim() || send.isPending || offline} onClick={go} aria-label="Send">
+              <ArrowUp />
+            </button>
+          </div>
+        </div>
+        <ErrorLine error={send.error} />
+      </div>
+    </div>
+  );
+}
+
+type FileDiff = { path: string; lines: string[] };
+
+/** Splits a unified diff into its files. */
+function parseDiff(text: string): FileDiff[] {
+  const out: FileDiff[] = [];
+  let cur: FileDiff | null = null;
+  for (const line of text.split('\n')) {
+    const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+    if (m) {
+      cur = { path: m[2] ?? m[1] ?? '', lines: [] };
+      out.push(cur);
+      continue;
+    }
+    if (!cur) continue;
+    if (/^(index |--- |\+\+\+ |new file mode|deleted file mode|similarity |rename )/.test(line)) continue;
+    cur.lines.push(line);
+  }
+  return out;
+}
+
+function DiffPane({ space, run, close }: { space: string; run: Run; close: () => void }) {
+  const diff = useDiff(space, run.id, true);
+  const parsed = useMemo(() => parseDiff(diff.data?.text ?? ''), [diff.data]);
+  const files = run.changes?.files ?? [];
+  const [sel, setSel] = useState(files[0]?.path ?? '');
+  const shown = parsed.find((f) => f.path === sel) ?? parsed[0];
+
+  return (
+    <div className="side-pane">
+      <div className="pane-head">
+        <b style={{ fontSize: 14, flex: 1 }}>Changes</b>
+        <span className="faint" style={{ fontSize: 13 }}>
+          {run.branch}
+        </span>
+        <button className="f-ib" onClick={close} aria-label="Close">
+          <Close />
+        </button>
+      </div>
+      <div style={{ padding: 8, borderBottom: '1px solid var(--border)', maxHeight: 200, overflowY: 'auto', flex: 'none' }}>
+        {files.map((f) => (
+          <button key={f.path} className={'file-row' + (shown?.path === f.path ? ' on' : '')} onClick={() => setSel(f.path)}>
+            <span className="mono grow" style={{ fontSize: 12, color: 'var(--foreground)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {f.path}
+            </span>
+            <span style={{ color: 'var(--ok)', fontSize: 12 }}>+{f.additions}</span>
+            <span style={{ color: 'var(--danger)', fontSize: 12 }}>−{f.deletions}</span>
+          </button>
+        ))}
+      </div>
+      <div className="scroll" style={{ padding: 12 }}>
+        <ErrorLine error={diff.error} />
+        {diff.isPending && <p className="muted">Loading the diff…</p>}
+        {diff.data && !shown && <p className="muted">The diff is empty.</p>}
+        {shown && <DiffLines lines={shown.lines} />}
+      </div>
+    </div>
+  );
+}
+
+function DiffLines({ lines }: { lines: string[] }) {
+  let a = 0;
+  let b = 0;
+  return (
+    <div className="code diff">
+      {lines.map((l, i) => {
+        const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l);
+        if (h) {
+          a = Number(h[1]);
+          b = Number(h[2]);
+          return (
+            <div key={i} className="dl h">
+              <span className="ln" />
+              <span className="mk" />
+              {l}
+            </div>
+          );
+        }
+        const k = l[0];
+        const cls = k === '+' ? 'dl a' : k === '-' ? 'dl d' : 'dl';
+        const n = k === '-' ? a++ : k === '+' ? b++ : (a++, b++);
+        return (
+          <div key={i} className={cls}>
+            <span className="ln">{l === '' && i === lines.length - 1 ? '' : n}</span>
+            <span className="mk">{k === '+' || k === '-' ? k : ''}</span>
+            {l.slice(1)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function DetailsPane({ v, close, phone }: { v: ThreadView; close: () => void; phone: boolean }) {
+  const { me } = useCtx();
+  const run = v.run;
+  const rows: [string, string][] = [];
+  rows.push(['Where', v.project?.name ?? spaceName(me.person.name)]);
+  if (v.thread.repo) rows.push(['Repo', v.thread.repo]);
+  if (run) {
+    rows.push(['Worker', run.worker]);
+    rows.push(['Model', run.model]);
+    if (run.holder_name) rows.push(['Node', run.holder_name]);
+    if (run.branch) rows.push(['Branch', run.branch]);
+    rows.push(['Spent', money(run.spent_cents)]);
+    rows.push(['Tokens', run.tokens.toLocaleString()]);
+    rows.push(['Step', String(run.step)]);
+    rows.push(['Started', ago(run.started)]);
+  }
+  if (v.work_item) rows.push(['Work item', `${v.work_item.key} · ${v.work_item.title}`]);
+  const kv = (
+    <div className="f-kv">
+      {rows.map(([k, val]) => [<span key={k}>{k}</span>, <span key={k + 'v'}>{val}</span>])}
+    </div>
+  );
+  if (phone) {
+    return (
+      <>
+        <div className="m-scrim" onClick={close} />
+        <div className="m-sheet">
+          <span className="m-grab" />
+          <b style={{ fontSize: 17 }}>Details</b>
+          {kv}
+          {run && isLive(run) && <StopButton v={v} />}
+          {run?.changes && run.changes.files.length > 0 && (
+            <p className="muted" style={{ fontSize: 14 }}>
+              {run.changes.files.length} files changed · +{run.changes.additions} −{run.changes.deletions}
+            </p>
+          )}
+        </div>
+      </>
+    );
+  }
+  return (
+    <div className="side-pane narrow">
+      <div className="pane-head">
+        <b style={{ fontSize: 14, flex: 1 }}>Details</b>
+        <button className="f-ib" onClick={close} aria-label="Close">
+          <Close />
+        </button>
+      </div>
+      <div className="scroll" style={{ padding: '8px 20px' }}>
+        {kv}
+      </div>
+    </div>
+  );
+}

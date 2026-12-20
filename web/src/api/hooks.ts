@@ -1,0 +1,85 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, call, isOffline } from './client';
+import type { InboxItem, Thread } from './client';
+
+export const keys = {
+  me: ['me'] as const,
+  setup: ['setup'] as const,
+  version: ['version'] as const,
+  threads: ['threads'] as const,
+  thread: (space: string, id: string) => ['thread', space, id] as const,
+  diff: (space: string, run: string) => ['diff', space, run] as const,
+  inbox: ['inbox'] as const,
+  projects: ['projects'] as const,
+  agents: ['agents'] as const,
+  backends: ['backends'] as const,
+  git: ['git'] as const,
+  repos: (id: string) => ['repos', id] as const,
+  piLogins: ['pi-logins'] as const,
+  work: ['work'] as const,
+  nodes: ['nodes'] as const,
+  people: ['people'] as const,
+};
+
+export function useMe() {
+  return useQuery({
+    queryKey: keys.me,
+    queryFn: () => call(api.GET('/me')),
+    // While no node answers, check again every 30 s.
+    refetchInterval: (q) => (q.state.error && isOffline(q.state.error) ? 30_000 : false),
+  });
+}
+
+export const useSetup = () => useQuery({ queryKey: keys.setup, queryFn: () => call(api.GET('/setup')) });
+export const useVersion = () => useQuery({ queryKey: keys.version, queryFn: () => call(api.GET('/version')) });
+// The spec marks the optional `project` filter of these two lists as a path
+// parameter; the URL has no such segment, so null sends no filter.
+export const useThreads = () => useQuery({ queryKey: keys.threads, queryFn: () => call(api.GET('/threads')) });
+export const useInbox = () => useQuery({ queryKey: keys.inbox, queryFn: () => call(api.GET('/inbox')) });
+export const useProjects = () => useQuery({ queryKey: keys.projects, queryFn: () => call(api.GET('/projects')) });
+export const useAgents = () => useQuery({ queryKey: keys.agents, queryFn: () => call(api.GET('/agents')) });
+export const useBackends = () => useQuery({ queryKey: keys.backends, queryFn: () => call(api.GET('/backends')) });
+export const useGit = () => useQuery({ queryKey: keys.git, queryFn: () => call(api.GET('/git')) });
+export const usePiLogins = () => useQuery({ queryKey: keys.piLogins, queryFn: () => call(api.GET('/pi-logins')) });
+export const useWork = () => useQuery({ queryKey: keys.work, queryFn: () => call(api.GET('/work')) });
+export const useNodes = () => useQuery({ queryKey: keys.nodes, queryFn: () => call(api.GET('/nodes')) });
+export const usePeople = () => useQuery({ queryKey: keys.people, queryFn: () => call(api.GET('/people')) });
+
+export function useRepos(id: string | undefined) {
+  return useQuery({
+    queryKey: keys.repos(id ?? ''),
+    queryFn: () => call(api.GET('/git/{id}/repos', { params: { path: { id: id ?? '' } } })),
+    enabled: !!id,
+    staleTime: 5 * 60_000,
+  });
+}
+
+export function useThread(space: string, id: string) {
+  return useQuery({
+    queryKey: keys.thread(space, id),
+    queryFn: () => call(api.GET('/s/{space}/threads/{id}', { params: { path: { space, id } } })),
+  });
+}
+
+export function useDiff(space: string, run: string | undefined, enabled: boolean) {
+  return useQuery({
+    queryKey: keys.diff(space, run ?? ''),
+    queryFn: () => call(api.GET('/s/{space}/runs/{id}/diff', { params: { path: { space, id: run ?? '' } } })),
+    enabled: enabled && !!run,
+  });
+}
+
+/** A mutation that refreshes every query when it is done. */
+export function useAct<A, R>(fn: (a: A) => Promise<R>) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: fn, onSuccess: () => qc.invalidateQueries() });
+}
+
+/** Inbox items that wait for the person: not resolved, not snoozed. */
+export function needsYou(items: InboxItem[] | undefined, now = Date.now()): InboxItem[] {
+  return (items ?? []).filter((i) => i.resolved == null && (i.snoozed_until ?? 0) <= now);
+}
+
+export function isActive(t: Thread): boolean {
+  return t.state === 'running' || t.state === 'needs_you';
+}

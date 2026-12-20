@@ -7,3 +7,7 @@ node_modules/
 Thumbs.db
 out/
 target/
+
+# Web client
+web/node_modules/
+web/dist/

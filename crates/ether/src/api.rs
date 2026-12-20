@@ -219,16 +219,34 @@ async fn claim(
         return Err(bad("enter your name"));
     }
     let code = b.code.trim().to_uppercase();
+    let hash = sha256_hex(&code);
+    let owner_code = app
+        .spaces
+        .get::<Claim>(DEPLOYMENT, &hash)
+        .await?
+        .is_some_and(|c| c.owner);
     app.spaces
         .write(
             DEPLOYMENT,
             crate::model::Cmd::UseClaim {
-                code_hash: sha256_hex(&code),
+                code_hash: hash,
                 now: now_ms(),
             },
         )
         .await?;
     let first = app.deployment().await?.is_none();
+    // A code from the machine signs the owner in again (a new browser).
+    if owner_code && !first {
+        let people = app.spaces.list::<Person>(DEPLOYMENT, None).await?;
+        if let Some(o) = people
+            .into_iter()
+            .filter(|p| p.owner)
+            .min_by_key(|p| p.created)
+        {
+            let jar = new_session(&app, &o.id, jar).await?;
+            return Ok((jar, Json(o)));
+        }
+    }
     let id = new_id("p");
     let person = Person {
         space: format!("me-{}", &id[2..]),
@@ -343,7 +361,7 @@ async fn invite(State(app): S, Me(p): Me) -> R<Invite> {
     if !p.owner {
         return Err(forbidden("only an owner can invite people"));
     }
-    let (code, link) = app.new_claim().await?;
+    let (code, link) = app.new_claim(false).await?;
     Ok(Json(Invite {
         code,
         link,
@@ -815,6 +833,7 @@ async fn patch_agent(
 // ---- Threads ----
 
 #[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ThreadFilter {
     /// Only the threads of this project (or a personal space ID).
     pub project: Option<String>,
@@ -1104,6 +1123,7 @@ async fn set_auto_fix(
 // ---- Work ----
 
 #[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct WorkFilter {
     pub project: Option<String>,
 }
@@ -1339,6 +1359,7 @@ pub struct NodeInfo {
     pub problem: Option<String>,
     /// The spaces it leads.
     pub leads: Vec<String>,
+    /// When the node certificate expires, in ms.
     pub cert_expires: Option<u64>,
     pub slots: Option<usize>,
     pub running: Option<usize>,
@@ -1373,7 +1394,7 @@ async fn nodes(State(app): S, _me: Me) -> R<NodesView> {
         online: true,
         problem: None,
         leads: leads_of(&app.node_id),
-        cert_expires: Some(mesh.cert().expires),
+        cert_expires: Some(mesh.cert().expires * 1000),
         slots: Some(app.slots),
         running: Some(crate::runner::running_count()),
     }];
