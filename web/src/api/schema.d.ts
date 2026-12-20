@@ -60,6 +60,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /**
+         * The shared models and the signed-in person's own personal logins. Other
+         *     people's personal logins are not listed.
+         */
         get: operations["backends"];
         put?: never;
         /**
@@ -87,8 +91,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Changes a backend: its default model. An owner, or the person of a
-         *     personal login.
+         * Changes a backend: its default model. A shared model: an owner. A
+         *     personal login: its person only (an owner too cannot).
          */
         patch: operations["patch_backend"];
         trace?: never;
@@ -107,6 +111,28 @@ export interface paths {
          *     invite (a team member), and signs in.
          */
         post: operations["claim"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/claim/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * What a claim code does, without using it, so the sign-in form asks for a
+         *     name only when the code makes a new person. Only a valid, unused code that
+         *     has not expired gets an answer; any other code gets the same refusal as
+         *     `POST /claim`.
+         */
+        post: operations["claim_check"];
         delete?: never;
         options?: never;
         head?: never;
@@ -290,7 +316,8 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /** Changes the signed-in person's own name or email. */
+        patch: operations["patch_me"];
         trace?: never;
     };
     "/nodes": {
@@ -819,8 +846,20 @@ export interface components {
         ClaimBody: {
             code: string;
             email?: string | null;
-            name: string;
+            /**
+             * @description The name of a new person (first claim or invite); an owner code on a
+             *     claimed deployment ignores it (see `POST /claim/check`).
+             */
+            name?: string;
         };
+        ClaimCheck: {
+            kind: components["schemas"]["ClaimKind"];
+        };
+        ClaimCheckBody: {
+            code: string;
+        };
+        /** @enum {string} */
+        ClaimKind: "new_owner" | "owner_sign_in" | "invite";
         /** @description A device sign-in to GitHub Copilot. The device code stays on the node. */
         CopilotSignIn: {
             /** @description The person's `github_copilot` backend, once signed in. */
@@ -991,6 +1030,11 @@ export interface components {
             person: components["schemas"]["Person"];
             /** @description The spaces that this person sees: the team space first. */
             spaces: string[];
+        };
+        MePatch: {
+            /** @description An empty string removes the email. */
+            email?: string | null;
+            name?: string | null;
         };
         Message: {
             author: components["schemas"]["AuthorKind"];
@@ -1692,6 +1736,37 @@ export interface operations {
             };
         };
     };
+    claim_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClaimCheckBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClaimCheck"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     copilot_sign_out: {
         parameters: {
             query?: never;
@@ -1969,6 +2044,37 @@ export interface operations {
                 };
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    patch_me: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MePatch"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Person"];
+                };
+            };
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };

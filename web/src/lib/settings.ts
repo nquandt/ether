@@ -1,0 +1,81 @@
+import { ago, plural } from './format';
+
+/** The parts of a backend that its row shows. */
+export type BackendLike = {
+  name: string;
+  kind: string;
+  account?: string | null;
+  provider?: string | null;
+  base_url?: string | null;
+  person?: string | null;
+  default_model: string;
+  models: string[];
+};
+
+/** The host of an endpoint URL, or the URL itself if it does not parse. */
+function host(url: string): string {
+  try {
+    return new URL(url).host || url;
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * The title and detail line of a model row: the name (the kind if the name
+ * is only the kind), then kind · account or scope · default model · N models.
+ * The kind is not said twice, and "N models" only when there is more than
+ * one.
+ */
+export function backendRow(b: BackendLike, kindName: string, me?: string): { title: string; detail: string } {
+  const name = b.name.trim();
+  const sameAsKind = !name || name.toLowerCase() === kindName.toLowerCase();
+  const parts: string[] = [];
+  if (!sameAsKind) parts.push(kindName);
+  const who = b.account ?? b.provider ?? (b.base_url ? host(b.base_url) : null);
+  if (who && who.toLowerCase() !== name.toLowerCase()) parts.push(who);
+  if (b.person) parts.push(b.person === me ? 'Personal · you' : 'Personal');
+  if (b.default_model) parts.push(b.default_model);
+  if (b.models.length > 1) parts.push(plural(b.models.length, 'model'));
+  return { title: sameAsKind ? kindName : name, detail: parts.join(' · ') };
+}
+
+/** "Joined 2h ago", "Joined yesterday", "Joined just now". */
+export function joined(created: number, now = Date.now()): string {
+  const a = ago(created, now);
+  if (!a) return '';
+  if (a === 'now') return 'Joined just now';
+  if (/^\d+[mh]$/.test(a)) return `Joined ${a} ago`;
+  if (a === 'Yesterday') return 'Joined yesterday';
+  return `Joined ${a}`;
+}
+
+/** Names in a sentence: "Rook", "Rook and Kit", "Rook, Kit and Moss". */
+export function names(list: string[]): string {
+  if (list.length <= 1) return list[0] ?? '';
+  return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
+}
+
+/** What removing a shared model does to the agents that use it. */
+export function removeModelEffect(backendId: string, agents: { name: string; backend: string }[]): string {
+  const using = agents.filter((a) => a.backend === backendId).map((a) => a.name);
+  if (using.length === 0) return 'No agent uses it. Threads that picked it use another model.';
+  const verb = using.length === 1 ? 'uses' : 'use';
+  return `${names(using)} ${verb} it and stop${using.length === 1 ? 's' : ''} working until you pick another model.`;
+}
+
+/**
+ * A claim code as the node makes it: upper case, `XXXX-XXXX`. A code typed
+ * without the dash, or with spaces, gets it back. Anything else is returned
+ * trimmed and upper case, for the node to refuse.
+ */
+export function normalizeCode(raw: string): string {
+  const s = raw.trim().toUpperCase().replace(/\s+/g, '');
+  if (/^[A-Z0-9]{8}$/.test(s)) return `${s.slice(0, 4)}-${s.slice(4)}`;
+  return s;
+}
+
+/** A code with the shape of a claim code, worth asking the node about. */
+export function looksLikeCode(code: string): boolean {
+  return /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code);
+}

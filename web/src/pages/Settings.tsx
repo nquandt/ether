@@ -1,20 +1,24 @@
-import { useState, type ReactNode } from 'react';
-import type { Mode } from '../api/client';
+import { useId, useState, type ReactNode } from 'react';
+import type { Backend, GitConn, Mode } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, useBackends, useGit, useOidc, usePeople, useVersion } from '../api/hooks';
-import { ago, initials, useIsPhone } from '../lib/format';
+import { useAct, useAgents, useBackends, useGit, useOidc, usePeople, useVersion } from '../api/hooks';
+import { initials, useIsPhone } from '../lib/format';
+import { backendRow, joined, removeModelEffect } from '../lib/settings';
 import { useCtx } from '../shell/me';
 import { PhoneTop, useSignOut } from '../shell/Shell';
 import { oidcStart } from './SignIn';
-import { ErrorLine, Field, Seg } from '../ui/bits';
-import { CopilotLogin, GitForm, kindName, ModelForm } from '../ui/forms';
-import { Copy, Plus } from '../ui/icons';
+import { Confirm, ErrorLine, Field, Group, QueryState, Seg, useConfirm } from '../ui/bits';
+import { GitForm, kindName, ModelForm, useCopilotSignIn } from '../ui/forms';
+import { ChevDown, ChevRight, Copy, Plus } from '../ui/icons';
 
 function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
+  const id = useId();
   return (
-    <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <section aria-labelledby={id} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <h2 style={{ fontSize: 16, fontWeight: 600, flex: 1 }}>{title}</h2>
+        <h2 id={id} style={{ fontSize: 16, fontWeight: 600, flex: 1 }}>
+          {title}
+        </h2>
         {action}
       </div>
       {children}
@@ -22,118 +26,53 @@ function Section({ title, action, children }: { title: string; action?: ReactNod
   );
 }
 
+/** A part of a section: a small heading and its rows. */
+function Part({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <h3 className="s-sub" style={{ flex: 1 }}>
+          {title}
+        </h3>
+        {action}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function EmptyLine({ children }: { children: ReactNode }) {
+  return <p className="s-note">{children}</p>;
+}
+
+function AddButton({ open, onClick, children }: { open: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button className="f-btn" aria-expanded={open} onClick={onClick}>
+      {!open && <Plus />}
+      {open ? 'Cancel' : children}
+    </button>
+  );
+}
+
+/**
+ * Settings, in three parts: You (your account and your own logins and
+ * token), This Ether (the shared models and Git, people, sign-in, the name
+ * and who it is for), and This browser.
+ */
 export function SettingsPage() {
   const { me } = useCtx();
   const phone = useIsPhone();
   const owner = me.person.owner;
-  const backends = useBackends();
-  const git = useGit();
-  const people = usePeople();
-  const version = useVersion();
-  const signOut = useSignOut();
-  const [addModel, setAddModel] = useState(false);
-  const [addGit, setAddGit] = useState(false);
-  const delBackend = useAct((id: string) => call(api.DELETE('/backends/{id}', { params: { path: { id } } })));
-  const delGit = useAct((id: string) => call(api.DELETE('/git/{id}', { params: { path: { id } } })));
 
   const body = (
     <div className="page" style={{ padding: phone ? '8px 16px 32px' : '32px 24px 48px', gap: 36 }}>
-      <Section
-        title="Models"
-        action={
-          <button className="f-btn" onClick={() => setAddModel(!addModel)}>
-            <Plus />
-            Add
-          </button>
-        }
-      >
-        {addModel && <ModelForm onDone={() => setAddModel(false)} />}
-        {(backends.data ?? []).map((b) => (
-          <div key={b.id} className="list-row" style={{ margin: 0, width: '100%' }}>
-            <span className="t">{b.name}</span>
-            <span className="d">
-              {kindName(b.kind)} · {b.models.join(', ')}
-              {b.account ? ` · ${b.account}` : ''}
-              {b.person ? ' · only for its person' : ''}
-            </span>
-            {(owner || b.person === me.person.id) && (
-              <button className="f-btn danger" disabled={delBackend.blocked} onClick={() => delBackend.mutate(b.id)}>
-                Remove
-              </button>
-            )}
-          </div>
-        ))}
-        <ErrorLine error={delBackend.error} />
-        <CopilotLogin />
-      </Section>
-
-      <Section
-        title="Git"
-        action={
-          <button className="f-btn" onClick={() => setAddGit(!addGit)}>
-            <Plus />
-            Connect
-          </button>
-        }
-      >
-        {addGit && <GitForm onDone={() => setAddGit(false)} />}
-        {(git.data ?? []).map((g) => (
-          <div key={g.id} className="list-row" style={{ margin: 0, width: '100%' }}>
-            <span className="t">{g.login}</span>
-            <span className="d">
-              {g.host === 'github' ? 'GitHub' : 'Azure DevOps'}
-              {g.org ? ` · ${g.org}` : ''} · {g.auth === 'pat' ? 'token' : 'app'}
-              {g.person ? ' · only for its person' : ''}
-            </span>
-            {(owner || g.person === me.person.id) && (
-              <button className="f-btn danger" disabled={delGit.blocked} onClick={() => delGit.mutate(g.id)}>
-                Remove
-              </button>
-            )}
-          </div>
-        ))}
-        <ErrorLine error={delGit.error} />
-      </Section>
-
-      <Section title="People" action={owner ? <InviteButton /> : undefined}>
-        {(people.data ?? []).map((x) => (
-          <div key={x.id} className="list-row" style={{ margin: 0, width: '100%' }}>
-            <span className="f-av" style={{ width: 26, height: 26, borderRadius: 13, fontSize: 10 }}>
-              {initials(x.name)}
-            </span>
-            <span className="t">{x.name}</span>
-            <span className="d">
-              {x.owner ? 'owner' : 'member'}
-              {x.id === me.person.id ? ' · you' : ''}
-            </span>
-            <span className="w">{ago(x.created)}</span>
-          </div>
-        ))}
-      </Section>
-
+      <YouSection />
+      <SharedModelsSection />
+      <SharedGitSection />
+      <PeopleSection />
       <SignInSection />
-
       {owner && <DeploymentSection />}
-
-      <Section title="This browser">
-        <div className="f-kv">
-          <span>Signed in as</span>
-          <span>{me.person.name}</span>
-          {version.data && (
-            <>
-              <span>Node</span>
-              <span>
-                {version.data.node_name} · Ether {version.data.version}
-              </span>
-            </>
-          )}
-        </div>
-        <div className="acts">
-          <button className="f-btn danger" onClick={() => void signOut()}>
-            Sign out
-          </button>
-        </div>
-      </Section>
+      <BrowserSection />
     </div>
   );
 
@@ -160,35 +99,515 @@ export function SettingsPage() {
   );
 }
 
-function InviteButton() {
+// ---- You ----
+
+function YouSection() {
+  const { me } = useCtx();
+  const oidc = useOidc();
+  const backends = useBackends();
+  const git = useGit();
+  const copilot = useCopilotSignIn();
+  const [addPi, setAddPi] = useState(false);
+  const [addGit, setAddGit] = useState(false);
+  const mine = (backends.data ?? []).filter((b) => b.person === me.person.id);
+  const hasCopilot = mine.some((b) => b.kind === 'github_copilot');
+  const myGit = (git.data ?? []).filter((g) => g.person === me.person.id);
+  const info = oidc.data;
+
+  return (
+    <Section title="You">
+      <AccountForm />
+      {info?.configured &&
+        (me.oidc_linked ? (
+          <p className="s-note">Your {info.name} account is linked: it signs you in.</p>
+        ) : (
+          <div className="acts">
+            <a className="f-btn" href={oidcStart({ link: true })}>
+              Link my {info.name} account
+            </a>
+            <span className="s-note">Then it signs you in, with no code.</span>
+          </div>
+        ))}
+
+      <Part title="My model logins">
+        <QueryState q={backends} what="your logins" />
+        {copilot.panel}
+        {mine.map((b) => (
+          <LoginRow key={b.id} b={b} onSignInAgain={copilot.begin} signInBlocked={copilot.blocked} />
+        ))}
+        {backends.data && mine.length === 0 && !copilot.panel && (
+          <EmptyLine>A login of your own (your Copilot plan, or a Pi login on a node) runs your own threads. Agents never use it.</EmptyLine>
+        )}
+        {!copilot.panel && (
+          <div className="acts">
+            {!hasCopilot && (
+              <button type="button" className="f-btn" disabled={copilot.blocked} onClick={copilot.begin}>
+                Sign in with GitHub Copilot
+              </button>
+            )}
+            <AddButton open={addPi} onClick={() => setAddPi(!addPi)}>
+              Add a Pi login
+            </AddButton>
+          </div>
+        )}
+        <ErrorLine error={copilot.error} />
+        {addPi && <ModelForm scope="personal" onDone={() => setAddPi(false)} />}
+      </Part>
+
+      <Part title="My Git token">
+        <QueryState q={git} what="your Git tokens" />
+        {myGit.map((g) => (
+          <GitRow key={g.id} g={g} />
+        ))}
+        {git.data && myGit.length === 0 && !addGit && (
+          <EmptyLine>Your own threads use your token to read repos and open pull requests as you.</EmptyLine>
+        )}
+        <div className="acts">
+          <AddButton open={addGit} onClick={() => setAddGit(!addGit)}>
+            Connect a token
+          </AddButton>
+        </div>
+        {addGit && <GitForm personal onDone={() => setAddGit(false)} />}
+      </Part>
+    </Section>
+  );
+}
+
+/** The person's own name and email (PATCH /me). */
+function AccountForm() {
+  const { me } = useCtx();
+  const [name, setName] = useState(me.person.name);
+  const [email, setEmail] = useState(me.person.email ?? '');
+  const save = useAct(() => call(api.PATCH('/me', { body: { name: name.trim(), email: email.trim() } })));
+  const changed = name.trim() !== me.person.name || email.trim() !== (me.person.email ?? '');
+  return (
+    <form
+      className="form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate(undefined);
+      }}
+    >
+      <div className="two">
+        <Field label="Your name">
+          <input className="inp" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required />
+        </Field>
+        <Field label="Email" hint="Optional.">
+          <input className="inp" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" />
+        </Field>
+      </div>
+      <div className="acts">
+        <button className="f-btn" disabled={save.blocked || !name.trim() || !changed}>
+          Save
+        </button>
+        <span className="s-note">{me.person.owner ? 'Owner' : 'Member'} of this Ether.</span>
+      </div>
+      <ErrorLine error={save.error} />
+    </form>
+  );
+}
+
+/** The default-model picker of a backend (PATCH /backends/{id}). */
+function DefaultModel({ b, canChange }: { b: Backend; canChange: boolean }) {
+  const set = useAct((m: string) => call(api.PATCH('/backends/{id}', { params: { path: { id: b.id } }, body: { default_model: m } })));
+  if (!canChange || b.models.length < 2) {
+    return (
+      <p className="s-note">
+        Default model: <b>{b.default_model}</b>
+      </p>
+    );
+  }
+  return (
+    <>
+      <Field label="Default model">
+        <select className="inp" value={b.default_model} disabled={set.blocked} onChange={(e) => set.mutate(e.target.value)}>
+          {b.models.map((m) => (
+            <option key={m} value={m}>
+              {m}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <ErrorLine error={set.error} />
+    </>
+  );
+}
+
+function ModelList({ models }: { models: string[] }) {
+  if (models.length < 2) return null;
+  return (
+    <div>
+      <p className="s-note">All {models.length} models</p>
+      <p className="s-models">{models.join(', ')}</p>
+    </div>
+  );
+}
+
+/** A row that opens in place. */
+function ExpandRow({ title, detail, open, onToggle, children }: { title: string; detail: string; open: boolean; onToggle: () => void; children: ReactNode }) {
+  const id = useId();
+  return (
+    <div className="s-row">
+      <button type="button" className="list-row" aria-expanded={open} aria-controls={id} onClick={onToggle}>
+        <span className="t">{title}</span>
+        <span className="d">{detail}</span>
+        <span className="faint" style={{ display: 'inline-flex', flex: 'none' }}>
+          {open ? <ChevDown /> : <ChevRight />}
+        </span>
+      </button>
+      {open && (
+        <div className="s-more" id={id}>
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One personal login: Copilot or Pi. It opens to the default model, the
+ * models, and (Copilot) "Sign in again" and "Sign out".
+ */
+function LoginRow({ b, onSignInAgain, signInBlocked }: { b: Backend; onSignInAgain: () => void; signInBlocked: boolean }) {
+  const { me } = useCtx();
+  const [open, setOpen] = useState(false);
+  const confirm = useConfirm();
+  const copilot = b.kind === 'github_copilot';
+  const signOut = useAct(() =>
+    copilot ? call(api.DELETE('/copilot')) : call(api.DELETE('/backends/{id}', { params: { path: { id: b.id } } })),
+  );
+  const row = backendRow(b, kindName(b.kind), me.person.id);
+  const what = copilot ? `GitHub Copilot${b.account ? ` (${b.account})` : ''}` : row.title;
+  return (
+    <ExpandRow title={row.title} detail={row.detail} open={open} onToggle={() => setOpen(!open)}>
+      <p className="s-note">For your own threads only, never for agents.</p>
+      <DefaultModel b={b} canChange />
+      <ModelList models={b.models} />
+      <div className="acts">
+        {copilot && (
+          <button type="button" className="f-btn" disabled={signInBlocked} onClick={onSignInAgain}>
+            Sign in again
+          </button>
+        )}
+        <button
+          type="button"
+          className="f-btn danger"
+          aria-label={copilot ? `Sign out of ${what}` : `Remove ${what}`}
+          disabled={signOut.blocked}
+          onClick={() => confirm.ask('out')}
+        >
+          {copilot ? 'Sign out' : 'Remove'}
+        </button>
+      </div>
+      <Confirm
+        open={confirm.is('out')}
+        title={copilot ? `Sign out of ${what}?` : `Remove ${what}?`}
+        effect={
+          copilot
+            ? 'Ether forgets your GitHub token. Your threads use another model until you sign in again.'
+            : 'Your threads use another model. The login stays in Pi on the node.'
+        }
+        action={copilot ? 'Sign out' : 'Remove'}
+        busy={signOut.blocked}
+        onConfirm={() => signOut.mutate(undefined, { onSettled: confirm.close })}
+        onCancel={confirm.close}
+      />
+      <ErrorLine error={signOut.error} />
+    </ExpandRow>
+  );
+}
+
+function gitDetail(g: GitConn, me: string): { title: string; detail: string } {
+  const parts = [g.host === 'github' ? 'GitHub' : 'Azure DevOps'];
+  if (g.org) parts.push(g.org);
+  parts.push(g.auth === 'pat' ? 'Token' : 'GitHub App');
+  if (g.person) parts.push(g.person === me ? 'Personal · you' : 'Personal');
+  return { title: g.login, detail: parts.join(' · ') };
+}
+
+/** A Git connection with Remove, after a confirm. */
+function GitRow({ g }: { g: GitConn }) {
+  const { me } = useCtx();
+  const confirm = useConfirm();
+  const del = useAct(() => call(api.DELETE('/git/{id}', { params: { path: { id: g.id } } })));
+  const row = gitDetail(g, me.person.id);
+  const canRemove = g.person ? g.person === me.person.id : me.person.owner;
+  return (
+    <div className="s-row">
+      <div className="list-row" style={{ cursor: 'default' }}>
+        <span className="t">{row.title}</span>
+        <span className="d">{row.detail}</span>
+        {canRemove && (
+          <button
+            type="button"
+            className="f-btn danger"
+            aria-label={`Remove ${row.title} (${row.detail})`}
+            disabled={del.blocked}
+            onClick={() => confirm.ask('del')}
+          >
+            Remove
+          </button>
+        )}
+      </div>
+      <div style={{ padding: confirm.is('del') || del.error ? '0 16px 12px' : 0 }}>
+        <Confirm
+          open={confirm.is('del')}
+          title={`Remove ${row.title}?`}
+          effect={
+            g.person
+              ? 'Your own threads can no longer read repos or open pull requests with it. Ether forgets the token.'
+              : 'Projects that use it can no longer push or open pull requests until you connect Git again. Ether forgets the secret.'
+          }
+          action="Remove"
+          busy={del.blocked}
+          onConfirm={() => del.mutate(undefined, { onSettled: confirm.close })}
+          onCancel={confirm.close}
+        />
+        <ErrorLine error={del.error} />
+      </div>
+    </div>
+  );
+}
+
+// ---- This Ether ----
+
+function SharedModelsSection() {
+  const { me } = useCtx();
+  const owner = me.person.owner;
+  const backends = useBackends();
+  const [add, setAdd] = useState(false);
+  const shared = (backends.data ?? []).filter((b) => !b.person);
+  return (
+    <Section
+      title="Models for this Ether"
+      action={
+        owner ? (
+          <AddButton open={add} onClick={() => setAdd(!add)}>
+            Add
+          </AddButton>
+        ) : undefined
+      }
+    >
+      {add && <ModelForm scope="shared" onDone={() => setAdd(false)} />}
+      <QueryState q={backends} what="the models" />
+      {shared.map((b) => (
+        <SharedModelRow key={b.id} b={b} />
+      ))}
+      {backends.data && shared.length === 0 && (
+        <EmptyLine>
+          Agents need a shared model: an API key or an endpoint.{owner ? '' : ' An owner adds it.'} A personal login is only for its
+          person.
+        </EmptyLine>
+      )}
+    </Section>
+  );
+}
+
+function SharedModelRow({ b }: { b: Backend }) {
+  const { me } = useCtx();
+  const owner = me.person.owner;
+  const agents = useAgents();
+  const [open, setOpen] = useState(false);
+  const confirm = useConfirm();
+  const del = useAct(() => call(api.DELETE('/backends/{id}', { params: { path: { id: b.id } } })));
+  const row = backendRow(b, kindName(b.kind), me.person.id);
+  const using = (agents.data ?? []).filter((a) => a.backend === b.id);
+  return (
+    <ExpandRow title={row.title} detail={row.detail} open={open} onToggle={() => setOpen(!open)}>
+      {using.length > 0 && <p className="s-note">Used by {using.map((a) => a.name).join(', ')}.</p>}
+      <DefaultModel b={b} canChange={owner} />
+      <ModelList models={b.models} />
+      {owner && (
+        <div className="acts">
+          <button
+            type="button"
+            className="f-btn danger"
+            aria-label={`Remove the model ${row.title}`}
+            disabled={del.blocked}
+            onClick={() => confirm.ask('del')}
+          >
+            Remove
+          </button>
+        </div>
+      )}
+      <Confirm
+        open={confirm.is('del')}
+        title={`Remove ${row.title}?`}
+        effect={
+          agents.data
+            ? `${removeModelEffect(b.id, agents.data)} Ether forgets its key.`
+            : 'Agents that use it stop working until you pick another model. Ether forgets its key.'
+        }
+        action="Remove"
+        busy={del.blocked}
+        onConfirm={() => del.mutate(undefined, { onSettled: confirm.close })}
+        onCancel={confirm.close}
+      />
+      <ErrorLine error={del.error} />
+    </ExpandRow>
+  );
+}
+
+function SharedGitSection() {
+  const { me } = useCtx();
+  const owner = me.person.owner;
+  const git = useGit();
+  const [add, setAdd] = useState(false);
+  const shared = (git.data ?? []).filter((g) => !g.person);
+  return (
+    <Section
+      title="Git for this Ether"
+      action={
+        owner ? (
+          <AddButton open={add} onClick={() => setAdd(!add)}>
+            Connect
+          </AddButton>
+        ) : undefined
+      }
+    >
+      {add && <GitForm onDone={() => setAdd(false)} />}
+      <QueryState q={git} what="the Git connections" />
+      {shared.map((g) => (
+        <GitRow key={g.id} g={g} />
+      ))}
+      {git.data && shared.length === 0 && (
+        <EmptyLine>Agents push and open pull requests through a shared connection: a GitHub App or a token.</EmptyLine>
+      )}
+    </Section>
+  );
+}
+
+function PeopleSection() {
+  const { me } = useCtx();
+  const owner = me.person.owner;
+  const people = usePeople();
   const invite = useAct(() => call(api.POST('/invites')));
   const link = invite.data ? new URL(invite.data.link, window.location.origin).toString() : '';
   return (
-    <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
-      <button className="f-btn" disabled={invite.blocked} onClick={() => invite.mutate(undefined)}>
-        <Plus />
-        Invite
-      </button>
-      {invite.data && (
-        <span className="copy-line" style={{ maxWidth: 420 }}>
-          <span>
-            {invite.data.code} · {link}
-          </span>
-          <button className="f-ib" aria-label="Copy" onClick={() => void navigator.clipboard?.writeText(link)}>
-            <Copy />
+    <Section
+      title="People"
+      action={
+        owner ? (
+          <button className="f-btn" disabled={invite.blocked} onClick={() => invite.mutate(undefined)}>
+            <Plus />
+            Invite
           </button>
-        </span>
+        ) : undefined
+      }
+    >
+      {invite.data && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <span className="copy-line">
+            <span>
+              {invite.data.code} · {link}
+            </span>
+            <button className="f-ib" aria-label="Copy the invite link" onClick={() => void navigator.clipboard?.writeText(link)}>
+              <Copy />
+            </button>
+          </span>
+          <span className="s-note">Works one time, for 10 minutes. Send the link to the person you invite.</span>
+        </div>
       )}
-      {invite.data && <span className="faint" style={{ fontSize: 12 }}>Works one time, for 10 minutes.</span>}
       <ErrorLine error={invite.error} />
-    </span>
+      <QueryState q={people} what="the people" />
+      {(people.data ?? []).map((x) => (
+        <div key={x.id} className="list-row" style={{ margin: 0, width: '100%' }}>
+          <span className="f-av" style={{ width: 26, height: 26, borderRadius: 13, fontSize: 10 }} aria-hidden="true">
+            {initials(x.name)}
+          </span>
+          <span className="t">{x.name}</span>
+          <span className="d">
+            {x.owner ? 'Owner' : 'Member'}
+            {x.id === me.person.id ? ' · you' : ''}
+          </span>
+          <span className="w">{joined(x.created)}</span>
+        </div>
+      ))}
+    </Section>
   );
 }
+
+/** The OIDC provider that people sign in with: owners set it. Each person
+ * links their own account under You. */
+function SignInSection() {
+  const { me } = useCtx();
+  const owner = me.person.owner;
+  const oidc = useOidc();
+  const [edit, setEdit] = useState(false);
+  const confirm = useConfirm();
+  const del = useAct(() => call(api.DELETE('/oidc')));
+  const info = oidc.data;
+  if (!owner && !info?.configured) return null;
+  return (
+    <Section
+      title="How people sign in"
+      action={
+        owner && info ? (
+          <button className="f-btn" aria-expanded={edit} onClick={() => setEdit(!edit)}>
+            {edit ? (
+              'Cancel'
+            ) : info.configured ? (
+              'Change'
+            ) : (
+              <>
+                <Plus />
+                Set up
+              </>
+            )}
+          </button>
+        ) : undefined
+      }
+    >
+      <QueryState q={oidc} what="the sign-in provider" />
+      {owner && edit && <OidcForm onDone={() => setEdit(false)} />}
+      {info?.configured ? (
+        <>
+          <div className="list-row" style={{ margin: 0, width: '100%' }}>
+            <span className="t">{info.name}</span>
+            <span className="d">{info.issuer}</span>
+            {owner && (
+              <button
+                className="f-btn danger"
+                aria-label={`Remove the sign-in provider ${info.name}`}
+                disabled={del.blocked}
+                onClick={() => confirm.ask('del')}
+              >
+                Remove
+              </button>
+            )}
+          </div>
+          <Confirm
+            open={confirm.is('del')}
+            title={`Remove sign-in with ${info.name}?`}
+            effect="People can no longer sign in with their account. They need a one-time code again: ether claim for an owner, an invite for a member."
+            action="Remove"
+            busy={del.blocked}
+            onConfirm={() => del.mutate(undefined, { onSettled: confirm.close })}
+            onCancel={confirm.close}
+          />
+        </>
+      ) : (
+        info &&
+        !edit && (
+          <EmptyLine>People sign in with one-time codes. Set up an OpenID Connect provider to let them sign in with an account.</EmptyLine>
+        )
+      )}
+      <ErrorLine error={del.error} />
+    </Section>
+  );
+}
+
+const modeText: Record<Mode, { label: string; effect: string }> = {
+  just_me: { label: 'Just me', effect: 'New projects act as you.' },
+  team: { label: 'My team', effect: 'New projects act as an agent, with its own model and budget.' },
+};
 
 function DeploymentSection() {
   const { me } = useCtx();
   const [name, setName] = useState(me.deployment.name);
+  const [pending, setPending] = useState<Mode | null>(null);
   const save = useAct((body: { name?: string; mode?: Mode; checklist_done?: boolean }) => call(api.PATCH('/deployment', { body })));
+  const mode = me.deployment.mode ?? 'just_me';
   return (
     <Section title="This Ether">
       <form
@@ -199,91 +618,71 @@ function DeploymentSection() {
         }}
       >
         <Field label="Name">
-          <div className="acts" style={{ flexWrap: 'nowrap' }}>
-            <input className="inp" value={name} onChange={(e) => setName(e.target.value)} />
-            <button className="f-btn" disabled={save.blocked || !name.trim() || name === me.deployment.name}>
-              Save
-            </button>
-          </div>
+          <input className="inp" value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
-        <Field label="Who it is for" hint="Sets who new projects act as. Projects keep their own setting.">
-          <span>
-            <Seg
-              value={me.deployment.mode ?? 'just_me'}
-              options={[
-                { value: 'just_me', label: 'Just me' },
-                { value: 'team', label: 'My team' },
-              ]}
-              onChange={(mode) => save.mutate({ mode })}
-            />
-          </span>
-        </Field>
-        {me.deployment.checklist_done && (
-          <div className="acts">
-            <button type="button" className="f-btn" onClick={() => save.mutate({ checklist_done: false })}>
-              Show the setup list again
-            </button>
-          </div>
-        )}
-        <ErrorLine error={save.error} />
+        <div className="acts">
+          <button className="f-btn" disabled={save.blocked || !name.trim() || name.trim() === me.deployment.name}>
+            Save the name
+          </button>
+        </div>
       </form>
+      <Group label="Who it is for" hint="Sets who new projects act as. Projects keep their own setting.">
+        <span>
+          <Seg
+            value={pending ?? mode}
+            options={[
+              { value: 'just_me', label: modeText.just_me.label },
+              { value: 'team', label: modeText.team.label },
+            ]}
+            disabled={save.blocked}
+            onChange={(m) => setPending(m === mode ? null : m)}
+          />
+        </span>
+      </Group>
+      <Confirm
+        open={pending !== null}
+        title={pending ? `Switch to ${modeText[pending].label}?` : ''}
+        effect={pending ? `${modeText[pending].effect} Projects you have keep their own setting.` : undefined}
+        action="Switch"
+        busy={save.blocked}
+        onConfirm={() => pending && save.mutate({ mode: pending }, { onSettled: () => setPending(null) })}
+        onCancel={() => setPending(null)}
+      />
+      {me.deployment.checklist_done && (
+        <div className="acts">
+          <button type="button" className="f-btn" disabled={save.blocked} onClick={() => save.mutate({ checklist_done: false })}>
+            Show the setup list again
+          </button>
+        </div>
+      )}
+      <ErrorLine error={save.error} />
     </Section>
   );
 }
 
-/** The OIDC provider that people sign in with: owners set it; everyone
- * can link their own account. */
-function SignInSection() {
+function BrowserSection() {
   const { me } = useCtx();
-  const owner = me.person.owner;
-  const oidc = useOidc();
-  const [edit, setEdit] = useState(false);
-  const del = useAct(() => call(api.DELETE('/oidc')));
-  const info = oidc.data;
-  if (!info || (!owner && !info.configured)) return null;
+  const version = useVersion();
+  const signOut = useSignOut();
   return (
-    <Section
-      title="Sign-in"
-      action={
-        owner ? (
-          <button className="f-btn" onClick={() => setEdit(!edit)}>
-            {info.configured ? 'Change' : (
-              <>
-                <Plus />
-                Set up
-              </>
-            )}
-          </button>
-        ) : undefined
-      }
-    >
-      {owner && edit && <OidcForm onDone={() => setEdit(false)} />}
-      {info.configured ? (
-        <div className="list-row" style={{ margin: 0, width: '100%' }}>
-          <span className="t">{info.name}</span>
-          <span className="d">
-            {info.issuer}
-            {me.oidc_linked ? ' · your account is linked' : ''}
-          </span>
-          {!me.oidc_linked && (
-            <a className="f-btn" href={oidcStart({ link: true })}>
-              Link my account
-            </a>
-          )}
-          {owner && (
-            <button className="f-btn danger" disabled={del.isPending} onClick={() => del.mutate(undefined)}>
-              Remove
-            </button>
-          )}
-        </div>
-      ) : (
-        !edit && (
-          <span className="faint" style={{ fontSize: 13 }}>
-            People sign in with one-time codes. Set up an OpenID Connect provider to let them sign in with an account.
-          </span>
-        )
-      )}
-      <ErrorLine error={del.error} />
+    <Section title="This browser">
+      <div className="f-kv">
+        <span>Signed in as</span>
+        <span>{me.person.name}</span>
+        {version.data && (
+          <>
+            <span>Node</span>
+            <span>
+              {version.data.node_name} · Ether {version.data.version}
+            </span>
+          </>
+        )}
+      </div>
+      <div className="acts">
+        <button className="f-btn danger" onClick={() => void signOut()}>
+          Sign out of this browser
+        </button>
+      </div>
     </Section>
   );
 }
@@ -326,17 +725,17 @@ function OidcForm({ onDone }: { onDone: () => void }) {
       >
         <input className="inp mono" type="password" value={secret} onChange={(e) => setSecret(e.target.value)} />
       </Field>
-      <Field label="Redirect URL" hint="Register this URL at the provider.">
+      <Group label="Redirect URL" hint="Register this URL at the provider.">
         <span className="copy-line">
           <span>{redirect}</span>
-          <button type="button" className="f-ib" aria-label="Copy" onClick={() => void navigator.clipboard?.writeText(redirect)}>
+          <button type="button" className="f-ib" aria-label="Copy the redirect URL" onClick={() => void navigator.clipboard?.writeText(redirect)}>
             <Copy />
           </button>
         </span>
-      </Field>
+      </Group>
       <ErrorLine error={save.error} />
       <div className="acts">
-        <button className="f-btn pri" disabled={save.isPending || !name.trim() || !issuer.trim() || !clientId.trim()}>
+        <button className="f-btn pri" disabled={save.blocked || !name.trim() || !issuer.trim() || !clientId.trim()}>
           Save
         </button>
         <button type="button" className="f-btn" onClick={onDone}>

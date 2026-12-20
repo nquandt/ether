@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState, type ReactNode } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Agent, BackendKind, GitConn, Project } from '../api/client';
 import { api, call } from '../api/client';
 import { keys, useAct, useAgents, useBackends, useGit, usePiLogins, useRepos } from '../api/hooks';
@@ -28,11 +28,21 @@ export function kindName(k: BackendKind): string {
   return kindNames[k];
 }
 
-/** Adds a model backend (POST /backends). */
-export function ModelForm({ onDone }: { onDone?: () => void }) {
+/**
+ * Adds a model backend (POST /backends). `scope`: `shared` offers the models
+ * for the whole Ether (an owner), `personal` a Pi login only, `all` both (an
+ * owner; a member gets the Pi login only).
+ */
+export function ModelForm({ onDone, scope = 'all' }: { onDone?: () => void; scope?: 'all' | 'shared' | 'personal' }) {
   const { me } = useCtx();
   const owner = me.person.owner;
-  const [kind, setKind] = useState<BackendKind>(owner ? 'anthropic' : 'pi_login');
+  const offered =
+    scope === 'personal' || !owner
+      ? kinds.filter((k) => k.value === 'pi_login')
+      : scope === 'shared'
+        ? kinds.filter((k) => k.value !== 'pi_login')
+        : kinds;
+  const [kind, setKind] = useState<BackendKind>(offered[0]?.value ?? 'pi_login');
   const [name, setName] = useState('');
   const [secret, setSecret] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
@@ -81,16 +91,18 @@ export function ModelForm({ onDone }: { onDone?: () => void }) {
         add.mutate(undefined, { onSuccess: () => onDone?.() });
       }}
     >
-      <div>
-        <Seg value={kind} options={owner ? kinds : kinds.filter((k) => k.value === 'pi_login')} onChange={setKind} />
-      </div>
+      {offered.length > 1 && (
+        <div>
+          <Seg value={kind} options={offered} onChange={setKind} label="Kind of model" />
+        </div>
+      )}
       {kind === 'echo' && (
         <p className="muted" style={{ fontSize: 14 }}>
           A model that answers with fixed text. It needs no account, so you can try Ether first and add a real model later.
         </p>
       )}
       {kind === 'pi_login' && (
-        <Field label="Pi provider" hint="A login that Pi holds on this node (pi auth login). Only for your own threads, never for agents.">
+        <Field label="Pi provider" hint="A login that Pi holds on this node (pi auth login). For your own threads only, never for agents.">
           <select className="inp" value={provider} onChange={(e) => setProvider(e.target.value)}>
             {(logins.data ?? []).map((l) => (
               <option key={l.provider} value={l.provider}>
@@ -124,7 +136,7 @@ export function ModelForm({ onDone }: { onDone?: () => void }) {
       <ErrorLine error={add.error} />
       <div className="acts">
         <button className="f-btn pri" disabled={!ok || add.blocked}>
-          {kind === 'echo' ? 'Add the try-out model' : 'Add the model'}
+          {kind === 'echo' ? 'Add the try-out model' : kind === 'pi_login' ? 'Add the Pi login' : 'Add the model'}
         </button>
       </div>
     </form>
@@ -132,17 +144,15 @@ export function ModelForm({ onDone }: { onDone?: () => void }) {
 }
 
 /**
- * The person's GitHub Copilot login: a device sign-in on GitHub, then the
- * default model. Only for the person's own threads, never for agents.
+ * A GitHub Copilot device sign-in of the signed-in person: `begin()` starts
+ * it (also "Sign in again"); `panel` shows the code and follows the node
+ * while it waits. The login is only for the person's own threads.
  */
-export function CopilotLogin() {
-  const { me } = useCtx();
+export function useCopilotSignIn() {
   const qc = useQueryClient();
-  const backends = useBackends();
-  const mine = backends.data?.find((b) => b.kind === 'github_copilot' && b.person === me.person.id);
-  const start = useMutation({
-    mutationFn: () => call(api.POST('/copilot/sign-in')),
-    onMutate: () => qc.removeQueries({ queryKey: keys.copilotSignIn }),
+  const start = useAct(() => {
+    qc.removeQueries({ queryKey: keys.copilotSignIn });
+    return call(api.POST('/copilot/sign-in'));
   });
   const waiting = !!start.data;
   // The node polls GitHub; the page follows the node.
@@ -153,47 +163,54 @@ export function CopilotLogin() {
     refetchInterval: (q) => (q.state.data && q.state.data.state !== 'pending' ? false : 2000),
   });
   const state = waiting ? (status.data?.state ?? 'pending') : undefined;
+  const { reset } = start;
   useEffect(() => {
     if (state === 'signed_in') {
-      start.reset();
+      reset();
       void qc.invalidateQueries();
     }
-  }, [state, start, qc]);
-  const cancel = useMutation({
-    mutationFn: () => call(api.DELETE('/copilot/sign-in')),
-    onSettled: () => start.reset(),
-  });
-  const signOut = useAct(() => call(api.DELETE('/copilot')));
-  const setModel = useAct((m: string) =>
-    call(api.PATCH('/backends/{id}', { params: { path: { id: mine?.id ?? '' } }, body: { default_model: m } })),
-  );
+  }, [state, reset, qc]);
+  const cancel = useAct(() => call(api.DELETE('/copilot/sign-in')));
 
+  let panel: ReactNode = null;
   if (waiting && start.data) {
     const d = start.data;
     const done = state !== 'pending';
-    return (
+    panel = (
       <div className="form">
         <Field label="Enter this code on GitHub" hint="Ether waits until you approve it on GitHub.">
           <span className="copy-line" style={{ maxWidth: 420 }}>
             <span style={{ fontFamily: 'var(--mono, monospace)', fontSize: 16 }}>{d.user_code}</span>
-            <button type="button" className="f-ib" aria-label="Copy" onClick={() => void navigator.clipboard?.writeText(d.user_code)}>
+            <button type="button" className="f-ib" aria-label="Copy the code" onClick={() => void navigator.clipboard?.writeText(d.user_code)}>
               <Copy />
             </button>
           </span>
         </Field>
         <a href={d.verification_uri} target="_blank" rel="noreferrer">
           {d.verification_uri}
+          <span className="faint"> (opens in a new tab)</span>
         </a>
-        {!done && <p className="muted" style={{ fontSize: 14 }}>Waiting for GitHub…</p>}
-        {done && status.data?.error && <p className="err">{status.data.error}</p>}
-        <ErrorLine error={status.error} />
+        <p className="muted" style={{ fontSize: 14 }} role="status" aria-live="polite">
+          {done ? '' : 'Waiting for GitHub…'}
+        </p>
+        {done && status.data?.error && (
+          <p className="err" role="alert">
+            {status.data.error}
+          </p>
+        )}
+        <ErrorLine error={status.error ?? cancel.error} />
         <div className="acts">
           {done ? (
-            <button type="button" className="f-btn" onClick={() => start.mutate()}>
+            <button type="button" className="f-btn" disabled={start.blocked} onClick={() => start.mutate(undefined)}>
               Try again
             </button>
           ) : (
-            <button type="button" className="f-btn" disabled={cancel.isPending} onClick={() => cancel.mutate()}>
+            <button
+              type="button"
+              className="f-btn"
+              disabled={cancel.blocked}
+              onClick={() => cancel.mutate(undefined, { onSettled: () => reset() })}
+            >
               Cancel
             </button>
           )}
@@ -201,57 +218,41 @@ export function CopilotLogin() {
       </div>
     );
   }
+  return { begin: () => start.mutate(undefined), blocked: start.blocked, error: start.error, panel };
+}
 
-  if (mine) {
-    return (
-      <div className="form">
-        <p style={{ fontSize: 14 }}>
-          GitHub Copilot · Signed in as <b>{mine.account ?? 'you'}</b>
-        </p>
-        <Field label="Default model" hint="For your own threads only, never for agents.">
-          <select className="inp" value={mine.default_model} disabled={setModel.isPending} onChange={(e) => setModel.mutate(e.target.value)}>
-            {mine.models.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <ErrorLine error={setModel.error ?? signOut.error} />
-        <div className="acts">
-          <button type="button" className="f-btn" onClick={() => start.mutate()} disabled={start.isPending}>
-            Sign in again
-          </button>
-          <button type="button" className="f-btn danger" disabled={signOut.isPending} onClick={() => signOut.mutate(undefined)}>
-            Sign out of Copilot
-          </button>
-        </div>
-      </div>
-    );
-  }
-
+/** "Sign in with GitHub Copilot", then the device code while it waits. */
+export function CopilotSignInButton({ note = 'Your Copilot plan, for your own threads only.' }: { note?: string }) {
+  const s = useCopilotSignIn();
+  if (s.panel) return s.panel;
   return (
-    <div className="acts" style={{ alignItems: 'center' }}>
-      <button type="button" className="f-btn" disabled={start.isPending} onClick={() => start.mutate()}>
-        Sign in with GitHub Copilot
-      </button>
-      <span className="faint" style={{ fontSize: 12 }}>
-        Your Copilot subscription, for your own threads only.
-      </span>
-      <ErrorLine error={start.error} />
+    <div className="form" style={{ gap: 6 }}>
+      <div className="acts" style={{ alignItems: 'center' }}>
+        <button type="button" className="f-btn" disabled={s.blocked} onClick={s.begin}>
+          Sign in with GitHub Copilot
+        </button>
+        <span className="faint" style={{ fontSize: 12 }}>
+          {note}
+        </span>
+      </div>
+      <ErrorLine error={s.error} />
     </div>
   );
 }
 
-/** Connects a Git host with a token, or (owner) a GitHub App (POST /git). */
-export function GitForm({ onDone }: { onDone?: () => void }) {
+/**
+ * Connects a Git host with a token, or (owner) a GitHub App (POST /git).
+ * `personal`: a token for the person's own threads only. Else an owner
+ * connects a shared one (a token or a GitHub App).
+ */
+export function GitForm({ onDone, personal: mine }: { onDone?: () => void; personal?: boolean }) {
   const { me } = useCtx();
-  const owner = me.person.owner;
+  const owner = me.person.owner && !mine;
   const [host, setHost] = useState<'github' | 'azure_devops'>('github');
   const [auth, setAuth] = useState<'pat' | 'app'>('pat');
   const [token, setToken] = useState('');
   const [org, setOrg] = useState('');
-  const [personal, setPersonal] = useState(false);
+  const personal = !!mine || !me.person.owner;
   const [appId, setAppId] = useState('');
   const [privateKey, setPrivateKey] = useState('');
   const [installation, setInstallation] = useState('');
@@ -292,6 +293,7 @@ export function GitForm({ onDone }: { onDone?: () => void }) {
             { value: 'azure_devops', label: 'Azure DevOps' },
           ]}
           onChange={setHost}
+          label="Git host"
         />
       </div>
       {host === 'github' && owner && (
@@ -303,6 +305,7 @@ export function GitForm({ onDone }: { onDone?: () => void }) {
               { value: 'app', label: 'GitHub App' },
             ]}
             onChange={setAuth}
+            label="How Ether signs in"
           />
         </div>
       )}
@@ -360,17 +363,12 @@ export function GitForm({ onDone }: { onDone?: () => void }) {
             Ether uses the token as you, checks it first, keeps it as a secret and never puts it in a sandbox. A token stays valid until
             it expires or you revoke it.
           </p>
-          {owner && (
-            <label className="check">
-              <input type="checkbox" checked={personal} onChange={(e) => setPersonal(e.target.checked)} />
-              Only for my own threads
-            </label>
-          )}
+          {personal && <p className="s-note">For your own threads only, never for agents.</p>}
         </>
       )}
       <ErrorLine error={add.error} />
       <div className="acts">
-        <button className="f-btn pri" disabled={!ok || add.isPending || add.blocked}>
+        <button className="f-btn pri" disabled={!ok || add.blocked}>
           {add.isPending ? 'Checking…' : 'Check and save'}
         </button>
       </div>

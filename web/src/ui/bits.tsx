@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { cloneElement, isValidElement, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { errorText } from '../api/client';
 import type { PlanItem } from './types';
 import { Check } from './icons';
@@ -19,15 +19,27 @@ export function Seg<T extends string>({
   value,
   options,
   onChange,
+  disabled,
+  label,
 }: {
   value: T;
   options: { value: T; label: ReactNode }[];
   onChange: (v: T) => void;
+  disabled?: boolean;
+  /** A name for the group, when no Group around it names it. */
+  label?: string;
 }) {
   return (
-    <span className="f-seg">
+    <span className="f-seg" role="group" aria-label={label}>
       {options.map((o) => (
-        <button key={o.value} type="button" className={o.value === value ? 'on' : ''} onClick={() => onChange(o.value)}>
+        <button
+          key={o.value}
+          type="button"
+          className={o.value === value ? 'on' : ''}
+          aria-pressed={o.value === value}
+          disabled={disabled}
+          onClick={() => o.value !== value && onChange(o.value)}
+        >
           {o.label}
         </button>
       ))}
@@ -37,7 +49,89 @@ export function Seg<T extends string>({
 
 export function ErrorLine({ error }: { error: unknown }) {
   if (!error) return null;
-  return <p className="err">{errorText(error)}</p>;
+  return (
+    <p className="err" role="alert">
+      {errorText(error)}
+    </p>
+  );
+}
+
+/** A query's loading state and error, shown above its data. */
+export function QueryState({ q, what }: { q: { isPending: boolean; error: unknown }; what: string }) {
+  if (q.isPending) {
+    return (
+      <p className="faint" role="status" style={{ fontSize: 13 }}>
+        Loading {what}…
+      </p>
+    );
+  }
+  if (!q.error) return null;
+  return (
+    <p className="err" role="alert">
+      Could not load {what}: {errorText(q.error)}
+    </p>
+  );
+}
+
+/**
+ * Asks before a destructive action, in the page: the button opens a short
+ * box that names the effect, with the action and Cancel.
+ */
+export function Confirm({
+  open,
+  title,
+  effect,
+  action,
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean;
+  title: string;
+  effect?: ReactNode;
+  action: string;
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const id = useId();
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (open) ref.current?.focus();
+  }, [open]);
+  if (!open) return null;
+  return (
+    <div
+      className="confirm"
+      role="alertdialog"
+      aria-labelledby={`${id}-t`}
+      aria-describedby={effect ? `${id}-d` : undefined}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') onCancel();
+      }}
+    >
+      <b id={`${id}-t`}>{title}</b>
+      {effect && (
+        <span id={`${id}-d`} className="muted">
+          {effect}
+        </span>
+      )}
+      <span className="acts">
+        <button ref={ref} type="button" className="f-btn danger" disabled={busy} onClick={onConfirm}>
+          {action}
+        </button>
+        <button type="button" className="f-btn" onClick={onCancel}>
+          Cancel
+        </button>
+      </span>
+    </div>
+  );
+}
+
+/** Open state for one Confirm at a time: `ask(key)`, `is(key)`, `close()`. */
+export function useConfirm<K extends string = string>() {
+  const [key, setKey] = useState<K | null>(null);
+  return { ask: (k: K) => setKey(k), is: (k: K) => key === k, close: () => setKey(null), key };
 }
 
 /** The plan checklist of a run. */
@@ -70,13 +164,44 @@ export function PlanList({ plan, failed }: { plan: PlanItem[]; failed?: boolean 
   );
 }
 
+/**
+ * A labelled input: a <label> around one input, select or textarea, with the
+ * hint tied to it (aria-describedby). For controls that are not one input
+ * (buttons, a segmented control), use Group.
+ */
 export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
+  const hid = useId();
+  const tie =
+    hint && isValidElement<{ 'aria-describedby'?: string }>(children) && ['input', 'select', 'textarea'].includes(children.type as string);
   return (
     <label className="fld">
       <span className="fl">{label}</span>
-      {children}
-      {hint && <span className="fh">{hint}</span>}
+      {tie ? cloneElement(children, { 'aria-describedby': hid }) : children}
+      {hint && (
+        <span className="fh" id={hid}>
+          {hint}
+        </span>
+      )}
     </label>
+  );
+}
+
+/** A labelled group of controls that are not one input: a click on the
+ * label does nothing. */
+export function Group({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
+  const id = useId();
+  return (
+    <div className="fld" role="group" aria-labelledby={`${id}-l`} aria-describedby={hint ? `${id}-h` : undefined}>
+      <span className="fl" id={`${id}-l`}>
+        {label}
+      </span>
+      {children}
+      {hint && (
+        <span className="fh" id={`${id}-h`}>
+          {hint}
+        </span>
+      )}
+    </div>
   );
 }
 

@@ -105,6 +105,102 @@ body,
 .o select.inp {
   appearance: none;
   cursor: pointer;
+  /* A chevron drawn with two gradients, so it follows the theme. */
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted-foreground) 50%),
+    linear-gradient(135deg, var(--muted-foreground) 50%, transparent 50%);
+  background-position:
+    calc(100% - 18px) 50%,
+    calc(100% - 13px) 50%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  padding-right: 34px;
+  text-overflow: ellipsis;
+}
+.o select.inp:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+/* Keyboard focus: a ring on every control. */
+.o button:focus-visible,
+.o a:focus-visible,
+.o select:focus-visible,
+.o [tabindex]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.o .inp:focus-visible {
+  box-shadow: 0 0 0 1px var(--ring);
+}
+/* An in-page confirm before a destructive action. */
+.o .confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--danger);
+  background: var(--danger-bg);
+  font-size: 14px;
+  line-height: 20px;
+}
+.o .confirm .muted {
+  font-size: 13px;
+  line-height: 19px;
+}
+/* A row of Settings with an inline expand. */
+.o .s-row {
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+}
+.o .s-row + .s-row {
+  border-top: 1px solid var(--border);
+}
+.o .s-row > .list-row {
+  margin: 0;
+  width: 100%;
+  cursor: pointer;
+}
+.o .s-row .s-more {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 16px 16px;
+}
+.o .s-sub {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  padding-top: 4px;
+}
+.o .s-note {
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--faint);
+}
+.o .s-models {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.o .s-me {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--foreground);
+  font-size: 14px;
+  text-align: left;
+}
+.o .s-me:hover {
+  background: var(--accent);
 }
 .o .fld {
   display: flex;
@@ -588,6 +684,7 @@ body,
   flex: none;
 }
 .o .list-row .t {
+  min-width: 0;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;

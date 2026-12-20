@@ -149,6 +149,7 @@
         "tags": [
           "models"
         ],
+        "summary": "The shared models and the signed-in person's own personal logins. Other\npeople's personal logins are not listed.",
         "operationId": "backends",
         "responses": {
           "200": {
@@ -227,7 +228,7 @@
         "tags": [
           "models"
         ],
-        "summary": "Changes a backend: its default model. An owner, or the person of a\npersonal login.",
+        "summary": "Changes a backend: its default model. A shared model: an owner. A\npersonal login: its person only (an owner too cannot).",
         "operationId": "patch_backend",
         "parameters": [
           {
@@ -294,6 +295,45 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Person"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/claim/check": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "What a claim code does, without using it, so the sign-in form asks for a\nname only when the code makes a new person. Only a valid, unused code that\nhas not expired gets an answer; any other code gets the same refusal as\n`POST /claim`.",
+        "operationId": "claim_check",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimCheckBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimCheck"
                 }
               }
             }
@@ -609,6 +649,43 @@
             }
           },
           "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Changes the signed-in person's own name or email.",
+        "operationId": "patch_me",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MePatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Person"
+                }
+              }
+            }
+          },
+          "400": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1969,8 +2046,7 @@
       "ClaimBody": {
         "type": "object",
         "required": [
-          "code",
-          "name"
+          "code"
         ],
         "properties": {
           "code": {
@@ -1983,9 +2059,40 @@
             ]
           },
           "name": {
+            "type": "string",
+            "description": "The name of a new person (first claim or invite); an owner code on a\nclaimed deployment ignores it (see `POST /claim/check`)."
+          }
+        }
+      },
+      "ClaimCheck": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ClaimKind"
+          }
+        }
+      },
+      "ClaimCheckBody": {
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
             "type": "string"
           }
         }
+      },
+      "ClaimKind": {
+        "type": "string",
+        "enum": [
+          "new_owner",
+          "owner_sign_in",
+          "invite"
+        ]
       },
       "CopilotSignIn": {
         "type": "object",
@@ -2487,6 +2594,24 @@
               "type": "string"
             },
             "description": "The spaces that this person sees: the team space first."
+          }
+        }
+      },
+      "MePatch": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An empty string removes the email."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

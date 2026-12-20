@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import { backendRow, joined, looksLikeCode, names, normalizeCode, removeModelEffect } from './settings';
+
+const base = { base_url: null, provider: null, account: null, person: null };
+
+describe('backendRow', () => {
+  it('does not say the kind twice when the name is the kind', () => {
+    const r = backendRow(
+      { ...base, name: 'GitHub Copilot', kind: 'github_copilot', account: 'octo-ana', person: 'p-ana', default_model: 'gpt-5', models: ['gpt-5', 'claude', 'gemini'] },
+      'GitHub Copilot',
+      'p-ana',
+    );
+    expect(r).toEqual({ title: 'GitHub Copilot', detail: 'octo-ana · Personal · you · gpt-5 · 3 models' });
+  });
+
+  it('puts the kind first when the name differs, then the scope, default model and count', () => {
+    const r = backendRow(
+      { ...base, name: 'Team key', kind: 'anthropic', default_model: 'sonnet', models: ['sonnet', 'opus'] },
+      'Anthropic',
+    );
+    expect(r).toEqual({ title: 'Team key', detail: 'Anthropic · sonnet · 2 models' });
+  });
+
+  it('shows an endpoint by its host and leaves out "1 model"', () => {
+    const r = backendRow(
+      { ...base, name: 'Endpoint', kind: 'openai_compatible', base_url: 'https://models.example.test/v1', default_model: 'llama', models: ['llama'] },
+      'Endpoint',
+    );
+    expect(r).toEqual({ title: 'Endpoint', detail: 'models.example.test · llama' });
+  });
+
+  it('names a Pi login by its provider, and another person as Personal', () => {
+    const r = backendRow(
+      { ...base, name: 'anthropic login', kind: 'pi_login', provider: 'anthropic', person: 'p-ben', default_model: 'm', models: ['m'] },
+      'Pi login',
+      'p-ana',
+    );
+    expect(r).toEqual({ title: 'anthropic login', detail: 'Pi login · anthropic · Personal · m' });
+  });
+});
+
+describe('joined', () => {
+  const now = new Date(2026, 11, 20, 15, 0).getTime();
+  it('says when a person joined', () => {
+    expect(joined(now - 30_000, now)).toBe('Joined just now');
+    expect(joined(now - 5 * 60_000, now)).toBe('Joined 5m ago');
+    expect(joined(now - 60 * 60_000, now)).toBe('Joined 1h ago');
+    expect(joined(new Date(2026, 11, 19, 12, 0).getTime(), now)).toBe('Joined yesterday');
+    expect(joined(0, now)).toBe('');
+  });
+});
+
+describe('removeModelEffect', () => {
+  const agents = [
+    { name: 'Rook', backend: 'be-1' },
+    { name: 'Kit', backend: 'be-1' },
+    { name: 'Moss', backend: 'be-2' },
+  ];
+  it('names the agents that use the model', () => {
+    expect(removeModelEffect('be-1', agents)).toBe('Rook and Kit use it and stop working until you pick another model.');
+    expect(removeModelEffect('be-2', agents)).toBe('Moss uses it and stops working until you pick another model.');
+    expect(removeModelEffect('be-3', agents)).toBe('No agent uses it. Threads that picked it use another model.');
+  });
+
+  it('joins names in a sentence', () => {
+    expect(names([])).toBe('');
+    expect(names(['Rook'])).toBe('Rook');
+    expect(names(['Rook', 'Kit', 'Moss'])).toBe('Rook, Kit and Moss');
+  });
+});
+
+describe('claim codes', () => {
+  it('puts a typed code in the node shape', () => {
+    expect(normalizeCode(' abcd-2345 ')).toBe('ABCD-2345');
+    expect(normalizeCode('abcd2345')).toBe('ABCD-2345');
+    expect(normalizeCode('ab cd 23 45')).toBe('ABCD-2345');
+    expect(normalizeCode('abc')).toBe('ABC');
+  });
+
+  it('asks the node only about a code of the right shape', () => {
+    expect(looksLikeCode('ABCD-2345')).toBe(true);
+    expect(looksLikeCode('ABCD-234')).toBe(false);
+    expect(looksLikeCode('ABCD2345')).toBe(false);
+  });
+});

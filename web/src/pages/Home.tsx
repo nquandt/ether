@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { api, call } from '../api/client';
-import { isActive, needsYou, useAct, useAgents, useInbox, useProjects, useSetup, useThreads } from '../api/hooks';
+import { isActive, needsYou, useAct, useAgents, useBackends, useInbox, useProjects, useSetup, useThreads } from '../api/hooks';
 import { plural, useIsPhone } from '../lib/format';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
 import { Dot, ErrorLine } from '../ui/bits';
 import { StartComposer } from '../ui/Composer';
-import { AgentForm, GitForm, ModelForm, ProjectForm } from '../ui/forms';
+import { AgentForm, CopilotSignInButton, GitForm, kindName, ModelForm, ProjectForm } from '../ui/forms';
 import { Check, ChevRight, InboxIc } from '../ui/icons';
 import { ThreadRow } from '../ui/rows';
 import { PausedView } from './Paused';
@@ -99,17 +99,35 @@ function Checklist({ done }: { done: Done }) {
   const team = me.deployment.mode === 'team';
   const agents = useAgents();
   const projects = useProjects();
+  const backends = useBackends();
   const hasAgent = (agents.data?.length ?? 0) > 0;
   const [open, setOpen] = useState<string | null>(null);
   const finish = useAct(() => call(api.PATCH('/deployment', { body: { checklist_done: true } })));
 
-  const steps: { id: string; title: string; sub: string; ok: boolean; form: ReactNode }[] = [
+  // The model step: a personal login first (row 9). In a team only a shared
+  // model completes it, since agents cannot use a personal login.
+  const model = (backends.data ?? []).find((b) => (team ? !b.person : true) && (!b.person || b.person === me.person.id));
+  const steps: { id: string; title: string; sub: string; ok: boolean; doneSub?: string; change?: boolean; form: ReactNode }[] = [
     {
       id: 'model',
-      title: 'Add a model',
-      sub: 'An API key, an endpoint, a Pi login, or the try-out model.',
+      title: 'Connect a model',
+      sub: team
+        ? 'Agents need a shared model: an API key, an endpoint, or the try-out model.'
+        : 'Your GitHub Copilot plan, an API key, an endpoint, a Pi login, or the try-out model.',
       ok: done.has_model,
-      form: <ModelForm onDone={() => setOpen(null)} />,
+      doneSub: model
+        ? model.person
+          ? [kindName(model.kind), model.account ?? model.provider, 'for your own sessions only'].filter(Boolean).join(' · ')
+          : [model.name, 'shared'].join(' · ')
+        : undefined,
+      change: true,
+      form: (
+        <div className="form">
+          {!team && <CopilotSignInButton note="For your own sessions only." />}
+          {!team && <p className="s-sub">Or add a model</p>}
+          <ModelForm onDone={() => setOpen(null)} />
+        </div>
+      ),
     },
     {
       id: 'git',
@@ -149,10 +167,10 @@ function Checklist({ done }: { done: Done }) {
       {steps.map((s) => {
         const shown = open === s.id || (open === null && s.id === next);
         return (
-          <div key={s.id} style={{ borderTop: '1px solid var(--border)' }}>
+          <div key={s.id} style={{ borderTop: '1px solid var(--border)', position: 'relative' }}>
             <button
               className="list-row"
-              style={{ margin: 0, width: '100%', borderRadius: 0, minHeight: 56, padding: '0 18px' }}
+              style={{ margin: 0, width: '100%', borderRadius: 0, minHeight: 56, padding: s.ok && s.change ? '0 104px 0 18px' : '0 18px' }}
               onClick={() => setOpen(shown ? '' : s.id)}
             >
               {s.ok ? (
@@ -169,8 +187,14 @@ function Checklist({ done }: { done: Done }) {
                   {s.title}
                 </span>
                 {!s.ok && <span className="d">{s.sub}</span>}
+                {s.ok && s.doneSub && <span className="d">{s.doneSub}</span>}
               </span>
             </button>
+            {s.ok && s.change && (
+              <Link to="/settings" className="f-btn" style={{ position: 'absolute', right: 18, top: 12 }}>
+                Change
+              </Link>
+            )}
             {shown && !s.ok && <div style={{ padding: '4px 18px 18px' }}>{s.form}</div>}
           </div>
         );

@@ -28,3 +28,7 @@ The `renders/` folder has a PNG of each board (dark theme). The `boards/` folder
 7. When no node is on, Ether is paused, not broken. The web client keeps a read-only copy of the app, so it shows "Ether is paused" with the last data it saw. Turn on any node and Ether continues.
 
 The rules for events and schedules during a pause are in [docs/v1-build-spec.md](../../docs/v1-build-spec.md#when-no-node-is-on-owner-2026-12-19).
+
+## Changes after the lock
+
+- 2026-12-20 (owner decision): the model step of the setup list on Threads home ("Connect a model") offers "Sign in with GitHub Copilot" first, a personal login as on the FirstRunSetup board ("… · for your own sessions only · Change"), next to an API key, an endpoint, a Pi login and the try-out model. In team mode only a shared model completes the step, since agents cannot use a personal login; in just-me mode a personal login completes it.
