@@ -110,6 +110,19 @@ See [install.md](install.md).
 - The public address and the tunnel stay outside Ether for now. `--base-url` on `ether install` writes the public address into the config.
 - A user-scope node moves to the system scope with `ether install --scope system --from-user`. It refuses while a node runs on the user data folder (the node holds a lock on `node.lock` in its data folder).
 
+## Reach, storage and events (2026-12-20)
+
+See [roadmap.md](roadmap.md).
+
+- **Every combination of use is supported**: one computer or many, user or system scope, local folder or cloud store, any way to reach the node.
+- **Storage: a local folder first, then a nudge to cloud storage.** A local folder bucket is the default, so a try-out needs no account. The app then asks the owner to add cloud storage (Azure Blob, R2, S3) with a short form that tests the connection. A deployment with more than one computer needs it.
+- **No store replication between nodes without a shared store.** A shared bucket stays the source of truth and the referee keeps one leader. Each node keeping its own store and merging later needs a quorum or merge rules that runs, leases and PR ownership cannot use safely. It is a separate project, maybe never. A team whose laptops all close at night uses an always-on node; in the morning the first node to start takes the lease and catches up.
+- **The tunnel stays outside Ether.** People reach a node in many ways (localhost, LAN, Tailscale, a tunnel with an access proxy, dev tunnels, a company proxy); if Ether contained a tunnel, it would own a second service, its updates and a provider token. Ether helps: a "Reach your Ether" guide, an `ether doctor` check, and later an optional helper that installs the tunnel connector as its own service.
+- **Tunnel failover uses replicas.** A tunnel connector with the same tunnel on each node computer, each pointing at its own node: the provider sends requests to a connector that is up. Any node serves the web app and forwards writes to the leader.
+- **Webhooks go to an event intake, never directly to a node.** V1 uses polling of open PRs (every 30 s) and catch-up from a watermark when a node takes the lease. After V1, an intake (a Cloudflare Worker with a queue first, then an Azure Function with Service Bus) checks the signature and keeps each event until the leader pulls it. Why: no inbound path to a node, no lost events while all nodes are off, one webhook URL for each app, events from systems with no catch-up, and later a wake for a stopped cloud node. Catch-up stays as the safety net; events are removed as duplicates by ID; polling slows down while the intake is healthy and goes back to 30 s when it is not.
+- **Updates**: signed releases, an upstream or mirror source, and an `auto`, `notify` or `pinned` policy per deployment. See [updates.md](updates.md).
+- **Sign-in**: "claim" is only the first setup; a new device signs in by approval from a signed-in device or with a code; sessions renew on use. See "Sign in on a new device" in [v1-progress.md](v1-progress.md).
+
 ## UI v1 (locked 2026-12-19)
 
 See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/first-run-failures-2026-12-19](../design/first-run-failures-2026-12-19/README.md).
@@ -123,7 +136,7 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/
 Topology and reach (owner questions, 2026-12-20; for after V1):
 
 - **Two machines, one person or a team.** A space moves between nodes through the bucket, so the bucket must be shared storage (Azure Blob, R2, S3) when more than one machine is a node. A local folder bucket works for one machine only.
-- **Phone.** The phone is a browser client. Any node that is on can serve it and forwards to the leader, but a node can read a personal space only if that space allows the node. Reach from outside the home or office needs HTTPS to a node: an always-on node (mini PC or small VM) behind a tunnel (for example Cloudflare Tunnel).
+- **Phone.** The phone is a browser client. Any node that is on can serve it and forwards to the leader, but a node can read a personal space only if that space allows the node. Reach from outside the home or office needs HTTPS to a node: an always-on node (mini PC or small VM) behind a tunnel (for example Cloudflare Tunnel), or a tunnel connector on each node computer (see "Reach, storage and events").
 - **Many circles.** A deployment is the trust boundary; a person is a record in one deployment. Proposal: the web client keeps a sign-in for each deployment and merges Inbox and Threads into one feed. No data moves between deployments. Later, a person key could replace a code for each deployment.
 - **Work and home personal spaces.** Proposal: the same merged view first. Later, a linked space: one deployment gets read access to a space of another (the bucket path and the space key, encrypted to its nodes). The per-space log and key allow this without a redesign; it is a policy question.
 
