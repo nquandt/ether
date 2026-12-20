@@ -163,7 +163,10 @@ iroh proves the node key: in the TLS 1.3 handshake each side shows its raw publi
 - **Space checks.** Each forwarded request names its space. The leader checks that the calling node's certificate allows that space.
 - **A key for each space.** Ether encrypts each space's log and objects in the bucket with a space key, and encrypts the space key to each node that may serve the space. A node that a space does not allow cannot read it, even with the bucket credentials.
 - **People in a personal space.** A forwarded request carries the person's own signed session token. The leader checks it, so a shared node cannot act as a person without that person's session.
-- **The node key file.** Only the service user can read `node.key`. The OS key store (Keychain, DPAPI, TPM) comes later.
+- **The node key file.** On Linux and macOS, Ether makes `node.key` and `owner.key` with mode 0600. On Windows the file takes the access list of its folder, so the data folder goes in the service user's profile; `ether setup` (step 1c, part 2) checks this. The OS key store (Keychain, DPAPI, TPM) comes later.
+- **Join tickets hold no secret.** A join ticket is only the address of a member node. The certificate proves membership, so the one-time secret of step 1b is gone.
+- **Until the web client (step 8),** `ether owner` stands in for the owner's device: `init` (owner key, recovery key, deployment ID), `recover`, `sign` and `remove`. The recovery key is a second owner key that carries the trust root. Run `ether owner` on the owner's computer, never on a shared node.
+- **Removals spread.** Each call carries the removal entries that the caller knows, and each answer carries the callee's. Until the store exists (step 2), a removal reaches a node when that node is called or calls.
 
 **The owner key and its recovery.**
 
@@ -180,7 +183,7 @@ iroh proves the node key: in the TLS 1.3 handshake each side shows its raw publi
 - Recovery changes nothing for the nodes: node keys, certificates, spaces and data stay. Ether adds the new owner key and removes the old one.
 - UI: setup gets one optional step, "Protect your owner key", with the costs and the trade-off. Rows 9 and 10 are locked, so this step goes into a new dated design round.
 
-**When.** Certificates, space checks, removal and the key file go in build step 1c, before the store. The space keys go with the store in step 2, because they set the bucket format. Person tokens go with the personal space in step 6. The vault adapter comes after the default path works.
+**When.** Certificates, removal and the key file are in build step 1c, part 1 (done). The node checks its own certificate before it takes a space's lease; the leader's check of forwarded requests comes with forwarding in step 2. The space keys go with the store in step 2, because they set the bucket format. Person tokens go with the personal space in step 6. The vault adapter comes after the default path works.
 
 ## Still open
 

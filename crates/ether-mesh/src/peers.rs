@@ -64,9 +64,21 @@ impl Peers {
                 None => list.push(p),
             }
         }
-        let raw = serde_json::to_vec_pretty(&*list).map_err(io::Error::other)?;
-        let tmp = self.path.with_extension("tmp");
-        fs::write(&tmp, raw)?;
-        fs::rename(&tmp, &self.path)
+        save_json(&self.path, &*list)
     }
+
+    /// Drops the peers that `gone` names, and saves the list.
+    pub fn drop_where(&self, gone: impl Fn(&Peer) -> bool) -> io::Result<()> {
+        let mut list = self.list.lock().expect("lock");
+        list.retain(|p| !gone(p));
+        save_json(&self.path, &*list)
+    }
+}
+
+/// Writes JSON to a temp file, then renames it into place.
+pub(crate) fn save_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    let raw = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, raw)?;
+    fs::rename(&tmp, path)
 }

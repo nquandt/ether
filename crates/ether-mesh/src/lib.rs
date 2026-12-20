@@ -1,21 +1,23 @@
-//! Node identity, pairing and node-to-node links over iroh.
+//! Node identity and node-to-node links over iroh.
 //!
-//! - A node key in the data folder is the node's identity and address.
-//! - A member node makes a pairing ticket: its address and a one-time secret.
-//!   The ticket expires and works one time only.
-//! - A new node joins with the ticket. Both nodes then list each other as peers.
-//! - Node-to-node calls ([`NODE_ALPN`]) are accepted only from peers. iroh proves
-//!   the key of the remote node in the handshake.
+//! - A node key in the data folder is the node's identity and address. iroh
+//!   proves the key of the remote node in the TLS handshake.
+//! - Membership comes from the owner: a trust root and a node certificate
+//!   (see `ether-trust`). Each call carries the caller's certificate, and each
+//!   answer carries the callee's. Both sides check them, so a node talks only
+//!   to members of its own deployment, in both directions.
+//! - Each call also carries the removal entries that the node knows, so a
+//!   removal spreads to every node that is called.
+//! - A join ticket is only the address of a member node.
 
 mod mesh;
 mod peers;
 mod ticket;
 
-pub use mesh::{Mesh, MeshConfig, MeshError, Network};
+pub use iroh::EndpointId;
+pub use mesh::{Mesh, MeshConfig, MeshError, Network, node_id};
 pub use peers::Peer;
 pub use ticket::{BadTicket, Ticket};
 
-/// Pairing with a one-time ticket. Open to any node that has a valid ticket.
-pub const PAIR_ALPN: &[u8] = b"ether/pair/1";
-/// Calls between paired nodes.
+/// Calls between member nodes.
 pub const NODE_ALPN: &[u8] = b"ether/node/1";

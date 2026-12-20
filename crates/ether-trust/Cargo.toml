@@ -1,0 +1,18 @@
+[package]
+name = "ether-trust"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+data-encoding = "2.11.1"
+getrandom = "0.3"
+p256 = { version = "0.14.0", features = ["ecdsa", "pkcs8"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.11.3"
+thiserror.workspace = true
+
+[lints]
+workspace = true

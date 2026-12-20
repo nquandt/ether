@@ -1,68 +1,88 @@
-//! Build step 1 proof, pairing: two nodes pair with a one-time ticket and call
-//! each other over iroh. A ticket works one time and expires. A node that is
-//! not paired is refused.
+//! Build step 1 proof, node trust: nodes with owner-signed certificates join
+//! and call each other over iroh. Both sides check certificates. A node from
+//! another owner, a stolen certificate, an expired certificate and a removed
+//! node are refused, and a removal spreads from node to node.
 //!
 //! The nodes use direct addresses on this computer: no relay, no address
-//! lookup and no outside network. Ticket expiry uses a manual clock.
+//! lookup and no outside network. Certificate times use a manual wall clock.
 
-use std::time::Duration;
-
-use ether_lease::ManualClock;
-use ether_mesh::{Mesh, MeshConfig, MeshError, Network, Ticket};
+use ether_mesh::{Mesh, MeshConfig, MeshError, Network, node_id};
+use ether_trust::{CertBody, MAX_CERT_LIFE, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use tempfile::TempDir;
 
-async fn node(dir: &TempDir, name: &str, clock: &ManualClock) -> Mesh<ManualClock> {
-    let cfg = MeshConfig {
-        data_dir: dir.path().join(name),
-        name: name.to_string(),
-        network: Network::Direct,
-    };
-    Mesh::start(cfg, clock.clone()).await.expect("node starts")
+const T0: u64 = 1_800_000_000;
+const DEP: &str = "dep-1";
+
+struct Owner {
+    key: OwnerKey,
+    trust: TrustRoot,
 }
 
-const TEN_MIN: Duration = Duration::from_secs(600);
+impl Owner {
+    fn new() -> Self {
+        let key = OwnerKey::generate();
+        let trust = TrustRoot {
+            deployment: DEP.into(),
+            owners: vec![key.id()],
+        };
+        Owner { key, trust }
+    }
+
+    /// What the owner's device does: sign a certificate for a node ID.
+    fn member(&self, dir: &TempDir, name: &str, spaces: Spaces, now: u64) -> Membership {
+        let id = node_id(&dir.path().join(name)).unwrap().to_string();
+        let cert = self
+            .key
+            .certify(&CertBody::new(DEP, &id, name, spaces, now));
+        Membership {
+            trust: self.trust.clone(),
+            cert,
+        }
+    }
+}
+
+fn cfg(dir: &TempDir, name: &str) -> MeshConfig {
+    MeshConfig {
+        data_dir: dir.path().join(name),
+        network: Network::Direct,
+    }
+}
+
+async fn node(dir: &TempDir, owner: &Owner, name: &str, wall: &ManualWall) -> Mesh {
+    let m = owner.member(dir, name, Spaces::All, wall_now(wall));
+    Mesh::start(cfg(dir, name), Some(m), wall.clone())
+        .await
+        .expect("node starts")
+}
+
+fn wall_now(w: &ManualWall) -> u64 {
+    use ether_trust::Wall;
+    w.unix()
+}
+
+fn refused<T: std::fmt::Debug>(r: Result<T, MeshError>) {
+    assert!(matches!(r, Err(MeshError::Refused(_))), "{r:?}");
+}
 
 #[tokio::test(flavor = "multi_thread")]
-async fn proof_two_nodes_pair_and_call_each_other() {
+async fn proof_member_nodes_join_and_call_each_other() {
     let dir = TempDir::new().unwrap();
-    let clock = ManualClock::new();
-    let a = node(&dir, "mini-1", &clock).await;
-    let b = node(&dir, "ci-west-2", &clock).await;
+    let wall = ManualWall::new(T0);
+    let owner = Owner::new();
+    let a = node(&dir, &owner, "mini-1", &wall).await;
+    let b = node(&dir, &owner, "ci-west-2", &wall).await;
+    let c = node(&dir, &owner, "laptop", &wall).await;
 
-    let ticket = a.invite(TEN_MIN);
-    let host = b.join(&ticket).await.unwrap();
-    assert_eq!(host.name, "mini-1");
-    assert_eq!(host.id, a.id());
-
-    assert_eq!(
-        a.peers().iter().map(|p| p.id).collect::<Vec<_>>(),
-        vec![b.id()]
-    );
-    assert_eq!(
-        b.peers().iter().map(|p| p.id).collect::<Vec<_>>(),
-        vec![a.id()]
-    );
+    let host = b.join(&a.ticket()).await.unwrap();
+    assert_eq!((host.id, host.name.as_str()), (a.id(), "mini-1"));
+    // c joins through a and learns about b from a's address book.
+    c.join(&a.ticket()).await.unwrap();
+    assert_eq!(c.peers().len(), 2);
 
     assert_eq!(b.ping(a.id()).await.unwrap(), "mini-1");
     assert_eq!(a.ping(b.id()).await.unwrap(), "ci-west-2");
-
-    a.shutdown().await;
-    b.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_ticket_works_one_time() {
-    let dir = TempDir::new().unwrap();
-    let clock = ManualClock::new();
-    let a = node(&dir, "a", &clock).await;
-    let b = node(&dir, "b", &clock).await;
-    let c = node(&dir, "c", &clock).await;
-
-    let ticket = a.invite(TEN_MIN);
-    b.join(&ticket).await.unwrap();
-    let err = c.join(&ticket).await.unwrap_err();
-    assert!(matches!(err, MeshError::Refused(_)), "{err:?}");
-    assert_eq!(a.peers().len(), 1);
+    assert_eq!(c.ping(b.id()).await.unwrap(), "ci-west-2");
+    assert_eq!(b.ping(c.id()).await.unwrap(), "laptop");
 
     for n in [a, b, c] {
         n.shutdown().await;
@@ -70,64 +90,103 @@ async fn a_ticket_works_one_time() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_expired_ticket_is_refused() {
+async fn a_node_of_another_owner_is_refused_both_ways() {
     let dir = TempDir::new().unwrap();
-    let clock = ManualClock::new();
-    let a = node(&dir, "a", &clock).await;
-    let b = node(&dir, "b", &clock).await;
+    let wall = ManualWall::new(T0);
+    let owner = Owner::new();
+    let a = node(&dir, &owner, "a", &wall).await;
+    // Same deployment name, other owner key: a look-alike deployment.
+    let stranger = node(&dir, &Owner::new(), "stranger", &wall).await;
 
-    let ticket = a.invite(TEN_MIN);
-    clock.advance(TEN_MIN);
-    let err = b.join(&ticket).await.unwrap_err();
-    assert!(matches!(err, MeshError::Refused(_)), "{err:?}");
+    refused(stranger.join(&a.ticket()).await);
+    refused(a.join(&stranger.ticket()).await);
     assert!(a.peers().is_empty());
+    assert!(stranger.peers().is_empty());
 
     a.shutdown().await;
-    b.shutdown().await;
+    stranger.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_that_is_not_paired_is_refused() {
+async fn a_stolen_certificate_does_not_work_with_another_key() {
     let dir = TempDir::new().unwrap();
-    let clock = ManualClock::new();
-    let a = node(&dir, "a", &clock).await;
-    let b = node(&dir, "b", &clock).await;
-    let stranger = node(&dir, "stranger", &clock).await;
-    b.join(&a.invite(TEN_MIN)).await.unwrap();
+    let wall = ManualWall::new(T0);
+    let owner = Owner::new();
+    let a = node(&dir, &owner, "a", &wall).await;
+    let b_member = owner.member(&dir, "b", Spaces::All, T0);
 
-    // The stranger knows a's address from an old ticket, but is not a peer.
-    let old = a.invite(TEN_MIN);
-    let forged = Ticket {
-        addr: old.addr.clone(),
-        secret: [7u8; 32],
-    };
-    assert!(matches!(
-        stranger.join(&forged).await,
-        Err(MeshError::Refused(_))
-    ));
-    // The stranger has no peers, so it cannot call a at all.
-    assert!(matches!(
-        stranger.ping(a.id()).await,
-        Err(MeshError::Refused(_))
-    ));
+    // The thief has b's certificate but its own node key.
+    let err = Mesh::start(cfg(&dir, "thief"), Some(b_member), wall.clone()).await;
+    assert!(
+        matches!(err, Err(MeshError::BadMembership(_))),
+        "a node refuses a cert for another key"
+    );
 
-    for n in [a, b, stranger] {
+    a.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_certificate_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let wall = ManualWall::new(T0);
+    let owner = Owner::new();
+    let a = node(&dir, &owner, "a", &wall).await;
+    let old = owner.member(&dir, "old", Spaces::All, T0 - MAX_CERT_LIFE + 60);
+    let old = Mesh::start(cfg(&dir, "old"), Some(old), wall.clone())
+        .await
+        .unwrap();
+    old.join(&a.ticket()).await.unwrap();
+
+    wall.advance(60);
+    refused(old.ping(a.id()).await);
+    refused(a.ping(old.id()).await);
+
+    a.shutdown().await;
+    old.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_spreads_and_the_removed_node_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let wall = ManualWall::new(T0);
+    let owner = Owner::new();
+    let a = node(&dir, &owner, "a", &wall).await;
+    let b = node(&dir, &owner, "b", &wall).await;
+    let lost = node(&dir, &owner, "lost-laptop", &wall).await;
+    b.join(&a.ticket()).await.unwrap();
+    lost.join(&a.ticket()).await.unwrap();
+
+    // The owner removes the laptop and gives the entry to a only.
+    let entry = owner.key.remove(DEP, &lost.id().to_string(), T0);
+    assert_eq!(a.apply_removals(&[entry]).unwrap(), 1);
+    assert!(a.peers().iter().all(|p| p.id != lost.id()));
+    refused(lost.ping(a.id()).await);
+
+    // b still knows the laptop, until a call with a carries the removal.
+    assert_eq!(b.ping(a.id()).await.unwrap(), "a");
+    assert!(b.removals().contains(&lost.id().to_string()));
+    refused(lost.ping(b.id()).await);
+    refused(b.ping(lost.id()).await);
+
+    for n in [a, b, lost] {
         n.shutdown().await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_key_and_the_peers_survive_a_restart() {
+async fn the_membership_and_the_peers_survive_a_restart() {
     let dir = TempDir::new().unwrap();
-    let clock = ManualClock::new();
-    let a = node(&dir, "a", &clock).await;
-    let b = node(&dir, "b", &clock).await;
-    b.join(&a.invite(TEN_MIN)).await.unwrap();
-    let a_id = a.id();
-    let b_id = b.id();
+    let wall = ManualWall::new(T0);
+    let owner = Owner::new();
+    let a = node(&dir, &owner, "a", &wall).await;
+    let b = node(&dir, &owner, "b", &wall).await;
+    b.join(&a.ticket()).await.unwrap();
+    let (a_id, b_id) = (a.id(), b.id());
     a.shutdown().await;
 
-    let a = node(&dir, "a", &clock).await;
+    let a = Mesh::start(cfg(&dir, "a"), None, wall.clone())
+        .await
+        .unwrap();
     assert_eq!(a.id(), a_id);
     assert_eq!(
         a.peers().iter().map(|p| p.id).collect::<Vec<_>>(),
@@ -139,15 +198,47 @@ async fn the_key_and_the_peers_survive_a_restart() {
     b.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_node_without_membership_shows_its_id() {
+    let dir = TempDir::new().unwrap();
+    let id = node_id(&dir.path().join("new")).unwrap();
+    let err = Mesh::start(cfg(&dir, "new"), None, ManualWall::new(T0)).await;
+    assert!(matches!(err, Err(MeshError::NotMember(x)) if x == id));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certificate_limits_the_spaces() {
+    let dir = TempDir::new().unwrap();
+    let wall = ManualWall::new(T0);
+    let owner = Owner::new();
+    let m = owner.member(&dir, "shared", Spaces::Only(vec!["team-a".into()]), T0);
+    let n = Mesh::start(cfg(&dir, "shared"), Some(m), wall)
+        .await
+        .unwrap();
+    assert!(n.allows("team-a"));
+    assert!(!n.allows("sam"));
+    n.shutdown().await;
+}
+
 #[test]
 fn a_ticket_reads_back_from_text() {
     let addr = iroh::EndpointAddr::new(iroh::SecretKey::generate().public());
-    let t = Ticket {
-        addr,
-        secret: [9u8; 32],
-    };
+    let t = ether_mesh::Ticket { addr };
     let text = t.to_string();
     assert!(text.starts_with("ether1"));
-    assert_eq!(text.parse::<Ticket>().unwrap(), t);
-    assert!("ether1notbase32!".parse::<Ticket>().is_err());
+    assert_eq!(text.parse::<ether_mesh::Ticket>().unwrap(), t);
+    assert!("ether1notbase32!".parse::<ether_mesh::Ticket>().is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_node_user_can_read_the_node_key() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    node_id(dir.path()).unwrap();
+    let mode = std::fs::metadata(dir.path().join("node.key"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
 }

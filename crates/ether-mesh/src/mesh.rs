@@ -3,20 +3,19 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use ether_lease::Clock;
+use ether_trust::{CertBody, Membership, Removal, Removals, TrustError, Wall};
 use iroh::endpoint::{Connection, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
-use iroh::{Endpoint, EndpointId, RelayMode, SecretKey};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use serde::{Deserialize, Serialize};
 
-use crate::peers::{Peer, Peers};
-use crate::ticket::{Ticket, random_secret, same_secret};
-use crate::{NODE_ALPN, PAIR_ALPN};
+use crate::NODE_ALPN;
+use crate::peers::{Peer, Peers, save_json};
+use crate::ticket::Ticket;
 
 /// The largest message that a node reads from one stream.
-const MAX_MESSAGE: usize = 64 * 1024;
+const MAX_MESSAGE: usize = 256 * 1024;
 
 /// How the node reaches other nodes.
 #[derive(Clone, Copy, Debug)]
@@ -30,10 +29,9 @@ pub enum Network {
 
 #[derive(Clone, Debug)]
 pub struct MeshConfig {
-    /// The data folder of the node. It holds `node.key` and `peers.json`.
+    /// The data folder of the node: `node.key`, `member.json`, `peers.json`
+    /// and `removals.json`.
     pub data_dir: PathBuf,
-    /// The name of this node, shown to people.
-    pub name: String,
     pub network: Network,
 }
 
@@ -43,6 +41,10 @@ pub enum MeshError {
     Io(#[from] io::Error),
     #[error("network: {0}")]
     Net(String),
+    #[error("this node has no membership: ask the owner to sign a certificate for node {0}")]
+    NotMember(EndpointId),
+    #[error("the membership is not valid for this node: {0}")]
+    BadMembership(TrustError),
     #[error("refused: {0}")]
     Refused(String),
     #[error("bad message: {0}")]
@@ -53,169 +55,220 @@ fn net(e: impl fmt::Display) -> MeshError {
     MeshError::Net(e.to_string())
 }
 
+/// What each side shows: its certificate, the removals it knows, and its
+/// current address.
 #[derive(Serialize, Deserialize)]
-struct PairRequest {
-    secret: [u8; 32],
-    name: String,
-    addr: iroh::EndpointAddr,
+struct Hello {
+    cert: ether_trust::Cert,
+    removals: Vec<Removal>,
+    addr: EndpointAddr,
 }
 
 #[derive(Serialize, Deserialize)]
-enum PairResponse {
-    Welcome { name: String, peers: Vec<Peer> },
-    Refused(String),
-}
-
-#[derive(Serialize, Deserialize)]
-enum NodeRequest {
+enum Request {
+    /// Add me to your address book, and give me yours.
+    Join,
     Ping,
 }
 
 #[derive(Serialize, Deserialize)]
-enum NodeResponse {
-    Pong { name: String },
+enum Response {
+    Joined { peers: Vec<Peer> },
+    Pong,
 }
 
-struct Invite {
-    secret: [u8; 32],
-    expires: Duration,
+#[derive(Serialize, Deserialize)]
+struct Call {
+    hello: Hello,
+    req: Request,
 }
 
-/// Open pairing tickets of this node. Each ticket works one time.
-#[derive(Clone, Default)]
-struct Invites(Arc<Mutex<Vec<Invite>>>);
+#[derive(Serialize, Deserialize)]
+enum Reply {
+    Ok { hello: Hello, resp: Response },
+    Refused(String),
+}
 
-impl Invites {
-    /// Takes the ticket with this secret if it has not expired.
-    fn redeem(&self, secret: &[u8; 32], now: Duration) -> Result<(), &'static str> {
-        let mut list = self.0.lock().expect("lock");
-        list.retain(|i| i.expires > now);
-        let pos = list.iter().position(|i| same_secret(&i.secret, secret));
-        match pos {
-            Some(p) => {
-                list.remove(p);
-                Ok(())
-            }
-            None => Err("the ticket is not valid: it was used, it expired, or it is wrong"),
+/// The state that the node and its call handler share.
+struct State {
+    endpoint: Endpoint,
+    member: Membership,
+    me: CertBody,
+    peers: Peers,
+    removals: Mutex<Removals>,
+    removals_path: PathBuf,
+    wall: Arc<dyn Wall>,
+}
+
+impl State {
+    fn hello(&self) -> Hello {
+        Hello {
+            cert: self.member.cert.clone(),
+            removals: self.removals.lock().expect("lock").entries(),
+            addr: self.endpoint.addr(),
         }
+    }
+
+    /// Takes in the other side's removals, then checks its certificate.
+    fn check(&self, id: EndpointId, hello: &Hello) -> Result<CertBody, MeshError> {
+        let now = self.wall.unix();
+        self.merge_removals(&hello.removals)?;
+        let removals = self.removals.lock().expect("lock").clone();
+        let body = hello
+            .cert
+            .check(&self.member.trust, &id.to_string(), now, &removals)
+            .map_err(|e| MeshError::Refused(format!("node {}: {e}", id.fmt_short())))?;
+        let peer = Peer {
+            id,
+            name: body.name.clone(),
+            addr: hello.addr.clone(),
+        };
+        self.peers.add([peer], &self.endpoint.id())?;
+        Ok(body)
+    }
+
+    fn merge_removals(&self, entries: &[Removal]) -> Result<usize, MeshError> {
+        let now = self.wall.unix();
+        let mut r = self.removals.lock().expect("lock");
+        r.prune(now);
+        let added = r.merge(&self.member.trust, entries, now);
+        if added > 0 {
+            save_json(&self.removals_path, &*r)?;
+            let gone = r.clone();
+            drop(r);
+            self.peers
+                .drop_where(|p| gone.contains(&p.id.to_string()))?;
+        }
+        Ok(added)
     }
 }
 
 /// A running node on the mesh.
-pub struct Mesh<C> {
+pub struct Mesh {
     router: Router,
-    peers: Peers,
-    invites: Invites,
-    clock: C,
-    name: String,
+    state: Arc<State>,
 }
 
-impl<C: Clock + Clone + Send + Sync + 'static> Mesh<C> {
-    /// Starts the node: loads or makes its key, binds, and accepts calls.
-    pub async fn start(cfg: MeshConfig, clock: C) -> Result<Self, MeshError> {
+/// The node key of the node in `data_dir`. It makes the key if there is none,
+/// so a new node can show its ID before the owner signs its certificate.
+pub fn node_id(data_dir: &Path) -> Result<EndpointId, MeshError> {
+    fs::create_dir_all(data_dir)?;
+    Ok(load_or_create_key(data_dir)?.public())
+}
+
+impl Mesh {
+    /// Starts the node. `membership` is a new or renewed membership from the
+    /// owner; without it, the node uses the one that it saved before.
+    pub async fn start(
+        cfg: MeshConfig,
+        membership: Option<Membership>,
+        wall: impl Wall,
+    ) -> Result<Self, MeshError> {
         fs::create_dir_all(&cfg.data_dir)?;
         let key = load_or_create_key(&cfg.data_dir)?;
+        let id = key.public();
+        let member_path = cfg.data_dir.join("member.json");
+        let member = match membership {
+            Some(m) => m,
+            None => match fs::read(&member_path) {
+                Ok(raw) => serde_json::from_slice(&raw)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    return Err(MeshError::NotMember(id));
+                }
+                Err(e) => return Err(e.into()),
+            },
+        };
+        let removals_path = cfg.data_dir.join("removals.json");
+        let mut removals: Removals = match fs::read(&removals_path) {
+            Ok(raw) => serde_json::from_slice(&raw)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Removals::default(),
+            Err(e) => return Err(e.into()),
+        };
+        let now = wall.unix();
+        removals.prune(now);
+        let me = member
+            .cert
+            .check(&member.trust, &id.to_string(), now, &removals)
+            .map_err(MeshError::BadMembership)?;
+        save_json(&member_path, &member)?;
+
         let builder = match cfg.network {
             Network::Public => Endpoint::builder(presets::N0),
             Network::Direct => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
         };
         let endpoint = builder.secret_key(key).bind().await.map_err(net)?;
-        let peers = Peers::load(&cfg.data_dir)?;
-        let invites = Invites::default();
-        let me = endpoint.id();
-        let pair = PairHandler {
-            peers: peers.clone(),
-            invites: invites.clone(),
-            clock: Arc::new(clock.clone()),
-            name: cfg.name.clone(),
+        let state = Arc::new(State {
+            endpoint: endpoint.clone(),
+            member,
             me,
-        };
-        let node = NodeHandler {
-            peers: peers.clone(),
-            name: cfg.name.clone(),
-        };
+            peers: Peers::load(&cfg.data_dir)?,
+            removals: Mutex::new(removals),
+            removals_path,
+            wall: Arc::new(wall),
+        });
         let router = Router::builder(endpoint)
-            .accept(PAIR_ALPN, pair)
-            .accept(NODE_ALPN, node)
+            .accept(NODE_ALPN, Handler(state.clone()))
             .spawn();
-        Ok(Self {
-            router,
-            peers,
-            invites,
-            clock,
-            name: cfg.name,
-        })
+        Ok(Self { router, state })
     }
 
     pub fn id(&self) -> EndpointId {
-        self.router.endpoint().id()
+        self.state.endpoint.id()
     }
 
     pub fn name(&self) -> &str {
-        &self.name
+        &self.state.me.name
+    }
+
+    /// The certificate body of this node.
+    pub fn cert(&self) -> &CertBody {
+        &self.state.me
+    }
+
+    /// Whether this node's certificate lets it serve or lead `space`.
+    pub fn allows(&self, space: &str) -> bool {
+        self.state.me.allows(space)
     }
 
     pub fn peers(&self) -> Vec<Peer> {
-        self.peers.list()
+        self.state.peers.list()
     }
 
-    /// Makes a pairing ticket that works one time, until `ttl` has passed.
-    pub fn invite(&self, ttl: Duration) -> Ticket {
-        let secret = random_secret();
-        let expires = self.clock.now() + ttl;
-        self.invites
-            .0
-            .lock()
-            .expect("lock")
-            .push(Invite { secret, expires });
+    /// A join ticket: the address of this node.
+    pub fn ticket(&self) -> Ticket {
         Ticket {
-            addr: self.router.endpoint().addr(),
-            secret,
+            addr: self.state.endpoint.addr(),
         }
     }
 
-    /// Joins the mesh of the node that made the ticket.
+    /// Takes in removal entries from the owner. Returns how many were new.
+    pub fn apply_removals(&self, entries: &[Removal]) -> Result<usize, MeshError> {
+        self.state.merge_removals(entries)
+    }
+
+    pub fn removals(&self) -> Removals {
+        self.state.removals.lock().expect("lock").clone()
+    }
+
+    /// Joins the mesh through the member node at the ticket's address.
     pub async fn join(&self, ticket: &Ticket) -> Result<Peer, MeshError> {
-        let req = PairRequest {
-            secret: ticket.secret,
-            name: self.name.clone(),
-            addr: self.router.endpoint().addr(),
+        let (host, resp) = self.call(ticket.addr.clone(), Request::Join).await?;
+        let Response::Joined { peers } = resp else {
+            return Err(MeshError::Refused("unexpected answer".into()));
         };
-        let raw = self
-            .call(ticket.addr.clone(), PAIR_ALPN, &serde_json::to_vec(&req)?)
-            .await?;
-        match serde_json::from_slice(&raw)? {
-            PairResponse::Welcome { name, peers } => {
-                let host = Peer {
-                    id: ticket.addr.id,
-                    name,
-                    addr: ticket.addr.clone(),
-                };
-                self.peers
-                    .add(peers.into_iter().chain([host.clone()]), &self.id())?;
-                Ok(host)
-            }
-            PairResponse::Refused(why) => Err(MeshError::Refused(why)),
-        }
+        // These peers are only addresses. Each one shows its certificate on
+        // the first call.
+        self.state.peers.add(peers, &self.id())?;
+        Ok(host)
     }
 
-    /// Asks a paired node for its name.
+    /// Calls a known peer, and returns its name.
     pub async fn ping(&self, id: EndpointId) -> Result<String, MeshError> {
-        let addr = match self.peers.get(&id) {
-            Some(p) => p.addr,
-            None => return Err(MeshError::Refused("not a peer of this node".into())),
+        let Some(peer) = self.state.peers.get(&id) else {
+            return Err(MeshError::Refused("not a known peer of this node".into()));
         };
-        let raw = self
-            .call(addr, NODE_ALPN, &serde_json::to_vec(&NodeRequest::Ping)?)
-            .await?;
-        if raw.is_empty() {
-            return Err(MeshError::Refused(
-                "the node does not know this node".into(),
-            ));
-        }
-        match serde_json::from_slice(&raw)? {
-            NodeResponse::Pong { name } => Ok(name),
-        }
+        let (peer, _) = self.call(peer.addr, Request::Ping).await?;
+        Ok(peer.name)
     }
 
     /// Stops the node and closes its connections.
@@ -223,32 +276,45 @@ impl<C: Clock + Clone + Send + Sync + 'static> Mesh<C> {
         let _ = self.router.shutdown().await;
     }
 
-    async fn call(
-        &self,
-        addr: impl Into<iroh::EndpointAddr>,
-        alpn: &[u8],
-        req: &[u8],
-    ) -> Result<Vec<u8>, MeshError> {
+    async fn call(&self, addr: EndpointAddr, req: Request) -> Result<(Peer, Response), MeshError> {
+        let call = Call {
+            hello: self.state.hello(),
+            req,
+        };
         let conn = self
-            .router
-            .endpoint()
-            .connect(addr.into(), alpn)
+            .state
+            .endpoint
+            .connect(addr, NODE_ALPN)
             .await
             .map_err(net)?;
-        let (mut send, mut recv) = conn.open_bi().await.map_err(net)?;
-        send.write_all(req).await.map_err(net)?;
-        send.finish().map_err(net)?;
-        let res = recv.read_to_end(MAX_MESSAGE).await;
-        conn.close(0u32.into(), b"done");
-        match res {
-            Ok(raw) => Ok(raw),
-            // The other node closed the connection without an answer.
-            Err(_) => Ok(Vec::new()),
+        let remote = conn.remote_id();
+        let res = async {
+            let (mut send, mut recv) = conn.open_bi().await.map_err(net)?;
+            send.write_all(&serde_json::to_vec(&call)?)
+                .await
+                .map_err(net)?;
+            send.finish().map_err(net)?;
+            let raw = recv.read_to_end(MAX_MESSAGE).await.map_err(net)?;
+            match serde_json::from_slice(&raw)? {
+                Reply::Refused(why) => Err(MeshError::Refused(why)),
+                Reply::Ok { hello, resp } => {
+                    let body = self.state.check(remote, &hello)?;
+                    let peer = Peer {
+                        id: remote,
+                        name: body.name,
+                        addr: hello.addr,
+                    };
+                    Ok((peer, resp))
+                }
+            }
         }
+        .await;
+        conn.close(0u32.into(), b"done");
+        res
     }
 }
 
-/// The node key is the node's identity. It stays in the data folder.
+/// The node key is the node's identity. Only the node's user can read it.
 fn load_or_create_key(dir: &Path) -> Result<SecretKey, MeshError> {
     let path = dir.join("node.key");
     match fs::read(&path) {
@@ -260,28 +326,37 @@ fn load_or_create_key(dir: &Path) -> Result<SecretKey, MeshError> {
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let key = SecretKey::generate();
-            fs::write(&path, key.to_bytes())?;
+            write_private(&path, &key.to_bytes())?;
             Ok(key)
         }
         Err(e) => Err(e.into()),
     }
 }
 
-struct PairHandler<C> {
-    peers: Peers,
-    invites: Invites,
-    clock: Arc<C>,
-    name: String,
-    me: EndpointId,
+/// Writes a new file that only the current user can read (mode 0600). On
+/// Windows the file takes the access list of its folder: keep the data folder
+/// in the service user's profile.
+fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)?.write_all(data)
 }
 
-impl<C> fmt::Debug for PairHandler<C> {
+struct Handler(Arc<State>);
+
+impl fmt::Debug for Handler {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("PairHandler")
+        f.write_str("Handler")
     }
 }
 
-impl<C: Clock + Send + Sync + 'static> ProtocolHandler for PairHandler<C> {
+impl ProtocolHandler for Handler {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
         let remote = conn.remote_id();
         let (mut send, mut recv) = conn.accept_bi().await?;
@@ -289,99 +364,35 @@ impl<C: Clock + Send + Sync + 'static> ProtocolHandler for PairHandler<C> {
             .read_to_end(MAX_MESSAGE)
             .await
             .map_err(AcceptError::from_err)?;
-        let res = match serde_json::from_slice::<PairRequest>(&raw) {
-            Err(_) => PairResponse::Refused("bad request".into()),
-            Ok(req) if req.addr.id != remote => {
-                PairResponse::Refused("the address does not match the key".into())
-            }
-            Ok(req) => match self.invites.redeem(&req.secret, self.clock.now()) {
-                Err(why) => PairResponse::Refused(why.into()),
-                Ok(()) => {
-                    let known = self.peers.list();
-                    self.peers
-                        .add(
-                            [Peer {
-                                id: remote,
-                                name: req.name,
-                                addr: req.addr,
-                            }],
-                            &self.me,
-                        )
-                        .map_err(AcceptError::from_err)?;
-                    PairResponse::Welcome {
-                        name: self.name.clone(),
-                        peers: known,
+        let reply = match serde_json::from_slice::<Call>(&raw) {
+            Err(_) => Reply::Refused("bad request".into()),
+            Ok(call) => match self.0.check(remote, &call.hello) {
+                Err(MeshError::Refused(why)) => Reply::Refused(why),
+                Err(e) => return Err(AcceptError::from_err(io::Error::other(e.to_string()))),
+                Ok(_) => {
+                    let resp = match call.req {
+                        Request::Join => Response::Joined {
+                            peers: self.0.peers.list(),
+                        },
+                        Request::Ping => Response::Pong,
+                    };
+                    Reply::Ok {
+                        hello: self.0.hello(),
+                        resp,
                     }
                 }
             },
         };
-        let out = serde_json::to_vec(&res).map_err(AcceptError::from_err)?;
+        let out = serde_json::to_vec(&reply).map_err(AcceptError::from_err)?;
         send.write_all(&out).await.map_err(AcceptError::from_err)?;
         send.finish().map_err(AcceptError::from_err)?;
         conn.closed().await;
         Ok(())
     }
-}
-
-#[derive(Debug)]
-struct NodeHandler {
-    peers: Peers,
-    name: String,
 }
 
 impl fmt::Debug for Peers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Peers")
-    }
-}
-
-impl ProtocolHandler for NodeHandler {
-    async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
-        if self.peers.get(&conn.remote_id()).is_none() {
-            conn.close(1u32.into(), b"not a peer");
-            return Err(AcceptError::from_err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "not a peer",
-            )));
-        }
-        let (mut send, mut recv) = conn.accept_bi().await?;
-        let raw = recv
-            .read_to_end(MAX_MESSAGE)
-            .await
-            .map_err(AcceptError::from_err)?;
-        let res = match serde_json::from_slice(&raw).map_err(AcceptError::from_err)? {
-            NodeRequest::Ping => NodeResponse::Pong {
-                name: self.name.clone(),
-            },
-        };
-        let out = serde_json::to_vec(&res).map_err(AcceptError::from_err)?;
-        send.write_all(&out).await.map_err(AcceptError::from_err)?;
-        send.finish().map_err(AcceptError::from_err)?;
-        conn.closed().await;
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_ticket_works_one_time_and_expires() {
-        let inv = Invites::default();
-        let a = [1u8; 32];
-        let b = [2u8; 32];
-        inv.0.lock().unwrap().push(Invite {
-            secret: a,
-            expires: Duration::from_secs(600),
-        });
-        inv.0.lock().unwrap().push(Invite {
-            secret: b,
-            expires: Duration::from_secs(600),
-        });
-        assert!(inv.redeem(&a, Duration::from_secs(1)).is_ok());
-        assert!(inv.redeem(&a, Duration::from_secs(1)).is_err());
-        assert!(inv.redeem(&b, Duration::from_secs(600)).is_err());
-        assert!(inv.redeem(&[3u8; 32], Duration::ZERO).is_err());
     }
 }
