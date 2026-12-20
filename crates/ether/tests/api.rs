@@ -182,7 +182,7 @@ async fn claim_then_set_up_then_start_a_thread() {
     assert!(s.is_client_error());
 
     // A project that acts as the agent; starting a work item returns its
-    // thread.
+    // thread, and the run shows in the agent's runs.
     let (s, project) = c
         .send(
             "POST",
@@ -216,6 +216,18 @@ async fn claim_then_set_up_then_start_a_thread() {
         .send("POST", &format!("/work/{item_id}/start"), None)
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+
+    let agent_id = agent["id"].as_str().unwrap();
+    let (s, runs) = c
+        .send("GET", &format!("/agents/{agent_id}/runs"), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{runs}");
+    let runs = runs.as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["id"], view["run"]["id"]);
+    assert_eq!(runs[0]["thread"], view["thread"]["id"]);
+    let (s, _) = c.send("GET", "/agents/ag-none/runs", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 
     let doc: Value = reqwest::get(format!("{}/api/openapi.json", c.base))
         .await

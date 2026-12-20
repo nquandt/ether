@@ -102,6 +102,48 @@
         }
       }
     },
+    "/agents/{id}/runs": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "The recent runs of an agent, newest first (at most 50).",
+        "operationId": "agent_runs",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Run"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/backends": {
       "get": {
         "tags": [

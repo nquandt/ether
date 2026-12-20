@@ -830,6 +830,42 @@ async fn patch_agent(
     Ok(Json(a))
 }
 
+/// The most runs that `GET /agents/{id}/runs` returns.
+const AGENT_RUNS: usize = 50;
+
+/// The recent runs of an agent, newest first (at most 50).
+#[utoipa::path(get, path = "/agents/{id}/runs", tag = "agents", params(("id" = String, Path)),
+    responses((status = 200, body = Vec<Run>), (status = 404, body = ApiError)))]
+async fn agent_runs(State(app): S, _me: Me, Path(id): Path<String>) -> R<Vec<Run>> {
+    let t = team(&app).await?;
+    app.spaces
+        .get::<Agent>(&t, &id)
+        .await?
+        .ok_or_else(|| not_found("agent"))?;
+    // Agent runs are runs of team projects; a run's parent is its project.
+    let mut out = Vec::new();
+    for pr in app.spaces.list::<Project>(&t, None).await? {
+        let q = Query::List {
+            kind: "run".into(),
+            parent: Some(pr.id),
+            after: None,
+            limit: Some(200),
+            desc: true,
+        };
+        out.extend(
+            app.spaces
+                .list_q::<Run>(&t, q)
+                .await?
+                .into_iter()
+                .filter(|r| matches!(&r.acts_as, ActsAs::Agent { agent } if *agent == id))
+                .take(AGENT_RUNS),
+        );
+    }
+    out.sort_by_key(|r| std::cmp::Reverse(r.started));
+    out.truncate(AGENT_RUNS);
+    Ok(Json(out))
+}
+
 // ---- Threads ----
 
 #[derive(Deserialize, IntoParams)]
@@ -1515,6 +1551,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(patch_project))
         .routes(routes!(agents, add_agent))
         .routes(routes!(patch_agent))
+        .routes(routes!(agent_runs))
         .routes(routes!(threads, new_thread))
         .routes(routes!(get_thread))
         .routes(routes!(post_message))

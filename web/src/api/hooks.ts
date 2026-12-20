@@ -12,6 +12,7 @@ export const keys = {
   inbox: ['inbox'] as const,
   projects: ['projects'] as const,
   agents: ['agents'] as const,
+  agentRuns: (id: string) => ['agent-runs', id] as const,
   backends: ['backends'] as const,
   git: ['git'] as const,
   repos: (id: string) => ['repos', id] as const,
@@ -51,6 +52,14 @@ export function useRepos(id: string | undefined) {
     queryFn: () => call(api.GET('/git/{id}/repos', { params: { path: { id: id ?? '' } } })),
     enabled: !!id,
     staleTime: 5 * 60_000,
+  });
+}
+
+/** The recent runs of an agent, newest first. */
+export function useAgentRuns(id: string) {
+  return useQuery({
+    queryKey: keys.agentRuns(id),
+    queryFn: () => call(api.GET('/agents/{id}/runs', { params: { path: { id } } })),
   });
 }
 
