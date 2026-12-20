@@ -84,6 +84,8 @@ See [v1-build-spec.md](v1-build-spec.md).
 
 - When no node is on, Ether is paused. Each schedule has a missed-run policy (default: run once). Each event trigger has a late-event policy (default: deliver late). Only a new leader catches up from the Git host, from a watermark per source. A gap longer than the pause limit (default 5 min) is a pause; a shorter gap is a failover. Event intake adapters come after V1.
 - Failed step: Ether retries one time by itself, then stops and asks.
+- Node trust (2026-12-19): iroh proves the node key; Ether decides membership. The owner key signs node certificates on the owner's device, and no node holds a signing key. Removal list entries last until the node's last certificate expires. Space checks on the leader, a key for each space in the bucket, and the person's own token in a personal space.
+- Owner key: a synced passkey by default, a recovery key shown one time, and `ether setup --reset-trust` as the last option. Optional for indie and personal users: Azure Key Vault as the signer. Cloudflare keeps only an encrypted backup: it has no service that signs with a key that never leaves it (checked 2026-12-19).
 
 ## UI v1 (locked 2026-12-19)
 
