@@ -19,6 +19,7 @@ pub mod service;
 pub mod spaces;
 pub mod triggers;
 pub mod types;
+pub mod web;
 
 pub use config::{CopilotHosts, GitHosts, NetworkKind, NodeConfig, default_data_dir, secure_dir};
 pub use local::{LeaseStatus, LocalRequest, LocalResponse, PeerStatus, Status};

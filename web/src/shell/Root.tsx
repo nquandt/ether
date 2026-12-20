@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { ApiError, isOffline } from '../api/client';
+import { ApiError } from '../api/client';
 import { useMe } from '../api/hooks';
 import { useIsPhone } from '../lib/format';
+import { useReach } from '../lib/reach';
 import { Claim, SignIn } from '../pages/SignIn';
 import { Who } from '../pages/Who';
 import { Paused } from '../pages/Paused';
@@ -18,6 +19,8 @@ export function Root() {
 
 function Gate() {
   const me = useMe();
+  // No answer from any call means no node: the app shows its read-only copy.
+  const offline = useReach() !== 'live';
   const phone = useIsPhone();
   const [menu, setMenu] = useState(false);
   const signedIn = !!me.data && !(me.error instanceof ApiError && me.error.status === 401);
@@ -28,10 +31,9 @@ function Gate() {
     return <SignIn unclaimed={me.error.status === 404} />;
   }
   if (!me.data) {
-    if (me.error && isOffline(me.error)) return <Paused bare />;
+    if (offline) return <Paused bare />;
     return <div className="o f-desk t-dark" />;
   }
-  const offline = !!me.error && isOffline(me.error);
   if (me.data.deployment.mode == null) return <Who me={me.data} />;
 
   const ctx = { me: me.data, offline, openMenu: () => setMenu(true) };

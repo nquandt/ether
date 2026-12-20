@@ -185,7 +185,7 @@ function Checklist({ done }: { done: Done }) {
             </>
           )}
         </span>
-        <button className={'f-btn' + (left === 0 ? ' pri' : '')} disabled={finish.isPending} onClick={() => finish.mutate(undefined)}>
+        <button className={'f-btn' + (left === 0 ? ' pri' : '')} disabled={finish.blocked} onClick={() => finish.mutate(undefined)}>
           {left === 0 ? 'Done' : 'Hide the list'}
         </button>
       </div>

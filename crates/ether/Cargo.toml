@@ -45,6 +45,7 @@ aws-lc-rs = "1"
 ether-mesh = { path = "../ether-mesh" }
 ether-trust = { path = "../ether-trust" }
 tempfile.workspace = true
+tower = { version = "0.5.3", features = ["util"] }
 
 [target."cfg(windows)".dependencies]
 windows-service = "0.8.1"
