@@ -112,8 +112,36 @@ With one shared GitHub App, Ether requests an installation token narrowed to the
 - **Preferred:** an app connection. On GitHub, a user token through the deployment's GitHub App, so GitHub shows the person "via Ether". On Azure DevOps, Entra delegated access. These tokens expire, and Ether refreshes them.
 - **Allowed:** a personal access token (PAT), for people who want the easy way. The person chooses it. Ether shows that the app connection is the safer choice, stores the PAT as a secret, and never puts it in a sandbox.
 
+## When no node is on (open, proposal)
+
+When every node is off, Ether is paused. Nothing runs and nothing new is saved. When any node starts, it takes the lease, restores from the bucket if needed, and runs continue from their last saved step. Events and schedules need more rules.
+
+**Schedules need no cloud.** Ether knows each schedule and the time of its last run, so a starting node can compute the missed times. Each schedule has a "missed run" policy:
+
+- **Run once** (proposed default): one run when Ether is back, for all missed times together.
+- **Skip:** no run now; the next scheduled time runs as usual.
+- **Run if late by less than N:** run once if the latest missed time is newer than N (for example 2 h), otherwise skip.
+- **Run each missed time:** one run per missed time, with a cap. For jobs that work per period, for example a daily report.
+
+The run gets the scheduled time and the actual time, so the agent knows that it is late.
+
+**Events need a place to wait.** A webhook that arrives while no node is on fails, and GitHub does not send it again by itself. Ether has two ways to get these events:
+
+1. **Catch-up from the source (no cloud, always on).** A starting node asks each Git host what changed since its last cursor: PRs, check runs, reviews, comments, pushes. This works for GitHub and Azure DevOps. Generic webhooks from other systems are lost without an intake.
+2. **An event intake (optional adapter).** A small always-on service outside the nodes takes webhooks, checks the signature, and keeps them until a node reads them. Candidates:
+   - A Cloudflare Worker with a Durable Object or a Queue. It fits a deployment that already uses R2.
+   - Azure Service Bus Basic, about $0.05 for each million operations. Azure DevOps service hooks can post to Service Bus directly. GitHub needs a small receiver in front of it, for example an Azure Function.
+   - The store bucket itself: a receiver writes each event as an object, and the node lists them.
+
+Each event trigger has a "late event" policy: **deliver late** (proposed default), or **drop if older than N**. Ether removes duplicates by the event ID, because an event can come from catch-up and from the intake.
+
+**Wake (optional, later).** An intake with an alarm (a Durable Object alarm or a timer function) can start a stopped cloud node at a schedule or on an event, for example an Azure container or VM node. A computer at home cannot be started in this way.
+
+**UI.** After a pause, the Inbox shows "While Ether was paused": the schedules that ran late or were skipped, and the events that arrived late or were dropped.
+
 ## Still open
 
+- When no node is on: the defaults above, and which intake adapter, if any, is in V1.
 - Store engine in Azure: sqliteless or embedded (V1 uses embedded SQLite).
 - Quick chat and sidebar shortcuts (V2 and polish).
 - Round 4 UI items. First run and failure screens are needed before build step 8.

@@ -87,6 +87,7 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md).
 
 ## Open questions
 
+- When no node is on: the missed-run policy per schedule, the late-event policy per trigger, catch-up from the Git host, and an optional event intake (Cloudflare, Azure Service Bus, or the bucket). Proposal in `docs/v1-build-spec.md`.
 - Store engine in Azure: sqliteless or embedded. V1 uses embedded SQLite.
 - Quick chat: read-only or small writes; one Assistant per space or per user.
 - Sidebar shortcuts: last tab on project click, icons on hover, pinned views.
