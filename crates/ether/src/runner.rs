@@ -1796,12 +1796,13 @@ impl Job {
                     .await
                     .ok()
                     .flatten();
+                let steps = match self.run.step {
+                    1 => "1 step".to_string(),
+                    n => format!("{n} steps"),
+                };
                 let safe = match &self.run.pr {
-                    Some(p) => format!(
-                        "Saved: {} steps. The PR #{} is safe.",
-                        self.run.step, p.number
-                    ),
-                    None => format!("Saved: {} steps. No PR yet.", self.run.step),
+                    Some(p) => format!("Saved: {steps}. The PR #{} is safe.", p.number),
+                    None => format!("Saved: {steps}. No PR yet."),
                 };
                 let item = InboxItem {
                     id: new_id("ib"),

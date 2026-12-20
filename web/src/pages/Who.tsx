@@ -5,7 +5,7 @@ import { useAct, useNodes, useVersion } from '../api/hooks';
 import { ErrorLine } from '../ui/bits';
 import { BranchIc, CubeIc, FolderIc, UserIc, UsersIc } from '../ui/icons';
 import { Bare, } from './SignIn';
-import { initials } from '../lib/format';
+import { initials, plural } from '../lib/format';
 
 /** First run, step 1: "Just me" or "My team" (row 9, FirstRunWho). */
 export function Who({ me }: { me: MeInfo }) {
@@ -150,7 +150,7 @@ export function Who({ me }: { me: MeInfo }) {
         <span className="faint">This node</span>
         <span className="muted">
           {version.data?.node_name ?? '…'}
-          {here?.slots != null && ` · ${here.slots} sandboxes`}
+          {here?.slots != null && ` · ${plural(here.slots, 'sandbox', 'sandboxes')}`}
           {here && here.leads.length > 0 && ' · leads everything for now'}
         </span>
         <span className="faint">Address</span>
