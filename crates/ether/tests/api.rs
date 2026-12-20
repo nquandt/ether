@@ -181,6 +181,21 @@ async fn claim_then_set_up_then_start_a_thread() {
         .await;
     assert!(s.is_client_error());
 
+    // A Pi login backend needs a ready login on the node.
+    let (s, v) = c
+        .send(
+            "POST",
+            "/backends",
+            Some(json!({"name": "Mine", "kind": "pi_login", "provider": "ether-test-no-such-provider",
+                        "models": ["m"], "default_model": "m"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v["message"].as_str().unwrap().contains("pi auth login"),
+        "{v}"
+    );
+
     // A project that acts as the agent; starting a work item returns its
     // thread, and the run shows in the agent's runs.
     let (s, project) = c

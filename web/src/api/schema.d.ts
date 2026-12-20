@@ -62,6 +62,10 @@ export interface paths {
         };
         get: operations["backends"];
         put?: never;
+        /**
+         * Adds a model backend. A `pi_login` backend needs a ready Pi login on this
+         *     node (see `GET /pi-logins`).
+         */
         post: operations["add_backend"];
         delete?: never;
         options?: never;
@@ -1175,6 +1179,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Backend"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

@@ -169,6 +169,7 @@
         "tags": [
           "models"
         ],
+        "summary": "Adds a model backend. A `pi_login` backend needs a ready Pi login on this\nnode (see `GET /pi-logins`).",
         "operationId": "add_backend",
         "requestBody": {
           "content": {
@@ -186,6 +187,15 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Backend"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }

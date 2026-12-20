@@ -393,8 +393,10 @@ async fn backends(State(app): S, _me: Me) -> R<Vec<Backend>> {
     Ok(Json(app.spaces.list::<Backend>(DEPLOYMENT, None).await?))
 }
 
+/// Adds a model backend. A `pi_login` backend needs a ready Pi login on this
+/// node (see `GET /pi-logins`).
 #[utoipa::path(post, path = "/backends", tag = "models", request_body = NewBackend,
-    responses((status = 200, body = Backend)))]
+    responses((status = 200, body = Backend), (status = 400, body = ApiError)))]
 async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<Backend> {
     if b.kind != BackendKind::PiLogin && !p.owner {
         return Err(forbidden("only an owner can add a shared model"));
@@ -407,8 +409,15 @@ async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<B
     if b.kind == BackendKind::OpenaiCompatible && b.base_url.is_none() {
         return Err(bad("enter the endpoint URL"));
     }
-    if b.kind == BackendKind::PiLogin && b.provider.is_none() {
-        return Err(bad("choose the Pi provider"));
+    if b.kind == BackendKind::PiLogin {
+        let Some(provider) = b.provider.as_deref() else {
+            return Err(bad("choose the Pi provider"));
+        };
+        if !crate::harness::pi_ready(provider).await {
+            return Err(bad(format!(
+                "Pi on this node has no ready login for {provider}: run `pi auth login {provider}` on the node, then add it again"
+            )));
+        }
     }
     let id = new_id("be");
     if let Some(s) = &secret {
