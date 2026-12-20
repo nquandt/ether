@@ -1,0 +1,19 @@
+[package]
+name = "ether"
+description = "The Ether node"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "ether"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+ether-lease = { path = "../ether-lease" }
+tokio.workspace = true
+
+[lints]
+workspace = true

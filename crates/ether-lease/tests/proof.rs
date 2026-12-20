@@ -1,0 +1,296 @@
+//! Build step 1 proof: stop the leader; another node takes the lease with a
+//! higher epoch; the old leader's next write is refused.
+//!
+//! All tests use a manual clock and an in-memory or folder referee. No test
+//! sleeps, waits for a timeout or retries.
+
+use std::time::Duration;
+
+use ether_lease::{
+    Cond, Elector, ElectorConfig, Fence, FenceError, FolderStore, ManualClock, MemStore,
+    ObjectStore, Role, StoreError, Version,
+};
+
+const LEASE: &str = "spaces/billing/lease";
+const MANIFEST: &str = "spaces/billing/manifest";
+
+fn cfg() -> ElectorConfig {
+    ElectorConfig {
+        ttl: Duration::from_secs(15),
+        grace: Duration::from_secs(3),
+    }
+}
+
+fn node<S: ObjectStore + Clone>(
+    store: &S,
+    clock: &ManualClock,
+    name: &str,
+) -> Elector<S, ManualClock> {
+    Elector::new(store.clone(), clock.clone(), LEASE, name, cfg())
+}
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+#[tokio::test]
+async fn the_first_node_leads_and_the_second_follows() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let mut a = node(&store, &clock, "a");
+    let mut b = node(&store, &clock, "b");
+
+    assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 1 });
+    assert_eq!(
+        b.tick().await.unwrap(),
+        Role::Follower {
+            leader: Some("a".into())
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_live_leader_keeps_the_lease() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let mut a = node(&store, &clock, "a");
+    let mut b = node(&store, &clock, "b");
+    a.tick().await.unwrap();
+
+    for _ in 0..20 {
+        clock.advance(secs(5));
+        assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 1 });
+        assert_eq!(
+            b.tick().await.unwrap(),
+            Role::Follower {
+                leader: Some("a".into())
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn proof_stop_the_leader_and_its_next_write_is_refused() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let mut a = node(&store, &clock, "a");
+    let mut b = node(&store, &clock, "b");
+
+    // a leads and owns the manifest of the space.
+    assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 1 });
+    let (mut a_fence, _) = Fence::claim(store.clone(), MANIFEST, 1).await.unwrap();
+    a_fence.write(b"log up to 41").await.unwrap();
+    b.tick().await.unwrap();
+
+    // a stops (no more ticks). b waits ttl + grace on its own clock.
+    clock.advance(secs(17));
+    assert_eq!(
+        b.tick().await.unwrap(),
+        Role::Follower {
+            leader: Some("a".into())
+        }
+    );
+    clock.advance(secs(1));
+    assert_eq!(b.tick().await.unwrap(), Role::Leader { epoch: 2 });
+
+    // b claims the manifest with the higher epoch and sees a's last write.
+    let (mut b_fence, data) = Fence::claim(store.clone(), MANIFEST, 2).await.unwrap();
+    assert_eq!(data, b"log up to 41");
+    b_fence.write(b"log up to 42").await.unwrap();
+
+    // a comes back. Its next write is refused, and it learns that it is fenced.
+    let err = a_fence.write(b"log up to 42, from a").await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            FenceError::Fenced {
+                mine: 1,
+                current: 2
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(a.tick().await.unwrap(), Role::Follower { leader: None });
+    assert_eq!(
+        a.tick().await.unwrap(),
+        Role::Follower {
+            leader: Some("b".into())
+        }
+    );
+
+    // The data is b's.
+    let (_, after) = Fence::claim(store.clone(), MANIFEST, 2).await.unwrap();
+    assert_eq!(after, b"log up to 42");
+}
+
+#[tokio::test]
+async fn a_leader_that_cannot_renew_stops_before_a_follower_takes_over() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let mut a = node(&store, &clock, "a");
+    let mut b = node(&store, &clock, "b");
+    a.tick().await.unwrap();
+    b.tick().await.unwrap();
+
+    // a's renewals do not arrive (it does not tick). At ttl, a may no longer lead,
+    // but b still waits for the grace time.
+    clock.advance(secs(15));
+    assert_eq!(a.tick().await.unwrap(), Role::Follower { leader: None });
+    assert_eq!(
+        b.tick().await.unwrap(),
+        Role::Follower {
+            leader: Some("a".into())
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_planned_handover_moves_at_once() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let mut a = node(&store, &clock, "a");
+    let mut b = node(&store, &clock, "b");
+    a.tick().await.unwrap();
+    b.tick().await.unwrap();
+
+    a.release().await.unwrap();
+    assert_eq!(a.role(), Role::Follower { leader: None });
+    assert_eq!(b.tick().await.unwrap(), Role::Leader { epoch: 2 });
+}
+
+/// A referee that answers reads with an old copy, as a slow node sees it.
+#[derive(Clone)]
+struct Stale {
+    inner: MemStore,
+    copy: Option<(Vec<u8>, Version)>,
+}
+
+impl ObjectStore for Stale {
+    async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Version)>, StoreError> {
+        match &self.copy {
+            Some(c) => Ok(Some(c.clone())),
+            None => self.inner.get(key).await,
+        }
+    }
+
+    async fn put(&self, key: &str, data: &[u8], cond: Cond) -> Result<Version, StoreError> {
+        self.inner.put(key, data, cond).await
+    }
+}
+
+#[tokio::test]
+async fn two_followers_race_and_one_wins() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let mut a = node(&store, &clock, "a");
+    let mut b = node(&store, &clock, "b");
+    a.tick().await.unwrap();
+    b.tick().await.unwrap();
+
+    // c read the record before b took over, and still sees that copy.
+    let copy = store.get(LEASE).await.unwrap();
+    let stale = Stale {
+        inner: store.clone(),
+        copy,
+    };
+    let mut c = Elector::new(stale, clock.clone(), LEASE, "c", cfg());
+    c.tick().await.unwrap();
+
+    clock.advance(secs(18));
+    assert_eq!(b.tick().await.unwrap(), Role::Leader { epoch: 2 });
+    // c's takeover uses the old version, so the referee refuses it.
+    assert_eq!(c.tick().await.unwrap(), Role::Follower { leader: None });
+    assert_eq!(b.tick().await.unwrap(), Role::Leader { epoch: 2 });
+}
+
+#[tokio::test]
+async fn after_a_takeover_the_other_followers_follow_the_new_leader() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let mut a = node(&store, &clock, "a");
+    let mut b = node(&store, &clock, "b");
+    let mut c = node(&store, &clock, "c");
+    a.tick().await.unwrap();
+    b.tick().await.unwrap();
+    c.tick().await.unwrap();
+
+    clock.advance(secs(18));
+    assert_eq!(b.tick().await.unwrap(), Role::Leader { epoch: 2 });
+    assert_eq!(
+        c.tick().await.unwrap(),
+        Role::Follower {
+            leader: Some("b".into())
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_old_epoch_cannot_claim_the_manifest() {
+    let store = MemStore::new();
+    let _ = Fence::claim(store.clone(), MANIFEST, 3).await.unwrap();
+    let err = Fence::claim(store.clone(), MANIFEST, 2)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(
+            err,
+            FenceError::Fenced {
+                mine: 2,
+                current: 3
+            }
+        ),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn folder_store_writes_are_conditional() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = FolderStore::new(dir.path()).unwrap();
+
+    assert!(s.get("spaces/x/lease").await.unwrap().is_none());
+    let v1 = s
+        .put("spaces/x/lease", b"one", Cond::IfAbsent)
+        .await
+        .unwrap();
+    assert!(matches!(
+        s.put("spaces/x/lease", b"two", Cond::IfAbsent).await,
+        Err(StoreError::Conflict)
+    ));
+    let v2 = s
+        .put("spaces/x/lease", b"two", Cond::IfMatch(v1.clone()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        s.put("spaces/x/lease", b"three", Cond::IfMatch(v1)).await,
+        Err(StoreError::Conflict)
+    ));
+    assert_eq!(
+        s.get("spaces/x/lease").await.unwrap(),
+        Some((b"two".to_vec(), v2))
+    );
+}
+
+#[tokio::test]
+async fn proof_on_a_folder_referee() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FolderStore::new(dir.path()).unwrap();
+    let clock = ManualClock::new();
+    let mut a = node(&store, &clock, "a");
+    let mut b = node(&store, &clock, "b");
+
+    a.tick().await.unwrap();
+    let (mut a_fence, _) = Fence::claim(store.clone(), MANIFEST, 1).await.unwrap();
+    b.tick().await.unwrap();
+    clock.advance(secs(18));
+    assert_eq!(b.tick().await.unwrap(), Role::Leader { epoch: 2 });
+    Fence::claim(store.clone(), MANIFEST, 2).await.unwrap();
+    assert!(matches!(
+        a_fence.write(b"late").await,
+        Err(FenceError::Fenced {
+            mine: 1,
+            current: 2
+        })
+    ));
+}
