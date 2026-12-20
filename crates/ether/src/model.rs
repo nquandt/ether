@@ -92,6 +92,13 @@ pub enum Cmd {
         code_hash: String,
         now: u64,
     },
+    /// Uses a one-time object of `kind` (fields `used` and `expires`) and
+    /// returns it. Refused if it is missing, used or expired at `now`.
+    UseOnce {
+        kind: String,
+        id: String,
+        now: u64,
+    },
     /// Adds spend to an agent's month. Refused when the agent is stopped.
     Spend {
         agent: String,
@@ -315,6 +322,20 @@ fn apply(tx: &Transaction<'_>, cmd: &Cmd) -> Result<Out, Refuse> {
             }
             merge(&mut c, &serde_json::json!({"used": true}));
             set_data(tx, "claim", code_hash, &c)?;
+        }
+        Cmd::UseOnce { kind, id, now } => {
+            let Some(mut o) = get_raw(tx, kind, id)? else {
+                return refuse("this sign-in is not valid: start again");
+            };
+            if o["used"].as_bool() == Some(true) {
+                return refuse("this sign-in was used: start again");
+            }
+            if o["expires"].as_u64().unwrap_or(0) <= *now {
+                return refuse("this sign-in expired: start again");
+            }
+            merge(&mut o, &serde_json::json!({"used": true}));
+            set_data(tx, kind, id, &o)?;
+            return Ok(o);
         }
         Cmd::Spend { agent, cents } => {
             let Some(mut a) = get_raw(tx, "agent", agent)? else {

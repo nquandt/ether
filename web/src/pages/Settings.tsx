@@ -1,10 +1,11 @@
 import { useState, type ReactNode } from 'react';
 import type { Mode } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, useBackends, useGit, usePeople, useVersion } from '../api/hooks';
+import { useAct, useBackends, useGit, useOidc, usePeople, useVersion } from '../api/hooks';
 import { ago, initials, useIsPhone } from '../lib/format';
 import { useCtx } from '../shell/me';
 import { PhoneTop, useSignOut } from '../shell/Shell';
+import { oidcStart } from './SignIn';
 import { ErrorLine, Field, Seg } from '../ui/bits';
 import { GitForm, kindName, ModelForm } from '../ui/forms';
 import { Copy, Plus } from '../ui/icons';
@@ -107,6 +108,8 @@ export function SettingsPage() {
           </div>
         ))}
       </Section>
+
+      <SignInSection />
 
       {owner && <DeploymentSection />}
 
@@ -223,5 +226,121 @@ function DeploymentSection() {
         <ErrorLine error={save.error} />
       </form>
     </Section>
+  );
+}
+
+/** The OIDC provider that people sign in with: owners set it; everyone
+ * can link their own account. */
+function SignInSection() {
+  const { me } = useCtx();
+  const owner = me.person.owner;
+  const oidc = useOidc();
+  const [edit, setEdit] = useState(false);
+  const del = useAct(() => call(api.DELETE('/oidc')));
+  const info = oidc.data;
+  if (!info || (!owner && !info.configured)) return null;
+  return (
+    <Section
+      title="Sign-in"
+      action={
+        owner ? (
+          <button className="f-btn" onClick={() => setEdit(!edit)}>
+            {info.configured ? 'Change' : (
+              <>
+                <Plus />
+                Set up
+              </>
+            )}
+          </button>
+        ) : undefined
+      }
+    >
+      {owner && edit && <OidcForm onDone={() => setEdit(false)} />}
+      {info.configured ? (
+        <div className="list-row" style={{ margin: 0, width: '100%' }}>
+          <span className="t">{info.name}</span>
+          <span className="d">
+            {info.issuer}
+            {me.oidc_linked ? ' · your account is linked' : ''}
+          </span>
+          {!me.oidc_linked && (
+            <a className="f-btn" href={oidcStart({ link: true })}>
+              Link my account
+            </a>
+          )}
+          {owner && (
+            <button className="f-btn danger" disabled={del.isPending} onClick={() => del.mutate(undefined)}>
+              Remove
+            </button>
+          )}
+        </div>
+      ) : (
+        !edit && (
+          <span className="faint" style={{ fontSize: 13 }}>
+            People sign in with one-time codes. Set up an OpenID Connect provider to let them sign in with an account.
+          </span>
+        )
+      )}
+      <ErrorLine error={del.error} />
+    </Section>
+  );
+}
+
+function OidcForm({ onDone }: { onDone: () => void }) {
+  const oidc = useOidc();
+  const info = oidc.data;
+  const [name, setName] = useState(info?.name ?? '');
+  const [issuer, setIssuer] = useState(info?.issuer ?? '');
+  const [clientId, setClientId] = useState(info?.client_id ?? '');
+  const [secret, setSecret] = useState('');
+  const save = useAct(() =>
+    call(
+      api.PUT('/oidc', {
+        body: { name: name.trim(), issuer: issuer.trim(), client_id: clientId.trim(), client_secret: secret.trim() || null },
+      }),
+    ),
+  );
+  const redirect = info ? new URL(info.redirect_url, window.location.origin).toString() : '';
+  return (
+    <form
+      className="form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate(undefined, { onSuccess: onDone });
+      }}
+    >
+      <Field label="Name on the button" hint="For example Google or Microsoft.">
+        <input className="inp" value={name} onChange={(e) => setName(e.target.value)} required />
+      </Field>
+      <Field label="Issuer URL" hint="Ether reads its /.well-known/openid-configuration.">
+        <input className="inp mono" value={issuer} onChange={(e) => setIssuer(e.target.value)} placeholder="https://" required />
+      </Field>
+      <Field label="Client ID">
+        <input className="inp mono" value={clientId} onChange={(e) => setClientId(e.target.value)} required />
+      </Field>
+      <Field
+        label="Client secret"
+        hint={info?.has_secret ? 'Stored. Leave empty to keep it.' : 'Optional: leave empty for a public client. Stored as a secret.'}
+      >
+        <input className="inp mono" type="password" value={secret} onChange={(e) => setSecret(e.target.value)} />
+      </Field>
+      <Field label="Redirect URL" hint="Register this URL at the provider.">
+        <span className="copy-line">
+          <span>{redirect}</span>
+          <button type="button" className="f-ib" aria-label="Copy" onClick={() => void navigator.clipboard?.writeText(redirect)}>
+            <Copy />
+          </button>
+        </span>
+      </Field>
+      <ErrorLine error={save.error} />
+      <div className="acts">
+        <button className="f-btn pri" disabled={save.isPending || !name.trim() || !issuer.trim() || !clientId.trim()}>
+          Save
+        </button>
+        <button type="button" className="f-btn" onClick={onDone}>
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }

@@ -514,6 +514,155 @@
         }
       }
     },
+    "/oidc": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "The OIDC provider that people sign in with. Anyone may read it: the\nsign-in page shows its button.",
+        "operationId": "oidc_info",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OidcInfo"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Sets the OIDC provider (owners only). Ether reads the provider's\ndiscovery document first.",
+        "operationId": "set_oidc",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OidcSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OidcInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Removes the OIDC provider (owners only). Claim codes still sign people in.",
+        "operationId": "delete_oidc",
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/oidc/callback": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "The provider sends the browser back here. On success Ether signs the\nperson in and redirects home; else it redirects with `oidc_error`.",
+        "operationId": "oidc_callback",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error_description",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Home, or back with `oidc_error`"
+          }
+        }
+      }
+    },
+    "/oidc/start": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Starts a sign-in at the OIDC provider: a redirect to the provider.\nProblems redirect to the web client with `oidc_error`.",
+        "operationId": "oidc_start",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "description": "A claim code (an owner code or an invite). If the provider's account\nis not linked to anyone yet, the code links it.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "link",
+            "in": "query",
+            "description": "Link the account to the signed-in person.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "To the provider, or back with `oidc_error`"
+          }
+        }
+      }
+    },
     "/people": {
       "get": {
         "tags": [
@@ -2078,11 +2227,16 @@
         "required": [
           "person",
           "deployment",
-          "spaces"
+          "spaces",
+          "oidc_linked"
         ],
         "properties": {
           "deployment": {
             "$ref": "#/components/schemas/Deployment"
+          },
+          "oidc_linked": {
+            "type": "boolean",
+            "description": "The person can sign in with the deployment's OIDC provider."
           },
           "person": {
             "$ref": "#/components/schemas/Person"
@@ -2654,6 +2808,74 @@
           "ticket": {
             "type": "string",
             "description": "A join ticket of this node, for `ether join` on a new node."
+          }
+        }
+      },
+      "OidcInfo": {
+        "type": "object",
+        "required": [
+          "configured",
+          "has_secret",
+          "redirect_url"
+        ],
+        "properties": {
+          "client_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "configured": {
+            "type": "boolean",
+            "description": "People can sign in with an OIDC provider."
+          },
+          "has_secret": {
+            "type": "boolean"
+          },
+          "issuer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name on the sign-in button."
+          },
+          "redirect_url": {
+            "type": "string",
+            "description": "The redirect URL to register at the provider."
+          }
+        }
+      },
+      "OidcSettings": {
+        "type": "object",
+        "required": [
+          "name",
+          "issuer",
+          "client_id"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "client_secret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The client secret, stored as a secret and never returned. Leave it out\nto keep the stored one; an empty value removes it (a public client)."
+          },
+          "issuer": {
+            "type": "string",
+            "description": "The issuer URL. Ether reads `{issuer}/.well-known/openid-configuration`."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name on the sign-in button, for example `Google`."
           }
         }
       },

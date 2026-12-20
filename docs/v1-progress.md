@@ -25,7 +25,8 @@ A working V1 that runs locally: one or more nodes on this computer, the web clie
 | 7 | Azure DevOps adapter | Done: `tests/githost.rs` runs the whole loop against a fake Azure DevOps (PR, build statuses per iteration, build validation policies of the current source commit, PR threads, votes). A PR on dev.azure.com not yet |
 | 9 | Entra Agent ID adapter | |
 | 3b | GitHub App per deployment: an app connection (app ID, private key, installation), the app JWT (RS256), installation tokens narrowed to the run's repository and cached until 5 minutes before expiry; agent runs push and open PRs as the app's bot, a person's own token stays for their own runs. Settings, Git: "GitHub App" | `tests/githost.rs` (`the_pr_loop_works_with_a_github_app`): the fake GitHub checks the JWT with the app's public key and the PR loop runs on the installation token only; unit tests for the claims and the cache with a test clock. Not checked on github.com yet. No manifest flow: create the app by hand (below) |
-| 10 | Schedules and event triggers on a project, with the missed-run and late-event policies and catch-up from GitHub and Azure DevOps from a watermark per project; the "While Ether was paused" Inbox item; a form in project Settings | PR #19 (open). `tests/triggers.rs` drives the leader's tick with a test clock against a fake GitHub; the Azure DevOps catch-up is checked by unit tests of its parsers only |
+| 9a | Local identity adapter, people: OIDC sign-in (authorization code + PKCE) against any standard provider set per deployment (Settings → Sign-in); an owner code, an invite or "Link my account" links a person to an issuer and subject; an unknown account without an invite is refused; claim codes still work | PR #23. `tests/oidc.rs` runs the whole flow against an in-process fake provider (discovery, JWKS, token endpoint with PKCE and a client secret): owner and invite linking, an unknown account, and a bad signature, audience, nonce or an expired token. Not checked against a real provider yet |
+| 10 | Schedules and event triggers on a project, with the missed-run and late-event policies and catch-up from GitHub and Azure DevOps from a watermark per project; the "While Ether was paused" Inbox item; a form in project Settings | PR #19. `tests/triggers.rs` drives the leader's tick with a test clock against a fake GitHub; the Azure DevOps catch-up is checked by unit tests of its parsers only |
 
 ## Store format (2a)
 
@@ -78,6 +79,8 @@ From the locked boards, the web client does not have these yet: the GitHub App u
 ## Sign in on a new browser
 
 `ether claim` on a node makes a one-time owner code. If the deployment has an owner, the code signs that owner in. An invite (Settings → People) makes a member.
+
+With an OpenID Connect provider set in Settings → Sign-in, the sign-in page shows "Sign in with <provider>". The first sign-in of an account needs a code: an owner code links the owner, and an invite link makes a member and links the account. After that the account alone signs the person in. A person has one linked account; an owner code with another account moves the owner to it. Register the redirect URL that Settings shows (`<public origin>/api/v1/oidc/callback`) at the provider.
 
 ## Connect a GitHub App
 

@@ -262,6 +262,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/oidc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The OIDC provider that people sign in with. Anyone may read it: the
+         *     sign-in page shows its button.
+         */
+        get: operations["oidc_info"];
+        /**
+         * Sets the OIDC provider (owners only). Ether reads the provider's
+         *     discovery document first.
+         */
+        put: operations["set_oidc"];
+        post?: never;
+        /** Removes the OIDC provider (owners only). Claim codes still sign people in. */
+        delete: operations["delete_oidc"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/oidc/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The provider sends the browser back here. On success Ether signs the
+         *     person in and redirects home; else it redirects with `oidc_error`.
+         */
+        get: operations["oidc_callback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/oidc/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Starts a sign-in at the OIDC provider: a redirect to the provider.
+         *     Problems redirect to the web client with `oidc_error`.
+         */
+        get: operations["oidc_start"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/people": {
         parameters: {
             query?: never;
@@ -819,6 +884,8 @@ export interface components {
         };
         MeInfo: {
             deployment: components["schemas"]["Deployment"];
+            /** @description The person can sign in with the deployment's OIDC provider. */
+            oidc_linked: boolean;
             person: components["schemas"]["Person"];
             /** @description The spaces that this person sees: the team space first. */
             spaces: string[];
@@ -973,6 +1040,29 @@ export interface components {
             nodes: components["schemas"]["NodeInfo"][];
             /** @description A join ticket of this node, for `ether join` on a new node. */
             ticket: string;
+        };
+        OidcInfo: {
+            client_id?: string | null;
+            /** @description People can sign in with an OIDC provider. */
+            configured: boolean;
+            has_secret: boolean;
+            issuer?: string | null;
+            /** @description The name on the sign-in button. */
+            name?: string | null;
+            /** @description The redirect URL to register at the provider. */
+            redirect_url: string;
+        };
+        OidcSettings: {
+            client_id: string;
+            /**
+             * @description The client secret, stored as a secret and never returned. Leave it out
+             *     to keep the stored one; an empty value removes it (a public client).
+             */
+            client_secret?: string | null;
+            /** @description The issuer URL. Ether reads `{issuer}/.well-known/openid-configuration`. */
+            issuer: string;
+            /** @description The name on the sign-in button, for example `Google`. */
+            name: string;
         };
         Person: {
             /** Format: int64 */
@@ -1664,6 +1754,122 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["NodesView"];
                 };
+            };
+        };
+    };
+    oidc_info: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OidcInfo"];
+                };
+            };
+        };
+    };
+    set_oidc: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OidcSettings"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OidcInfo"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_oidc: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    oidc_callback: {
+        parameters: {
+            query?: {
+                code?: string;
+                state?: string;
+                error?: string;
+                error_description?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Home, or back with `oidc_error` */
+            303: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    oidc_start: {
+        parameters: {
+            query?: {
+                /**
+                 * @description A claim code (an owner code or an invite). If the provider's account
+                 *     is not linked to anyone yet, the code links it.
+                 */
+                code?: string;
+                /** @description Link the account to the signed-in person. */
+                link?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description To the provider, or back with `oidc_error` */
+            303: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

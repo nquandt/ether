@@ -12,6 +12,7 @@ pub mod harness;
 pub mod local;
 pub mod model;
 pub mod node;
+pub mod oidc;
 pub mod runner;
 pub mod service;
 pub mod spaces;
