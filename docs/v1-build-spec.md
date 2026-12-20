@@ -98,10 +98,17 @@ Each step ends with a test that proves it. The tests are deterministic: a contro
 - When a person sets up a deployment for themselves only, "the owner" is the default for new projects, and the agent setup is optional.
 - Rule (owner, 2026-12-19): a project can act as its owner only while the project has one member. A project with more than one member requires an agent. Ether refuses to add a second member until an agent is configured, because other members must never start runs on the owner's credentials and spend.
 
+## Agent Git identity (owner, 2026-12-19)
+
+The deployer chooses, per Git host:
+
+- **One shared identity:** one GitHub App, or one Azure DevOps service principal, for all agents. All agents show as the same actor in GitHub or Azure DevOps. Commits and PRs name the agent in the text.
+- **One identity per agent:** each agent has its own GitHub App or its own service principal. Each agent shows as its own actor in the audit log and in branch protection. With Entra, the agent identity takes this role.
+
+With one shared GitHub App, Ether requests an installation token narrowed to the agent's repositories and permissions for each run, so GitHub also enforces the agent's scope. Azure DevOps tokens cannot be narrowed per repository in the same way, so with one shared service principal only Ether enforces the agent's scope.
+
 ## Drafts to confirm
 
-- **Agent Git identity on GitHub:** one GitHub App per deployment by default. For each run, Ether requests an installation token narrowed to the agent's repositories and permissions, so the scope of the agent holds on GitHub too. Commits and PRs name the agent. Option: an agent can have its own GitHub App, for companies that want a separate actor in the audit log and in branch protection.
-- **Agent Git identity on Azure DevOps:** one service principal per agent. With Entra, this becomes the agent identity.
 - **Personal Git identity:** on GitHub, a user token through the same GitHub App, so GitHub shows the person "via Ether". On Azure DevOps, Entra delegated access, or a PAT in local mode.
 
 ## Still open
