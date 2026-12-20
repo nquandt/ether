@@ -76,7 +76,7 @@ Each outside thing sits behind a small Ether interface. V1 builds these adapters
 
 Each step ends with a test that proves it. The tests are deterministic: a controlled clock and fault injection, no timeouts and no retries.
 
-1. **Skeleton.** One binary, `ether setup`, two nodes paired over iroh, one leader by lease. Proof: stop the leader; the other node takes the lease with a higher epoch; the old leader's next write is refused.
+1. **Skeleton.** One binary, `ether setup`, two nodes paired over iroh with owner-signed node certificates, one leader by lease. Proof: stop the leader; the other node takes the lease with a higher epoch; the old leader's next write is refused.
 2. **Store.** SQLite on the leader, log shipped to the bucket, writes forwarded from any node. Proof: a new node restores from the bucket and reads the same data.
 3. **One run.** One agent, one repo, one work item. Pi in a sandbox, inference through the gateway, a step commit after each call. Proof: the run opens a PR on GitHub.
 4. **The loop.** CI results and review comments go back to the same run, and the agent pushes fixes. Proof: a failed check produces a new commit on the same PR.
@@ -150,6 +150,37 @@ Each event trigger has a "late event" policy: **deliver late** (the default), or
 **Wake (optional, later).** An intake with an alarm (a Durable Object alarm or a timer function) can start a stopped cloud node at a schedule or on an event, for example an Azure container or VM node. A computer at home cannot be started in this way.
 
 **UI.** After a pause, the Inbox shows "While Ether was paused": the schedules that ran late or were skipped, and the events that arrived late or were dropped.
+
+## Node trust (owner, 2026-12-19)
+
+iroh proves the node key: in the TLS 1.3 handshake each side shows its raw public key and signs with its private key, so `remote_id()` is a checked key. iroh does not say whether that key belongs to this deployment, or what it may do. Ether adds this.
+
+- **Node certificates.** Each member node has a certificate signed by the owner key: deployment ID, node ID, name, the spaces it may serve or lead, issue date and expiry (about one year). A node shows its certificate in the first message of each connection, and the other node checks the signature without a network call.
+- **No node holds a signing key.** The owner key signs, on the owner's device. Adding a node, removing a node and renewing certificates need the owner key. Everything else does not: nodes run, lead, fail over and call each other with their node keys and certificates. A lost laptop or a stolen node does not force new keys for the cluster.
+- **Pairing goes through the owner.** "Pair another computer" runs on the owner's device, which signs the new node's certificate. A node cannot add members by itself.
+- **Renewal.** When an owner has the app open, the app renews certificates that expire soon. From 30 days before an expiry, the Inbox warns. A node with an expired certificate cannot join the mesh; its data stays safe.
+- **Removal.** The deployment store keeps a removal list that every node checks. An entry stays until the removed node's last certificate expires, plus one day for clock errors, and then Ether deletes it. Coming back needs a new pairing. The audit log keeps the history. Ether also makes new keys for the spaces that the removed node could serve, so new data uses keys that it does not have. Other nodes do not change.
+- **Space checks.** Each forwarded request names its space. The leader checks that the calling node's certificate allows that space.
+- **A key for each space.** Ether encrypts each space's log and objects in the bucket with a space key, and encrypts the space key to each node that may serve the space. A node that a space does not allow cannot read it, even with the bucket credentials.
+- **People in a personal space.** A forwarded request carries the person's own signed session token. The leader checks it, so a shared node cannot act as a person without that person's session.
+- **The node key file.** Only the service user can read `node.key`. The OS key store (Keychain, DPAPI, TPM) comes later.
+
+**The owner key and its recovery.**
+
+| Setup | Owner key | Recovery if the owner's device breaks |
+|---|---|---|
+| Default, no cloud | A passkey, synced by Apple, Google or Microsoft | The passkey on another device; then the recovery key shown one time at setup; then `ether setup --reset-trust` on each node over its local socket |
+| Optional: Azure Key Vault | An EC key in the vault that never leaves it; the vault signs | Sign in to Azure on any device |
+| Optional: Cloudflare (backup only) | A synced passkey | The passkey; then the recovery key, kept encrypted in Cloudflare |
+| Company | Key Vault or an HSM | No change: the key is not on a laptop |
+
+- The vault is optional, like the intake adapters, and Ether works without it. The owner's device calls the vault with the owner's own Azure sign-in; nodes get no vault access. Use standard keys (no monthly fee, about $0.03 for each 10,000 operations), soft delete and purge protection. Protect the Azure account with MFA: whoever controls it can sign as the owner.
+- Cloudflare is backup only. Checked 2026-12-19: Secrets Store gives a secret's value to Worker code, and Cloudflare has no service that signs with a key that never leaves it. Ether encrypts the backup before the upload, so the provider cannot read it.
+- A co-owner has their own owner key, signed by an existing owner key.
+- Recovery changes nothing for the nodes: node keys, certificates, spaces and data stay. Ether adds the new owner key and removes the old one.
+- UI: setup gets one optional step, "Protect your owner key", with the costs and the trade-off. Rows 9 and 10 are locked, so this step goes into a new dated design round.
+
+**When.** Certificates, space checks, removal and the key file go in build step 1c, before the store. The space keys go with the store in step 2, because they set the bucket format. Person tokens go with the personal space in step 6. The vault adapter comes after the default path works.
 
 ## Still open
 
