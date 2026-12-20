@@ -17,7 +17,7 @@ pub mod spaces;
 pub mod triggers;
 pub mod types;
 
-pub use config::{NetworkKind, NodeConfig, default_data_dir, secure_dir};
+pub use config::{GitHosts, NetworkKind, NodeConfig, default_data_dir, secure_dir};
 pub use local::{LeaseStatus, LocalRequest, LocalResponse, PeerStatus, Status};
 pub use node::Node;
 

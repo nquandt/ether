@@ -16,12 +16,12 @@ A working V1 that runs locally: one or more nodes on this computer, the web clie
 | 2c | Node HTTP API (axum) and OpenAPI (utoipa); the node serves the web files | Done (PR #8) |
 | 8a | Web client skeleton: React, TanStack Query and Router, generated client; sign-in and the shell | Done (PR #11) |
 | 8b | UI rows 1–7 on the real API | Done (PR #11), without the parts listed in "Not in V1 yet" |
-| 3 | One run: Pi in a container sandbox, the inference gateway, step commits, a PR on GitHub | Done (PRs #8, #10). Checked with the Echo model in the Docker sandbox and in host mode, and against a fake GitHub on this computer. A PR on github.com not yet |
-| 4 | The loop: CI results and review comments back to the run; the PR card with auto-fix | Done (PRs #8, #10). Checked against a fake GitHub: failed CI, a fix run in the same thread, a second push, checks passed |
+| 3 | One run: Pi in a container sandbox, the inference gateway, step commits, a PR on GitHub | Done (PRs #8, #10). Checked with the Echo model in the Docker sandbox and in host mode. `tests/githost.rs` proves the push and the PR against a fake GitHub (CI job `resume`). A PR on github.com not yet |
+| 4 | The loop: CI results and review comments back to the run; the PR card with auto-fix | Done (PRs #8, #10). `tests/githost.rs` proves it on GitHub and Azure DevOps with fake hosts: failed CI starts a fix run in the same thread that pushes a second commit; checks passed on the PR card; a review comment starts a run that pushes a third commit; the review decision on the PR card |
 | 5 | Resume on another node at the last committed step | Done (PR #16): `tests/resume.rs`, a clean stop and a hard stop, with Pi and the Echo model; the CI job `resume` runs it |
 | 6 | Personal space and the Assistant | Code in PR #8; checked locally with the Echo model |
 | 8c | UI rows 9–10: first run and failures | Done (PR #11); the failure screens are not checked live yet |
-| 7 | Azure DevOps adapter | |
+| 7 | Azure DevOps adapter | Done: `tests/githost.rs` runs the whole loop against a fake Azure DevOps (PR, build statuses per iteration, PR threads, votes). A PR on dev.azure.com not yet |
 | 9 | Entra Agent ID adapter | |
 | 10 | Schedules and event triggers on a project, with the missed-run and late-event policies and catch-up from GitHub and Azure DevOps from a watermark per project; the "While Ether was paused" Inbox item; a form in project Settings | PR #19 (open). `tests/triggers.rs` drives the leader's tick with a test clock against a fake GitHub; the Azure DevOps catch-up is checked by unit tests of its parsers only |
 

@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 
 use crate::api::Repo;
+use crate::config::GitHosts;
 use crate::github::{CheckSummary, GhError, Pull, PullHead, ReviewComment, Reviews, User};
 use crate::triggers::{HostEvent, iso_of, ms_of_iso};
 use crate::types::{EventKind, ReviewState};
@@ -12,6 +13,8 @@ pub struct Ado {
     org: String,
     token: String,
     http: reqwest::Client,
+    /// The clone base: the organization URL, or the configured one.
+    git: String,
 }
 
 type Res<T> = Result<T, GhError>;
@@ -20,9 +23,11 @@ const V: &str = "api-version=7.1";
 
 impl Ado {
     /// `org` is the organization URL, for example `https://dev.azure.com/acme`.
-    pub fn new(org: &str, token: &str) -> Self {
+    pub fn new(hosts: &GitHosts, org: &str, token: &str) -> Self {
+        let org = org.trim_end_matches('/').to_string();
         Ado {
-            org: org.trim_end_matches('/').into(),
+            git: hosts.ado_git().unwrap_or_else(|| org.clone()),
+            org,
             token: token.into(),
             http: reqwest::Client::builder()
                 .user_agent("ether-node")
@@ -176,35 +181,19 @@ impl Ado {
         Ok(self.to_pull(repo, &v))
     }
 
-    /// The PR statuses (build policies post here).
+    /// The PR statuses that pipelines and other services post.
     pub async fn checks(&self, repo: &str, number: u64) -> Res<CheckSummary> {
+        let url = self.api(repo, &format!("pullrequests/{number}/iterations?{V}"));
+        let v = self.call(reqwest::Method::GET, &url, None).await?;
+        let iteration = v["value"]
+            .as_array()
+            .and_then(|a| a.iter().filter_map(|i| i["id"].as_u64()).max());
         let url = self.api(repo, &format!("pullrequests/{number}/statuses?{V}"));
         let v = self.call(reqwest::Method::GET, &url, None).await?;
-        let mut s = CheckSummary {
-            pending: 0,
-            failed: Vec::new(),
-            passed: 0,
-            details: String::new(),
-        };
-        for st in v["value"].as_array().cloned().unwrap_or_default() {
-            let name = st["context"]["name"]
-                .as_str()
-                .unwrap_or("check")
-                .to_string();
-            match st["state"].as_str() {
-                Some("succeeded") | Some("notApplicable") => s.passed += 1,
-                Some("failed") | Some("error") => {
-                    s.details.push_str(&format!(
-                        "## {name}\n{}\n{}\n",
-                        st["targetUrl"].as_str().unwrap_or_default(),
-                        st["description"].as_str().unwrap_or_default()
-                    ));
-                    s.failed.push(name);
-                }
-                _ => s.pending += 1,
-            }
-        }
-        Ok(s)
+        Ok(status_summary(
+            &v["value"].as_array().cloned().unwrap_or_default(),
+            iteration,
+        ))
     }
 
     /// The comments of the PR threads, and the review decision from the
@@ -214,9 +203,14 @@ impl Ado {
         let v = self.call(reqwest::Method::GET, &url, None).await?;
         let mut out = Vec::new();
         for t in v["value"].as_array().cloned().unwrap_or_default() {
-            let path = t["threadContext"]["filePath"].as_str().map(String::from);
+            // Azure DevOps paths start at the repository root with a slash.
+            let path = t["threadContext"]["filePath"]
+                .as_str()
+                .map(|p| p.trim_start_matches('/').to_string());
             for c in t["comments"].as_array().cloned().unwrap_or_default() {
-                if c["commentType"].as_str() == Some("system") {
+                if c["commentType"].as_str() == Some("system")
+                    || c["isDeleted"].as_bool() == Some(true)
+                {
                     continue;
                 }
                 out.push(ReviewComment {
@@ -298,7 +292,7 @@ impl Ado {
         let (p, r) = Self::split(repo);
         let basic = data_encoding::BASE64.encode(format!(":{token}").as_bytes());
         (
-            format!("{}/{p}/_git/{r}", self.org),
+            format!("{}/{p}/_git/{r}", self.git),
             format!("http.extraHeader=Authorization: Basic {basic}"),
         )
     }
@@ -352,6 +346,58 @@ pub fn work_item_events(org: &str, project: &str, v: &Value) -> Vec<HostEvent> {
     out
 }
 
+/// The checks of a PR from its statuses. A status of an older iteration (an
+/// earlier push) does not count, and of each status name only the latest
+/// counts: a pipeline posts `pending`, then `failed`, and again on a new push.
+fn status_summary(statuses: &[Value], iteration: Option<u64>) -> CheckSummary {
+    let mut latest: Vec<(String, u64, &Value)> = Vec::new();
+    for st in statuses {
+        if let (Some(it), Some(of)) = (iteration, st["iterationId"].as_u64())
+            && of != it
+        {
+            continue;
+        }
+        let genre = st["context"]["genre"].as_str().unwrap_or_default();
+        let name = st["context"]["name"].as_str().unwrap_or("check");
+        let key = if genre.is_empty() {
+            name.to_string()
+        } else {
+            format!("{genre}/{name}")
+        };
+        let id = st["id"].as_u64().unwrap_or(0);
+        match latest.iter_mut().find(|(k, _, _)| *k == key) {
+            Some(e) if e.1 <= id => *e = (key, id, st),
+            Some(_) => {}
+            None => latest.push((key, id, st)),
+        }
+    }
+    let mut s = CheckSummary {
+        pending: 0,
+        failed: Vec::new(),
+        passed: 0,
+        details: String::new(),
+    };
+    for (_, _, st) in latest {
+        let name = st["context"]["name"]
+            .as_str()
+            .unwrap_or("check")
+            .to_string();
+        match st["state"].as_str() {
+            Some("succeeded") | Some("notApplicable") => s.passed += 1,
+            Some("failed") | Some("error") => {
+                s.details.push_str(&format!(
+                    "## {name}\n{}\n{}\n",
+                    st["targetUrl"].as_str().unwrap_or_default(),
+                    st["description"].as_str().unwrap_or_default()
+                ));
+                s.failed.push(name);
+            }
+            _ => s.pending += 1,
+        }
+    }
+    s
+}
+
 /// The review decision from Azure DevOps votes: 10 approved, 5 approved with
 /// suggestions, 0 no vote, -5 waiting for the author, -10 rejected.
 fn vote_state(votes: &[i64]) -> ReviewState {
@@ -388,5 +434,54 @@ mod tests {
         assert_eq!(ev[0].id, "ado:web:workitem:31");
         assert_eq!(ev[0].kind, EventKind::Issue);
         assert_eq!(ev[0].created, 4_102_444_860_000);
+    }
+
+    fn st(id: u64, iteration: Option<u64>, name: &str, state: &str) -> Value {
+        let mut v = json!({"id": id, "state": state, "context": {"genre": "ci", "name": name}});
+        if let Some(i) = iteration {
+            v["iterationId"] = json!(i);
+        }
+        v
+    }
+
+    #[test]
+    fn only_the_latest_status_of_each_name_in_the_last_iteration_counts() {
+        // A pipeline posts pending, then failed.
+        let s = status_summary(
+            &[
+                st(1, Some(1), "build", "pending"),
+                st(2, Some(1), "build", "failed"),
+            ],
+            Some(1),
+        );
+        assert_eq!(
+            (s.pending, s.passed, s.failed.clone()),
+            (0, 0, vec!["build".to_string()])
+        );
+        // The fix push makes iteration 2: the failure of iteration 1 is old.
+        let all = [
+            st(1, Some(1), "build", "failed"),
+            st(3, Some(2), "build", "pending"),
+        ];
+        let s = status_summary(&all, Some(2));
+        assert_eq!((s.pending, s.passed, s.failed.len()), (1, 0, 0));
+        let all = [
+            st(1, Some(1), "build", "failed"),
+            st(4, Some(2), "build", "succeeded"),
+        ];
+        let s = status_summary(&all, Some(2));
+        assert_eq!((s.pending, s.passed, s.failed.len()), (0, 1, 0));
+        // A status of the whole PR (no iteration) counts in every iteration.
+        let s = status_summary(&[st(5, None, "lint", "failed")], Some(3));
+        assert_eq!(s.failed, vec!["lint".to_string()]);
+    }
+
+    #[test]
+    fn votes_make_the_review_state() {
+        assert_eq!(vote_state(&[]), ReviewState::None);
+        assert_eq!(vote_state(&[0, 10]), ReviewState::Approved);
+        assert_eq!(vote_state(&[5]), ReviewState::Approved);
+        assert_eq!(vote_state(&[10, -5]), ReviewState::ChangesRequested);
+        assert_eq!(vote_state(&[-10]), ReviewState::ChangesRequested);
     }
 }

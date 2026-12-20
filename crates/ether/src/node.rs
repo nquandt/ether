@@ -101,6 +101,7 @@ impl Node {
             web_dir,
             version: env!("CARGO_PKG_VERSION"),
             running: Default::default(),
+            git_hosts: cfg.git_hosts.clone(),
         });
 
         let (stop, stopped) = watch::channel(false);
@@ -187,6 +188,7 @@ impl Node {
                 gateway,
                 run_lease: Duration::from_millis(cfg.run_lease_ms),
                 scheduler: cfg.scheduler,
+                pr_poll: Duration::from_millis(cfg.pr_poll_ms),
             });
             let (tx, rx) = watch::channel(false);
             (tx, runner.spawn(rx))
