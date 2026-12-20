@@ -82,10 +82,25 @@ Each step ends with a test that proves it. The tests are deterministic: a contro
 8. **Web client.** UI v1 rows 1–7 on the real API. The first-run and failure screens get a design pass before this step.
 9. **Identity on Entra.** The Entra Agent ID adapter behind the identity interface, on the owner's tenant.
 
+## Write safety (owner, 2026-12-19)
+
+- One writer per space: the leader. Other nodes forward writes to it, so two nodes never write the same space. This is also how celld and Durable Objects avoid write conflicts: one owner per cell, fenced by an epoch.
+- V1 saves in the Litestream way. The leader confirms a write at once, and ships the log to the bucket in the background, about once a second.
+- A crash of the leader can lose the last seconds of writes. The new leader starts from the bucket. The old leader is fenced, and its unshipped writes are dropped.
+- Because of this, every outside action is idempotent. Before the agent pushes or opens a PR, Ether checks the Git host (branch, head commit, PR for the branch), so a replayed step does not make a second PR.
+- Later, if needed: "extended write safety" (confirm only after the bucket upload, or a standby with a live copy over iroh).
+
+## Who acts (owner, 2026-12-19)
+
+- **Personal space:** always the person. The Assistant acts on behalf of the person, with the person's model login and the person's Git access.
+- **Project:** the project's agent. An agent is defined per permission scope. An indie team may have one agent for all its projects. A company may have many agents, and each agent may serve one or many projects.
+- **Solo projects:** a project can also act as its owner, with personal auth for everything (a solo developer with no agents). Draft rule: this is allowed only while the project has one member. To add a second member, the owner first assigns an agent.
+
 ## Drafts to confirm
 
-- **Write safety:** the leader acknowledges a write only after the log segment is in the bucket. The bucket is the second copy. A named standby with a live log copy over iroh comes later, if failover is too slow.
-- **GitHub identity of an agent:** with the local identity adapter, the agent pushes and comments through the deployment's GitHub App, and the commit names the agent. With Entra, the agent uses its own agent identity where the Git host supports it.
+- **Agent Git identity on GitHub:** one GitHub App per deployment by default. For each run, Ether requests an installation token narrowed to the agent's repositories and permissions, so the scope of the agent holds on GitHub too. Commits and PRs name the agent. Option: an agent can have its own GitHub App, for companies that want a separate actor in the audit log and in branch protection.
+- **Agent Git identity on Azure DevOps:** one service principal per agent. With Entra, this becomes the agent identity.
+- **Personal Git identity:** on GitHub, a user token through the same GitHub App, so GitHub shows the person "via Ether". On Azure DevOps, Entra delegated access, or a PAT in local mode.
 
 ## Still open
 
