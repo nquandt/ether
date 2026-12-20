@@ -1,0 +1,135 @@
+import { useSyncExternalStore } from 'react';
+import { MutationCache, QueryCache } from '@tanstack/react-query';
+import { isOffline } from '../api/client';
+
+/**
+ * Whether the app reaches a node.
+ *
+ * - `live`: the last call got an answer (an error answer counts: a node sent it).
+ * - `no-node`: the device is online, but no node answered.
+ * - `no-connection`: the device itself is offline.
+ *
+ * In the two last states the app shows its read-only copy: the query cache
+ * that the browser kept. Writes are off until a node answers again.
+ */
+export type Reach = 'live' | 'no-node' | 'no-connection';
+
+export type ReachEvent =
+  | { type: 'answer' }
+  | { type: 'failed' }
+  | { type: 'device'; online: boolean };
+
+export function nextReach(r: Reach, e: ReachEvent): Reach {
+  switch (e.type) {
+    case 'answer':
+      return 'live';
+    case 'failed':
+      return r === 'no-connection' ? r : 'no-node';
+    case 'device':
+      if (!e.online) return 'no-connection';
+      // Back online: the node is not known yet. Keep the copy until it answers.
+      return r === 'no-connection' ? 'no-node' : r;
+  }
+}
+
+/**
+ * What a failed call says: an error answer (401, 409, ...) still came from a
+ * node; no answer at all means no node. A write refused here says nothing.
+ */
+export function eventOfError(e: unknown): ReachEvent | null {
+  if (e instanceof WritesOffError) return null;
+  return isOffline(e) ? { type: 'failed' } : { type: 'answer' };
+}
+
+/** The time of the read-only copy: the newest answer in the kept cache. */
+export function copyTime(updatedAt: Iterable<number>): number | undefined {
+  let max = 0;
+  for (const t of updatedAt) if (t > max) max = t;
+  return max > 0 ? max : undefined;
+}
+
+const pad = (n: number) => String(n).padStart(2, '0');
+const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "14:05" today, "19 Dec, 14:05" on another day (local time). */
+export function copyLabel(at: number, now: number): string {
+  const a = new Date(at);
+  const n = new Date(now);
+  const time = `${pad(a.getHours())}:${pad(a.getMinutes())}`;
+  const sameDay = a.getFullYear() === n.getFullYear() && a.getMonth() === n.getMonth() && a.getDate() === n.getDate();
+  return sameDay ? time : `${a.getDate()} ${months[a.getMonth()]}, ${time}`;
+}
+
+/** The banner of the read-only copy, or null while a node answers. */
+export function banner(r: Reach, copyAt: number | undefined, now: number): { lead: string; text: string } | null {
+  if (r === 'live') return null;
+  const copy = copyAt ? `you see the copy from ${copyLabel(copyAt, now)}` : 'you see the copy this browser kept';
+  return r === 'no-node'
+    ? { lead: 'Ether is paused.', text: `No node is on: ${copy}. Changes are off.` }
+    : { lead: 'No connection.', text: `This device is offline: ${copy}. Changes are off.` };
+}
+
+/** A small store of the reach, fed by the query and mutation caches. */
+export class ReachStore {
+  private r: Reach;
+  private subs = new Set<() => void>();
+  /** Called when a node answers again after no answer. */
+  onLive: () => void = () => {};
+
+  constructor(initial: Reach) {
+    this.r = initial;
+  }
+
+  get(): Reach {
+    return this.r;
+  }
+
+  send(e: ReachEvent): void {
+    const n = nextReach(this.r, e);
+    if (n === this.r) return;
+    const wasLive = this.r === 'live';
+    this.r = n;
+    for (const s of this.subs) s();
+    // A node answers again: fetch everything on the screen.
+    if (n === 'live' && !wasLive) this.onLive();
+  }
+
+  subscribe = (cb: () => void): (() => void) => {
+    this.subs.add(cb);
+    return () => this.subs.delete(cb);
+  };
+}
+
+/** The app's one store; main.tsx feeds it. */
+export const reach = new ReachStore(
+  typeof navigator !== 'undefined' && navigator.onLine === false ? 'no-connection' : 'live',
+);
+
+export function useReach(): Reach {
+  return useSyncExternalStore(reach.subscribe, () => reach.get());
+}
+
+/** The query and mutation caches that tell `store` whether a node answers. */
+export function reachCaches(store: ReachStore): { queryCache: QueryCache; mutationCache: MutationCache } {
+  const answered = () => store.send({ type: 'answer' });
+  const failed = (e: unknown) => {
+    const ev = eventOfError(e);
+    if (ev) store.send(ev);
+  };
+  return {
+    queryCache: new QueryCache({ onSuccess: answered, onError: failed }),
+    mutationCache: new MutationCache({ onSuccess: answered, onError: failed }),
+  };
+}
+
+/** A write that is refused without a call while no node answers. */
+export function guarded<A, R>(fn: (a: A) => Promise<R>, store: ReachStore = reach): (a: A) => Promise<R> {
+  return (a) => (store.get() === 'live' ? fn(a) : Promise.reject(new WritesOffError()));
+}
+
+/** The error of a write tried while writes are off. */
+export class WritesOffError extends Error {
+  constructor() {
+    super('No node is on, so changes are off. Try again when a node answers.');
+  }
+}

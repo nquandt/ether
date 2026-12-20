@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { needsYou, useAgents, useInbox, useNodes, useProjects, useThreads } from '../api/hooks';
 import { initials, letter } from '../lib/format';
+import { banner, copyTime, useReach } from '../lib/reach';
 import { AgentIc, Gear, InboxIc, NodeIc, Plus, ThreadsIc, WorkIc } from '../ui/icons';
 import { spaceName, useCtx } from './me';
 
@@ -146,13 +147,19 @@ export function DesktopShell({ children }: { children: ReactNode }) {
   );
 }
 
+/** The read-only copy: what the browser kept, from when, and that changes are off. */
 function OfflineBanner() {
+  const reach = useReach();
+  const qc = useQueryClient();
+  const copyAt = copyTime(qc.getQueryCache().getAll().map((q) => q.state.dataUpdatedAt));
+  const b = banner(reach, copyAt, Date.now());
+  if (!b) return null;
   return (
-    <div className="banner warn">
+    <div className="banner warn" role="status">
       <span className="dot-i" style={{ width: 8, height: 8, borderRadius: 4, background: 'var(--warn)' }} />
-      <b style={{ fontWeight: 600 }}>Ether is paused.</b>
+      <b style={{ fontWeight: 600 }}>{b.lead}</b>
       <span className="muted" style={{ flex: 1 }}>
-        No node answers. This shows the last data it saw, read-only.
+        {b.text}
       </span>
     </div>
   );

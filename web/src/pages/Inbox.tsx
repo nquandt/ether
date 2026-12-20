@@ -197,7 +197,7 @@ function ItemView({ i, where, onDone }: { i: InboxItem; where: string; onDone: (
             {i.options.length > 0 && (
               <div className="acts">
                 {i.options.map((o, n) => (
-                  <button key={o} className={'f-btn' + (n === 0 ? ' pri' : '')} disabled={act.isPending} onClick={() => send({ answer: o })}>
+                  <button key={o} className={'f-btn' + (n === 0 ? ' pri' : '')} disabled={act.blocked} onClick={() => send({ answer: o })}>
                     {o}
                   </button>
                 ))}
@@ -214,15 +214,15 @@ function ItemView({ i, where, onDone }: { i: InboxItem; where: string; onDone: (
               </div>
             )}
             <div className="acts">
-              <button className="f-btn" disabled={act.isPending} onClick={() => send({ snooze_until: Date.now() + 3_600_000 })}>
+              <button className="f-btn" disabled={act.blocked} onClick={() => send({ snooze_until: Date.now() + 3_600_000 })}>
                 <Alarm />
                 In an hour
               </button>
-              <button className="f-btn" disabled={act.isPending} onClick={() => send({ snooze_until: tomorrow() })}>
+              <button className="f-btn" disabled={act.blocked} onClick={() => send({ snooze_until: tomorrow() })}>
                 <Alarm />
                 Tomorrow
               </button>
-              <button className="f-btn" disabled={act.isPending} onClick={() => send({})}>
+              <button className="f-btn" disabled={act.blocked} onClick={() => send({})}>
                 <Close />
                 Dismiss
               </button>
@@ -258,7 +258,7 @@ function ProblemCard({ i, where }: { i: InboxItem; where: string }) {
       {i.body && <div className="pb">{i.body}</div>}
       <div className="acts" style={{ paddingTop: 4 }}>
         {i.options.map((o, n) => (
-          <button key={o} className={'f-btn' + (n === 0 ? ' pri' : '')} disabled={act.isPending} onClick={() => act.mutate({ answer: o })}>
+          <button key={o} className={'f-btn' + (n === 0 ? ' pri' : '')} disabled={act.blocked} onClick={() => act.mutate({ answer: o })}>
             {o}
           </button>
         ))}
@@ -272,7 +272,7 @@ function ProblemCard({ i, where }: { i: InboxItem; where: string }) {
             Agent page
           </Link>
         )}
-        <button className="f-btn" disabled={act.isPending} onClick={() => act.mutate({})}>
+        <button className="f-btn" disabled={act.blocked} onClick={() => act.mutate({})}>
           Dismiss
         </button>
       </div>

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, call, isOffline } from './client';
+import { api, call } from './client';
+import { guarded, useReach } from '../lib/reach';
 import type { InboxItem, Thread } from './client';
 
 export const keys = {
@@ -27,11 +28,12 @@ export const keys = {
 };
 
 export function useMe() {
+  const live = useReach() === 'live';
   return useQuery({
     queryKey: keys.me,
     queryFn: () => call(api.GET('/me')),
     // While no node answers, check again every 30 s.
-    refetchInterval: (q) => (q.state.error && isOffline(q.state.error) ? 30_000 : false),
+    refetchInterval: live ? false : 30_000,
   });
 }
 
@@ -100,10 +102,19 @@ export function useDiff(space: string, run: string | undefined, enabled: boolean
   });
 }
 
-/** A mutation that refreshes every query when it is done. */
+/**
+ * A mutation that refreshes every query when it is done. While no node
+ * answers, writes are off: `blocked` is true, and a write is refused here
+ * without a call.
+ */
 export function useAct<A, R>(fn: (a: A) => Promise<R>) {
   const qc = useQueryClient();
-  return useMutation({ mutationFn: fn, onSuccess: () => qc.invalidateQueries() });
+  const off = useReach() !== 'live';
+  const m = useMutation({
+    mutationFn: guarded(fn),
+    onSuccess: () => qc.invalidateQueries(),
+  });
+  return { ...m, blocked: m.isPending || off };
 }
 
 /** Inbox items that wait for the person: not resolved, not snoozed. */

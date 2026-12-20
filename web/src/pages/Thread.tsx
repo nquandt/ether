@@ -132,7 +132,7 @@ function StopButton({ v }: { v: ThreadView }) {
     call(api.POST('/s/{space}/threads/{id}/stop', { params: { path: { space: v.thread.space, id: v.thread.id } } })),
   );
   return (
-    <button className="f-btn" disabled={stop.isPending || !!v.run?.stop_requested} onClick={() => stop.mutate(undefined)}>
+    <button className="f-btn" disabled={stop.blocked || !!v.run?.stop_requested} onClick={() => stop.mutate(undefined)}>
       <StopIc />
       {v.run?.stop_requested ? 'Stopping…' : 'Stop'}
     </button>
@@ -286,7 +286,7 @@ function PrCard({ v, pr, run }: { v: ThreadView; pr: PrRef; run: Run }) {
         {review && <span>· {review}</span>}
       </div>
       <label className="switch">
-        <input type="checkbox" checked={pr.auto_fix} disabled={fix.isPending} onChange={(e) => fix.mutate(e.target.checked)} />
+        <input type="checkbox" checked={pr.auto_fix} disabled={fix.blocked} onChange={(e) => fix.mutate(e.target.checked)} />
         Fix failed checks and review comments by itself
       </label>
       <ErrorLine error={fix.error} />
@@ -337,7 +337,7 @@ function QuestionBox({ v, run }: { v: ThreadView; run: Run }) {
       {q.options.length > 0 && (
         <div className="acts">
           {q.options.map((o, i) => (
-            <button key={o} className={'f-btn' + (i === 0 ? ' pri' : '')} disabled={answer.isPending} onClick={() => answer.mutate(o)}>
+            <button key={o} className={'f-btn' + (i === 0 ? ' pri' : '')} disabled={answer.blocked} onClick={() => answer.mutate(o)}>
               {o}
             </button>
           ))}
@@ -365,7 +365,7 @@ function FailedBox({ v, run }: { v: ThreadView; run: Run }) {
         {run.branch ? `, and the work so far on ${run.branch}` : ''}. Nothing was lost.
       </span>
       <div className="acts">
-        <button className="f-btn pri" disabled={retry.isPending} onClick={() => retry.mutate(undefined)}>
+        <button className="f-btn pri" disabled={retry.blocked} onClick={() => retry.mutate(undefined)}>
           <Retry />
           Retry from the last step
         </button>
@@ -376,7 +376,6 @@ function FailedBox({ v, run }: { v: ThreadView; run: Run }) {
 }
 
 function ThreadComposer({ v }: { v: ThreadView }) {
-  const { offline } = useCtx();
   const phone = useIsPhone();
   const [text, setText] = useState('');
   const send = useSend(v);
@@ -395,7 +394,7 @@ function ThreadComposer({ v }: { v: ThreadView }) {
       <div className="c-comp" style={{ paddingBottom: 12 }}>
         <div className="c-field">
           <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} />
-          <button className="c-round send" disabled={!text.trim() || send.isPending || offline} onClick={go} aria-label="Send">
+          <button className="c-round send" disabled={!text.trim() || send.blocked} onClick={go} aria-label="Send">
             <ArrowUp />
           </button>
         </div>
@@ -409,7 +408,7 @@ function ThreadComposer({ v }: { v: ThreadView }) {
           <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} />
           <div className="bar">
             <span className="grow" />
-            <button className="send" disabled={!text.trim() || send.isPending || offline} onClick={go} aria-label="Send">
+            <button className="send" disabled={!text.trim() || send.blocked} onClick={go} aria-label="Send">
               <ArrowUp />
             </button>
           </div>

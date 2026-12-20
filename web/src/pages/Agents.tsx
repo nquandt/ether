@@ -167,7 +167,7 @@ function Profile({ a }: { a: Agent }) {
           {owner && (
             <button
               className={'f-btn' + (a.stopped ? ' pri' : ' danger')}
-              disabled={toggle.isPending}
+              disabled={toggle.blocked}
               onClick={() => toggle.mutate(!a.stopped)}
             >
               {a.stopped ? 'Resume' : 'Stop all its runs'}

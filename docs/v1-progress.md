@@ -28,6 +28,7 @@ A working V1 that runs locally: one or more nodes on this computer, the web clie
 | 9a | Local identity adapter, people: OIDC sign-in (authorization code + PKCE) against any standard provider set per deployment (Settings → Sign-in); an owner code, an invite or "Link my account" links a person to an issuer and subject; an unknown account without an invite is refused; claim codes still work | PR #23. `tests/oidc.rs` runs the whole flow against an in-process fake provider (discovery, JWKS, token endpoint with PKCE and a client secret): owner and invite linking, an unknown account, and a bad signature, audience, nonce or an expired token. Not checked against a real provider yet |
 | 10 | Schedules and event triggers on a project, with the missed-run and late-event policies and catch-up from GitHub and Azure DevOps from a watermark per project; the "While Ether was paused" Inbox item; a form in project Settings | PR #19. `tests/triggers.rs` drives the leader's tick with a test clock against a fake GitHub; the Azure DevOps catch-up is checked by unit tests of its parsers only |
 | 6b | GitHub Copilot as a personal login: Settings, Models, "Sign in with GitHub Copilot" runs the GitHub device flow from the node (code, link, wait, then "Signed in as" and the default model). The GitHub token is the person's secret in the deployment store, so any node can serve them; the gateway exchanges it for a Copilot token, cached per person until 5 minutes before expiry, and adds the Copilot client headers. Only runs that act as that person use it; agents and other people are refused | `tests/copilot.rs` against a fake GitHub: sign-in with `authorization_pending` and `slow_down`, the stored secret, chat calls through the gateway with the Copilot token and headers, a new token after expiry (test clock), refusal for another person's run and for an agent, cancel and sign-out. Not checked against github.com yet |
+| 8d | The web client as a PWA: a manifest and icons, a service worker that keeps the app shell, and the read-only copy when no node is on (a banner with the time of the copy; writes are off) | PR #24. `web/src/lib/reach.test.ts` (vitest) tests the online and offline state; `web.rs` tests the content types and cache rules. Checked in Chrome: stop the node, reload, the app opens with the banner; start the node, the banner goes |
 
 ## Store format (2a)
 
@@ -75,7 +76,15 @@ Runs use Pi (`@earendil-works/pi-coding-agent` 1.5.2) in RPC mode. Pi calls mode
 
 ## Not in V1 yet
 
-From the locked boards, the web client does not have these yet: the GitHub App user token for a person ("via Ether"; a person connects a token), creating the GitHub App from Ether (the manifest flow), the Terminal and Preview tabs, comments on a line, "Ask the project", the Overview tab, the bench score, node standby and node events, QR pairing, the store-degraded banner, voice input, the offline message queue and Quick chat.
+From the locked boards, the web client does not have these yet: the GitHub App user token for a person ("via Ether"; a person connects a token), creating the GitHub App from Ether (the manifest flow), the Terminal and Preview tabs, comments on a line, "Ask the project", the Overview tab, the bench score, node standby and node events, QR pairing, the store-degraded banner, voice input, the offline message queue (writes are off with no node, see below) and Quick chat.
+
+## The web client with no node on
+
+- The node serves `index.html` and `sw.js` with `Cache-Control: no-cache`, and the hashed files under `/assets/` for a year.
+- The service worker (`web/sw.js`, filled in by the build) keeps the app shell: `index.html`, the assets, the manifest and the icons. A page load asks the node first. It never answers an API call.
+- The read-only copy of the data is the query cache that the browser keeps (localStorage, one week). When calls get no answer, the app shows "Ether is paused. No node is on: you see the copy from 14:02. Changes are off." Text fields and buttons that change data are off, and a write is refused without a call. When a node answers again, the banner goes and the app fetches again.
+- A service worker and install need a secure origin: `localhost`, or HTTPS. On a plain `http://` LAN address the app works, but does not install or open with no node on.
+- Not yet: the offline message queue (a message written offline waits and sends later), and push notifications.
 
 ## Sign in on a new browser
 

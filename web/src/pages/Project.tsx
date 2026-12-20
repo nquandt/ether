@@ -267,10 +267,10 @@ function NewItem({ p, close }: { p: Project; close: () => void }) {
       </Field>
       <ErrorLine error={add.error} />
       <div className="acts">
-        <button className="f-btn pri" disabled={!title.trim() || add.isPending}>
+        <button className="f-btn pri" disabled={!title.trim() || add.blocked}>
           Add
         </button>
-        <button type="button" className="f-btn" disabled={!title.trim() || add.isPending} onClick={() => go(true)}>
+        <button type="button" className="f-btn" disabled={!title.trim() || add.blocked} onClick={() => go(true)}>
           Add and start
         </button>
         <button type="button" className="f-btn" onClick={close}>
@@ -341,7 +341,7 @@ function Peek({ i, t, close }: { i: WorkItem; t: Thread | undefined; close: () =
           <div className="acts">
             <button
               className="f-btn pri"
-              disabled={start.isPending}
+              disabled={start.blocked}
               onClick={() =>
                 start.mutate(undefined, {
                   onSuccess: (v) =>
@@ -408,7 +408,7 @@ function ProjectSettings({ p }: { p: Project }) {
           </div>
           <ErrorLine error={save.error} />
           <div className="acts">
-            <button className="f-btn pri" disabled={save.isPending || (name === p.name && branch === p.default_branch)}>
+            <button className="f-btn pri" disabled={save.blocked || (name === p.name && branch === p.default_branch)}>
               Save
             </button>
           </div>
@@ -419,7 +419,7 @@ function ProjectSettings({ p }: { p: Project }) {
             label="Acts as"
             hint="Who pushes, opens PRs and pays for the model. A project with more than one member needs an agent."
           >
-            <select className="inp" value={acts} disabled={setActs.isPending} onChange={(e) => setActs.mutate(e.target.value)}>
+            <select className="inp" value={acts} disabled={setActs.blocked} onChange={(e) => setActs.mutate(e.target.value)}>
               {!team && <option value="">Its owner</option>}
               {(agents.data ?? []).map((a) => (
                 <option key={a.id} value={a.id}>
@@ -459,7 +459,7 @@ function ProjectSettings({ p }: { p: Project }) {
                   </option>
                 ))}
               </select>
-              <button className="f-btn" disabled={!member || add.isPending} onClick={() => add.mutate(undefined, { onSuccess: () => setMember('') })}>
+              <button className="f-btn" disabled={!member || add.blocked} onClick={() => add.mutate(undefined, { onSuccess: () => setMember('') })}>
                 Add
               </button>
             </div>
@@ -576,7 +576,7 @@ function ScheduleList({ p }: { p: Project }) {
       </div>
       <ErrorLine error={add.error ?? remove.error} />
       <div className="acts">
-        <button className="f-btn" disabled={!name.trim() || !task.trim() || add.isPending}>
+        <button className="f-btn" disabled={!name.trim() || !task.trim() || add.blocked}>
           <Plus />
           Add schedule
         </button>
@@ -659,7 +659,7 @@ function TriggerList({ p }: { p: Project }) {
       </Field>
       <ErrorLine error={add.error ?? remove.error} />
       <div className="acts">
-        <button className="f-btn" disabled={!name.trim() || !task.trim() || add.isPending}>
+        <button className="f-btn" disabled={!name.trim() || !task.trim() || add.blocked}>
           <Plus />
           Add trigger
         </button>

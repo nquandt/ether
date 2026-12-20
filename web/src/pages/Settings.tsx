@@ -57,7 +57,7 @@ export function SettingsPage() {
               {b.person ? ' · only for its person' : ''}
             </span>
             {(owner || b.person === me.person.id) && (
-              <button className="f-btn danger" disabled={delBackend.isPending} onClick={() => delBackend.mutate(b.id)}>
+              <button className="f-btn danger" disabled={delBackend.blocked} onClick={() => delBackend.mutate(b.id)}>
                 Remove
               </button>
             )}
@@ -86,7 +86,7 @@ export function SettingsPage() {
               {g.person ? ' · only for its person' : ''}
             </span>
             {(owner || g.person === me.person.id) && (
-              <button className="f-btn danger" disabled={delGit.isPending} onClick={() => delGit.mutate(g.id)}>
+              <button className="f-btn danger" disabled={delGit.blocked} onClick={() => delGit.mutate(g.id)}>
                 Remove
               </button>
             )}
@@ -165,7 +165,7 @@ function InviteButton() {
   const link = invite.data ? new URL(invite.data.link, window.location.origin).toString() : '';
   return (
     <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
-      <button className="f-btn" disabled={invite.isPending} onClick={() => invite.mutate(undefined)}>
+      <button className="f-btn" disabled={invite.blocked} onClick={() => invite.mutate(undefined)}>
         <Plus />
         Invite
       </button>
@@ -201,7 +201,7 @@ function DeploymentSection() {
         <Field label="Name">
           <div className="acts" style={{ flexWrap: 'nowrap' }}>
             <input className="inp" value={name} onChange={(e) => setName(e.target.value)} />
-            <button className="f-btn" disabled={save.isPending || !name.trim() || name === me.deployment.name}>
+            <button className="f-btn" disabled={save.blocked || !name.trim() || name === me.deployment.name}>
               Save
             </button>
           </div>

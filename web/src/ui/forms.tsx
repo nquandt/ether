@@ -123,7 +123,7 @@ export function ModelForm({ onDone }: { onDone?: () => void }) {
       )}
       <ErrorLine error={add.error} />
       <div className="acts">
-        <button className="f-btn pri" disabled={!ok || add.isPending}>
+        <button className="f-btn pri" disabled={!ok || add.blocked}>
           {kind === 'echo' ? 'Add the try-out model' : 'Add the model'}
         </button>
       </div>
@@ -370,7 +370,7 @@ export function GitForm({ onDone }: { onDone?: () => void }) {
       )}
       <ErrorLine error={add.error} />
       <div className="acts">
-        <button className="f-btn pri" disabled={!ok || add.isPending}>
+        <button className="f-btn pri" disabled={!ok || add.isPending || add.blocked}>
           {add.isPending ? 'Checking…' : 'Check and save'}
         </button>
       </div>
@@ -492,7 +492,7 @@ export function ProjectForm({ onDone }: { onDone?: (p: Project) => void }) {
       )}
       <ErrorLine error={add.error} />
       <div className="acts">
-        <button className="f-btn pri" disabled={!repo || add.isPending || (team && !agents.data?.length)}>
+        <button className="f-btn pri" disabled={!repo || add.blocked || (team && !agents.data?.length)}>
           Make the project
         </button>
         {team && !agents.data?.length && <span className="faint">Add an agent first.</span>}
@@ -598,7 +598,7 @@ export function AgentForm({ agent, projects, onDone }: { agent?: Agent; projects
       )}
       <ErrorLine error={save.error} />
       <div className="acts">
-        <button className="f-btn pri" disabled={(!agent && !name.trim()) || !be || save.isPending}>
+        <button className="f-btn pri" disabled={(!agent && !name.trim()) || !be || save.blocked}>
           {agent ? 'Save' : 'Add the agent'}
         </button>
       </div>

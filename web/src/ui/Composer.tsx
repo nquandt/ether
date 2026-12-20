@@ -3,11 +3,15 @@ import { useNavigate } from '@tanstack/react-router';
 import { api, call } from '../api/client';
 import { useAct, useBackends, useGit, useProjects, useRepos } from '../api/hooks';
 import { letter } from '../lib/format';
+import { useReach } from '../lib/reach';
 import { spaceName, useCtx } from '../shell/me';
 import { ErrorLine } from './bits';
 import { ArrowUp, BranchIc, CubeIc } from './icons';
 
-/** A text field that sends on Enter and grows with its text. */
+/**
+ * A text field that sends on Enter and grows with its text. It is off while
+ * no node answers, because nothing new can be saved.
+ */
 export function TextBox({
   value,
   onChange,
@@ -24,6 +28,7 @@ export function TextBox({
   focusOn?: string;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
+  const off = useReach() !== 'live';
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -42,7 +47,8 @@ export function TextBox({
       rows={1}
       value={value}
       autoFocus={autoFocus}
-      placeholder={placeholder}
+      disabled={off}
+      placeholder={off ? 'Changes are off while no node answers' : placeholder}
       onChange={(e) => onChange(e.target.value)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -68,7 +74,7 @@ const PERSONAL = '';
 
 /** Starts a thread: where (a project or the person's space), repo, model. */
 export function StartComposer({ project: fixed, placeholder }: { project?: string; placeholder?: string }) {
-  const { me, offline } = useCtx();
+  const { me } = useCtx();
   const navigate = useNavigate();
   const projects = useProjects();
   const backends = useBackends();
@@ -171,7 +177,7 @@ export function StartComposer({ project: fixed, placeholder }: { project?: strin
             </Pill>
           )}
           <span className="grow" />
-          <button className="send" disabled={!text.trim() || start.isPending || offline} onClick={send} aria-label="Start">
+          <button className="send" disabled={!text.trim() || start.blocked} onClick={send} aria-label="Start">
             <ArrowUp />
           </button>
         </div>

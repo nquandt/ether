@@ -128,7 +128,7 @@ export function Who({ me }: { me: MeInfo }) {
         )}
       </div>
       <div className="acts" style={{ paddingTop: 22, gap: 12 }}>
-        <button className="f-btn pri lg" disabled={save.isPending} onClick={() => save.mutate(mode)}>
+        <button className="f-btn pri lg" disabled={save.blocked} onClick={() => save.mutate(mode)}>
           Continue
         </button>
         <span className="faint" style={{ fontSize: 13 }}>

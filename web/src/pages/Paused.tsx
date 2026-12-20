@@ -32,7 +32,7 @@ export function PausedView() {
         Ether is paused
       </h1>
       <p className="muted" style={{ fontSize: 15, lineHeight: '23px', paddingBottom: 24 }}>
-        No node answers, so nothing runs and nothing new is saved. Turn on any node of the mesh and Ether continues where it
+        No node is on, so nothing runs and nothing new is saved. Turn on any node of the mesh and Ether continues where it
         stopped.
       </p>
       <div className="f-kv" style={{ gridTemplateColumns: '116px minmax(0,1fr)' }}>

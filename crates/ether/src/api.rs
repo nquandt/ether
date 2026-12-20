@@ -2445,10 +2445,7 @@ pub fn service(app: Arc<App>) -> axum::Router {
             }),
         );
     if let Some(dir) = &app.web_dir {
-        let index = dir.join("index.html");
-        let files = tower_http::services::ServeDir::new(dir)
-            .not_found_service(tower_http::services::ServeFile::new(index));
-        r = r.fallback_service(files);
+        r = r.fallback_service(crate::web::service(dir));
     } else {
         r = r.fallback(|| async {
             (
