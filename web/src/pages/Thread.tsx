@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type CSSProperties } from 'react';
 import { Link, useParams } from '@tanstack/react-router';
 import type { InboxItem, Message, PrRef, Run, Step, ThreadView } from '../api/client';
 import { api, call } from '../api/client';
 import { useAct, useDiff, useInbox, useThread } from '../api/hooks';
 import { ago, clock, money, plural, since, useIsPhone } from '../lib/format';
+import { outbox, useQueued, type QueuedView } from '../lib/outbox';
+import { useReach } from '../lib/reach';
 import { spaceName, useCtx } from '../shell/me';
 import { Dot, ErrorLine, PlanList, Seg } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
@@ -205,6 +207,7 @@ function Conversation({
           )}
         </>
       )}
+      <QueuedList v={v} />
     </div>
   );
 }
@@ -294,14 +297,91 @@ function PrCard({ v, pr, run }: { v: ThreadView; pr: PrRef; run: Run }) {
   );
 }
 
-function useSend(v: ThreadView) {
-  return useAct((text: string) =>
-    call(
-      api.POST('/s/{space}/threads/{id}/messages', {
-        params: { path: { space: v.thread.space, id: v.thread.id } },
-        body: { text },
-      }),
-    ),
+/** The messages of this thread that wait in the browser, after the rest. */
+function QueuedList({ v }: { v: ThreadView }) {
+  const sent = useMemo(() => v.messages.map((m) => m.client_id), [v.messages]);
+  const queued = useQueued(v.thread.space, v.thread.id, sent);
+  return (
+    <>
+      {queued.map((q) => (
+        <QueuedMessage key={q.cid} q={q} />
+      ))}
+    </>
+  );
+}
+
+/**
+ * A message that is not sent yet (row 10, OfflinePhone): faded, with what
+ * happens to it. While it waits, it can be edited or removed. If the node
+ * refuses it (the thread is gone), it can be copied or discarded.
+ */
+function QueuedMessage({ q }: { q: QueuedView }) {
+  const live = useReach() === 'live';
+  const [draft, setDraft] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const meta: CSSProperties = { fontSize: 13, color: 'var(--faint)', display: 'flex', gap: 10, alignItems: 'center' };
+  const link: CSSProperties = { background: 'none', border: 0, padding: 0, color: 'var(--muted-foreground)', font: 'inherit', cursor: 'pointer' };
+
+  if (draft != null) {
+    const done = (save: boolean) => {
+      if (save) outbox.edit(q.cid, draft);
+      outbox.release(q.cid);
+      setDraft(null);
+    };
+    return (
+      <div className="queued" style={{ alignSelf: 'flex-end', width: '100%', maxWidth: 520, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+        <div className="f-composer" style={{ width: '100%' }}>
+          <TextBox value={draft} onChange={setDraft} onSend={() => done(true)} placeholder="Write a message" queues autoFocus />
+        </div>
+        <span style={meta}>
+          <button style={link} onClick={() => done(false)}>
+            Cancel
+          </button>
+          <button className="f-btn pri" disabled={!draft.trim()} onClick={() => done(true)}>
+            Save
+          </button>
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="queued" style={{ alignSelf: 'flex-end', maxWidth: 520, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+      <div className="me-msg" style={{ opacity: 0.7 }}>
+        {q.text}
+      </div>
+      {q.state === 'failed' ? (
+        <span style={{ ...meta, color: 'var(--danger)' }} role="status">
+          <span>Not sent · {q.error}</span>
+          <button
+            style={link}
+            onClick={() =>
+              void navigator.clipboard?.writeText(q.text).then(
+                () => setCopied(true),
+                () => setCopied(false),
+              )
+            }
+          >
+            {copied ? 'Copied' : 'Copy'}
+          </button>
+          <button style={link} onClick={() => outbox.remove(q.cid)}>
+            Discard
+          </button>
+        </span>
+      ) : q.state === 'sending' ? (
+        <span style={meta}>Sending…</span>
+      ) : (
+        <span style={meta}>
+          <span>{live ? 'Not sent yet' : 'Not sent yet · sends when online'}</span>
+          <button style={link} onClick={() => outbox.hold(q.cid) && setDraft(q.text)}>
+            Edit
+          </button>
+          <button style={link} onClick={() => outbox.remove(q.cid)}>
+            Remove
+          </button>
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -378,7 +458,6 @@ function FailedBox({ v, run }: { v: ThreadView; run: Run }) {
 function ThreadComposer({ v }: { v: ThreadView }) {
   const phone = useIsPhone();
   const [text, setText] = useState('');
-  const send = useSend(v);
   const run = v.run;
   const ph =
     run?.state === 'needs_input'
@@ -388,13 +467,20 @@ function ThreadComposer({ v }: { v: ThreadView }) {
         : run?.pr
           ? `Tell ${run.worker} what to change`
           : 'Write a message';
-  const go = () => send.mutate(text.trim(), { onSuccess: () => setText('') });
+  // Every message goes through the outbox: it sends at once when a node
+  // answers, and waits in the browser when none does, in order.
+  const go = () => {
+    const t = text.trim();
+    if (!t) return;
+    outbox.add(v.thread.space, v.thread.id, t);
+    setText('');
+  };
   if (phone) {
     return (
       <div className="c-comp" style={{ paddingBottom: 12 }}>
         <div className="c-field">
-          <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} />
-          <button className="c-round send" disabled={!text.trim() || send.blocked} onClick={go} aria-label="Send">
+          <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} queues />
+          <button className="c-round send" disabled={!text.trim()} onClick={go} aria-label="Send">
             <ArrowUp />
           </button>
         </div>
@@ -405,15 +491,14 @@ function ThreadComposer({ v }: { v: ThreadView }) {
     <div style={{ display: 'flex', justifyContent: 'center', padding: '0 24px 18px', flex: 'none' }}>
       <div style={{ width: '100%', maxWidth: 720 }}>
         <div className="f-composer">
-          <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} />
+          <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} queues />
           <div className="bar">
             <span className="grow" />
-            <button className="send" disabled={!text.trim() || send.blocked} onClick={go} aria-label="Send">
+            <button className="send" disabled={!text.trim()} onClick={go} aria-label="Send">
               <ArrowUp />
             </button>
           </div>
         </div>
-        <ErrorLine error={send.error} />
       </div>
     </div>
   );

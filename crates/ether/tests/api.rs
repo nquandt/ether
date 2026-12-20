@@ -298,3 +298,94 @@ async fn the_session_cookie_is_secure_behind_https() {
         node.stop().await;
     }
 }
+
+/// A message sent again with the same client ID (the client lost the answer)
+/// is saved one time; another ID, or no ID, adds a message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_client_id_adds_no_second_message() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let mut c = Client {
+        http: reqwest::Client::new(),
+        base: format!("http://{}", node.http()),
+        cookie: None,
+    };
+    let (code, _) = node.app().new_claim(true).await.unwrap();
+    let (s, me) = c
+        .send("POST", "/claim", Some(json!({"code": code, "name": "Ana"})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{me}");
+    let (s, v) = c
+        .send("PATCH", "/deployment", Some(json!({"mode": "just_me"})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, be) = c
+        .send(
+            "POST",
+            "/backends",
+            Some(json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{be}");
+    let (s, t) = c
+        .send("POST", "/threads", Some(json!({"text": "Tidy the README"})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    let space = t["thread"]["space"].as_str().unwrap().to_string();
+    let id = t["thread"]["id"].as_str().unwrap().to_string();
+    let path = format!("/s/{space}/threads/{id}/messages");
+    let bodies = |v: &Value| -> Vec<String> {
+        v["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["body"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let msg = json!({"text": "Also log each retry", "client_id": "c-1"});
+    let (s, first) = c.send("POST", &path, Some(msg.clone())).await;
+    assert_eq!(s, StatusCode::OK, "{first}");
+    let (s, again) = c.send("POST", &path, Some(msg)).await;
+    assert_eq!(s, StatusCode::OK, "{again}");
+    assert_eq!(bodies(&again), ["Tidy the README", "Also log each retry"]);
+    let mine = &again["messages"][1];
+    assert_eq!(mine["client_id"], "c-1");
+    assert_eq!(mine["id"], first["messages"][1]["id"]);
+
+    let (s, v) = c
+        .send(
+            "POST",
+            &path,
+            Some(json!({"text": "Also log each retry", "client_id": "c-2"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = c
+        .send("POST", &path, Some(json!({"text": "Also log each retry"})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(bodies(&v).len(), 4);
+
+    let long = "x".repeat(65);
+    let (s, v) = c
+        .send(
+            "POST",
+            &path,
+            Some(json!({"text": "Hi", "client_id": long})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+
+    // The thread is gone: the client gets an answer, not a lost call.
+    let (s, _) = c
+        .send(
+            "POST",
+            &format!("/s/{space}/threads/th-none/messages"),
+            Some(json!({"text": "Hi", "client_id": "c-3"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    node.stop().await;
+}

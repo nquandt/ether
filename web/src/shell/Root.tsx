@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '../api/client';
 import { useMe } from '../api/hooks';
 import { useIsPhone } from '../lib/format';
+import { outbox } from '../lib/outbox';
 import { useReach } from '../lib/reach';
 import { Claim, SignIn } from '../pages/SignIn';
 import { Who } from '../pages/Who';
@@ -26,6 +27,12 @@ function Gate() {
   const signedIn = !!me.data && !(me.error instanceof ApiError && me.error.status === 401);
   useEvents(signedIn);
   useShortcuts(signedIn);
+  // The messages that wait in this browser belong to a person in a deployment.
+  const dep = me.data?.deployment.id;
+  const person = me.data?.person.id;
+  useEffect(() => {
+    if (signedIn && dep && person) outbox.open(dep, person);
+  }, [signedIn, dep, person]);
 
   if (me.error instanceof ApiError && (me.error.status === 401 || me.error.status === 404)) {
     return <SignIn unclaimed={me.error.status === 404} />;

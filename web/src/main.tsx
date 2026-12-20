@@ -4,8 +4,10 @@ import { QueryClient } from '@tanstack/react-query';
 import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
 import { createSyncStoragePersister } from '@tanstack/query-sync-storage-persister';
 import { RouterProvider } from '@tanstack/react-router';
-import { ApiError } from './api/client';
-import { reach, reachCaches } from './lib/reach';
+import { ApiError, api, call } from './api/client';
+import { keys } from './api/hooks';
+import { outbox } from './lib/outbox';
+import { eventOfError, reach, reachCaches } from './lib/reach';
 import { router } from './router';
 import './styles/ether.css';
 import './styles/app.css';
@@ -25,9 +27,36 @@ const queryClient = new QueryClient({
   },
 });
 
-// A node answers again: the banner goes, and what is on the screen is fetched
-// again.
-reach.onLive = () => void queryClient.invalidateQueries();
+// A message written while no node answered waits in the outbox; this posts
+// one. Its answer, or no answer, tells whether a node answers.
+outbox.send = async (q) => {
+  try {
+    const v = await call(
+      api.POST('/s/{space}/threads/{id}/messages', {
+        params: { path: { space: q.space, id: q.thread } },
+        body: { text: q.text, client_id: q.cid },
+      }),
+    );
+    reach.send({ type: 'answer' });
+    queryClient.setQueryData(keys.thread(q.space, q.thread), v);
+    void queryClient.invalidateQueries();
+  } catch (e) {
+    const ev = eventOfError(e);
+    if (ev) reach.send(ev);
+    throw e;
+  }
+};
+
+// A node answers again: the banner goes, what is on the screen is fetched
+// again, and the waiting messages are sent.
+reach.onLive = () => {
+  void queryClient.invalidateQueries();
+  void outbox.flush();
+};
+// Another tab changed the queue.
+window.addEventListener('storage', (e) => {
+  if (e.key?.startsWith('ether-outbox:')) outbox.reload();
+});
 window.addEventListener('online', () => reach.send({ type: 'device', online: true }));
 window.addEventListener('offline', () => reach.send({ type: 'device', online: false }));
 

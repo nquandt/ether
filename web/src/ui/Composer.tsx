@@ -10,7 +10,8 @@ import { ArrowUp, BranchIc, CubeIc } from './icons';
 
 /**
  * A text field that sends on Enter and grows with its text. It is off while
- * no node answers, because nothing new can be saved.
+ * no node answers, because nothing new can be saved; with `queues`, it stays
+ * on, because what it sends waits in the browser.
  */
 export function TextBox({
   value,
@@ -19,6 +20,7 @@ export function TextBox({
   placeholder,
   autoFocus,
   focusOn,
+  queues,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -26,9 +28,10 @@ export function TextBox({
   placeholder: string;
   autoFocus?: boolean;
   focusOn?: string;
+  queues?: boolean;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
-  const off = useReach() !== 'live';
+  const off = useReach() !== 'live' && !queues;
   useEffect(() => {
     const el = ref.current;
     if (!el) return;

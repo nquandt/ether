@@ -65,8 +65,8 @@ export function banner(r: Reach, copyAt: number | undefined, now: number): { lea
   if (r === 'live') return null;
   const copy = copyAt ? `you see the copy from ${copyLabel(copyAt, now)}` : 'you see the copy this browser kept';
   return r === 'no-node'
-    ? { lead: 'Ether is paused.', text: `No node is on: ${copy}. Changes are off.` }
-    : { lead: 'No connection.', text: `This device is offline: ${copy}. Changes are off.` };
+    ? { lead: 'Ether is paused.', text: `No node is on: ${copy}. Changes are off; new messages wait here.` }
+    : { lead: 'No connection.', text: `This device is offline: ${copy}. Changes are off; new messages wait here.` };
 }
 
 /** A small store of the reach, fed by the query and mutation caches. */

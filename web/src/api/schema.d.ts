@@ -583,7 +583,7 @@ export interface paths {
         put?: never;
         /**
          * Adds a message. While a run works, the message steers it; else it starts
-         *     a new run in the same thread.
+         *     a new run in the same thread. A repeated `client_id` adds nothing.
          */
         post: operations["post_message"];
         delete?: never;
@@ -997,6 +997,11 @@ export interface components {
             author_id: string;
             author_name: string;
             body: string;
+            /**
+             * @description The ID that the client gave the message, so that a resend of the same
+             *     message (after a lost answer) adds nothing.
+             */
+            client_id?: string | null;
             /** Format: int64 */
             created: number;
             /** @description Where the person wrote it, for example `phone`. */
@@ -1068,6 +1073,13 @@ export interface components {
             token?: string;
         };
         NewMessage: {
+            /**
+             * @description An ID that the client makes for this message (at most 64 characters).
+             *     A second post with the same ID in the same thread, by the same person,
+             *     adds nothing and answers the thread as it is: a client can send a
+             *     message again after it lost the answer.
+             */
+            client_id?: string | null;
             from?: string | null;
             text: string;
         };
