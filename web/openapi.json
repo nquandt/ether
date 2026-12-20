@@ -887,14 +887,11 @@
         "parameters": [
           {
             "name": "project",
-            "in": "path",
+            "in": "query",
             "description": "Only the threads of this project (or a personal space ID).",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             }
           }
         ],
@@ -969,13 +966,10 @@
         "parameters": [
           {
             "name": "project",
-            "in": "path",
-            "required": true,
+            "in": "query",
+            "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             }
           }
         ],
@@ -2056,6 +2050,7 @@
               "null"
             ],
             "format": "int64",
+            "description": "When the node certificate expires, in ms.",
             "minimum": 0
           },
           "id": {

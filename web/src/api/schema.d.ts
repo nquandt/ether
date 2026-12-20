@@ -768,7 +768,10 @@ export interface components {
             title: string;
         };
         NodeInfo: {
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description When the node certificate expires, in ms.
+             */
             cert_expires?: number | null;
             id: string;
             /** @description The spaces it leads. */
@@ -1678,12 +1681,12 @@ export interface operations {
     };
     threads: {
         parameters: {
-            query?: never;
-            header?: never;
-            path: {
+            query?: {
                 /** @description Only the threads of this project (or a personal space ID). */
-                project: string | null;
+                project?: string;
             };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;
@@ -1742,11 +1745,11 @@ export interface operations {
     };
     work: {
         parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project: string | null;
+            query?: {
+                project?: string;
             };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;

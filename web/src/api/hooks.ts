@@ -34,15 +34,14 @@ export const useSetup = () => useQuery({ queryKey: keys.setup, queryFn: () => ca
 export const useVersion = () => useQuery({ queryKey: keys.version, queryFn: () => call(api.GET('/version')) });
 // The spec marks the optional `project` filter of these two lists as a path
 // parameter; the URL has no such segment, so null sends no filter.
-const all = { params: { path: { project: null } } };
-export const useThreads = () => useQuery({ queryKey: keys.threads, queryFn: () => call(api.GET('/threads', all)) });
+export const useThreads = () => useQuery({ queryKey: keys.threads, queryFn: () => call(api.GET('/threads')) });
 export const useInbox = () => useQuery({ queryKey: keys.inbox, queryFn: () => call(api.GET('/inbox')) });
 export const useProjects = () => useQuery({ queryKey: keys.projects, queryFn: () => call(api.GET('/projects')) });
 export const useAgents = () => useQuery({ queryKey: keys.agents, queryFn: () => call(api.GET('/agents')) });
 export const useBackends = () => useQuery({ queryKey: keys.backends, queryFn: () => call(api.GET('/backends')) });
 export const useGit = () => useQuery({ queryKey: keys.git, queryFn: () => call(api.GET('/git')) });
 export const usePiLogins = () => useQuery({ queryKey: keys.piLogins, queryFn: () => call(api.GET('/pi-logins')) });
-export const useWork = () => useQuery({ queryKey: keys.work, queryFn: () => call(api.GET('/work', all)) });
+export const useWork = () => useQuery({ queryKey: keys.work, queryFn: () => call(api.GET('/work')) });
 export const useNodes = () => useQuery({ queryKey: keys.nodes, queryFn: () => call(api.GET('/nodes')) });
 export const usePeople = () => useQuery({ queryKey: keys.people, queryFn: () => call(api.GET('/people')) });
 

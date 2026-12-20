@@ -25,8 +25,8 @@ function useSpaceNames(): (id: string) => string {
   };
 }
 
-function days(sec: number): string {
-  const d = Math.floor((sec * 1000 - Date.now()) / 86_400_000);
+function days(ms: number): string {
+  const d = Math.floor((ms - Date.now()) / 86_400_000);
   return d < 0 ? 'expired' : `${d} days`;
 }
 

@@ -815,6 +815,7 @@ async fn patch_agent(
 // ---- Threads ----
 
 #[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ThreadFilter {
     /// Only the threads of this project (or a personal space ID).
     pub project: Option<String>,
@@ -1104,6 +1105,7 @@ async fn set_auto_fix(
 // ---- Work ----
 
 #[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct WorkFilter {
     pub project: Option<String>,
 }
@@ -1339,6 +1341,7 @@ pub struct NodeInfo {
     pub problem: Option<String>,
     /// The spaces it leads.
     pub leads: Vec<String>,
+    /// When the node certificate expires, in ms.
     pub cert_expires: Option<u64>,
     pub slots: Option<usize>,
     pub running: Option<usize>,
@@ -1373,7 +1376,7 @@ async fn nodes(State(app): S, _me: Me) -> R<NodesView> {
         online: true,
         problem: None,
         leads: leads_of(&app.node_id),
-        cert_expires: Some(mesh.cert().expires),
+        cert_expires: Some(mesh.cert().expires * 1000),
         slots: Some(app.slots),
         running: Some(crate::runner::running_count()),
     }];
