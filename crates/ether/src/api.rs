@@ -101,22 +101,26 @@ impl FromRequestParts<Arc<App>> for Me {
     async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, Fail> {
         let jar = CookieJar::from_headers(&parts.headers);
         let unauth = || Fail::new(StatusCode::UNAUTHORIZED, "unauthorized", "sign in first");
-        let token = jar.get(COOKIE).ok_or_else(unauth)?.value().to_string();
-        let s = app
-            .spaces
-            .get::<Session>(DEPLOYMENT, &sha256_hex(&token))
-            .await?
-            .ok_or_else(unauth)?;
-        if s.expires <= now_ms() {
-            return Err(unauth());
-        }
-        let p = app
-            .spaces
-            .get::<Person>(DEPLOYMENT, &s.person)
-            .await?
-            .ok_or_else(unauth)?;
-        Ok(Me(p))
+        signed_in(app, &jar).await?.map(Me).ok_or_else(unauth)
     }
+}
+
+/// The person of the session cookie, if it is valid.
+async fn signed_in(app: &App, jar: &CookieJar) -> Result<Option<Person>, Fail> {
+    let Some(token) = jar.get(COOKIE).map(|c| c.value().to_string()) else {
+        return Ok(None);
+    };
+    let Some(s) = app
+        .spaces
+        .get::<Session>(DEPLOYMENT, &sha256_hex(&token))
+        .await?
+    else {
+        return Ok(None);
+    };
+    if s.expires <= now_ms() {
+        return Ok(None);
+    }
+    Ok(app.spaces.get::<Person>(DEPLOYMENT, &s.person).await?)
 }
 
 async fn new_session(app: &App, person: &str, jar: CookieJar) -> Result<CookieJar, Fail> {
@@ -234,8 +238,21 @@ async fn claim(
             },
         )
         .await?;
+    let person = admit(&app, owner_code, name, b.email).await?;
+    let jar = new_session(&app, &person.id, jar).await?;
+    Ok((jar, Json(person)))
+}
+
+/// The person that a used claim code stands for. An owner code signs the
+/// owner in again (a new browser), or makes the first owner and the
+/// deployment; an invite makes a member.
+async fn admit(
+    app: &App,
+    owner_code: bool,
+    name: &str,
+    email: Option<String>,
+) -> Result<Person, Fail> {
     let first = app.deployment().await?.is_none();
-    // A code from the machine signs the owner in again (a new browser).
     if owner_code && !first {
         let people = app.spaces.list::<Person>(DEPLOYMENT, None).await?;
         if let Some(o) = people
@@ -243,8 +260,7 @@ async fn claim(
             .filter(|p| p.owner)
             .min_by_key(|p| p.created)
         {
-            let jar = new_session(&app, &o.id, jar).await?;
-            return Ok((jar, Json(o)));
+            return Ok(o);
         }
     }
     let id = new_id("p");
@@ -252,7 +268,7 @@ async fn claim(
         space: format!("me-{}", &id[2..]),
         id,
         name: name.into(),
-        email: b.email.filter(|e| !e.trim().is_empty()),
+        email: email.filter(|e| !e.trim().is_empty()),
         owner: first,
         created: now_ms(),
     };
@@ -268,8 +284,7 @@ async fn claim(
         };
         app.spaces.put(DEPLOYMENT, &d).await?;
     }
-    let jar = new_session(&app, &person.id, jar).await?;
-    Ok((jar, Json(person)))
+    Ok(person)
 }
 
 #[utoipa::path(post, path = "/sign-out", tag = "setup", responses((status = 204)))]
@@ -295,6 +310,8 @@ pub struct MeInfo {
     pub deployment: Deployment,
     /// The spaces that this person sees: the team space first.
     pub spaces: Vec<String>,
+    /// The person can sign in with the deployment's OIDC provider.
+    pub oidc_linked: bool,
 }
 
 #[utoipa::path(get, path = "/me", tag = "setup", responses((status = 200, body = MeInfo), (status = 401, body = ApiError)))]
@@ -304,10 +321,16 @@ async fn me(State(app): S, Me(p): Me) -> R<MeInfo> {
         .await?
         .ok_or_else(|| not_found("deployment"))?;
     let spaces = app.spaces_of(&p).await?;
+    let oidc_linked = !app
+        .spaces
+        .list::<OidcLink>(DEPLOYMENT, Some(&p.id))
+        .await?
+        .is_empty();
     Ok(Json(MeInfo {
         person: p,
         deployment: d,
         spaces,
+        oidc_linked,
     }))
 }
 
@@ -372,6 +395,421 @@ async fn invite(State(app): S, Me(p): Me) -> R<Invite> {
 #[utoipa::path(get, path = "/people", tag = "setup", responses((status = 200, body = Vec<Person>)))]
 async fn people(State(app): S, _me: Me) -> R<Vec<Person>> {
     Ok(Json(app.spaces.list::<Person>(DEPLOYMENT, None).await?))
+}
+
+// ---- OIDC sign-in ----
+
+/// The cookie that holds the `state` of a sign-in at the provider.
+const OIDC_COOKIE: &str = "ether_oidc";
+/// The ID of the provider object and of its client secret.
+const OIDC_ID: &str = "oidc";
+
+#[derive(Serialize, ToSchema)]
+pub struct OidcInfo {
+    /// People can sign in with an OIDC provider.
+    pub configured: bool,
+    /// The name on the sign-in button.
+    pub name: Option<String>,
+    pub issuer: Option<String>,
+    pub client_id: Option<String>,
+    pub has_secret: bool,
+    /// The redirect URL to register at the provider.
+    pub redirect_url: String,
+}
+
+fn oidc_redirect_url(app: &App) -> String {
+    format!(
+        "{}/api/v1/oidc/callback",
+        app.base_url.trim_end_matches('/')
+    )
+}
+
+/// The OIDC provider that people sign in with. Anyone may read it: the
+/// sign-in page shows its button.
+#[utoipa::path(get, path = "/oidc", tag = "setup", responses((status = 200, body = OidcInfo)))]
+async fn oidc_info(State(app): S) -> R<OidcInfo> {
+    let p = app.spaces.get::<OidcProvider>(DEPLOYMENT, OIDC_ID).await?;
+    Ok(Json(OidcInfo {
+        configured: p.is_some(),
+        has_secret: p.as_ref().is_some_and(|p| p.has_secret),
+        name: p.as_ref().map(|p| p.name.clone()),
+        issuer: p.as_ref().map(|p| p.issuer.clone()),
+        client_id: p.map(|p| p.client_id),
+        redirect_url: oidc_redirect_url(&app),
+    }))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct OidcSettings {
+    /// The name on the sign-in button, for example `Google`.
+    pub name: String,
+    /// The issuer URL. Ether reads `{issuer}/.well-known/openid-configuration`.
+    pub issuer: String,
+    pub client_id: String,
+    /// The client secret, stored as a secret and never returned. Leave it out
+    /// to keep the stored one; an empty value removes it (a public client).
+    pub client_secret: Option<String>,
+}
+
+/// Sets the OIDC provider (owners only). Ether reads the provider's
+/// discovery document first.
+#[utoipa::path(put, path = "/oidc", tag = "setup", request_body = OidcSettings,
+    responses((status = 200, body = OidcInfo), (status = 400, body = ApiError)))]
+async fn set_oidc(State(app): S, Me(p): Me, Json(b): Json<OidcSettings>) -> R<OidcInfo> {
+    if !p.owner {
+        return Err(forbidden("only an owner can set the sign-in provider"));
+    }
+    let (name, issuer, client_id) = (b.name.trim(), b.issuer.trim(), b.client_id.trim());
+    if name.is_empty() || issuer.is_empty() || client_id.is_empty() {
+        return Err(bad("enter the name, the issuer URL and the client ID"));
+    }
+    crate::oidc::discover(&crate::oidc::http(), issuer)
+        .await
+        .map_err(bad)?;
+    let old = app.spaces.get::<OidcProvider>(DEPLOYMENT, OIDC_ID).await?;
+    let has_secret = match b.client_secret.as_deref().map(str::trim) {
+        Some("") => {
+            app.spaces
+                .write(
+                    DEPLOYMENT,
+                    crate::model::Cmd::Delete {
+                        kind: "secret".into(),
+                        id: OIDC_ID.into(),
+                    },
+                )
+                .await?;
+            false
+        }
+        Some(s) => {
+            app.set_secret(OIDC_ID, s).await?;
+            true
+        }
+        None => old.as_ref().is_some_and(|o| o.has_secret),
+    };
+    let provider = OidcProvider {
+        id: OIDC_ID.into(),
+        name: name.into(),
+        issuer: issuer.into(),
+        client_id: client_id.into(),
+        has_secret,
+        created: old.map(|o| o.created).unwrap_or_else(now_ms),
+    };
+    app.spaces.put(DEPLOYMENT, &provider).await?;
+    oidc_info(State(app)).await
+}
+
+/// Removes the OIDC provider (owners only). Claim codes still sign people in.
+#[utoipa::path(delete, path = "/oidc", tag = "setup", responses((status = 204)))]
+async fn delete_oidc(State(app): S, Me(p): Me) -> Result<StatusCode, Fail> {
+    if !p.owner {
+        return Err(forbidden("only an owner can remove the sign-in provider"));
+    }
+    for kind in ["oidc", "secret"] {
+        app.spaces
+            .write(
+                DEPLOYMENT,
+                crate::model::Cmd::Delete {
+                    kind: kind.into(),
+                    id: OIDC_ID.into(),
+                },
+            )
+            .await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A redirect to the web client: home, or the sign-in page with a reason.
+fn to_web(app: &App, error: Option<&str>) -> Response {
+    let mut u = reqwest::Url::parse(&app.base_url)
+        .and_then(|u| u.join("/"))
+        .expect("the base URL is a URL");
+    if let Some(e) = error {
+        u.query_pairs_mut().append_pair("oidc_error", e);
+    }
+    see_other(u.as_str())
+}
+
+fn see_other(to: &str) -> Response {
+    (StatusCode::SEE_OTHER, [(axum::http::header::LOCATION, to)]).into_response()
+}
+
+fn oidc_cookie(app: &App, state: String) -> Cookie<'static> {
+    Cookie::build((OIDC_COOKIE, state))
+        .path("/api/v1/oidc")
+        .http_only(true)
+        .secure(app.base_url.starts_with("https://"))
+        .same_site(SameSite::Lax)
+        .max_age(time::Duration::milliseconds(CLAIM_LIFE_MS as i64))
+        .build()
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct OidcStart {
+    /// A claim code (an owner code or an invite). If the provider's account
+    /// is not linked to anyone yet, the code links it.
+    pub code: Option<String>,
+    /// Link the account to the signed-in person.
+    #[serde(default)]
+    pub link: bool,
+}
+
+/// Starts a sign-in at the OIDC provider: a redirect to the provider.
+/// Problems redirect to the web client with `oidc_error`.
+#[utoipa::path(get, path = "/oidc/start", tag = "setup", params(OidcStart),
+    responses((status = 303, description = "To the provider, or back with `oidc_error`")))]
+async fn oidc_start(State(app): S, jar: CookieJar, Q(q): Q<OidcStart>) -> (CookieJar, Response) {
+    match start_login(&app, &jar, q).await {
+        Ok((state, to)) => (jar.add(oidc_cookie(&app, state)), see_other(&to)),
+        Err(e) => (jar, to_web(&app, Some(&e))),
+    }
+}
+
+/// Saves a new sign-in and returns its `state` and the provider URL.
+async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String, String), String> {
+    let p = app
+        .spaces
+        .get::<OidcProvider>(DEPLOYMENT, OIDC_ID)
+        .await
+        .map_err(|e| Fail::from(e).2)?
+        .ok_or("no sign-in provider is set up")?;
+    let link_person = if q.link {
+        let me = signed_in(app, jar)
+            .await
+            .map_err(|e| e.2)?
+            .ok_or("sign in first, then link your account")?;
+        Some(me.id)
+    } else {
+        None
+    };
+    let claim = match q.code.as_deref().map(|c| c.trim().to_uppercase()) {
+        Some(c) if !c.is_empty() => {
+            let hash = sha256_hex(&c);
+            let ok = app
+                .spaces
+                .get::<Claim>(DEPLOYMENT, &hash)
+                .await
+                .map_err(|e| Fail::from(e).2)?
+                .is_some_and(|c| !c.used && c.expires > now_ms());
+            if !ok {
+                return Err("this code is not valid, was used or expired".into());
+            }
+            Some(hash)
+        }
+        _ => None,
+    };
+    let d = crate::oidc::discover(&crate::oidc::http(), &p.issuer).await?;
+    let (verifier, challenge) = crate::oidc::pkce();
+    let state = random_hex(32);
+    let nonce = random_hex(16);
+    let to = crate::oidc::authorize_url(
+        &d,
+        &p.client_id,
+        &oidc_redirect_url(app),
+        &state,
+        &nonce,
+        &challenge,
+    )?;
+    let login = OidcLogin {
+        id: sha256_hex(&state),
+        nonce,
+        verifier,
+        claim,
+        link_person,
+        expires: now_ms() + CLAIM_LIFE_MS,
+        used: false,
+    };
+    app.spaces
+        .insert(DEPLOYMENT, &login)
+        .await
+        .map_err(|e| Fail::from(e).2)?;
+    Ok((state, to))
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct OidcCallback {
+    pub code: Option<String>,
+    pub state: Option<String>,
+    pub error: Option<String>,
+    pub error_description: Option<String>,
+}
+
+/// The provider sends the browser back here. On success Ether signs the
+/// person in and redirects home; else it redirects with `oidc_error`.
+#[utoipa::path(get, path = "/oidc/callback", tag = "setup", params(OidcCallback),
+    responses((status = 303, description = "Home, or back with `oidc_error`")))]
+async fn oidc_callback(
+    State(app): S,
+    jar: CookieJar,
+    Q(q): Q<OidcCallback>,
+) -> (CookieJar, Response) {
+    let done = finish_login(&app, &jar, q).await;
+    let jar = jar.remove(Cookie::build(OIDC_COOKIE).path("/api/v1/oidc"));
+    match done {
+        Ok(person) => match new_session(&app, &person, jar.clone()).await {
+            Ok(jar) => (jar, to_web(&app, None)),
+            Err(e) => (jar, to_web(&app, Some(&e.2))),
+        },
+        Err(e) => (jar, to_web(&app, Some(&e))),
+    }
+}
+
+/// Checks the provider's answer and returns the person to sign in.
+async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<String, String> {
+    let fail = |e: SpaceError| Fail::from(e).2;
+    if let Some(e) = q.error {
+        return Err(format!(
+            "the provider refused the sign-in: {}",
+            q.error_description.unwrap_or(e)
+        ));
+    }
+    let (Some(code), Some(state)) = (q.code, q.state) else {
+        return Err("the provider sent no code".into());
+    };
+    // The state must come back to the browser that started the sign-in.
+    if jar.get(OIDC_COOKIE).map(|c| c.value()) != Some(state.as_str()) {
+        return Err("this sign-in started in another browser: start again".into());
+    }
+    let login = app
+        .spaces
+        .write(
+            DEPLOYMENT,
+            crate::model::Cmd::UseOnce {
+                kind: "oidclogin".into(),
+                id: sha256_hex(&state),
+                now: now_ms(),
+            },
+        )
+        .await
+        .map_err(fail)?;
+    let login: OidcLogin = serde_json::from_value(login).map_err(|e| e.to_string())?;
+    let p = app
+        .spaces
+        .get::<OidcProvider>(DEPLOYMENT, OIDC_ID)
+        .await
+        .map_err(fail)?
+        .ok_or("no sign-in provider is set up")?;
+    let secret = if p.has_secret {
+        app.secret(OIDC_ID).await.map_err(fail)?
+    } else {
+        None
+    };
+    let http = crate::oidc::http();
+    let d = crate::oidc::discover(&http, &p.issuer).await?;
+    let id_token = crate::oidc::exchange(
+        &http,
+        &d,
+        &p.client_id,
+        secret.as_deref(),
+        &code,
+        &login.verifier,
+        &oidc_redirect_url(app),
+    )
+    .await?;
+    let keys = crate::oidc::jwks(&http, &d).await?;
+    let claims = crate::oidc::verify(
+        &id_token,
+        &keys,
+        &p.issuer,
+        &p.client_id,
+        &login.nonce,
+        now_ms() / 1000,
+    )?;
+
+    let link_id = crate::oidc::link_id(&claims.iss, &claims.sub);
+    if let Some(link) = app
+        .spaces
+        .get::<OidcLink>(DEPLOYMENT, &link_id)
+        .await
+        .map_err(fail)?
+    {
+        if login
+            .link_person
+            .as_ref()
+            .is_some_and(|p| *p != link.person)
+        {
+            return Err("this account is linked to another person".into());
+        }
+        let known = app
+            .spaces
+            .get::<Person>(DEPLOYMENT, &link.person)
+            .await
+            .map_err(fail)?;
+        return known
+            .map(|p| p.id)
+            .ok_or_else(|| "the person of this account is gone".into());
+    }
+    let person = if let Some(p) = login.link_person {
+        p
+    } else if let Some(hash) = login.claim {
+        let owner_code = app
+            .spaces
+            .get::<Claim>(DEPLOYMENT, &hash)
+            .await
+            .map_err(fail)?
+            .is_some_and(|c| c.owner);
+        app.spaces
+            .write(
+                DEPLOYMENT,
+                crate::model::Cmd::UseClaim {
+                    code_hash: hash,
+                    now: now_ms(),
+                },
+            )
+            .await
+            .map_err(fail)?;
+        admit(
+            app,
+            owner_code,
+            &claims.display_name(),
+            claims.email.clone(),
+        )
+        .await
+        .map_err(|e| e.2)?
+        .id
+    } else {
+        return Err(
+            "nobody in this Ether signs in with this account: ask an owner for an invite and open its link".into(),
+        );
+    };
+    link_subject(app, &person, &claims.iss, &claims.sub)
+        .await
+        .map_err(fail)?;
+    Ok(person)
+}
+
+/// Links a subject to a person. A person has one subject: an older link of
+/// the person goes, so an owner code also moves the owner to a new account.
+async fn link_subject(
+    app: &App,
+    person: &str,
+    issuer: &str,
+    subject: &str,
+) -> Result<(), SpaceError> {
+    for old in app
+        .spaces
+        .list::<OidcLink>(DEPLOYMENT, Some(person))
+        .await?
+    {
+        app.spaces
+            .write(
+                DEPLOYMENT,
+                crate::model::Cmd::Delete {
+                    kind: "oidclink".into(),
+                    id: old.id,
+                },
+            )
+            .await?;
+    }
+    let link = OidcLink {
+        id: crate::oidc::link_id(issuer, subject),
+        person: person.into(),
+        issuer: issuer.into(),
+        subject: subject.into(),
+        created: now_ms(),
+    };
+    app.spaces.put(DEPLOYMENT, &link).await
 }
 
 // ---- Model backends ----
@@ -1810,6 +2248,9 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(patch_deployment))
         .routes(routes!(invite))
         .routes(routes!(people))
+        .routes(routes!(oidc_info, set_oidc, delete_oidc))
+        .routes(routes!(oidc_start))
+        .routes(routes!(oidc_callback))
         .routes(routes!(backends, add_backend))
         .routes(routes!(delete_backend))
         .routes(routes!(pi_logins))

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { useSearch } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, call } from '../api/client';
+import { useOidc } from '../api/hooks';
 import { useIsPhone } from '../lib/format';
 import { ErrorLine, Field } from '../ui/bits';
 
@@ -85,6 +86,34 @@ function ClaimForm({ code: initial }: { code?: string }) {
   );
 }
 
+/** The URL that starts a sign-in at the OIDC provider. */
+export function oidcStart(params: { code?: string; link?: boolean } = {}): string {
+  const q = new URLSearchParams();
+  if (params.code) q.set('code', params.code);
+  if (params.link) q.set('link', 'true');
+  const s = q.toString();
+  return `/api/v1/oidc/start${s ? `?${s}` : ''}`;
+}
+
+/** "Sign in with <provider>" when the deployment has one, and the reason
+ * when a sign-in there came back refused. */
+function OidcSignIn({ code }: { code?: string }) {
+  const oidc = useOidc();
+  const error = new URLSearchParams(window.location.search).get('oidc_error');
+  return (
+    <>
+      {error && <p className="err">{error}</p>}
+      {oidc.data?.configured && (
+        <div className="acts" style={{ paddingTop: 10 }}>
+          <a className="f-btn pri lg" href={oidcStart({ code })}>
+            Sign in with {oidc.data.name}
+          </a>
+        </div>
+      )}
+    </>
+  );
+}
+
 /** `/claim?code=…`: the link that `ether setup` and `ether claim` print. */
 export function Claim() {
   const { code } = useSearch({ from: '/claim' });
@@ -97,6 +126,7 @@ export function Claim() {
       <p className="muted" style={{ fontSize: 15, lineHeight: '22px' }}>
         The first person who claims Ether is its owner. A code from an invite makes you a member.
       </p>
+      <OidcSignIn code={code} />
       <ClaimForm code={code} />
     </Bare>
   );
@@ -114,6 +144,7 @@ export function SignIn({ unclaimed }: { unclaimed?: boolean }) {
       <div className="code" style={{ alignSelf: 'flex-start', margin: '6px 0' }}>
         {unclaimed ? 'ether setup' : 'ether claim'}
       </div>
+      <OidcSignIn />
       <ClaimForm />
     </Bare>
   );

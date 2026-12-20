@@ -88,6 +88,51 @@ pub struct Claim {
 }
 obj!(Claim, "claim", sort: expires);
 
+/// The OpenID Connect provider that people sign in with (one object, ID
+/// `oidc`). The client secret, if any, is the secret `oidc`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OidcProvider {
+    pub id: String,
+    /// The name on the sign-in button, for example `Google`.
+    pub name: String,
+    /// The issuer URL, exactly as the provider's discovery document gives it.
+    pub issuer: String,
+    pub client_id: String,
+    pub has_secret: bool,
+    pub created: u64,
+}
+obj!(OidcProvider, "oidc", sort: created);
+
+/// A sign-in that went to the provider and has not come back yet. The ID is
+/// the SHA-256 of the `state` value; the browser holds `state` in a cookie.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OidcLogin {
+    pub id: String,
+    pub nonce: String,
+    /// The PKCE code verifier.
+    pub verifier: String,
+    /// The SHA-256 of a claim code (an owner code or an invite) to use if
+    /// the subject is not linked yet.
+    pub claim: Option<String>,
+    /// A signed-in person who links this sign-in to themselves.
+    pub link_person: Option<String>,
+    pub expires: u64,
+    pub used: bool,
+}
+obj!(OidcLogin, "oidclogin", sort: expires);
+
+/// A person's OIDC subject. The ID is the SHA-256 of `issuer`, a newline
+/// and `subject`, so one subject maps to one person.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OidcLink {
+    pub id: String,
+    pub person: String,
+    pub issuer: String,
+    pub subject: String,
+    pub created: u64,
+}
+obj!(OidcLink, "oidclink", parent: person, sort: created);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {

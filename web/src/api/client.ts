@@ -30,6 +30,7 @@ export type Trigger = S['Trigger'];
 export type MissedRun = S['MissedRun'];
 export type LateEvent = S['LateEvent'];
 export type EventKind = S['EventKind'];
+export type OidcInfo = S['OidcInfo'];
 
 export const api = createClient<paths>({ baseUrl: '/api/v1', credentials: 'same-origin' });
 
