@@ -1,0 +1,155 @@
+//! The local socket of a running node: a Unix socket on Linux and macOS, a
+//! named pipe on Windows. The CLI on the same computer uses it.
+//!
+//! Each connection carries one request and one answer, as one line of JSON
+//! each. A request carries the token from `local.token` in the data folder,
+//! so only a user who can read the data folder can use the socket.
+
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+
+/// The largest request or answer.
+const MAX_LINE: u64 = 1024 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum LocalRequest {
+    Status,
+    /// A join ticket for this node.
+    Ticket,
+    /// Join the mesh through the member node at this ticket's address.
+    Join(String),
+    /// A removal entry from the owner.
+    Remove(String),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum LocalResponse {
+    Status(Status),
+    Ticket(String),
+    Joined { through: String },
+    Removed { new: usize },
+    Error(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub id: String,
+    pub name: String,
+    pub deployment: String,
+    /// "all", or the list of spaces that the certificate allows.
+    pub allowed: String,
+    /// Unix seconds.
+    pub cert_expires: u64,
+    pub leases: Vec<LeaseStatus>,
+    pub peers: Vec<PeerStatus>,
+    pub removals: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeaseStatus {
+    pub space: String,
+    pub role: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerStatus {
+    pub id: String,
+    pub name: String,
+    /// `None` when the peer answered, else why it did not.
+    pub problem: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Envelope {
+    token: String,
+    req: LocalRequest,
+}
+
+/// Where the running node listens, kept in `local.json` in the data folder.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct LocalInfo {
+    pub socket: String,
+}
+
+/// The socket name of the node in `dir`.
+pub(crate) fn socket_name(dir: &Path, node_id: &str) -> String {
+    if cfg!(windows) {
+        format!(r"\\.\pipe\ether-{}", &node_id[..16])
+    } else {
+        dir.join("ether.sock").to_string_lossy().into_owned()
+    }
+}
+
+/// Sends one request to the running node in `dir`.
+pub async fn call(dir: &Path, req: LocalRequest) -> io::Result<LocalResponse> {
+    let not_running = |e: io::Error| {
+        if e.kind() == io::ErrorKind::NotFound {
+            io::Error::new(
+                e.kind(),
+                "the node is not running: start it with `ether run`",
+            )
+        } else {
+            e
+        }
+    };
+    let info: LocalInfo =
+        serde_json::from_slice(&fs::read(dir.join("local.json")).map_err(not_running)?)
+            .map_err(io::Error::other)?;
+    let token = fs::read_to_string(dir.join("local.token"))?;
+    let mut line = serde_json::to_vec(&Envelope { token, req }).map_err(io::Error::other)?;
+    line.push(b'\n');
+    #[cfg(unix)]
+    let stream = tokio::net::UnixStream::connect(&info.socket)
+        .await
+        .map_err(not_running)?;
+    #[cfg(windows)]
+    let stream = tokio::net::windows::named_pipe::ClientOptions::new()
+        .open(&info.socket)
+        .map_err(not_running)?;
+    exchange(stream, &line).await
+}
+
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    line: &[u8],
+) -> io::Result<LocalResponse> {
+    stream.write_all(line).await?;
+    stream.flush().await?;
+    let mut reader = BufReader::new(stream).take(MAX_LINE);
+    let mut answer = String::new();
+    reader.read_line(&mut answer).await?;
+    serde_json::from_str(&answer).map_err(io::Error::other)
+}
+
+/// Reads one request, checks the token, and writes the answer of `handle`.
+pub(crate) async fn serve_one<S, F, Fut>(stream: S, token: &str, handle: F) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    F: FnOnce(LocalRequest) -> Fut,
+    Fut: Future<Output = LocalResponse>,
+{
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    (&mut reader).take(MAX_LINE).read_line(&mut line).await?;
+    let resp = match serde_json::from_str::<Envelope>(&line) {
+        Err(_) => LocalResponse::Error("bad request".into()),
+        Ok(env) if !same(env.token.as_bytes(), token.as_bytes()) => {
+            LocalResponse::Error("wrong token: use the CLI as the node's user".into())
+        }
+        Ok(env) => handle(env.req).await,
+    };
+    let mut out = serde_json::to_vec(&resp).map_err(io::Error::other)?;
+    out.push(b'\n');
+    let mut stream = reader.into_inner();
+    stream.write_all(&out).await?;
+    stream.shutdown().await
+}
+
+/// Compares two tokens in constant time.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}

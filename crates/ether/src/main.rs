@@ -1,62 +1,67 @@
-//! The Ether node. Build step 1 so far: node trust and links over iroh, and
-//! the leader lease of one space on a folder referee. `ether setup` over the
-//! local socket follows.
+//! The Ether CLI.
 //!
-//! `ether owner` stands in for the owner's device until the web client exists
-//! (build step 8). Run it on the owner's computer, never on a shared node: it
-//! holds the owner key.
+//! - `ether setup` writes the node config and makes the node key.
+//! - `ether run` runs the node: the mesh, the leases and the local socket.
+//! - `ether status`, `ether ticket`, `ether join` and `ether remove` talk to
+//!   the running node over its local socket.
+//! - `ether owner` stands in for the owner's device until the web client
+//!   exists (build step 8). Run it on the owner's computer, never on a shared
+//!   node: it holds the owner key.
 
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
-use ether_lease::{Elector, ElectorConfig, FolderStore, Role, SystemClock};
-use ether_mesh::{EndpointId, Mesh, MeshConfig, Network, Ticket, node_id};
-use ether_trust::{
-    CertBody, Membership, OwnerKey, Recovery, Removal, Spaces, SystemWall, TrustRoot, Wall,
+use ether::local::call;
+use ether::{
+    LocalRequest, LocalResponse, NetworkKind, Node, NodeConfig, default_data_dir, secure_dir,
 };
+use ether_mesh::{EndpointId, node_id};
+use ether_trust::{CertBody, Membership, OwnerKey, Recovery, Spaces, SystemWall, TrustRoot, Wall};
 
-type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
+type Res<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[derive(Parser)]
 #[command(name = "ether", version, about = "The Ether node")]
 struct Cli {
+    /// The data folder of the node. Default: a folder in the user's profile.
+    #[arg(long, global = true)]
+    data: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Print the node ID of the node in a data folder (makes the key if needed).
-    Id {
-        #[arg(long)]
-        data: PathBuf,
-    },
-    /// Run a node: join the mesh, and take part in the leader lease of one space.
-    Node {
-        /// The data folder of this node.
-        #[arg(long)]
-        data: PathBuf,
+    /// Set up this computer as a node: write the config and make the node key.
+    Setup {
         /// The referee folder (a local disk or a NAS share).
         #[arg(long)]
         referee: PathBuf,
-        /// The space to lead. The node's certificate must allow it.
-        #[arg(long, default_value = "default")]
-        space: String,
+        /// A space to take part in the lease of. Can be given more than once.
+        #[arg(long, default_values_t = ["default".to_string()])]
+        space: Vec<String>,
         /// How to reach other nodes.
         #[arg(long, value_enum, default_value_t = Net::Public)]
         network: Net,
+    },
+    /// Run the node until Ctrl+C.
+    Run {
         /// A new or renewed membership from `ether owner sign`.
         #[arg(long)]
         member: Option<String>,
-        /// Join the mesh through the member node at this ticket's address.
-        #[arg(long)]
-        join: Option<Ticket>,
-        /// A removal entry from `ether owner remove`. Can be given more than once.
-        #[arg(long)]
-        remove: Vec<Removal>,
     },
+    /// Show the state of the running node.
+    Status,
+    /// Print a join ticket for the running node.
+    Ticket,
+    /// Join the mesh through the member node at a ticket's address.
+    Join { ticket: String },
+    /// Give a removal entry from `ether owner remove` to the running node.
+    Remove { entry: String },
+    /// Print the node ID (makes the key if needed).
+    Id,
     /// The owner's device: the owner key, certificates and removals.
     Owner {
         /// The folder of the owner key. Keep it on the owner's computer.
@@ -78,7 +83,7 @@ enum OwnerCmd {
     },
     /// Sign a certificate for a node, and print its membership.
     Sign {
-        /// The node ID, from `ether id`.
+        /// The node ID, from `ether id` or `ether setup`.
         #[arg(long)]
         node: EndpointId,
         #[arg(long)]
@@ -103,60 +108,102 @@ enum Net {
 }
 
 #[tokio::main]
-async fn main() -> Res {
-    match Cli::parse().cmd {
-        Cmd::Id { data } => {
+async fn main() {
+    if let Err(e) = run_cli(Cli::parse()).await {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}
+
+async fn run_cli(cli: Cli) -> Res {
+    let data = cli.data.unwrap_or_else(default_data_dir);
+    match cli.cmd {
+        Cmd::Setup {
+            referee,
+            space,
+            network,
+        } => setup(&data, referee, space, network),
+        Cmd::Run { member } => run(&data, member).await,
+        Cmd::Status => match call(&data, LocalRequest::Status).await? {
+            LocalResponse::Status(s) => {
+                println!("{} ({})", s.name, s.id);
+                println!("deployment {}, spaces allowed: {}", s.deployment, s.allowed);
+                println!("certificate expires at unix time {}", s.cert_expires);
+                for l in s.leases {
+                    println!("space {}: {}", l.space, l.role);
+                }
+                for p in s.peers {
+                    match p.problem {
+                        None => println!("peer {}: online", p.name),
+                        Some(why) => println!("peer {}: not reachable: {why}", p.name),
+                    }
+                }
+                println!("{} removal entries", s.removals);
+                Ok(())
+            }
+            other => answer(other),
+        },
+        Cmd::Ticket => answer(call(&data, LocalRequest::Ticket).await?),
+        Cmd::Join { ticket } => answer(call(&data, LocalRequest::Join(ticket)).await?),
+        Cmd::Remove { entry } => answer(call(&data, LocalRequest::Remove(entry)).await?),
+        Cmd::Id => {
             println!("{}", node_id(&data)?);
             Ok(())
         }
         Cmd::Owner { dir, cmd } => owner(&dir, cmd),
-        Cmd::Node {
-            data,
-            referee,
-            space,
-            network,
-            member,
-            join,
-            remove,
-        } => {
-            let network = match network {
-                Net::Public => Network::Public,
-                Net::Direct => Network::Direct,
-            };
-            let cfg = MeshConfig {
-                data_dir: data,
-                network,
-            };
-            let member = member.map(|m| m.parse::<Membership>()).transpose()?;
-            let mesh = Mesh::start(cfg, member, SystemWall).await?;
-            let name = mesh.name().to_string();
-            if !mesh.allows(&space) {
-                mesh.shutdown().await;
-                return Err(
-                    format!("the certificate of {name} does not allow space {space}").into(),
-                );
-            }
-            println!("{name}: node {}", mesh.id());
-            if !remove.is_empty() {
-                let n = mesh.apply_removals(&remove)?;
-                println!("{name}: {n} new removal entries");
-            }
-            if let Some(ticket) = join {
-                let host = mesh.join(&ticket).await?;
-                println!("{name}: joined through {}", host.name);
-            }
-            for peer in mesh.peers() {
-                match mesh.ping(peer.id).await {
-                    Ok(_) => println!("{name}: peer {} is online", peer.name),
-                    Err(e) => println!("{name}: peer {} is not reachable: {e}", peer.name),
-                }
-            }
-            println!("{name}: join ticket:\n{}", mesh.ticket());
-            let res = run_lease(mesh.id().to_string(), name, referee, space).await;
-            mesh.shutdown().await;
-            res
-        }
     }
+}
+
+fn answer(resp: LocalResponse) -> Res {
+    match resp {
+        LocalResponse::Ticket(t) => println!("{t}"),
+        LocalResponse::Joined { through } => println!("joined through {through}"),
+        LocalResponse::Removed { new } => println!("{new} new removal entries"),
+        LocalResponse::Status(s) => println!("{s:?}"),
+        LocalResponse::Error(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
+fn setup(data: &Path, referee: PathBuf, spaces: Vec<String>, network: Net) -> Res {
+    if let Some(warning) = secure_dir(data)? {
+        eprintln!("warning: {warning}");
+    }
+    let network = match network {
+        Net::Public => NetworkKind::Public,
+        Net::Direct => NetworkKind::Direct,
+    };
+    NodeConfig {
+        referee,
+        spaces,
+        network,
+    }
+    .save(data)?;
+    let id = node_id(data)?;
+    println!("Data folder: {}", data.display());
+    println!("Node ID: {id}");
+    println!();
+    println!("Next steps:");
+    println!("1. On the owner's computer, sign a certificate for this node:");
+    println!("   ether owner --dir <owner folder> sign --node {id} --name <node name>");
+    println!("2. On this computer, start the node with the membership that step 1 prints:");
+    println!("   ether run --member <membership>");
+    println!(
+        "3. To join other nodes, run `ether ticket` on a member node, then `ether join <ticket>` here."
+    );
+    Ok(())
+}
+
+async fn run(data: &Path, member: Option<String>) -> Res {
+    let cfg = NodeConfig::load(data)?;
+    let member = member.map(|m| m.parse::<Membership>()).transpose()?;
+    let node = Node::start(data, &cfg, member, SystemWall).await?;
+    let name = node.mesh().name().to_string();
+    println!("{name}: running, node {}", node.mesh().id());
+    tokio::signal::ctrl_c().await?;
+    node.stop().await;
+    println!("{name}: stopped, leases released");
+    Ok(())
 }
 
 fn owner(dir: &Path, cmd: OwnerCmd) -> Res {
@@ -237,52 +284,4 @@ fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
         opts.mode(0o600);
     }
     opts.open(path)?.write_all(data)
-}
-
-async fn run_lease(id: String, name: String, referee: PathBuf, space: String) -> Res {
-    let store = FolderStore::new(referee)?;
-    let cfg = ElectorConfig::default();
-    let every = cfg.ttl / 3;
-    let key = format!("spaces/{space}/lease");
-    let mut elector = Elector::new(store, SystemClock::new(), &key, &id, cfg);
-    let mut last: Option<Role> = None;
-    let mut timer = tokio::time::interval(every);
-    loop {
-        tokio::select! {
-            _ = timer.tick() => {
-                match elector.tick().await {
-                    Ok(role) => {
-                        if last.as_ref() != Some(&role) {
-                            println!("{name}: {}", describe(&role));
-                            last = Some(role);
-                        }
-                    }
-                    Err(e) => eprintln!("{name}: referee error: {e}"),
-                }
-            }
-            _ = tokio::signal::ctrl_c() => {
-                elector.release().await?;
-                println!("{name}: released the lease");
-                return Ok(());
-            }
-        }
-    }
-}
-
-fn describe(role: &Role) -> String {
-    match role {
-        Role::Leader { epoch } => format!("leader, epoch {epoch}"),
-        Role::Follower { leader: Some(l) } => format!("follower of {l}"),
-        Role::Follower { leader: None } => "follower".to_string(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn describe_names_the_role() {
-        assert_eq!(describe(&Role::Leader { epoch: 2 }), "leader, epoch 2");
-    }
 }
