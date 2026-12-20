@@ -34,3 +34,81 @@ describe('phone layout', () => {
     expect(app).toMatch(/\.o\.ph-app\.no-tabs \{[^}]*padding-bottom: var\(--sab\)/);
   });
 });
+
+// CSS rules of one selector, joined (a selector can appear more than once).
+function rules(css: string, selector: string): string {
+  const esc = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(?:^|\\n|\\})\\s*${esc}\\s*\\{([^}]*)\\}`, 'g');
+  return [...css.matchAll(re)].map((m) => m[1]).join(';');
+}
+
+describe('shell height', () => {
+  const app = read('./styles/app.css');
+
+  it('pins the phone shell to the screen edges, not to 100vh or 100dvh', () => {
+    // In a home-screen app on iOS, 100dvh can be the screen minus the status
+    // bar: an empty strip showed under the tab bar.
+    const ph = rules(app, '.o.ph-app');
+    expect(ph).toMatch(/position:\s*fixed/);
+    expect(ph).toMatch(/inset:\s*0/);
+    expect(ph).not.toMatch(/height:/);
+    expect(app.replace(/\/\*[\s\S]*?\*\//g, '')).not.toMatch(/\d+d?vh/);
+  });
+
+  it('fills #root with the desktop shell', () => {
+    expect(rules(app, '.o.f-desk')).toMatch(/height:\s*100%/);
+  });
+});
+
+describe('composer', () => {
+  const design = read('./styles/ether.css');
+  const app = read('./styles/app.css');
+
+  it('is one box: the global .bar of the design does not draw inside it', () => {
+    expect(design).toMatch(/(^|\n)\.bar\{[^}]*border-bottom:1px solid/);
+    const bar = rules(app, '.o .f-composer .bar');
+    expect(bar).toMatch(/border-bottom:\s*0/);
+    expect(bar).toMatch(/padding:\s*0/);
+    expect(bar).toMatch(/min-height:\s*0/);
+  });
+
+  it('has no resize grip in the phone field', () => {
+    expect(rules(app, '.o.ph-app .c-field textarea')).toMatch(/resize:\s*none/);
+    expect(rules(app, '.o .f-composer textarea')).toMatch(/resize:\s*none/);
+  });
+});
+
+describe('scroll bars', () => {
+  const app = read('./styles/app.css');
+
+  it('are thin and use the theme colors', () => {
+    expect(rules(app, '.o ::-webkit-scrollbar')).toMatch(/width:\s*10px/);
+    expect(rules(app, '.o ::-webkit-scrollbar-thumb')).toMatch(/background-color:\s*var\(--scroll-thumb\)/);
+    expect(rules(app, '.o ::-webkit-scrollbar-thumb')).toMatch(/border:\s*2px solid transparent/);
+    expect(rules(app, '.o ::-webkit-scrollbar-thumb:hover')).toMatch(/var\(--scroll-thumb-hover\)/);
+    expect(rules(app, '.o ::-webkit-scrollbar-button')).toMatch(/display:\s*none/);
+    expect(app).toMatch(/--scroll-thumb:\s*color-mix\([^)]*var\(--muted-foreground\)/);
+    // Firefox: the standard properties, only where ::-webkit-scrollbar is unknown
+    // (Chrome would drop the rules above and draw arrow buttons).
+    expect(app).toMatch(/@supports not selector\(::-webkit-scrollbar\) \{[^@]*scrollbar-width:\s*thin;[^@]*scrollbar-color:\s*var\(--scroll-thumb\) transparent/);
+  });
+});
+
+describe('desktop headers', () => {
+  const app = read('./styles/app.css');
+  const thread = read('./pages/Thread.tsx');
+
+  it('never draw outside their column', () => {
+    expect(app).toMatch(/\.o \.f-head,\s*\.o \.pane-head \{\s*min-width: 0;\s*overflow: hidden;/);
+    expect(app).toMatch(/\.o\.f-desk \.f-col,\s*\.o\.f-desk \.f-list \{\s*container-type:\s*inline-size/);
+    expect(rules(app, '.o .f-head > .crumb')).toMatch(/flex-shrink:\s*1000/);
+  });
+
+  it('drop the less important parts in a narrow column', () => {
+    expect(app).toMatch(/@container \(max-width: 720px\) \{\s*\.o \.f-head \.hd-label \{\s*display: none/);
+    expect(app).toMatch(/@container \(max-width: 600px\) \{\s*\.o \.f-head \.hd-wide \{\s*display: none/);
+    expect(thread).toContain('className="hd-label"');
+    expect(thread).toContain('className="hd-wide"');
+    expect(thread).toContain('hd-narrow');
+  });
+});
