@@ -672,12 +672,43 @@ impl Runner {
 
 // ---- Git ----
 
+/// The token of a connection: the stored token, or for a GitHub App
+/// connection an installation token (narrowed to `repo` if given), which
+/// makes commits pushed and PRs opened show as the app's bot.
+pub(crate) async fn conn_token(app: &App, conn: &GitConn, repo: Option<&str>) -> Res<String> {
+    let secret = app
+        .secret(&conn.id)
+        .await?
+        .ok_or_else(|| refused("the Git token is gone"))?;
+    if conn.auth != GitAuth::App {
+        return Ok(secret);
+    }
+    let auth = crate::github_app::AppAuth {
+        app_id: conn.app_id.clone().unwrap_or_default(),
+        pem: secret,
+        installation: conn
+            .installation_id
+            .ok_or_else(|| refused("the GitHub App connection has no installation"))?,
+    };
+    crate::github_app::installation_token(
+        &app.git_hosts,
+        &crate::github_app::TOKENS,
+        &conn.id,
+        &auth,
+        repo,
+        now_ms() / 1000,
+    )
+    .await
+    .map_err(|e| refused(format!("GitHub App token: {e}")))
+}
+
 /// The Git host connection that a run acting as `acts_as` uses, its token,
-/// and the adapter.
+/// and the adapter. `repo` narrows a GitHub App token to one repository.
 pub(crate) async fn git_conn(
     app: &App,
     host_kind: GitHost,
     acts_as: &ActsAs,
+    repo: Option<&str>,
 ) -> Res<(GitConn, String, Host)> {
     let conns = app.spaces.list::<GitConn>(DEPLOYMENT, None).await?;
     let person = match acts_as {
@@ -698,10 +729,7 @@ pub(crate) async fn git_conn(
         })
         .cloned()
         .ok_or_else(|| refused("connect GitHub first: Settings, Git"))?;
-    let token = app
-        .secret(&conn.id)
-        .await?
-        .ok_or_else(|| refused("the Git token is gone"))?;
+    let token = conn_token(app, &conn, repo).await?;
     let host = match conn.host {
         GitHost::Github => Host::Github(crate::github::Github::new(&app.git_hosts, &token)),
         GitHost::AzureDevops => Host::Ado(crate::ado::Ado::new(
@@ -737,12 +765,20 @@ impl GitCtx {
             None => None,
         };
         let host_kind = project.as_ref().map(|p| p.host).unwrap_or(GitHost::Github);
-        let (conn, token, host) = git_conn(app, host_kind, &run.acts_as).await?;
+        let repo = run
+            .repo
+            .clone()
+            .or_else(|| project.as_ref().map(|p| p.repo.clone()));
+        let (conn, token, host) = git_conn(app, host_kind, &run.acts_as, repo.as_deref()).await?;
         let author = match (&run.acts_as, &host) {
             (ActsAs::Agent { .. }, _) => (
                 format!("{} (Ether agent)", run.worker),
                 "agent@ether.invalid".to_string(),
             ),
+            // An installation token has no `/user`: the app's bot is the actor.
+            (ActsAs::Owner { .. }, Host::Github(_)) if conn.auth == GitAuth::App => {
+                (conn.login.clone(), "ether@users.noreply.github.com".into())
+            }
             (ActsAs::Owner { .. }, Host::Github(gh)) => gh
                 .identity()
                 .await

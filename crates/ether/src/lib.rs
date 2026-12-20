@@ -7,6 +7,7 @@ pub mod app;
 pub mod config;
 pub mod gateway;
 pub mod github;
+pub mod github_app;
 pub mod harness;
 pub mod local;
 pub mod model;

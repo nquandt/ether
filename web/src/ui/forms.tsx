@@ -128,20 +128,39 @@ export function ModelForm({ onDone }: { onDone?: () => void }) {
   );
 }
 
-/** Connects a Git host with a token (POST /git). */
+/** Connects a Git host with a token, or (owner) a GitHub App (POST /git). */
 export function GitForm({ onDone }: { onDone?: () => void }) {
   const { me } = useCtx();
+  const owner = me.person.owner;
   const [host, setHost] = useState<'github' | 'azure_devops'>('github');
+  const [auth, setAuth] = useState<'pat' | 'app'>('pat');
   const [token, setToken] = useState('');
   const [org, setOrg] = useState('');
   const [personal, setPersonal] = useState(false);
+  const [appId, setAppId] = useState('');
+  const [privateKey, setPrivateKey] = useState('');
+  const [installation, setInstallation] = useState('');
+  const [repo, setRepo] = useState('');
+  const app = host === 'github' && auth === 'app';
   const add = useAct(() =>
     call(
       api.POST('/git', {
-        body: { host, token, org: host === 'azure_devops' ? org.trim() : null, personal },
+        body: app
+          ? {
+              host,
+              auth: 'app',
+              app_id: appId.trim(),
+              private_key: privateKey,
+              installation_id: installation.trim() ? Number(installation.trim()) : null,
+              repo: repo.trim() || null,
+            }
+          : { host, token, org: host === 'azure_devops' ? org.trim() : null, personal },
       }),
     ),
   );
+  const ok = app
+    ? appId.trim() && privateKey.trim() && (!installation.trim() || /^\d+$/.test(installation.trim()))
+    : token.trim() && (host !== 'azure_devops' || org.trim());
   return (
     <form
       className="form"
@@ -160,33 +179,83 @@ export function GitForm({ onDone }: { onDone?: () => void }) {
           onChange={setHost}
         />
       </div>
+      {host === 'github' && owner && (
+        <div>
+          <Seg
+            value={auth}
+            options={[
+              { value: 'pat', label: 'Token' },
+              { value: 'app', label: 'GitHub App' },
+            ]}
+            onChange={setAuth}
+          />
+        </div>
+      )}
       {host === 'azure_devops' && (
         <Field label="Organization URL">
           <input className="inp" value={org} onChange={(e) => setOrg(e.target.value)} placeholder="https://dev.azure.com/…" />
         </Field>
       )}
-      <Field label="Personal access token">
-        <input className="inp" type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
-      </Field>
-      <div className="note-box">
-        <b>What the token needs</b>
-        {host === 'github'
-          ? 'Fine-grained token · only the repos Ether may use · Contents, Pull requests, Checks: read and write'
-          : 'Code: read and write · Pull requests: read and write · Build: read'}
-      </div>
-      <p className="muted" style={{ fontSize: 13, lineHeight: '19px' }}>
-        Ether uses the token as you, checks it first, keeps it as a secret and never puts it in a sandbox. A token stays valid until
-        it expires or you revoke it.
-      </p>
-      {me.person.owner && (
-        <label className="check">
-          <input type="checkbox" checked={personal} onChange={(e) => setPersonal(e.target.checked)} />
-          Only for my own threads
-        </label>
+      {app ? (
+        <>
+          <div className="two">
+            <Field label="App ID" hint="On the app's settings page in GitHub.">
+              <input className="inp" value={appId} onChange={(e) => setAppId(e.target.value)} autoComplete="off" />
+            </Field>
+            <Field label="Installation ID (optional)" hint="Else Ether finds it from the repository, or the only one.">
+              <input className="inp" value={installation} onChange={(e) => setInstallation(e.target.value)} inputMode="numeric" />
+            </Field>
+          </div>
+          <Field label="Repository (optional)" hint="owner/name of a repository where the app is installed.">
+            <input className="inp" value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="owner/repo" />
+          </Field>
+          <Field label="Private key" hint="The .pem file that GitHub made for the app. Paste its text.">
+            <textarea
+              className="inp"
+              rows={5}
+              value={privateKey}
+              onChange={(e) => setPrivateKey(e.target.value)}
+              placeholder="-----BEGIN RSA PRIVATE KEY-----"
+              spellCheck={false}
+              style={{ fontFamily: 'monospace', fontSize: 12 }}
+            />
+          </Field>
+          <div className="note-box">
+            <b>What the app needs</b>
+            Repository permissions · Contents, Pull requests: read and write · Checks, Issues, Metadata: read · installed on the repos
+            Ether may use
+          </div>
+          <p className="muted" style={{ fontSize: 13, lineHeight: '19px' }}>
+            Agents push and open PRs as the app&apos;s bot. Ether keeps the key as a secret, gets a short-lived installation token for
+            each repository and never puts a token in a sandbox. Your own threads keep using your own token.
+          </p>
+        </>
+      ) : (
+        <>
+          <Field label="Personal access token">
+            <input className="inp" type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
+          </Field>
+          <div className="note-box">
+            <b>What the token needs</b>
+            {host === 'github'
+              ? 'Fine-grained token · only the repos Ether may use · Contents, Pull requests, Checks: read and write'
+              : 'Code: read and write · Pull requests: read and write · Build: read'}
+          </div>
+          <p className="muted" style={{ fontSize: 13, lineHeight: '19px' }}>
+            Ether uses the token as you, checks it first, keeps it as a secret and never puts it in a sandbox. A token stays valid until
+            it expires or you revoke it.
+          </p>
+          {owner && (
+            <label className="check">
+              <input type="checkbox" checked={personal} onChange={(e) => setPersonal(e.target.checked)} />
+              Only for my own threads
+            </label>
+          )}
+        </>
       )}
       <ErrorLine error={add.error} />
       <div className="acts">
-        <button className="f-btn pri" disabled={!token.trim() || (host === 'azure_devops' && !org.trim()) || add.isPending}>
+        <button className="f-btn pri" disabled={!ok || add.isPending}>
           {add.isPending ? 'Checking…' : 'Check and save'}
         </button>
       </div>

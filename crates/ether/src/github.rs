@@ -294,6 +294,79 @@ impl Github {
         })
     }
 
+    /// With the app JWT: the app's slug (its bot is `<slug>[bot]`).
+    pub async fn app_slug(&self) -> Res<String> {
+        let v = self.get("/app").await?;
+        v["slug"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| GhError("no app slug in the answer".into()))
+    }
+
+    /// With the app JWT: the installation of the app on a repository.
+    pub async fn repo_installation(&self, repo: &str) -> Res<u64> {
+        let v = self.get(&format!("/repos/{repo}/installation")).await?;
+        v["id"]
+            .as_u64()
+            .ok_or_else(|| GhError("no installation ID in the answer".into()))
+    }
+
+    /// With the app JWT: the IDs of the app's installations.
+    pub async fn app_installations(&self) -> Res<Vec<u64>> {
+        let v = self.get("/app/installations?per_page=100").await?;
+        Ok(v.as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|i| i["id"].as_u64())
+            .collect())
+    }
+
+    /// With the app JWT: a new installation access token and its expiry
+    /// (ISO 8601). With `repos` (names without the owner), the token is
+    /// limited to them.
+    pub async fn create_installation_token(
+        &self,
+        installation: u64,
+        repos: &[&str],
+    ) -> Res<(String, String)> {
+        let body = if repos.is_empty() {
+            json!({})
+        } else {
+            json!({"repositories": repos})
+        };
+        let v = self
+            .call(
+                reqwest::Method::POST,
+                &format!("/app/installations/{installation}/access_tokens"),
+                Some(body),
+            )
+            .await?;
+        let token = v["token"]
+            .as_str()
+            .ok_or_else(|| GhError("no token in the answer".into()))?;
+        Ok((
+            token.into(),
+            v["expires_at"].as_str().unwrap_or_default().into(),
+        ))
+    }
+
+    /// With an installation token: the repositories of the installation.
+    pub async fn installation_repos(&self) -> Res<Vec<Repo>> {
+        let v = self.get("/installation/repositories?per_page=100").await?;
+        Ok(v["repositories"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .map(|r| Repo {
+                full_name: r["full_name"].as_str().unwrap_or_default().into(),
+                default_branch: r["default_branch"].as_str().unwrap_or("main").into(),
+                private: r["private"].as_bool().unwrap_or(false),
+            })
+            .collect())
+    }
+
     /// The HTTPS clone URL and the extra header that carries the token, so
     /// the token is never written to `.git/config`.
     pub fn git_auth(&self, repo: &str, token: &str) -> (String, String) {

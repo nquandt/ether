@@ -497,11 +497,25 @@ async fn pi_logins(_me: Me) -> Json<Vec<PiLogin>> {
 #[derive(Deserialize, ToSchema)]
 pub struct NewGitConn {
     pub host: GitHost,
+    /// `pat` (the default) or `app` (a GitHub App of the deployment).
+    pub auth: Option<GitAuth>,
+    /// For a token connection: the token.
+    #[serde(default)]
     pub token: String,
     pub org: Option<String>,
     /// A personal connection of the signed-in person; else a shared one.
     #[serde(default)]
     pub personal: bool,
+    /// For a GitHub App: the app ID (or client ID).
+    pub app_id: Option<String>,
+    /// For a GitHub App: the private key (PEM). Ether keeps it as a secret.
+    pub private_key: Option<String>,
+    /// For a GitHub App: the installation. If not given, Ether finds the
+    /// installation on `repo`, or the app's only installation.
+    pub installation_id: Option<u64>,
+    /// For a GitHub App: a repository (`owner/name`) where the app is
+    /// installed, to find the installation.
+    pub repo: Option<String>,
 }
 
 #[utoipa::path(get, path = "/git", tag = "git", responses((status = 200, body = Vec<GitConn>)))]
@@ -509,11 +523,18 @@ async fn git_conns(State(app): S, _me: Me) -> R<Vec<GitConn>> {
     Ok(Json(app.spaces.list::<GitConn>(DEPLOYMENT, None).await?))
 }
 
-/// Adds a Git host connection with a token. Ether checks the token first.
+/// Adds a Git host connection: a token, or a GitHub App (owner only). Ether
+/// checks it first: for an app, it gets one installation token.
 #[utoipa::path(post, path = "/git", tag = "git", request_body = NewGitConn,
     responses((status = 200, body = GitConn), (status = 400, body = ApiError)))]
 async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitConn> {
+    if b.auth == Some(GitAuth::App) {
+        return add_github_app(&app, &p, b).await.map(Json);
+    }
     let token = b.token.trim().to_string();
+    if token.is_empty() {
+        return Err(bad("enter the token"));
+    }
     let login = match b.host {
         GitHost::Github => crate::github::Github::new(&app.git_hosts, &token)
             .login()
@@ -543,10 +564,84 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
         } else {
             None
         },
+        app_id: None,
+        installation_id: None,
         created: now_ms(),
     };
     app.spaces.put(DEPLOYMENT, &conn).await?;
     Ok(Json(conn))
+}
+
+/// A GitHub App connection of the deployment: agents push and open PRs as
+/// the app's bot.
+async fn add_github_app(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn, Fail> {
+    if !p.owner {
+        return Err(forbidden("only an owner can connect a GitHub App"));
+    }
+    if b.host != GitHost::Github {
+        return Err(bad(
+            "an app connection is for GitHub; Azure DevOps takes a token",
+        ));
+    }
+    let app_id = b.app_id.unwrap_or_default().trim().to_string();
+    let pem = b.private_key.unwrap_or_default();
+    let key = crate::github_app::AppKey::from_pem(&app_id, &pem).map_err(|e| bad(e.0))?;
+    let now_s = now_ms() / 1000;
+    let jwt = key.jwt(now_s).map_err(|e| bad(e.0))?;
+    let gh = crate::github::Github::new(&app.git_hosts, &jwt);
+    let slug = gh
+        .app_slug()
+        .await
+        .map_err(|e| bad(format!("GitHub refused the app ID or key: {e}")))?;
+    let installation = match (b.installation_id, b.repo.as_deref().map(str::trim)) {
+        (Some(i), _) => i,
+        (None, Some(repo)) if !repo.is_empty() => gh
+            .repo_installation(repo)
+            .await
+            .map_err(|e| bad(format!("the app is not installed on {repo}: {e}")))?,
+        _ => {
+            let list = gh.app_installations().await.map_err(|e| bad(e.0))?;
+            match list.as_slice() {
+                [one] => *one,
+                [] => return Err(bad("install the app on an account or repository first")),
+                _ => {
+                    return Err(bad(
+                        "the app has more than one installation: enter the installation ID or a repository",
+                    ));
+                }
+            }
+        }
+    };
+    let id = new_id("git");
+    let auth = crate::github_app::AppAuth {
+        app_id: app_id.clone(),
+        pem: pem.clone(),
+        installation,
+    };
+    crate::github_app::installation_token(
+        &app.git_hosts,
+        &crate::github_app::TOKENS,
+        &id,
+        &auth,
+        None,
+        now_s,
+    )
+    .await
+    .map_err(|e| bad(format!("GitHub gave no installation token: {e}")))?;
+    app.set_secret(&id, pem.trim()).await?;
+    let conn = GitConn {
+        id,
+        host: GitHost::Github,
+        auth: GitAuth::App,
+        login: format!("{slug}[bot]"),
+        org: None,
+        person: None,
+        app_id: Some(app_id),
+        installation_id: Some(installation),
+        created: now_ms(),
+    };
+    app.spaces.put(DEPLOYMENT, &conn).await?;
+    Ok(conn)
 }
 
 #[utoipa::path(delete, path = "/git/{id}", tag = "git", params(("id" = String, Path)), responses((status = 204)))]
@@ -580,8 +675,14 @@ async fn git_repos(State(app): S, _me: Me, Path(id): Path<String>) -> R<Vec<Repo
         .get::<GitConn>(DEPLOYMENT, &id)
         .await?
         .ok_or_else(|| not_found("connection"))?;
-    let token = app.secret(&id).await?.ok_or_else(|| not_found("token"))?;
+    let token = crate::runner::conn_token(&app, &conn, None).await?;
     let repos = match conn.host {
+        GitHost::Github if conn.auth == GitAuth::App => {
+            crate::github::Github::new(&app.git_hosts, &token)
+                .installation_repos()
+                .await
+                .map_err(|e| bad(e.to_string()))?
+        }
         GitHost::Github => crate::github::Github::new(&app.git_hosts, &token)
             .repos()
             .await

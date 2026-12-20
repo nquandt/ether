@@ -851,6 +851,7 @@ dependencies = [
 name = "ether"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
  "axum-extra",
  "clap",

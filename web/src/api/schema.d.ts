@@ -154,7 +154,10 @@ export interface paths {
         };
         get: operations["git_conns"];
         put?: never;
-        /** Adds a Git host connection with a token. Ether checks the token first. */
+        /**
+         * Adds a Git host connection: a token, or a GitHub App (owner only). Ether
+         *     checks it first: for an app, it gets one installation token.
+         */
         post: operations["add_git"];
         delete?: never;
         options?: never;
@@ -733,11 +736,21 @@ export interface components {
         GitAuth: "app" | "pat";
         /** @description A Git host connection. The token is a separate secret. */
         GitConn: {
+            /**
+             * @description For a GitHub App connection: the app ID (or client ID). The private
+             *     key is the connection's secret.
+             */
+            app_id?: string | null;
             auth: components["schemas"]["GitAuth"];
             /** Format: int64 */
             created: number;
             host: components["schemas"]["GitHost"];
             id: string;
+            /**
+             * Format: int64
+             * @description For a GitHub App connection: the installation that runs use.
+             */
+            installation_id?: number | null;
             /** @description The account name on the host. */
             login: string;
             /** @description For Azure DevOps: the organization URL. */
@@ -862,11 +875,28 @@ export interface components {
             secret?: string | null;
         };
         NewGitConn: {
+            /** @description For a GitHub App: the app ID (or client ID). */
+            app_id?: string | null;
+            auth?: components["schemas"]["GitAuth"] | null;
             host: components["schemas"]["GitHost"];
+            /**
+             * Format: int64
+             * @description For a GitHub App: the installation. If not given, Ether finds the
+             *     installation on `repo`, or the app's only installation.
+             */
+            installation_id?: number | null;
             org?: string | null;
             /** @description A personal connection of the signed-in person; else a shared one. */
             personal?: boolean;
-            token: string;
+            /** @description For a GitHub App: the private key (PEM). Ether keeps it as a secret. */
+            private_key?: string | null;
+            /**
+             * @description For a GitHub App: a repository (`owner/name`) where the app is
+             *     installed, to find the installation.
+             */
+            repo?: string | null;
+            /** @description For a token connection: the token. */
+            token?: string;
         };
         NewMessage: {
             from?: string | null;
