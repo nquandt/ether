@@ -135,6 +135,14 @@ The run gets the scheduled time and the actual time, so the agent knows that it 
 
 Each event trigger has a "late event" policy: **deliver late** (proposed default), or **drop if older than N**. Ether removes duplicates by the event ID, because an event can come from catch-up and from the intake.
 
+**Only the leader catches up.** A node that starts and joins as a follower does no catch-up. It forwards writes, and webhooks that it receives, to the leader. Catch-up starts when a node takes the lease with a new epoch:
+
+- The store keeps a watermark for each source: the time up to which Ether has all its events. The leader moves the watermark forward while it receives webhooks or catches up.
+- The new leader catches up from the watermark to now. The work depends on the length of the gap, not on the number of nodes.
+- **Failover:** the old leader stopped and another node took the lease within seconds. The gap is short, and the catch-up is small. The Inbox shows nothing.
+- **Resume after a pause:** no node held the lease for longer than the pause limit (for example 5 min). The new leader also runs the missed schedules, and the Inbox shows "While Ether was paused".
+- The new leader can lose the last second of writes, so its watermark can be a little old. Removal of duplicates by event ID makes this safe.
+
 **Wake (optional, later).** An intake with an alarm (a Durable Object alarm or a timer function) can start a stopped cloud node at a schedule or on an event, for example an Azure container or VM node. A computer at home cannot be started in this way.
 
 **UI.** After a pause, the Inbox shows "While Ether was paused": the schedules that ran late or were skipped, and the events that arrived late or were dropped.
