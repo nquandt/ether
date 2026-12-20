@@ -135,6 +135,7 @@ async fn new_session(app: &App, person: &str, jar: CookieJar) -> Result<CookieJa
     let c = Cookie::build((COOKIE, token))
         .path("/")
         .http_only(true)
+        .secure(app.base_url.starts_with("https://"))
         .same_site(SameSite::Lax)
         .max_age(time_days(30));
     Ok(jar.add(c))

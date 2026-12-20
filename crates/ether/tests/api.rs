@@ -254,3 +254,47 @@ async fn claim_then_set_up_then_start_a_thread() {
 
     node.stop().await;
 }
+
+/// Behind HTTPS (a tunnel, a proxy), the session cookie is sent over HTTPS
+/// only; on a plain `http://` address it is not marked, or the browser would
+/// drop it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_session_cookie_is_secure_behind_https() {
+    for (base_url, secure) in [(Some("https://ether.example.test"), true), (None, false)] {
+        let tmp = TempDir::new().unwrap();
+        let owner = OwnerKey::generate();
+        let trust = TrustRoot {
+            deployment: "dep-1".into(),
+            owners: vec![owner.id()],
+        };
+        let dir = tmp.path().join("node-1");
+        let id = node_id(&dir).unwrap().to_string();
+        let body = CertBody::new("dep-1", &id, "node-1", Spaces::All, T0);
+        let member = Membership {
+            trust,
+            cert: owner.certify(&body),
+        };
+        let mut cfg = NodeConfig::new(
+            tmp.path().join("referee"),
+            vec!["default".into()],
+            NetworkKind::Direct,
+        );
+        cfg.http = "127.0.0.1:0".into();
+        cfg.slots = 0;
+        cfg.base_url = base_url.map(String::from);
+        let node = Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
+            .await
+            .expect("node starts");
+        let (code, _) = node.app().new_claim(true).await.unwrap();
+        let resp = reqwest::Client::new()
+            .post(format!("http://{}/api/v1/claim", node.http()))
+            .json(&json!({"code": code, "name": "Ana"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let cookie = resp.headers()["set-cookie"].to_str().unwrap().to_string();
+        assert_eq!(cookie.contains("; Secure"), secure, "{cookie}");
+        node.stop().await;
+    }
+}
