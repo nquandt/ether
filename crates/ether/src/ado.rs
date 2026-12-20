@@ -4,7 +4,8 @@
 use serde_json::{Value, json};
 
 use crate::api::Repo;
-use crate::github::{CheckSummary, GhError, Pull, PullHead, ReviewComment, User};
+use crate::github::{CheckSummary, GhError, Pull, PullHead, ReviewComment, Reviews, User};
+use crate::types::ReviewState;
 
 pub struct Ado {
     org: String,
@@ -205,7 +206,9 @@ impl Ado {
         Ok(s)
     }
 
-    pub async fn review_comments(&self, repo: &str, number: u64) -> Res<Vec<ReviewComment>> {
+    /// The comments of the PR threads, and the review decision from the
+    /// reviewer votes.
+    pub async fn reviews(&self, repo: &str, number: u64) -> Res<Reviews> {
         let url = self.api(repo, &format!("pullrequests/{number}/threads?{V}"));
         let v = self.call(reqwest::Method::GET, &url, None).await?;
         let mut out = Vec::new();
@@ -231,7 +234,19 @@ impl Ado {
             }
         }
         out.sort_by_key(|c| c.id);
-        Ok(out)
+        let url = self.api(repo, &format!("pullrequests/{number}/reviewers?{V}"));
+        let v = self.call(reqwest::Method::GET, &url, None).await?;
+        let votes: Vec<i64> = v["value"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|r| r["vote"].as_i64())
+            .collect();
+        Ok(Reviews {
+            comments: out,
+            state: vote_state(&votes),
+        })
     }
 
     /// The clone URL and the header with the token.
@@ -242,5 +257,17 @@ impl Ado {
             format!("{}/{p}/_git/{r}", self.org),
             format!("http.extraHeader=Authorization: Basic {basic}"),
         )
+    }
+}
+
+/// The review decision from Azure DevOps votes: 10 approved, 5 approved with
+/// suggestions, 0 no vote, -5 waiting for the author, -10 rejected.
+fn vote_state(votes: &[i64]) -> ReviewState {
+    if votes.iter().any(|v| *v < 0) {
+        ReviewState::ChangesRequested
+    } else if votes.iter().any(|v| *v > 0) {
+        ReviewState::Approved
+    } else {
+        ReviewState::None
     }
 }

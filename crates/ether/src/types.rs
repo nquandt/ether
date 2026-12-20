@@ -312,6 +312,18 @@ pub enum Checks {
     Failed,
 }
 
+/// The review decision on a PR, from the latest review of each reviewer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewState {
+    /// No approval and no request for changes.
+    #[default]
+    None,
+    Approved,
+    /// A reviewer asked for changes; this wins over approvals.
+    ChangesRequested,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct PrRef {
     pub number: u64,
@@ -323,6 +335,8 @@ pub struct PrRef {
     pub checks: Checks,
     pub failed_checks: Vec<String>,
     pub review_comments: u64,
+    #[serde(default)]
+    pub review: ReviewState,
     /// Ether fixes failed checks and review comments by itself.
     pub auto_fix: bool,
 }
@@ -510,3 +524,31 @@ pub struct InboxItem {
     pub created: u64,
 }
 obj!(InboxItem, "inbox", sort: created);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn older_objects_read_with_the_new_fields_defaulted() {
+        let pr: PrRef = serde_json::from_value(json!({
+            "number": 7, "url": "u", "title": "t", "branch": "b", "state": "open",
+            "checks": "passed", "failed_checks": [], "review_comments": 0, "auto_fix": true
+        }))
+        .unwrap();
+        assert_eq!(pr.review, ReviewState::None);
+        let item: InboxItem = serde_json::from_value(json!({
+            "id": "ib-1", "space": "default", "kind": "budget", "project": null,
+            "thread": null, "run": null, "person": null, "title": "t", "body": "b",
+            "options": [], "answer": null, "resolved": null, "snoozed_until": null,
+            "created": 1
+        }))
+        .unwrap();
+        assert_eq!(item.agent, None);
+        assert_eq!(
+            serde_json::to_value(ReviewState::ChangesRequested).unwrap(),
+            json!("changes_requested")
+        );
+    }
+}

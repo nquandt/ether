@@ -241,6 +241,12 @@ function StepList({ steps }: { steps: Step[] }) {
   );
 }
 
+const reviewText: Record<NonNullable<PrRef['review']>, string | null> = {
+  none: null,
+  approved: 'Approved',
+  changes_requested: 'Changes requested',
+};
+
 const checkText: Record<PrRef['checks'], string> = {
   none: 'No checks',
   pending: 'Checks running',
@@ -258,6 +264,7 @@ function PrCard({ v, pr, run }: { v: ThreadView; pr: PrRef; run: Run }) {
     ),
   );
   const tone = pr.checks === 'failed' ? 'danger' : pr.checks === 'passed' ? 'ok' : pr.checks === 'pending' ? 'info' : 'faint';
+  const review = reviewText[pr.review ?? 'none'];
   return (
     <div className="box">
       <div className="bt">
@@ -276,6 +283,7 @@ function PrCard({ v, pr, run }: { v: ThreadView; pr: PrRef; run: Run }) {
         <span>· {pr.state}</span>
         <span className="mono">· {pr.branch}</span>
         {pr.review_comments > 0 && <span>· {pr.review_comments} review comments</span>}
+        {review && <span>· {review}</span>}
       </div>
       <label className="switch">
         <input type="checkbox" checked={pr.auto_fix} disabled={fix.isPending} onChange={(e) => fix.mutate(e.target.checked)} />

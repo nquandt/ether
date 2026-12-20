@@ -846,6 +846,7 @@ export interface components {
             failed_checks: string[];
             /** Format: int64 */
             number: number;
+            review?: components["schemas"]["ReviewState"];
             /** Format: int64 */
             review_comments: number;
             /** @description `open`, `merged` or `closed`. */
@@ -887,6 +888,11 @@ export interface components {
             full_name: string;
             private: boolean;
         };
+        /**
+         * @description The review decision on a PR, from the latest review of each reviewer.
+         * @enum {string}
+         */
+        ReviewState: "none" | "approved" | "changes_requested";
         Run: {
             /** @description What the run does now, in a few words. */
             activity?: string | null;
