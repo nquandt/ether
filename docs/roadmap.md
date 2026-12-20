@@ -1,0 +1,42 @@
+# Goals and roadmap
+
+This file keeps what we want Ether to do, in order. [v1-progress.md](v1-progress.md) tracks the slices that are built. [decisions.md](decisions.md) keeps the reasons.
+
+## Goal now: a working V1 for one person
+
+The owner runs Ether every day on their own computer, as a system service, reached from a laptop and a phone:
+
+- a team agent opens a PR on GitHub as the deployment's GitHub App, and fixes it from CI results and review comments;
+- the personal space with the Assistant;
+- sign-in on a new device by approval from a signed-in device;
+- the node updates itself from signed releases;
+- the web app updates itself and recovers from an expired sign-in at the proxy in front of it.
+
+The personal setup must work smoothly before a team or work setup.
+
+## State (2026-12-20)
+
+- Works: a system install on Windows behind a tunnel and an access proxy; a run on a real GitHub repository through the GitHub App, with its PR and passing checks; Settings; the phone layout; sign-in on a new device by approval.
+- In review: the bounded node stop, the self-updater, web app updates and proxy re-sign-in, the PWA screen height and narrow-width fixes.
+- Checked on real Azure Blob: the bucket and referee contract suite (account key and SAS).
+
+## Next
+
+1. **Releases.** The owner makes the release signing key and sets it as a repository secret; the public key goes into the code; the first tagged release; one manual reinstall. After that, the owner's deployment uses the `auto` update policy.
+2. **Cloud storage nudge.** A node with a local folder bucket shows a clear prompt: "Your data is only on this computer. Add cloud storage." A short form sets Azure Blob, R2 or S3, tests the connection, then moves the store. All three have a free or almost free tier at this size.
+3. **A second node.** Move the owner's store to Azure Blob, add a second computer as a node, run the tunnel connector on both (replicas), and check that the phone still works when the first computer shuts down.
+4. **"Reach your Ether" guide** and an `ether doctor` check: localhost, LAN, Tailscale, a tunnel with an access proxy, dev tunnels. The check confirms that the base URL reaches this node and that something signs people in before it.
+5. **Optional tunnel helper:** `ether install --tunnel-token …` installs the tunnel connector next to the node as its own service. The tunnel, DNS and access rules stay in the provider.
+
+## After V1
+
+- **Event intake** for webhooks (see decisions): a Cloudflare Worker with a queue first, then an Azure Function with Service Bus. Polling slows down while the intake is healthy; catch-up stays.
+- A real OIDC provider check, and an Azure DevOps check on a real project.
+- Passkeys.
+- Code signing of release archives.
+- The items in "Not in V1 yet" in [v1-progress.md](v1-progress.md).
+
+## Maybe never
+
+- **Replication of the store across nodes with no shared store** (each node keeps a copy and they sync when online). It needs a quorum or merge rules, and runs, leases, PR ownership and one-time actions do not merge safely. A shared bucket stays the source of truth; an always-on "home node" covers the case of a team whose laptops all close at night. This is a separate project, if ever.
+- A direct webhook path from a Git host to a node.
