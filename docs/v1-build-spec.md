@@ -20,6 +20,7 @@ Multi-node support is in V1 from the start (owner, 2026-12-19). It was V3 before
 | 4 | Git host | GitHub first. Azure DevOps through the same Git host adapter, also in V1, because the adapter makes it cheap. |
 | 5 | Durability | Full: commit every loop step, and resume on another node at the exact step. A returning node is fenced and drops its extra step. |
 | 6 | Nodes | Multi-node from the start. One node type; sandbox capacity is the only setting. |
+| 7 | Rust parts | `tokio`, `axum` for HTTP, `rusqlite` for SQLite, `iroh` for links. |
 
 ## V1 scope
 
@@ -77,7 +78,6 @@ Each step ends with a test that proves it. The tests are deterministic: a contro
 ## Drafts to confirm
 
 - **Web client stack:** TypeScript, React, TanStack Query and Router, as the Orchestra web. The Rust node serves the built files.
-- **Rust parts:** `tokio`, `axum` for HTTP, `rusqlite` for SQLite, `iroh` for links.
 - **Write safety:** the leader acknowledges a write only after the log segment is in the bucket. The bucket is the second copy. A named standby with a live log copy over iroh comes later, if failover is too slow.
 - **GitHub identity of an agent:** with the local identity adapter, the agent pushes and comments through the deployment's GitHub App, and the commit names the agent. With Entra, the agent uses its own agent identity where the Git host supports it.
 
