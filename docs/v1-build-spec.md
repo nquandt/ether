@@ -2,7 +2,7 @@
 
 This file records the decisions that the first code needs. The owner made them on 2026-12-19. "Draft" marks a proposal that the owner has not decided yet. [decisions.md](decisions.md) has the full list of decisions.
 
-**Status:** design phase. Code starts when the owner says that the design is done.
+**Status:** the owner accepted the V1 design on 2026-12-19. One design pass remains: the first-run and failure screens. Code starts when the owner says that the design is done.
 
 ## What V1 is
 
@@ -107,9 +107,10 @@ The deployer chooses, per Git host:
 
 With one shared GitHub App, Ether requests an installation token narrowed to the agent's repositories and permissions for each run, so GitHub also enforces the agent's scope. Azure DevOps tokens cannot be narrowed per repository in the same way, so with one shared service principal only Ether enforces the agent's scope.
 
-## Drafts to confirm
+## Personal Git identity (owner, 2026-12-19)
 
-- **Personal Git identity:** on GitHub, a user token through the same GitHub App, so GitHub shows the person "via Ether". On Azure DevOps, Entra delegated access, or a PAT in local mode.
+- **Preferred:** an app connection. On GitHub, a user token through the deployment's GitHub App, so GitHub shows the person "via Ether". On Azure DevOps, Entra delegated access. These tokens expire, and Ether refreshes them.
+- **Allowed:** a personal access token (PAT), for people who want the easy way. The person chooses it. Ether shows that the app connection is the safer choice, stores the PAT as a secret, and never puts it in a sandbox.
 
 ## Still open
 
