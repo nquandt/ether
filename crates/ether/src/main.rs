@@ -99,6 +99,12 @@ enum Cmd {
         /// its setting (the referee for a new data folder).
         #[arg(long)]
         bucket: Option<Location>,
+        /// The public address of the web app, when a tunnel or a proxy is in
+        /// front of the node (for example `https://ether.example.com`). It
+        /// goes in sign-in links, and an https address makes the cookies
+        /// Secure. Without this flag the node keeps its setting.
+        #[arg(long)]
+        base_url: Option<String>,
     },
     /// Build the sandbox image with Docker, and load it into microsandbox.
     SandboxImage,
@@ -234,7 +240,8 @@ async fn run_cli(cli: Cli) -> Res {
             sandbox,
             referee,
             bucket,
-        } => up(&data, http, sandbox, referee, bucket).await,
+            base_url,
+        } => up(&data, http, sandbox, referee, bucket, base_url).await,
         Cmd::SandboxImage => {
             ether::harness::build_image(&data.join("sandbox-build")).await?;
             println!("built {}", ether::harness::IMAGE);
@@ -411,6 +418,7 @@ async fn up(
     sandbox: Option<Sandbox>,
     referee: Option<Location>,
     bucket: Option<Location>,
+    base_url: Option<String>,
 ) -> Res {
     if let Some(warning) = secure_dir(data)? {
         eprintln!("warning: {warning}");
@@ -444,6 +452,10 @@ async fn up(
         if bucket.is_some() {
             cfg.bucket = bucket;
         }
+        cfg.save(data)?;
+    }
+    if let Some(u) = base_url {
+        cfg.base_url = Some(u.trim_end_matches('/').to_string());
         cfg.save(data)?;
     }
     for loc in [&cfg.referee, cfg.bucket()] {
