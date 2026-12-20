@@ -174,6 +174,13 @@ pub struct GitConn {
     pub org: Option<String>,
     /// The person who owns a personal connection; none for an agent connection.
     pub person: Option<String>,
+    /// For a GitHub App connection: the app ID (or client ID). The private
+    /// key is the connection's secret.
+    #[serde(default)]
+    pub app_id: Option<String>,
+    /// For a GitHub App connection: the installation that runs use.
+    #[serde(default)]
+    pub installation_id: Option<u64>,
     pub created: u64,
 }
 obj!(GitConn, "gitconn", sort: created);

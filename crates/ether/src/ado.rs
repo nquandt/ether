@@ -181,7 +181,9 @@ impl Ado {
         Ok(self.to_pull(repo, &v))
     }
 
-    /// The PR statuses that pipelines and other services post.
+    /// The checks of a PR: the statuses that pipelines and other services
+    /// post, and the build validation policies, which report as policy
+    /// evaluations of the PR.
     pub async fn checks(&self, repo: &str, number: u64) -> Res<CheckSummary> {
         let url = self.api(repo, &format!("pullrequests/{number}/iterations?{V}"));
         let v = self.call(reqwest::Method::GET, &url, None).await?;
@@ -190,10 +192,31 @@ impl Ado {
             .and_then(|a| a.iter().filter_map(|i| i["id"].as_u64()).max());
         let url = self.api(repo, &format!("pullrequests/{number}/statuses?{V}"));
         let v = self.call(reqwest::Method::GET, &url, None).await?;
-        Ok(status_summary(
+        let mut s = status_summary(
             &v["value"].as_array().cloned().unwrap_or_default(),
             iteration,
-        ))
+        );
+        let url = self.api(repo, &format!("pullrequests/{number}?{V}"));
+        let pr = self.call(reqwest::Method::GET, &url, None).await?;
+        if let Some(project_id) = pr["repository"]["project"]["id"].as_str() {
+            let (p, _) = Self::split(repo);
+            let url = format!(
+                "{}/{p}/_apis/policy/evaluations?artifactId=vstfs:///CodeReview/CodeReviewId/{project_id}/{number}&{V}",
+                self.org
+            );
+            let v = self.call(reqwest::Method::GET, &url, None).await?;
+            let source = pr["lastMergeSourceCommit"]["commitId"].as_str();
+            let b = build_policy_summary(
+                &v["value"].as_array().cloned().unwrap_or_default(),
+                source,
+                &format!("{}/{p}", self.org),
+            );
+            s.pending += b.pending;
+            s.passed += b.passed;
+            s.failed.extend(b.failed);
+            s.details.push_str(&b.details);
+        }
+        Ok(s)
     }
 
     /// The comments of the PR threads, and the review decision from the
@@ -398,6 +421,65 @@ fn status_summary(statuses: &[Value], iteration: Option<u64>) -> CheckSummary {
     s
 }
 
+/// The type ID of the build validation policy in Azure DevOps.
+const BUILD_POLICY: &str = "0609b952-1397-4640-95ec-e00a01b2c241";
+
+/// The checks of a PR from its build validation policies (policy
+/// evaluations). Other policies (reviewers, work items, comments) are not
+/// checks. An evaluation of an older source commit (an earlier push) does not
+/// count, the same as a status of an older iteration; an expired build is
+/// pending until the policy builds again. `project_url` is the organization
+/// URL with the project, for the build link.
+fn build_policy_summary(evals: &[Value], source: Option<&str>, project_url: &str) -> CheckSummary {
+    let mut s = CheckSummary {
+        pending: 0,
+        failed: Vec::new(),
+        passed: 0,
+        details: String::new(),
+    };
+    for e in evals {
+        let conf = &e["configuration"];
+        let is_build = conf["type"]["id"].as_str() == Some(BUILD_POLICY)
+            || conf["type"]["displayName"].as_str() == Some("Build");
+        if !is_build || conf["isEnabled"].as_bool() == Some(false) {
+            continue;
+        }
+        let ctx = &e["context"];
+        let built = ctx["lastMergeSourceCommitId"]
+            .as_str()
+            .or_else(|| ctx["lastMergeSourceCommit"].as_str());
+        if let (Some(built), Some(source)) = (built, source)
+            && !built.eq_ignore_ascii_case(source)
+        {
+            continue;
+        }
+        let name = ctx["buildDefinitionName"]
+            .as_str()
+            .or_else(|| conf["settings"]["displayName"].as_str())
+            .unwrap_or("build")
+            .to_string();
+        let expired = ctx["isExpired"].as_bool() == Some(true);
+        match e["status"].as_str() {
+            Some("notApplicable") => {}
+            _ if expired => s.pending += 1,
+            Some("approved") => s.passed += 1,
+            Some(st @ ("rejected" | "broken")) => {
+                let link = ctx["buildId"]
+                    .as_u64()
+                    .map(|id| format!("{project_url}/_build/results?buildId={id}"))
+                    .unwrap_or_default();
+                s.details.push_str(&format!(
+                    "## {name}\n{link}\nBuild validation policy: {st}\n"
+                ));
+                s.failed.push(name);
+            }
+            // queued, running
+            _ => s.pending += 1,
+        }
+    }
+    s
+}
+
 /// The review decision from Azure DevOps votes: 10 approved, 5 approved with
 /// suggestions, 0 no vote, -5 waiting for the author, -10 rejected.
 fn vote_state(votes: &[i64]) -> ReviewState {
@@ -474,6 +556,62 @@ mod tests {
         // A status of the whole PR (no iteration) counts in every iteration.
         let s = status_summary(&[st(5, None, "lint", "failed")], Some(3));
         assert_eq!(s.failed, vec!["lint".to_string()]);
+    }
+
+    fn ev(status: &str, source: Option<&str>, build: Option<u64>) -> Value {
+        let mut ctx = json!({"buildDefinitionName": "CI"});
+        if let Some(c) = source {
+            ctx["lastMergeSourceCommitId"] = json!(c);
+        }
+        if let Some(b) = build {
+            ctx["buildId"] = json!(b);
+        }
+        json!({
+            "status": status,
+            "configuration": {"isEnabled": true, "isBlocking": true,
+                "type": {"id": BUILD_POLICY, "displayName": "Build"}},
+            "context": ctx,
+        })
+    }
+
+    #[test]
+    fn build_policies_of_the_current_source_commit_are_checks() {
+        let url = "https://dev.azure.com/acme/web";
+        let sum = |evals: &[Value]| {
+            let s = build_policy_summary(evals, Some("abc"), url);
+            (s.pending, s.passed, s.failed, s.details)
+        };
+        // Queued and running are pending; approved passes.
+        assert_eq!(sum(&[ev("queued", None, None)]).0, 1);
+        assert_eq!(sum(&[ev("running", Some("abc"), Some(7))]).0, 1);
+        assert_eq!(sum(&[ev("approved", Some("abc"), Some(7))]).1, 1);
+        // Rejected and broken fail, with the build link.
+        let (_, _, failed, details) = sum(&[ev("rejected", Some("abc"), Some(7))]);
+        assert_eq!(failed, vec!["CI".to_string()]);
+        assert!(
+            details.contains("https://dev.azure.com/acme/web/_build/results?buildId=7"),
+            "{details}"
+        );
+        assert_eq!(sum(&[ev("broken", Some("ABC"), None)]).2.len(), 1);
+        // A build of an earlier push does not count.
+        assert_eq!(
+            sum(&[ev("rejected", Some("old"), Some(6))]),
+            (0, 0, vec![], String::new())
+        );
+        // An expired build waits for a new one.
+        let mut expired = ev("approved", Some("abc"), Some(7));
+        expired["context"]["isExpired"] = json!(true);
+        assert_eq!(sum(&[expired]).0, 1);
+        // Other policies, disabled policies and not applicable ones are not
+        // checks.
+        let mut reviewers = ev("rejected", None, None);
+        reviewers["configuration"]["type"] = json!({"id": "fa4e907d-c16b-4a4c-9dfa-4906e5d171dd", "displayName": "Minimum number of reviewers"});
+        let mut disabled = ev("rejected", Some("abc"), None);
+        disabled["configuration"]["isEnabled"] = json!(false);
+        assert_eq!(
+            sum(&[reviewers, disabled, ev("notApplicable", None, None)]),
+            (0, 0, vec![], String::new())
+        );
     }
 
     #[test]

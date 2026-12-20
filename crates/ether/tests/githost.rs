@@ -16,6 +16,13 @@
 //! 5. The review decision (reviews on GitHub, votes on Azure DevOps) shows
 //!    on the PR card: changes requested, then approved.
 //!
+//! The GitHub App variant connects a GitHub App instead of a token. The fake
+//! GitHub checks the app JWT with the app's public key and gives an
+//! installation token; the test checks that the agent's run opens the PR and
+//! the PR loop reads the PR with that token, never with the person's token.
+//! On Azure DevOps, the build is a build validation policy (a policy
+//! evaluation of the PR) next to the statuses: it fails, then passes.
+//!
 //! The runs need Pi (the harness), so the tests run only when
 //! `ETHER_TEST_PI` is set: `ETHER_TEST_PI=1 cargo test --test githost`.
 //! They need no Docker, no model account and no network. The waits poll the
@@ -27,9 +34,16 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use aws_lc_rs::encoding::AsDer;
+use aws_lc_rs::rsa::{KeyPair, KeySize};
+use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 use axum::Router;
-use axum::extract::{Json, Path as UrlPath, Query, State};
-use axum::routing::get;
+use axum::extract::{Json, Path as UrlPath, Query, Request, State};
+use axum::http::HeaderMap;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use data_encoding::{BASE64, BASE64URL_NOPAD};
 use ether::harness::SandboxKind;
 use ether::{GitHosts, NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
@@ -196,6 +210,69 @@ struct Gh {
     comments: Vec<Value>,
     reviews: Vec<Value>,
     issue_comments: Vec<Value>,
+    /// The account that Ether acts as: (login, type).
+    own: (String, String),
+    /// A GitHub App: its ID and its public key (PKCS#1 DER).
+    app: Option<(String, Vec<u8>)>,
+    /// The installation tokens given out: (installation, request body).
+    minted: Vec<(u64, Value)>,
+    /// Every call: (method, path, Authorization header).
+    calls: Vec<(String, String, String)>,
+}
+
+const INSTALLATION: u64 = 42;
+
+/// The app JWT of a request, checked like GitHub does: RS256, signed with
+/// the app's key, `iss` the app ID, valid now, at most 10 minutes long.
+fn check_jwt(g: &Gh, headers: &HeaderMap) -> Result<(), Response> {
+    let refuse = |why: &str| Err((StatusCode::UNAUTHORIZED, why.to_string()).into_response());
+    let Some((app_id, public)) = &g.app else {
+        return refuse("no app");
+    };
+    let auth = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let Some(jwt) = auth.strip_prefix("Bearer ") else {
+        return refuse("no bearer");
+    };
+    let Some((msg, sig)) = jwt.rsplit_once('.') else {
+        return refuse("not a JWT");
+    };
+    let Some((h, c)) = msg.split_once('.') else {
+        return refuse("not a JWT");
+    };
+    let part = |s: &str| -> Value {
+        serde_json::from_slice(&BASE64URL_NOPAD.decode(s.as_bytes()).unwrap_or_default())
+            .unwrap_or(Value::Null)
+    };
+    let (h, c) = (part(h), part(c));
+    if h["alg"] != "RS256" {
+        return refuse("not RS256");
+    }
+    let sig = BASE64URL_NOPAD.decode(sig.as_bytes()).unwrap_or_default();
+    if UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, public)
+        .verify(msg.as_bytes(), &sig)
+        .is_err()
+    {
+        return refuse("bad signature");
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let (iat, exp) = (
+        c["iat"].as_u64().unwrap_or(0),
+        c["exp"].as_u64().unwrap_or(0),
+    );
+    if c["iss"] != json!(app_id.parse::<u64>().unwrap())
+        || iat > now
+        || exp <= now
+        || exp - iat > 600
+    {
+        return refuse("bad claims");
+    }
+    Ok(())
 }
 
 type GhS = Arc<Mutex<Gh>>;
@@ -213,8 +290,74 @@ fn gh_pull(g: &Gh, p: &Pr) -> Value {
 }
 
 fn fake_github(state: GhS) -> Router {
-    async fn user() -> Json<Value> {
-        Json(json!({"login": "ether-bot", "id": 7, "name": "Ether Bot"}))
+    /// Records the Authorization header of every call.
+    async fn record(State(s): State<GhS>, req: Request, next: Next) -> Response {
+        let auth = req
+            .headers()
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        s.lock().unwrap().calls.push((
+            req.method().to_string(),
+            req.uri().path().to_string(),
+            auth,
+        ));
+        next.run(req).await
+    }
+    async fn user(headers: HeaderMap) -> Response {
+        // An installation token is not a user.
+        let auth = headers.get("authorization").unwrap().to_str().unwrap();
+        if auth.starts_with("Bearer ghs_") {
+            return (StatusCode::FORBIDDEN, "not a user").into_response();
+        }
+        Json(json!({"login": "ether-bot", "id": 7, "name": "Ether Bot"})).into_response()
+    }
+    async fn app_info(State(s): State<GhS>, headers: HeaderMap) -> Response {
+        if let Err(r) = check_jwt(&s.lock().unwrap(), &headers) {
+            return r;
+        }
+        Json(json!({"id": 4242, "slug": "ether-test"})).into_response()
+    }
+    async fn repo_installation(
+        State(s): State<GhS>,
+        UrlPath((o, r)): UrlPath<(String, String)>,
+        headers: HeaderMap,
+    ) -> Response {
+        if let Err(r) = check_jwt(&s.lock().unwrap(), &headers) {
+            return r;
+        }
+        assert_eq!((o.as_str(), r.as_str()), ("team", "app"));
+        Json(json!({"id": INSTALLATION})).into_response()
+    }
+    async fn access_token(
+        State(s): State<GhS>,
+        UrlPath(id): UrlPath<u64>,
+        headers: HeaderMap,
+        Json(b): Json<Value>,
+    ) -> Response {
+        let mut g = s.lock().unwrap();
+        if let Err(r) = check_jwt(&g, &headers) {
+            return r;
+        }
+        assert_eq!(id, INSTALLATION);
+        g.minted.push((id, b));
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let token = format!("ghs_installation_{}", g.minted.len());
+        (
+            StatusCode::CREATED,
+            Json(
+                json!({"token": token, "expires_at": ether::triggers::iso_of(now_ms + 3_600_000)}),
+            ),
+        )
+            .into_response()
+    }
+    async fn installation_repos() -> Json<Value> {
+        Json(json!({"total_count": 1, "repositories": [
+            {"full_name": "team/app", "default_branch": "main", "private": true}]}))
     }
     async fn repo() -> Json<Value> {
         Json(json!({"default_branch": "main"}))
@@ -273,6 +416,10 @@ fn fake_github(state: GhS) -> Router {
     }
     Router::new()
         .route("/user", get(user))
+        .route("/app", get(app_info))
+        .route("/app/installations/{id}/access_tokens", post(access_token))
+        .route("/installation/repositories", get(installation_repos))
+        .route("/repos/{o}/{r}/installation", get(repo_installation))
         .route("/repos/{o}/{r}", get(repo))
         .route("/repos/{o}/{r}/pulls", get(list_pulls).post(open_pull))
         .route("/repos/{o}/{r}/pulls/{n}", get(pull))
@@ -280,6 +427,7 @@ fn fake_github(state: GhS) -> Router {
         .route("/repos/{o}/{r}/pulls/{n}/comments", get(comments))
         .route("/repos/{o}/{r}/pulls/{n}/reviews", get(reviews))
         .route("/repos/{o}/{r}/issues/{n}/comments", get(issue_comments))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), record))
         .with_state(state)
 }
 
@@ -290,6 +438,8 @@ struct Ado {
     bare: PathBuf,
     pulls: Vec<Pr>,
     statuses: Vec<Value>,
+    /// The policy evaluations of PR 1: one per policy, updated in place.
+    evaluations: Vec<Value>,
     threads: Vec<Value>,
     reviewers: Vec<Value>,
 }
@@ -304,6 +454,24 @@ fn ado_pull(a: &Ado, p: &Pr) -> Value {
         "sourceRefName": format!("refs/heads/{}", p.1),
         "targetRefName": format!("refs/heads/{}", p.2),
         "lastMergeSourceCommit": {"commitId": head_of(&a.bare, &p.1).unwrap_or_default()},
+        "repository": {"name": "app", "project": {"id": ADO_PROJECT_ID, "name": "proj"}},
+    })
+}
+
+const ADO_PROJECT_ID: &str = "6ce954b1-ce1f-45d1-b94d-e6bf2464ba2c";
+const BUILD_POLICY: &str = "0609b952-1397-4640-95ec-e00a01b2c241";
+
+/// A build validation policy evaluation of PR 1 for `sha`.
+fn build_eval(status: &str, sha: &str, build: u64) -> Value {
+    json!({
+        "evaluationId": "eval-1",
+        "artifactId": format!("vstfs:///CodeReview/CodeReviewId/{ADO_PROJECT_ID}/1"),
+        "status": status,
+        "configuration": {"id": 3, "isEnabled": true, "isBlocking": true,
+            "type": {"id": BUILD_POLICY, "displayName": "Build"},
+            "settings": {"buildDefinitionId": 5, "displayName": null}},
+        "context": {"buildId": build, "buildDefinitionId": 5, "buildDefinitionName": "build",
+            "lastMergeSourceCommitId": sha, "isExpired": false, "buildIsNotCurrent": false},
     })
 }
 
@@ -373,6 +541,18 @@ fn fake_ado(state: AdoS) -> Router {
         let a = s.lock().unwrap();
         Json(json!({"count": a.threads.len(), "value": a.threads}))
     }
+    async fn evaluations(
+        State(s): State<AdoS>,
+        Query(q): Query<HashMap<String, String>>,
+    ) -> Json<Value> {
+        let a = s.lock().unwrap();
+        assert_eq!(q["api-version"], "7.1");
+        assert_eq!(
+            q["artifactId"],
+            format!("vstfs:///CodeReview/CodeReviewId/{ADO_PROJECT_ID}/1")
+        );
+        Json(json!({"count": a.evaluations.len(), "value": a.evaluations}))
+    }
     async fn reviewers(State(s): State<AdoS>) -> Json<Value> {
         let a = s.lock().unwrap();
         Json(json!({"count": a.reviewers.len(), "value": a.reviewers}))
@@ -386,6 +566,7 @@ fn fake_ado(state: AdoS) -> Router {
         .route(&format!("{PRS}/{{n}}/statuses"), get(statuses))
         .route(&format!("{PRS}/{{n}}/threads"), get(threads))
         .route(&format!("{PRS}/{{n}}/reviewers"), get(reviewers))
+        .route("/org/{p}/_apis/policy/evaluations", get(evaluations))
         .with_state(state)
 }
 
@@ -432,15 +613,18 @@ impl Fake {
             Fake::Ado(s) => {
                 let mut a = s.lock().unwrap();
                 let it = commits(&a.bare, branch).len();
+                let sha = head_of(&a.bare, branch).unwrap();
                 let id = a.statuses.len() + 1;
-                // The pipeline posts pending, then failed.
+                // A pipeline posts a status: pending, then succeeded.
                 a.statuses
                     .push(json!({"id": id, "iterationId": it, "state": "pending",
-                    "context": {"genre": "ci", "name": "build"}}));
-                a.statuses
-                    .push(json!({"id": id + 1, "iterationId": it, "state": "failed",
-                    "description": "2 tests failed", "targetUrl": "https://ado.example/build/1",
-                    "context": {"genre": "ci", "name": "build"}}));
+                    "context": {"genre": "ci", "name": "lint"}}));
+                a.statuses.push(
+                    json!({"id": id + 1, "iterationId": it, "state": "succeeded",
+                    "context": {"genre": "ci", "name": "lint"}}),
+                );
+                // The build validation policy rejects the head.
+                a.evaluations = vec![build_eval("rejected", &sha, 101)];
             }
         }
     }
@@ -462,10 +646,13 @@ impl Fake {
             Fake::Ado(s) => {
                 let mut a = s.lock().unwrap();
                 let it = commits(&a.bare, branch).len();
+                let sha = head_of(&a.bare, branch).unwrap();
                 let id = a.statuses.len() + 1;
                 a.statuses
                     .push(json!({"id": id, "iterationId": it, "state": "succeeded",
-                    "context": {"genre": "ci", "name": "build"}}));
+                    "context": {"genre": "ci", "name": "lint"}}));
+                // The policy builds the fix and approves it.
+                a.evaluations = vec![build_eval("approved", &sha, 102)];
             }
         }
     }
@@ -482,9 +669,10 @@ impl Fake {
                 g.issue_comments
                     .push(json!({"id": 102, "body": "Coverage: 80%",
                     "user": {"login": "coverage-bot", "type": "Bot"}}));
+                let (login, kind) = g.own.clone();
                 g.issue_comments
                     .push(json!({"id": 103, "body": "Ether's own note",
-                    "user": {"login": "ether-bot", "type": "User"}}));
+                    "user": {"login": login, "type": kind}}));
             }
             Fake::Ado(s) => {
                 let mut a = s.lock().unwrap();
@@ -540,7 +728,23 @@ impl Fake {
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Github,
+    /// GitHub through a GitHub App: the run acts as an agent.
+    GithubApp,
     Ado,
+}
+
+/// A PEM block.
+fn pem(label: &str, der: &[u8]) -> String {
+    let b64 = BASE64.encode(der);
+    let lines: Vec<&str> = b64
+        .as_bytes()
+        .chunks(64)
+        .map(|c| std::str::from_utf8(c).unwrap())
+        .collect();
+    format!(
+        "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+        lines.join("\n")
+    )
 }
 
 async fn serve(router: Router) -> String {
@@ -608,11 +812,21 @@ fn system_messages(v: &Value) -> Vec<String> {
 async fn pr_loop(kind: Kind) {
     let tmp = TempDir::new().unwrap();
     let (fake, hosts, conn, repo, pr_url) = match kind {
-        Kind::Github => {
+        Kind::Github | Kind::GithubApp => {
             let bare = tmp.path().join("git").join("team").join("app.git");
             bare_repo(tmp.path(), &bare);
+            // A test key of the app, made for this test only.
+            let key =
+                (kind == Kind::GithubApp).then(|| KeyPair::generate(KeySize::Rsa2048).unwrap());
             let state: GhS = Arc::new(Mutex::new(Gh {
                 bare,
+                own: match kind {
+                    Kind::GithubApp => ("ether-test[bot]".into(), "Bot".into()),
+                    _ => ("ether-bot".into(), "User".into()),
+                },
+                app: key
+                    .as_ref()
+                    .map(|k| ("4242".to_string(), k.public_key().as_ref().to_vec())),
                 ..Default::default()
             }));
             let api = serve(fake_github(state.clone())).await;
@@ -621,7 +835,13 @@ async fn pr_loop(kind: Kind) {
                 github_git: Some(file_url(&tmp.path().join("git"))),
                 ado_git: None,
             };
-            let conn = json!({"host": "github", "token": "gh-test-token"});
+            let conn = match &key {
+                // The installation is found from the repository.
+                Some(k) => json!({"host": "github", "auth": "app", "app_id": "4242",
+                    "private_key": pem("PRIVATE KEY", k.as_der().unwrap().as_ref()),
+                    "repo": "team/app"}),
+                None => json!({"host": "github", "token": "gh-test-token"}),
+            };
             let url = "https://github.example/team/app/pull/1".to_string();
             (Fake::Github(state), hosts, conn, "team/app", url)
         }
@@ -663,16 +883,43 @@ async fn pr_loop(kind: Kind) {
     let g = c.ok("POST", "/git", conn).await;
     let (login, host) = match kind {
         Kind::Github => ("ether-bot", "github"),
+        Kind::GithubApp => ("ether-test[bot]", "github"),
         Kind::Ado => ("Ether Bot", "azure_devops"),
     };
     assert_eq!(g["login"], login);
-    let p = c
-        .ok(
-            "POST",
-            "/projects",
-            json!({"name": "App", "host": host, "repo": repo}),
-        )
-        .await;
+    let mut project = json!({"name": "App", "host": host, "repo": repo});
+    if kind == Kind::GithubApp {
+        assert_eq!(g["auth"], "app");
+        assert_eq!(g["installation_id"], INSTALLATION);
+        assert_eq!(g["person"], Value::Null);
+        // Ana's own token stays for her own runs; the agent's runs use the
+        // app.
+        let mine = c
+            .ok(
+                "POST",
+                "/git",
+                json!({"host": "github", "token": "gh-personal-token", "personal": true}),
+            )
+            .await;
+        assert_eq!(mine["auth"], "pat");
+        let repos = c
+            .send(
+                "GET",
+                &format!("/git/{}/repos", g["id"].as_str().unwrap()),
+                None,
+            )
+            .await;
+        assert_eq!(repos.1[0]["full_name"], "team/app", "{:?}", repos);
+        let agent = c
+            .ok(
+                "POST",
+                "/agents",
+                json!({"name": "Rook", "backend": be["id"], "projects": []}),
+            )
+            .await;
+        project["agent"] = agent["id"].clone();
+    }
+    let p = c.ok("POST", "/projects", project).await;
     let t = c
         .ok(
             "POST",
@@ -729,7 +976,14 @@ async fn pr_loop(kind: Kind) {
         "{}",
         system[0]
     );
-    assert!(system[0].contains("2 tests failed"), "{}", system[0]);
+    match kind {
+        Kind::Ado => assert!(
+            system[0].contains("/proj/_build/results?buildId=101"),
+            "{}",
+            system[0]
+        ),
+        _ => assert!(system[0].contains("2 tests failed"), "{}", system[0]),
+    }
     assert_eq!(fake.pulls().len(), 1);
     let shas = commits(&bare, &branch);
     assert_eq!(shas.len(), 2);
@@ -798,6 +1052,37 @@ async fn pr_loop(kind: Kind) {
     assert_eq!(fake.pulls().len(), 1);
     assert_eq!(commits(&bare, &branch).len(), 3);
 
+    if let (Kind::GithubApp, Fake::Github(s)) = (kind, &fake) {
+        let g = s.lock().unwrap();
+        // One token when the app was connected, one for the runs on the
+        // repository (narrowed to it); the cache served every other call.
+        assert_eq!(
+            g.minted,
+            vec![
+                (INSTALLATION, json!({})),
+                (INSTALLATION, json!({"repositories": ["app"]}))
+            ]
+        );
+        // The PR was opened, and the PR loop read it, with the installation
+        // token only.
+        let repo_calls: Vec<_> = g
+            .calls
+            .iter()
+            .filter(|(_, path, _)| path.starts_with("/repos/team/app/"))
+            .collect();
+        assert!(
+            repo_calls
+                .iter()
+                .any(|(m, path, _)| m == "POST" && path == "/repos/team/app/pulls")
+        );
+        for (m, path, auth) in &repo_calls {
+            if path == "/repos/team/app/installation" {
+                continue;
+            }
+            assert_eq!(auth, "Bearer ghs_installation_2", "{m} {path}");
+        }
+    }
+
     node.stop().await;
 }
 
@@ -805,6 +1090,13 @@ async fn pr_loop(kind: Kind) {
 async fn the_pr_loop_works_on_github() {
     if pi_enabled() {
         pr_loop(Kind::Github).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pr_loop_works_with_a_github_app() {
+    if pi_enabled() {
+        pr_loop(Kind::GithubApp).await;
     }
 }
 

@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 axum = "0.8"
 axum-extra = { version = "0.12.6", features = ["cookie"] }
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 clap.workspace = true
 data-encoding = "2.11.1"
 ether-bucket = { path = "../ether-bucket" }

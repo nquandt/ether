@@ -338,7 +338,7 @@
         "tags": [
           "git"
         ],
-        "summary": "Adds a Git host connection with a token. Ether checks the token first.",
+        "summary": "Adds a Git host connection: a token, or a GitHub App (owner only). Ether\nchecks it first: for an app, it gets one installation token.",
         "operationId": "add_git",
         "requestBody": {
           "content": {
@@ -1821,6 +1821,13 @@
           "created"
         ],
         "properties": {
+          "app_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For a GitHub App connection: the app ID (or client ID). The private\nkey is the connection's secret."
+          },
           "auth": {
             "$ref": "#/components/schemas/GitAuth"
           },
@@ -1834,6 +1841,15 @@
           },
           "id": {
             "type": "string"
+          },
+          "installation_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "For a GitHub App connection: the installation that runs use.",
+            "minimum": 0
           },
           "login": {
             "type": "string",
@@ -2297,12 +2313,38 @@
       "NewGitConn": {
         "type": "object",
         "required": [
-          "host",
-          "token"
+          "host"
         ],
         "properties": {
+          "app_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For a GitHub App: the app ID (or client ID)."
+          },
+          "auth": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GitAuth",
+                "description": "`pat` (the default) or `app` (a GitHub App of the deployment)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "host": {
             "$ref": "#/components/schemas/GitHost"
+          },
+          "installation_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "For a GitHub App: the installation. If not given, Ether finds the\ninstallation on `repo`, or the app's only installation.",
+            "minimum": 0
           },
           "org": {
             "type": [
@@ -2314,8 +2356,23 @@
             "type": "boolean",
             "description": "A personal connection of the signed-in person; else a shared one."
           },
+          "private_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For a GitHub App: the private key (PEM). Ether keeps it as a secret."
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For a GitHub App: a repository (`owner/name`) where the app is\ninstalled, to find the installation."
+          },
           "token": {
-            "type": "string"
+            "type": "string",
+            "description": "For a token connection: the token."
           }
         }
       },

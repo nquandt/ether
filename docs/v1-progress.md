@@ -22,8 +22,9 @@ A working V1 that runs locally: one or more nodes on this computer, the web clie
 | 5 | Resume on another node at the last committed step | Done (PR #16): `tests/resume.rs`, a clean stop and a hard stop, with Pi and the Echo model; the CI job `resume` runs it |
 | 6 | Personal space and the Assistant | Code in PR #8; checked locally with the Echo model |
 | 8c | UI rows 9–10: first run and failures | Done (PR #11); the failure screens are not checked live yet |
-| 7 | Azure DevOps adapter | Done: `tests/githost.rs` runs the whole loop against a fake Azure DevOps (PR, build statuses per iteration, PR threads, votes). A PR on dev.azure.com not yet |
+| 7 | Azure DevOps adapter | Done: `tests/githost.rs` runs the whole loop against a fake Azure DevOps (PR, build statuses per iteration, build validation policies of the current source commit, PR threads, votes). A PR on dev.azure.com not yet |
 | 9 | Entra Agent ID adapter | |
+| 3b | GitHub App per deployment: an app connection (app ID, private key, installation), the app JWT (RS256), installation tokens narrowed to the run's repository and cached until 5 minutes before expiry; agent runs push and open PRs as the app's bot, a person's own token stays for their own runs. Settings, Git: "GitHub App" | `tests/githost.rs` (`the_pr_loop_works_with_a_github_app`): the fake GitHub checks the JWT with the app's public key and the PR loop runs on the installation token only; unit tests for the claims and the cache with a test clock. Not checked on github.com yet. No manifest flow: create the app by hand (below) |
 | 10 | Schedules and event triggers on a project, with the missed-run and late-event policies and catch-up from GitHub and Azure DevOps from a watermark per project; the "While Ether was paused" Inbox item; a form in project Settings | PR #19 (open). `tests/triggers.rs` drives the leader's tick with a test clock against a fake GitHub; the Azure DevOps catch-up is checked by unit tests of its parsers only |
 
 ## Store format (2a)
@@ -72,14 +73,30 @@ Runs use Pi (`@earendil-works/pi-coding-agent` 1.5.2) in RPC mode. Pi calls mode
 
 ## Not in V1 yet
 
-From the locked boards, the web client does not have these yet: GitHub App connect (the API takes tokens), the Terminal and Preview tabs, comments on a line, "Ask the project", the Overview tab, the bench score, node standby and node events, QR pairing, the store-degraded banner, voice input, the offline message queue and Quick chat.
+From the locked boards, the web client does not have these yet: the GitHub App user token for a person ("via Ether"; a person connects a token), creating the GitHub App from Ether (the manifest flow), the Terminal and Preview tabs, comments on a line, "Ask the project", the Overview tab, the bench score, node standby and node events, QR pairing, the store-degraded banner, voice input, the offline message queue and Quick chat.
 
 ## Sign in on a new browser
 
 `ether claim` on a node makes a one-time owner code. If the deployment has an owner, the code signs that owner in. An invite (Settings → People) makes a member.
 
+## Connect a GitHub App
+
+Agents push and open PRs as the deployment's GitHub App. Make the app by hand on GitHub (Settings, Developer settings, GitHub Apps, New GitHub App; or the same under an organization):
+
+1. A name and a homepage URL (any). Turn off the webhook (Ether polls).
+2. Repository permissions: Contents read and write, Pull requests read and write, Checks read, Issues read, Metadata read.
+3. Create it, note its App ID, and generate a private key (a `.pem` file).
+4. Install the app on the account or organization, on the repositories that agents may use.
+5. In Ether: Settings, Git, Connect, GitHub, GitHub App. Enter the App ID, paste the key, and give either the installation ID (the number at the end of the installation's settings URL) or one repository where the app is installed.
+
+Ether checks the key and gets one installation token before it saves the connection. The key is a secret of the deployment; tokens never go into a sandbox.
+
+Azure DevOps build validation policies count as checks of a PR next to the statuses: Ether reads the PR's policy evaluations, so the token needs Code (read) for them.
+
 ## Needs from the owner
 
+- A GitHub App for the check on github.com (see above), and a repository with a CI check to fail and pass.
+- An Azure DevOps project with a build validation policy on the target branch, for the check on dev.azure.com.
 - A model credential for real runs: an API key (Anthropic, OpenAI or an OpenAI-compatible endpoint) added in Settings, or `pi auth login <provider>` on the node for a personal Pi login.
 
 Local first: the bucket and the referee are local folders by default. Azure Blob and S3-compatible stores are adapters (see "Bucket and referee"); a domain or Cloudflare come only when a slice needs them.

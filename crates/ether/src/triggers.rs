@@ -319,7 +319,7 @@ impl Source for GitHosts {
         since: u64,
     ) -> BoxFuture<'a, Result<Vec<HostEvent>, String>> {
         Box::pin(async move {
-            let (_, _, host) = git_conn(app, p.host, &p.acts_as)
+            let (_, _, host) = git_conn(app, p.host, &p.acts_as, Some(&p.repo))
                 .await
                 .map_err(|e| e.to_string())?;
             match host {
