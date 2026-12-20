@@ -14,6 +14,8 @@ path = "src/main.rs"
 clap.workspace = true
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
+ether-trust = { version = "0.1.0", path = "../ether-trust" }
+serde_json.workspace = true
 tokio.workspace = true
 
 [lints]
