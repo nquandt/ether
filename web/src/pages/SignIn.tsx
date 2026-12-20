@@ -1,9 +1,10 @@
-import { useState, type ReactNode } from 'react';
-import { useSearch } from '@tanstack/react-router';
+import { useEffect, useReducer, useState, type ReactNode } from 'react';
+import { useLocation, useSearch } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, call } from '../api/client';
-import { useOidc } from '../api/hooks';
+import { useOidc, useSetup } from '../api/hooks';
 import { useIsPhone } from '../lib/format';
+import { expiresText, pairLink, pairStep, qrPath, type Way } from '../lib/pairing';
 import { looksLikeCode, normalizeCode } from '../lib/settings';
 import { ErrorLine, Field } from '../ui/bits';
 
@@ -102,7 +103,7 @@ function ClaimForm({ code: initial }: { code?: string }) {
 
   return (
     <form className="form" onSubmit={submit} style={{ maxWidth: 420, paddingTop: 10 }}>
-      <Field label="Code" hint="From ether claim, ether setup or an invite. It works one time, for 10 minutes.">
+      <Field label="Code" hint="From ether claim on the node, or from an invite. It works one time, for 10 minutes.">
         <input
           className="inp mono"
           value={code}
@@ -121,7 +122,7 @@ function ClaimForm({ code: initial }: { code?: string }) {
       <ErrorLine error={looksLikeCode(norm) ? check.error : null} />
       {kind === 'owner_sign_in' && (
         <p className="muted" role="status" style={{ fontSize: 14 }}>
-          An owner code: it signs the owner of this Ether in on this browser.
+          A sign-in code for the owner: it signs the owner of this Ether in on this browser.
         </p>
       )}
       {newPerson && (
@@ -158,12 +159,11 @@ export function oidcStart(params: { code?: string; link?: boolean } = {}): strin
 
 /** "Sign in with <provider>" when the deployment has one, and the reason
  * when a sign-in there came back refused. */
-function OidcSignIn({ code }: { code?: string }) {
+function OidcSignIn({ code, noError }: { code?: string; noError?: boolean }) {
   const oidc = useOidc();
-  const error = new URLSearchParams(window.location.search).get('oidc_error');
   return (
     <>
-      {error && <p className="err">{error}</p>}
+      {!noError && <OidcError />}
       {oidc.data?.configured && (
         <div className="acts" style={{ paddingTop: 10 }}>
           <a className="f-btn pri lg" href={oidcStart({ code })}>
@@ -175,17 +175,172 @@ function OidcSignIn({ code }: { code?: string }) {
   );
 }
 
-/** `/claim?code=…`: the link that `ether setup` and `ether claim` print. */
+/** The page title, with a link to the other way on the right (the locked
+ * PairPhone board: "Type code" at the top). */
+function Title({ children, other }: { children: ReactNode; other?: ReactNode }) {
+  return (
+    <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
+      <h1 style={{ fontSize: 28, lineHeight: '34px', fontWeight: 700, letterSpacing: '-0.02em', flex: 1 }}>{children}</h1>
+      {other}
+    </div>
+  );
+}
+
+const lead = { fontSize: 15, lineHeight: '22px' } as const;
+
+/**
+ * The new device asks the node for a pairing request and shows its code and
+ * a QR code of the approval link (the locked PairPhone board). It waits for
+ * the answer with a long poll; an approval signs this browser in.
+ */
+function PairPanel() {
+  const qc = useQueryClient();
+  const [view, send] = useReducer(pairStep, { step: 'starting' });
+  const [round, setRound] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const start = useQuery({
+    queryKey: ['pair-start', round],
+    queryFn: () => call(api.POST('/pair')),
+    staleTime: Infinity,
+    gcTime: 10 * 60_000,
+    retry: false,
+  });
+  useEffect(() => {
+    if (start.data) send({ type: 'started', id: start.data.id, code: start.data.code, expires: start.data.expires });
+  }, [start.data]);
+  useEffect(() => {
+    if (start.error) send({ type: 'error', error: start.error });
+  }, [start.error]);
+
+  const waitingId = view.step === 'waiting' ? view.id : null;
+  // Wait for the answer: the node answers when the request changes, or
+  // after 25 s with "pending"; then ask again.
+  useEffect(() => {
+    if (!waitingId) return;
+    const stop = new AbortController();
+    void (async () => {
+      while (!stop.signal.aborted) {
+        try {
+          const st = await call(api.POST('/pair/status', { params: { query: { wait: 25 } }, signal: stop.signal }));
+          if (stop.signal.aborted) return;
+          send({ type: 'status', outcome: st.outcome, name: st.person?.name });
+          if (st.outcome !== 'pending') return;
+        } catch (e) {
+          if (!stop.signal.aborted) send({ type: 'error', error: e });
+          return;
+        }
+      }
+    })();
+    return () => stop.abort();
+  }, [waitingId]);
+  // The expiry line counts down, and ends the request on time.
+  useEffect(() => {
+    if (!waitingId) return;
+    const t = window.setInterval(() => {
+      const n = Date.now();
+      setNow(n);
+      send({ type: 'tick', now: n });
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [waitingId]);
+
+  const again = () => {
+    send({ type: 'restart' });
+    setRound(round + 1);
+  };
+
+  if (view.step === 'signed_in') {
+    return (
+      <div className="form" style={{ maxWidth: 420, paddingTop: 10 }}>
+        <p role="status" style={{ fontSize: 17, fontWeight: 600 }}>
+          Welcome back{view.name ? `, ${view.name}` : ''}.
+        </p>
+        <p className="muted" style={{ fontSize: 14 }}>
+          Your other device approved this one.
+        </p>
+        <div className="acts">
+          <a
+            className="f-btn pri lg"
+            href="/"
+            autoFocus
+            onClick={() => {
+              qc.clear();
+            }}
+          >
+            Continue
+          </a>
+        </div>
+      </div>
+    );
+  }
+  if (view.step === 'denied' || view.step === 'expired' || view.step === 'failed') {
+    const text =
+      view.step === 'denied'
+        ? 'The request was denied on the other device.'
+        : view.step === 'expired'
+          ? 'The code expired before anyone approved it.'
+          : null;
+    return (
+      <div className="form" style={{ maxWidth: 420, paddingTop: 10 }}>
+        {text && <p role="status">{text}</p>}
+        {view.step === 'failed' && <ErrorLine error={view.error} />}
+        <div className="acts">
+          <button className="f-btn pri lg" onClick={again}>
+            Show a new code
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (view.step === 'starting') {
+    return (
+      <p className="faint" role="status" style={{ fontSize: 13, paddingTop: 10 }}>
+        Asking the node for a code…
+      </p>
+    );
+  }
+  const link = pairLink(window.location.origin, view.id);
+  const qr = qrPath(link);
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, padding: '16px 0 8px' }}>
+      <a
+        href={link}
+        aria-label="QR code of the approval link"
+        style={{ background: '#fff', borderRadius: 18, padding: 18, width: 236, height: 236, display: 'block', flex: 'none' }}
+      >
+        <svg viewBox={`0 0 ${qr.size} ${qr.size}`} width="200" height="200" shapeRendering="crispEdges" aria-hidden="true">
+          <path d={qr.path} fill="#111214" />
+        </svg>
+      </a>
+      <p className="mono" aria-label={`Code ${view.code.split('').join(' ')}`} style={{ fontSize: 26, letterSpacing: '0.16em', fontWeight: 500, paddingTop: 6 }}>
+        {view.code}
+      </p>
+      <p className="faint" role="timer" style={{ fontSize: 13 }}>
+        {expiresText(view.expires, now)}
+      </p>
+    </div>
+  );
+}
+
+/** Why a sign-in at the OIDC provider came back refused. */
+function OidcError() {
+  const error = new URLSearchParams(window.location.search).get('oidc_error');
+  return error ? <p className="err">{error}</p> : null;
+}
+
+/** `/claim?code=…` and `/sign-in?code=…`: the links that `ether setup`,
+ * `ether claim` and invites print. Before anyone claimed Ether it is the
+ * claim page; after, the sign-in page with the code. */
 export function Claim() {
-  const { code } = useSearch({ from: '/claim' });
+  const { code } = useSearch({ strict: false }) as { code?: string };
+  const setup = useSetup();
+  if (setup.data?.claimed) return <SignIn way="code" code={code} />;
+  if (!setup.data && !setup.error) return <div className="o f-desk t-dark" />;
   return (
     <Bare>
-      <p className="faint" style={{ fontSize: 13 }}>
-        Sign in
-      </p>
-      <h1 style={{ fontSize: 28, lineHeight: '34px', fontWeight: 700, letterSpacing: '-0.02em' }}>Claim Ether</h1>
-      <p className="muted" style={{ fontSize: 15, lineHeight: '22px' }}>
-        The first person who claims Ether is its owner. A code from an invite makes you a member.
+      <Title>Claim Ether</Title>
+      <p className="muted" style={lead}>
+        The first person who claims Ether is its owner. Use the code that ether setup printed on the node.
       </p>
       <OidcSignIn code={code} />
       <ClaimForm code={code} />
@@ -193,20 +348,78 @@ export function Claim() {
   );
 }
 
-export function SignIn({ unclaimed }: { unclaimed?: boolean }) {
+/**
+ * The sign-in page. Before anyone claimed Ether: run ether setup. After: two
+ * ways, "Approve from a signed-in device" (the default: a QR code and a code
+ * to compare) and "Enter a code" (from ether claim on the node, or an
+ * invite). Sign-in with the OIDC provider, if set, is on both.
+ */
+export function SignIn({ unclaimed, approving, way: initial, code }: { unclaimed?: boolean; approving?: boolean; way?: Way; code?: string }) {
+  // A device that opened another device's approval link does not ask to be
+  // approved itself.
+  const [way, setWay] = useState<Way>(initial ?? (approving ? 'code' : 'approve'));
+  const path = useLocation().pathname;
+  if (unclaimed) {
+    return (
+      <Bare>
+        <Title>Claim Ether</Title>
+        <p className="muted" style={lead}>
+          Nobody has claimed this Ether yet. On the node, run ether setup. It prints a link and a one-time code.
+        </p>
+        <div className="code" style={{ alignSelf: 'flex-start', margin: '6px 0' }}>
+          ether setup
+        </div>
+        <ClaimForm />
+      </Bare>
+    );
+  }
+  const switchTo = (w: Way) => {
+    // Leaving the waiting request: it goes, so nobody is asked about it.
+    if (w === 'code') void api.DELETE('/pair').catch(() => undefined);
+    setWay(w);
+  };
+  const other =
+    way === 'approve' ? (
+      <button type="button" className="f-btn" onClick={() => switchTo('code')}>
+        Enter a code
+      </button>
+    ) : (
+      <button type="button" className="f-btn" onClick={() => switchTo('approve')}>
+        Approve from a device
+      </button>
+    );
   return (
     <Bare>
-      <h1 style={{ fontSize: 28, lineHeight: '34px', fontWeight: 700, letterSpacing: '-0.02em' }}>Sign in to Ether</h1>
-      <p className="muted" style={{ fontSize: 15, lineHeight: '22px' }}>
-        {unclaimed
-          ? 'Nobody has claimed this Ether yet. On the node, run ether setup. It prints a link and a one-time code.'
-          : 'On the node, run ether claim. It prints a one-time code. Paste it here. An owner can also invite you from Settings.'}
-      </p>
-      <div className="code" style={{ alignSelf: 'flex-start', margin: '6px 0' }}>
-        {unclaimed ? 'ether setup' : 'ether claim'}
-      </div>
-      <OidcSignIn />
-      <ClaimForm />
+      <Title other={other}>Sign in to Ether</Title>
+      {approving && (
+        <p className="banner warn" role="status" style={{ margin: '4px 0' }}>
+          This link approves a new device. Sign in on this device first, then open the link again.
+        </p>
+      )}
+      <OidcError />
+      {way === 'approve' ? (
+        <>
+          <p className="faint" style={{ fontSize: 13 }}>
+            Approve from a signed-in device
+          </p>
+          <p className="muted" style={lead}>
+            On a device where you are signed in to Ether, approve this one: answer the prompt there, or scan this QR code with it. Approve only if
+            both devices show the same code.
+          </p>
+          <PairPanel key={path} />
+        </>
+      ) : (
+        <>
+          <p className="faint" style={{ fontSize: 13 }}>
+            Enter a code
+          </p>
+          <p className="muted" style={lead}>
+            On the node, ether claim prints a sign-in code for the owner. An owner can also invite you from Settings, People.
+          </p>
+          <ClaimForm code={code} />
+        </>
+      )}
+      <OidcSignIn noError />
     </Bare>
   );
 }

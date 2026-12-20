@@ -24,7 +24,8 @@ pub enum LocalRequest {
     Join(String),
     /// A removal entry from the owner.
     Remove(String),
-    /// A one-time code to claim the deployment (first owner) or to join it.
+    /// A one-time owner code: it claims a new deployment (the first owner),
+    /// or signs the owner in on a new device.
     Claim,
 }
 
@@ -32,9 +33,19 @@ pub enum LocalRequest {
 pub enum LocalResponse {
     Status(Status),
     Ticket(String),
-    Joined { through: String },
-    Removed { new: usize },
-    Claim { code: String, link: String },
+    Joined {
+        through: String,
+    },
+    Removed {
+        new: usize,
+    },
+    Claim {
+        code: String,
+        link: String,
+        /// The deployment has an owner: the code is a sign-in code.
+        #[serde(default)]
+        sign_in: bool,
+    },
     Error(String),
 }
 

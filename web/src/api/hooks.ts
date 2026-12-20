@@ -23,6 +23,8 @@ export const keys = {
   nodes: ['nodes'] as const,
   people: ['people'] as const,
   oidc: ['oidc'] as const,
+  devices: ['devices'] as const,
+  pairings: ['pairings'] as const,
   schedules: (id: string) => ['schedules', id] as const,
   triggers: (id: string) => ['triggers', id] as const,
 };
@@ -51,6 +53,10 @@ export const usePiLogins = () => useQuery({ queryKey: keys.piLogins, queryFn: ()
 export const useWork = () => useQuery({ queryKey: keys.work, queryFn: () => call(api.GET('/work')) });
 export const useNodes = () => useQuery({ queryKey: keys.nodes, queryFn: () => call(api.GET('/nodes')) });
 export const usePeople = () => useQuery({ queryKey: keys.people, queryFn: () => call(api.GET('/people')) });
+/** The signed-in person's own devices (sessions). */
+export const useDevices = () => useQuery({ queryKey: keys.devices, queryFn: () => call(api.GET('/me/devices')) });
+/** New devices that wait for a signed-in person to approve them. */
+export const usePairings = () => useQuery({ queryKey: keys.pairings, queryFn: () => call(api.GET('/pairings')) });
 /** The OIDC sign-in provider; anyone may read it. */
 export const useOidc = () => useQuery({ queryKey: keys.oidc, queryFn: () => call(api.GET('/oidc')) });
 

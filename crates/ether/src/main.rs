@@ -135,8 +135,10 @@ enum Cmd {
     Remove { entry: String },
     /// Print the node ID (makes the key if needed).
     Id,
-    /// Print a one-time code and link: the first person to use it on a new
-    /// deployment becomes its owner; later codes invite people.
+    /// Print a one-time owner code and link. On a new deployment the first
+    /// person to use it claims Ether and becomes its owner; after that it is
+    /// a sign-in code for the owner, the recovery path when no signed-in
+    /// device can approve a new one.
     Claim,
     /// One node on this computer for a try-out: set up, sign and run, with
     /// the owner key and the referee in the data folder.
@@ -425,10 +427,28 @@ fn answer(resp: LocalResponse) -> Res {
         LocalResponse::Joined { through } => println!("joined through {through}"),
         LocalResponse::Removed { new } => println!("{new} new removal entries"),
         LocalResponse::Status(s) => println!("{s:?}"),
-        LocalResponse::Claim { code, link } => {
+        LocalResponse::Claim {
+            code,
+            link,
+            sign_in: false,
+        } => {
+            println!("Claim this Ether. The first person who claims it is the owner.");
             println!("Code: {code}");
             println!("Open: {link}");
             println!("The code works one time, for 10 minutes.");
+        }
+        LocalResponse::Claim {
+            code,
+            link,
+            sign_in: true,
+        } => {
+            println!("Sign-in code for the owner: {code}");
+            println!("Open: {link}");
+            println!("Or on the sign-in page choose \"Enter a code\".");
+            println!("The code works one time, for 10 minutes.");
+            println!(
+                "A device where you are signed in can also approve a new one: open Ether on the new device."
+            );
         }
         LocalResponse::Error(e) => return Err(e.into()),
     }

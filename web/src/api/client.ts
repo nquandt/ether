@@ -31,6 +31,10 @@ export type MissedRun = S['MissedRun'];
 export type LateEvent = S['LateEvent'];
 export type EventKind = S['EventKind'];
 export type OidcInfo = S['OidcInfo'];
+export type Device = S['Device'];
+export type PairRequest = S['PairRequest'];
+export type PairStart = S['PairStart'];
+export type PairStatus = S['PairStatus'];
 
 export const api = createClient<paths>({ baseUrl: '/api/v1', credentials: 'same-origin' });
 

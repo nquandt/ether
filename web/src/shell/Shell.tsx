@@ -5,6 +5,7 @@ import { api } from '../api/client';
 import { needsYou, useAgents, useInbox, useNodes, useProjects, useThreads } from '../api/hooks';
 import { initials, letter } from '../lib/format';
 import { banner, copyTime, useReach } from '../lib/reach';
+import { PairBanners } from '../ui/pairing';
 import { AgentIc, Gear, InboxIc, NodeIc, Plus, ThreadsIc, WorkIc } from '../ui/icons';
 import { spaceName, useCtx } from './me';
 
@@ -123,6 +124,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
       </aside>
       <div className="f-panel" style={{ flexDirection: 'column' }}>
         {offline && <OfflineBanner />}
+        <PairBanners />
         <div style={{ flex: 1, minHeight: 0, display: 'flex', position: 'relative' }}>{children}</div>
       </div>
     </div>
@@ -239,6 +241,7 @@ export function PhoneShell({
   return (
     <div className={'o ph-app t-dark' + (tabs ? '' : ' no-tabs')}>
       {offline && <OfflineBanner />}
+      <PairBanners />
       <div className="ph-main">{children}</div>
       {tabs && (
         <nav className="c-tabbar">

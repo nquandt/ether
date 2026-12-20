@@ -2,19 +2,20 @@ import { useEffect, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '../api/client';
-import { useMe } from '../api/hooks';
+import { keys, useMe } from '../api/hooks';
 import { useIsPhone } from '../lib/format';
 import { outbox } from '../lib/outbox';
 import { useReach } from '../lib/reach';
 import { Claim, SignIn } from '../pages/SignIn';
 import { Who } from '../pages/Who';
 import { Paused } from '../pages/Paused';
+import { pairIdOf } from '../lib/pairing';
 import { MeContext } from './me';
 import { DesktopShell, PhoneShell } from './Shell';
 
 export function Root() {
   const loc = useLocation();
-  if (loc.pathname === '/claim') return <Claim />;
+  if (loc.pathname === '/claim' || loc.pathname === '/sign-in') return <Claim />;
   return <Gate />;
 }
 
@@ -35,7 +36,9 @@ function Gate() {
   }, [signedIn, dep, person]);
 
   if (me.error instanceof ApiError && (me.error.status === 401 || me.error.status === 404)) {
-    return <SignIn unclaimed={me.error.status === 404} />;
+    // The QR link of a new device opened on a device that is not signed in.
+    const approving = pairIdOf(window.location.pathname) !== null;
+    return <SignIn unclaimed={me.error.status === 404} approving={approving} />;
   }
   if (!me.data) {
     if (offline) return <Paused bare />;
@@ -71,6 +74,8 @@ function useEvents(on: boolean) {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => qc.invalidateQueries(), 150);
     });
+    // A new device waits for approval, or a request ended.
+    es.addEventListener('pairing', () => void qc.invalidateQueries({ queryKey: keys.pairings }));
     es.addEventListener('open', () => qc.invalidateQueries());
     return () => {
       window.clearTimeout(timer);

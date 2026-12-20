@@ -30,6 +30,16 @@ pub struct App {
     pub git_hosts: crate::config::GitHosts,
     /// GitHub Copilot logins: sign-ins in progress and Copilot tokens.
     pub copilot: crate::copilot::Copilot,
+    /// The clock of sessions and pairing requests (ms since 1970). Tests set
+    /// it with [`App::set_clock`].
+    pub clock: std::sync::Mutex<Clock>,
+}
+
+pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// The wall clock, for [`App::clock`].
+pub fn wall_clock() -> std::sync::Mutex<Clock> {
+    std::sync::Mutex::new(Arc::new(now_ms))
 }
 
 /// Milliseconds since 1970. App objects use it for times.
@@ -70,10 +80,41 @@ pub fn new_code() -> String {
     format!("{}-{}", &s[..4], &s[4..])
 }
 
+/// A short code to compare on two screens: 6 characters from the same
+/// alphabet, `K7F-29Q`. It is not a secret.
+pub fn new_pair_code() -> String {
+    const A: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut b = [0u8; 6];
+    getrandom::fill(&mut b).expect("the OS random source works");
+    let s: String = b
+        .iter()
+        .map(|x| A[(*x as usize) % A.len()] as char)
+        .collect();
+    format!("{}-{}", &s[..3], &s[3..])
+}
+
 pub const CLAIM_LIFE_MS: u64 = 10 * 60 * 1000;
+/// A session expires this long after its last use.
 pub const SESSION_LIFE_MS: u64 = 30 * 24 * 3600 * 1000;
+/// A session in use is renewed at most once in this time.
+pub const SESSION_RENEW_MS: u64 = 24 * 3600 * 1000;
+/// A pairing request waits this long for an approval.
+pub const PAIR_LIFE_MS: u64 = 10 * 60 * 1000;
+/// At most this many pairing requests wait at one time in a deployment.
+pub const PAIR_OPEN_MAX: usize = 20;
 
 impl App {
+    /// Now, in ms, on the app clock.
+    pub fn now(&self) -> u64 {
+        let f = self.clock.lock().expect("the clock lock").clone();
+        f()
+    }
+
+    /// Sets the clock of sessions and pairing requests. For tests.
+    pub fn set_clock(&self, f: impl Fn() -> u64 + Send + Sync + 'static) {
+        *self.clock.lock().expect("the clock lock") = Arc::new(f);
+    }
+
     pub async fn deployment(&self) -> Res<Option<Deployment>> {
         self.spaces
             .get::<Deployment>(DEPLOYMENT, "deployment")
@@ -81,6 +122,8 @@ impl App {
     }
 
     /// Makes a one-time code: an owner code (from the machine) or an invite.
+    /// Before anyone claimed the deployment the link opens the claim page;
+    /// after, the sign-in page.
     pub async fn new_claim(&self, owner: bool) -> Res<(String, String)> {
         let code = new_code();
         let claim = Claim {
@@ -90,7 +133,12 @@ impl App {
             owner,
         };
         self.spaces.insert(DEPLOYMENT, &claim).await?;
-        let link = format!("{}/claim?code={code}", self.base_url);
+        let page = if self.deployment().await?.is_some() {
+            "sign-in"
+        } else {
+            "claim"
+        };
+        let link = format!("{}/{page}?code={code}", self.base_url);
         Ok((code, link))
     }
 
@@ -169,4 +217,116 @@ impl App {
 
 pub fn refused(why: impl Into<String>) -> SpaceError {
     SpaceError::Refused(why.into())
+}
+
+/// A short name of a device from its user agent: "Chrome on Windows",
+/// "Safari on iPhone". Unknown parts fall back to "A browser" and "a
+/// device"; a client that is not a browser keeps its first word.
+pub fn device_label(ua: &str) -> String {
+    let has = |s: &str| ua.contains(s);
+    let os = if has("iPhone") {
+        "iPhone"
+    } else if has("iPad") {
+        "iPad"
+    } else if has("Android") {
+        "Android"
+    } else if has("Windows") {
+        "Windows"
+    } else if has("CrOS") {
+        "ChromeOS"
+    } else if has("Mac OS X") || has("Macintosh") {
+        "Mac"
+    } else if has("Linux") {
+        "Linux"
+    } else {
+        ""
+    };
+    // The order matters: Edge and Opera also say Chrome, Chrome also says
+    // Safari, and browsers on iOS say Safari with their own token.
+    let browser = if has("Edg/") || has("EdgiOS") || has("EdgA/") {
+        "Edge"
+    } else if has("OPR/") || has("OPiOS") {
+        "Opera"
+    } else if has("Firefox/") || has("FxiOS") {
+        "Firefox"
+    } else if has("SamsungBrowser") {
+        "Samsung Internet"
+    } else if has("Chrome/") || has("CriOS") {
+        "Chrome"
+    } else if has("Safari/") {
+        "Safari"
+    } else {
+        ""
+    };
+    match (browser, os) {
+        ("", "") => {
+            let first = ua.split(['/', ' ']).next().unwrap_or("").trim();
+            if first.is_empty() || first == "Mozilla" {
+                "A browser".into()
+            } else {
+                first.chars().take(40).collect()
+            }
+        }
+        ("", os) => format!("A browser on {os}"),
+        (b, "") => b.into(),
+        (b, os) => format!("{b} on {os}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_labels() {
+        let cases = [
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+                "Chrome on Windows",
+            ),
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0",
+                "Edge on Windows",
+            ),
+            (
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+                "Safari on iPhone",
+            ),
+            (
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/140.0 Mobile/15E148 Safari/604.1",
+                "Chrome on iPhone",
+            ),
+            (
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+                "Safari on Mac",
+            ),
+            (
+                "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+                "Firefox on Linux",
+            ),
+            (
+                "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36",
+                "Chrome on Android",
+            ),
+            ("curl/8.9.1", "curl"),
+            ("", "A browser"),
+        ];
+        for (ua, want) in cases {
+            assert_eq!(device_label(ua), want, "{ua}");
+        }
+    }
+
+    #[test]
+    fn pair_codes_have_the_short_shape() {
+        for _ in 0..50 {
+            let c = new_pair_code();
+            assert_eq!(c.len(), 7);
+            assert_eq!(&c[3..4], "-");
+            assert!(
+                c.chars()
+                    .filter(|x| *x != '-')
+                    .all(|x| "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains(x))
+            );
+        }
+    }
 }

@@ -462,11 +462,11 @@
         "tags": [
           "events"
         ],
-        "summary": "Server-sent events: one `change` event when a space that the person sees\nchanges. The client then fetches again.",
+        "summary": "Server-sent events: one `change` event when a space that the person sees\nchanges. The client then fetches again. A `pairing` event says that the\npairing requests changed (see `GET /pairings`).",
         "operationId": "events",
         "responses": {
           "200": {
-            "description": "text/event-stream of `change` events",
+            "description": "text/event-stream of `change` and `pairing` events",
             "content": {
               "application/json": {
                 "schema": {
@@ -697,6 +697,137 @@
         }
       }
     },
+    "/me/devices": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "The devices where the signed-in person is signed in, newest first. Only\nthe person's own: an owner too never sees another person's devices.",
+        "operationId": "devices",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Device"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/me/devices/sign-out-others": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Signs the person out on every device but this one.",
+        "operationId": "sign_out_others",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/me/devices/{id}": {
+      "delete": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Signs one of the person's own devices out. This device too: then the\ncookie goes.",
+        "operationId": "sign_out_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Names one of the person's own devices.",
+        "operationId": "name_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DevicePatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/nodes": {
       "get": {
         "tags": [
@@ -861,6 +992,205 @@
         "responses": {
           "303": {
             "description": "To the provider, or back with `oidc_error`"
+          }
+        }
+      }
+    },
+    "/pair": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "A new device asks to be signed in by a signed-in one. It gets a short\ncode and the request ID for the QR link; its secret goes into an\nHttpOnly cookie. A new request from the same browser replaces the old\none. At most 20 requests wait at one time (429 after that).",
+        "operationId": "pair_start",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairStart"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "The new device stops waiting: its request goes.",
+        "operationId": "pair_cancel",
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/pair/status": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "The new device asks how its request is. When it is approved, this answer\nsigns the browser in (the session cookie) and uses the request. Only the\nbrowser with the request's secret cookie gets the session. With `wait`,\nthe node answers when the request changes, or after `wait` seconds.",
+        "operationId": "pair_status",
+        "parameters": [
+          {
+            "name": "wait",
+            "in": "query",
+            "description": "Wait up to this many seconds (at most 25) for an answer. 0 answers\nat once.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pairings": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "The pairing requests that wait for an answer, newest first. Every\nsigned-in person sees them: approval signs the device in as the approver.",
+        "operationId": "pairings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PairRequest"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pairings/{id}": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "One pairing request: the page that the QR link opens.",
+        "operationId": "get_pairing",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairRequest"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Approves or denies a pairing request. Approval signs the new device in\nas the signed-in person, and nobody else: the body names no person.",
+        "operationId": "answer_pairing",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairRequest"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -1885,7 +2215,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "`refused`, `unavailable`, `not_found`, `unauthorized` or `forbidden`."
+            "description": "`refused`, `unavailable`, `not_found`, `unauthorized`, `forbidden` or\n`too_many`."
           },
           "message": {
             "type": "string"
@@ -2222,6 +2552,67 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "Device": {
+        "type": "object",
+        "description": "A device where the person is signed in: one session. The ID is not the\ncookie: it cannot sign anyone in.",
+        "required": [
+          "id",
+          "label",
+          "created",
+          "last_used",
+          "expires",
+          "this_device"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "expires": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The session ends then, unless the device is used before.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string",
+            "description": "From the user agent at sign-in: \"Chrome on Windows\"."
+          },
+          "last_used": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The last renewal: the device was used then or within a day after.",
+            "minimum": 0
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A name that the person gave it."
+          },
+          "this_device": {
+            "type": "boolean",
+            "description": "The device of this request."
+          }
+        }
+      },
+      "DevicePatch": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "A name for the device; empty removes it."
           }
         }
       },
@@ -3258,6 +3649,136 @@
           }
         }
       },
+      "PairAnswer": {
+        "type": "object",
+        "required": [
+          "approve",
+          "code"
+        ],
+        "properties": {
+          "approve": {
+            "type": "boolean"
+          },
+          "code": {
+            "type": "string",
+            "description": "The code that the approver saw: it must be the request's code."
+          }
+        }
+      },
+      "PairOutcome": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "signed_in",
+          "denied",
+          "expired"
+        ]
+      },
+      "PairRequest": {
+        "type": "object",
+        "description": "A pairing request as signed-in people see it: never its secret.",
+        "required": [
+          "id",
+          "code",
+          "label",
+          "created",
+          "expires",
+          "state",
+          "expired",
+          "approved_by_you"
+        ],
+        "properties": {
+          "approved_by_you": {
+            "type": "boolean",
+            "description": "The signed-in person approved it."
+          },
+          "code": {
+            "type": "string"
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "expired": {
+            "type": "boolean",
+            "description": "It expired before anyone answered."
+          },
+          "expires": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PairState"
+          }
+        }
+      },
+      "PairStart": {
+        "type": "object",
+        "required": [
+          "id",
+          "code",
+          "label",
+          "expires"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The code to compare on both devices, `K7F-29Q`."
+          },
+          "expires": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "The request ID, for the approval link `/pair/<id>`."
+          },
+          "label": {
+            "type": "string",
+            "description": "This device, as approvers see it."
+          }
+        }
+      },
+      "PairState": {
+        "type": "string",
+        "description": "The state of a device pairing request.",
+        "enum": [
+          "pending",
+          "approved",
+          "denied"
+        ]
+      },
+      "PairStatus": {
+        "type": "object",
+        "required": [
+          "outcome"
+        ],
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/PairOutcome"
+          },
+          "person": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Person",
+                "description": "The person this browser is now signed in as."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "Person": {
         "type": "object",
         "required": [
@@ -3873,6 +4394,19 @@
           "expired",
           "cancelled"
         ]
+      },
+      "SignedOut": {
+        "type": "object",
+        "required": [
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "description": "How many devices were signed out.",
+            "minimum": 0
+          }
+        }
       },
       "Step": {
         "type": "object",
