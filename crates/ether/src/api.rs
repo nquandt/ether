@@ -837,6 +837,11 @@ async fn backends(State(app): S, _me: Me) -> R<Vec<Backend>> {
 #[utoipa::path(post, path = "/backends", tag = "models", request_body = NewBackend,
     responses((status = 200, body = Backend), (status = 400, body = ApiError)))]
 async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<Backend> {
+    if b.kind == BackendKind::GithubCopilot {
+        return Err(bad(
+            "sign in with GitHub Copilot instead (POST /copilot/sign-in)",
+        ));
+    }
     if b.kind != BackendKind::PiLogin && !p.owner {
         return Err(forbidden("only an owner can add a shared model"));
     }
@@ -874,7 +879,8 @@ async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<B
         },
         default_model: b.default_model,
         provider: b.provider,
-        person: (b.kind == BackendKind::PiLogin).then(|| p.id.clone()),
+        person: b.kind.is_personal().then(|| p.id.clone()),
+        account: None,
         has_secret: secret.is_some(),
         created: now_ms(),
     };
@@ -889,20 +895,138 @@ async fn delete_backend(
     Me(p): Me,
     Path(id): Path<String>,
 ) -> Result<StatusCode, Fail> {
-    if !p.owner {
+    let be = app.spaces.get::<Backend>(DEPLOYMENT, &id).await?;
+    let mine = be
+        .as_ref()
+        .is_some_and(|b| b.person.as_deref() == Some(p.id.as_str()));
+    if !p.owner && !mine {
         return Err(forbidden("only an owner can remove a model"));
     }
+    remove_backend(&app, &id).await?;
+    if let Some(person) = be.and_then(|b| b.person) {
+        app.copilot.forget(&person);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Deletes a backend and its secret.
+async fn remove_backend(app: &App, id: &str) -> Result<(), Fail> {
     for kind in ["backend", "secret"] {
         app.spaces
             .write(
                 DEPLOYMENT,
                 crate::model::Cmd::Delete {
                     kind: kind.into(),
-                    id: id.clone(),
+                    id: id.into(),
                 },
             )
             .await?;
     }
+    Ok(())
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct BackendPatch {
+    /// The default model; one of the backend's models.
+    pub default_model: Option<String>,
+}
+
+/// Changes a backend: its default model. An owner, or the person of a
+/// personal login.
+#[utoipa::path(patch, path = "/backends/{id}", tag = "models", params(("id" = String, Path)),
+    request_body = BackendPatch,
+    responses((status = 200, body = Backend), (status = 400, body = ApiError)))]
+async fn patch_backend(
+    State(app): S,
+    Me(p): Me,
+    Path(id): Path<String>,
+    Json(b): Json<BackendPatch>,
+) -> R<Backend> {
+    let mut be = app
+        .spaces
+        .get::<Backend>(DEPLOYMENT, &id)
+        .await?
+        .ok_or_else(|| not_found("model"))?;
+    if !p.owner && be.person.as_deref() != Some(p.id.as_str()) {
+        return Err(forbidden("only an owner can change a model"));
+    }
+    if let Some(m) = b.default_model {
+        if !be.models.contains(&m) {
+            return Err(bad(format!("{m} is not one of the models of {}", be.name)));
+        }
+        be.default_model = m;
+    }
+    app.spaces.put(DEPLOYMENT, &be).await?;
+    Ok(Json(be))
+}
+
+// ---- GitHub Copilot sign-in ----
+
+/// The code of a new device sign-in.
+#[derive(Serialize, ToSchema)]
+pub struct DeviceSignIn {
+    /// The code that the person enters on GitHub.
+    pub user_code: String,
+    /// Where the person enters the code.
+    pub verification_uri: String,
+    /// Seconds that the code lives.
+    pub expires_in: u64,
+    /// Seconds between two polls of GitHub.
+    pub interval: u64,
+}
+
+/// Starts a GitHub device sign-in for the signed-in person's Copilot
+/// subscription. The node polls GitHub; follow it with
+/// `GET /copilot/sign-in`. The login serves only this person's own runs.
+#[utoipa::path(post, path = "/copilot/sign-in", tag = "models",
+    responses((status = 200, body = DeviceSignIn), (status = 502, body = ApiError)))]
+async fn copilot_sign_in(State(app): S, Me(p): Me) -> R<DeviceSignIn> {
+    let s = crate::copilot::start_sign_in(&app, &p.id)
+        .await
+        .map_err(|e| Fail::new(StatusCode::BAD_GATEWAY, "unavailable", e))?;
+    Ok(Json(DeviceSignIn {
+        user_code: s.user_code,
+        verification_uri: s.verification_uri,
+        expires_in: s.expires_in,
+        interval: s.interval,
+    }))
+}
+
+/// The signed-in person's device sign-in on this node.
+#[utoipa::path(get, path = "/copilot/sign-in", tag = "models",
+    responses((status = 200, body = crate::copilot::CopilotSignIn), (status = 404, body = ApiError)))]
+async fn copilot_status(State(app): S, Me(p): Me) -> R<crate::copilot::CopilotSignIn> {
+    app.copilot
+        .status(&p.id)
+        .map(Json)
+        .ok_or_else(|| not_found("sign-in"))
+}
+
+/// Stops the signed-in person's device sign-in.
+#[utoipa::path(delete, path = "/copilot/sign-in", tag = "models", responses((status = 204)))]
+async fn copilot_cancel(State(app): S, Me(p): Me) -> StatusCode {
+    app.copilot.cancel(&p.id);
+    StatusCode::NO_CONTENT
+}
+
+/// Signs the person out of GitHub Copilot: removes their `github_copilot`
+/// backend and its GitHub token.
+#[utoipa::path(delete, path = "/copilot", tag = "models", responses((status = 204)))]
+async fn copilot_sign_out(State(app): S, Me(p): Me) -> Result<StatusCode, Fail> {
+    app.copilot.cancel(&p.id);
+    let mine: Vec<Backend> = app
+        .spaces
+        .list::<Backend>(DEPLOYMENT, None)
+        .await?
+        .into_iter()
+        .filter(|b| {
+            b.kind == BackendKind::GithubCopilot && b.person.as_deref() == Some(p.id.as_str())
+        })
+        .collect();
+    for b in mine {
+        remove_backend(&app, &b.id).await?;
+    }
+    app.copilot.forget(&p.id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1307,7 +1431,7 @@ async fn add_agent(State(app): S, Me(p): Me, Json(b): Json<NewAgent>) -> R<Agent
         .get::<Backend>(DEPLOYMENT, &b.backend)
         .await?
         .ok_or_else(|| not_found("model"))?;
-    if be.kind == BackendKind::PiLogin {
+    if be.kind.is_personal() {
         return Err(bad(
             "a personal login is for its person only: give the agent an API key or an endpoint",
         ));
@@ -1366,6 +1490,16 @@ async fn patch_agent(
         a.model = x;
     }
     if let Some(x) = b.backend {
+        let be = app
+            .spaces
+            .get::<Backend>(DEPLOYMENT, &x)
+            .await?
+            .ok_or_else(|| not_found("model"))?;
+        if be.kind.is_personal() {
+            return Err(bad(
+                "a personal login is for its person only: give the agent an API key or an endpoint",
+            ));
+        }
         a.backend = x;
     }
     if let Some(x) = b.projects {
@@ -2253,7 +2387,9 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(oidc_start))
         .routes(routes!(oidc_callback))
         .routes(routes!(backends, add_backend))
-        .routes(routes!(delete_backend))
+        .routes(routes!(delete_backend, patch_backend))
+        .routes(routes!(copilot_sign_in, copilot_status, copilot_cancel))
+        .routes(routes!(copilot_sign_out))
         .routes(routes!(pi_logins))
         .routes(routes!(git_conns, add_git))
         .routes(routes!(delete_git))

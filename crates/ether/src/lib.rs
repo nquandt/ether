@@ -5,6 +5,7 @@ pub mod ado;
 pub mod api;
 pub mod app;
 pub mod config;
+pub mod copilot;
 pub mod gateway;
 pub mod github;
 pub mod github_app;
@@ -19,7 +20,7 @@ pub mod spaces;
 pub mod triggers;
 pub mod types;
 
-pub use config::{GitHosts, NetworkKind, NodeConfig, default_data_dir, secure_dir};
+pub use config::{CopilotHosts, GitHosts, NetworkKind, NodeConfig, default_data_dir, secure_dir};
 pub use local::{LeaseStatus, LocalRequest, LocalResponse, PeerStatus, Status};
 pub use node::Node;
 

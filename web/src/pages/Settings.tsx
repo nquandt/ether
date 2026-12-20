@@ -7,7 +7,7 @@ import { useCtx } from '../shell/me';
 import { PhoneTop, useSignOut } from '../shell/Shell';
 import { oidcStart } from './SignIn';
 import { ErrorLine, Field, Seg } from '../ui/bits';
-import { GitForm, kindName, ModelForm } from '../ui/forms';
+import { CopilotLogin, GitForm, kindName, ModelForm } from '../ui/forms';
 import { Copy, Plus } from '../ui/icons';
 
 function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
@@ -53,6 +53,7 @@ export function SettingsPage() {
             <span className="t">{b.name}</span>
             <span className="d">
               {kindName(b.kind)} · {b.models.join(', ')}
+              {b.account ? ` · ${b.account}` : ''}
               {b.person ? ' · only for its person' : ''}
             </span>
             {(owner || b.person === me.person.id) && (
@@ -63,6 +64,7 @@ export function SettingsPage() {
           </div>
         ))}
         <ErrorLine error={delBackend.error} />
+        <CopilotLogin />
       </Section>
 
       <Section

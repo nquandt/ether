@@ -86,7 +86,11 @@ export interface paths {
         delete: operations["delete_backend"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Changes a backend: its default model. An owner, or the person of a
+         *     personal login.
+         */
+        patch: operations["patch_backend"];
         trace?: never;
     };
     "/claim": {
@@ -104,6 +108,49 @@ export interface paths {
          */
         post: operations["claim"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/copilot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Signs the person out of GitHub Copilot: removes their `github_copilot`
+         *     backend and its GitHub token.
+         */
+        delete: operations["copilot_sign_out"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/copilot/sign-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The signed-in person's device sign-in on this node. */
+        get: operations["copilot_status"];
+        put?: never;
+        /**
+         * Starts a GitHub device sign-in for the signed-in person's Copilot
+         *     subscription. The node polls GitHub; follow it with
+         *     `GET /copilot/sign-in`. The login serves only this person's own runs.
+         */
+        post: operations["copilot_sign_in"];
+        /** Stops the signed-in person's device sign-in. */
+        delete: operations["copilot_cancel"];
         options?: never;
         head?: never;
         patch?: never;
@@ -730,6 +777,8 @@ export interface components {
         AuthorKind: "person" | "agent" | "system";
         /** @description A model backend of the inference layer. */
         Backend: {
+            /** @description For `github_copilot`: the GitHub login that signed in. */
+            account?: string | null;
             base_url?: string | null;
             /** Format: int64 */
             created: number;
@@ -739,13 +788,20 @@ export interface components {
             kind: components["schemas"]["BackendKind"];
             models: string[];
             name: string;
-            /** @description For `pi_login`: the person who owns the login. */
+            /**
+             * @description For a personal login (`pi_login`, `github_copilot`): the person who
+             *     owns it.
+             */
             person?: string | null;
             /** @description For `pi_login`: the Pi provider name (for example `anthropic`). */
             provider?: string | null;
         };
         /** @enum {string} */
-        BackendKind: "anthropic" | "openai" | "openai_compatible" | "pi_login" | "echo";
+        BackendKind: "anthropic" | "openai" | "openai_compatible" | "pi_login" | "github_copilot" | "echo";
+        BackendPatch: {
+            /** @description The default model; one of the backend's models. */
+            default_model?: string | null;
+        };
         Change: {
             /** Format: int64 */
             seq: number;
@@ -765,6 +821,35 @@ export interface components {
             email?: string | null;
             name: string;
         };
+        /** @description A device sign-in to GitHub Copilot. The device code stays on the node. */
+        CopilotSignIn: {
+            /** @description The person's `github_copilot` backend, once signed in. */
+            backend?: string | null;
+            error?: string | null;
+            /**
+             * Format: int64
+             * @description When the code expires (ms since 1970).
+             */
+            expires_at: number;
+            /**
+             * Format: int64
+             * @description Seconds that the code lives, from the start.
+             */
+            expires_in: number;
+            /**
+             * Format: int64
+             * @description Seconds between two polls of GitHub now. It grows when GitHub asks
+             *     to slow down.
+             */
+            interval: number;
+            /** @description The GitHub login, once signed in. */
+            login?: string | null;
+            state: components["schemas"]["SignInState"];
+            /** @description The code that the person enters on GitHub. */
+            user_code: string;
+            /** @description Where the person enters the code. */
+            verification_uri: string;
+        };
         /** @description The settings of the deployment (one object, ID `deployment`). */
         Deployment: {
             /** @description The setup checklist on Threads home is hidden. */
@@ -781,6 +866,23 @@ export interface components {
             checklist_done?: boolean | null;
             mode?: components["schemas"]["Mode"] | null;
             name?: string | null;
+        };
+        /** @description The code of a new device sign-in. */
+        DeviceSignIn: {
+            /**
+             * Format: int64
+             * @description Seconds that the code lives.
+             */
+            expires_in: number;
+            /**
+             * Format: int64
+             * @description Seconds between two polls of GitHub.
+             */
+            interval: number;
+            /** @description The code that the person enters on GitHub. */
+            user_code: string;
+            /** @description Where the person enters the code. */
+            verification_uri: string;
         };
         Diff: {
             text: string;
@@ -1251,6 +1353,11 @@ export interface components {
             has_project: boolean;
             mode?: components["schemas"]["Mode"] | null;
         };
+        /**
+         * @description The state of a device sign-in.
+         * @enum {string}
+         */
+        SignInState: "pending" | "signed_in" | "failed" | "expired" | "cancelled";
         Step: {
             /** Format: int64 */
             created: number;
@@ -1509,6 +1616,39 @@ export interface operations {
             };
         };
     };
+    patch_backend: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackendPatch"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Backend"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     claim: {
         parameters: {
             query?: never;
@@ -1537,6 +1677,94 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ApiError"];
                 };
+            };
+        };
+    };
+    copilot_sign_out: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    copilot_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CopilotSignIn"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    copilot_sign_in: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceSignIn"];
+                };
+            };
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    copilot_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

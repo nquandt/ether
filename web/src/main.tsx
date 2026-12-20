@@ -36,7 +36,10 @@ createRoot(document.getElementById('root')!).render(
         buster: 'v1',
         dehydrateOptions: {
           shouldDehydrateQuery: (q) =>
-            q.state.status === 'success' && q.queryKey[0] !== 'diff' && q.queryKey[0] !== 'repos',
+            q.state.status === 'success' &&
+            q.queryKey[0] !== 'diff' &&
+            q.queryKey[0] !== 'repos' &&
+            q.queryKey[0] !== 'copilot-sign-in',
         },
       }}
     >
