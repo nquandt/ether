@@ -1,6 +1,6 @@
 //! The HTTP API on a running node: claim the deployment, add a model and an
-//! agent, start a thread. The node has no run slots, so no run starts and the
-//! test needs no Docker and no Pi.
+//! agent, start a thread, start a work item of an agent's project. The node
+//! has no run slots, so no run starts and the test needs no Docker and no Pi.
 
 use ether::{NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
@@ -180,6 +180,42 @@ async fn claim_then_set_up_then_start_a_thread() {
         .send("GET", &format!("/s/me-someone-else/threads/{id}"), None)
         .await;
     assert!(s.is_client_error());
+
+    // A project that acts as the agent; starting a work item returns its
+    // thread.
+    let (s, project) = c
+        .send(
+            "POST",
+            "/projects",
+            Some(
+                json!({"name": "Billing", "host": "github", "repo": "acme/billing",
+                        "agent": agent["id"]}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{project}");
+    let (s, item) = c
+        .send(
+            "POST",
+            "/work",
+            Some(json!({"project": project["id"], "title": "Fix the totals"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{item}");
+    let item_id = item["id"].as_str().unwrap();
+    let (s, view) = c
+        .send("POST", &format!("/work/{item_id}/start"), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    assert_eq!(view["thread"]["work_item"], item["id"]);
+    assert_eq!(view["thread"]["space"], project["space"]);
+    assert_eq!(view["work_item"]["state"], "doing");
+    assert_eq!(view["run"]["acts_as"]["agent"], agent["id"]);
+    assert_eq!(view["run"]["state"], "queued");
+    let (s, v) = c
+        .send("POST", &format!("/work/{item_id}/start"), None)
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
 
     let doc: Value = reqwest::get(format!("{}/api/openapi.json", c.base))
         .await

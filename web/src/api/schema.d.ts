@@ -508,6 +508,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** Starts a thread for the work item, and returns it like `POST /threads`. */
         post: operations["start_work"];
         delete?: never;
         options?: never;
@@ -1828,7 +1829,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkItem"];
+                    "application/json": components["schemas"]["ThreadView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

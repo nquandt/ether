@@ -1177,12 +1177,20 @@ async fn add_work(State(app): S, Me(p): Me, Json(b): Json<NewWorkItem>) -> R<Wor
     };
     app.spaces.put(&t, &item).await?;
     if b.start {
-        return Ok(Json(start_item(&app, &p, &t, item).await?));
+        let (item, _) = start_item(&app, &p, &t, item).await?;
+        return Ok(Json(item));
     }
     Ok(Json(item))
 }
 
-async fn start_item(app: &App, p: &Person, t: &str, mut item: WorkItem) -> Result<WorkItem, Fail> {
+/// Starts a thread and a run for a work item. Returns the item and the ID of
+/// the new thread (in the team space).
+async fn start_item(
+    app: &App,
+    p: &Person,
+    t: &str,
+    mut item: WorkItem,
+) -> Result<(WorkItem, String), Fail> {
     if item.thread.is_some() {
         return Err(bad("the work item has a thread"));
     }
@@ -1223,19 +1231,21 @@ async fn start_item(app: &App, p: &Person, t: &str, mut item: WorkItem) -> Resul
     item.updated = now;
     app.spaces.put(t, &item).await?;
     crate::runner::start_run(app, p, t, &thread.id, None, None).await?;
-    Ok(item)
+    Ok((item, thread.id))
 }
 
+/// Starts a thread for the work item, and returns it like `POST /threads`.
 #[utoipa::path(post, path = "/work/{id}/start", tag = "work", params(("id" = String, Path)),
-    responses((status = 200, body = WorkItem)))]
-async fn start_work(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<WorkItem> {
+    responses((status = 200, body = ThreadView), (status = 400, body = ApiError)))]
+async fn start_work(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<ThreadView> {
     let t = team(&app).await?;
     let item = app
         .spaces
         .get::<WorkItem>(&t, &id)
         .await?
         .ok_or_else(|| not_found("work item"))?;
-    Ok(Json(start_item(&app, &p, &t, item).await?))
+    let (_, thread) = start_item(&app, &p, &t, item).await?;
+    Ok(Json(thread_view(&app, &p, &t, &thread).await?))
 }
 
 #[derive(Deserialize, ToSchema)]

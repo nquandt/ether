@@ -1060,6 +1060,7 @@
         "tags": [
           "work"
         ],
+        "summary": "Starts a thread for the work item, and returns it like `POST /threads`.",
         "operationId": "start_work",
         "parameters": [
           {
@@ -1076,7 +1077,16 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/WorkItem"
+                  "$ref": "#/components/schemas/ThreadView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
