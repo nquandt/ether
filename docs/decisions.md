@@ -93,7 +93,7 @@ See [v1-build-spec.md](v1-build-spec.md).
 - V1: a Docker-compatible engine (Docker Desktop, Docker Engine, Podman, OrbStack, Colima, nerdctl with a Docker socket).
 - No engine: the node cannot run sandboxes. It serves and leads with 0 slots. Ether never falls back to host mode by itself; `--sandbox host` is for tests only.
 - Later drivers: Docker Sandboxes (`sbx`, microVMs) first, then ACA sessions in the cloud, then OS-native drivers (Apple Containerization, WSL containers, gVisor or Firecracker on Linux). Other people can write drivers for the same interface.
-- To watch as an optional driver: microsandbox (https://microsandbox.dev/).
+- To watch as an optional driver: microsandbox (https://microsandbox.dev/, source at https://github.com/superradcompany/microsandbox).
 
 ## UI v1 (locked 2026-12-19)
 
