@@ -1,0 +1,261 @@
+import { useState, type ReactNode } from 'react';
+import { Link, useLocation, useNavigate } from '@tanstack/react-router';
+import { useQueryClient } from '@tanstack/react-query';
+import { api } from '../api/client';
+import { needsYou, useAgents, useInbox, useNodes, useProjects, useThreads } from '../api/hooks';
+import { initials, letter } from '../lib/format';
+import { AgentIc, Gear, InboxIc, NodeIc, Plus, ThreadsIc, WorkIc } from '../ui/icons';
+import { spaceName, useCtx } from './me';
+
+function useCounts() {
+  const inbox = useInbox();
+  const threads = useThreads();
+  const agents = useAgents();
+  const nodes = useNodes();
+  const names = new Set((agents.data ?? []).map((a) => a.name));
+  const running = new Set(
+    (threads.data ?? []).filter((t) => t.state === 'running' && names.has(t.worker)).map((t) => t.worker),
+  );
+  return {
+    inbox: needsYou(inbox.data).length,
+    agentsRunning: running.size,
+    online: nodes.data ? nodes.data.nodes.filter((n) => n.online).length : undefined,
+  };
+}
+
+export function useSignOut() {
+  const qc = useQueryClient();
+  return async () => {
+    await api.POST('/sign-out').catch(() => undefined);
+    qc.clear();
+    window.localStorage.removeItem('ether-cache');
+    window.location.assign('/');
+  };
+}
+
+export function DesktopShell({ children }: { children: ReactNode }) {
+  const { me, offline } = useCtx();
+  const loc = useLocation();
+  const path = loc.pathname;
+  const navigate = useNavigate();
+  const projects = useProjects();
+  const counts = useCounts();
+  const [menu, setMenu] = useState(false);
+  const signOut = useSignOut();
+
+  const on = (test: boolean) => (test ? ' on' : '');
+  const inProject = (id: string) => path.startsWith(`/projects/${id}`);
+  const workTab = /^\/projects\/[^/]+\/work/.test(path) || path === '/work';
+
+  return (
+    <div className="o f-desk t-dark">
+      <aside className="f-side">
+        <div className="f-brand">
+          <span className="f-mark">e</span>
+          <span style={{ flex: 1 }}>{me.deployment.name}</span>
+        </div>
+        <a
+          className="f-new"
+          href="/"
+          onClick={(e) => {
+            e.preventDefault();
+            void navigate({ to: '/' }).then(() => window.dispatchEvent(new Event('ether:compose')));
+          }}
+        >
+          <Plus />
+          <span style={{ flex: 1 }}>New thread</span>
+          <span className="f-kbd">N</span>
+        </a>
+        <Link to="/" className={'f-nav' + on(path === '/' || path.startsWith('/threads'))}>
+          <ThreadsIc />
+          <span>Threads</span>
+        </Link>
+        <Link to="/inbox" className={'f-nav' + on(path === '/inbox')}>
+          <InboxIc />
+          <span>Inbox</span>
+          {counts.inbox > 0 && <span className="n">{counts.inbox}</span>}
+        </Link>
+        <Link to="/work" className={'f-nav' + on(workTab)}>
+          <WorkIc />
+          <span>Work</span>
+        </Link>
+        <p className="f-label">Projects</p>
+        <Link to="/space" className={'f-proj' + on(path === '/space')}>
+          <span className="l">{letter(me.person.name)}</span>
+          {spaceName(me.person.name)}
+        </Link>
+        {(projects.data ?? []).map((p) => (
+          <Link
+            key={p.id}
+            to="/projects/$id/$tab"
+            params={{ id: p.id, tab: 'work' }}
+            search={{}}
+            className={'f-proj' + on(inProject(p.id))}
+          >
+            <span className="l">{letter(p.name)}</span>
+            {p.name}
+          </Link>
+        ))}
+        <span style={{ flex: 1 }} />
+        <Link to="/agents" className={'f-nav' + on(path.startsWith('/agents'))}>
+          <AgentIc />
+          <span>Agents</span>
+          {counts.agentsRunning > 0 && <span className="n">{counts.agentsRunning} running</span>}
+        </Link>
+        <Link to="/nodes" className={'f-nav' + on(path === '/nodes')}>
+          <NodeIc />
+          <span>Nodes</span>
+          <span className="n">{offline ? '0 online' : counts.online != null ? `${counts.online} online` : ''}</span>
+        </Link>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '10px 6px 0',
+            marginTop: 8,
+            borderTop: '1px solid var(--border)',
+            fontSize: 14,
+            position: 'relative',
+          }}
+        >
+          <span className="f-av" style={{ width: 26, height: 26, borderRadius: 13, fontSize: 11 }}>
+            {initials(me.person.name)}
+          </span>
+          <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {me.person.name}
+          </span>
+          <button className="f-ib" style={{ width: 26, height: 26 }} aria-label="Settings" onClick={() => setMenu(!menu)}>
+            <Gear />
+          </button>
+          {menu && (
+            <div className="menu" onMouseLeave={() => setMenu(false)}>
+              <Link to="/settings" onClick={() => setMenu(false)}>
+                Settings
+              </Link>
+              <button onClick={() => void signOut()}>Sign out</button>
+            </div>
+          )}
+        </div>
+      </aside>
+      <div className="f-panel" style={{ flexDirection: 'column' }}>
+        {offline && <OfflineBanner />}
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', position: 'relative' }}>{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function OfflineBanner() {
+  return (
+    <div className="banner warn">
+      <span className="dot-i" style={{ width: 8, height: 8, borderRadius: 4, background: 'var(--warn)' }} />
+      <b style={{ fontWeight: 600 }}>Ether is paused.</b>
+      <span className="muted" style={{ flex: 1 }}>
+        No node answers. This shows the last data it saw, read-only.
+      </span>
+    </div>
+  );
+}
+
+export function PhoneShell({
+  children,
+  menu,
+  closeMenu,
+}: {
+  children: ReactNode;
+  menu: boolean;
+  closeMenu: () => void;
+}) {
+  const { me, offline } = useCtx();
+  const path = useLocation().pathname;
+  const counts = useCounts();
+  const signOut = useSignOut();
+  const tabs = !path.startsWith('/threads/');
+  const tab = path === '/inbox' ? 'inbox' : path.startsWith('/projects') || path === '/work' ? 'work' : path === '/' || path === '/space' ? 'threads' : '';
+  return (
+    <div className="o ph t-dark" style={{ height: '100dvh' }}>
+      {offline && <OfflineBanner />}
+      <div className="ph-main">{children}</div>
+      {tabs && (
+        <nav className="c-tabbar">
+          <Link to="/" className={'c-tab' + (tab === 'threads' ? ' on' : '')}>
+            <ThreadsIc size={22} />
+            Threads
+          </Link>
+          <Link to="/inbox" className={'c-tab' + (tab === 'inbox' ? ' on' : '')}>
+            <InboxIc size={22} />
+            {counts.inbox > 0 && <span className="pip" />}
+            Inbox
+          </Link>
+          <Link to="/work" className={'c-tab' + (tab === 'work' ? ' on' : '')}>
+            <WorkIc size={22} />
+            Work
+          </Link>
+        </nav>
+      )}
+      {menu && (
+        <>
+          <div className="m-scrim" onClick={closeMenu} />
+          <div className="m-sheet" onClick={closeMenu}>
+            <span className="m-grab" />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '6px 4px' }}>
+              <span className="c-me" style={{ width: 44, height: 44, borderRadius: 22 }}>
+                {initials(me.person.name)}
+              </span>
+              <span style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
+                <b style={{ fontSize: 17 }}>{me.person.name}</b>
+                <span className="muted" style={{ fontSize: 14 }}>
+                  {spaceName(me.person.name)} · {me.deployment.name}
+                </span>
+              </span>
+            </div>
+            <div>
+              <Link to="/agents" className="c-row" style={{ minHeight: 54, padding: '0 4px' }}>
+                <AgentIc />
+                <span className="tx">
+                  <span className="t">Agents</span>
+                </span>
+                <span className="w">{counts.agentsRunning > 0 ? `${counts.agentsRunning} running` : ''}</span>
+              </Link>
+              <Link to="/nodes" className="c-row" style={{ minHeight: 54, padding: '0 4px' }}>
+                <NodeIc />
+                <span className="tx">
+                  <span className="t">Nodes</span>
+                </span>
+                <span className="w">{counts.online != null ? `${counts.online} online` : ''}</span>
+              </Link>
+              <Link to="/settings" className="c-row" style={{ minHeight: 54, padding: '0 4px' }}>
+                <Gear size={18} />
+                <span className="tx">
+                  <span className="t">Settings</span>
+                </span>
+              </Link>
+              <button className="c-row" style={{ minHeight: 54, padding: '0 4px' }} onClick={() => void signOut()}>
+                <span className="tx">
+                  <span className="t" style={{ color: 'var(--danger)' }}>
+                    Sign out
+                  </span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** The top bar of a phone page: the avatar menu and page actions. */
+export function PhoneTop({ children }: { children?: ReactNode }) {
+  const { me, openMenu } = useCtx();
+  return (
+    <div className="ph-top">
+      <button className="c-me" style={{ border: 0, color: 'var(--foreground)' }} onClick={openMenu} aria-label="Menu">
+        {initials(me.person.name)}
+      </button>
+      <span className="grow" />
+      {children}
+    </div>
+  );
+}

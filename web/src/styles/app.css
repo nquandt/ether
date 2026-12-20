@@ -1,0 +1,793 @@
+/* The app's changes to the design CSS: a real viewport instead of a fixed board,
+   scroll areas, form fields, and the phone layout. */
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: #18191c;
+}
+
+.o.f-desk {
+  width: 100vw;
+  height: 100dvh;
+}
+.o.f-desk.t-dark {
+  background: var(--card);
+}
+.o a:hover {
+  text-decoration: none;
+}
+.o button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.o .f-side a,
+.o .f-side button {
+  cursor: pointer;
+}
+.o .f-nav:hover,
+.o .f-proj:hover {
+  color: var(--foreground);
+}
+.o .f-row:hover {
+  background: var(--accent);
+}
+.o .f-row.on:hover {
+  background: var(--selection);
+}
+.o button.f-nav,
+.o button.f-row,
+.o button.f-proj {
+  border: 0;
+  background: none;
+  width: 100%;
+  text-align: left;
+}
+.o .f-btn:hover {
+  background: var(--accent);
+}
+.o .f-btn.pri:hover {
+  background: var(--primary);
+  filter: brightness(1.08);
+}
+.o .f-ib:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.dot-i {
+  display: inline-block;
+  flex: none;
+}
+.grow {
+  flex: 1;
+}
+.err {
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 19px;
+}
+.muted {
+  color: var(--muted-foreground);
+}
+.faint {
+  color: var(--faint);
+}
+
+/* Form fields */
+.o .inp {
+  height: 36px;
+  border: 1px solid var(--input);
+  border-radius: 8px;
+  background: var(--field);
+  padding: 0 12px;
+  font-size: 14px;
+  width: 100%;
+  color: var(--foreground);
+}
+.o .inp:focus {
+  border-color: var(--ring);
+}
+.o textarea.inp {
+  height: auto;
+  min-height: 80px;
+  padding: 8px 12px;
+  resize: vertical;
+  line-height: 20px;
+}
+.o select.inp {
+  appearance: none;
+  cursor: pointer;
+}
+.o .fld {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.o .fld .fl {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.o .fld .fh {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--faint);
+}
+.o .form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.o .form .two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.o .acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.o .check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.o .check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--primary);
+}
+.o .note-box {
+  border-radius: 10px;
+  background: var(--field);
+  border: 1px solid var(--border);
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--muted-foreground);
+}
+.o .note-box b {
+  color: var(--foreground);
+  display: block;
+  padding-bottom: 2px;
+}
+
+/* A native select inside a pill of the composer */
+.o .f-pill select {
+  appearance: none;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+  outline: none;
+  max-width: 180px;
+}
+.o .f-pill select option {
+  background: var(--popover);
+  color: var(--foreground);
+}
+.o .f-pill .l {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 9px;
+  background: var(--background);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+/* The composer with a real text field */
+.o .f-composer textarea {
+  font-size: 15px;
+  line-height: 22px;
+  resize: none;
+  min-height: 22px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+.o .send {
+  width: 30px;
+  height: 30px;
+  border-radius: 15px;
+  border: 0;
+  background: var(--foreground);
+  color: var(--background);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  padding: 0;
+}
+
+/* A thread */
+.o .convo {
+  width: 100%;
+  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  font-size: 15px;
+  line-height: 24px;
+  padding: 32px 0 20px;
+}
+.o .me-msg {
+  align-self: flex-end;
+  max-width: 520px;
+  border-radius: 16px 16px 4px 16px;
+  background: var(--segment-on);
+  padding: 10px 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.o .ag-msg {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.o .sys-msg {
+  color: var(--muted-foreground);
+  font-size: 14px;
+}
+.o .plan {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.o .plan .pl {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 30px;
+  font-size: 15px;
+}
+.o .plan .pl.done,
+.o .plan .pl.todo {
+  color: var(--muted-foreground);
+}
+.o .plan .pm {
+  width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.o .plan .pm.ok {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+.o .plan .pm.bad {
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 12px;
+  font-weight: 700;
+}
+.o .plan .pm.todo {
+  border: 1.5px solid var(--input);
+}
+.o .live-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted-foreground);
+  font-size: 14px;
+}
+.o .box {
+  border-radius: 12px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid var(--border);
+}
+.o .box.warn {
+  background: var(--warn-bg);
+  border-color: rgba(221, 176, 99, 0.22);
+}
+.o .box.danger {
+  background: var(--danger-bg);
+  border-color: rgba(236, 139, 130, 0.25);
+}
+.o .box.ok {
+  background: var(--ok-bg);
+  border-color: rgba(109, 190, 140, 0.22);
+}
+.o .box .bt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.o .box .bb {
+  font-size: 15px;
+  line-height: 23px;
+  white-space: pre-wrap;
+}
+.o .box .bs {
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--muted-foreground);
+}
+.o .switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.o .switch input {
+  appearance: none;
+  width: 30px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--segment-on);
+  position: relative;
+  cursor: pointer;
+  flex: none;
+}
+.o .switch input::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 7px;
+  background: var(--muted-foreground);
+  transition: left 0.12s;
+}
+.o .switch input:checked {
+  background: var(--primary);
+}
+.o .switch input:checked::after {
+  left: 14px;
+  background: #fff;
+}
+.o .steps {
+  display: flex;
+  flex-direction: column;
+}
+.o .steps .sp {
+  display: flex;
+  gap: 12px;
+  padding: 6px 0;
+  font-size: 14px;
+  line-height: 20px;
+  border-bottom: 1px solid var(--border);
+}
+.o .steps .sp .k {
+  width: 64px;
+  flex: none;
+  color: var(--faint);
+  font-size: 12px;
+}
+.o .steps .sp .x {
+  flex: 1;
+  min-width: 0;
+}
+.o .steps .sp .x pre {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted-foreground);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  max-height: 160px;
+  overflow-y: auto;
+}
+.o .steps .sp time {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+/* The side panes: changes and details */
+.o .side-pane {
+  width: 600px;
+  flex: none;
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.o .side-pane.narrow {
+  width: 360px;
+}
+.o .pane-head {
+  height: 48px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px 0 20px;
+  border-bottom: 1px solid var(--border);
+}
+.o .file-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+.o .file-row.on {
+  background: var(--selection);
+}
+.o .file-row:hover {
+  background: var(--accent);
+}
+.o .code.diff {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.o .dl.h {
+  color: var(--info);
+}
+
+/* Lists and pages */
+.o .page {
+  width: 100%;
+  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+}
+.o .center {
+  align-items: center;
+}
+.o .empty {
+  padding: 40px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+.o .empty .et {
+  font-size: 15px;
+  font-weight: 600;
+}
+.o .empty .ed {
+  font-size: 14px;
+  color: var(--muted-foreground);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: flex-start;
+}
+.o .banner {
+  margin: 12px 16px 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  font-size: 14px;
+  flex: none;
+}
+.o .banner.warn {
+  background: var(--warn-bg);
+  border: 1px solid rgba(221, 176, 99, 0.25);
+}
+.o .banner.danger {
+  background: var(--danger-bg);
+  border: 1px solid rgba(236, 139, 130, 0.25);
+}
+.o .table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.o .table th {
+  text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--faint);
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.o .table td {
+  padding: 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+.o .table td .d {
+  font-size: 13px;
+  color: var(--muted-foreground);
+  display: block;
+}
+.o .board {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 212px));
+  gap: 14px;
+  padding: 8px 24px 24px;
+  align-items: start;
+}
+.o .board .col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.o .board .ch {
+  font-size: 14px;
+  font-weight: 600;
+  padding: 4px 4px 2px;
+}
+.o .board .ch span {
+  color: var(--faint);
+  font-weight: 500;
+  padding-left: 6px;
+}
+.o button.f-card {
+  text-align: left;
+  color: var(--foreground);
+  font: inherit;
+  cursor: pointer;
+}
+.o .peek {
+  width: 460px;
+  flex: none;
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.o .list-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 52px;
+  padding: 0 16px;
+  margin: 0 8px;
+  border-radius: 8px;
+  position: relative;
+  border: 0;
+  background: none;
+  width: calc(100% - 16px);
+  text-align: left;
+  color: var(--foreground);
+  font-size: 14px;
+}
+.o .list-row + .list-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  border-top: 1px solid var(--border);
+}
+.o .list-row:hover {
+  background: var(--accent);
+}
+.o .list-row .id {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  color: var(--faint);
+  width: 64px;
+  flex: none;
+}
+.o .list-row .t {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.o .list-row .d {
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+  min-width: 0;
+}
+.o .list-row .w {
+  color: var(--faint);
+  font-size: 13px;
+  flex: none;
+}
+.o .list-row .lead-dot {
+  position: absolute;
+  left: 4px;
+  top: 22px;
+}
+.o .cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  padding: 18px 28px;
+  align-content: start;
+}
+.o .pcard {
+  border-radius: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.o .pcard.danger {
+  background: var(--danger-bg);
+}
+.o .pcard.warn {
+  background: var(--warn-bg);
+}
+.o .pcard .pt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.o .pcard .pt .where {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--faint);
+}
+.o .pcard .pb {
+  font-size: 13px;
+  line-height: 19px;
+  white-space: pre-wrap;
+}
+.o .menu {
+  position: absolute;
+  left: 12px;
+  bottom: 56px;
+  width: 208px;
+  background: var(--popover);
+  border: 1px solid var(--input);
+  border-radius: 10px;
+  box-shadow: var(--shadow-pop);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  z-index: 10;
+}
+.o .menu a,
+.o .menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 0;
+  background: none;
+  color: var(--foreground);
+  font-size: 14px;
+  text-align: left;
+}
+.o .menu a:hover,
+.o .menu button:hover {
+  background: var(--accent);
+}
+.o .copy-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--code);
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.o .copy-line span {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Phone */
+.o.ph {
+  flex-direction: column;
+  background: var(--background);
+}
+.o.ph .ph-top {
+  height: 52px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+}
+.o.ph .ph-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+.o.ph .c-tabbar {
+  height: 64px;
+  padding-top: 6px;
+  background: var(--background);
+}
+.o.ph .c-tab {
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.o.ph .c-tab:hover {
+  text-decoration: none;
+}
+.o.ph .c-row {
+  border: 0;
+  background: none;
+  width: 100%;
+  text-align: left;
+}
+.o.ph .c-field textarea,
+.o.ph .c-field input {
+  flex: 1;
+  padding-left: 8px;
+  font-size: 16px;
+}
+.o.ph .f-panel {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+.o.ph .f-list {
+  width: 100%;
+  border-right: 0;
+}
+.o.ph .f-head {
+  padding: 0 10px 0 16px;
+  overflow-x: auto;
+}
+.o.ph .peek,
+.o.ph .side-pane {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  background: var(--background);
+  z-index: 4;
+  border-left: 0;
+}
+.o.ph .convo {
+  padding: 16px 16px 12px;
+  font-size: 16px;
+}
+.o.ph .cards {
+  grid-template-columns: 1fr;
+  padding: 12px 16px;
+}
+.o.ph .board {
+  grid-template-columns: 1fr;
+  padding: 8px 16px 24px;
+}
+.o.ph .form .two {
+  grid-template-columns: 1fr;
+}
+.o.ph .table .hide-ph {
+  display: none;
+}
+.o.ph .m-sheet {
+  max-height: 85%;
+  overflow-y: auto;
+  position: fixed;
+}
+.o.ph .m-scrim {
+  position: fixed;
+}

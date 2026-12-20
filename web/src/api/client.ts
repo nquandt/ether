@@ -1,0 +1,68 @@
+import createClient from 'openapi-fetch';
+import type { components, paths } from './schema';
+
+export type S = components['schemas'];
+export type Person = S['Person'];
+export type Deployment = S['Deployment'];
+export type MeInfo = S['MeInfo'];
+export type SetupState = S['SetupState'];
+export type Backend = S['Backend'];
+export type BackendKind = S['BackendKind'];
+export type GitConn = S['GitConn'];
+export type Repo = S['Repo'];
+export type Project = S['Project'];
+export type Agent = S['Agent'];
+export type Thread = S['Thread'];
+export type ThreadView = S['ThreadView'];
+export type Message = S['Message'];
+export type Run = S['Run'];
+export type Step = S['Step'];
+export type PrRef = S['PrRef'];
+export type WorkItem = S['WorkItem'];
+export type ItemState = S['ItemState'];
+export type InboxItem = S['InboxItem'];
+export type NodesView = S['NodesView'];
+export type NodeInfo = S['NodeInfo'];
+export type PiLogin = S['PiLogin'];
+export type Mode = S['Mode'];
+
+export const api = createClient<paths>({ baseUrl: '/api/v1', credentials: 'same-origin' });
+
+/** An error answer of the API (`{code, message}`), with its HTTP status. */
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** The node did not answer at all, or a proxy in front of it failed. */
+export function isOffline(e: unknown): boolean {
+  if (e instanceof ApiError) return e.status === 502 || e.status === 504 || e.code === 'unavailable';
+  return e instanceof TypeError;
+}
+
+export function errorText(e: unknown): string {
+  if (e instanceof ApiError) return e.message;
+  if (e instanceof TypeError) return 'Ether did not answer. Is a node on?';
+  return e instanceof Error ? e.message : String(e);
+}
+
+type Result<T> = { data?: T; error?: unknown; response: Response };
+
+/** Unwraps an openapi-fetch result: the data, or an ApiError. */
+export async function call<T>(p: Promise<Result<T>>): Promise<T> {
+  const { data, error, response } = await p;
+  if (!response.ok) {
+    const body = (error ?? {}) as { code?: string; message?: string };
+    throw new ApiError(
+      response.status,
+      body.code ?? 'error',
+      body.message ?? `${response.status} ${response.statusText}`,
+    );
+  }
+  return data as T;
+}
