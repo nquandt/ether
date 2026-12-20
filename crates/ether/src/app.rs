@@ -150,13 +150,20 @@ impl App {
             author_name: author_name.into(),
             body: body.into(),
             from,
+            client_id: None,
             created: now_ms(),
         };
-        self.spaces.put(space, &m).await?;
-        self.spaces
-            .patch::<Thread>(space, thread, json!({"updated": m.created}))
-            .await?;
+        self.put_message(space, &m).await?;
         Ok(m)
+    }
+
+    /// Saves a message and marks its thread as updated.
+    pub async fn put_message(&self, space: &str, m: &Message) -> Res<()> {
+        self.spaces.put(space, m).await?;
+        self.spaces
+            .patch::<Thread>(space, &m.thread, json!({"updated": m.created}))
+            .await?;
+        Ok(())
     }
 }
 

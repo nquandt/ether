@@ -1880,10 +1880,15 @@ async fn get_thread(
 pub struct NewMessage {
     pub text: String,
     pub from: Option<String>,
+    /// An ID that the client makes for this message (at most 64 characters).
+    /// A second post with the same ID in the same thread, by the same person,
+    /// adds nothing and answers the thread as it is: a client can send a
+    /// message again after it lost the answer.
+    pub client_id: Option<String>,
 }
 
 /// Adds a message. While a run works, the message steers it; else it starts
-/// a new run in the same thread.
+/// a new run in the same thread. A repeated `client_id` adds nothing.
 #[utoipa::path(post, path = "/s/{space}/threads/{id}/messages", tag = "threads",
     params(("space" = String, Path), ("id" = String, Path)), request_body = NewMessage,
     responses((status = 200, body = ThreadView)))]
@@ -1898,16 +1903,31 @@ async fn post_message(
     if text.is_empty() {
         return Err(bad("write a message"));
     }
-    app.add_message(
-        &space,
-        &id,
-        AuthorKind::Person,
-        &p.id,
-        &p.name,
-        text,
-        b.from,
-    )
-    .await?;
+    let client_id = b.client_id.filter(|c| !c.is_empty());
+    if let Some(c) = &client_id {
+        if c.len() > 64 {
+            return Err(bad("client_id is longer than 64 characters"));
+        }
+        let seen = view
+            .messages
+            .iter()
+            .any(|m| m.author_id == p.id && m.client_id.as_deref() == Some(c.as_str()));
+        if seen {
+            return Ok(Json(view));
+        }
+    }
+    let m = Message {
+        id: new_id("msg"),
+        thread: id.clone(),
+        author: AuthorKind::Person,
+        author_id: p.id.clone(),
+        author_name: p.name.clone(),
+        body: text.into(),
+        from: b.from,
+        client_id,
+        created: now_ms(),
+    };
+    app.put_message(&space, &m).await?;
     let active = view.run.as_ref().is_some_and(|r| {
         matches!(
             r.state,

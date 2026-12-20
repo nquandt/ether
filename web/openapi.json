@@ -1310,7 +1310,7 @@
         "tags": [
           "threads"
         ],
-        "summary": "Adds a message. While a run works, the message steers it; else it starts\na new run in the same thread.",
+        "summary": "Adds a message. While a run works, the message steers it; else it starts\na new run in the same thread. A repeated `client_id` adds nothing.",
         "operationId": "post_message",
         "parameters": [
           {
@@ -2514,6 +2514,13 @@
           "body": {
             "type": "string"
           },
+          "client_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ID that the client gave the message, so that a resend of the same\nmessage (after a lost answer) adds nothing."
+          },
           "created": {
             "type": "integer",
             "format": "int64",
@@ -2776,6 +2783,13 @@
           "text"
         ],
         "properties": {
+          "client_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An ID that the client makes for this message (at most 64 characters).\nA second post with the same ID in the same thread, by the same person,\nadds nothing and answers the thread as it is: a client can send a\nmessage again after it lost the answer."
+          },
           "from": {
             "type": [
               "string",

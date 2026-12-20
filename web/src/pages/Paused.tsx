@@ -54,7 +54,7 @@ export function PausedView() {
         <span>While paused</span>
         <span>GitHub events and schedules wait. Ether reads them when a node is back.</span>
         <span>This browser</span>
-        <span>Shows what it saw last, read-only.</span>
+        <span>Shows what it saw last, read-only. New messages wait here.</span>
       </div>
       <div className="acts" style={{ paddingTop: 28, gap: 12 }}>
         <button className="f-btn lg" onClick={() => void qc.invalidateQueries()}>

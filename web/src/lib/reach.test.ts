@@ -125,9 +125,9 @@ describe('the copy', () => {
     expect(banner('live', at, now)).toBeNull();
     expect(banner('no-node', at, now)).toEqual({
       lead: 'Ether is paused.',
-      text: 'No node is on: you see the copy from 14:02. Changes are off.',
+      text: 'No node is on: you see the copy from 14:02. Changes are off; new messages wait here.',
     });
-    expect(banner('no-connection', at, now)?.text).toBe('This device is offline: you see the copy from 14:02. Changes are off.');
-    expect(banner('no-node', undefined, now)?.text).toBe('No node is on: you see the copy this browser kept. Changes are off.');
+    expect(banner('no-connection', at, now)?.text).toBe('This device is offline: you see the copy from 14:02. Changes are off; new messages wait here.');
+    expect(banner('no-node', undefined, now)?.text).toBe('No node is on: you see the copy this browser kept. Changes are off; new messages wait here.');
   });
 });

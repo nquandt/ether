@@ -354,6 +354,10 @@ pub struct Message {
     pub body: String,
     /// Where the person wrote it, for example `phone`.
     pub from: Option<String>,
+    /// The ID that the client gave the message, so that a resend of the same
+    /// message (after a lost answer) adds nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
     pub created: u64,
 }
 obj!(Message, "message", parent: thread, sort: created);
