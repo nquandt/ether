@@ -647,6 +647,222 @@
         }
       }
     },
+    "/projects/{id}/schedules": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "operationId": "schedules",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Schedule"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Adds a schedule. Its runs start as the person who adds it, so only a\nmember of the project can.",
+        "operationId": "add_schedule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewSchedule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/{id}/schedules/{sid}": {
+      "delete": {
+        "tags": [
+          "projects"
+        ],
+        "operationId": "delete_schedule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/projects/{id}/triggers": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "operationId": "triggers",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Trigger"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Adds an event trigger. Events from before it are not delivered.",
+        "operationId": "add_trigger",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewTrigger"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Trigger"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/{id}/triggers/{tid}": {
+      "delete": {
+        "tags": [
+          "projects"
+        ],
+        "operationId": "delete_trigger",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
     "/s/{space}/inbox/{id}": {
       "post": {
         "tags": [
@@ -1556,6 +1772,14 @@
           }
         }
       },
+      "EventKind": {
+        "type": "string",
+        "description": "The events that a trigger can start a run for.",
+        "enum": [
+          "issue",
+          "pull_request"
+        ]
+      },
       "FileChange": {
         "type": "object",
         "required": [
@@ -1794,6 +2018,45 @@
           "done"
         ]
       },
+      "LateEvent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "deliver_late"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "ms",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "drop_older_than"
+                ]
+              },
+              "ms": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              }
+            }
+          }
+        ],
+        "description": "What an event trigger does with an event that Ether sees late (it came\nin while Ether was paused)."
+      },
       "MeInfo": {
         "type": "object",
         "required": [
@@ -1860,6 +2123,83 @@
             "type": "string"
           }
         }
+      },
+      "MissedRun": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "One run when Ether is back, for all missed times together.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "run_once"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "No run now; the next scheduled time runs as usual.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "skip"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One run if the latest missed time is newer than `within_ms`, else skip.",
+            "required": [
+              "within_ms",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "run_if_late"
+                ]
+              },
+              "within_ms": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One run for each missed time, the latest `cap` of them.",
+            "required": [
+              "cap",
+              "kind"
+            ],
+            "properties": {
+              "cap": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "run_each"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What a schedule does when Ether was paused at one or more of its times."
       },
       "Mode": {
         "type": "string",
@@ -2034,6 +2374,49 @@
           }
         }
       },
+      "NewSchedule": {
+        "type": "object",
+        "required": [
+          "name",
+          "task",
+          "every_minutes"
+        ],
+        "properties": {
+          "every_minutes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The time between two runs, in minutes (at least 1).",
+            "minimum": 0
+          },
+          "first": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The first time, in ms. Default: one interval from now.",
+            "minimum": 0
+          },
+          "missed": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MissedRun",
+                "description": "Default: run once."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "task": {
+            "type": "string",
+            "description": "The first message of each run's thread."
+          }
+        }
+      },
       "NewThread": {
         "type": "object",
         "required": [
@@ -2075,6 +2458,37 @@
           },
           "text": {
             "type": "string"
+          }
+        }
+      },
+      "NewTrigger": {
+        "type": "object",
+        "required": [
+          "name",
+          "on",
+          "task"
+        ],
+        "properties": {
+          "late": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LateEvent",
+                "description": "Default: deliver late."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "on": {
+            "$ref": "#/components/schemas/EventKind"
+          },
+          "task": {
+            "type": "string",
+            "description": "The first message of each run's thread; the event follows it."
           }
         }
       },
@@ -2686,6 +3100,73 @@
           "stopped"
         ]
       },
+      "Schedule": {
+        "type": "object",
+        "description": "A schedule of a project: a new thread with `task` every `every_ms`.",
+        "required": [
+          "id",
+          "space",
+          "project",
+          "name",
+          "task",
+          "every_ms",
+          "next",
+          "missed",
+          "created_by",
+          "created"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "created_by": {
+            "type": "string",
+            "description": "The person who added it; its runs start as this person."
+          },
+          "every_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The time between two runs, in ms.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_run": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The scheduled time of the last run.",
+            "minimum": 0
+          },
+          "missed": {
+            "$ref": "#/components/schemas/MissedRun"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The next time it is due, in ms.",
+            "minimum": 0
+          },
+          "project": {
+            "type": "string"
+          },
+          "space": {
+            "type": "string"
+          },
+          "task": {
+            "type": "string",
+            "description": "The first message of each run's thread."
+          }
+        }
+      },
       "SetupState": {
         "type": "object",
         "required": [
@@ -2927,6 +3408,52 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "Trigger": {
+        "type": "object",
+        "description": "An event trigger of a project: a new thread with `task` for each new\nevent of the kind `on` in the project's repository.",
+        "required": [
+          "id",
+          "space",
+          "project",
+          "name",
+          "on",
+          "task",
+          "late",
+          "created_by",
+          "created"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "late": {
+            "$ref": "#/components/schemas/LateEvent"
+          },
+          "name": {
+            "type": "string"
+          },
+          "on": {
+            "$ref": "#/components/schemas/EventKind"
+          },
+          "project": {
+            "type": "string"
+          },
+          "space": {
+            "type": "string"
+          },
+          "task": {
+            "type": "string"
           }
         }
       },

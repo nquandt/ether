@@ -183,6 +183,7 @@ impl Node {
                 sandbox: cfg.sandbox,
                 gateway,
                 run_lease: Duration::from_millis(cfg.run_lease_ms),
+                scheduler: cfg.scheduler,
             });
             let (tx, rx) = watch::channel(false);
             (tx, runner.spawn(rx))

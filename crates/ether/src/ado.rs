@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 
 use crate::api::Repo;
 use crate::github::{CheckSummary, GhError, Pull, PullHead, ReviewComment, Reviews, User};
-use crate::types::ReviewState;
+use crate::triggers::{HostEvent, iso_of, ms_of_iso};
+use crate::types::{EventKind, ReviewState};
 
 pub struct Ado {
     org: String,
@@ -249,6 +250,49 @@ impl Ado {
         })
     }
 
+    /// New PRs of the repository and new work items of its project created
+    /// since `since` (ms), at most 100 of each.
+    pub async fn events_since(&self, repo: &str, since: u64) -> Res<Vec<HostEvent>> {
+        let (p, _) = Self::split(repo);
+        let iso = iso_of(since);
+        let url = self.api(
+            repo,
+            &format!(
+                "pullrequests?searchCriteria.status=all&searchCriteria.queryTimeRangeType=created&searchCriteria.minTime={iso}&$top=100&{V}"
+            ),
+        );
+        let prs = self.call(reqwest::Method::GET, &url, None).await?;
+        let mut out = pr_events(&self.org, repo, &prs);
+        let wiql = format!(
+            "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
+             AND [System.CreatedDate] >= '{iso}' ORDER BY [System.CreatedDate] DESC"
+        );
+        let url = format!(
+            "{}/{p}/_apis/wit/wiql?timePrecision=true&$top=100&{V}",
+            self.org
+        );
+        let ids = self
+            .call(reqwest::Method::POST, &url, Some(json!({"query": wiql})))
+            .await?;
+        let ids: Vec<String> = ids["workItems"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|w| w["id"].as_u64().map(|i| i.to_string()))
+            .collect();
+        if !ids.is_empty() {
+            let url = format!(
+                "{}/{p}/_apis/wit/workitems?ids={}&fields=System.Title,System.Description,System.CreatedDate&{V}",
+                self.org,
+                ids.join(",")
+            );
+            let items = self.call(reqwest::Method::GET, &url, None).await?;
+            out.extend(work_item_events(&self.org, p, &items));
+        }
+        Ok(out)
+    }
+
     /// The clone URL and the header with the token.
     pub fn git_auth(&self, repo: &str, token: &str) -> (String, String) {
         let (p, r) = Self::split(repo);
@@ -260,6 +304,54 @@ impl Ado {
     }
 }
 
+/// Events from an Azure DevOps PR list.
+pub fn pr_events(org: &str, repo: &str, v: &Value) -> Vec<HostEvent> {
+    let (p, r) = repo.split_once('/').unwrap_or((repo, repo));
+    let mut out = Vec::new();
+    for pr in v["value"].as_array().map(Vec::as_slice).unwrap_or_default() {
+        let (Some(number), Some(created)) = (
+            pr["pullRequestId"].as_u64(),
+            pr["creationDate"].as_str().and_then(ms_of_iso),
+        ) else {
+            continue;
+        };
+        out.push(HostEvent {
+            id: format!("ado:{repo}:pr:{number}"),
+            kind: EventKind::PullRequest,
+            number,
+            title: pr["title"].as_str().unwrap_or_default().into(),
+            body: pr["description"].as_str().unwrap_or_default().into(),
+            url: format!("{org}/{p}/_git/{r}/pullrequest/{number}"),
+            created,
+        });
+    }
+    out
+}
+
+/// Events from an Azure DevOps work item list (`_apis/wit/workitems`).
+pub fn work_item_events(org: &str, project: &str, v: &Value) -> Vec<HostEvent> {
+    let mut out = Vec::new();
+    for w in v["value"].as_array().map(Vec::as_slice).unwrap_or_default() {
+        let f = &w["fields"];
+        let (Some(number), Some(created)) = (
+            w["id"].as_u64(),
+            f["System.CreatedDate"].as_str().and_then(ms_of_iso),
+        ) else {
+            continue;
+        };
+        out.push(HostEvent {
+            id: format!("ado:{project}:workitem:{number}"),
+            kind: EventKind::Issue,
+            number,
+            title: f["System.Title"].as_str().unwrap_or_default().into(),
+            body: f["System.Description"].as_str().unwrap_or_default().into(),
+            url: format!("{org}/{project}/_workitems/edit/{number}"),
+            created,
+        });
+    }
+    out
+}
+
 /// The review decision from Azure DevOps votes: 10 approved, 5 approved with
 /// suggestions, 0 no vote, -5 waiting for the author, -10 rejected.
 fn vote_state(votes: &[i64]) -> ReviewState {
@@ -269,5 +361,32 @@ fn vote_state(votes: &[i64]) -> ReviewState {
         ReviewState::Approved
     } else {
         ReviewState::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prs_and_work_items_become_events() {
+        let org = "https://dev.azure.com/acme";
+        let prs = json!({"value": [
+            {"pullRequestId": 9, "title": "Add X", "description": "d",
+             "creationDate": "2100-01-01T00:00:01.1234567Z"}
+        ]});
+        let ev = pr_events(org, "web/app", &prs);
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].id, "ado:web/app:pr:9");
+        assert_eq!(ev[0].kind, EventKind::PullRequest);
+        assert_eq!(ev[0].created, 4_102_444_801_123);
+        assert_eq!(ev[0].url, format!("{org}/web/_git/app/pullrequest/9"));
+        let items = json!({"value": [
+            {"id": 31, "fields": {"System.Title": "Bug", "System.CreatedDate": "2100-01-01T00:01:00Z"}}
+        ]});
+        let ev = work_item_events(org, "web", &items);
+        assert_eq!(ev[0].id, "ado:web:workitem:31");
+        assert_eq!(ev[0].kind, EventKind::Issue);
+        assert_eq!(ev[0].created, 4_102_444_860_000);
     }
 }

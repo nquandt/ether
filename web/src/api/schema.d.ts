@@ -324,6 +324,75 @@ export interface paths {
         patch: operations["patch_project"];
         trace?: never;
     };
+    "/projects/{id}/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["schedules"];
+        put?: never;
+        /**
+         * Adds a schedule. Its runs start as the person who adds it, so only a
+         *     member of the project can.
+         */
+        post: operations["add_schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{id}/schedules/{sid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_schedule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{id}/triggers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["triggers"];
+        put?: never;
+        /** Adds an event trigger. Events from before it are not delivered. */
+        post: operations["add_trigger"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{id}/triggers/{tid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_trigger"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/s/{space}/inbox/{id}": {
         parameters: {
             query?: never;
@@ -648,6 +717,11 @@ export interface components {
         Diff: {
             text: string;
         };
+        /**
+         * @description The events that a trigger can start a run for.
+         * @enum {string}
+         */
+        EventKind: "issue" | "pull_request";
         FileChange: {
             /** Format: int64 */
             additions: number;
@@ -717,6 +791,19 @@ export interface components {
         };
         /** @enum {string} */
         ItemState: "todo" | "doing" | "review" | "done";
+        /**
+         * @description What an event trigger does with an event that Ether sees late (it came
+         *     in while Ether was paused).
+         */
+        LateEvent: {
+            /** @enum {string} */
+            kind: "deliver_late";
+        } | {
+            /** @enum {string} */
+            kind: "drop_older_than";
+            /** Format: int64 */
+            ms: number;
+        };
         MeInfo: {
             deployment: components["schemas"]["Deployment"];
             person: components["schemas"]["Person"];
@@ -734,6 +821,24 @@ export interface components {
             from?: string | null;
             id: string;
             thread: string;
+        };
+        /** @description What a schedule does when Ether was paused at one or more of its times. */
+        MissedRun: {
+            /** @enum {string} */
+            kind: "run_once";
+        } | {
+            /** @enum {string} */
+            kind: "skip";
+        } | {
+            /** @enum {string} */
+            kind: "run_if_late";
+            /** Format: int64 */
+            within_ms: number;
+        } | {
+            /** Format: int32 */
+            cap: number;
+            /** @enum {string} */
+            kind: "run_each";
         };
         /** @enum {string} */
         Mode: "just_me" | "team";
@@ -776,6 +881,22 @@ export interface components {
             name: string;
             repo: string;
         };
+        NewSchedule: {
+            /**
+             * Format: int64
+             * @description The time between two runs, in minutes (at least 1).
+             */
+            every_minutes: number;
+            /**
+             * Format: int64
+             * @description The first time, in ms. Default: one interval from now.
+             */
+            first?: number | null;
+            missed?: components["schemas"]["MissedRun"] | null;
+            name: string;
+            /** @description The first message of each run's thread. */
+            task: string;
+        };
         NewThread: {
             /** @description A model backend for a personal thread; else the first one. */
             backend?: string | null;
@@ -786,6 +907,13 @@ export interface components {
             /** @description For a personal thread: a repository to work on (`owner/name`). */
             repo?: string | null;
             text: string;
+        };
+        NewTrigger: {
+            late?: components["schemas"]["LateEvent"] | null;
+            name: string;
+            on: components["schemas"]["EventKind"];
+            /** @description The first message of each run's thread; the event follows it. */
+            task: string;
         };
         NewWorkItem: {
             body?: string | null;
@@ -965,6 +1093,35 @@ export interface components {
         };
         /** @enum {string} */
         RunState: "queued" | "running" | "needs_input" | "paused" | "done" | "failed" | "stopped";
+        /** @description A schedule of a project: a new thread with `task` every `every_ms`. */
+        Schedule: {
+            /** Format: int64 */
+            created: number;
+            /** @description The person who added it; its runs start as this person. */
+            created_by: string;
+            /**
+             * Format: int64
+             * @description The time between two runs, in ms.
+             */
+            every_ms: number;
+            id: string;
+            /**
+             * Format: int64
+             * @description The scheduled time of the last run.
+             */
+            last_run?: number | null;
+            missed: components["schemas"]["MissedRun"];
+            name: string;
+            /**
+             * Format: int64
+             * @description The next time it is due, in ms.
+             */
+            next: number;
+            project: string;
+            space: string;
+            /** @description The first message of each run's thread. */
+            task: string;
+        };
         SetupState: {
             checklist_done: boolean;
             /** @description Someone claimed this Ether. */
@@ -1016,6 +1173,22 @@ export interface components {
             steps: components["schemas"]["Step"][];
             thread: components["schemas"]["Thread"];
             work_item?: components["schemas"]["WorkItem"] | null;
+        };
+        /**
+         * @description An event trigger of a project: a new thread with `task` for each new
+         *     event of the kind `on` in the project's repository.
+         */
+        Trigger: {
+            /** Format: int64 */
+            created: number;
+            created_by: string;
+            id: string;
+            late: components["schemas"]["LateEvent"];
+            name: string;
+            on: components["schemas"]["EventKind"];
+            project: string;
+            space: string;
+            task: string;
         };
         VersionInfo: {
             node: string;
@@ -1566,6 +1739,154 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Project"];
                 };
+            };
+        };
+    };
+    schedules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Schedule"][];
+                };
+            };
+        };
+    };
+    add_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewSchedule"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Schedule"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                sid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    triggers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Trigger"][];
+                };
+            };
+        };
+    };
+    add_trigger: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewTrigger"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Trigger"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_trigger: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

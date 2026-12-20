@@ -1,0 +1,567 @@
+//! Schedules and event triggers, with the rules of "When no node is on".
+//!
+//! Only the leader of the team space fires them. A schedule knows its next
+//! time, so a node that starts after a pause computes the missed times and
+//! applies the schedule's missed-run policy. Events come from the Git host:
+//! the leader asks GitHub or Azure DevOps for what is new since the
+//! project's watermark (catch-up), so events that came while no node was on
+//! are not lost. A late event follows its trigger's late-event policy.
+//!
+//! Each fire makes a thread with an ID that follows from the schedule time or
+//! the event ID. The thread is inserted, and an insert of an ID that exists is
+//! refused, so a replayed tick or an event seen twice starts no second run.
+//!
+//! The decisions are pure functions of the time that the caller gives
+//! ([`due`], [`fate`]); [`tick`] takes the time as an argument too.
+
+use futures_util::future::BoxFuture;
+use serde_json::json;
+
+use crate::app::*;
+use crate::model::DEPLOYMENT;
+use crate::runner::{Host, git_conn, start_run, title_of};
+use crate::spaces::{Res, SpaceError};
+use crate::types::*;
+
+/// A gap longer than this is a pause, not a failover. A schedule time or an
+/// event that waited longer is "late" and shows in the Inbox.
+pub const PAUSE_LIMIT_MS: u64 = 5 * 60 * 1000;
+/// Catch-up asks from a little before the watermark, for clock differences
+/// between the node and the Git host. Thread IDs remove the duplicates.
+pub const OVERLAP_MS: u64 = 5 * 60 * 1000;
+/// The shortest time between two runs of a schedule.
+pub const MIN_EVERY_MS: u64 = 60 * 1000;
+
+// ---- The decisions (pure) ----
+
+/// What a schedule does at `now`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Due {
+    /// The scheduled times to run now, one run each, oldest first.
+    pub runs: Vec<u64>,
+    /// How many scheduled times passed.
+    pub passed: u64,
+    /// The oldest passed time waited longer than the pause limit: Ether was
+    /// paused, and the missed-run policy applied.
+    pub late: bool,
+    /// The next time after `now`.
+    pub next: u64,
+}
+
+/// The fire decision of a schedule that runs every `every` ms from `next` on.
+/// None when it is not due. On time (no pause), it runs once for its latest
+/// passed time. After a pause, `policy` decides.
+pub fn due(every: u64, next: u64, policy: &MissedRun, now: u64, pause_limit: u64) -> Option<Due> {
+    if now < next {
+        return None;
+    }
+    let every = every.max(1);
+    let passed = (now - next) / every + 1;
+    let latest = next + (passed - 1) * every;
+    let late = now - next > pause_limit;
+    let runs = if !late {
+        vec![latest]
+    } else {
+        match policy {
+            MissedRun::RunOnce => vec![latest],
+            MissedRun::Skip => vec![],
+            MissedRun::RunIfLate { within_ms } => {
+                if now - latest < *within_ms {
+                    vec![latest]
+                } else {
+                    vec![]
+                }
+            }
+            MissedRun::RunEach { cap } => {
+                let n = passed.min((*cap).max(1) as u64);
+                (0..n).rev().map(|k| latest - k * every).collect()
+            }
+        }
+    };
+    Some(Due {
+        runs,
+        passed,
+        late,
+        next: latest + every,
+    })
+}
+
+/// What happens with an event that Ether sees at `now`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    OnTime,
+    /// Delivered, but it waited longer than the pause limit.
+    Late,
+    /// Older than the trigger allows: no run.
+    Drop,
+}
+
+pub fn fate(policy: &LateEvent, created: u64, now: u64, pause_limit: u64) -> Fate {
+    let age = now.saturating_sub(created);
+    match policy {
+        LateEvent::DropOlderThan { ms } if age > *ms => Fate::Drop,
+        _ if age > pause_limit => Fate::Late,
+        _ => Fate::OnTime,
+    }
+}
+
+// ---- Events from the Git host ----
+
+/// A new issue, work item or PR on the Git host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostEvent {
+    /// Unique per host and repository, for example `github:o/r:issue:7`.
+    pub id: String,
+    pub kind: EventKind,
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub url: String,
+    /// When it happened on the host, in ms.
+    pub created: u64,
+}
+
+// ---- The tick (on the leader) ----
+
+/// What one tick did.
+#[derive(Debug, Default)]
+pub struct Tick {
+    /// The new threads, each with a queued run (or a failure note).
+    pub threads: Vec<String>,
+    /// The lines of the "While Ether was paused" Inbox item, if any.
+    pub paused: Vec<String>,
+}
+
+/// Fires the due schedules and catches up the events of the team space from
+/// the Git hosts, if this node leads it. `now` is the time in ms.
+pub async fn tick(app: &App, now: u64) -> Res<Tick> {
+    tick_with(app, now, &GitHosts).await
+}
+
+/// [`tick`] with another event source.
+pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
+    let mut out = Tick::default();
+    let Some(d) = app.deployment().await? else {
+        return Ok(out);
+    };
+    let team = d.team_space;
+    if !app.spaces.leads(&team) {
+        return Ok(out);
+    }
+    let projects = app.spaces.list::<Project>(&team, None).await?;
+    let schedules = app.spaces.list::<Schedule>(&team, None).await?;
+    let triggers = app.spaces.list::<Trigger>(&team, None).await?;
+
+    for s in &schedules {
+        let Some(p) = projects.iter().find(|p| p.id == s.project) else {
+            continue;
+        };
+        let Some(d) = due(s.every_ms, s.next, &s.missed, now, PAUSE_LIMIT_MS) else {
+            continue;
+        };
+        for t in &d.runs {
+            let id = format!("th_s{}", &sha256_hex(&format!("{}:{t}", s.id))[..20]);
+            let late = now.saturating_sub(*t);
+            let text = format!(
+                "{}\n\nSchedule \"{}\": scheduled for {}, started at {}{}.",
+                s.task,
+                s.name,
+                iso_of(*t),
+                iso_of(now),
+                if late > PAUSE_LIMIT_MS {
+                    format!(" (late by {} min)", late / 60_000)
+                } else {
+                    String::new()
+                }
+            );
+            if let Some(th) =
+                fire(app, &team, p, &s.created_by, id, title_of(&s.name), text).await?
+            {
+                out.threads.push(th);
+            }
+        }
+        if d.late {
+            out.paused.push(match d.runs.len() {
+                0 => format!("Schedule \"{}\" skipped {} missed times.", s.name, d.passed),
+                n => format!(
+                    "Schedule \"{}\" ran late: {n} run(s) for {} missed times.",
+                    s.name, d.passed
+                ),
+            });
+        }
+        app.spaces
+            .patch::<Schedule>(
+                &team,
+                &s.id,
+                json!({"next": d.next, "last_run": d.runs.last().copied().or(s.last_run)}),
+            )
+            .await?;
+    }
+
+    for p in &projects {
+        let mine: Vec<&Trigger> = triggers.iter().filter(|t| t.project == p.id).collect();
+        let Some(first) = mine.iter().map(|t| t.created).min() else {
+            continue;
+        };
+        let wm_id = format!("wm_{}", p.id);
+        let since = app
+            .spaces
+            .get::<Watermark>(&team, &wm_id)
+            .await?
+            .map(|w| w.at)
+            .unwrap_or(first);
+        let events = match source
+            .events_since(app, p, since.saturating_sub(OVERLAP_MS))
+            .await
+        {
+            Ok(e) => e,
+            Err(e) => {
+                // The watermark stays, so the next tick asks again.
+                eprintln!("catch-up {}: {e}", p.repo);
+                continue;
+            }
+        };
+        for ev in &events {
+            for t in mine
+                .iter()
+                .filter(|t| t.on == ev.kind && ev.created >= t.created)
+            {
+                let id = format!("th_e{}", &sha256_hex(&format!("{}:{}", t.id, ev.id))[..20]);
+                match fate(&t.late, ev.created, now, PAUSE_LIMIT_MS) {
+                    Fate::Drop => {
+                        // Only once: a dropped event leaves no thread, so
+                        // report it only when it is new since the watermark.
+                        if ev.created > since {
+                            out.paused.push(format!(
+                                "Trigger \"{}\" dropped #{} {}: it is older than the trigger allows.",
+                                t.name, ev.number, ev.title
+                            ));
+                        }
+                    }
+                    f => {
+                        let text = format!(
+                            "{}\n\n{} #{} in {}: {}\n{}\n\n{}\n\nIt happened at {}; Ether saw it at {}.",
+                            t.task,
+                            match ev.kind {
+                                EventKind::Issue => "Issue",
+                                EventKind::PullRequest => "Pull request",
+                            },
+                            ev.number,
+                            p.repo,
+                            ev.title,
+                            ev.url,
+                            ev.body,
+                            iso_of(ev.created),
+                            iso_of(now)
+                        );
+                        let title = title_of(&format!("{}: {}", t.name, ev.title));
+                        if let Some(th) =
+                            fire(app, &team, p, &t.created_by, id, title, text).await?
+                        {
+                            out.threads.push(th);
+                            if f == Fate::Late {
+                                out.paused.push(format!(
+                                    "Trigger \"{}\" ran late for #{} {}.",
+                                    t.name, ev.number, ev.title
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        app.spaces
+            .put(&team, &Watermark { id: wm_id, at: now })
+            .await?;
+    }
+
+    if !out.paused.is_empty() {
+        app.inbox(InboxItem {
+            id: new_id("ib"),
+            space: team.clone(),
+            kind: InboxKind::Paused,
+            project: None,
+            thread: None,
+            run: None,
+            agent: None,
+            person: None,
+            title: "While Ether was paused".into(),
+            body: out.paused.join("\n"),
+            options: Vec::new(),
+            answer: None,
+            resolved: None,
+            snoozed_until: None,
+            created: now,
+        })
+        .await?;
+    }
+    Ok(out)
+}
+
+/// Where catch-up reads the events of a project from.
+pub trait Source: Send + Sync {
+    fn events_since<'a>(
+        &'a self,
+        app: &'a App,
+        p: &'a Project,
+        since: u64,
+    ) -> BoxFuture<'a, Result<Vec<HostEvent>, String>>;
+}
+
+/// The project's Git host, through the connection that its runs use.
+pub struct GitHosts;
+
+impl Source for GitHosts {
+    fn events_since<'a>(
+        &'a self,
+        app: &'a App,
+        p: &'a Project,
+        since: u64,
+    ) -> BoxFuture<'a, Result<Vec<HostEvent>, String>> {
+        Box::pin(async move {
+            let (_, _, host) = git_conn(app, p.host, &p.acts_as)
+                .await
+                .map_err(|e| e.to_string())?;
+            match host {
+                Host::Github(gh) => gh.events_since(&p.repo, since).await.map_err(|e| e.0),
+                Host::Ado(a) => a.events_since(&p.repo, since).await.map_err(|e| e.0),
+            }
+        })
+    }
+}
+
+/// Makes the thread `id` in the project with `text` as its first message and
+/// queues a run as `person`. None if the thread exists (fired before).
+async fn fire(
+    app: &App,
+    team: &str,
+    p: &Project,
+    person: &str,
+    id: String,
+    title: String,
+    text: String,
+) -> Res<Option<String>> {
+    let Some(starter) = app.spaces.get::<Person>(DEPLOYMENT, person).await? else {
+        // The person who added it is gone: nothing can start as them.
+        eprintln!("{title}: the person who added it is gone");
+        return Ok(None);
+    };
+    let now = now_ms();
+    let thread = Thread {
+        id: id.clone(),
+        space: team.into(),
+        project: Some(p.id.clone()),
+        repo: None,
+        title,
+        created_by: starter.id.clone(),
+        worker: String::new(),
+        state: ThreadState::Idle,
+        run: None,
+        work_item: None,
+        pr: None,
+        created: now,
+        updated: now,
+    };
+    match app.spaces.insert(team, &thread).await {
+        Ok(()) => {}
+        Err(SpaceError::Refused(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    app.add_message(team, &id, AuthorKind::System, "ether", "Ether", &text, None)
+        .await?;
+    if let Err(e) = start_run(app, &starter, team, &id, None, None).await {
+        let SpaceError::Refused(why) = e else {
+            return Err(e);
+        };
+        app.add_message(
+            team,
+            &id,
+            AuthorKind::System,
+            "ether",
+            "Ether",
+            &format!("The run could not start: {why}"),
+            None,
+        )
+        .await?;
+        app.spaces
+            .patch::<Thread>(team, &id, json!({"state": ThreadState::Failed}))
+            .await?;
+    }
+    Ok(Some(id))
+}
+
+// ---- Times as text ----
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// A time in ms as RFC 3339 in UTC, for example `2026-12-20T10:00:00Z`.
+pub fn iso_of(ms: u64) -> String {
+    let secs = ms / 1000;
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// Parses an RFC 3339 time (`Z` or an offset, any fraction) into ms.
+pub fn ms_of_iso(s: &str) -> Option<u64> {
+    let b = s.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (h, mi, sec) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    let mut rest = &s[19..];
+    let mut ms = 0i64;
+    if let Some(frac) = rest.strip_prefix('.') {
+        let n = frac.bytes().take_while(u8::is_ascii_digit).count();
+        let digits = &frac[..n];
+        let first3: String = digits.chars().chain("000".chars()).take(3).collect();
+        ms = first3.parse().ok()?;
+        rest = &frac[n..];
+    }
+    let offset = match rest {
+        "Z" | "z" => 0,
+        o if o.len() == 6 => {
+            let sign = match &o[..1] {
+                "+" => 1,
+                "-" => -1,
+                _ => return None,
+            };
+            sign * (o[1..3].parse::<i64>().ok()? * 60 + o[4..6].parse::<i64>().ok()?)
+        }
+        _ => return None,
+    };
+    let t =
+        ((days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + sec) - offset * 60) * 1000 + ms;
+    u64::try_from(t).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const H: u64 = 3_600_000;
+    const T: u64 = 4_102_444_800_000; // 2100-01-01T00:00:00Z
+    const P: u64 = PAUSE_LIMIT_MS;
+
+    #[test]
+    fn not_due_before_its_time() {
+        assert_eq!(due(H, T, &MissedRun::RunOnce, T - 1, P), None);
+    }
+
+    #[test]
+    fn on_time_runs_once_whatever_the_policy() {
+        for policy in [
+            MissedRun::RunOnce,
+            MissedRun::Skip,
+            MissedRun::RunIfLate { within_ms: 1 },
+            MissedRun::RunEach { cap: 5 },
+        ] {
+            let d = due(H, T, &policy, T + 30_000, P).unwrap();
+            assert_eq!(d.runs, vec![T], "{policy:?}");
+            assert!(!d.late);
+            assert_eq!(d.next, T + H);
+        }
+        // A failover shorter than the pause limit is not a pause either.
+        let d = due(H, T, &MissedRun::Skip, T + P, P).unwrap();
+        assert_eq!((d.runs, d.late), (vec![T], false));
+    }
+
+    #[test]
+    fn run_once_runs_one_time_for_all_missed_times() {
+        // Paused from before T until T + 5.5 h: T .. T+5h passed.
+        let now = T + 5 * H + H / 2;
+        let d = due(H, T, &MissedRun::RunOnce, now, P).unwrap();
+        assert_eq!(d.runs, vec![T + 5 * H]);
+        assert_eq!(d.passed, 6);
+        assert!(d.late);
+        assert_eq!(d.next, T + 6 * H);
+    }
+
+    #[test]
+    fn skip_runs_nothing_and_keeps_the_next_time() {
+        let d = due(H, T, &MissedRun::Skip, T + 5 * H + H / 2, P).unwrap();
+        assert!(d.runs.is_empty());
+        assert!(d.late);
+        assert_eq!(d.next, T + 6 * H);
+    }
+
+    #[test]
+    fn run_if_late_looks_at_the_latest_missed_time() {
+        let policy = MissedRun::RunIfLate { within_ms: 2 * H };
+        // The latest missed time (T+5h) is 30 min old: run.
+        let d = due(H, T, &policy, T + 5 * H + H / 2, P).unwrap();
+        assert_eq!(d.runs, vec![T + 5 * H]);
+        // A daily schedule whose only missed time is 3 h old: skip.
+        let d = due(24 * H, T, &policy, T + 3 * H, P).unwrap();
+        assert!(d.runs.is_empty());
+        assert_eq!(d.next, T + 24 * H);
+    }
+
+    #[test]
+    fn run_each_runs_the_latest_times_up_to_the_cap() {
+        let now = T + 5 * H + H / 2;
+        let d = due(H, T, &MissedRun::RunEach { cap: 3 }, now, P).unwrap();
+        assert_eq!(d.runs, vec![T + 3 * H, T + 4 * H, T + 5 * H]);
+        let d = due(H, T, &MissedRun::RunEach { cap: 10 }, now, P).unwrap();
+        assert_eq!(d.runs.len(), 6);
+        assert_eq!(d.runs[0], T);
+        // A cap of 0 still runs the latest time.
+        let d = due(H, T, &MissedRun::RunEach { cap: 0 }, now, P).unwrap();
+        assert_eq!(d.runs, vec![T + 5 * H]);
+    }
+
+    #[test]
+    fn late_events_are_delivered_or_dropped() {
+        let deliver = LateEvent::DeliverLate;
+        let drop = LateEvent::DropOlderThan { ms: H };
+        assert_eq!(fate(&deliver, T, T + 1000, P), Fate::OnTime);
+        assert_eq!(fate(&deliver, T, T + 10 * H, P), Fate::Late);
+        assert_eq!(fate(&drop, T, T + 1000, P), Fate::OnTime);
+        assert_eq!(fate(&drop, T, T + H / 2, P), Fate::Late);
+        assert_eq!(fate(&drop, T, T + 2 * H, P), Fate::Drop);
+        // An event "from the future" (clock difference) is on time.
+        assert_eq!(fate(&drop, T + 1000, T, P), Fate::OnTime);
+    }
+
+    #[test]
+    fn times_go_to_text_and_back() {
+        assert_eq!(iso_of(T), "2100-01-01T00:00:00Z");
+        assert_eq!(iso_of(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso_of(1_798_761_599_000), "2026-12-31T23:59:59Z");
+        assert_eq!(ms_of_iso("2100-01-01T00:00:00Z"), Some(T));
+        assert_eq!(ms_of_iso("2026-12-31T23:59:59Z"), Some(1_798_761_599_000));
+        assert_eq!(ms_of_iso("2100-01-01T00:00:00.5Z"), Some(T + 500));
+        assert_eq!(ms_of_iso("2100-01-01T00:00:00.1234567Z"), Some(T + 123));
+        assert_eq!(ms_of_iso("2100-01-01T01:00:00+01:00"), Some(T));
+        assert_eq!(
+            ms_of_iso("2024-02-29T12:00:00Z").map(iso_of).as_deref(),
+            Some("2024-02-29T12:00:00Z")
+        );
+        assert_eq!(ms_of_iso("not a time"), None);
+        assert_eq!(ms_of_iso("2100-01-01 00:00:00"), None);
+    }
+}

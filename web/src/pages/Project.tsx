@@ -1,8 +1,17 @@
 import { useState } from 'react';
 import { Link, Navigate, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import type { ItemState, Project, Thread, WorkItem } from '../api/client';
+import type { EventKind, ItemState, LateEvent, MissedRun, Project, Thread, WorkItem } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, useAgents, usePeople, useProjects, useThreads, useWork } from '../api/hooks';
+import {
+  useAct,
+  useAgents,
+  usePeople,
+  useProjects,
+  useSchedules,
+  useThreads,
+  useTriggers,
+  useWork,
+} from '../api/hooks';
 import { ago, initials, useIsPhone } from '../lib/format';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
@@ -457,7 +466,204 @@ function ProjectSettings({ p }: { p: Project }) {
           )}
           <ErrorLine error={add.error} />
         </div>
+
+        <ScheduleList p={p} />
+        <TriggerList p={p} />
       </div>
     </div>
+  );
+}
+
+function missedText(m: MissedRun): string {
+  switch (m.kind) {
+    case 'run_once':
+      return 'missed: run once';
+    case 'skip':
+      return 'missed: skip';
+    case 'run_if_late':
+      return `missed: run if late by less than ${Math.round(m.within_ms / 60_000)} min`;
+    case 'run_each':
+      return `missed: run each, up to ${m.cap}`;
+  }
+}
+
+function everyText(ms: number): string {
+  const min = Math.round(ms / 60_000);
+  if (min % 1440 === 0) return `every ${min / 1440} d`;
+  if (min % 60 === 0) return `every ${min / 60} h`;
+  return `every ${min} min`;
+}
+
+/** Schedules: a new thread with a task at a fixed interval. */
+function ScheduleList({ p }: { p: Project }) {
+  const list = useSchedules(p.id);
+  const [name, setName] = useState('');
+  const [task, setTask] = useState('');
+  const [every, setEvery] = useState('1440');
+  const [missed, setMissed] = useState<MissedRun['kind']>('run_once');
+  const [n, setN] = useState('120');
+  const policy = (): MissedRun => {
+    const v = Math.max(1, Number(n) || 1);
+    if (missed === 'run_if_late') return { kind: 'run_if_late', within_ms: v * 60_000 };
+    if (missed === 'run_each') return { kind: 'run_each', cap: v };
+    return { kind: missed };
+  };
+  const add = useAct(() =>
+    call(
+      api.POST('/projects/{id}/schedules', {
+        params: { path: { id: p.id } },
+        body: { name: name.trim(), task: task.trim(), every_minutes: Number(every) || 0, missed: policy() },
+      }),
+    ),
+  );
+  const remove = useAct((sid: string) =>
+    call(api.DELETE('/projects/{id}/schedules/{sid}', { params: { path: { id: p.id, sid } } })),
+  );
+  return (
+    <form
+      className="form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        add.mutate(undefined, {
+          onSuccess: () => {
+            setName('');
+            setTask('');
+          },
+        });
+      }}
+    >
+      <p className="f-h" style={{ padding: 0 }}>
+        Schedules
+      </p>
+      <div>
+        {(list.data ?? []).map((s) => (
+          <div key={s.id} className="list-row" style={{ margin: 0, width: '100%' }}>
+            <span className="t">{s.name}</span>
+            <span className="d">
+              {everyText(s.every_ms)} · next {new Date(s.next).toLocaleString()} · {missedText(s.missed)}
+            </span>
+            <button type="button" className="f-ib" aria-label="Remove" onClick={() => remove.mutate(s.id)}>
+              <Close />
+            </button>
+          </div>
+        ))}
+      </div>
+      <div className="two">
+        <Field label="Name">
+          <input className="inp" value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <Field label="Every (minutes)">
+          <input className="inp" inputMode="numeric" value={every} onChange={(e) => setEvery(e.target.value)} />
+        </Field>
+      </div>
+      <Field label="Task" hint="The first message of each run's thread.">
+        <textarea className="inp" value={task} onChange={(e) => setTask(e.target.value)} />
+      </Field>
+      <div className="two">
+        <Field label="When Ether was paused" hint="What to do with the times that passed while no node was on.">
+          <select className="inp" value={missed} onChange={(e) => setMissed(e.target.value as MissedRun['kind'])}>
+            <option value="run_once">Run once</option>
+            <option value="skip">Skip</option>
+            <option value="run_if_late">Run if late by less than N minutes</option>
+            <option value="run_each">Run each missed time, up to N</option>
+          </select>
+        </Field>
+        {(missed === 'run_if_late' || missed === 'run_each') && (
+          <Field label="N">
+            <input className="inp" inputMode="numeric" value={n} onChange={(e) => setN(e.target.value)} />
+          </Field>
+        )}
+      </div>
+      <ErrorLine error={add.error ?? remove.error} />
+      <div className="acts">
+        <button className="f-btn" disabled={!name.trim() || !task.trim() || add.isPending}>
+          <Plus />
+          Add schedule
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** Event triggers: a new thread for each new issue or PR in the repo. */
+function TriggerList({ p }: { p: Project }) {
+  const list = useTriggers(p.id);
+  const [name, setName] = useState('');
+  const [task, setTask] = useState('');
+  const [on, setOn] = useState<EventKind>('issue');
+  const [drop, setDrop] = useState('');
+  const late = (): LateEvent => {
+    const h = Number(drop);
+    return h > 0 ? { kind: 'drop_older_than', ms: h * 3_600_000 } : { kind: 'deliver_late' };
+  };
+  const add = useAct(() =>
+    call(
+      api.POST('/projects/{id}/triggers', {
+        params: { path: { id: p.id } },
+        body: { name: name.trim(), task: task.trim(), on, late: late() },
+      }),
+    ),
+  );
+  const remove = useAct((tid: string) =>
+    call(api.DELETE('/projects/{id}/triggers/{tid}', { params: { path: { id: p.id, tid } } })),
+  );
+  const issue = p.host === 'azure_devops' ? 'New work item' : 'New issue';
+  return (
+    <form
+      className="form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        add.mutate(undefined, {
+          onSuccess: () => {
+            setName('');
+            setTask('');
+          },
+        });
+      }}
+    >
+      <p className="f-h" style={{ padding: 0 }}>
+        Event triggers
+      </p>
+      <div>
+        {(list.data ?? []).map((t) => (
+          <div key={t.id} className="list-row" style={{ margin: 0, width: '100%' }}>
+            <span className="t">{t.name}</span>
+            <span className="d">
+              {t.on === 'issue' ? issue : 'New pull request'} ·{' '}
+              {t.late.kind === 'deliver_late'
+                ? 'late: deliver'
+                : `late: drop if older than ${Math.round(t.late.ms / 3_600_000)} h`}
+            </span>
+            <button type="button" className="f-ib" aria-label="Remove" onClick={() => remove.mutate(t.id)}>
+              <Close />
+            </button>
+          </div>
+        ))}
+      </div>
+      <div className="two">
+        <Field label="Name">
+          <input className="inp" value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <Field label="On">
+          <select className="inp" value={on} onChange={(e) => setOn(e.target.value as EventKind)}>
+            <option value="issue">{issue}</option>
+            <option value="pull_request">New pull request</option>
+          </select>
+        </Field>
+      </div>
+      <Field label="Task" hint="The first message of each run's thread; the event follows it.">
+        <textarea className="inp" value={task} onChange={(e) => setTask(e.target.value)} />
+      </Field>
+      <Field label="Drop if older than (hours)" hint="Empty: an event that came while Ether was paused still runs.">
+        <input className="inp" inputMode="numeric" value={drop} onChange={(e) => setDrop(e.target.value)} />
+      </Field>
+      <ErrorLine error={add.error ?? remove.error} />
+      <div className="acts">
+        <button className="f-btn" disabled={!name.trim() || !task.trim() || add.isPending}>
+          <Plus />
+          Add trigger
+        </button>
+      </div>
+    </form>
   );
 }

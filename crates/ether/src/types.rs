@@ -525,6 +525,92 @@ pub struct InboxItem {
 }
 obj!(InboxItem, "inbox", sort: created);
 
+// ---- Schedules and event triggers (team space) ----
+
+/// What a schedule does when Ether was paused at one or more of its times.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MissedRun {
+    /// One run when Ether is back, for all missed times together.
+    #[default]
+    RunOnce,
+    /// No run now; the next scheduled time runs as usual.
+    Skip,
+    /// One run if the latest missed time is newer than `within_ms`, else skip.
+    RunIfLate { within_ms: u64 },
+    /// One run for each missed time, the latest `cap` of them.
+    RunEach { cap: u32 },
+}
+
+/// A schedule of a project: a new thread with `task` every `every_ms`.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct Schedule {
+    pub id: String,
+    pub space: String,
+    pub project: String,
+    pub name: String,
+    /// The first message of each run's thread.
+    pub task: String,
+    /// The time between two runs, in ms.
+    pub every_ms: u64,
+    /// The next time it is due, in ms.
+    pub next: u64,
+    pub missed: MissedRun,
+    /// The person who added it; its runs start as this person.
+    pub created_by: String,
+    /// The scheduled time of the last run.
+    pub last_run: Option<u64>,
+    pub created: u64,
+}
+obj!(Schedule, "schedule", parent: project, sort: created);
+
+/// What an event trigger does with an event that Ether sees late (it came
+/// in while Ether was paused).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LateEvent {
+    #[default]
+    DeliverLate,
+    DropOlderThan {
+        ms: u64,
+    },
+}
+
+/// The events that a trigger can start a run for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    /// A new issue on GitHub, or a new work item on Azure DevOps.
+    Issue,
+    /// A new pull request.
+    PullRequest,
+}
+
+/// An event trigger of a project: a new thread with `task` for each new
+/// event of the kind `on` in the project's repository.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct Trigger {
+    pub id: String,
+    pub space: String,
+    pub project: String,
+    pub name: String,
+    pub on: EventKind,
+    pub task: String,
+    pub late: LateEvent,
+    pub created_by: String,
+    pub created: u64,
+}
+obj!(Trigger, "trigger", parent: project, sort: created);
+
+/// The time up to which Ether has all events of a project's repository
+/// (ID `wm_<project>`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Watermark {
+    pub id: String,
+    pub at: u64,
+}
+obj!(Watermark, "watermark", sort: at);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,6 +635,19 @@ mod tests {
         assert_eq!(
             serde_json::to_value(ReviewState::ChangesRequested).unwrap(),
             json!("changes_requested")
+        );
+    }
+
+    #[test]
+    fn policies_have_a_tagged_shape() {
+        assert_eq!(
+            serde_json::to_value(MissedRun::RunIfLate { within_ms: 5 }).unwrap(),
+            json!({"kind": "run_if_late", "within_ms": 5})
+        );
+        assert_eq!(MissedRun::default(), MissedRun::RunOnce);
+        assert_eq!(
+            serde_json::from_value::<LateEvent>(json!({"kind": "deliver_late"})).unwrap(),
+            LateEvent::DeliverLate
         );
     }
 }

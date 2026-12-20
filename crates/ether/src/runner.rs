@@ -356,6 +356,8 @@ pub struct Runner {
     pub gateway: String,
     /// The session lease of a run; the node renews it at a third of this.
     pub run_lease: Duration,
+    /// Fire schedules and catch up events, on the leader of the team space.
+    pub scheduler: bool,
 }
 
 impl Runner {
@@ -391,6 +393,13 @@ impl Runner {
                     && let Err(e) = self.pr_loop().await
                 {
                     eprintln!("PR loop: {e}");
+                }
+                if self.scheduler
+                    && n % 15 == 1
+                    && let Err(e) = crate::triggers::tick(&self.app, now_ms()).await
+                    && !matches!(e, SpaceError::Unavailable(_))
+                {
+                    eprintln!("schedules: {e}");
                 }
             }
         })
@@ -655,7 +664,47 @@ impl Runner {
 
 // ---- Git ----
 
-enum Host {
+/// The Git host connection that a run acting as `acts_as` uses, its token,
+/// and the adapter.
+pub(crate) async fn git_conn(
+    app: &App,
+    host_kind: GitHost,
+    acts_as: &ActsAs,
+) -> Res<(GitConn, String, Host)> {
+    let conns = app.spaces.list::<GitConn>(DEPLOYMENT, None).await?;
+    let person = match acts_as {
+        ActsAs::Owner { person } => Some(person.clone()),
+        ActsAs::Agent { .. } => None,
+    };
+    let conn = conns
+        .iter()
+        .filter(|c| c.host == host_kind)
+        .find(|c| c.person == person)
+        .or_else(|| {
+            // An owner may use the shared connection as their own.
+            let owner = person.is_some();
+            conns
+                .iter()
+                .filter(|c| c.host == host_kind)
+                .find(|c| owner && c.person.is_none())
+        })
+        .cloned()
+        .ok_or_else(|| refused("connect GitHub first: Settings, Git"))?;
+    let token = app
+        .secret(&conn.id)
+        .await?
+        .ok_or_else(|| refused("the Git token is gone"))?;
+    let host = match conn.host {
+        GitHost::Github => Host::Github(crate::github::Github::new(&token)),
+        GitHost::AzureDevops => Host::Ado(crate::ado::Ado::new(
+            conn.org.as_deref().unwrap_or(""),
+            &token,
+        )),
+    };
+    Ok((conn, token, host))
+}
+
+pub(crate) enum Host {
     Github(crate::github::Github),
     Ado(crate::ado::Ado),
 }
@@ -679,36 +728,7 @@ impl GitCtx {
             None => None,
         };
         let host_kind = project.as_ref().map(|p| p.host).unwrap_or(GitHost::Github);
-        let conns = app.spaces.list::<GitConn>(DEPLOYMENT, None).await?;
-        let person = match &run.acts_as {
-            ActsAs::Owner { person } => Some(person.clone()),
-            ActsAs::Agent { .. } => None,
-        };
-        let conn = conns
-            .iter()
-            .filter(|c| c.host == host_kind)
-            .find(|c| c.person == person)
-            .or_else(|| {
-                // An owner may use the shared connection as their own.
-                let owner = person.is_some();
-                conns
-                    .iter()
-                    .filter(|c| c.host == host_kind)
-                    .find(|c| owner && c.person.is_none())
-            })
-            .cloned()
-            .ok_or_else(|| refused("connect GitHub first: Settings, Git"))?;
-        let token = app
-            .secret(&conn.id)
-            .await?
-            .ok_or_else(|| refused("the Git token is gone"))?;
-        let host = match conn.host {
-            GitHost::Github => Host::Github(crate::github::Github::new(&token)),
-            GitHost::AzureDevops => Host::Ado(crate::ado::Ado::new(
-                conn.org.as_deref().unwrap_or(""),
-                &token,
-            )),
-        };
+        let (conn, token, host) = git_conn(app, host_kind, &run.acts_as).await?;
         let author = match (&run.acts_as, &host) {
             (ActsAs::Agent { .. }, _) => (
                 format!("{} (Ether agent)", run.worker),
