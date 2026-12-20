@@ -2981,6 +2981,133 @@ pub struct NodesView {
     pub ticket: String,
 }
 
+// ---- Updates ----
+
+/// A change to the update settings; fields left out stay.
+#[derive(Deserialize, ToSchema)]
+pub struct UpdateSettingsPatch {
+    pub source: Option<crate::update::UpdateSource>,
+    pub policy: Option<crate::update::UpdatePolicy>,
+    pub channel: Option<crate::release::Channel>,
+    /// Extra trusted public keys (base64): the whole list.
+    pub keys: Option<Vec<String>>,
+}
+
+/// The update settings of the deployment.
+#[utoipa::path(get, path = "/deployment/updates", tag = "updates",
+    responses((status = 200, body = crate::update::UpdateSettings)))]
+async fn update_settings(State(app): S, _me: Me) -> R<crate::update::UpdateSettings> {
+    Ok(Json(app.updater.settings(&app).await?))
+}
+
+/// Changes the update settings (owner).
+#[utoipa::path(patch, path = "/deployment/updates", tag = "updates", request_body = UpdateSettingsPatch,
+    responses((status = 200, body = crate::update::UpdateSettings), (status = 403, body = ApiError)))]
+async fn patch_update_settings(
+    State(app): S,
+    Me(p): Me,
+    Json(b): Json<UpdateSettingsPatch>,
+) -> R<crate::update::UpdateSettings> {
+    if !p.owner {
+        return Err(forbidden("only an owner can change how Ether updates"));
+    }
+    let mut s = app.updater.settings(&app).await?;
+    if let Some(src) = b.source {
+        s.source = src;
+    }
+    if let Some(pol) = b.policy {
+        s.policy = pol;
+    }
+    if let Some(c) = b.channel {
+        s.channel = c;
+    }
+    if let Some(k) = b.keys {
+        s.keys = k.into_iter().map(|k| k.trim().to_string()).collect();
+    }
+    if let crate::update::UpdateSource::Mirror { url } = &mut s.source {
+        *url = url.trim().to_string();
+    }
+    s.check().map_err(bad)?;
+    s.updated = now_ms();
+    app.spaces.put(DEPLOYMENT, &s).await?;
+    app.updater.wake.notify_one();
+    Ok(Json(s))
+}
+
+/// The update state of every node.
+#[utoipa::path(get, path = "/updates", tag = "updates",
+    responses((status = 200, body = Vec<crate::update::NodeUpdate>)))]
+async fn updates(State(app): S, _me: Me) -> R<Vec<crate::update::NodeUpdate>> {
+    Ok(Json(
+        app.spaces
+            .list::<crate::update::NodeUpdate>(DEPLOYMENT, None)
+            .await?,
+    ))
+}
+
+/// Asks the update source now: this node at once, the others at their
+/// next turn (within a minute).
+#[utoipa::path(post, path = "/updates/check", tag = "updates",
+    responses((status = 200, body = Vec<crate::update::NodeUpdate>)))]
+async fn check_updates(State(app): S, _me: Me) -> R<Vec<crate::update::NodeUpdate>> {
+    let now = now_ms();
+    let mut ask = app
+        .spaces
+        .get::<crate::update::UpdateAsk>(DEPLOYMENT, crate::update::SETTINGS_ID)
+        .await?
+        .unwrap_or_default();
+    ask.check = now;
+    app.spaces.put(DEPLOYMENT, &ask).await?;
+    app.updater.check_now(&app, now).await;
+    updates(State(app), _me).await
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct ApplyBody {
+    /// Default: the newest version that a node shows as available.
+    pub version: Option<String>,
+}
+
+/// Updates every node to a version now, one node at a time (owner). Each
+/// node updates when its runs end (at most an hour of waiting).
+#[utoipa::path(post, path = "/updates/apply", tag = "updates", request_body = ApplyBody,
+    responses((status = 200, body = crate::update::UpdateAsk), (status = 403, body = ApiError)))]
+async fn apply_update(
+    State(app): S,
+    Me(p): Me,
+    Json(b): Json<ApplyBody>,
+) -> R<crate::update::UpdateAsk> {
+    if !p.owner {
+        return Err(forbidden("only an owner can update Ether"));
+    }
+    let version = match b.version {
+        Some(v) => v.trim().to_string(),
+        None => app
+            .spaces
+            .list::<crate::update::NodeUpdate>(DEPLOYMENT, None)
+            .await?
+            .into_iter()
+            .filter_map(|n| n.available)
+            .filter_map(|v| semver::Version::parse(&v).ok().map(|s| (s, v)))
+            .max_by(|a, b| a.0.cmp(&b.0))
+            .map(|(_, v)| v)
+            .ok_or_else(|| bad("no node shows a version to update to: check first"))?,
+    };
+    semver::Version::parse(&version).map_err(|e| bad(format!("version {version}: {e}")))?;
+    let mut ask = app
+        .spaces
+        .get::<crate::update::UpdateAsk>(DEPLOYMENT, crate::update::SETTINGS_ID)
+        .await?
+        .unwrap_or_default();
+    ask.apply = Some(crate::update::ApplyAsk {
+        version,
+        at: now_ms(),
+    });
+    app.spaces.put(DEPLOYMENT, &ask).await?;
+    app.updater.wake.notify_one();
+    Ok(Json(ask))
+}
+
 #[utoipa::path(get, path = "/nodes", tag = "nodes", responses((status = 200, body = NodesView)))]
 async fn nodes(State(app): S, _me: Me) -> R<NodesView> {
     let mesh = app.spaces.mesh();
@@ -3181,6 +3308,10 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(inbox))
         .routes(routes!(answer_inbox))
         .routes(routes!(nodes))
+        .routes(routes!(update_settings, patch_update_settings))
+        .routes(routes!(updates))
+        .routes(routes!(check_updates))
+        .routes(routes!(apply_update))
         .routes(routes!(events))
         .split_for_parts()
 }

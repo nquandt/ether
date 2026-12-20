@@ -457,6 +457,63 @@
         }
       }
     },
+    "/deployment/updates": {
+      "get": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "The update settings of the deployment.",
+        "operationId": "update_settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateSettings"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "Changes the update settings (owner).",
+        "operationId": "patch_update_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSettingsPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateSettings"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/events": {
       "get": {
         "tags": [
@@ -1887,6 +1944,91 @@
         }
       }
     },
+    "/updates": {
+      "get": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "The update state of every node.",
+        "operationId": "updates",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/NodeUpdate"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/updates/apply": {
+      "post": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "Updates every node to a version now, one node at a time (owner). Each\nnode updates when its runs end (at most an hour of waiting).",
+        "operationId": "apply_update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateAsk"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/updates/check": {
+      "post": {
+        "tags": [
+          "updates"
+        ],
+        "summary": "Asks the update source now: this node at once, the others at their\nnext turn (within a minute).",
+        "operationId": "check_updates",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/NodeUpdate"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/version": {
       "get": {
         "tags": [
@@ -2222,6 +2364,35 @@
           }
         }
       },
+      "ApplyAsk": {
+        "type": "object",
+        "required": [
+          "version",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "ApplyBody": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Default: the newest version that a node shows as available."
+          }
+        }
+      },
       "AuthorKind": {
         "type": "string",
         "enum": [
@@ -2363,6 +2534,13 @@
             }
           }
         }
+      },
+      "Channel": {
+        "type": "string",
+        "enum": [
+          "stable",
+          "preview"
+        ]
       },
       "Checks": {
         "type": "string",
@@ -3558,6 +3736,83 @@
           }
         }
       },
+      "NodeUpdate": {
+        "type": "object",
+        "description": "The update state of one node, written by that node.",
+        "required": [
+          "id",
+          "name",
+          "version",
+          "state",
+          "supervised",
+          "checked"
+        ],
+        "properties": {
+          "available": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A newer (or, when pinned, the pinned) version that the source offers."
+          },
+          "checked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the node last asked the source (ms).",
+            "minimum": 0
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the node waits for, in words."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failed_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A version that did not start on this node and was put back."
+          },
+          "id": {
+            "type": "string",
+            "description": "The node ID."
+          },
+          "name": {
+            "type": "string"
+          },
+          "notes_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/UpdateState"
+          },
+          "supervised": {
+            "type": "boolean",
+            "description": "Whether a service manager runs the node, so it can restart itself."
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The release target of the node, if releases are built for it."
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
       "NodesView": {
         "type": "object",
         "required": [
@@ -4660,6 +4915,224 @@
           }
         }
       },
+      "UpdateAsk": {
+        "type": "object",
+        "description": "What people asked for: \"Check now\" and \"Update now\".",
+        "properties": {
+          "apply": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ApplyAsk",
+                "description": "The version that an owner asked every node to update to."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "check": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When someone last asked to check (ms).",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdatePolicy": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Update by itself, inside the window if one is set.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "auto"
+                ]
+              },
+              "window": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Window"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Show that a version is available; update on \"Update now\".",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "notify"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Run exactly this version: up or down to it.",
+            "required": [
+              "version",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "pinned"
+                ]
+              },
+              "version": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "UpdateSettings": {
+        "type": "object",
+        "description": "The update settings of the deployment (one object, ID `updates`).",
+        "required": [
+          "source",
+          "policy",
+          "channel"
+        ],
+        "properties": {
+          "channel": {
+            "$ref": "#/components/schemas/Channel"
+          },
+          "id": {
+            "type": "string"
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Extra trusted public keys (base64), next to the keys in the binary."
+          },
+          "policy": {
+            "$ref": "#/components/schemas/UpdatePolicy"
+          },
+          "source": {
+            "$ref": "#/components/schemas/UpdateSource"
+          },
+          "updated": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "UpdateSettingsPatch": {
+        "type": "object",
+        "description": "A change to the update settings; fields left out stay.",
+        "properties": {
+          "channel": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Channel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "keys": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Extra trusted public keys (base64): the whole list."
+          },
+          "policy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UpdatePolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UpdateSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "UpdateSource": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The GitHub releases of nquandt/ether.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "upstream"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A folder of releases that a company keeps (docs/updates.md, \"Mirror\"):\nan `https://` URL or a folder path.",
+            "required": [
+              "url",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "mirror"
+                ]
+              },
+              "url": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "UpdateState": {
+        "type": "string",
+        "enum": [
+          "idle",
+          "downloading",
+          "staged",
+          "applying",
+          "failed"
+        ]
+      },
       "VersionInfo": {
         "type": "object",
         "required": [
@@ -4675,6 +5148,22 @@
             "type": "string"
           },
           "version": {
+            "type": "string"
+          }
+        }
+      },
+      "Window": {
+        "type": "object",
+        "description": "A time window in UTC, `HH:MM` to `HH:MM`; it may cross midnight.",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "end": {
+            "type": "string"
+          },
+          "start": {
             "type": "string"
           }
         }

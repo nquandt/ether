@@ -198,6 +198,24 @@ export interface paths {
         patch: operations["patch_deployment"];
         trace?: never;
     };
+    "/deployment/updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The update settings of the deployment. */
+        get: operations["update_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Changes the update settings (owner). */
+        patch: operations["patch_update_settings"];
+        trace?: never;
+    };
     "/events": {
         parameters: {
             query?: never;
@@ -828,6 +846,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The update state of every node. */
+        get: operations["updates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/updates/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Updates every node to a version now, one node at a time (owner). Each
+         *     node updates when its runs end (at most an hour of waiting).
+         */
+        post: operations["apply_update"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/updates/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Asks the update source now: this node at once, the others at their
+         *     next turn (within a minute).
+         */
+        post: operations["check_updates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/version": {
         parameters: {
             query?: never;
@@ -948,6 +1023,15 @@ export interface components {
             code: string;
             message: string;
         };
+        ApplyAsk: {
+            /** Format: int64 */
+            at: number;
+            version: string;
+        };
+        ApplyBody: {
+            /** @description Default: the newest version that a node shows as available. */
+            version?: string | null;
+        };
         /** @enum {string} */
         AuthorKind: "person" | "agent" | "system";
         /** @description A model backend of the inference layer. */
@@ -989,6 +1073,8 @@ export interface components {
             deletions: number;
             files: components["schemas"]["FileChange"][];
         };
+        /** @enum {string} */
+        Channel: "stable" | "preview";
         /** @enum {string} */
         Checks: "none" | "pending" | "passed" | "failed";
         ClaimBody: {
@@ -1370,6 +1456,31 @@ export interface components {
             slots?: number | null;
             this_node: boolean;
         };
+        /** @description The update state of one node, written by that node. */
+        NodeUpdate: {
+            /** @description A newer (or, when pinned, the pinned) version that the source offers. */
+            available?: string | null;
+            /**
+             * Format: int64
+             * @description When the node last asked the source (ms).
+             */
+            checked: number;
+            /** @description What the node waits for, in words. */
+            detail?: string | null;
+            error?: string | null;
+            /** @description A version that did not start on this node and was put back. */
+            failed_version?: string | null;
+            /** @description The node ID. */
+            id: string;
+            name: string;
+            notes_url?: string | null;
+            state: components["schemas"]["UpdateState"];
+            /** @description Whether a service manager runs the node, so it can restart itself. */
+            supervised: boolean;
+            /** @description The release target of the node, if releases are built for it. */
+            target?: string | null;
+            version: string;
+        };
         NodesView: {
             deployment_id: string;
             nodes: components["schemas"]["NodeInfo"][];
@@ -1695,10 +1806,66 @@ export interface components {
             space: string;
             task: string;
         };
+        /** @description What people asked for: "Check now" and "Update now". */
+        UpdateAsk: {
+            apply?: components["schemas"]["ApplyAsk"] | null;
+            /**
+             * Format: int64
+             * @description When someone last asked to check (ms).
+             */
+            check?: number;
+            id?: string;
+        };
+        UpdatePolicy: {
+            /** @enum {string} */
+            kind: "auto";
+            window?: components["schemas"]["Window"] | null;
+        } | {
+            /** @enum {string} */
+            kind: "notify";
+        } | {
+            /** @enum {string} */
+            kind: "pinned";
+            version: string;
+        };
+        /** @description The update settings of the deployment (one object, ID `updates`). */
+        UpdateSettings: {
+            channel: components["schemas"]["Channel"];
+            id?: string;
+            /** @description Extra trusted public keys (base64), next to the keys in the binary. */
+            keys?: string[];
+            policy: components["schemas"]["UpdatePolicy"];
+            source: components["schemas"]["UpdateSource"];
+            /** Format: int64 */
+            updated?: number;
+        };
+        /** @description A change to the update settings; fields left out stay. */
+        UpdateSettingsPatch: {
+            channel?: components["schemas"]["Channel"] | null;
+            /** @description Extra trusted public keys (base64): the whole list. */
+            keys?: string[] | null;
+            policy?: components["schemas"]["UpdatePolicy"] | null;
+            source?: components["schemas"]["UpdateSource"] | null;
+        };
+        UpdateSource: {
+            /** @enum {string} */
+            kind: "upstream";
+        } | {
+            /** @enum {string} */
+            kind: "mirror";
+            url: string;
+        };
+        /** @enum {string} */
+        UpdateState: "idle" | "downloading" | "staged" | "applying" | "failed";
         VersionInfo: {
             node: string;
             node_name: string;
             version: string;
+        };
+        /** @description A time window in UTC, `HH:MM` to `HH:MM`; it may cross midnight. */
+        Window: {
+            end: string;
+            start: string;
         };
         WorkItem: {
             body: string;
@@ -2096,6 +2263,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Deployment"];
+                };
+            };
+        };
+    };
+    update_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateSettings"];
+                };
+            };
+        };
+    };
+    patch_update_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSettingsPatch"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateSettings"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -3193,6 +3410,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ThreadView"];
+                };
+            };
+        };
+    };
+    updates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeUpdate"][];
+                };
+            };
+        };
+    };
+    apply_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateAsk"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    check_updates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeUpdate"][];
                 };
             };
         };

@@ -226,6 +226,9 @@ pub struct Options {
     pub member: Option<String>,
     /// `--purge` (uninstall): delete the data folder too.
     pub purge: bool,
+    /// `--update-source` and `--update-policy`: the update settings the
+    /// node writes if the deployment has none.
+    pub update_seed: Option<crate::update::UpdateSeed>,
 }
 
 impl Options {
@@ -240,6 +243,7 @@ impl Options {
             from_user: None,
             member: None,
             purge: false,
+            update_seed: None,
         }
     }
 }
@@ -598,6 +602,12 @@ fn config_sets(opts: &Options, layout: &Layout) -> Vec<(String, Value)> {
             Value::String(u.trim_end_matches('/').to_string()),
         ));
     }
+    if let Some(seed) = &opts.update_seed {
+        set.push((
+            "update_seed".into(),
+            serde_json::to_value(seed).expect("the seed is JSON"),
+        ));
+    }
     if layout.scope == Scope::System
         && let Some(m) = &layout.msb_home
     {
@@ -928,6 +938,33 @@ pub(crate) mod tests {
         );
         assert!(edit.set.contains(&("http".into(), json!("127.0.0.1:4848"))));
         assert!(!edit.set.iter().any(|(k, _)| k == "msb_home"));
+        assert!(!edit.set.iter().any(|(k, _)| k == "update_seed"));
+    }
+
+    #[test]
+    fn the_update_flags_go_into_the_config_as_a_seed() {
+        let mut o = Options::new(Scope::System);
+        o.update_seed = Some(crate::update::UpdateSeed {
+            source: Some(crate::update::parse_source("mirror:https://m.example/ether").unwrap()),
+            policy: Some(crate::update::parse_policy("auto:02:00-04:00").unwrap()),
+        });
+        let plan = install_plan(&env(Os::Linux), &o).unwrap();
+        let edit = plan
+            .steps
+            .iter()
+            .find_map(|s| match s {
+                Step::EditConfig { edit, .. } => Some(edit),
+                _ => None,
+            })
+            .unwrap();
+        let (_, seed) = edit.set.iter().find(|(k, _)| k == "update_seed").unwrap();
+        assert_eq!(
+            *seed,
+            json!({
+                "source": {"kind": "mirror", "url": "https://m.example/ether"},
+                "policy": {"kind": "auto", "window": {"start": "02:00", "end": "04:00"}}
+            })
+        );
     }
 
     #[test]

@@ -447,7 +447,8 @@ impl Runner {
         jobs: &mut tokio::task::JoinSet<()>,
         stop: &tokio::sync::watch::Receiver<bool>,
     ) -> Res<()> {
-        if running_count(&self.app) >= self.app.slots {
+        // A node that waits to update takes no new runs.
+        if running_count(&self.app) >= self.app.slots || self.app.updater.draining() {
             return Ok(());
         }
         for space in self.spaces().await? {

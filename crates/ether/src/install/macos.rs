@@ -37,6 +37,8 @@ pub fn plist(layout: &Layout) -> String {
         "--data",
         &layout.data.to_string_lossy(),
         "run",
+        "--supervisor",
+        "launchd",
     ]
     .iter()
     .map(|a| format!("    <string>{}</string>\n", xml(a)))
@@ -216,6 +218,7 @@ mod tests {
             .file(Path::new("/Library/LaunchDaemons/ether.node.plist"))
             .unwrap();
         assert!(p.contains("<string>/usr/local/lib/ether/ether</string>"));
+        assert!(p.contains("<string>--supervisor</string>\n    <string>launchd</string>"));
         assert!(p.contains("<string>/Library/Application Support/ether</string>"));
         assert!(p.contains("<key>KeepAlive</key>\n  <true/>"));
         assert!(p.contains("<key>RunAtLoad</key>\n  <true/>"));

@@ -1,0 +1,193 @@
+import { useId, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { api, call } from '../api/client';
+import { useAct } from '../api/hooks';
+import { newestAvailable, nodeLine, policyText, type UpdatePolicy, type UpdateSettings } from '../lib/updates';
+import { useCtx } from '../shell/me';
+import { ErrorLine, Field, Group, QueryState, Seg } from '../ui/bits';
+
+const useUpdates = () => useQuery({ queryKey: ['updates'], queryFn: () => call(api.GET('/updates')), refetchInterval: 30_000 });
+const useUpdateSettings = () => useQuery({ queryKey: ['update-settings'], queryFn: () => call(api.GET('/deployment/updates')) });
+
+/**
+ * Updates of this Ether: the version of each node, "Check now", and for an
+ * owner "Update now" and where updates come from and when they apply.
+ */
+export function UpdatesSection() {
+  const { me } = useCtx();
+  const owner = me.person.owner;
+  const id = useId();
+  const nodes = useUpdates();
+  const settings = useUpdateSettings();
+  const [edit, setEdit] = useState(false);
+  const check = useAct(() => call(api.POST('/updates/check')));
+  const apply = useAct((version: string) => call(api.POST('/updates/apply', { body: { version } })));
+  const newest = newestAvailable(nodes.data ?? []);
+  return (
+    <section aria-labelledby={id} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <h2 id={id} style={{ fontSize: 16, fontWeight: 600, flex: 1 }}>
+          Updates
+        </h2>
+        <button className="f-btn" disabled={check.blocked} onClick={() => check.mutate(undefined)}>
+          {check.isPending ? 'Checking…' : 'Check now'}
+        </button>
+      </div>
+      <QueryState q={nodes} what="the update state" />
+      {(nodes.data ?? []).map((n) => (
+        <div key={n.id} className="list-row" style={{ margin: 0, width: '100%' }}>
+          <span className="t">
+            {n.name} · {n.version}
+          </span>
+          <span className="d">
+            {nodeLine(n)}
+            {n.notes_url && n.available && (
+              <>
+                {' · '}
+                <a href={n.notes_url} target="_blank" rel="noreferrer">
+                  What is new
+                </a>
+              </>
+            )}
+          </span>
+        </div>
+      ))}
+      {owner && newest && (
+        <div className="acts">
+          <button className="f-btn" disabled={apply.blocked} onClick={() => apply.mutate(newest)}>
+            Update now to {newest}
+          </button>
+        </div>
+      )}
+      {settings.data && !edit && (
+        <div className="f-kv">
+          <span>From</span>
+          <span>{settings.data.source.kind === 'mirror' ? settings.data.source.url : 'Ether releases on GitHub'}</span>
+          <span>When</span>
+          <span>{policyText(settings.data.policy)}</span>
+          <span>Channel</span>
+          <span>{settings.data.channel === 'preview' ? 'Preview' : 'Stable'}</span>
+        </div>
+      )}
+      {owner && settings.data && !edit && (
+        <div className="acts">
+          <button className="f-btn" onClick={() => setEdit(true)}>
+            Change
+          </button>
+        </div>
+      )}
+      {owner && settings.data && edit && <UpdateForm current={settings.data} onDone={() => setEdit(false)} />}
+      <ErrorLine error={check.error ?? apply.error} />
+    </section>
+  );
+}
+
+function UpdateForm({ current, onDone }: { current: UpdateSettings; onDone: () => void }) {
+  const [source, setSource] = useState<'upstream' | 'mirror'>(current.source.kind);
+  const [url, setUrl] = useState(current.source.kind === 'mirror' ? current.source.url : '');
+  const [policy, setPolicy] = useState<UpdatePolicy['kind']>(current.policy.kind);
+  const p = current.policy;
+  const [start, setStart] = useState(p.kind === 'auto' && p.window ? p.window.start : '');
+  const [end, setEnd] = useState(p.kind === 'auto' && p.window ? p.window.end : '');
+  const [pin, setPin] = useState(p.kind === 'pinned' ? p.version : '');
+  const [channel, setChannel] = useState(current.channel);
+  const [keys, setKeys] = useState((current.keys ?? []).join('\n'));
+  const save = useAct(() => {
+    const pol: UpdatePolicy =
+      policy === 'pinned'
+        ? { kind: 'pinned', version: pin.trim() }
+        : policy === 'auto'
+          ? { kind: 'auto', window: start.trim() && end.trim() ? { start: start.trim(), end: end.trim() } : null }
+          : { kind: 'notify' };
+    return call(
+      api.PATCH('/deployment/updates', {
+        body: {
+          source: source === 'mirror' ? { kind: 'mirror', url: url.trim() } : { kind: 'upstream' },
+          policy: pol,
+          channel,
+          keys: keys
+            .split('\n')
+            .map((k) => k.trim())
+            .filter(Boolean),
+        },
+      }),
+    );
+  });
+  return (
+    <form
+      className="form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate(undefined, { onSuccess: onDone });
+      }}
+    >
+      <Group label="From">
+        <span>
+          <Seg
+            value={source}
+            options={[
+              { value: 'upstream', label: 'Ether releases' },
+              { value: 'mirror', label: 'A mirror' },
+            ]}
+            onChange={setSource}
+          />
+        </span>
+      </Group>
+      {source === 'mirror' && (
+        <Field label="Mirror" hint="The URL or folder that ether release mirror fills.">
+          <input className="inp" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://" />
+        </Field>
+      )}
+      <Group label="When">
+        <span>
+          <Seg
+            value={policy}
+            options={[
+              { value: 'notify', label: 'Tell me' },
+              { value: 'auto', label: 'By itself' },
+              { value: 'pinned', label: 'One version' },
+            ]}
+            onChange={setPolicy}
+          />
+        </span>
+      </Group>
+      {policy === 'auto' && (
+        <Field label="Window (UTC, optional)" hint="HH:MM to HH:MM. Empty: any time.">
+          <span style={{ display: 'flex', gap: 8 }}>
+            <input className="inp" value={start} onChange={(e) => setStart(e.target.value)} placeholder="02:00" aria-label="From" />
+            <input className="inp" value={end} onChange={(e) => setEnd(e.target.value)} placeholder="04:00" aria-label="To" />
+          </span>
+        </Field>
+      )}
+      {policy === 'pinned' && (
+        <Field label="Version" hint="Every node goes to this version, up or down.">
+          <input className="inp" value={pin} onChange={(e) => setPin(e.target.value)} placeholder="0.2.0" />
+        </Field>
+      )}
+      <Group label="Channel">
+        <span>
+          <Seg
+            value={channel}
+            options={[
+              { value: 'stable', label: 'Stable' },
+              { value: 'preview', label: 'Preview' },
+            ]}
+            onChange={setChannel}
+          />
+        </span>
+      </Group>
+      <Field label="Extra trusted keys" hint="Public keys (base64), one per line, for releases that you sign.">
+        <textarea className="inp" rows={2} value={keys} onChange={(e) => setKeys(e.target.value)} />
+      </Field>
+      <div className="acts">
+        <button type="button" className="f-btn" onClick={onDone}>
+          Cancel
+        </button>
+        <button className="f-btn" disabled={save.blocked}>
+          Save
+        </button>
+      </div>
+      <ErrorLine error={save.error} />
+    </form>
+  );
+}

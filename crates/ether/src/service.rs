@@ -111,13 +111,23 @@ pub mod windows {
         let rt = tokio::runtime::Runtime::new()?;
         let res = rt.block_on(async {
             let cfg = crate::NodeConfig::load(&data)?;
+            // The earlier version is back in place: stop with an error so
+            // that the recovery actions start it.
+            if crate::update::startup(&cfg, crate::update::Supervisor::Scm) {
+                return Ok(true);
+            }
             let node = crate::Node::start(&data, &cfg, None, ether_trust::SystemWall).await?;
             handle.set_service_status(status(
                 ServiceState::Running,
                 ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
                 0,
             ))?;
-            let _ = stop_rx.await;
+            // A stop from the service manager, or a new version in place
+            // (self-update): either way the node stops the same bounded way.
+            let restart = tokio::select! {
+                _ = stop_rx => false,
+                _ = node.restart_requested() => true,
+            };
 
             // The node's stop is bounded; the hard bound past it holds even
             // if the runtime is stuck: a thread of its own reports Stopped
@@ -155,12 +165,21 @@ pub mod windows {
                     }
                 }
             }
-            Ok::<(), Error>(())
+            Ok::<bool, Error>(restart)
         });
         // Tasks that did not end with the node (a blocking call, a
         // connection that the HTTP server let go) must not hold the process.
         rt.shutdown_timeout(Duration::from_secs(1));
-        let code = if res.is_ok() { 0 } else { 1 };
+        // A non-zero code is a failure to the service manager, and its
+        // recovery actions (`sc failure`, `sc failureflag 1`) start the
+        // service again: after an update, that starts the new program. The
+        // watchdog's exit (code 1) restarts it the same way; the update
+        // marker is written before the stop starts, so it is kept.
+        let code = match &res {
+            Ok(false) => 0,
+            Ok(true) | Err(_) => 1,
+        };
+        let res = res.map(|_| ());
         handle.set_service_status(status(
             ServiceState::Stopped,
             ServiceControlAccept::empty(),

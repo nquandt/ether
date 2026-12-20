@@ -118,6 +118,14 @@ impl Node {
             copilot: crate::copilot::Copilot::new(cfg.copilot_hosts.clone()),
             clock: crate::app::wall_clock(),
             stopped: stopped.clone(),
+            updater: crate::update::Updater::new(
+                cfg.update_program
+                    .clone()
+                    .or_else(crate::update::program_dir),
+                crate::update::supervisor(),
+                cfg.update_seed.clone(),
+                crate::app::now_ms(),
+            ),
         });
 
         let inner = Arc::new(Inner {
@@ -227,12 +235,36 @@ impl Node {
             })
         };
 
+        // Self-update: a turn each minute, at once on "Check now" or
+        // "Update now" on this node. The node counts as healthy (an update
+        // is confirmed) once the whole start has worked.
+        let (ready, started) = tokio::sync::oneshot::channel::<()>();
+        {
+            let (app, mut stopped) = (app.clone(), stopped.clone());
+            tasks.push(tokio::spawn(async move {
+                if started.await.is_err() {
+                    return;
+                }
+                app.updater.healthy(&app).await;
+                let mut timer = tokio::time::interval(Duration::from_secs(60));
+                loop {
+                    tokio::select! {
+                        _ = timer.tick() => {}
+                        _ = app.updater.wake.notified() => {}
+                        _ = stopped.changed() => return,
+                    }
+                    app.updater.tick(&app, crate::app::now_ms()).await;
+                }
+            }));
+        }
+
         let token = new_token();
         write_private(&dir.join("local.token"), token.as_bytes())?;
         let socket = socket_name(dir, &inner.mesh.id().to_string());
         let server = serve(&socket, token, inner.clone(), stopped)?;
         let info = serde_json::to_vec(&LocalInfo { socket })?;
         fs::write(dir.join("local.json"), info)?;
+        let _ = ready.send(());
         Ok(Node {
             inner,
             dir: dir.to_path_buf(),
@@ -255,6 +287,13 @@ impl Node {
 
     pub fn app(&self) -> &Arc<App> {
         &self.inner.app
+    }
+
+    /// Resolves when the node has put a new version in place and should
+    /// exit, so that its service manager starts the new program.
+    pub async fn restart_requested(&self) {
+        let mut rx = self.inner.app.updater.restart_requested();
+        let _ = rx.wait_for(|r| *r).await;
     }
 
     /// The address of the web app and the API.

@@ -1,0 +1,1058 @@
+//! Self-update of a node.
+//!
+//! The deployment store holds the settings ([`UpdateSettings`]: the source,
+//! the policy, the channel and extra trusted keys) and the asks of people
+//! ([`UpdateAsk`]: "Check now", "Update now"). Each node checks the source
+//! every 6 hours and on "Check now", verifies the signed manifest with a
+//! trusted key, picks the archive of its target, downloads and checks it,
+//! and stages it in `<program>/staged/<version>/`. When the policy says so
+//! (and no run is running here, or after a maximum wait), it takes the
+//! update lease of the deployment, so nodes update one at a time, swaps the
+//! program files ([`swap`]) and asks the process to exit so the service
+//! manager starts the new version. Each node reports its state as a
+//! [`NodeUpdate`].
+//!
+//! See docs/updates.md.
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::{Mutex, Notify, watch};
+use utoipa::ToSchema;
+
+use crate::app::App;
+use crate::model::{Cmd, DEPLOYMENT, Obj};
+use crate::release::{self, Channel, Manifest, PublicKey};
+use crate::spaces::SpaceError;
+
+pub mod mirror;
+pub mod source;
+pub mod stage;
+pub mod swap;
+
+pub use source::{Offer, Upstream};
+
+/// A check of the source runs this often.
+pub const CHECK_EVERY_MS: u64 = 6 * 3600 * 1000;
+/// The first check after a start waits this long, so a node that starts
+/// and stops often does not ask the source each time.
+pub const FIRST_CHECK_AFTER_MS: u64 = 10 * 60 * 1000;
+/// How long a node waits for its runs to end before it updates anyway
+/// (the runs resume from their last step on another node or after the
+/// restart).
+pub const IDLE_MAX_WAIT_MS: u64 = 60 * 60 * 1000;
+/// The update lease of the deployment: one node updates at a time.
+pub const LEASE_ID: &str = "update";
+pub const LEASE_TTL_MS: u64 = 30 * 60 * 1000;
+pub const SETTINGS_ID: &str = "updates";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UpdateSource {
+    /// The GitHub releases of nquandt/ether.
+    Upstream,
+    /// A folder of releases that a company keeps (docs/updates.md, "Mirror"):
+    /// an `https://` URL or a folder path.
+    Mirror { url: String },
+}
+
+/// A time window in UTC, `HH:MM` to `HH:MM`; it may cross midnight.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Window {
+    pub start: String,
+    pub end: String,
+}
+
+fn minutes(hhmm: &str) -> Option<u64> {
+    let (h, m) = hhmm.trim().split_once(':')?;
+    let (h, m): (u64, u64) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+impl Window {
+    pub fn check(&self) -> Result<(), String> {
+        match (minutes(&self.start), minutes(&self.end)) {
+            (Some(_), Some(_)) => Ok(()),
+            _ => Err("a window is HH:MM to HH:MM (UTC)".into()),
+        }
+    }
+
+    /// Whether `now_ms` (Unix time in ms) is inside the window.
+    pub fn contains(&self, now_ms: u64) -> bool {
+        let (Some(s), Some(e)) = (minutes(&self.start), minutes(&self.end)) else {
+            return false;
+        };
+        let m = (now_ms / 60_000) % 1440;
+        if s == e {
+            true
+        } else if s < e {
+            s <= m && m < e
+        } else {
+            m >= s || m < e
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UpdatePolicy {
+    /// Update by itself, inside the window if one is set.
+    Auto {
+        #[serde(default)]
+        window: Option<Window>,
+    },
+    /// Show that a version is available; update on "Update now".
+    Notify,
+    /// Run exactly this version: up or down to it.
+    Pinned { version: String },
+}
+
+/// The update settings of the deployment (one object, ID `updates`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UpdateSettings {
+    #[serde(default = "settings_id")]
+    pub id: String,
+    pub source: UpdateSource,
+    pub policy: UpdatePolicy,
+    pub channel: Channel,
+    /// Extra trusted public keys (base64), next to the keys in the binary.
+    #[serde(default)]
+    pub keys: Vec<String>,
+    #[serde(default)]
+    pub updated: u64,
+}
+
+fn settings_id() -> String {
+    SETTINGS_ID.into()
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        UpdateSettings {
+            id: SETTINGS_ID.into(),
+            source: UpdateSource::Upstream,
+            policy: UpdatePolicy::Notify,
+            channel: Channel::Stable,
+            keys: vec![],
+            updated: 0,
+        }
+    }
+}
+
+impl Obj for UpdateSettings {
+    const KIND: &'static str = "update_settings";
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn sort(&self) -> i64 {
+        0
+    }
+}
+
+impl UpdateSettings {
+    /// Checks the fields that a person sets.
+    pub fn check(&self) -> Result<(), String> {
+        if let UpdateSource::Mirror { url } = &self.source
+            && url.trim().is_empty()
+        {
+            return Err("a mirror needs the URL of its folder".into());
+        }
+        match &self.policy {
+            UpdatePolicy::Pinned { version } => {
+                semver::Version::parse(version)
+                    .map_err(|e| format!("pinned version {version}: {e}"))?;
+            }
+            UpdatePolicy::Auto { window: Some(w) } => w.check()?,
+            _ => {}
+        }
+        for k in &self.keys {
+            k.parse::<PublicKey>().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// The trusted keys: the ones in this build and the deployment's.
+    pub fn trusted_keys(&self) -> Vec<PublicKey> {
+        let mut keys = release::upstream_keys();
+        keys.extend(self.keys.iter().filter_map(|k| k.parse::<PublicKey>().ok()));
+        keys
+    }
+}
+
+/// What people asked for: "Check now" and "Update now".
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct UpdateAsk {
+    #[serde(default = "settings_id")]
+    pub id: String,
+    /// When someone last asked to check (ms).
+    #[serde(default)]
+    pub check: u64,
+    /// The version that an owner asked every node to update to.
+    #[serde(default)]
+    pub apply: Option<ApplyAsk>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ApplyAsk {
+    pub version: String,
+    pub at: u64,
+}
+
+impl Obj for UpdateAsk {
+    const KIND: &'static str = "update_ask";
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn sort(&self) -> i64 {
+        0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateState {
+    #[default]
+    Idle,
+    Downloading,
+    Staged,
+    Applying,
+    Failed,
+}
+
+/// The update state of one node, written by that node.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct NodeUpdate {
+    /// The node ID.
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// The release target of the node, if releases are built for it.
+    pub target: Option<String>,
+    /// A newer (or, when pinned, the pinned) version that the source offers.
+    pub available: Option<String>,
+    pub notes_url: Option<String>,
+    pub state: UpdateState,
+    /// What the node waits for, in words.
+    pub detail: Option<String>,
+    pub error: Option<String>,
+    /// A version that did not start on this node and was put back.
+    pub failed_version: Option<String>,
+    /// Whether a service manager runs the node, so it can restart itself.
+    pub supervised: bool,
+    /// When the node last asked the source (ms).
+    pub checked: u64,
+}
+
+impl Obj for NodeUpdate {
+    const KIND: &'static str = "node_update";
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn sort(&self) -> i64 {
+        0
+    }
+}
+
+/// The seed of the settings from `ether install --update-source` and
+/// `--update-policy` (in `config.json`). It is used only while the
+/// deployment has no settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateSeed {
+    #[serde(default)]
+    pub source: Option<UpdateSource>,
+    #[serde(default)]
+    pub policy: Option<UpdatePolicy>,
+}
+
+impl UpdateSeed {
+    pub fn settings(&self) -> UpdateSettings {
+        let mut s = UpdateSettings::default();
+        if let Some(src) = &self.source {
+            s.source = src.clone();
+        }
+        if let Some(p) = &self.policy {
+            s.policy = p.clone();
+        }
+        s
+    }
+}
+
+/// Parses `upstream` or a mirror URL or folder (`mirror:` before it is
+/// optional).
+pub fn parse_source(s: &str) -> Result<UpdateSource, String> {
+    let s = s.trim();
+    match s.strip_prefix("mirror:").unwrap_or(s).trim() {
+        "" => Err("an update source is `upstream` or the URL of a mirror".into()),
+        "upstream" => Ok(UpdateSource::Upstream),
+        url => Ok(UpdateSource::Mirror { url: url.into() }),
+    }
+}
+
+/// Parses `auto`, `auto:HH:MM-HH:MM`, `notify` or `pinned:<version>`.
+pub fn parse_policy(s: &str) -> Result<UpdatePolicy, String> {
+    let s = s.trim();
+    let p = if s == "auto" {
+        UpdatePolicy::Auto { window: None }
+    } else if s == "notify" {
+        UpdatePolicy::Notify
+    } else if let Some(w) = s.strip_prefix("auto:") {
+        let (start, end) = w
+            .split_once('-')
+            .ok_or("a window is auto:HH:MM-HH:MM (UTC)")?;
+        UpdatePolicy::Auto {
+            window: Some(Window {
+                start: start.into(),
+                end: end.into(),
+            }),
+        }
+    } else if let Some(v) = s.strip_prefix("pinned:") {
+        UpdatePolicy::Pinned { version: v.into() }
+    } else {
+        return Err(
+            "an update policy is auto, auto:HH:MM-HH:MM, notify or pinned:<version>".into(),
+        );
+    };
+    let probe = UpdateSettings {
+        policy: p.clone(),
+        ..UpdateSettings::default()
+    };
+    probe.check()?;
+    Ok(p)
+}
+
+/// What a node should do with what the source offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Want {
+    Nothing,
+    /// Show that this version is available.
+    Notify(String),
+    /// Download and stage it, apply later (outside the window).
+    Stage(String),
+    /// Stage it and apply it now.
+    Apply(String),
+}
+
+/// The facts a decision needs. Pure, so tests give their own clock.
+pub struct Facts<'a> {
+    pub current: &'a str,
+    pub settings: &'a UpdateSettings,
+    pub offered: Option<&'a Manifest>,
+    /// Versions that did not start on a node of the deployment.
+    pub failed: &'a [String],
+    pub ask: Option<&'a ApplyAsk>,
+    pub now_ms: u64,
+}
+
+fn ver(v: &str) -> Option<semver::Version> {
+    semver::Version::parse(v).ok()
+}
+
+/// The decision of the policy.
+pub fn decide(f: &Facts) -> Want {
+    let Some(m) = f.offered else {
+        return Want::Nothing;
+    };
+    let asked = f.ask.is_some_and(|a| a.version == m.version);
+    let failed = f.failed.contains(&m.version) && !asked;
+    if let UpdatePolicy::Pinned { version } = &f.settings.policy {
+        if m.version != *version || f.current == version {
+            return Want::Nothing;
+        }
+        return if failed {
+            Want::Notify(m.version.clone())
+        } else {
+            Want::Apply(m.version.clone())
+        };
+    }
+    if f.settings.channel == Channel::Stable && m.channel == Channel::Preview {
+        return Want::Nothing;
+    }
+    match (ver(&m.version), ver(f.current)) {
+        (Some(o), Some(c)) if o > c => {}
+        _ => return Want::Nothing,
+    }
+    if failed {
+        return Want::Notify(m.version.clone());
+    }
+    if asked {
+        return Want::Apply(m.version.clone());
+    }
+    match &f.settings.policy {
+        UpdatePolicy::Notify => Want::Notify(m.version.clone()),
+        UpdatePolicy::Auto { window } => {
+            if window.as_ref().is_none_or(|w| w.contains(f.now_ms)) {
+                Want::Apply(m.version.clone())
+            } else {
+                Want::Stage(m.version.clone())
+            }
+        }
+        UpdatePolicy::Pinned { .. } => unreachable!("handled above"),
+    }
+}
+
+/// What restarts the node after an update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Supervisor {
+    /// Run by hand (`ether run`, `ether up`, tests): no self-update.
+    None,
+    /// The Windows service manager (`run --service`): exit with an error,
+    /// the recovery actions start it again.
+    Scm,
+    /// systemd: exit with [`RESTART_EXIT_CODE`]; `Restart=` starts it again.
+    Systemd,
+    /// launchd: exit with [`RESTART_EXIT_CODE`]; `KeepAlive` starts it again.
+    Launchd,
+    /// The Windows scheduled task of the user scope: start the new program
+    /// detached, then exit.
+    Task,
+}
+
+/// The exit code that asks systemd or launchd to start the node again.
+pub const RESTART_EXIT_CODE: i32 = 75;
+
+impl std::str::FromStr for Supervisor {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        Ok(match s {
+            "none" => Supervisor::None,
+            "scm" => Supervisor::Scm,
+            "systemd" => Supervisor::Systemd,
+            "launchd" => Supervisor::Launchd,
+            "task" => Supervisor::Task,
+            _ => return Err(format!("unknown supervisor {s}")),
+        })
+    }
+}
+
+static SUPERVISOR: OnceLock<Supervisor> = OnceLock::new();
+
+/// Set once by the CLI, before the node starts.
+pub fn set_supervisor(s: Supervisor) {
+    let _ = SUPERVISOR.set(s);
+}
+
+pub fn supervisor() -> Supervisor {
+    SUPERVISOR.get().copied().unwrap_or(Supervisor::None)
+}
+
+/// The folder of the running program: where `ether` and `web/dist` are.
+pub fn program_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()?
+        .parent()
+        .map(|p| p.to_path_buf())
+}
+
+/// The program file name on this OS.
+pub fn exe_name() -> &'static str {
+    if cfg!(windows) { "ether.exe" } else { "ether" }
+}
+
+/// Runs before the node starts, under a service manager: counts an attempt
+/// of a new version, or puts the earlier version back after too many.
+/// Returns true when it put the earlier version back: the process should
+/// then exit for a restart.
+pub fn startup(cfg: &crate::NodeConfig, sup: Supervisor) -> bool {
+    if sup == Supervisor::None {
+        return false;
+    }
+    let Some(program) = cfg.update_program.clone().or_else(program_dir) else {
+        return false;
+    };
+    match swap::on_start(&program, env!("CARGO_PKG_VERSION"), exe_name()) {
+        Ok(swap::Start::Go) => false,
+        Ok(swap::Start::RolledBack(f)) => {
+            eprintln!(
+                "update: {} did not start {} times; {} is back in place",
+                f.version,
+                swap::MAX_ATTEMPTS + 1,
+                f.back_to
+            );
+            true
+        }
+        Err(e) => {
+            eprintln!("update: the start check failed: {e}");
+            false
+        }
+    }
+}
+
+/// Ends the process so that its service manager starts the program again:
+/// exit code [`RESTART_EXIT_CODE`] for systemd and launchd; for the
+/// Windows scheduled task, the new program starts detached first. The
+/// Windows service returns an error status instead (see `service.rs`).
+pub fn exit_for_restart(cfg: &crate::NodeConfig, sup: Supervisor) -> ! {
+    if sup == Supervisor::Task
+        && let Some(program) = cfg.update_program.clone().or_else(program_dir)
+    {
+        let mut c = std::process::Command::new(program.join(exe_name()));
+        c.args(std::env::args_os().skip(1));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+            c.creation_flags(
+                DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
+            );
+            if let Err(e) = c.spawn() {
+                // The job of the task may not allow a breakaway.
+                c.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+                if let Err(e2) = c.spawn() {
+                    eprintln!("update: could not start the new program: {e}; {e2}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        if let Err(e) = c.spawn() {
+            eprintln!("update: could not start the new program: {e}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
+    std::process::exit(RESTART_EXIT_CODE)
+}
+
+#[derive(Default)]
+struct Local {
+    next_check: u64,
+    seen_check: Option<u64>,
+    offer: Option<Offer>,
+    wait_since: Option<u64>,
+    last_error: Option<String>,
+    reported: Option<NodeUpdate>,
+}
+
+/// The updater of one node.
+pub struct Updater {
+    /// The program folder that updates replace.
+    pub program: Option<PathBuf>,
+    pub exe: &'static str,
+    pub target: Option<&'static str>,
+    pub supervisor: Supervisor,
+    pub upstream: Upstream,
+    pub seed: Option<UpdateSeed>,
+    client: reqwest::Client,
+    local: Mutex<Local>,
+    draining: AtomicBool,
+    restart: watch::Sender<bool>,
+    /// Wakes the node's update loop.
+    pub wake: Notify,
+}
+
+impl Updater {
+    pub fn new(
+        program: Option<PathBuf>,
+        supervisor: Supervisor,
+        seed: Option<UpdateSeed>,
+        started_ms: u64,
+    ) -> Updater {
+        let (restart, _) = watch::channel(false);
+        Updater {
+            program,
+            exe: exe_name(),
+            target: release::own_target(),
+            supervisor,
+            upstream: Upstream::default(),
+            seed,
+            client: reqwest::Client::builder()
+                .user_agent(concat!("ether/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .expect("the HTTP client builds"),
+            local: Mutex::new(Local {
+                next_check: started_ms + FIRST_CHECK_AFTER_MS,
+                ..Local::default()
+            }),
+            draining: AtomicBool::new(false),
+            restart,
+            wake: Notify::new(),
+        }
+    }
+
+    /// The node takes no new runs while it waits to update.
+    pub fn draining(&self) -> bool {
+        self.draining.load(Ordering::SeqCst)
+    }
+
+    /// Resolves when the node should exit for a restart into a new version.
+    pub fn restart_requested(&self) -> watch::Receiver<bool> {
+        self.restart.subscribe()
+    }
+
+    pub async fn settings(&self, app: &App) -> Result<UpdateSettings, SpaceError> {
+        Ok(app
+            .spaces
+            .get::<UpdateSettings>(DEPLOYMENT, SETTINGS_ID)
+            .await?
+            .unwrap_or_default())
+    }
+
+    /// After the node serves: clear a finished update, release the update
+    /// lease, and seed the settings from the install if there are none.
+    pub async fn healthy(&self, app: &App) {
+        if let Some(program) = &self.program {
+            match swap::on_healthy(program, app.version, self.exe) {
+                Ok(Some(p)) => eprintln!("updated from {} to {}", p.from, p.to),
+                Ok(None) => {}
+                Err(e) => eprintln!("update: clean-up after the start: {e}"),
+            }
+        }
+        let _ = app
+            .spaces
+            .write(
+                DEPLOYMENT,
+                Cmd::Lease {
+                    id: LEASE_ID.into(),
+                    node: app.node_id.clone(),
+                    now: crate::app::now_ms(),
+                    ttl: 0,
+                },
+            )
+            .await;
+        if let Some(seed) = &self.seed {
+            let mut s = seed.settings();
+            s.updated = crate::app::now_ms();
+            if s.check().is_ok() {
+                // Refused when the deployment has settings: they win.
+                let _ = app.spaces.insert(DEPLOYMENT, &s).await;
+            }
+        }
+    }
+
+    /// Asks the source now, on this node, and reports.
+    pub async fn check_now(&self, app: &App, now: u64) -> NodeUpdate {
+        {
+            let mut l = self.local.lock().await;
+            l.next_check = 0;
+        }
+        self.tick(app, now).await
+    }
+
+    /// One turn: check if due, decide, stage, apply. Returns the state.
+    pub async fn tick(&self, app: &App, now: u64) -> NodeUpdate {
+        let mut l = self.local.lock().await;
+        let mut report = NodeUpdate {
+            id: app.node_id.clone(),
+            name: app.node_name.clone(),
+            version: app.version.into(),
+            target: self.target.map(String::from),
+            supervised: self.supervisor != Supervisor::None && self.program.is_some(),
+            ..NodeUpdate::default()
+        };
+        let res = self.turn(app, now, &mut l, &mut report).await;
+        if let Err(e) = res {
+            report.state = UpdateState::Failed;
+            report.error = Some(e.clone());
+            l.last_error = Some(e);
+        }
+        if l.reported.as_ref() != Some(&report) && app.spaces.put(DEPLOYMENT, &report).await.is_ok()
+        {
+            l.reported = Some(report.clone());
+        }
+        report
+    }
+
+    async fn turn(
+        &self,
+        app: &App,
+        now: u64,
+        l: &mut Local,
+        report: &mut NodeUpdate,
+    ) -> Result<(), String> {
+        let settings = self.settings(app).await.map_err(|e| e.to_string())?;
+        let ask = app
+            .spaces
+            .get::<UpdateAsk>(DEPLOYMENT, SETTINGS_ID)
+            .await
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        let seen = *l.seen_check.get_or_insert(ask.check);
+        if now >= l.next_check || ask.check > seen {
+            l.seen_check = Some(ask.check);
+            l.next_check = now + CHECK_EVERY_MS;
+            l.last_error = None;
+            match source::check(&self.client, &settings, &self.upstream).await {
+                Ok(o) => l.offer = Some(o),
+                Err(e) => {
+                    l.offer = None;
+                    l.last_error = Some(e);
+                }
+            }
+            l.reported = None;
+            report.checked = now;
+        } else if let Some(r) = &l.reported {
+            report.checked = r.checked;
+        }
+        if let Some(e) = &l.last_error {
+            return Err(e.clone());
+        }
+        let local_failed = self
+            .program
+            .as_deref()
+            .and_then(|p| swap::failed(p).ok().flatten());
+        let mut failed: Vec<String> = local_failed.iter().map(|f| f.version.clone()).collect();
+        if let Ok(nodes) = app.spaces.list::<NodeUpdate>(DEPLOYMENT, None).await {
+            failed.extend(nodes.into_iter().filter_map(|n| n.failed_version));
+        }
+        report.failed_version = local_failed.as_ref().map(|f| f.version.clone());
+        let offered = l.offer.as_ref().map(|o| &o.manifest);
+        let want = decide(&Facts {
+            current: app.version,
+            settings: &settings,
+            offered,
+            failed: &failed,
+            ask: ask.apply.as_ref(),
+            now_ms: now,
+        });
+        let version = match &want {
+            Want::Nothing => {
+                self.draining.store(false, Ordering::SeqCst);
+                l.wait_since = None;
+                return Ok(());
+            }
+            Want::Notify(v) | Want::Stage(v) | Want::Apply(v) => v.clone(),
+        };
+        let offer = l.offer.clone().expect("a decision needs an offer");
+        report.available = Some(version.clone());
+        report.notes_url = Some(offer.manifest.notes_url.clone());
+        if failed.contains(&version) && matches!(want, Want::Notify(_)) {
+            report.state = UpdateState::Failed;
+            report.error = Some(format!(
+                "{version} did not start on a node, which put its earlier version back; \"Update now\" tries it again"
+            ));
+            return Ok(());
+        }
+        if matches!(want, Want::Notify(_)) {
+            return Ok(());
+        }
+        let (Some(program), Some(target)) = (&self.program, self.target) else {
+            return Err(
+                "this node cannot update itself: releases are not built for its OS and CPU".into(),
+            );
+        };
+        if !report.supervised {
+            // A node that no service manager runs (a development build,
+            // `ether run` by hand) only tells.
+            report.detail = Some(
+                "no service manager runs this node: install it with `ether install` to update it, or replace the program by hand".into(),
+            );
+            return Ok(());
+        }
+        report.state = UpdateState::Downloading;
+        if !stage::staged_root(program)
+            .join(&version)
+            .join(stage::READY)
+            .exists()
+        {
+            // Show the download while it runs.
+            let _ = app.spaces.put(DEPLOYMENT, &*report).await;
+            l.reported = None;
+        }
+        let staged = stage::stage(&self.client, &offer, target, program, self.exe).await?;
+        report.state = UpdateState::Staged;
+        if !matches!(want, Want::Apply(_)) {
+            return Ok(());
+        }
+        report.state = UpdateState::Applying;
+        let running = crate::runner::running_count(app);
+        if running > 0 {
+            self.draining.store(true, Ordering::SeqCst);
+            let since = *l.wait_since.get_or_insert(now);
+            if now.saturating_sub(since) < IDLE_MAX_WAIT_MS {
+                report.detail = Some(format!("waiting for {running} run(s) on this node to end"));
+                return Ok(());
+            }
+        }
+        let lease = app
+            .spaces
+            .write(
+                DEPLOYMENT,
+                Cmd::Lease {
+                    id: LEASE_ID.into(),
+                    node: app.node_id.clone(),
+                    now,
+                    ttl: LEASE_TTL_MS,
+                },
+            )
+            .await;
+        match lease {
+            Ok(_) => {}
+            Err(SpaceError::Refused(why)) => {
+                report.detail = Some(format!("another node updates first ({why})"));
+                return Ok(());
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+        self.draining.store(true, Ordering::SeqCst);
+        if let Err(e) = swap::apply(program, &staged, self.exe, app.version, &version) {
+            self.draining.store(false, Ordering::SeqCst);
+            let _ = app
+                .spaces
+                .write(
+                    DEPLOYMENT,
+                    Cmd::Lease {
+                        id: LEASE_ID.into(),
+                        node: app.node_id.clone(),
+                        now,
+                        ttl: 0,
+                    },
+                )
+                .await;
+            return Err(format!("could not put {version} in place: {e}"));
+        }
+        report.detail = Some(format!("restarting into {version}"));
+        self.restart.send_replace(true);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::release::{Artifact, TARGETS};
+
+    fn manifest(v: &str) -> Manifest {
+        Manifest {
+            version: v.into(),
+            channel: Channel::of(v),
+            published: "2026-12-20T00:00:00Z".into(),
+            notes_url: "n".into(),
+            artifacts: vec![Artifact {
+                target: TARGETS[0].into(),
+                url: "a".into(),
+                sha256: "0".repeat(64),
+                size: 1,
+            }],
+        }
+    }
+
+    fn settings(policy: UpdatePolicy, channel: Channel) -> UpdateSettings {
+        UpdateSettings {
+            policy,
+            channel,
+            ..UpdateSettings::default()
+        }
+    }
+
+    /// 2026-12-20 at `h:m` UTC, in ms.
+    fn at(h: u64, m: u64) -> u64 {
+        (1_797_724_800 + h * 3600 + m * 60) * 1000
+    }
+
+    fn want(cur: &str, s: &UpdateSettings, offered: &str, now: u64) -> Want {
+        let m = manifest(offered);
+        decide(&Facts {
+            current: cur,
+            settings: s,
+            offered: Some(&m),
+            failed: &[],
+            ask: None,
+            now_ms: now,
+        })
+    }
+
+    #[test]
+    fn notify_shows_a_newer_version_and_waits_for_update_now() {
+        let s = settings(UpdatePolicy::Notify, Channel::Stable);
+        assert_eq!(
+            want("0.1.0", &s, "0.2.0", at(12, 0)),
+            Want::Notify("0.2.0".into())
+        );
+        assert_eq!(want("0.2.0", &s, "0.2.0", at(12, 0)), Want::Nothing);
+        // Never down without a pin.
+        assert_eq!(want("0.3.0", &s, "0.2.0", at(12, 0)), Want::Nothing);
+        let m = manifest("0.2.0");
+        let ask = ApplyAsk {
+            version: "0.2.0".into(),
+            at: 1,
+        };
+        let f = Facts {
+            current: "0.1.0",
+            settings: &s,
+            offered: Some(&m),
+            failed: &[],
+            ask: Some(&ask),
+            now_ms: at(12, 0),
+        };
+        assert_eq!(decide(&f), Want::Apply("0.2.0".into()));
+        // An ask for another version does not apply this one.
+        let old = ApplyAsk {
+            version: "0.1.5".into(),
+            at: 1,
+        };
+        let f = Facts {
+            ask: Some(&old),
+            ..f
+        };
+        assert_eq!(decide(&f), Want::Notify("0.2.0".into()));
+        assert_eq!(decide(&Facts { offered: None, ..f }), Want::Nothing);
+    }
+
+    #[test]
+    fn auto_applies_inside_its_window_and_stages_outside() {
+        let s = settings(UpdatePolicy::Auto { window: None }, Channel::Stable);
+        assert_eq!(
+            want("0.1.0", &s, "0.2.0", at(12, 0)),
+            Want::Apply("0.2.0".into())
+        );
+        let night = settings(
+            UpdatePolicy::Auto {
+                window: Some(Window {
+                    start: "23:00".into(),
+                    end: "02:30".into(),
+                }),
+            },
+            Channel::Stable,
+        );
+        assert_eq!(
+            want("0.1.0", &night, "0.2.0", at(12, 0)),
+            Want::Stage("0.2.0".into())
+        );
+        assert_eq!(
+            want("0.1.0", &night, "0.2.0", at(23, 0)),
+            Want::Apply("0.2.0".into())
+        );
+        assert_eq!(
+            want("0.1.0", &night, "0.2.0", at(2, 29)),
+            Want::Apply("0.2.0".into())
+        );
+        assert_eq!(
+            want("0.1.0", &night, "0.2.0", at(2, 30)),
+            Want::Stage("0.2.0".into())
+        );
+        let day = Window {
+            start: "09:00".into(),
+            end: "17:00".into(),
+        };
+        assert!(day.contains(at(9, 0)) && day.contains(at(16, 59)));
+        assert!(!day.contains(at(17, 0)) && !day.contains(at(8, 59)));
+        assert!(
+            Window {
+                start: "25:00".into(),
+                end: "1:00".into()
+            }
+            .check()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_stable_channel_skips_previews() {
+        let auto = UpdatePolicy::Auto { window: None };
+        let stable = settings(auto.clone(), Channel::Stable);
+        assert_eq!(
+            want("0.1.0", &stable, "0.2.0-rc.1", at(1, 0)),
+            Want::Nothing
+        );
+        let preview = settings(auto, Channel::Preview);
+        assert_eq!(
+            want("0.1.0", &preview, "0.2.0-rc.1", at(1, 0)),
+            Want::Apply("0.2.0-rc.1".into())
+        );
+        // The release after a preview is newer than it.
+        assert_eq!(
+            want("0.2.0-rc.1", &preview, "0.2.0", at(1, 0)),
+            Want::Apply("0.2.0".into())
+        );
+    }
+
+    #[test]
+    fn pinned_converges_up_or_down_to_its_version() {
+        let s = settings(
+            UpdatePolicy::Pinned {
+                version: "0.2.0".into(),
+            },
+            Channel::Stable,
+        );
+        assert_eq!(
+            want("0.1.0", &s, "0.2.0", at(12, 0)),
+            Want::Apply("0.2.0".into())
+        );
+        assert_eq!(
+            want("0.3.0", &s, "0.2.0", at(12, 0)),
+            Want::Apply("0.2.0".into())
+        );
+        assert_eq!(want("0.2.0", &s, "0.2.0", at(12, 0)), Want::Nothing);
+        // Only the pinned version, and a pin may be a preview.
+        assert_eq!(want("0.1.0", &s, "0.4.0", at(12, 0)), Want::Nothing);
+        let rc = settings(
+            UpdatePolicy::Pinned {
+                version: "0.3.0-rc.2".into(),
+            },
+            Channel::Stable,
+        );
+        assert_eq!(
+            want("0.2.0", &rc, "0.3.0-rc.2", at(12, 0)),
+            Want::Apply("0.3.0-rc.2".into())
+        );
+    }
+
+    #[test]
+    fn a_version_that_did_not_start_is_not_applied_again_unless_asked() {
+        let s = settings(UpdatePolicy::Auto { window: None }, Channel::Stable);
+        let m = manifest("0.2.0");
+        let failed = vec!["0.2.0".to_string()];
+        let f = Facts {
+            current: "0.1.0",
+            settings: &s,
+            offered: Some(&m),
+            failed: &failed,
+            ask: None,
+            now_ms: 0,
+        };
+        assert_eq!(decide(&f), Want::Notify("0.2.0".into()));
+        let ask = ApplyAsk {
+            version: "0.2.0".into(),
+            at: 5,
+        };
+        assert_eq!(
+            decide(&Facts {
+                ask: Some(&ask),
+                ..f
+            }),
+            Want::Apply("0.2.0".into())
+        );
+    }
+
+    #[test]
+    fn install_flags_parse_into_a_seed() {
+        assert_eq!(parse_source("upstream").unwrap(), UpdateSource::Upstream);
+        assert_eq!(
+            parse_source("https://mirror.example/ether").unwrap(),
+            UpdateSource::Mirror {
+                url: "https://mirror.example/ether".into()
+            }
+        );
+        assert!(parse_source(" ").is_err());
+        assert_eq!(parse_policy("notify").unwrap(), UpdatePolicy::Notify);
+        assert_eq!(
+            parse_policy("auto:01:00-04:00").unwrap(),
+            UpdatePolicy::Auto {
+                window: Some(Window {
+                    start: "01:00".into(),
+                    end: "04:00".into()
+                })
+            }
+        );
+        assert_eq!(
+            parse_policy("pinned:0.2.0").unwrap(),
+            UpdatePolicy::Pinned {
+                version: "0.2.0".into()
+            }
+        );
+        assert!(parse_policy("pinned:latest").is_err());
+        assert!(parse_policy("sometimes").is_err());
+        let seed = UpdateSeed {
+            source: None,
+            policy: Some(UpdatePolicy::Auto { window: None }),
+        };
+        let s = seed.settings();
+        assert_eq!(s.source, UpdateSource::Upstream);
+        assert_eq!(s.policy, UpdatePolicy::Auto { window: None });
+        assert_eq!(UpdateSettings::default().policy, UpdatePolicy::Notify);
+    }
+}

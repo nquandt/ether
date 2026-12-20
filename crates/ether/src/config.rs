@@ -85,6 +85,15 @@ pub struct NodeConfig {
     /// aborted. Default 3 s.
     #[serde(default = "default_stop_drain_ms")]
     pub stop_drain_ms: u64,
+    /// The update settings that `ether install --update-source` and
+    /// `--update-policy` give. The node writes them into the deployment
+    /// only if it has no update settings yet.
+    #[serde(default)]
+    pub update_seed: Option<crate::update::UpdateSeed>,
+    /// The program folder that self-update replaces (`ether` and `web/`).
+    /// Default: the folder of the running program.
+    #[serde(default)]
+    pub update_program: Option<PathBuf>,
 }
 
 /// The addresses that a GitHub Copilot login uses, for a test or GitHub
@@ -218,6 +227,8 @@ impl NodeConfig {
             msb_home: None,
             stop_runs_ms: default_stop_runs_ms(),
             stop_drain_ms: default_stop_drain_ms(),
+            update_seed: None,
+            update_program: None,
         }
     }
 
