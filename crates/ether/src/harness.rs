@@ -56,7 +56,10 @@ WORKDIR /work
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxKind {
-    /// A Docker container per run (the default).
+    /// A microsandbox microVM per run (the default): `msb run --stream`.
+    Microsandbox,
+    /// A Docker container per run: the fallback where microsandbox does not
+    /// run.
     Docker,
     /// Pi as a plain process on the node, with no sandbox. Only for tests;
     /// the agent can read the node's files. Ether never picks it by itself.
@@ -85,6 +88,7 @@ pub struct Pi {
     stdin: ChildStdin,
     events: mpsc::Receiver<Value>,
     container: Option<String>,
+    kind: SandboxKind,
     pub home: PathBuf,
     /// The last lines that Pi wrote to stderr, for the error of a failed run.
     errors: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
@@ -136,7 +140,9 @@ impl Pi {
         };
 
         let (agent_dir, work_dir) = match spec.kind {
-            SandboxKind::Docker => ("/root/.pi/agent".to_string(), "/work".to_string()),
+            SandboxKind::Docker | SandboxKind::Microsandbox => {
+                ("/root/.pi/agent".to_string(), "/work".to_string())
+            }
             SandboxKind::Host => (
                 spec.home.to_string_lossy().into_owned(),
                 spec.workspace.to_string_lossy().into_owned(),
@@ -177,6 +183,23 @@ impl Pi {
                     .arg(IMAGE)
                     .arg("pi")
                     .args(&pi_args);
+                (c, Some(name))
+            }
+            SandboxKind::Microsandbox => {
+                let name = format!("ether-{}", spec.run);
+                let mut c = Command::new(msb_bin());
+                c.args(["run", "--name", &name, "--replace", "--stream", "--quiet"])
+                    // The host profile lets the VM reach the node's gateway.
+                    .args(["--net", "public,host", "--cpus", "2", "--memory", "4G"])
+                    .arg("--mount-dir")
+                    .arg(format!("{}:/work", spec.workspace.display()))
+                    .arg("--mount-dir")
+                    .arg(format!("{}:/root/.pi/agent", spec.home.display()))
+                    .args(["-e", "PI_CODING_AGENT_DIR=/root/.pi/agent", "-w", &work_dir])
+                    .arg(IMAGE)
+                    .args(["--", "pi"])
+                    .args(&pi_args)
+                    .env("MSYS_NO_PATHCONV", "1");
                 (c, Some(name))
             }
             SandboxKind::Host => {
@@ -229,6 +252,7 @@ impl Pi {
             stdin,
             events,
             container,
+            kind: spec.kind,
             home: spec.home.clone(),
             errors,
         })
@@ -267,12 +291,15 @@ impl Pi {
     pub async fn stop(mut self) {
         let _ = self.stdin.shutdown().await;
         if let Some(name) = &self.container {
-            let _ = Command::new("docker")
-                .args(["kill", name])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .await;
+            match self.kind {
+                SandboxKind::Microsandbox => {
+                    quiet(Command::new(msb_bin()).args(["stop", name])).await;
+                    let _ = self.child.kill().await;
+                    quiet(Command::new(msb_bin()).args(["rm", name])).await;
+                    return;
+                }
+                _ => quiet(Command::new("docker").args(["kill", name])).await,
+            }
         }
         let _ = self.child.kill().await;
     }
@@ -281,7 +308,7 @@ impl Pi {
 /// The working folder as Pi sees it.
 fn work_dir_of(spec: &Spec) -> String {
     match spec.kind {
-        SandboxKind::Docker => "/work".into(),
+        SandboxKind::Docker | SandboxKind::Microsandbox => "/work".into(),
         SandboxKind::Host => spec.workspace.to_string_lossy().into_owned(),
     }
 }
@@ -383,6 +410,94 @@ fn pi_bin() -> String {
             "pi".into()
         }
     })
+}
+
+/// The `msb` command: env `ETHER_MSB`, then `msb` on the PATH, then the
+/// microsandbox install folder.
+pub fn msb_bin() -> String {
+    if let Ok(m) = std::env::var("ETHER_MSB") {
+        return m;
+    }
+    let exe = if cfg!(windows) { "msb.exe" } else { "msb" };
+    if let Some(p) = std::env::var_os("PATH")
+        .iter()
+        .flat_map(std::env::split_paths)
+        .map(|d| d.join(exe))
+        .find(|p| p.is_file())
+    {
+        return p.to_string_lossy().into_owned();
+    }
+    let home = std::env::var_os("MSB_HOME").map(PathBuf::from).or_else(|| {
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .map(|h| PathBuf::from(h).join(".microsandbox"))
+    });
+    match home {
+        Some(h) if h.join("bin").join(exe).is_file() => {
+            h.join("bin").join(exe).to_string_lossy().into_owned()
+        }
+        _ => exe.into(),
+    }
+}
+
+async fn quiet(cmd: &mut Command) {
+    let _ = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+}
+
+/// Whether microsandbox runs here and has the sandbox image: `Err` when it
+/// cannot run sandboxes, `Ok(false)` when the image must be loaded.
+pub async fn msb_state() -> Result<bool, String> {
+    let doctor = Command::new(msb_bin())
+        .arg("doctor")
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(|e| format!("no `msb` command ({e})"))?;
+    if !doctor.status.success() {
+        return Err("`msb doctor` reports that this host cannot run sandboxes".into());
+    }
+    let out = Command::new(msb_bin())
+        .args(["image", "ls"])
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .any(|w| w == IMAGE))
+}
+
+/// Puts the sandbox image into microsandbox: built with Docker, saved as a
+/// tar and loaded.
+pub async fn load_image_into_msb(tmp: &Path) -> Result<(), String> {
+    if !docker_state().await? {
+        build_image(tmp).await?;
+    }
+    let tar = tmp.join("image.tar");
+    let st = Command::new("docker")
+        .args(["save", IMAGE, "-o"])
+        .arg(&tar)
+        .status()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !st.success() {
+        return Err("docker save failed".into());
+    }
+    let st = Command::new(msb_bin())
+        .args(["load", "-i"])
+        .arg(&tar)
+        .status()
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(&tar);
+    if !st.success() {
+        return Err("msb load failed".into());
+    }
+    Ok(())
 }
 
 async fn pi_out(args: &[&str]) -> Option<String> {

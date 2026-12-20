@@ -79,12 +79,12 @@ enum Cmd {
         /// The address of the web app.
         #[arg(long, default_value = "127.0.0.1:4747")]
         http: String,
-        /// Where runs run. Without this flag the node keeps its setting
-        /// (Docker for a new data folder).
+        /// Where runs run. Without this flag the node keeps its setting; a
+        /// new data folder uses microsandbox if it runs here, else Docker.
         #[arg(long, value_enum)]
         sandbox: Option<Sandbox>,
     },
-    /// Build the sandbox image with Docker.
+    /// Build the sandbox image with Docker, and load it into microsandbox.
     SandboxImage,
     /// Print the OpenAPI document of the HTTP API.
     Openapi,
@@ -145,6 +145,8 @@ enum OwnerCmd {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Sandbox {
+    /// A microsandbox microVM per run (the default where `msb` runs).
+    Microsandbox,
     /// A Docker container per run.
     Docker,
     /// Pi as a plain process on this computer, with no sandbox.
@@ -214,6 +216,10 @@ async fn run_cli(cli: Cli) -> Res {
         Cmd::SandboxImage => {
             ether::harness::build_image(&data.join("sandbox-build")).await?;
             println!("built {}", ether::harness::IMAGE);
+            if ether::harness::msb_state().await.is_ok() {
+                ether::harness::load_image_into_msb(&data.join("sandbox-build")).await?;
+                println!("loaded {} into microsandbox", ether::harness::IMAGE);
+            }
             Ok(())
         }
         Cmd::Openapi => {
@@ -381,11 +387,15 @@ async fn up(data: &Path, http: String, sandbox: Option<Sandbox>) -> Res {
             NetworkKind::Public,
         );
         cfg.http = http;
+        if sandbox.is_none() && ether::harness::msb_state().await.is_err() {
+            cfg.sandbox = ether::harness::SandboxKind::Docker;
+        }
         cfg.save(data)?;
     }
     let mut cfg = NodeConfig::load(data)?;
     if let Some(s) = sandbox {
         cfg.sandbox = match s {
+            Sandbox::Microsandbox => ether::harness::SandboxKind::Microsandbox,
             Sandbox::Docker => ether::harness::SandboxKind::Docker,
             Sandbox::Host => ether::harness::SandboxKind::Host,
         };
@@ -420,6 +430,26 @@ async fn up(data: &Path, http: String, sandbox: Option<Sandbox>) -> Res {
         None
     };
     match cfg.sandbox {
+        ether::harness::SandboxKind::Microsandbox => match ether::harness::msb_state().await {
+            Ok(true) => {}
+            Ok(false) => {
+                println!("Loading the sandbox image into microsandbox (one time)...");
+                if let Err(e) =
+                    ether::harness::load_image_into_msb(&data.join("sandbox-build")).await
+                {
+                    eprintln!(
+                        "This node cannot run sandboxes yet: the sandbox image is missing ({e}). It is built with Docker for now. It serves and leads, and runs no agents."
+                    );
+                    cfg.slots = 0;
+                }
+            }
+            Err(e) => {
+                eprintln!(
+                    "This node cannot run sandboxes: {e}. It serves and leads, and runs no agents. Run `msb doctor`, or use `--sandbox docker`."
+                );
+                cfg.slots = 0;
+            }
+        },
         ether::harness::SandboxKind::Docker => match ether::harness::docker_state().await {
             Ok(true) => {}
             Ok(false) => {

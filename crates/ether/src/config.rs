@@ -66,7 +66,7 @@ fn default_run_lease_ms() -> u64 {
     30_000
 }
 fn default_sandbox() -> crate::harness::SandboxKind {
-    crate::harness::SandboxKind::Docker
+    crate::harness::SandboxKind::Microsandbox
 }
 
 impl NodeConfig {
