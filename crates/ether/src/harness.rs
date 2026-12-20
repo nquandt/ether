@@ -17,40 +17,15 @@ use tokio::sync::mpsc;
 /// The Pi version in the sandbox image.
 pub const PI_VERSION: &str = "1.5.2";
 pub const IMAGE: &str = "ether-sandbox:pi-1.5.2";
+/// The same image, built by CI and pushed to GitHub Container Registry.
+pub const IMAGE_REGISTRY: &str = "ghcr.io/nquandt/ether-sandbox:pi-1.5.2";
 
-pub const ASK_EXTENSION: &str = r#"import { Type } from "typebox";
+/// The `ask_person` tool for Pi (`sandbox/ask.ts`).
+pub const ASK_EXTENSION: &str = include_str!("../../../sandbox/ask.ts");
 
-export default function (pi) {
-  pi.registerTool({
-    name: "ask_person",
-    label: "Ask",
-    description:
-      "Ask the person who gave you the task a question, and wait for the answer. Use ask_person only when you cannot decide safely by yourself.",
-    promptSnippet: "Ask the person a question and wait for the answer",
-    parameters: Type.Object({
-      question: Type.String({ description: "One short question" }),
-      options: Type.Optional(Type.Array(Type.String(), { description: "Two to four answers to choose from" })),
-    }),
-    async execute(_id, params, _signal, _onUpdate, ctx) {
-      const opts = params.options && params.options.length ? params.options : undefined;
-      const answer = opts
-        ? await ctx.ui.select(params.question, opts)
-        : await ctx.ui.input(params.question, "");
-      return { content: [{ type: "text", text: answer ?? "(no answer)" }], details: {} };
-    },
-  });
-}
-"#;
-
-pub const DOCKERFILE: &str = r#"FROM node:22-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates ripgrep fd-find curl jq python3 \
-    && rm -rf /var/lib/apt/lists/* && ln -s /usr/bin/fdfind /usr/local/bin/fd
-RUN npm install -g @earendil-works/pi-coding-agent@PI_VERSION && npm cache clean --force
-COPY ask.ts /ether/ask.ts
-RUN git config --system user.name "Ether sandbox" && git config --system user.email "sandbox@ether.invalid" \
-    && git config --system --add safe.directory '*'
-WORKDIR /work
-"#;
+/// The sandbox image recipe (`sandbox/Dockerfile`). CI builds it and pushes
+/// it to [`IMAGE_REGISTRY`].
+pub const DOCKERFILE: &str = include_str!("../../../sandbox/Dockerfile");
 
 /// How a run's harness runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -196,7 +171,7 @@ impl Pi {
                     .arg("--mount-dir")
                     .arg(format!("{}:/root/.pi/agent", spec.home.display()))
                     .args(["-e", "PI_CODING_AGENT_DIR=/root/.pi/agent", "-w", &work_dir])
-                    .arg(IMAGE)
+                    .arg(IMAGE_REGISTRY)
                     .args(["--", "pi"])
                     .args(&pi_args)
                     .env("MSYS_NO_PATHCONV", "1");
@@ -468,24 +443,38 @@ pub async fn msb_state() -> Result<bool, String> {
         .map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&out.stdout)
         .split_whitespace()
-        .any(|w| w == IMAGE))
+        .any(|w| w == IMAGE_REGISTRY))
 }
 
-/// Puts the sandbox image into microsandbox: built with Docker, saved as a
-/// tar and loaded.
+/// Puts the sandbox image into microsandbox: pulled from the registry, or,
+/// if that fails, built with Docker, saved as a tar and loaded.
 pub async fn load_image_into_msb(tmp: &Path) -> Result<(), String> {
+    let pulled = Command::new(msb_bin())
+        .args(["pull", IMAGE_REGISTRY])
+        .stdin(Stdio::null())
+        .status()
+        .await
+        .map_err(|e| e.to_string())?;
+    if pulled.success() {
+        return Ok(());
+    }
+    eprintln!("Could not pull {IMAGE_REGISTRY}. Building the image with Docker...");
     if !docker_state().await? {
         build_image(tmp).await?;
     }
     let tar = tmp.join("image.tar");
-    let st = Command::new("docker")
-        .args(["save", IMAGE, "-o"])
-        .arg(&tar)
-        .status()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !st.success() {
-        return Err("docker save failed".into());
+    for args in [
+        vec!["tag", IMAGE, IMAGE_REGISTRY],
+        vec!["save", IMAGE_REGISTRY, "-o", &tar.to_string_lossy()],
+    ] {
+        let st = Command::new("docker")
+            .args(&args)
+            .status()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !st.success() {
+            return Err(format!("docker {} failed", args[0]));
+        }
     }
     let st = Command::new(msb_bin())
         .args(["load", "-i"])
@@ -547,11 +536,7 @@ pub async fn docker_state() -> Result<bool, String> {
 /// Builds the sandbox image with Docker.
 pub async fn build_image(tmp: &Path) -> Result<(), String> {
     std::fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
-    std::fs::write(
-        tmp.join("Dockerfile"),
-        DOCKERFILE.replace("PI_VERSION", PI_VERSION),
-    )
-    .map_err(|e| e.to_string())?;
+    std::fs::write(tmp.join("Dockerfile"), DOCKERFILE).map_err(|e| e.to_string())?;
     std::fs::write(tmp.join("ask.ts"), ASK_EXTENSION).map_err(|e| e.to_string())?;
     let st = Command::new("docker")
         .args(["build", "-t", IMAGE])
@@ -569,6 +554,13 @@ pub async fn build_image(tmp: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_image_names_follow_the_pi_version() {
+        assert!(DOCKERFILE.contains(&format!("ARG PI_VERSION={PI_VERSION}\n")));
+        assert!(IMAGE.ends_with(&format!(":pi-{PI_VERSION}")));
+        assert!(IMAGE_REGISTRY.ends_with(IMAGE));
+    }
 
     #[test]
     fn a_resumed_session_moves_to_the_new_folder() {
