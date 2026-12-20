@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 ether-lease = { path = "../ether-lease" }
+ether-mesh = { path = "../ether-mesh" }
 tokio.workspace = true
 
 [lints]
