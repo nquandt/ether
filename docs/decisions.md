@@ -78,6 +78,7 @@ See [v1-build-spec.md](v1-build-spec.md).
 - Personal Git identity: an app connection is preferred (GitHub App user token, Entra delegated access on Azure DevOps). A PAT is allowed if the person chooses it.
 - The design is done (2026-12-19). Code starts with build step 1.
 - Agent Git identity: the deployer chooses one shared identity (one GitHub App or one service principal for all agents) or one identity per agent.
+- Store (2026-12-19): Ether's own store inside the node, not sqliteless. The leader of a space owns that space's SQLite file (one file per space). Ether takes the sqliteless patterns and may build the Litestream function into the node.
 - Write safety: one writer per space; Litestream-style shipping to the bucket in V1. Extended write safety later.
 - Who acts: the person in the personal space; the project's agent in a project. Agents are defined per permission scope (one agent for many projects, or many agents). A person who uses Ether only for themselves may set projects to act on behalf of the owner (the default in a single-user setup). This is allowed only while the project has one member; a project with more than one member requires an agent.
 
@@ -94,6 +95,5 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/
 
 ## Open questions
 
-- Store engine: use sqliteless, or build Ether's own store with its patterns. V1 starts with embedded SQLite.
 - Quick chat: read-only or small writes; one Assistant per space or per user.
 - Sidebar shortcuts (polish after V1): last tab on project click, icons on hover, pinned views.

@@ -2,7 +2,7 @@
 
 This file records the decisions that the first code needs. The owner made them on 2026-12-19. "Draft" marks a proposal that the owner has not decided yet. [decisions.md](decisions.md) has the full list of decisions.
 
-**Status:** the design is done (owner, 2026-12-19). UI v1 and the first-run and failure screens are locked. Code starts with build step 1. The store engine question is still open; it does not block steps 1 and 2, which use embedded SQLite.
+**Status:** the design is done (owner, 2026-12-19). UI v1 and the first-run and failure screens are locked. Code starts with build step 1. The store is Ether's own (decision 11).
 
 ## What V1 is
 
@@ -26,6 +26,7 @@ Multi-node support is in V1 from the start (owner, 2026-12-19). It was V3 before
 | 8 | Personal space | In V1, with the Assistant. |
 | 9 | Web client | Web tooling: TypeScript, React, TanStack Query and Router, as the Orchestra web. The Rust node serves the built files. A native desktop client (maybe GPUI on gpui-ce) comes later and is not decided. |
 | 10 | Client contract | A generated contract keeps the server and every client in step (owner). Choice: OpenAPI made from the Rust types (`utoipa`), including the event stream (SSE). The build generates the TypeScript client and TanStack Query hooks from it. CI fails on a breaking change (`oasdiff`). The owner may still pick an RPC framework (ConnectRPC) instead. Node-to-node calls over iroh are internal Rust types and are not part of this contract. |
+| 11 | Store | Ether's own store inside the node, not sqliteless (owner). The node that leads a space owns that space's SQLite file. One file per space, plus a small deployment file. Ether takes the patterns of sqliteless: the lease as the one-writer lock, restore before serving, parallel restore, shipping about once a second, a clean handover with a recorded point, and its tests as targets. Ether may build the Litestream function into the node itself (WAL capture and upload) if that is better or easier. The backup format stays Litestream LTX where practical, so Litestream tools can read a backup. |
 
 ## V1 scope
 
@@ -152,5 +153,4 @@ Each event trigger has a "late event" policy: **deliver late** (the default), or
 
 ## Still open
 
-- Store engine in Azure: sqliteless or embedded (V1 uses embedded SQLite).
 - Quick chat (V2) and sidebar shortcuts (polish after V1).
