@@ -43,7 +43,7 @@ target/debug/ether up                  # microsandbox if `msb` runs here, else D
 target/debug/ether up --sandbox host   # tests only: Pi runs as a plain process, no sandbox
 ```
 
-The sandbox image is built with Docker one time and loaded into microsandbox (`msb load`). With no sandbox driver, the node starts with 0 slots: it serves the web app and leads, and runs no agents. `--sandbox` changes the setting of an existing data folder.
+The node pulls the sandbox image (`ghcr.io/nquandt/ether-sandbox`, built by CI from `sandbox/Dockerfile`) into microsandbox one time. If the pull fails, it builds the image with Docker and loads it (`msb load`). With no sandbox driver, the node starts with 0 slots: it serves the web app and leads, and runs no agents. `--sandbox` changes the setting of an existing data folder.
 
 `ether up` makes a one-node deployment in the data folder: the referee, the bucket and (for a try-out only) the owner key. It prints a claim link. Open it, then add a model in Settings. The **Echo** model needs no account: it writes one file and asks one question when the task says "ask me".
 
