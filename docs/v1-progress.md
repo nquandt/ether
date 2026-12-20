@@ -16,7 +16,7 @@ A working V1 that runs locally: one or more nodes on this computer, the web clie
 | 2c | Node HTTP API (axum) and OpenAPI (utoipa); the node serves the web files | Done (PR #8) |
 | 8a | Web client skeleton: React, TanStack Query and Router, generated client; sign-in and the shell | |
 | 8b | UI rows 1–7 on the real API | |
-| 3 | One run: Pi in a container sandbox, the inference gateway, step commits, a PR on GitHub | Code in PR #8; checked locally with the Echo model, a GitHub PR not yet |
+| 3 | One run: Pi in a container sandbox, the inference gateway, step commits, a PR on GitHub | Code in PR #8; checked locally with the Echo model in the Docker sandbox and in host mode; a GitHub PR not yet |
 | 4 | The loop: CI results and review comments back to the run; the PR card with auto-fix | Code in PR #8 (polling); not checked live yet |
 | 5 | Resume on another node at the last committed step | |
 | 6 | Personal space and the Assistant | Code in PR #8; checked locally with the Echo model |
