@@ -97,5 +97,12 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/
 
 ## Open questions
 
+Topology and reach (owner questions, 2026-12-20; for after V1):
+
+- **Two machines, one person or a team.** A space moves between nodes through the bucket, so the bucket must be shared storage (Azure Blob, R2, S3) when more than one machine is a node. A local folder bucket works for one machine only.
+- **Phone.** The phone is a browser client. Any node that is on can serve it and forwards to the leader, but a node can read a personal space only if that space allows the node. Reach from outside the home or office needs HTTPS to a node: an always-on node (mini PC or small VM) behind a tunnel (for example Cloudflare Tunnel).
+- **Many circles.** A deployment is the trust boundary; a person is a record in one deployment. Proposal: the web client keeps a sign-in for each deployment and merges Inbox and Threads into one feed. No data moves between deployments. Later, a person key could replace a code for each deployment.
+- **Work and home personal spaces.** Proposal: the same merged view first. Later, a linked space: one deployment gets read access to a space of another (the bucket path and the space key, encrypted to its nodes). The per-space log and key allow this without a redesign; it is a policy question.
+
 - Quick chat: read-only or small writes; one Assistant per space or per user.
 - Sidebar shortcuts (polish after V1): last tab on project click, icons on hover, pinned views.
