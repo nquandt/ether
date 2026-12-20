@@ -503,23 +503,21 @@ impl Runner {
         let app = &self.app;
         let repo = run.repo.clone().unwrap_or_default();
         let git = GitCtx::for_run(app, run).await.map_err(|e| e.to_string())?;
-        let (pull, checks, comments) = match &git.host {
+        let (pull, checks, reviews) = match &git.host {
             Host::Github(gh) => {
                 let pull = gh.pull(&repo, pr.number).await.map_err(|e| e.0)?;
                 let checks = gh.checks(&repo, &pull.head.sha).await.map_err(|e| e.0)?;
-                let comments = gh
-                    .review_comments(&repo, pr.number)
-                    .await
-                    .map_err(|e| e.0)?;
-                (pull, checks, comments)
+                let reviews = gh.reviews(&repo, pr.number).await.map_err(|e| e.0)?;
+                (pull, checks, reviews)
             }
             Host::Ado(a) => {
                 let pull = a.pull(&repo, pr.number).await.map_err(|e| e.0)?;
                 let checks = a.checks(&repo, pr.number).await.map_err(|e| e.0)?;
-                let comments = a.review_comments(&repo, pr.number).await.map_err(|e| e.0)?;
-                (pull, checks, comments)
+                let reviews = a.reviews(&repo, pr.number).await.map_err(|e| e.0)?;
+                (pull, checks, reviews)
             }
         };
+        let comments = reviews.comments;
         let mut next = pr.clone();
         next.state = if pull.merged_at.is_some() {
             "merged".into()
@@ -545,9 +543,11 @@ impl Runner {
             .cloned()
             .collect();
         next.review_comments = comments.len() as u64;
+        next.review = reviews.state;
         if next.state != pr.state
             || next.checks != pr.checks
             || next.review_comments != pr.review_comments
+            || next.review != pr.review
         {
             app.spaces
                 .patch::<Run>(space, &run.id, json!({"pr": next}))
@@ -1517,6 +1517,7 @@ impl Job {
             project: self.run.project.clone(),
             thread: Some(self.run.thread.clone()),
             run: Some(self.run.id.clone()),
+            agent: agent_of(&self.run),
             person: thread.as_ref().map(|t| t.created_by.clone()),
             title: text,
             body: format!(
@@ -1670,6 +1671,7 @@ impl Job {
             checks: Checks::Pending,
             failed_checks: Vec::new(),
             review_comments: self.run.pr.as_ref().map(|p| p.review_comments).unwrap_or(0),
+            review: self.run.pr.as_ref().map(|p| p.review).unwrap_or_default(),
             auto_fix: self.run.pr.as_ref().map(|p| p.auto_fix).unwrap_or(true),
         };
         let step = if had {
@@ -1715,6 +1717,7 @@ impl Job {
                     project: self.run.project.clone(),
                     thread: Some(t.id.clone()),
                     run: Some(self.run.id.clone()),
+                    agent: agent_of(&self.run),
                     person: Some(t.created_by.clone()),
                     title: format!("Review PR #{}: {}", pr.number, pr.title),
                     body: format!(
@@ -1793,12 +1796,13 @@ impl Job {
                     .await
                     .ok()
                     .flatten();
+                let steps = match self.run.step {
+                    1 => "1 step".to_string(),
+                    n => format!("{n} steps"),
+                };
                 let safe = match &self.run.pr {
-                    Some(p) => format!(
-                        "Saved: {} steps. The PR #{} is safe.",
-                        self.run.step, p.number
-                    ),
-                    None => format!("Saved: {} steps. No PR yet.", self.run.step),
+                    Some(p) => format!("Saved: {steps}. The PR #{} is safe.", p.number),
+                    None => format!("Saved: {steps}. No PR yet."),
                 };
                 let item = InboxItem {
                     id: new_id("ib"),
@@ -1807,6 +1811,7 @@ impl Job {
                     project: self.run.project.clone(),
                     thread: Some(self.run.thread.clone()),
                     run: Some(self.run.id.clone()),
+                    agent: agent_of(&self.run),
                     person: thread.as_ref().map(|t| t.created_by.clone()),
                     title: format!(
                         "{} stopped: {}",
@@ -1836,6 +1841,14 @@ async fn title_of_run(app: &App, space: &str, thread: &str) -> String {
         .unwrap_or_else(|| "task".into())
 }
 
+/// The agent that a run acts as, if any.
+fn agent_of(run: &Run) -> Option<String> {
+    match &run.acts_as {
+        ActsAs::Agent { agent } => Some(agent.clone()),
+        ActsAs::Owner { .. } => None,
+    }
+}
+
 fn budget_item(a: &Agent, pct: u32, run: &Run) -> InboxItem {
     let (title, body) = if pct >= 100 {
         (
@@ -1859,6 +1872,7 @@ fn budget_item(a: &Agent, pct: u32, run: &Run) -> InboxItem {
         project: run.project.clone(),
         thread: Some(run.thread.clone()),
         run: Some(run.id.clone()),
+        agent: Some(a.id.clone()),
         person: None,
         title,
         body,

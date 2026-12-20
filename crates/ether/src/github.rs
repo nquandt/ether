@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::Repo;
+use crate::types::ReviewState;
 
 pub struct Github {
     token: String,
@@ -55,6 +56,13 @@ pub struct ReviewComment {
     #[serde(default)]
     pub line: Option<u64>,
     pub user: User,
+}
+
+/// What the PR loop reads about the reviews of a PR.
+#[derive(Debug, Clone)]
+pub struct Reviews {
+    pub comments: Vec<ReviewComment>,
+    pub state: ReviewState,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -219,8 +227,9 @@ impl Github {
         Ok(s)
     }
 
-    /// Review comments and reviews with a body, newer than `after_id`.
-    pub async fn review_comments(&self, repo: &str, number: u64) -> Res<Vec<ReviewComment>> {
+    /// Review comments, reviews with a body and PR comments, by ID; and the
+    /// review decision.
+    pub async fn reviews(&self, repo: &str, number: u64) -> Res<Reviews> {
         let v = self
             .get(&format!(
                 "/repos/{repo}/pulls/{number}/comments?per_page=100"
@@ -233,7 +242,9 @@ impl Github {
                 "/repos/{repo}/pulls/{number}/reviews?per_page=100"
             ))
             .await?;
-        for r in reviews.as_array().cloned().unwrap_or_default() {
+        let reviews = reviews.as_array().cloned().unwrap_or_default();
+        let state = review_state(&reviews);
+        for r in reviews {
             let body = r["body"].as_str().unwrap_or_default();
             if body.trim().is_empty() {
                 continue;
@@ -267,7 +278,34 @@ impl Github {
             });
         }
         out.sort_by_key(|c| c.id);
-        Ok(out)
+        Ok(Reviews {
+            comments: out,
+            state,
+        })
+    }
+}
+
+/// The review decision from GitHub reviews in the order they were given: the
+/// latest approval or request for changes of each reviewer counts; a
+/// dismissed review takes back that reviewer's decision; comments alone do
+/// not change it. Any request for changes wins over approvals.
+pub fn review_state(reviews: &[Value]) -> ReviewState {
+    let mut latest: Vec<(String, &str)> = Vec::new();
+    for r in reviews {
+        let who = r["user"]["login"].as_str().unwrap_or_default().to_string();
+        let state = r["state"].as_str().unwrap_or_default();
+        if !matches!(state, "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED") {
+            continue;
+        }
+        latest.retain(|(w, _)| *w != who);
+        latest.push((who, state));
+    }
+    if latest.iter().any(|(_, s)| *s == "CHANGES_REQUESTED") {
+        ReviewState::ChangesRequested
+    } else if latest.iter().any(|(_, s)| *s == "APPROVED") {
+        ReviewState::Approved
+    } else {
+        ReviewState::None
     }
 }
 
@@ -280,4 +318,40 @@ pub fn git_auth(repo: &str, token: &str) -> (String, String) {
         format!("{base}/{repo}.git"),
         format!("http.extraHeader=Authorization: Basic {basic}"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(login: &str, state: &str) -> Value {
+        json!({"user": {"login": login}, "state": state, "body": ""})
+    }
+
+    #[test]
+    fn review_state_follows_the_latest_decision_of_each_reviewer() {
+        assert_eq!(review_state(&[]), ReviewState::None);
+        assert_eq!(review_state(&[r("a", "COMMENTED")]), ReviewState::None);
+        assert_eq!(review_state(&[r("a", "APPROVED")]), ReviewState::Approved);
+        // A later comment keeps the approval.
+        assert_eq!(
+            review_state(&[r("a", "APPROVED"), r("a", "COMMENTED")]),
+            ReviewState::Approved
+        );
+        // A request for changes wins over another reviewer's approval.
+        assert_eq!(
+            review_state(&[r("a", "APPROVED"), r("b", "CHANGES_REQUESTED")]),
+            ReviewState::ChangesRequested
+        );
+        // The same reviewer approves after asking for changes.
+        assert_eq!(
+            review_state(&[r("b", "CHANGES_REQUESTED"), r("b", "APPROVED")]),
+            ReviewState::Approved
+        );
+        // A dismissed review takes the decision back.
+        assert_eq!(
+            review_state(&[r("b", "CHANGES_REQUESTED"), r("b", "DISMISSED")]),
+            ReviewState::None
+        );
+    }
 }

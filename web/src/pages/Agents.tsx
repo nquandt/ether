@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import type { Agent } from '../api/client';
+import type { Agent, Run, Thread } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, useAgents, useBackends, useProjects, useThreads } from '../api/hooks';
+import { useAct, useAgentRuns, useAgents, useBackends, useProjects, useThreads } from '../api/hooks';
 import { money, useIsPhone } from '../lib/format';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
@@ -17,35 +17,15 @@ export function AgentsPage() {
   const navigate = useNavigate();
   const { me } = useCtx();
   const agents = useAgents();
-  const threads = useThreads();
   const projects = useProjects();
   const [adding, setAdding] = useState(false);
   const list = agents.data ?? [];
   const sel = list.find((a) => a.id === params.id) ?? (phone || adding ? undefined : list[0]);
-  const running = (a: Agent) => (threads.data ?? []).some((t) => t.worker === a.name && t.state === 'running');
 
   const rows = (
     <div className={phone ? 'scroll' : 'f-list scroll'} style={{ padding: '6px 0' }}>
       {list.map((a) => (
-        <Link
-          key={a.id}
-          to="/agents/$id"
-          params={{ id: a.id }}
-          className={phone ? 'c-row' : 'f-row' + (sel?.id === a.id ? ' on' : '')}
-          style={phone ? undefined : { margin: '0 8px' }}
-          onClick={() => setAdding(false)}
-        >
-          <span className="f-av ag" style={{ width: 30, height: 30, fontSize: 11 }}>
-            {a.name.slice(0, 2).toUpperCase()}
-          </span>
-          <span className="tx">
-            <span className="t">{a.name}</span>
-            <span className="d" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-              {a.stopped ? <Dot tone="danger" /> : running(a) ? <Dot tone="info" /> : null}
-              {a.stopped ? 'Stopped' : running(a) ? 'Running' : 'Idle'} · {money(a.spent_cents)} of {money(a.budget_cents)}
-            </span>
-          </span>
-        </Link>
+        <AgentRow key={a.id} a={a} on={sel?.id === a.id} phone={phone} onClick={() => setAdding(false)} />
       ))}
       {agents.data && list.length === 0 && (
         <Empty title="No agents yet">
@@ -122,16 +102,50 @@ export function AgentsPage() {
   );
 }
 
+/** A run that still works or waits. */
+const live = (r: Run) => r.state === 'queued' || r.state === 'running' || r.state === 'needs_input';
+
+function AgentRow({ a, on, phone, onClick }: { a: Agent; on: boolean; phone: boolean; onClick: () => void }) {
+  const runs = useAgentRuns(a.id);
+  const running = (runs.data ?? []).some(live);
+  return (
+    <Link
+      to="/agents/$id"
+      params={{ id: a.id }}
+      className={phone ? 'c-row' : 'f-row' + (on ? ' on' : '')}
+      style={phone ? undefined : { margin: '0 8px' }}
+      onClick={onClick}
+    >
+      <span className="f-av ag" style={{ width: 30, height: 30, fontSize: 11 }}>
+        {a.name.slice(0, 2).toUpperCase()}
+      </span>
+      <span className="tx">
+        <span className="t">{a.name}</span>
+        <span className="d" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+          {a.stopped ? <Dot tone="danger" /> : running ? <Dot tone="info" /> : null}
+          {a.stopped ? 'Stopped' : running ? 'Running' : 'Idle'} · {money(a.spent_cents)} of {money(a.budget_cents)}
+        </span>
+      </span>
+    </Link>
+  );
+}
+
 function Profile({ a }: { a: Agent }) {
   const { me } = useCtx();
   const phone = useIsPhone();
+  const runs = useAgentRuns(a.id);
   const threads = useThreads();
   const projects = useProjects();
   const backends = useBackends();
   const [editing, setEditing] = useState(false);
   const toggle = useAct((stopped: boolean) => call(api.PATCH('/agents/{id}', { params: { path: { id: a.id } }, body: { stopped } })));
-  const mine = (threads.data ?? []).filter((t) => t.worker === a.name);
-  const prs = mine.filter((t) => t.pr).length;
+  // The threads of the agent's recent runs, newest run first.
+  const mine: Thread[] = [];
+  for (const r of runs.data ?? []) {
+    const t = threads.data?.find((x) => x.space === r.space && x.id === r.thread);
+    if (t && !mine.includes(t)) mine.push(t);
+  }
+  const prs = new Set((runs.data ?? []).flatMap((r) => (r.pr ? [r.pr.url] : []))).size;
   const pct = a.budget_cents > 0 ? Math.min(100, Math.round((a.spent_cents / a.budget_cents) * 100)) : 0;
   const names = a.projects.map((id) => projects.data?.find((p) => p.id === id)?.name).filter(Boolean);
   const be = backends.data?.find((b) => b.id === a.backend);
@@ -172,12 +186,12 @@ function Profile({ a }: { a: Agent }) {
             </div>
           </div>
           <div className="f-tile">
-            <b>{mine.length}</b>
-            <span>threads</span>
+            <b>{runs.data?.length ?? 0}</b>
+            <span>{(runs.data?.length ?? 0) === 1 ? 'recent run' : 'recent runs'}</span>
           </div>
           <div className="f-tile">
             <b>{prs}</b>
-            <span>pull requests</span>
+            <span>{prs === 1 ? 'pull request' : 'pull requests'}</span>
           </div>
         </div>
         {editing ? (

@@ -102,6 +102,48 @@
         }
       }
     },
+    "/agents/{id}/runs": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "The recent runs of an agent, newest first (at most 50).",
+        "operationId": "agent_runs",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Run"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/backends": {
       "get": {
         "tags": [
@@ -127,6 +169,7 @@
         "tags": [
           "models"
         ],
+        "summary": "Adds a model backend. A `pi_login` backend needs a ready Pi login on this\nnode (see `GET /pi-logins`).",
         "operationId": "add_backend",
         "requestBody": {
           "content": {
@@ -144,6 +187,15 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Backend"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1060,6 +1112,7 @@
         "tags": [
           "work"
         ],
+        "summary": "Starts a thread for the work item, and returns it like `POST /threads`.",
         "operationId": "start_work",
         "parameters": [
           {
@@ -1076,7 +1129,16 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/WorkItem"
+                  "$ref": "#/components/schemas/ThreadView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1609,6 +1671,13 @@
           "created"
         ],
         "properties": {
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The agent it is about: the agent of a budget item, or the agent that\nthe run acts as. None for older items and for runs of a person."
+          },
           "answer": {
             "type": [
               "string",
@@ -2230,6 +2299,9 @@
             "format": "int64",
             "minimum": 0
           },
+          "review": {
+            "$ref": "#/components/schemas/ReviewState"
+          },
           "review_comments": {
             "type": "integer",
             "format": "int64",
@@ -2379,6 +2451,15 @@
             "type": "boolean"
           }
         }
+      },
+      "ReviewState": {
+        "type": "string",
+        "description": "The review decision on a PR, from the latest review of each reviewer.",
+        "enum": [
+          "none",
+          "approved",
+          "changes_requested"
+        ]
       },
       "Run": {
         "type": "object",

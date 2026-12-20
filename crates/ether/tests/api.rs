@@ -1,6 +1,6 @@
 //! The HTTP API on a running node: claim the deployment, add a model and an
-//! agent, start a thread. The node has no run slots, so no run starts and the
-//! test needs no Docker and no Pi.
+//! agent, start a thread, start a work item of an agent's project. The node
+//! has no run slots, so no run starts and the test needs no Docker and no Pi.
 
 use ether::{NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
@@ -180,6 +180,69 @@ async fn claim_then_set_up_then_start_a_thread() {
         .send("GET", &format!("/s/me-someone-else/threads/{id}"), None)
         .await;
     assert!(s.is_client_error());
+
+    // A Pi login backend needs a ready login on the node.
+    let (s, v) = c
+        .send(
+            "POST",
+            "/backends",
+            Some(json!({"name": "Mine", "kind": "pi_login", "provider": "ether-test-no-such-provider",
+                        "models": ["m"], "default_model": "m"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v["message"].as_str().unwrap().contains("pi auth login"),
+        "{v}"
+    );
+
+    // A project that acts as the agent; starting a work item returns its
+    // thread, and the run shows in the agent's runs.
+    let (s, project) = c
+        .send(
+            "POST",
+            "/projects",
+            Some(
+                json!({"name": "Billing", "host": "github", "repo": "acme/billing",
+                        "agent": agent["id"]}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{project}");
+    let (s, item) = c
+        .send(
+            "POST",
+            "/work",
+            Some(json!({"project": project["id"], "title": "Fix the totals"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{item}");
+    let item_id = item["id"].as_str().unwrap();
+    let (s, view) = c
+        .send("POST", &format!("/work/{item_id}/start"), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    assert_eq!(view["thread"]["work_item"], item["id"]);
+    assert_eq!(view["thread"]["space"], project["space"]);
+    assert_eq!(view["work_item"]["state"], "doing");
+    assert_eq!(view["run"]["acts_as"]["agent"], agent["id"]);
+    assert_eq!(view["run"]["state"], "queued");
+    let (s, v) = c
+        .send("POST", &format!("/work/{item_id}/start"), None)
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+
+    let agent_id = agent["id"].as_str().unwrap();
+    let (s, runs) = c
+        .send("GET", &format!("/agents/{agent_id}/runs"), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{runs}");
+    let runs = runs.as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["id"], view["run"]["id"]);
+    assert_eq!(runs[0]["thread"], view["thread"]["id"]);
+    let (s, _) = c.send("GET", "/agents/ag-none/runs", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 
     let doc: Value = reqwest::get(format!("{}/api/openapi.json", c.base))
         .await

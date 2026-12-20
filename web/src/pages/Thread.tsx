@@ -3,7 +3,7 @@ import { Link, useParams } from '@tanstack/react-router';
 import type { InboxItem, Message, PrRef, Run, Step, ThreadView } from '../api/client';
 import { api, call } from '../api/client';
 import { useAct, useDiff, useInbox, useThread } from '../api/hooks';
-import { ago, clock, money, since, useIsPhone } from '../lib/format';
+import { ago, clock, money, plural, since, useIsPhone } from '../lib/format';
 import { spaceName, useCtx } from '../shell/me';
 import { Dot, ErrorLine, PlanList, Seg } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
@@ -175,7 +175,7 @@ function Conversation({
           {detail === 'compact' ? (
             v.steps.length > 0 && (
               <button className="f-fold q" style={{ background: 'none', cursor: 'pointer' }} onClick={() => setDetail('detailed')}>
-                {node ? `Set up on ${node}` : 'Run'} · {v.steps.length} steps
+                {node ? `Set up on ${node}` : 'Run'} · {plural(v.steps.length, 'step')}
               </button>
             )
           ) : (
@@ -185,7 +185,7 @@ function Conversation({
           {run.changes && run.changes.files.length > 0 && (
             <button className="f-fold" style={{ background: 'none', cursor: 'pointer' }} onClick={openDiff}>
               <FileIc />
-              {run.changes.files.length} files changed
+              {plural(run.changes.files.length, 'file')} changed
               <span style={{ color: 'var(--ok)' }}>+{run.changes.additions}</span>
               <span style={{ color: 'var(--danger)' }}>−{run.changes.deletions}</span>
             </button>
@@ -241,6 +241,12 @@ function StepList({ steps }: { steps: Step[] }) {
   );
 }
 
+const reviewText: Record<NonNullable<PrRef['review']>, string | null> = {
+  none: null,
+  approved: 'Approved',
+  changes_requested: 'Changes requested',
+};
+
 const checkText: Record<PrRef['checks'], string> = {
   none: 'No checks',
   pending: 'Checks running',
@@ -258,6 +264,7 @@ function PrCard({ v, pr, run }: { v: ThreadView; pr: PrRef; run: Run }) {
     ),
   );
   const tone = pr.checks === 'failed' ? 'danger' : pr.checks === 'passed' ? 'ok' : pr.checks === 'pending' ? 'info' : 'faint';
+  const review = reviewText[pr.review ?? 'none'];
   return (
     <div className="box">
       <div className="bt">
@@ -275,7 +282,8 @@ function PrCard({ v, pr, run }: { v: ThreadView; pr: PrRef; run: Run }) {
         {pr.failed_checks.length > 0 && <span>· {pr.failed_checks.join(', ')}</span>}
         <span>· {pr.state}</span>
         <span className="mono">· {pr.branch}</span>
-        {pr.review_comments > 0 && <span>· {pr.review_comments} review comments</span>}
+        {pr.review_comments > 0 && <span>· {plural(pr.review_comments, 'review comment')}</span>}
+        {review && <span>· {review}</span>}
       </div>
       <label className="switch">
         <input type="checkbox" checked={pr.auto_fix} disabled={fix.isPending} onChange={(e) => fix.mutate(e.target.checked)} />
@@ -353,7 +361,7 @@ function FailedBox({ v, run }: { v: ThreadView; run: Run }) {
       </div>
       <div className="bb">{run.error || 'The run failed.'}</div>
       <span className="bs">
-        Saved: {saved} steps
+        Saved: {plural(saved, 'step')}
         {run.branch ? `, and the work so far on ${run.branch}` : ''}. Nothing was lost.
       </span>
       <div className="acts">
@@ -537,7 +545,7 @@ function DetailsPane({ v, close, phone }: { v: ThreadView; close: () => void; ph
           {run && isLive(run) && <StopButton v={v} />}
           {run?.changes && run.changes.files.length > 0 && (
             <p className="muted" style={{ fontSize: 14 }}>
-              {run.changes.files.length} files changed · +{run.changes.additions} −{run.changes.deletions}
+              {plural(run.changes.files.length, 'file')} changed · +{run.changes.additions} −{run.changes.deletions}
             </p>
           )}
         </div>

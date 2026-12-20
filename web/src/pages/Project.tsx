@@ -229,7 +229,7 @@ function WorkBoard({ p }: { p: Project }) {
           )}
         </div>
       </div>
-      {sel && <Peek i={sel} t={threadOf(sel, threads.data)} space={p.space} close={() => setSearch({ item: undefined })} />}
+      {sel && <Peek i={sel} t={threadOf(sel, threads.data)} close={() => setSearch({ item: undefined })} />}
     </>
   );
 }
@@ -272,7 +272,7 @@ function NewItem({ p, close }: { p: Project; close: () => void }) {
   );
 }
 
-function Peek({ i, t, space, close }: { i: WorkItem; t: Thread | undefined; space: string; close: () => void }) {
+function Peek({ i, t, close }: { i: WorkItem; t: Thread | undefined; close: () => void }) {
   const navigate = useNavigate();
   const start = useAct(() => call(api.POST('/work/{id}/start', { params: { path: { id: i.id } } })));
   const patch = useAct((state: ItemState) => call(api.PATCH('/work/{id}', { params: { path: { id: i.id } }, body: { state } })));
@@ -335,9 +335,8 @@ function Peek({ i, t, space, close }: { i: WorkItem; t: Thread | undefined; spac
               disabled={start.isPending}
               onClick={() =>
                 start.mutate(undefined, {
-                  onSuccess: (w) => {
-                    if (w.thread) void navigate({ to: '/threads/$space/$id', params: { space: space, id: w.thread } });
-                  },
+                  onSuccess: (v) =>
+                    void navigate({ to: '/threads/$space/$id', params: { space: v.thread.space, id: v.thread.id } }),
                 })
               }
             >

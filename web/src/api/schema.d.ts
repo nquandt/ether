@@ -36,6 +36,23 @@ export interface paths {
         patch: operations["patch_agent"];
         trace?: never;
     };
+    "/agents/{id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The recent runs of an agent, newest first (at most 50). */
+        get: operations["agent_runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/backends": {
         parameters: {
             query?: never;
@@ -45,6 +62,10 @@ export interface paths {
         };
         get: operations["backends"];
         put?: never;
+        /**
+         * Adds a model backend. A `pi_login` backend needs a ready Pi login on this
+         *     node (see `GET /pi-logins`).
+         */
         post: operations["add_backend"];
         delete?: never;
         options?: never;
@@ -508,6 +529,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** Starts a thread for the work item, and returns it like `POST /threads`. */
         post: operations["start_work"];
         delete?: never;
         options?: never;
@@ -661,6 +683,11 @@ export interface components {
             snooze_until?: number | null;
         };
         InboxItem: {
+            /**
+             * @description The agent it is about: the agent of a budget item, or the agent that
+             *     the run acts as. None for older items and for runs of a person.
+             */
+            agent?: string | null;
             answer?: string | null;
             body: string;
             /** Format: int64 */
@@ -819,6 +846,7 @@ export interface components {
             failed_checks: string[];
             /** Format: int64 */
             number: number;
+            review?: components["schemas"]["ReviewState"];
             /** Format: int64 */
             review_comments: number;
             /** @description `open`, `merged` or `closed`. */
@@ -860,6 +888,11 @@ export interface components {
             full_name: string;
             private: boolean;
         };
+        /**
+         * @description The review decision on a PR, from the latest review of each reviewer.
+         * @enum {string}
+         */
+        ReviewState: "none" | "approved" | "changes_requested";
         Run: {
             /** @description What the run does now, in a few words. */
             activity?: string | null;
@@ -1085,6 +1118,35 @@ export interface operations {
             };
         };
     };
+    agent_runs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"][];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     backends: {
         parameters: {
             query?: never;
@@ -1123,6 +1185,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Backend"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -1828,7 +1898,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkItem"];
+                    "application/json": components["schemas"]["ThreadView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

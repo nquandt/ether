@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useAgents, useNodes, usePeople, useProjects } from '../api/hooks';
-import { useIsPhone } from '../lib/format';
+import { plural, useIsPhone } from '../lib/format';
 import { spaceName, useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
 import { Dot, ErrorLine } from '../ui/bits';
@@ -27,7 +27,7 @@ function useSpaceNames(): (id: string) => string {
 
 function days(ms: number): string {
   const d = Math.floor((ms - Date.now()) / 86_400_000);
-  return d < 0 ? 'expired' : `${d} days`;
+  return d < 0 ? 'expired' : plural(d, 'day');
 }
 
 export function NodesPage() {

@@ -234,6 +234,11 @@ function ItemView({ i, where, onDone }: { i: InboxItem; where: string; onDone: (
             Open the thread
           </Link>
         )}
+        {i.agent && (
+          <Link to="/agents/$id" params={{ id: i.agent }} style={{ fontSize: 14 }}>
+            Open the agent
+          </Link>
+        )}
         <ErrorLine error={act.error} />
       </div>
     </div>
@@ -260,6 +265,11 @@ function ProblemCard({ i, where }: { i: InboxItem; where: string }) {
         {i.thread && (
           <Link className="f-btn" to="/threads/$space/$id" params={{ space: i.space, id: i.thread }}>
             Open
+          </Link>
+        )}
+        {i.kind === 'budget' && i.agent && (
+          <Link className="f-btn" to="/agents/$id" params={{ id: i.agent }}>
+            Agent page
           </Link>
         )}
         <button className="f-btn" disabled={act.isPending} onClick={() => act.mutate({})}>
