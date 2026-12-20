@@ -33,6 +33,7 @@ struct Inner {
     leased: Mutex<BTreeSet<String>>,
     leases: Mutex<Vec<JoinHandle<()>>>,
     referee: PathBuf,
+    elector: ElectorConfig,
     stopped: watch::Receiver<bool>,
 }
 
@@ -41,6 +42,10 @@ pub struct Node {
     dir: PathBuf,
     stop: watch::Sender<bool>,
     tasks: Vec<JoinHandle<()>>,
+    /// The runner stops first, so its runs hand over while this node still
+    /// leads their spaces.
+    runner_stop: watch::Sender<bool>,
+    runner: JoinHandle<()>,
     server: JoinHandle<()>,
     http: std::net::SocketAddr,
 }
@@ -95,6 +100,7 @@ impl Node {
             slots: cfg.slots,
             web_dir,
             version: env!("CARGO_PKG_VERSION"),
+            running: Default::default(),
         });
 
         let (stop, stopped) = watch::channel(false);
@@ -105,6 +111,10 @@ impl Node {
             leased: Mutex::new(BTreeSet::new()),
             leases: Mutex::new(Vec::new()),
             referee: cfg.referee.clone(),
+            elector: ElectorConfig {
+                ttl: Duration::from_millis(cfg.space_lease_ms),
+                grace: Duration::from_millis(cfg.space_lease_ms / 5),
+            },
             stopped: stopped.clone(),
         });
         // Every member serves the deployment space.
@@ -163,7 +173,7 @@ impl Node {
             }));
         }
         // The runner.
-        {
+        let (runner_stop, runner) = {
             let gateway = match cfg.sandbox {
                 SandboxKind::Docker => format!("http://host.docker.internal:{}", http.port()),
                 SandboxKind::Host => format!("http://127.0.0.1:{}", http.port()),
@@ -172,9 +182,11 @@ impl Node {
                 app: app.clone(),
                 sandbox: cfg.sandbox,
                 gateway,
+                run_lease: Duration::from_millis(cfg.run_lease_ms),
             });
-            tasks.push(runner.spawn(stopped.clone()));
-        }
+            let (tx, rx) = watch::channel(false);
+            (tx, runner.spawn(rx))
+        };
         // The web app and the API.
         {
             let router = crate::api::service(app.clone());
@@ -202,6 +214,8 @@ impl Node {
             dir: dir.to_path_buf(),
             stop,
             tasks,
+            runner_stop,
+            runner,
             server,
             http,
         })
@@ -220,8 +234,11 @@ impl Node {
         self.http
     }
 
-    /// Releases the leases, closes the socket and stops the mesh.
+    /// Hands the runs over, releases the leases, closes the socket and stops
+    /// the mesh.
     pub async fn stop(self) {
+        let _ = self.runner_stop.send(true);
+        let _ = self.runner.await;
         let _ = self.stop.send(true);
         for t in self.tasks {
             let _ = t.await;
@@ -234,6 +251,25 @@ impl Node {
         let _ = fs::remove_file(self.dir.join("local.json"));
         #[cfg(unix)]
         let _ = fs::remove_file(self.dir.join("ether.sock"));
+        self.inner.mesh.shutdown().await;
+    }
+}
+
+impl Node {
+    /// Stops at once, as a crash does: the runs, the leases and the last
+    /// writes are left as they are, so other nodes take over only when the
+    /// leases expire. For tests of failover.
+    pub async fn abort(self) {
+        self.runner.abort();
+        let _ = self.runner.await;
+        let leases = std::mem::take(&mut *self.inner.leases.lock().expect("lock"));
+        for t in self.tasks.into_iter().chain(leases) {
+            t.abort();
+            let _ = t.await;
+        }
+        self.server.abort();
+        let _ = self.server.await;
+        let _ = fs::remove_file(self.dir.join("local.json"));
         self.inner.mesh.shutdown().await;
     }
 }
@@ -259,7 +295,7 @@ impl Inner {
             return Ok(());
         }
         let store = FolderStore::new(self.referee.clone())?;
-        let ecfg = ElectorConfig::default();
+        let ecfg = self.elector.clone();
         let every = ecfg.ttl / 3;
         let key = format!("spaces/{space}/lease");
         let id = self.mesh.id().to_string();

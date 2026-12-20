@@ -88,6 +88,14 @@ impl Spaces {
         self.led.lock().expect("lock").contains_key(space)
     }
 
+    /// For a space that this node leads: the last sequence number and the
+    /// last one in the bucket.
+    pub async fn shipped(&self, space: &str) -> Option<(u64, u64)> {
+        let store = self.led.lock().expect("lock").get(space).cloned()?;
+        let s = store.lock().await;
+        Some((s.seq(), s.shipped_seq()))
+    }
+
     /// Takes in a new role from the lease of `space`. A new leader restores
     /// the space from the bucket before it serves it.
     pub async fn set_role(&self, space: &str, role: Role) {

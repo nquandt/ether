@@ -299,6 +299,60 @@ pub fn with_cwd(session: &str, cwd: &str) -> String {
     }
 }
 
+/// A saved session that waits on a question (its last entry is a model
+/// message that calls `ask_person`), with `answer` added as the result of
+/// that call. None when the session does not end with a question.
+pub fn with_answer(session: &str, answer: &str) -> Option<String> {
+    let last = session.lines().rev().find(|l| !l.trim().is_empty())?;
+    let entry: Value = serde_json::from_str(last).ok()?;
+    let msg = &entry["message"];
+    if entry["type"] != "message" || msg["role"] != "assistant" {
+        return None;
+    }
+    let call = msg["content"]
+        .as_array()?
+        .iter()
+        .find(|c| c["type"] == "toolCall" && c["name"] == "ask_person")?;
+    let now = crate::app::now_ms();
+    let result = json!({
+        "type": "message",
+        "id": crate::app::random_hex(4),
+        "parentId": entry["id"],
+        "timestamp": iso_ms(now),
+        "message": {
+            "role": "toolResult",
+            "toolCallId": call["id"],
+            "toolName": "ask_person",
+            "content": [{"type": "text", "text": answer}],
+            "isError": false,
+            "timestamp": now,
+        },
+    });
+    Some(format!("{}\n{result}\n", session.trim_end_matches('\n')))
+}
+
+/// A time in ms as an ISO 8601 UTC string, as Pi writes them.
+fn iso_ms(ms: u64) -> String {
+    let days = (ms / 86_400_000) as i64;
+    let rem = ms % 86_400_000;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rem / 3_600_000,
+        rem / 60_000 % 60,
+        rem / 1000 % 60,
+        rem % 1000
+    )
+}
+
 fn newest_jsonl(dir: &Path) -> Option<PathBuf> {
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
     let mut stack = vec![dir.to_path_buf()];
@@ -410,5 +464,31 @@ mod tests {
         assert_eq!(first["id"], "a");
         assert_eq!(out.lines().nth(1), Some("{\"type\":\"message\"}"));
         assert_eq!(with_cwd("not json\n", "/work"), "not json\n");
+    }
+
+    #[test]
+    fn an_answer_becomes_the_result_of_the_open_question() {
+        let s = "{\"type\":\"session\",\"version\":3,\"id\":\"a\",\"cwd\":\"/work\"}\n\
+            {\"type\":\"message\",\"id\":\"m1\",\"parentId\":null,\"message\":{\"role\":\"assistant\",\
+            \"content\":[{\"type\":\"toolCall\",\"id\":\"call_1\",\"name\":\"ask_person\",\"arguments\":{}}]}}\n";
+        let out = with_answer(s, "Keep it").unwrap();
+        let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+        assert_eq!(last["parentId"], "m1");
+        assert_eq!(last["message"]["role"], "toolResult");
+        assert_eq!(last["message"]["toolCallId"], "call_1");
+        assert_eq!(last["message"]["content"][0]["text"], "Keep it");
+        assert_eq!(out.lines().count(), 3);
+        // A session that does not wait on a question stays as it is.
+        assert_eq!(with_answer(&out, "again"), None);
+    }
+
+    #[test]
+    fn iso_times() {
+        assert_eq!(iso_ms(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso_ms(1_798_675_200_123), "2026-12-31T00:00:00.123Z");
+        assert_eq!(
+            iso_ms(1_709_164_800_000 + 86_399_999),
+            "2024-02-29T23:59:59.999Z"
+        );
     }
 }

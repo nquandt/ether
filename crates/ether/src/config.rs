@@ -40,6 +40,14 @@ pub struct NodeConfig {
     /// The folder of the built web app. Default: `web/dist` next to the binary.
     #[serde(default)]
     pub web: Option<PathBuf>,
+    /// The lease of a space at the referee, in ms. The leader renews it at a
+    /// third of this; a takeover waits a fifth more. Default 15 s.
+    #[serde(default = "default_space_lease_ms")]
+    pub space_lease_ms: u64,
+    /// The session lease of a run, in ms. Its node renews it at a third of
+    /// this. Default 30 s.
+    #[serde(default = "default_run_lease_ms")]
+    pub run_lease_ms: u64,
 }
 
 /// The team space of a deployment.
@@ -50,6 +58,12 @@ fn default_http() -> String {
 }
 fn default_slots() -> usize {
     2
+}
+fn default_space_lease_ms() -> u64 {
+    15_000
+}
+fn default_run_lease_ms() -> u64 {
+    30_000
 }
 fn default_sandbox() -> crate::harness::SandboxKind {
     crate::harness::SandboxKind::Docker
@@ -67,6 +81,8 @@ impl NodeConfig {
             bucket: None,
             sandbox: default_sandbox(),
             web: None,
+            space_lease_ms: default_space_lease_ms(),
+            run_lease_ms: default_run_lease_ms(),
         }
     }
 
