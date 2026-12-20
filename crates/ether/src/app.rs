@@ -74,13 +74,14 @@ impl App {
             .await
     }
 
-    /// Makes a one-time claim code for the first owner, or an invite code.
-    pub async fn new_claim(&self) -> Res<(String, String)> {
+    /// Makes a one-time code: an owner code (from the machine) or an invite.
+    pub async fn new_claim(&self, owner: bool) -> Res<(String, String)> {
         let code = new_code();
         let claim = Claim {
             id: sha256_hex(&code),
             expires: now_ms() + CLAIM_LIFE_MS,
             used: false,
+            owner,
         };
         self.spaces.insert(DEPLOYMENT, &claim).await?;
         let link = format!("{}/claim?code={code}", self.base_url);

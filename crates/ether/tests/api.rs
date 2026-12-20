@@ -76,7 +76,7 @@ async fn claim_then_set_up_then_start_a_thread() {
     let (s, _) = c.send("GET", "/me", None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 
-    let (code, _) = node.app().new_claim().await.unwrap();
+    let (code, _) = node.app().new_claim(true).await.unwrap();
     let (s, v) = c
         .send(
             "POST",
@@ -101,6 +101,32 @@ async fn claim_then_set_up_then_start_a_thread() {
         .send("POST", "/claim", Some(json!({"code": code, "name": "Ben"})))
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // A new code from the machine signs the owner in again; an invite makes
+    // a member.
+    let (code, _) = node.app().new_claim(true).await.unwrap();
+    let (s, again) = other
+        .send("POST", "/claim", Some(json!({"code": code, "name": "Ana"})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{again}");
+    assert_eq!(again["id"], me["id"]);
+    let (s, inv) = c.send("POST", "/invites", None).await;
+    assert_eq!(s, StatusCode::OK, "{inv}");
+    let mut ben = Client {
+        http: reqwest::Client::new(),
+        base: c.base.clone(),
+        cookie: None,
+    };
+    let (s, b) = ben
+        .send(
+            "POST",
+            "/claim",
+            Some(json!({"code": inv["code"], "name": "Ben"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["owner"], false);
+    assert_ne!(b["id"], me["id"]);
 
     let (s, v) = c
         .send("PATCH", "/deployment", Some(json!({"mode": "team"})))

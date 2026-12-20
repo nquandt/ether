@@ -304,7 +304,7 @@ impl Inner {
                     Err(e) => LocalResponse::Error(e.to_string()),
                 },
             },
-            LocalRequest::Claim => match self.app.new_claim().await {
+            LocalRequest::Claim => match self.app.new_claim(true).await {
                 Ok((code, link)) => LocalResponse::Claim { code, link },
                 Err(e) => LocalResponse::Error(e.to_string()),
             },

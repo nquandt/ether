@@ -75,12 +75,16 @@ pub struct Session {
 }
 obj!(Session, "session", sort: created);
 
-/// A one-time claim code from `ether setup`. The ID is the SHA-256 of the code.
+/// A one-time code: from `ether claim` (owner: it signs in the owner, or
+/// makes the first one) or from an invite (a member). The ID is the SHA-256
+/// of the code.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Claim {
     pub id: String,
     pub expires: u64,
     pub used: bool,
+    #[serde(default)]
+    pub owner: bool,
 }
 obj!(Claim, "claim", sort: expires);
 
