@@ -76,7 +76,7 @@ See [v1-build-spec.md](v1-build-spec.md).
 - Web client: web tooling (TypeScript, React, TanStack). A native desktop client, maybe GPUI, is for later.
 - Client contract: generated and checked in CI. OpenAPI made from the Rust types, with an RPC framework (ConnectRPC) as the alternative.
 - Write safety: one writer per space; Litestream-style shipping to the bucket in V1. Extended write safety later.
-- Who acts: the person in the personal space; the project's agent in a project. Agents are defined per permission scope (one agent for many projects, or many agents). A solo project may act as its owner.
+- Who acts: the person in the personal space; the project's agent in a project. Agents are defined per permission scope (one agent for many projects, or many agents). A person who uses Ether only for themselves may set projects to act on behalf of the owner (the default in a single-user setup).
 
 ## UI v1 (locked 2026-12-19)
 

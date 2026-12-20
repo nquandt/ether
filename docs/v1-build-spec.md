@@ -94,7 +94,9 @@ Each step ends with a test that proves it. The tests are deterministic: a contro
 
 - **Personal space:** always the person. The Assistant acts on behalf of the person, with the person's model login and the person's Git access.
 - **Project:** the project's agent. An agent is defined per permission scope. An indie team may have one agent for all its projects. A company may have many agents, and each agent may serve one or many projects.
-- **Solo projects:** a project can also act as its owner, with personal auth for everything (a solo developer with no agents). Draft rule: this is allowed only while the project has one member. To add a second member, the owner first assigns an agent.
+- **Projects on behalf of the owner:** a person who uses Ether only for themselves can set a project to act on behalf of its owner (OBO), with the owner's model login and Git access. No agent, no agent identity and no agent GitHub App are needed. Each project has an "acts as" setting: an agent, or the owner.
+- When a person sets up a deployment for themselves only, "the owner" is the default for new projects, and the agent setup is optional.
+- Draft rule: a project can act as its owner only while the project has one member. To add a second member, the owner first assigns an agent, because other members must never start runs on the owner's credentials and spend.
 
 ## Drafts to confirm
 
