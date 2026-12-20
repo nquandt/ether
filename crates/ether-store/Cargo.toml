@@ -1,0 +1,21 @@
+[package]
+name = "ether-store"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+ether-lease = { version = "0.1.0", path = "../ether-lease" }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde = { workspace = true, features = ["derive"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }

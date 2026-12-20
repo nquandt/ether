@@ -1,0 +1,40 @@
+# V1 progress
+
+The build loop keeps this file current. Each line is one merged slice. The build order is in [v1-build-spec.md](v1-build-spec.md).
+
+## Goal
+
+A working V1 that runs locally: one or more nodes on this computer, the web client served by a node, a team agent that opens a PR on GitHub, and the personal space with the Assistant.
+
+## Slices
+
+| # | Slice | State |
+| --- | --- | --- |
+| 1 | Skeleton: lease, fence, iroh mesh, node trust, local socket, service install | Done (PRs #1–#6) |
+| 2a | Store: SQLite per space on the leader, command log and snapshots shipped to the bucket, restore, fence | In progress |
+| 2b | Forwarded writes over iroh to the leader, with the leader's space check | |
+| 2c | Node HTTP API (axum) and OpenAPI (utoipa); the node serves the web files | |
+| 8a | Web client skeleton: React, TanStack Query and Router, generated client; sign-in and the shell | |
+| 8b | UI rows 1–7 on the real API | |
+| 3 | One run: Pi in a container sandbox, the inference gateway, step commits, a PR on GitHub | |
+| 4 | The loop: CI results and review comments back to the run; the PR card with auto-fix | |
+| 5 | Resume on another node at the last committed step | |
+| 6 | Personal space and the Assistant | |
+| 8c | UI rows 9–10: first run and failures | |
+| 7 | Azure DevOps adapter | |
+| 9 | Entra Agent ID adapter | |
+
+## Store format (2a)
+
+Decision 11 asks for the Litestream LTX format "where practical". For V1 the store ships a **command log** and **snapshots** instead of WAL frames:
+
+- Every write is a typed command. The leader applies it in one SQLite transaction and gives it the next sequence number. A command must be deterministic: the leader puts IDs and times into the command before it applies it.
+- About once a second the leader ships the new commands as one segment object, then writes the manifest through the fence. The manifest lists the last snapshot and the segments after it.
+- A snapshot is `VACUUM INTO` a file, uploaded as one object. After a snapshot the manifest starts a new segment list.
+- A new leader claims the manifest with its higher epoch, then restores: the snapshot, then each segment in order. Only segments that the manifest lists count, so a segment that a fenced leader wrote is ignored.
+
+Why: it needs no WAL capture, it is the same on every OS, and replay is deterministic, so the tests need no timing. The patterns of sqliteless stay: the lease as the one-writer lock, restore before serving, shipping about once a second, and the fence. The cost: a backup is not readable with Litestream tools. LTX can come later as a second backup writer if needed.
+
+## Needs from the owner
+
+None yet. Local first: the bucket and the referee are local folders. Azure Blob, a domain or Cloudflare come only when a slice needs them.

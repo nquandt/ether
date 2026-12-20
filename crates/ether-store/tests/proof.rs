@@ -1,0 +1,230 @@
+//! Build step 2 proof, store: a new leader restores from the bucket and reads
+//! the same data. An old leader is fenced, and its unshipped or stray writes
+//! are lost, never mixed in. Deterministic: an in-memory bucket or a temp
+//! folder, no clock.
+
+use ether_lease::{FolderStore, MemStore, ObjectStore};
+use ether_store::{Error, Machine, SpaceStore};
+use rusqlite::{Connection, Transaction};
+use serde::{Deserialize, Serialize};
+use tempfile::TempDir;
+
+/// A small model: notes with an ID and a text.
+struct Notes;
+
+#[derive(Clone, Serialize, Deserialize)]
+enum Cmd {
+    Add { id: String, text: String },
+    Edit { id: String, text: String },
+}
+
+impl Machine for Notes {
+    type Cmd = Cmd;
+    type Out = ();
+
+    fn init(conn: &Connection) -> rusqlite::Result<()> {
+        conn.execute(
+            "CREATE TABLE notes (id TEXT PRIMARY KEY, text TEXT NOT NULL)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    fn apply(tx: &Transaction<'_>, cmd: &Cmd) -> Result<(), String> {
+        let n = match cmd {
+            Cmd::Add { id, text } => tx
+                .execute("INSERT INTO notes (id, text) VALUES (?1, ?2)", [id, text])
+                .map_err(|e| e.to_string())?,
+            Cmd::Edit { id, text } => tx
+                .execute("UPDATE notes SET text = ?2 WHERE id = ?1", [id, text])
+                .map_err(|e| e.to_string())?,
+        };
+        if n == 0 {
+            Err("no such note".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn add(id: &str, text: &str) -> Cmd {
+    Cmd::Add {
+        id: id.into(),
+        text: text.into(),
+    }
+}
+
+fn notes<S: ObjectStore + Clone>(s: &SpaceStore<Notes, S>) -> Vec<(String, String)> {
+    s.read(|c| {
+        let mut st = c.prepare("SELECT id, text FROM notes ORDER BY id")?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+    })
+    .unwrap()
+}
+
+type Store<S> = SpaceStore<Notes, S>;
+
+#[tokio::test]
+async fn proof_a_new_leader_restores_the_same_data() {
+    let tmp = TempDir::new().unwrap();
+    let bucket = MemStore::new();
+    let mut a: Store<_> = SpaceStore::open(bucket.clone(), "team-a", 1, &tmp.path().join("a.db"))
+        .await
+        .unwrap();
+    a.write(add("1", "first")).unwrap();
+    a.write(add("2", "second")).unwrap();
+    assert_eq!(a.ship().await.unwrap().commands, 2);
+    a.write(Cmd::Edit {
+        id: "1".into(),
+        text: "first, edited".into(),
+    })
+    .unwrap();
+    a.ship().await.unwrap();
+
+    let b: Store<_> = SpaceStore::open(bucket, "team-a", 2, &tmp.path().join("b.db"))
+        .await
+        .unwrap();
+    assert_eq!(notes(&b), notes(&a));
+    assert_eq!(b.seq(), 3);
+}
+
+#[tokio::test]
+async fn a_snapshot_and_later_segments_restore_the_same_data() {
+    let tmp = TempDir::new().unwrap();
+    let bucket = MemStore::new();
+    let mut a: Store<_> = SpaceStore::open(bucket.clone(), "s", 1, &tmp.path().join("a.db"))
+        .await
+        .unwrap();
+    for i in 0..5 {
+        a.write(add(&i.to_string(), "x")).unwrap();
+    }
+    a.snapshot().await.unwrap();
+    a.write(add("9", "after the snapshot")).unwrap();
+    a.ship().await.unwrap();
+
+    let b: Store<_> = SpaceStore::open(bucket, "s", 2, &tmp.path().join("b.db"))
+        .await
+        .unwrap();
+    assert_eq!(notes(&b), notes(&a));
+    assert_eq!(b.seq(), 6);
+}
+
+#[tokio::test]
+async fn an_old_leader_is_fenced_and_its_unshipped_writes_are_lost() {
+    let tmp = TempDir::new().unwrap();
+    let bucket = MemStore::new();
+    let mut a: Store<_> = SpaceStore::open(bucket.clone(), "s", 1, &tmp.path().join("a.db"))
+        .await
+        .unwrap();
+    a.write(add("1", "shipped")).unwrap();
+    a.ship().await.unwrap();
+    a.write(add("2", "not shipped")).unwrap();
+
+    // b takes over with a higher epoch, before a ships again.
+    let mut b: Store<_> = SpaceStore::open(bucket.clone(), "s", 2, &tmp.path().join("b.db"))
+        .await
+        .unwrap();
+    assert_eq!(notes(&b), vec![("1".into(), "shipped".into())]);
+
+    // a's ship uploads a stray segment, but the manifest refuses it.
+    assert!(matches!(
+        a.ship().await,
+        Err(Error::Fenced {
+            mine: 1,
+            current: 2
+        })
+    ));
+    assert!(matches!(a.write(add("3", "x")), Err(Error::Fenced { .. })));
+
+    // b goes on, and a later leader never sees a's stray segment.
+    b.write(add("2", "from b")).unwrap();
+    b.ship().await.unwrap();
+    let c: Store<_> = SpaceStore::open(bucket, "s", 3, &tmp.path().join("c.db"))
+        .await
+        .unwrap();
+    assert_eq!(
+        notes(&c),
+        vec![
+            ("1".into(), "shipped".into()),
+            ("2".into(), "from b".into())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_older_epoch_cannot_open_the_space() {
+    let tmp = TempDir::new().unwrap();
+    let bucket = MemStore::new();
+    let _b: Store<_> = SpaceStore::open(bucket.clone(), "s", 5, &tmp.path().join("b.db"))
+        .await
+        .unwrap();
+    let old = Store::open(bucket, "s", 4, &tmp.path().join("a.db")).await;
+    assert!(matches!(
+        old,
+        Err(Error::Fenced {
+            mine: 4,
+            current: 5
+        })
+    ));
+}
+
+#[tokio::test]
+async fn a_refused_command_is_not_logged() {
+    let tmp = TempDir::new().unwrap();
+    let bucket = MemStore::new();
+    let mut a: Store<_> = SpaceStore::open(bucket.clone(), "s", 1, &tmp.path().join("a.db"))
+        .await
+        .unwrap();
+    a.write(add("1", "x")).unwrap();
+    assert!(matches!(a.write(add("1", "again")), Err(Error::Refused(_))));
+    assert!(matches!(
+        a.write(Cmd::Edit {
+            id: "nope".into(),
+            text: "y".into()
+        }),
+        Err(Error::Refused(_))
+    ));
+    assert_eq!(a.seq(), 1);
+    a.ship().await.unwrap();
+    let b: Store<_> = SpaceStore::open(bucket, "s", 2, &tmp.path().join("b.db"))
+        .await
+        .unwrap();
+    assert_eq!(b.seq(), 1);
+}
+
+#[tokio::test]
+async fn spaces_are_separate_and_an_empty_ship_does_nothing() {
+    let tmp = TempDir::new().unwrap();
+    let bucket = MemStore::new();
+    let mut a: Store<_> = SpaceStore::open(bucket.clone(), "a", 1, &tmp.path().join("a.db"))
+        .await
+        .unwrap();
+    let mut b: Store<_> = SpaceStore::open(bucket.clone(), "b", 1, &tmp.path().join("b.db"))
+        .await
+        .unwrap();
+    a.write(add("1", "in a")).unwrap();
+    a.ship().await.unwrap();
+    assert_eq!(b.ship().await.unwrap().commands, 0);
+    let b2: Store<_> = SpaceStore::open(bucket, "b", 2, &tmp.path().join("b2.db"))
+        .await
+        .unwrap();
+    assert!(notes(&b2).is_empty());
+    let _ = &mut b;
+}
+
+#[tokio::test]
+async fn the_proof_holds_on_a_folder_bucket() {
+    let tmp = TempDir::new().unwrap();
+    let bucket = FolderStore::new(tmp.path().join("bucket")).unwrap();
+    let mut a: Store<_> = SpaceStore::open(bucket.clone(), "s", 1, &tmp.path().join("a.db"))
+        .await
+        .unwrap();
+    a.write(add("1", "on disk")).unwrap();
+    a.snapshot().await.unwrap();
+    a.write(add("2", "after")).unwrap();
+    a.ship().await.unwrap();
+    let b: Store<_> = SpaceStore::open(bucket, "s", 2, &tmp.path().join("b.db"))
+        .await
+        .unwrap();
+    assert_eq!(notes(&b), notes(&a));
+}
