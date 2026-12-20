@@ -373,6 +373,8 @@ pub struct Runner {
     pub scheduler: bool,
     /// How often the leader reads the open PRs.
     pub pr_poll: Duration,
+    /// The microsandbox home of the node (`msb_home` in the config).
+    pub msb_home: Option<std::path::PathBuf>,
 }
 
 impl Runner {
@@ -1233,6 +1235,7 @@ impl Job {
             model: self.run.model.clone(),
             instructions: self.instructions(),
             session,
+            msb_home: self.r.msb_home.clone(),
         };
         let has_session = spec.session.is_some();
         let mut pi = Pi::start(&spec)

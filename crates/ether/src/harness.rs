@@ -56,6 +56,8 @@ pub struct Spec {
     pub instructions: String,
     /// A saved session to resume.
     pub session: Option<String>,
+    /// The microsandbox home (`MSB_HOME`) of the node, if set in the config.
+    pub msb_home: Option<PathBuf>,
 }
 
 pub struct Pi {
@@ -64,6 +66,7 @@ pub struct Pi {
     events: mpsc::Receiver<Value>,
     container: Option<String>,
     kind: SandboxKind,
+    msb_home: Option<PathBuf>,
     pub home: PathBuf,
     /// The last lines that Pi wrote to stderr, for the error of a failed run.
     errors: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
@@ -162,7 +165,7 @@ impl Pi {
             }
             SandboxKind::Microsandbox => {
                 let name = format!("ether-{}", spec.run);
-                let mut c = Command::new(msb_bin());
+                let mut c = msb_command(spec.msb_home.as_deref());
                 c.args(["run", "--name", &name, "--replace", "--stream", "--quiet"])
                     // The host profile lets the VM reach the node's gateway.
                     .args(["--net", "public,host", "--cpus", "2", "--memory", "4G"])
@@ -173,8 +176,7 @@ impl Pi {
                     .args(["-e", "PI_CODING_AGENT_DIR=/root/.pi/agent", "-w", &work_dir])
                     .arg(IMAGE_REGISTRY)
                     .args(["--", "pi"])
-                    .args(&pi_args)
-                    .env("MSYS_NO_PATHCONV", "1");
+                    .args(&pi_args);
                 (c, Some(name))
             }
             SandboxKind::Host => {
@@ -228,6 +230,7 @@ impl Pi {
             events,
             container,
             kind: spec.kind,
+            msb_home: spec.msb_home.clone(),
             home: spec.home.clone(),
             errors,
         })
@@ -268,9 +271,10 @@ impl Pi {
         if let Some(name) = &self.container {
             match self.kind {
                 SandboxKind::Microsandbox => {
-                    quiet(Command::new(msb_bin()).args(["stop", name])).await;
+                    let home = self.msb_home.as_deref();
+                    quiet(msb_command(home).args(["stop", name])).await;
                     let _ = self.child.kill().await;
-                    quiet(Command::new(msb_bin()).args(["rm", name])).await;
+                    quiet(msb_command(home).args(["rm", name])).await;
                     return;
                 }
                 _ => quiet(Command::new("docker").args(["kill", name])).await,
@@ -371,13 +375,17 @@ fn pi_bin() -> String {
     })
 }
 
-/// The `msb` command: env `ETHER_MSB`, then `msb` on the PATH, then the
-/// microsandbox install folder.
-pub fn msb_bin() -> String {
+/// The `msb` command: env `ETHER_MSB`, then `bin/msb` in the configured
+/// microsandbox home (`msb_home` in the config), then `msb` on the PATH,
+/// then the microsandbox install folder (`MSB_HOME`, else `~/.microsandbox`).
+pub fn msb_bin(msb_home: Option<&Path>) -> String {
     if let Ok(m) = std::env::var("ETHER_MSB") {
         return m;
     }
     let exe = if cfg!(windows) { "msb.exe" } else { "msb" };
+    if let Some(h) = msb_home {
+        return h.join("bin").join(exe).to_string_lossy().into_owned();
+    }
     if let Some(p) = std::env::var_os("PATH")
         .iter()
         .flat_map(std::env::split_paths)
@@ -398,6 +406,18 @@ pub fn msb_bin() -> String {
     }
 }
 
+/// An `msb` command. With a configured microsandbox home, `MSB_HOME` is set
+/// to it, so the image store and the VMs are in that folder and belong to
+/// the node's account.
+pub fn msb_command(msb_home: Option<&Path>) -> Command {
+    let mut c = Command::new(msb_bin(msb_home));
+    if let Some(h) = msb_home {
+        c.env("MSB_HOME", h);
+    }
+    c.env("MSYS_NO_PATHCONV", "1");
+    c
+}
+
 async fn quiet(cmd: &mut Command) {
     let _ = cmd
         .stdin(Stdio::null())
@@ -409,8 +429,8 @@ async fn quiet(cmd: &mut Command) {
 
 /// Whether microsandbox runs here and has the sandbox image: `Err` when it
 /// cannot run sandboxes, `Ok(false)` when the image must be loaded.
-pub async fn msb_state() -> Result<bool, String> {
-    let doctor = Command::new(msb_bin())
+pub async fn msb_state(msb_home: Option<&Path>) -> Result<bool, String> {
+    let doctor = msb_command(msb_home)
         .arg("doctor")
         .stdin(Stdio::null())
         .output()
@@ -419,7 +439,7 @@ pub async fn msb_state() -> Result<bool, String> {
     if !doctor.status.success() {
         return Err("`msb doctor` reports that this host cannot run sandboxes".into());
     }
-    let out = Command::new(msb_bin())
+    let out = msb_command(msb_home)
         .args(["image", "ls"])
         .stdin(Stdio::null())
         .output()
@@ -432,8 +452,8 @@ pub async fn msb_state() -> Result<bool, String> {
 
 /// Puts the sandbox image into microsandbox: pulled from the registry, or,
 /// if that fails, built with Docker, saved as a tar and loaded.
-pub async fn load_image_into_msb(tmp: &Path) -> Result<(), String> {
-    let pulled = Command::new(msb_bin())
+pub async fn load_image_into_msb(tmp: &Path, msb_home: Option<&Path>) -> Result<(), String> {
+    let pulled = msb_command(msb_home)
         .args(["pull", IMAGE_REGISTRY])
         .stdin(Stdio::null())
         .status()
@@ -460,7 +480,7 @@ pub async fn load_image_into_msb(tmp: &Path) -> Result<(), String> {
             return Err(format!("docker {} failed", args[0]));
         }
     }
-    let st = Command::new(msb_bin())
+    let st = msb_command(msb_home)
         .args(["load", "-i"])
         .arg(&tar)
         .status()

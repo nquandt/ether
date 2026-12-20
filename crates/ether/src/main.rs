@@ -2,6 +2,8 @@
 //!
 //! - `ether setup` writes the node config and makes the node key.
 //! - `ether run` runs the node: the mesh, the leases and the local socket.
+//! - `ether install`, `ether uninstall` and `ether doctor` install the node
+//!   to start by itself, in the user scope or the system scope.
 //! - `ether status`, `ether ticket`, `ether join` and `ether remove` talk to
 //!   the running node over its local socket.
 //! - `ether owner` stands in for the owner's device until the web client
@@ -13,6 +15,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
+use ether::install::{self as inst, Account, Env, Options, Scope};
 use ether::local::call;
 use ether::{
     LocalRequest, LocalResponse, NetworkKind, Node, NodeConfig, default_data_dir, secure_dir,
@@ -63,7 +66,61 @@ enum Cmd {
         #[arg(long, hide = true)]
         service: bool,
     },
-    /// Install or remove the node as a service that starts with the computer.
+    /// Install the node to start by itself: for you, at your sign-in (user
+    /// scope), or for the whole computer, at boot (system scope; admin once).
+    /// `--data` is the data folder to install (default: the scope's folder).
+    Install {
+        #[arg(long, value_enum)]
+        scope: ScopeArg,
+        /// The public address of the web app, written into the config (see
+        /// `ether up --base-url`).
+        #[arg(long)]
+        base_url: Option<String>,
+        /// The address of the web app, written into the config.
+        #[arg(long)]
+        http: Option<String>,
+        /// Windows, system scope: the account of the service.
+        #[arg(long, value_enum, default_value_t = AccountArg::Virtual)]
+        account: AccountArg,
+        /// System scope: copy `msb` from this microsandbox home (a folder
+        /// with `bin/msb` and `lib/`) in place of downloading the pinned
+        /// release.
+        #[arg(long, value_name = "DIR")]
+        msb: Option<PathBuf>,
+        /// System scope: move a user-scope node (keys, config, store,
+        /// referee folder) into the machine data folder. Default folder:
+        /// your user-scope data folder. It refuses while that node runs.
+        #[arg(long, value_name = "DIR", num_args = 0..=1)]
+        from_user: Option<Option<PathBuf>>,
+        /// A membership from `ether owner sign`, saved before the node starts.
+        #[arg(long)]
+        member: Option<String>,
+        /// Show every change, and change nothing.
+        #[arg(long)]
+        print: bool,
+    },
+    /// Remove the start of the node in a scope. The data folder stays
+    /// unless `--purge`.
+    Uninstall {
+        #[arg(long, value_enum)]
+        scope: ScopeArg,
+        /// Delete the data folder too (keys, store, referee).
+        #[arg(long)]
+        purge: bool,
+        /// Show every change, and change nothing.
+        #[arg(long)]
+        print: bool,
+    },
+    /// Show the scope, where things are, whether sandboxes can run, and how
+    /// to fix what is missing.
+    Doctor {
+        /// The scope to look at. Default: the installed one.
+        #[arg(long, value_enum)]
+        scope: Option<ScopeArg>,
+    },
+    /// The earlier form of `ether install` and `ether uninstall`: the system
+    /// scope on Windows, the user scope on Linux and macOS.
+    #[command(hide = true)]
     Service {
         #[command(subcommand)]
         cmd: ServiceCmd,
@@ -166,6 +223,31 @@ enum OwnerCmd {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum ScopeArg {
+    /// For you: no admin rights; starts at your sign-in.
+    User,
+    /// For the computer: admin once; a system service that starts at boot.
+    System,
+}
+
+impl From<ScopeArg> for Scope {
+    fn from(s: ScopeArg) -> Scope {
+        match s {
+            ScopeArg::User => Scope::User,
+            ScopeArg::System => Scope::System,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum AccountArg {
+    /// The virtual account `NT SERVICE\ether`.
+    Virtual,
+    /// LocalSystem.
+    System,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum Sandbox {
     /// A microsandbox microVM per run (the default where `msb` runs).
     Microsandbox,
@@ -192,6 +274,7 @@ async fn main() {
 }
 
 async fn run_cli(cli: Cli) -> Res {
+    let data_flag = cli.data.as_deref().map(std::path::absolute).transpose()?;
     let data = std::path::absolute(cli.data.unwrap_or_else(default_data_dir))?;
     match cli.cmd {
         Cmd::Setup {
@@ -206,7 +289,83 @@ async fn run_cli(cli: Cli) -> Res {
             }
             run(&data, member).await
         }
-        Cmd::Service { cmd } => service(&data, cmd),
+        Cmd::Install {
+            scope,
+            base_url,
+            http,
+            account,
+            msb,
+            from_user,
+            member,
+            print,
+        } => {
+            let mut o = Options::new(scope.into());
+            o.data = data_flag;
+            o.base_url = base_url;
+            o.http = http;
+            o.account = match account {
+                AccountArg::Virtual => Account::Virtual,
+                AccountArg::System => Account::System,
+            };
+            o.msb = msb.map(std::path::absolute).transpose()?;
+            o.from_user = match from_user {
+                None => None,
+                Some(None) => Some(default_data_dir()),
+                Some(Some(d)) => Some(std::path::absolute(d)?),
+            };
+            o.member = member;
+            install(o, print).await
+        }
+        Cmd::Uninstall {
+            scope,
+            purge,
+            print,
+        } => {
+            let mut o = Options::new(scope.into());
+            o.data = data_flag;
+            o.purge = purge;
+            let plan = inst::uninstall_plan(&Env::current()?, &o);
+            if print {
+                print!("{plan}");
+                return Ok(());
+            }
+            inst::apply::apply(&plan).await?;
+            println!("the node no longer starts in the {} scope", o.scope);
+            Ok(())
+        }
+        Cmd::Doctor { scope } => {
+            let facts =
+                inst::doctor::gather(&Env::current()?, scope.map(Into::into), data_flag).await;
+            print!("{}", inst::doctor::report(&facts));
+            Ok(())
+        }
+        Cmd::Service { cmd } => {
+            let scope = if cfg!(windows) {
+                Scope::System
+            } else {
+                Scope::User
+            };
+            eprintln!(
+                "note: `ether service` is now `ether install --scope {scope}` and `ether uninstall --scope {scope}`"
+            );
+            let mut o = Options::new(scope);
+            o.data = data_flag;
+            match cmd {
+                ServiceCmd::Install { member, print } => {
+                    o.member = member;
+                    install(o, print).await
+                }
+                ServiceCmd::Uninstall { print } => {
+                    let plan = inst::uninstall_plan(&Env::current()?, &o);
+                    if print {
+                        print!("{plan}");
+                        return Ok(());
+                    }
+                    inst::apply::apply(&plan).await?;
+                    Ok(())
+                }
+            }
+        }
         Cmd::Status => match call(&data, LocalRequest::Status).await? {
             LocalResponse::Status(s) => {
                 println!("{} ({})", s.name, s.id);
@@ -243,10 +402,12 @@ async fn run_cli(cli: Cli) -> Res {
             base_url,
         } => up(&data, http, sandbox, referee, bucket, base_url).await,
         Cmd::SandboxImage => {
+            let msb_home = NodeConfig::load(&data).ok().and_then(|c| c.msb_home);
+            let msb_home = msb_home.as_deref();
             ether::harness::build_image(&data.join("sandbox-build")).await?;
             println!("built {}", ether::harness::IMAGE);
-            if ether::harness::msb_state().await.is_ok() {
-                ether::harness::load_image_into_msb(&data.join("sandbox-build")).await?;
+            if ether::harness::msb_state(msb_home).await.is_ok() {
+                ether::harness::load_image_into_msb(&data.join("sandbox-build"), msb_home).await?;
                 println!("loaded {} into microsandbox", ether::harness::IMAGE);
             }
             Ok(())
@@ -299,72 +460,16 @@ fn run_service(_data: PathBuf) -> Res {
     Err("--service is for the Windows service manager only".into())
 }
 
-fn service(data: &Path, cmd: ServiceCmd) -> Res {
-    use ether::service as svc;
-    let exe = std::env::current_exe()?;
-    let data = &std::path::absolute(data)?;
-    let home = || {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or("HOME is not set")
-    };
-    match cmd {
-        ServiceCmd::Install { member, print } => {
-            NodeConfig::load(data)?;
-            if let Some(m) = member {
-                let me = ether_mesh::adopt_membership(data, m.parse()?, &SystemWall)?;
-                println!(
-                    "membership saved: {} in deployment {}",
-                    me.name, me.deployment
-                );
-            }
-            let plan = if cfg!(windows) {
-                svc::windows_grants(&exe, data)
-            } else if cfg!(target_os = "macos") {
-                svc::launchd_install(&exe, data, &home()?, svc::current_uid()?)
-            } else {
-                svc::systemd_install(&exe, data, &home()?)
-            };
-            if print {
-                if cfg!(windows) {
-                    println!(
-                        "create the Windows service `ether` (automatic start, account NT SERVICE\\ether), then:"
-                    );
-                }
-                print!("{plan}");
-                return Ok(());
-            }
-            #[cfg(windows)]
-            svc::windows::install(&exe, data)?;
-            #[cfg(not(windows))]
-            plan.apply()?;
-            for n in &plan.notes {
-                println!("note: {n}");
-            }
-            println!("the node service is installed and started");
-        }
-        ServiceCmd::Uninstall { print } => {
-            let plan = if cfg!(windows) {
-                svc::Plan::default()
-            } else if cfg!(target_os = "macos") {
-                svc::launchd_uninstall(&home()?, svc::current_uid()?)
-            } else {
-                svc::systemd_uninstall(&home()?)
-            };
-            if print {
-                if cfg!(windows) {
-                    println!("stop and delete the Windows service `ether`");
-                }
-                print!("{plan}");
-                return Ok(());
-            }
-            #[cfg(windows)]
-            svc::windows::uninstall()?;
-            #[cfg(not(windows))]
-            plan.apply()?;
-            println!("the node service is removed; the data folder stays");
-        }
+async fn install(o: Options, print: bool) -> Res {
+    let env = Env::current()?;
+    let plan = inst::install_plan(&env, &o)?;
+    if print {
+        print!("{plan}");
+        return Ok(());
     }
+    inst::apply::apply(&plan).await?;
+    println!("the node is installed in the {} scope", o.scope);
+    println!("check it with: ether doctor --scope {}", o.scope);
     Ok(())
 }
 
@@ -431,7 +536,7 @@ async fn up(
             NetworkKind::Public,
         );
         cfg.http = http;
-        if sandbox.is_none() && ether::harness::msb_state().await.is_err() {
+        if sandbox.is_none() && ether::harness::msb_state(None).await.is_err() {
             cfg.sandbox = ether::harness::SandboxKind::Docker;
         }
         cfg.save(data)?;
@@ -498,26 +603,31 @@ async fn up(
         None
     };
     match cfg.sandbox {
-        ether::harness::SandboxKind::Microsandbox => match ether::harness::msb_state().await {
-            Ok(true) => {}
-            Ok(false) => {
-                println!("Loading the sandbox image into microsandbox (one time)...");
-                if let Err(e) =
-                    ether::harness::load_image_into_msb(&data.join("sandbox-build")).await
-                {
+        ether::harness::SandboxKind::Microsandbox => {
+            match ether::harness::msb_state(cfg.msb_home.as_deref()).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    println!("Loading the sandbox image into microsandbox (one time)...");
+                    if let Err(e) = ether::harness::load_image_into_msb(
+                        &data.join("sandbox-build"),
+                        cfg.msb_home.as_deref(),
+                    )
+                    .await
+                    {
+                        eprintln!(
+                            "This node cannot run sandboxes yet: the sandbox image is missing ({e}). It is built with Docker for now. It serves and leads, and runs no agents."
+                        );
+                        cfg.slots = 0;
+                    }
+                }
+                Err(e) => {
                     eprintln!(
-                        "This node cannot run sandboxes yet: the sandbox image is missing ({e}). It is built with Docker for now. It serves and leads, and runs no agents."
+                        "This node cannot run sandboxes: {e}. It serves and leads, and runs no agents. Run `msb doctor`, or use `--sandbox docker`."
                     );
                     cfg.slots = 0;
                 }
             }
-            Err(e) => {
-                eprintln!(
-                    "This node cannot run sandboxes: {e}. It serves and leads, and runs no agents. Run `msb doctor`, or use `--sandbox docker`."
-                );
-                cfg.slots = 0;
-            }
-        },
+        }
         ether::harness::SandboxKind::Docker => match ether::harness::docker_state().await {
             Ok(true) => {}
             Ok(false) => {
