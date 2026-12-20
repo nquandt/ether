@@ -90,10 +90,11 @@ See [v1-build-spec.md](v1-build-spec.md).
 ## Sandboxes (2026-12-20)
 
 - Sandbox drivers sit behind one interface: an OCI image, mounts, ports, limits and stdio.
-- V1: a Docker-compatible engine (Docker Desktop, Docker Engine, Podman, OrbStack, Colima, nerdctl with a Docker socket).
-- No engine: the node cannot run sandboxes. It serves and leads with 0 slots. Ether never falls back to host mode by itself; `--sandbox host` is for tests only.
-- Later drivers: Docker Sandboxes (`sbx`, microVMs) first, then ACA sessions in the cloud, then OS-native drivers (Apple Containerization, WSL containers, gVisor or Firecracker on Linux). Other people can write drivers for the same interface.
-- To watch as an optional driver: microsandbox (https://microsandbox.dev/, source at https://github.com/superradcompany/microsandbox).
+- V1 default: **microsandbox** (`msb`, a microVM per run; Linux with KVM, macOS on Apple silicon, Windows with Windows Hypervisor Platform). Runs that need Docker get a Docker engine inside the VM, not the host socket.
+- V1 fallback: a Docker-compatible engine (Docker Desktop, Docker Engine, Podman, OrbStack, Colima, nerdctl with a Docker socket), where microsandbox does not run.
+- No driver: the node cannot run sandboxes. It serves and leads with 0 slots. Ether never falls back to host mode by itself; `--sandbox host` is for tests only.
+- Later drivers: Docker Sandboxes (`sbx`), ACA sessions in the cloud, OS-native drivers. Other people can write drivers for the same interface.
+- microsandbox: https://microsandbox.dev/, source at https://github.com/superradcompany/microsandbox. It is beta, and its Windows support is a preview.
 
 ## UI v1 (locked 2026-12-19)
 

@@ -176,6 +176,9 @@ impl Node {
         let (runner_stop, runner) = {
             let gateway = match cfg.sandbox {
                 SandboxKind::Docker => format!("http://host.docker.internal:{}", http.port()),
+                SandboxKind::Microsandbox => {
+                    format!("http://host.microsandbox.internal:{}", http.port())
+                }
                 SandboxKind::Host => format!("http://127.0.0.1:{}", http.port()),
             };
             let runner = Arc::new(Runner {
