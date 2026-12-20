@@ -1,16 +1,50 @@
 /* The app's changes to the design CSS: a real viewport instead of a fixed board,
    scroll areas, form fields, and the phone layout. */
 
+/* The safe-area insets of a phone (viewport-fit=cover in index.html), zero elsewhere. */
+:root {
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+}
+
+/* The page itself never scrolls or bounces: each view has its own scroll area. */
 html,
 body,
 #root {
   height: 100%;
   margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
   background: #18191c;
+}
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+body {
+  -webkit-tap-highlight-color: transparent;
+}
+.o a,
+.o button,
+.o input,
+.o textarea,
+.o select,
+.o label {
+  touch-action: manipulation;
+}
+/* A phone: a field is at least 16 px, so iOS does not zoom in when it gets focus. */
+@media (max-width: 760px) {
+  .o input:not([type='checkbox']):not([type='radio']),
+  .o textarea,
+  .o select {
+    font-size: 16px !important;
+  }
 }
 
 .o.f-desk {
-  width: 100vw;
+  width: 100%;
   height: 100dvh;
 }
 .o.f-desk.t-dark {
@@ -795,12 +829,27 @@ body,
   min-width: 0;
 }
 
-/* Phone */
-.o.ph {
+/* Phone. The shell is `ph-app`, not `ph`: the design CSS has a `.ph` (the desktop
+   panel header, centered and padded) that squeezed the whole phone shell.
+   The shell fills the screen (viewport-fit=cover) and keeps its content out of the
+   status bar, the notch or Dynamic Island, and the home indicator. Only the area
+   inside scrolls; html and body never do. */
+.o.ph-app {
   flex-direction: column;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  padding: var(--sat) var(--sar) 0 var(--sal);
   background: var(--background);
 }
-.o.ph .ph-top {
+.o.ph-app.no-tabs {
+  padding-bottom: var(--sab);
+}
+.o.ph-app .scroll {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.o.ph-app .ph-top {
   height: 52px;
   flex: none;
   display: flex;
@@ -808,53 +857,56 @@ body,
   gap: 4px;
   padding: 0 10px;
 }
-.o.ph .ph-main {
+.o.ph-app .ph-main {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   position: relative;
 }
-.o.ph .c-tabbar {
-  height: 64px;
+/* The tab bar runs to the bottom edge; the home indicator sits in its padding. */
+.o.ph-app .c-tabbar {
+  width: 100%;
+  height: calc(64px + var(--sab));
   padding-top: 6px;
+  padding-bottom: var(--sab);
   background: var(--background);
 }
-.o.ph .c-tab {
+.o.ph-app .c-tab {
   border: 0;
   background: none;
   cursor: pointer;
 }
-.o.ph .c-tab:hover {
+.o.ph-app .c-tab:hover {
   text-decoration: none;
 }
-.o.ph .c-row {
+.o.ph-app .c-row {
   border: 0;
   background: none;
   width: 100%;
   text-align: left;
 }
-.o.ph .c-field textarea,
-.o.ph .c-field input {
+.o.ph-app .c-field textarea,
+.o.ph-app .c-field input {
   flex: 1;
   padding-left: 8px;
   font-size: 16px;
 }
-.o.ph .f-panel {
+.o.ph-app .f-panel {
   margin: 0;
   border: 0;
   border-radius: 0;
 }
-.o.ph .f-list {
+.o.ph-app .f-list {
   width: 100%;
   border-right: 0;
 }
-.o.ph .f-head {
+.o.ph-app .f-head {
   padding: 0 10px 0 16px;
   overflow-x: auto;
 }
-.o.ph .peek,
-.o.ph .side-pane {
+.o.ph-app .peek,
+.o.ph-app .side-pane {
   position: absolute;
   inset: 0;
   width: auto;
@@ -862,29 +914,31 @@ body,
   z-index: 4;
   border-left: 0;
 }
-.o.ph .convo {
+.o.ph-app .convo {
   padding: 16px 16px 12px;
   font-size: 16px;
 }
-.o.ph .cards {
+.o.ph-app .cards {
   grid-template-columns: 1fr;
   padding: 12px 16px;
 }
-.o.ph .board {
+.o.ph-app .board {
   grid-template-columns: 1fr;
   padding: 8px 16px 24px;
 }
-.o.ph .form .two {
+.o.ph-app .form .two {
   grid-template-columns: 1fr;
 }
-.o.ph .table .hide-ph {
+.o.ph-app .table .hide-ph {
   display: none;
 }
-.o.ph .m-sheet {
+.o.ph-app .m-sheet {
   max-height: 85%;
   overflow-y: auto;
+  overscroll-behavior: contain;
   position: fixed;
+  padding-bottom: calc(20px + var(--sab));
 }
-.o.ph .m-scrim {
+.o.ph-app .m-scrim {
   position: fixed;
 }

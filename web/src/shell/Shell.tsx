@@ -237,7 +237,7 @@ export function PhoneShell({
   const tabs = !path.startsWith('/threads/');
   const tab = path === '/inbox' ? 'inbox' : path.startsWith('/projects') || path === '/work' ? 'work' : path === '/' || path === '/space' ? 'threads' : '';
   return (
-    <div className="o ph t-dark" style={{ height: '100dvh' }}>
+    <div className={'o ph-app t-dark' + (tabs ? '' : ' no-tabs')}>
       {offline && <OfflineBanner />}
       <div className="ph-main">{children}</div>
       {tabs && (
