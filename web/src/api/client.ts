@@ -25,6 +25,11 @@ export type NodesView = S['NodesView'];
 export type NodeInfo = S['NodeInfo'];
 export type PiLogin = S['PiLogin'];
 export type Mode = S['Mode'];
+export type Schedule = S['Schedule'];
+export type Trigger = S['Trigger'];
+export type MissedRun = S['MissedRun'];
+export type LateEvent = S['LateEvent'];
+export type EventKind = S['EventKind'];
 
 export const api = createClient<paths>({ baseUrl: '/api/v1', credentials: 'same-origin' });
 

@@ -48,6 +48,11 @@ pub struct NodeConfig {
     /// this. Default 30 s.
     #[serde(default = "default_run_lease_ms")]
     pub run_lease_ms: u64,
+    /// Fire schedules and catch up Git host events when this node leads the
+    /// team space. Default on; tests turn it off and drive the scheduler
+    /// with their own clock.
+    #[serde(default = "default_scheduler")]
+    pub scheduler: bool,
 }
 
 /// The team space of a deployment.
@@ -64,6 +69,9 @@ fn default_space_lease_ms() -> u64 {
 }
 fn default_run_lease_ms() -> u64 {
     30_000
+}
+fn default_scheduler() -> bool {
+    true
 }
 fn default_sandbox() -> crate::harness::SandboxKind {
     crate::harness::SandboxKind::Microsandbox
@@ -83,6 +91,7 @@ impl NodeConfig {
             web: None,
             space_lease_ms: default_space_lease_ms(),
             run_lease_ms: default_run_lease_ms(),
+            scheduler: default_scheduler(),
         }
     }
 

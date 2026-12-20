@@ -14,6 +14,7 @@ pub mod node;
 pub mod runner;
 pub mod service;
 pub mod spaces;
+pub mod triggers;
 pub mod types;
 
 pub use config::{NetworkKind, NodeConfig, default_data_dir, secure_dir};

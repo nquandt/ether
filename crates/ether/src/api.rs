@@ -875,6 +875,163 @@ async fn agent_runs(State(app): S, _me: Me, Path(id): Path<String>) -> R<Vec<Run
     Ok(Json(out))
 }
 
+// ---- Schedules and event triggers ----
+
+/// A project that the signed-in person is a member of.
+async fn member_project(app: &App, p: &Person, id: &str) -> Result<(String, Project), Fail> {
+    let t = team(app).await?;
+    let pr = app
+        .spaces
+        .get::<Project>(&t, id)
+        .await?
+        .ok_or_else(|| not_found("project"))?;
+    if !pr.members.contains(&p.id) {
+        return Err(forbidden("only a member of the project can change it"));
+    }
+    Ok((t, pr))
+}
+
+#[utoipa::path(get, path = "/projects/{id}/schedules", tag = "projects", params(("id" = String, Path)),
+    responses((status = 200, body = Vec<Schedule>)))]
+async fn schedules(State(app): S, _me: Me, Path(id): Path<String>) -> R<Vec<Schedule>> {
+    let t = team(&app).await?;
+    Ok(Json(app.spaces.list::<Schedule>(&t, Some(&id)).await?))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewSchedule {
+    pub name: String,
+    /// The first message of each run's thread.
+    pub task: String,
+    /// The time between two runs, in minutes (at least 1).
+    pub every_minutes: u64,
+    /// The first time, in ms. Default: one interval from now.
+    pub first: Option<u64>,
+    /// Default: run once.
+    pub missed: Option<MissedRun>,
+}
+
+/// Adds a schedule. Its runs start as the person who adds it, so only a
+/// member of the project can.
+#[utoipa::path(post, path = "/projects/{id}/schedules", tag = "projects", params(("id" = String, Path)),
+    request_body = NewSchedule, responses((status = 200, body = Schedule), (status = 400, body = ApiError)))]
+async fn add_schedule(
+    State(app): S,
+    Me(p): Me,
+    Path(id): Path<String>,
+    Json(b): Json<NewSchedule>,
+) -> R<Schedule> {
+    let (t, pr) = member_project(&app, &p, &id).await?;
+    let every_ms = b.every_minutes.saturating_mul(60_000);
+    if every_ms < crate::triggers::MIN_EVERY_MS {
+        return Err(bad("a schedule runs at most once a minute"));
+    }
+    if b.task.trim().is_empty() || b.name.trim().is_empty() {
+        return Err(bad("give the schedule a name and a task"));
+    }
+    let now = now_ms();
+    let s = Schedule {
+        id: new_id("sch"),
+        space: t.clone(),
+        project: pr.id,
+        name: b.name.trim().into(),
+        task: b.task.trim().into(),
+        every_ms,
+        next: b.first.unwrap_or(now + every_ms),
+        missed: b.missed.unwrap_or_default(),
+        created_by: p.id.clone(),
+        last_run: None,
+        created: now,
+    };
+    app.spaces.insert(&t, &s).await?;
+    Ok(Json(s))
+}
+
+#[utoipa::path(delete, path = "/projects/{id}/schedules/{sid}", tag = "projects",
+    params(("id" = String, Path), ("sid" = String, Path)), responses((status = 204)))]
+async fn delete_schedule(
+    State(app): S,
+    Me(p): Me,
+    Path((id, sid)): Path<(String, String)>,
+) -> Result<StatusCode, Fail> {
+    let (t, _) = member_project(&app, &p, &id).await?;
+    app.spaces
+        .write(
+            &t,
+            crate::model::Cmd::Delete {
+                kind: "schedule".into(),
+                id: sid,
+            },
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(get, path = "/projects/{id}/triggers", tag = "projects", params(("id" = String, Path)),
+    responses((status = 200, body = Vec<Trigger>)))]
+async fn triggers(State(app): S, _me: Me, Path(id): Path<String>) -> R<Vec<Trigger>> {
+    let t = team(&app).await?;
+    Ok(Json(app.spaces.list::<Trigger>(&t, Some(&id)).await?))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewTrigger {
+    pub name: String,
+    pub on: EventKind,
+    /// The first message of each run's thread; the event follows it.
+    pub task: String,
+    /// Default: deliver late.
+    pub late: Option<LateEvent>,
+}
+
+/// Adds an event trigger. Events from before it are not delivered.
+#[utoipa::path(post, path = "/projects/{id}/triggers", tag = "projects", params(("id" = String, Path)),
+    request_body = NewTrigger, responses((status = 200, body = Trigger), (status = 400, body = ApiError)))]
+async fn add_trigger(
+    State(app): S,
+    Me(p): Me,
+    Path(id): Path<String>,
+    Json(b): Json<NewTrigger>,
+) -> R<Trigger> {
+    let (t, pr) = member_project(&app, &p, &id).await?;
+    if b.task.trim().is_empty() || b.name.trim().is_empty() {
+        return Err(bad("give the trigger a name and a task"));
+    }
+    let tr = Trigger {
+        id: new_id("trg"),
+        space: t.clone(),
+        project: pr.id,
+        name: b.name.trim().into(),
+        on: b.on,
+        task: b.task.trim().into(),
+        late: b.late.unwrap_or_default(),
+        created_by: p.id.clone(),
+        created: now_ms(),
+    };
+    app.spaces.insert(&t, &tr).await?;
+    Ok(Json(tr))
+}
+
+#[utoipa::path(delete, path = "/projects/{id}/triggers/{tid}", tag = "projects",
+    params(("id" = String, Path), ("tid" = String, Path)), responses((status = 204)))]
+async fn delete_trigger(
+    State(app): S,
+    Me(p): Me,
+    Path((id, tid)): Path<(String, String)>,
+) -> Result<StatusCode, Fail> {
+    let (t, _) = member_project(&app, &p, &id).await?;
+    app.spaces
+        .write(
+            &t,
+            crate::model::Cmd::Delete {
+                kind: "trigger".into(),
+                id: tid,
+            },
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // ---- Threads ----
 
 #[derive(Deserialize, IntoParams)]
@@ -1561,6 +1718,10 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(agents, add_agent))
         .routes(routes!(patch_agent))
         .routes(routes!(agent_runs))
+        .routes(routes!(schedules, add_schedule))
+        .routes(routes!(delete_schedule))
+        .routes(routes!(triggers, add_trigger))
+        .routes(routes!(delete_trigger))
         .routes(routes!(threads, new_thread))
         .routes(routes!(get_thread))
         .routes(routes!(post_message))

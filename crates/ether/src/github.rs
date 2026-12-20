@@ -6,7 +6,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::Repo;
-use crate::types::ReviewState;
+use crate::triggers::{HostEvent, iso_of, ms_of_iso};
+use crate::types::{EventKind, ReviewState};
 
 pub struct Github {
     token: String,
@@ -76,6 +77,12 @@ impl Github {
     pub fn new(token: &str) -> Self {
         let base =
             std::env::var("ETHER_GITHUB_API").unwrap_or_else(|_| "https://api.github.com".into());
+        Self::with_base(token, &base)
+    }
+
+    /// A client for the API at `base` (for example a fake in a test).
+    pub fn with_base(token: &str, base: &str) -> Self {
+        let base = base.trim_end_matches('/').to_string();
         Github {
             token: token.into(),
             http: reqwest::Client::builder()
@@ -283,6 +290,48 @@ impl Github {
             state,
         })
     }
+
+    /// New issues and PRs of a repository that changed since `since` (ms),
+    /// newest first (one page of 100). The caller keeps those created after
+    /// its watermark.
+    pub async fn events_since(&self, repo: &str, since: u64) -> Res<Vec<HostEvent>> {
+        let v = self
+            .get(&format!(
+                "/repos/{repo}/issues?state=all&sort=created&direction=desc&per_page=100&since={}",
+                iso_of(since)
+            ))
+            .await?;
+        Ok(issue_events(repo, &v))
+    }
+}
+
+/// Events from a GitHub issue list: an issue, or a PR (an issue with a
+/// `pull_request` field).
+pub fn issue_events(repo: &str, list: &Value) -> Vec<HostEvent> {
+    let mut out = Vec::new();
+    for i in list.as_array().map(Vec::as_slice).unwrap_or_default() {
+        let (Some(number), Some(created)) = (
+            i["number"].as_u64(),
+            i["created_at"].as_str().and_then(ms_of_iso),
+        ) else {
+            continue;
+        };
+        let (kind, what) = if i.get("pull_request").is_some_and(|p| !p.is_null()) {
+            (EventKind::PullRequest, "pr")
+        } else {
+            (EventKind::Issue, "issue")
+        };
+        out.push(HostEvent {
+            id: format!("github:{repo}:{what}:{number}"),
+            kind,
+            number,
+            title: i["title"].as_str().unwrap_or_default().into(),
+            body: i["body"].as_str().unwrap_or_default().into(),
+            url: i["html_url"].as_str().unwrap_or_default().into(),
+            created,
+        });
+    }
+    out
 }
 
 /// The review decision from GitHub reviews in the order they were given: the
@@ -353,5 +402,24 @@ mod tests {
             review_state(&[r("b", "CHANGES_REQUESTED"), r("b", "DISMISSED")]),
             ReviewState::None
         );
+    }
+
+    #[test]
+    fn issue_events_tell_issues_from_prs() {
+        let list = json!([
+            {"number": 4, "title": "Fix it", "body": null, "html_url": "u4",
+             "created_at": "2100-01-01T00:00:10Z", "pull_request": {"url": "p"}},
+            {"number": 3, "title": "Broken", "body": "steps", "html_url": "u3",
+             "created_at": "2100-01-01T00:00:05Z"},
+            {"number": 2, "title": "No time"}
+        ]);
+        let ev = issue_events("acme/app", &list);
+        assert_eq!(ev.len(), 2);
+        assert_eq!(ev[0].kind, EventKind::PullRequest);
+        assert_eq!(ev[0].id, "github:acme/app:pr:4");
+        assert_eq!(ev[1].kind, EventKind::Issue);
+        assert_eq!(ev[1].id, "github:acme/app:issue:3");
+        assert_eq!(ev[1].created, 4_102_444_805_000);
+        assert_eq!(ev[1].body, "steps");
     }
 }

@@ -20,6 +20,8 @@ export const keys = {
   work: ['work'] as const,
   nodes: ['nodes'] as const,
   people: ['people'] as const,
+  schedules: (id: string) => ['schedules', id] as const,
+  triggers: (id: string) => ['triggers', id] as const,
 };
 
 export function useMe() {
@@ -52,6 +54,22 @@ export function useRepos(id: string | undefined) {
     queryFn: () => call(api.GET('/git/{id}/repos', { params: { path: { id: id ?? '' } } })),
     enabled: !!id,
     staleTime: 5 * 60_000,
+  });
+}
+
+/** The schedules of a project. */
+export function useSchedules(id: string) {
+  return useQuery({
+    queryKey: keys.schedules(id),
+    queryFn: () => call(api.GET('/projects/{id}/schedules', { params: { path: { id } } })),
+  });
+}
+
+/** The event triggers of a project. */
+export function useTriggers(id: string) {
+  return useQuery({
+    queryKey: keys.triggers(id),
+    queryFn: () => call(api.GET('/projects/{id}/triggers', { params: { path: { id } } })),
   });
 }
 

@@ -23,6 +23,7 @@ A working V1 that runs locally: one or more nodes on this computer, the web clie
 | 8c | UI rows 9–10: first run and failures | Done (PR #11); the failure screens are not checked live yet |
 | 7 | Azure DevOps adapter | |
 | 9 | Entra Agent ID adapter | |
+| 10 | Schedules and event triggers on a project, with the missed-run and late-event policies and catch-up from GitHub and Azure DevOps from a watermark per project; the "While Ether was paused" Inbox item; a form in project Settings | PR #19 (open). `tests/triggers.rs` drives the leader's tick with a test clock against a fake GitHub; the Azure DevOps catch-up is checked by unit tests of its parsers only |
 
 ## Store format (2a)
 
