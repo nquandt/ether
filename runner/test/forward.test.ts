@@ -116,7 +116,7 @@ test("the node's refusal of a routed call is the tool's error, with the reason",
   }
 });
 
-test("a routed call fails when the answer breaks, the connection breaks or there is none", async () => {
+test("a routed call fails when the answer breaks, the connection breaks while it answers, or there is none", async () => {
   const { conn, fwd } = await setup();
   try {
     let sent = conn.next();
@@ -128,6 +128,12 @@ test("a routed call fails when the answer breaks, the connection breaks or there
     sent = conn.next();
     result = callTool(fwd, "recall_search", { q: "x" });
     f = (await sent) as ModelCall;
+    // A break before the head: the same call goes up again once connected.
+    const again = conn.next();
+    fwd.lost();
+    assert.deepEqual(await again, f);
+    // A break after the head fails it.
+    fwd.onDown({ type: "model_head", call: f.call, status: 200, content_type: "text/plain" });
     fwd.lost();
     assert.deepEqual(await result, { text: "the connection to the node broke", is_error: true });
     // A late answer for the lost call is dropped.
@@ -175,6 +181,39 @@ test("a new stage's tools replace the routes", async () => {
     const tc = f as Extract<DurableNoSeq, { type: "tool_call" }>;
     fwd.onDown({ type: "tool_result", call: tc.call, text: "no tool", is_error: true });
     assert.deepEqual(await result, { text: "no tool", is_error: true });
+  } finally {
+    fwd.close();
+  }
+});
+
+test("a model call with no head is sent again after a break; one that was answering fails", async () => {
+  const { conn, fwd } = await setup();
+  try {
+    let sent = conn.next();
+    const first = fetch(`${fwd.url}/gw/x/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    const f = (await sent) as ModelCall;
+    assert.equal(f.type, "model_call");
+    assert.equal(f.path, "v1/chat/completions");
+    sent = conn.next();
+    fwd.lost();
+    assert.deepEqual(await sent, f);
+    answer(fwd, f.call, 200, "hello");
+    const r = await first;
+    assert.equal(r.status, 200);
+    assert.equal(await r.text(), "hello");
+
+    sent = conn.next();
+    const second = fetch(`${fwd.url}/gw/x/v1/chat/completions`, { method: "POST", body: "{}" });
+    const g = (await sent) as ModelCall;
+    fwd.onDown({ type: "model_head", call: g.call, status: 200, content_type: "text/plain" });
+    fwd.onDown({ type: "model_body", call: g.call, data: Buffer.from("half").toString("base64") });
+    const res = await second;
+    fwd.lost();
+    await assert.rejects(res.text());
   } finally {
     fwd.close();
   }
