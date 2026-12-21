@@ -37,7 +37,7 @@ export function SpacePage() {
   return (
     <div className="f-col">
       <div className="f-head">
-        <b>{spaceName(me.person.name)}</b>
+        <b role="heading" aria-level={1}>{spaceName(me.person.name)}</b>
         <span className="st">Private to you</span>
       </div>
       <div className="scroll" style={{ padding: '8px 0' }}>

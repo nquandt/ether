@@ -50,7 +50,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
 
   return (
     <div className={`o f-desk ${theme}`}>
-      <aside className="f-side">
+      <aside className="f-side" aria-label="Ether">
         <div className="f-brand">
           <span className="f-mark">e</span>
           <span style={{ flex: 1 }}>{me.deployment.name}</span>
@@ -124,11 +124,11 @@ export function DesktopShell({ children }: { children: ReactNode }) {
           <AccountMenu />
         </div>
       </aside>
-      <div className="f-panel" style={{ flexDirection: 'column' }}>
+      <main className="f-panel" style={{ flexDirection: 'column' }}>
         {offline && <OfflineBanner />}
         <PairBanners />
         <div style={{ flex: 1, minHeight: 0, display: 'flex', position: 'relative' }}>{children}</div>
-      </div>
+      </main>
     </div>
   );
 }
@@ -245,9 +245,9 @@ export function PhoneShell({
     <div className={`o ph-app ${theme}` + (tabs ? '' : ' no-tabs')}>
       {offline && <OfflineBanner />}
       <PairBanners />
-      <div className="ph-main">{children}</div>
+      <main className="ph-main">{children}</main>
       {tabs && (
-        <nav className="c-tabbar">
+        <nav className="c-tabbar" aria-label="Places">
           <Link to="/" className={'c-tab' + (tab === 'threads' ? ' on' : '')}>
             <ThreadsIc size={22} />
             Threads

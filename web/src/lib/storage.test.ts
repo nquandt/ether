@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { azureAccount, emptyForm, formKey, moveEffect, moveLine, showNudge, toCandidate, type StorageForm } from './storage';
+import { azureAccount, emptyForm, formKey, moveEffect, moveLine, showNudge, storeLine, toCandidate, type StorageForm } from './storage';
 
 const form = (p: Partial<StorageForm>): StorageForm => ({ ...emptyForm, ...p });
 const idle = { state: 'idle', step: '', copied: 0, total: 0, warnings: [] };
@@ -181,5 +181,43 @@ describe('form state', () => {
         error: 'the credential was refused',
       }),
     ).toBe('The move failed; the data stays where it was. the credential was refused');
+  });
+});
+
+describe('storeLine', () => {
+  const now = new Date(2026, 11, 20, 15, 0).getTime();
+  const cloud = {
+    location: 'azure+https://acct.blob.core.windows.net/ether',
+    only_here: false,
+    in_sync: true,
+  };
+  it('names the location and the last copy', () => {
+    expect(storeLine({ ...cloud, last_ship: now - 2 * 60_000 }, now)).toBe(
+      'azure+https://acct.blob.core.windows.net/ether · last copy 2m ago',
+    );
+    expect(storeLine({ ...cloud, last_ship: now - 1_000 }, now)).toBe(
+      'azure+https://acct.blob.core.windows.net/ether · last copy just now',
+    );
+  });
+  it('says when no copy was made yet', () => {
+    expect(storeLine({ ...cloud, in_sync: false, last_ship: null }, now)).toBe(
+      'azure+https://acct.blob.core.windows.net/ether · no copy yet',
+    );
+    expect(storeLine({ ...cloud, last_ship: null }, now)).toBe(
+      'azure+https://acct.blob.core.windows.net/ether · up to date',
+    );
+  });
+  it('says a folder is on this computer only', () => {
+    expect(
+      storeLine(
+        {
+          location: 'data/bucket',
+          only_here: true,
+          in_sync: true,
+          last_ship: null,
+        },
+        now,
+      ),
+    ).toBe('data/bucket · on this computer only');
   });
 });

@@ -6,7 +6,7 @@ import { plural, useIsPhone } from '../lib/format';
 import { showNudge } from '../lib/storage';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
-import { ErrorLine } from '../ui/bits';
+import { ErrorLine, QueryState } from '../ui/bits';
 import { StartComposer } from '../ui/Composer';
 import { AgentForm, CopilotSignInButton, GitForm, kindName, ModelForm, ProjectForm } from '../ui/forms';
 import { Check, ChevRight, InboxIc } from '../ui/icons';
@@ -36,6 +36,9 @@ export function Home() {
 
   const lists = (
     <>
+      <div style={{ padding: phone ? '0' : '0 16px' }}>
+        <QueryState q={threads} what="your threads" />
+      </div>
       {waiting > 0 && (
         <Link to="/inbox" className="banner warn" style={{ margin: phone ? '0 0 8px' : '0 0 12px', color: 'var(--foreground)' }}>
           <InboxIc />
