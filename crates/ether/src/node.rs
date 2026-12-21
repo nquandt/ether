@@ -1193,10 +1193,13 @@ impl Inner {
         self.assign_agents().await?;
         let people = self.spaces.list::<Person>(DEPLOYMENT, None).await?;
         let me = self.mesh.id().to_string();
+        // With Entra sign-in this node is one of the company's servers: it
+        // may hold everyone's space, and nobody opts it in.
+        let company = self.app.entra.is_some();
         for p in people {
             let allowed = self.mesh.allows(&p.space);
-            let may = allowed && p.opted_in(&me);
-            if p.space_nodes.is_none() && allowed && self.spaces.leads(&p.space) {
+            let may = allowed && (company || p.opted_in(&me));
+            if !company && p.space_nodes.is_none() && allowed && self.spaces.leads(&p.space) {
                 self.spaces
                     .patch::<Person>(
                         DEPLOYMENT,

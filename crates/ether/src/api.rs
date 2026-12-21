@@ -828,6 +828,11 @@ async fn remove_space_node(State(app): S, Me(p): Me, Path(node): Path<String>) -
 }
 
 async fn set_space_nodes(app: &App, mut p: Person, list: Vec<String>) -> R<Person> {
+    if app.entra.is_some() {
+        return Err(bad(
+            "this deployment's servers hold everyone's personal space: there is nothing to choose",
+        ));
+    }
     app.spaces
         .patch::<Person>(DEPLOYMENT, &p.id, json!({ "space_nodes": list }))
         .await?;
@@ -3454,7 +3459,8 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
             (t.clone(), Some(pr))
         }
         _ => {
-            if p.space_nodes.as_ref().is_some_and(|l| l.is_empty()) {
+            // A company's servers hold everyone's space (Entra sign-in).
+            if app.entra.is_none() && p.space_nodes.as_ref().is_some_and(|l| l.is_empty()) {
                 return Err(Fail::new(
                     StatusCode::CONFLICT,
                     "no_space_node",

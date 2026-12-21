@@ -347,40 +347,16 @@ function OidcError() {
 }
 
 /** Enterprise sign-in: the deployment sets Microsoft Entra ID, and its
- * Entra groups say who gets in. No codes and no invites; a signed-in device
- * can still approve this one. */
+ * Entra groups say who gets in. No codes, no invites and no approval from
+ * another device: Microsoft says who it is, on each device. */
 function EntraSignIn() {
-  const [pair, setPair] = useState(false);
-  const path = useLocation().pathname;
   return (
     <Bare>
-      <Title
-        other={
-          pair ? undefined : (
-            <button type="button" className="f-btn" onClick={() => setPair(true)}>
-              Approve from a device
-            </button>
-          )
-        }
-      >
-        Sign in to Ether
-      </Title>
+      <Title>Sign in to Ether</Title>
       <p className="muted" style={lead}>
         Sign in with your work account. Members of this Ether&apos;s Entra groups get in at their first sign-in; nobody needs an invite or a code.
       </p>
       <OidcSignIn />
-      {pair && (
-        <>
-          <p className="faint" style={{ fontSize: 13 }}>
-            Approve from a signed-in device
-          </p>
-          <p className="muted" style={lead}>
-            On a device where you are signed in to Ether, approve this one: answer the prompt there, or scan this QR code with it. Approve only if
-            both devices show the same code.
-          </p>
-          <PairPanel key={path} />
-        </>
-      )}
     </Bare>
   );
 }
