@@ -381,6 +381,77 @@ body {
   overflow-wrap: anywhere;
   min-width: 0;
 }
+/* The setup list on Threads home (row 9, FirstRunSetup) */
+.o .setup-h {
+  font-size: 28px;
+  line-height: 34px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.o .setup-step {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+}
+.o .setup-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.o .setup-row .t {
+  font-size: 15px;
+  font-weight: 500;
+}
+.o .setup-row .d {
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.o .setup-mark {
+  width: 22px;
+  height: 22px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.o .setup-mark.done {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+.o .setup-mark.now {
+  border: 2px solid var(--primary);
+}
+.o .setup-mark.now > span {
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--primary);
+}
+.o .setup-mark.later {
+  border: 1.5px solid var(--input);
+}
+.o .setup-form {
+  margin-left: 36px;
+  border-radius: 12px;
+  border: 1px solid var(--input);
+  padding: 16px 18px;
+}
+.o .setup .f-row::before {
+  left: 0;
+  right: 0;
+}
+.o.ph-app .setup-h {
+  font-size: 24px;
+  line-height: 30px;
+}
+.o.ph-app .setup-form {
+  margin-left: 0;
+  padding: 14px;
+}
+
 /* A message read as Markdown */
 .o .ag-msg.md-msg {
   white-space: normal;
