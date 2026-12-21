@@ -1251,8 +1251,17 @@ body {
 .o .f-head > .crumb {
   flex-shrink: 1000;
 }
-.o .f-head > a.crumb:hover {
+.o .f-head > .crumb a {
+  color: inherit;
+}
+.o .f-head > .crumb a:hover {
   color: var(--foreground);
+}
+.o .f-head > .crumb .sep {
+  margin: 0 10px;
+}
+.o .f-head > .crumb .sep:last-child {
+  margin-right: 0;
 }
 .o .f-head > .crumb.sep {
   flex-shrink: 0;

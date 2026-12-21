@@ -57,27 +57,26 @@ export function ThreadPage() {
           </div>
         ) : (
           <div className="f-head">
-            {/* The breadcrumb of the board: where, its threads, then the title. */}
-            {v.project ? (
-              <Link className="crumb" to="/projects/$id/$tab" params={{ id: v.project.id, tab: 'work' }} search={{}}>
-                {v.project.name}
-              </Link>
-            ) : (
-              <Link className="crumb" to="/space">
-                {spaceName(me.person.name)}
-              </Link>
-            )}
-            <span className="crumb sep">/</span>
-            {v.project ? (
-              <Link className="crumb" to="/projects/$id/$tab" params={{ id: v.project.id, tab: 'threads' }} search={{}}>
-                Threads
-              </Link>
-            ) : (
-              <Link className="crumb" to="/space">
-                Threads
-              </Link>
-            )}
-            <span className="crumb sep">/</span>
+            {/* The breadcrumb of the board: where, its threads, then the title.
+                One span, so a narrow header cuts it as a whole, not to bare slashes. */}
+            <span className="crumb">
+              {v.project ? (
+                <Link to="/projects/$id/$tab" params={{ id: v.project.id, tab: 'work' }} search={{}}>
+                  {v.project.name}
+                </Link>
+              ) : (
+                <Link to="/space">{spaceName(me.person.name)}</Link>
+              )}
+              <span className="sep">/</span>
+              {v.project ? (
+                <Link to="/projects/$id/$tab" params={{ id: v.project.id, tab: 'threads' }} search={{}}>
+                  Threads
+                </Link>
+              ) : (
+                <Link to="/space">Threads</Link>
+              )}
+              <span className="sep">/</span>
+            </span>
             <b title={v.thread.title}>{v.thread.title}</b>
             <span className="st" title={stateText(v)}>
               <StateDot v={v} />
