@@ -145,3 +145,4 @@ Nodes installed before the updater know neither `--supervisor` nor the program f
 - No code signing of the archives (see above); Windows SmartScreen and macOS Gatekeeper warn on a hand download.
 - The update lease is a new store command (`Lease`): a node of an older version cannot read a command log that has one. In a cluster, update every node by hand to the first version with the updater (see above) before the nodes update themselves.
 - A node checks the deployment's settings; a node that cannot reach the store leader does not update.
+- Planned: a separate supervisor process verifies and installs versions, switches with no downtime and rolls back; the node loses the right to write its program folder. See "Supervisor and app" in [decisions.md](decisions.md#supervisor-and-app-2026-12-20).

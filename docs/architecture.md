@@ -255,6 +255,7 @@ flowchart LR
 
 - Settings are in the deployment space (source, policy, channel, extra keys; owner only). Releases are signed with Ed25519 and the trusted key is pinned in the binary. See [update/mod.rs](../crates/ether/src/update/mod.rs), [release.rs](../crates/ether/src/release.rs), [updates.md](updates.md).
 - The web app checks `/version.json` and reloads into a new build when nothing would be lost ([web/src/pwa/updater.ts](../web/src/pwa/updater.ts)).
+- **Planned:** two processes. A small `ether-supervisor` (run by the service manager) verifies and installs versions side by side, holds the listening sockets, starts the new app next to the old one, hands the listeners and the leases over, and rolls back. The app loses the right to write its program folder. Today one process swaps its own program and exits for its service manager. See "Supervisor and app" in [decisions.md](decisions.md#supervisor-and-app-2026-12-20).
 
 ## 8. The code map
 
