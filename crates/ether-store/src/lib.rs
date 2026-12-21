@@ -293,10 +293,10 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
         // One leader per epoch, and a sequence number names one state: a key
         // that is there already (an earlier try that did not reach the
         // manifest) holds the same data, so it is used as it is.
-        if let Err(e) = self.bucket.put(&key, &data, Cond::IfAbsent).await {
-            if self.bucket.get(&key).await?.is_none() {
-                return Err(e.into());
-            }
+        if let Err(e) = self.bucket.put(&key, &data, Cond::IfAbsent).await
+            && self.bucket.get(&key).await?.is_none()
+        {
+            return Err(e.into());
         }
         let next = Manifest {
             last_seq: self.seq,
