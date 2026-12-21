@@ -1,0 +1,514 @@
+//! The run path through a sandbox group, end to end: a node with a host
+//! group starts `ether-runner` (`runner/`) as the sandbox's command, and the
+//! runner drives a fake Pi (`runner/test/fake-pi.ts`) with the `echo` model.
+//! The runner reaches the node only through the sandbox's egress proxy,
+//! which adds its runner token; it clones and pushes through the node's Git
+//! route over its connection, so the sandbox holds no Git credential. The
+//! fake Git host is `git http-backend` over a bare repository, next to a
+//! small fake GitHub API for the PR.
+//!
+//! - A run starts, the runner connects, a file changes, the branch is pushed
+//!   through the Git route and the run opens its PR; the sandbox is gone.
+//! - Stop while the run waits on a question: the run stops, the sandbox is
+//!   gone.
+//! - The runner dies in the middle of a turn: the run fails with a clear
+//!   error once the node sees that the sandbox stopped.
+//!
+//! It needs Node 22.18 or newer and Git, so it runs only with
+//! `ETHER_TEST_RUNNER=1` (the `runner` CI job sets it). The waits poll the
+//! thread through the API; their time limit is a guard only.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::extract::{Json, Path as UrlPath, Request, State};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use ether::harness::SandboxKind;
+use ether::types::GitCall;
+use ether::{GitHosts, NetworkKind, Node, NodeConfig};
+use ether_mesh::node_id;
+use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const T0: u64 = 1_800_000_000;
+/// A guard only: no wait in these tests should come near it.
+const GUARD: Duration = Duration::from_secs(120);
+
+fn enabled() -> bool {
+    let on = std::env::var_os("ETHER_TEST_RUNNER").is_some_and(|v| !v.is_empty() && v != "0");
+    if !on {
+        eprintln!("skipped: set ETHER_TEST_RUNNER=1 to run the run path tests (they need Node)");
+    }
+    on
+}
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// The host kind's runner command for a node in `data`: the test launcher
+/// of the runner, which runs it with the fake Pi.
+fn host_runner(data: &Path) {
+    let launcher = root().join("runner/test/host-runner.ts");
+    let cmd = serde_json::to_string(&["node".to_string(), launcher.to_string_lossy().into_owned()])
+        .unwrap();
+    std::fs::create_dir_all(data).unwrap();
+    std::fs::write(data.join("host-runner.json"), cmd).unwrap();
+}
+
+// ---- The API client ----
+
+struct Client {
+    http: reqwest::Client,
+    base: String,
+    cookie: Option<String>,
+}
+
+impl Client {
+    async fn send(&mut self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let url = format!("{}/api/v1{path}", self.base);
+        let mut req = self.http.request(method.parse().unwrap(), url);
+        if let Some(c) = &self.cookie {
+            req = req.header("cookie", c);
+        }
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        let resp = req.send().await.unwrap();
+        if let Some(c) = resp.headers().get("set-cookie") {
+            let c = c.to_str().unwrap();
+            self.cookie = Some(c.split(';').next().unwrap().to_string());
+        }
+        let status = resp.status();
+        let text = resp.text().await.unwrap();
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    async fn ok(&mut self, method: &str, path: &str, body: Value) -> Value {
+        let (s, v) = self.send(method, path, Some(body)).await;
+        assert_eq!(s, StatusCode::OK, "{method} {path}: {v}");
+        v
+    }
+
+    /// Polls `path` until `ok` holds. The time limit is only a guard.
+    async fn wait(&mut self, what: &str, path: &str, ok: impl Fn(&Value) -> bool) -> Value {
+        let end = Instant::now() + GUARD;
+        loop {
+            let (s, v) = self.send("GET", path, None).await;
+            if s == StatusCode::OK && ok(&v) {
+                return v;
+            }
+            assert!(Instant::now() < end, "no {what}: {s} {v:#}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+// ---- Git ----
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A bare repository at `bare` with one commit on `main`.
+fn bare_repo(tmp: &Path, bare: &Path) {
+    std::fs::create_dir_all(bare).unwrap();
+    git(bare, &["init", "-q", "--bare"]);
+    git(bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    let seed = tmp.join("seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    git(&seed, &["init", "-q"]);
+    std::fs::write(seed.join("README.md"), "# App\n").unwrap();
+    git(&seed, &["add", "-A"]);
+    git(
+        &seed,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "First",
+        ],
+    );
+    let url = bare.to_string_lossy().into_owned();
+    git(&seed, &["push", "-q", &url, "HEAD:refs/heads/main"]);
+}
+
+/// The head of a branch, or none.
+fn head_of(bare: &Path, branch: &str) -> Option<String> {
+    let out = Command::new("git")
+        .args([
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("refs/heads/{branch}"),
+        ])
+        .current_dir(bare)
+        .output()
+        .unwrap();
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+// ---- The fake Git host: GitHub's API and Git over HTTP ----
+
+#[derive(Default)]
+struct Gh {
+    bare: PathBuf,
+    /// (number, head branch, base branch, title)
+    pulls: Vec<(u64, String, String, String)>,
+}
+
+type GhS = Arc<Mutex<Gh>>;
+
+fn gh_pull(g: &Gh, p: &(u64, String, String, String)) -> Value {
+    json!({
+        "number": p.0,
+        "html_url": format!("https://github.example/team/app/pull/{}", p.0),
+        "title": p.3,
+        "state": "open",
+        "merged_at": null,
+        "head": {"sha": head_of(&g.bare, &p.1).unwrap_or_default(), "ref": p.1},
+        "base": {"ref": p.2},
+    })
+}
+
+fn fake_github(state: GhS) -> Router {
+    async fn user() -> Json<Value> {
+        Json(json!({"login": "ether-bot", "id": 7, "name": "Ether Bot"}))
+    }
+    async fn repo() -> Json<Value> {
+        Json(json!({"default_branch": "main"}))
+    }
+    async fn list_pulls(
+        State(s): State<GhS>,
+        axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
+    ) -> Json<Value> {
+        let g = s.lock().unwrap();
+        let head = q
+            .get("head")
+            .and_then(|h| h.split_once(':'))
+            .map(|(_, b)| b.to_string())
+            .unwrap_or_default();
+        let list: Vec<Value> = g
+            .pulls
+            .iter()
+            .filter(|p| p.1 == head)
+            .map(|p| gh_pull(&g, p))
+            .collect();
+        Json(json!(list))
+    }
+    async fn open_pull(State(s): State<GhS>, Json(b): Json<Value>) -> Json<Value> {
+        let mut g = s.lock().unwrap();
+        let p = (
+            g.pulls.len() as u64 + 1,
+            b["head"].as_str().unwrap().to_string(),
+            b["base"].as_str().unwrap().to_string(),
+            b["title"].as_str().unwrap().to_string(),
+        );
+        g.pulls.push(p.clone());
+        Json(gh_pull(&g, &p))
+    }
+    async fn pull(
+        State(s): State<GhS>,
+        UrlPath((_, _, n)): UrlPath<(String, String, u64)>,
+    ) -> Json<Value> {
+        let g = s.lock().unwrap();
+        let p = g.pulls.iter().find(|p| p.0 == n).unwrap();
+        Json(gh_pull(&g, p))
+    }
+    async fn empty_checks() -> Json<Value> {
+        Json(json!({"total_count": 0, "check_runs": []}))
+    }
+    async fn empty() -> Json<Value> {
+        Json(json!([]))
+    }
+    async fn branch(
+        State(s): State<GhS>,
+        UrlPath((_, _, b)): UrlPath<(String, String, String)>,
+    ) -> Response {
+        let g = s.lock().unwrap();
+        match head_of(&g.bare, &b) {
+            Some(sha) => Json(json!({"name": b, "commit": {"sha": sha}})).into_response(),
+            None => (
+                StatusCode::NOT_FOUND,
+                Json(json!({"message": "Branch not found"})),
+            )
+                .into_response(),
+        }
+    }
+    Router::new()
+        .route("/user", get(user))
+        .route("/repos/{o}/{r}", get(repo))
+        .route("/repos/{o}/{r}/pulls", get(list_pulls).post(open_pull))
+        .route("/repos/{o}/{r}/pulls/{n}", get(pull))
+        .route("/repos/{o}/{r}/commits/{sha}/check-runs", get(empty_checks))
+        .route("/repos/{o}/{r}/pulls/{n}/comments", get(empty))
+        .route("/repos/{o}/{r}/pulls/{n}/reviews", get(empty))
+        .route("/repos/{o}/{r}/issues/{n}/comments", get(empty))
+        // The protected branches, for the push policy: none.
+        .route("/repos/{o}/{r}/branches", get(empty))
+        .route("/repos/{o}/{r}/branches/{*b}", get(branch))
+        .with_state(state)
+}
+
+/// Git over HTTP: `git http-backend` over the bare repositories in `root`.
+fn git_host(root: PathBuf) -> Router {
+    Router::new().fallback(move |req: Request| {
+        let root = root.clone();
+        async move { ether::git_route::serve_bare(&root, req, true).await }
+    })
+}
+
+async fn serve(router: Router) -> String {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, router).await.unwrap() });
+    format!("http://{addr}")
+}
+
+// ---- The node ----
+
+struct World {
+    _tmp: TempDir,
+    node: Node,
+    c: Client,
+    bare: PathBuf,
+    gh: GhS,
+    space: String,
+    project: String,
+    backend: String,
+}
+
+impl World {
+    fn sandboxes(&self) -> Vec<String> {
+        let dir = self._tmp.path().join("node").join("sandboxes");
+        std::fs::read_dir(dir)
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A thread of the project with `text`; its path.
+    async fn thread(&mut self, text: &str) -> String {
+        let t = self
+            .c
+            .ok(
+                "POST",
+                "/threads",
+                json!({"project": self.project, "text": text, "backend": self.backend}),
+            )
+            .await;
+        self.space = t["thread"]["space"].as_str().unwrap().to_string();
+        let thread = t["thread"]["id"].as_str().unwrap();
+        format!("/s/{}/threads/{thread}", self.space)
+    }
+}
+
+async fn world() -> World {
+    let tmp = TempDir::new().unwrap();
+    let repos = tmp.path().join("git");
+    let bare = repos.join("team").join("app.git");
+    bare_repo(tmp.path(), &bare);
+    let gh: GhS = Arc::new(Mutex::new(Gh {
+        bare: bare.clone(),
+        ..Default::default()
+    }));
+    let hosts = GitHosts {
+        github_api: Some(serve(fake_github(gh.clone())).await),
+        github_git: Some(serve(git_host(repos)).await),
+        ado_git: None,
+    };
+
+    let owner = OwnerKey::generate();
+    let trust = TrustRoot {
+        deployment: "dep-1".into(),
+        owners: vec![owner.id()],
+    };
+    let dir = tmp.path().join("node");
+    host_runner(&dir);
+    let id = node_id(&dir).unwrap().to_string();
+    let body = CertBody::new("dep-1", &id, "node", Spaces::All, T0);
+    let m = Membership {
+        trust,
+        cert: owner.certify(&body),
+    };
+    let mut cfg = NodeConfig::new(
+        tmp.path().join("referee"),
+        vec!["default".into()],
+        NetworkKind::Direct,
+    );
+    cfg.http = "127.0.0.1:0".into();
+    cfg.slots = 1;
+    cfg.sandbox = SandboxKind::Host;
+    cfg.pr_poll_ms = 100;
+    cfg.git_hosts = hosts;
+    let node = Node::start(&dir, &cfg, Some(m), ManualWall::new(T0))
+        .await
+        .expect("node starts");
+
+    let mut c = Client {
+        http: reqwest::Client::new(),
+        base: format!("http://{}", node.http()),
+        cookie: None,
+    };
+    let (code, _) = node.app().new_claim(true).await.unwrap();
+    c.ok("POST", "/claim", json!({"code": code, "name": "Ana"}))
+        .await;
+    let be = c
+        .ok(
+            "POST",
+            "/backends",
+            json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"}),
+        )
+        .await;
+    c.ok(
+        "POST",
+        "/git",
+        json!({"host": "github", "token": "gh-test-token"}),
+    )
+    .await;
+    let p = c
+        .ok(
+            "POST",
+            "/projects",
+            json!({"name": "App", "host": "github", "repo": "team/app"}),
+        )
+        .await;
+    World {
+        _tmp: tmp,
+        node,
+        c,
+        bare,
+        gh,
+        space: String::new(),
+        project: p["id"].as_str().unwrap().to_string(),
+        backend: be["id"].as_str().unwrap().to_string(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_through_the_runner_pushes_through_the_git_route() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    let path = w.thread("Write the notes").await;
+    let v =
+        w.c.wait("the run with a PR", &path, |v| {
+            v["run"]["state"] == "done" && v["thread"]["pr"]["number"] == 1
+        })
+        .await;
+    let run = v["run"]["id"].as_str().unwrap().to_string();
+    let branch = v["thread"]["pr"]["branch"].as_str().unwrap().to_string();
+    assert!(branch.starts_with("ether/write-the-notes-"), "{branch}");
+
+    // The branch reached the host with the file that the agent wrote.
+    let head = head_of(&w.bare, &branch).expect("the branch is pushed");
+    let notes = git(&w.bare, &["show", &format!("{head}:ether-notes.md")]);
+    assert!(notes.contains("Task: Write the notes"), "{notes}");
+    let log = git(&w.bare, &["log", "--format=%an <%ae>|%s", "-1", &head]);
+    assert!(log.ends_with("|Write the notes"), "{log}");
+    assert_eq!(w.gh.lock().unwrap().pulls.len(), 1);
+
+    // It went through the Git route: the clone and the push are in the
+    // run's Git audit.
+    let calls = w
+        .node
+        .app()
+        .spaces
+        .list::<GitCall>(&w.space, Some(&run))
+        .await
+        .unwrap();
+    let text = serde_json::to_string(&calls).unwrap();
+    assert!(text.contains("receive-pack"), "{text}");
+    assert!(text.contains("upload-pack"), "{text}");
+
+    // The run's changes came from the runner's checkpoints.
+    assert_eq!(v["run"]["changes"]["files"][0]["path"], "ether-notes.md");
+    // The steps: set up, the push and the PR.
+    let titles: Vec<String> = v["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["title"].as_str().unwrap().to_string())
+        .collect();
+    assert!(titles.contains(&format!("Pushed {branch}")), "{titles:?}");
+    assert!(titles.contains(&"Opened PR #1".to_string()), "{titles:?}");
+
+    // The sandbox is gone.
+    assert_eq!(w.sandboxes(), Vec::<String>::new());
+    w.node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_while_the_runner_waits_on_a_question() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    let path = w.thread("Move the route, ask me first").await;
+    let v =
+        w.c.wait("the question", &path, |v| {
+            v["run"]["state"] == "needs_input"
+        })
+        .await;
+    assert_eq!(
+        v["run"]["question"]["text"], "Keep the old route as a redirect?",
+        "{v:#}"
+    );
+    assert_eq!(w.sandboxes().len(), 1, "the sandbox runs");
+    w.c.ok("POST", &format!("{path}/stop"), json!({})).await;
+    w.c.wait("the stop", &path, |v| v["run"]["state"] == "stopped")
+        .await;
+    assert_eq!(w.sandboxes(), Vec::<String>::new());
+    // Nothing was pushed.
+    assert_eq!(
+        git(&w.bare, &["for-each-ref", "--format=%(refname)"]),
+        "refs/heads/main"
+    );
+    w.node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_runner_fails_the_run_clearly() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    let path = w.thread("Please lose the runner").await;
+    let v =
+        w.c.wait("the failed run", &path, |v| v["run"]["state"] == "failed")
+            .await;
+    let error = v["run"]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("the runner's sandbox stopped"),
+        "the error: {error}"
+    );
+    assert_eq!(w.sandboxes(), Vec::<String>::new());
+    w.node.stop().await;
+}

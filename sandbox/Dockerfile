@@ -7,7 +7,7 @@ RUN npm install -g @earendil-works/pi-coding-agent@${PI_VERSION} && npm cache cl
 COPY sandbox/ask.ts /ether/ask.ts
 # ether-runner: the in-sandbox runner (runner/). Node runs its TypeScript
 # as is; it has no runtime dependencies, so nothing is installed at run time.
-# Nothing starts it yet: the node still runs Pi in the sandbox directly.
+# A run through the node's sandbox group starts it as the sandbox's command.
 COPY runner/package.json /opt/ether-runner/package.json
 COPY runner/src /opt/ether-runner/src
 COPY runner/assets /opt/ether-runner/assets

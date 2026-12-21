@@ -535,13 +535,19 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
+    serve_as(&app, crate::gateway::Caller::Http(peer), req).await
+}
+
+/// One Git call on the route, from `caller`: a plain `/git` call on the
+/// gateway listener, or a call that came over a runner connection.
+pub(crate) async fn serve_as(app: &App, caller: crate::gateway::Caller, req: Request) -> Response {
     // The raw path, not decoded.
     let raw = req.uri().path().to_string();
     let query = req.uri().query().map(String::from);
     let Some((token, rest)) = raw.strip_prefix("/git/").and_then(|r| r.split_once('/')) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let st = match crate::gateway::git_state(token, peer) {
+    let st = match crate::gateway::git_state(token, caller) {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -558,7 +564,7 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
         Ok(c) => Arc::new(c),
         Err(r) => return r,
     };
-    let resp = serve(&app, &call, target, req).await;
+    let resp = serve(app, &call, target, req).await;
     call.status
         .store(resp.status().as_u16() as u32, Ordering::SeqCst);
     resp

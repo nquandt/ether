@@ -97,6 +97,11 @@ async function runTool(name: string, a: Record<string, unknown>): Promise<{ text
 }
 
 async function turn(id: string, text: string): Promise<void> {
+  // For the test of a lost runner: the runner (this process's parent) dies.
+  if (text.includes("lose the runner")) {
+    process.kill(process.ppid, "SIGKILL");
+    return;
+  }
   out({ id, type: "response", command: "prompt", success: true });
   aborted = false;
   messages.push({ role: "user", content: text });

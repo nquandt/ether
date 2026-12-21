@@ -88,6 +88,26 @@ pub enum Up {
         headers: std::collections::BTreeMap<String, String>,
         body: String,
     },
+    /// A Git smart HTTP call from the runner's loopback forward, sent to the
+    /// node's Git route. The body follows in `git_body` frames, then
+    /// `git_end`; the answer comes back as `model_head`, `model_body` and
+    /// `model_end` with the same `call`.
+    GitCall {
+        call: String,
+        method: String,
+        /// The path after `/git/<run token>/`, as sent.
+        path: String,
+        query: Option<String>,
+        #[serde(default)]
+        headers: std::collections::BTreeMap<String, String>,
+    },
+    GitBody {
+        call: String,
+        data: String,
+    },
+    GitEnd {
+        call: String,
+    },
     Ping,
     Pong,
     Unknown {
@@ -109,7 +129,14 @@ impl Up {
             | Up::Shipped { seq, .. }
             | Up::ToolCall { seq, .. }
             | Up::Ckpt { seq, .. } => Some(*seq),
-            Up::Hello(_) | Up::ModelCall { .. } | Up::Ping | Up::Pong | Up::Unknown { .. } => None,
+            Up::Hello(_)
+            | Up::ModelCall { .. }
+            | Up::GitCall { .. }
+            | Up::GitBody { .. }
+            | Up::GitEnd { .. }
+            | Up::Ping
+            | Up::Pong
+            | Up::Unknown { .. } => None,
         }
     }
 }
@@ -294,6 +321,9 @@ pub const UP_TYPES: &[&str] = &[
     "tool_call",
     "ckpt",
     "model_call",
+    "git_call",
+    "git_body",
+    "git_end",
     "ping",
     "pong",
     "unknown",
@@ -532,6 +562,22 @@ mod tests {
                 headers: [("content-type".to_string(), "application/json".to_string())].into(),
                 body: "e30=".into(),
             },
+            Up::GitCall {
+                call: "g1".into(),
+                method: "POST".into(),
+                path: "github.com/o/r.git/git-upload-pack".into(),
+                query: None,
+                headers: [(
+                    "content-type".to_string(),
+                    "application/x-git-upload-pack-request".to_string(),
+                )]
+                .into(),
+            },
+            Up::GitBody {
+                call: "g1".into(),
+                data: "e30=".into(),
+            },
+            Up::GitEnd { call: "g1".into() },
             Up::Ping,
             Up::Pong,
             Up::Unknown { op: "later".into() },

@@ -25,6 +25,7 @@ pub mod outbox;
 pub mod quick;
 pub mod recall;
 pub mod release;
+pub mod remote;
 pub mod runner;
 pub mod runner_conn;
 pub mod runner_protocol;

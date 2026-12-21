@@ -6,12 +6,22 @@
 // - `POST /tool/<name>`: an Ether tool, called by the generic Pi extension
 //   (assets/ether-tools.ts). It goes up as a durable tool_call; the node
 //   answers with tool_result.
+// - `GET|POST /git/<any>/<host>/<owner>/<repo>.git/...`: Git smart HTTP for
+//   the work folder's clone, fetch and push. The call goes over the
+//   connection to the node's Git route, which adds the Git credential and
+//   applies the push policy: no Git credential is in the sandbox. The body
+//   streams up in parts; the answer streams back as a model call's does.
 
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 
 import type { DurableNoSeq, Json, ModelBody, ModelEnd, ModelHead, ToolResult } from "./protocol.ts";
+
+/** The request headers of a Git call that go to the node's Git route. */
+const GIT_PASS = ["content-type", "content-encoding", "accept", "accept-encoding", "git-protocol"];
+/** The bytes of a Git request body in one git_body frame. */
+const GIT_PART = 256 * 1024;
 import type { Conn } from "./conn.ts";
 
 /** The largest model request taken (the gateway has its own, lower limit). */
@@ -106,6 +116,16 @@ export class Forward {
       }
       return this.model(req, res, rest.slice(slash + 1), query);
     }
+    if ((req.method === "GET" || req.method === "POST") && path.startsWith("/git/")) {
+      // As for /gw: the segment after /git/ stands where the run token was.
+      const rest = path.slice("/git/".length);
+      const slash = rest.indexOf("/");
+      if (slash < 0) {
+        res.writeHead(404).end();
+        return;
+      }
+      return this.gitCall(req, res, req.method, rest.slice(slash + 1), query);
+    }
     if (req.method === "POST" && path.startsWith("/tool/")) {
       return this.tool(req, res, decodeURIComponent(path.slice("/tool/".length)));
     }
@@ -134,6 +154,36 @@ export class Forward {
       this.models.delete(call);
       res.writeHead(502, { "content-type": "text/plain" }).end("no connection to the node");
     }
+  }
+
+  private async gitCall(
+    req: IncomingMessage,
+    res: ServerResponse,
+    method: "GET" | "POST",
+    path: string,
+    query: string | null,
+  ): Promise<void> {
+    const headers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (typeof v === "string" && GIT_PASS.includes(k)) headers[k] = v;
+    }
+    await this.conn.whenReady();
+    const call = `g${++this.n}`;
+    this.models.set(call, { res, head: false });
+    res.on("close", () => this.models.delete(call));
+    if (!this.conn.sendLive({ type: "git_call", call, method, path, query, headers })) {
+      this.models.delete(call);
+      res.writeHead(502, { "content-type": "text/plain" }).end("no connection to the node");
+      return;
+    }
+    // The body streams up as it comes: a push pack can be large.
+    for await (const c of req) {
+      const b = c as Buffer;
+      for (let i = 0; i < b.length; i += GIT_PART) {
+        this.conn.sendLive({ type: "git_body", call, data: b.subarray(i, i + GIT_PART).toString("base64") });
+      }
+    }
+    this.conn.sendLive({ type: "git_end", call });
   }
 
   private async tool(req: IncomingMessage, res: ServerResponse, name: string): Promise<void> {
@@ -183,7 +233,7 @@ export class Forward {
     }
   }
 
-  /** The connection broke: model calls in flight fail (the harness retries them). */
+  /** The connection broke: model and Git calls in flight fail (the harness and Git retry or fail). */
   lost(): void {
     for (const [call, w] of this.models) {
       this.models.delete(call);

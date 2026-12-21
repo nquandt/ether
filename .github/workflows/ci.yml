@@ -68,7 +68,8 @@ jobs:
   runner:
     # ether-runner (runner/): the typecheck and its tests, then the end-to-end
     # test with the node, the runner as a plain process and a fake Pi
-    # (crates/ether/tests/runner.rs). Node 22, as in the sandbox image.
+    # (crates/ether/tests/runner.rs), and the run path through a host
+    # sandbox group (tests/runpath.rs). Node 22, as in the sandbox image.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -86,6 +87,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked -p ether --test runner -- --nocapture
+        env:
+          ETHER_TEST_RUNNER: "1"
+      # The run path through a host sandbox group: the node starts the
+      # runner, which clones and pushes through the Git route
+      # (crates/ether/tests/runpath.rs).
+      - run: cargo test --locked -p ether --test runpath -- --nocapture
         env:
           ETHER_TEST_RUNNER: "1"
 

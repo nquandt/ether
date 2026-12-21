@@ -412,8 +412,13 @@ fn work_dir_of(spec: &Spec) -> String {
     }
 }
 
-/// Why a run does not start on the ACA kind.
-pub const ACA_NO_STDIO: &str = "runs do not run on the ACA sandbox group yet: the run path still starts Pi over stdio; set \"sandbox\" to microsandbox, docker or host, and the ACA group in \"aca\"";
+/// Why a run does not start on the ACA kind, so a node of that kind has 0
+/// slots. The run path drives `ether-runner` through a sandbox group (see
+/// `crate::remote`), but on the ACA group the node does not know yet the
+/// sandbox image (a disk image of the group) nor the address of its sandbox
+/// listener as a sandbox sees it in the VNet (port 80, since the platform's
+/// egress rules match the host only).
+pub const ACA_NO_STDIO: &str = "runs do not run on the ACA sandbox group yet: the node has no setting for the group's sandbox image and for its listener's address in the VNet; set \"sandbox\" to microsandbox, docker or host, and the ACA group in \"aca\"";
 
 /// A saved session with its header moved to `cwd`: a resumed run works in a
 /// new folder (another run, or another node).
@@ -735,6 +740,10 @@ pub const RUNNER_FILES: &[(&str, &str)] = &[
     (
         "runner/src/forward.ts",
         include_str!("../../../runner/src/forward.ts"),
+    ),
+    (
+        "runner/src/relay.ts",
+        include_str!("../../../runner/src/relay.ts"),
     ),
     (
         "runner/src/main.ts",

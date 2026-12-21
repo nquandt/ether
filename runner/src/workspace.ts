@@ -1,12 +1,16 @@
-// The work folder in the sandbox. A checkpoint's change is made with a
-// temporary index (GIT_INDEX_FILE outside .git), so the repository's index,
-// its refs and the agent's staging stay as they are. Clone, fetch and push
-// through the node's Git route come with the Git route; until then the
-// work folder is used as stage gives it.
+// The work folder in the sandbox. With a Git block in stage, the runner
+// clones the run's repository through its loopback forward to the node's Git
+// route (no Git credential in the sandbox), checks out the run branch (from
+// the remote if it was pushed before, else new from the base), applies the
+// saved change by the start rule, and at ship commits and pushes the run
+// branch the same way. With no Git block the work folder is used as stage
+// gives it. A checkpoint's change is made with a temporary index
+// (GIT_INDEX_FILE outside .git), so the repository's index, its refs and the
+// agent's staging stay as they are.
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 
 import type { Checkpoint, GitBlock, Stage } from "./protocol.ts";
 
@@ -49,15 +53,69 @@ export interface Points {
   start: string | null;
 }
 
+/** The URL the work folder's Git calls go to. */
+export function remoteUrl(g: GitBlock, forward: string | null): string {
+  if (g.remote.includes("://") || !forward) return g.remote;
+  return `${forward}/git/run/${g.remote}.git`;
+}
+
+/** The run branch's head on the remote when the work folder was cloned ("" for a new branch). */
+const LEASE_FILE = "ETHER_LEASE";
+
 /**
- * Gets the work folder ready for the harness: applies the saved diff by the
- * start rule (against start if the head is the diff's start, else against
- * base). Returns the base and start of the run's change.
+ * Clones the run's repository into `work` (an empty or missing folder) and
+ * checks out the run branch: the pushed one if the remote has it, else a
+ * new one from the base. Returns the base's commit.
  */
-export async function prepare(work: string, stage: Stage): Promise<Points> {
+async function cloneRun(work: string, g: GitBlock, url: string): Promise<string> {
+  mkdirSync(work, { recursive: true });
+  if (readdirSync(work).length) throw new Error(`the work folder ${work} is not empty`);
+  const fail = (what: string, r: GitOut): Error => new Error(`${what} failed: ${r.err.trim()}`);
+  let r = await git(work, ["init", "-q"]);
+  if (r.code !== 0) throw fail("git init", r);
+  r = await git(work, ["remote", "add", "origin", url]);
+  if (r.code !== 0) throw fail("git remote add", r);
+  r = await git(work, ["fetch", "-q", "origin", `+refs/heads/${g.base}:refs/remotes/origin/${g.base}`]);
+  if (r.code !== 0) throw fail(`fetching ${g.base}`, r);
+  const base = (await git(work, ["rev-parse", `refs/remotes/origin/${g.base}`])).out.trim();
+  // The run branch if it was pushed before; a missing branch is no error.
+  const ls = await git(work, ["ls-remote", "origin", `refs/heads/${g.branch}`]);
+  if (ls.code !== 0) throw fail("git ls-remote", ls);
+  const pushed = ls.out.split("\t")[0].trim();
+  if (pushed) {
+    r = await git(work, ["fetch", "-q", "origin", `+refs/heads/${g.branch}:refs/remotes/origin/${g.branch}`]);
+    if (r.code !== 0) throw fail(`fetching ${g.branch}`, r);
+    r = await git(work, ["checkout", "-q", "-B", g.branch, `refs/remotes/origin/${g.branch}`]);
+  } else {
+    r = await git(work, ["checkout", "-q", "-B", g.branch, `refs/remotes/origin/${g.base}`]);
+  }
+  if (r.code !== 0) throw fail("git checkout", r);
+  writeFileSync(`${work}/.git/${LEASE_FILE}`, pushed);
+  return base;
+}
+
+/**
+ * Gets the work folder ready for the harness. With a Git block: clones the
+ * run's repository and checks out the run branch. Then applies the saved
+ * diff by the start rule: against start if the head is the diff's start,
+ * else (with no Git block) against base. Returns the base and start of the
+ * run's change.
+ */
+export async function prepare(work: string, stage: Stage, forward: string | null = null): Promise<Points> {
+  const d = stage.diff;
+  if (stage.git) {
+    const base = await cloneRun(work, stage.git, remoteUrl(stage.git, forward));
+    const h = await head(work);
+    // The saved change goes back only where the run left it: on the same
+    // start. Else the branch moved on (it was pushed) and has it already.
+    if (d && d.patch.trim() && h === d.start) {
+      const r = await git(work, ["apply", "--binary", "--whitespace=nowarn", "-"], {}, d.patch);
+      if (r.code !== 0) throw new Error(`the saved change does not apply: ${r.err.trim()}`);
+    }
+    return { base, start: h };
+  }
   if (!(await isRepo(work))) return { base: null, start: null };
   const h = await head(work);
-  const d = stage.diff;
   if (!d) return { base: h, start: h };
   if (d.patch.trim()) {
     const r = await git(work, ["apply", "--binary", "--whitespace=nowarn", "-"], {}, d.patch);
@@ -89,7 +147,8 @@ export async function change(
     (await git(work, ["diff", "--cached", ...args, against ?? empty], env)).out;
   const diff_base = await diff(["--binary"], p.base);
   const diff_start = p.start === p.base ? diff_base : await diff(["--binary"], p.start);
-  const numstat = await diff(["--numstat"], p.start);
+  // The numbers against the base, as the run's changes show them.
+  const numstat = await diff(["--numstat"], p.base);
   rmSync(index, { force: true });
   return { diff_base, diff_start, numstat };
 }
@@ -118,13 +177,15 @@ export function checkpoint(
 
 /**
  * Ship: commit what changed with the run's author, and push the run branch
- * when stage gave a Git block. The push through the node's Git route comes
- * with the Git route.
+ * when stage gave a Git block: through the node's Git route, with a lease on
+ * the branch's head as the clone saw it (or on its absence), so a push by
+ * someone else in the meantime is not overwritten.
  */
 export async function ship(
   work: string,
   message: string,
   g: GitBlock | null,
+  forward: string | null = null,
 ): Promise<{ head: string | null; pushed: boolean; error: string | null }> {
   if (!(await isRepo(work))) return { head: null, pushed: false, error: "the work folder is not a Git repository" };
   const author = g?.author ?? { name: "Ether agent", email: "agent@ether.invalid" };
@@ -140,7 +201,21 @@ export async function ship(
   }
   const h = await head(work);
   if (!g) return { head: h, pushed: false, error: null };
-  const p = await git(work, ["push", "--porcelain", g.remote, `HEAD:refs/heads/${g.branch}`]);
-  if (p.code !== 0) return { head: h, pushed: false, error: `push failed: ${p.err.trim()}` };
+  const ref = `refs/heads/${g.branch}`;
+  const lease = await git(work, ["cat-file", "-e", "HEAD"]).then(() =>
+    import("node:fs").then((fs) => {
+      try {
+        return fs.readFileSync(`${work}/.git/${LEASE_FILE}`, "utf8").trim();
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const args = ["push", "--porcelain"];
+  if (lease !== null) args.push(`--force-with-lease=${ref}:${lease}`);
+  args.push(remoteUrl(g, forward), `HEAD:${ref}`);
+  const p = await git(work, args);
+  if (p.code !== 0) return { head: h, pushed: false, error: `push failed: ${(p.err || p.out).trim()}` };
+  if (h) writeFileSync(`${work}/.git/${LEASE_FILE}`, h);
   return { head: h, pushed: !p.out.includes("[up to date]"), error: null };
 }
