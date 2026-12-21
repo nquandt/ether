@@ -29,6 +29,12 @@ param serverImage string
 @description('The public URL of the web app if an access proxy or a custom domain is in front of it (https://...). Empty: the app\'s own Container Apps address.')
 param baseUrl string = ''
 
+@description('OPTIONAL: a host name of your own for the web app (ether.example.com), without https://. Its DNS needs the TXT record asuid.<host> first. Set customDomainCertificateId too, and baseUrl is https://<host> unless you set it. Without this parameter a deployment removes a host name that was bound by hand.')
+param customDomain string = ''
+
+@description('With customDomain: the resource ID of its certificate in the environment (az containerapp env certificate upload, or a managed certificate).')
+param customDomainCertificateId string = ''
+
 @description('Source address ranges (CIDR) allowed to reach the web app and the API. Empty: no restriction at the ingress (use an access proxy, see docs/deploy-azure.md).')
 param ingressAllowedCidrs array = []
 
@@ -300,7 +306,8 @@ resource env 'Microsoft.App/managedEnvironments@2024-03-01' = {
 
 // ---- The server ----
 
-var publicUrl = empty(baseUrl) ? 'https://${appName}.${env.properties.defaultDomain}' : baseUrl
+var ownHost = empty(customDomain) ? '${appName}.${env.properties.defaultDomain}' : customDomain
+var publicUrl = empty(baseUrl) ? 'https://${ownHost}' : baseUrl
 var blobEndpoint = storage.properties.primaryEndpoints.blob // ends with '/'
 var location_ = 'azure+${blobEndpoint}${bucketContainer}?auth=managed&client=${nodeId.properties.clientId}'
 
@@ -401,6 +408,13 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
         transport: 'http'
         allowInsecure: false
         ipSecurityRestrictions: allowedRules
+        customDomains: empty(customDomain) ? [] : [
+          {
+            name: customDomain
+            bindingType: 'SniEnabled'
+            certificateId: customDomainCertificateId
+          }
+        ]
       }
     }
     template: {

@@ -136,6 +136,7 @@ Parameters that matter:
 | `ingressAllowedCidrs` | Source ranges allowed at the ingress; empty means anyone (put an access proxy in front then). |
 | `internalEnvironment` | The environment gets no public address; the web app is reachable only in the VNet. [docs] |
 | `baseUrl` | The public URL when a proxy or a custom domain is in front; else the app's own address. |
+| `customDomain`, `customDomainCertificateId` | Your own host name for the web app and its certificate in the environment (see [Your own host name](#your-own-host-name)). |
 | `vaultAdminPrincipalId` | Optional: your object ID, to get Key Vault Secrets Officer on the vault so you can set the secrets. |
 | `dataPublicNetworkAccess` | `Disabled` needs private endpoints, which the template does not make. |
 | `deploySandboxGroup` | Optional: a sandbox group for runs (below). With `internalEnvironment=true` it adds the gateway app too. |
@@ -145,6 +146,19 @@ Parameters that matter:
 The outputs name the app's URL, the vault and the identity's client ID; with the gateway app, `gatewayName`, `gatewayUrl` and `runnerUrl`.
 
 The first start fails until the secrets are set (the node stops with "key vault: no secret ether-node-key"). The platform restarts it; set the secrets and it starts.
+
+### Your own host name
+
+The first deployment makes the environment; the host name needs a certificate in it, so set it in a second deployment.
+
+1. Make the DNS record `TXT asuid.<host>` with the app's verification ID: `az containerapp show -g <resource-group> -n <prefix>-server --query properties.customDomainVerificationId`. Point `<host>` at your proxy, or at the environment.
+2. Put the certificate in the environment: `az containerapp env certificate upload -g <resource-group> -n <prefix>-env --certificate-file <file>`. It prints the certificate's `id`.
+3. Set `customDomain` to the host and `customDomainCertificateId` to that ID, and deploy again. `baseUrl` follows the host.
+4. With Entra sign-in, add `https://<host>/api/v1/oidc/callback` to the app registration's redirect URIs.
+
+A proxy in front (Azure Front Door, a tunnel) must send the same host name to the app, or the app's ingress does not find it.
+
+**A deployment replaces what was set on the app by hand.** That includes a host name bound with `az containerapp hostname bind` and the app's secrets: with Container Apps authentication ("Easy Auth") in front, set its client secret again after each deployment (`az containerapp secret set`).
 
 ## 4. Set the node's secrets
 
