@@ -32,6 +32,8 @@ export interface ConnOptions {
   maxBackoffMs?: number;
   /** End the runner after a break this long; 0: never (the default). */
   breakMs?: number;
+  /** A dial with no `welcome` in this time is cut, and the runner dials again. */
+  dialMs?: number;
   /** A ping each interval; no frame for 3 intervals counts as a break. */
   pingMs?: number;
   log?: (s: string) => void;
@@ -61,6 +63,8 @@ export class Conn {
   private waiters: { ok: () => void; fail: (e: Error) => void }[] = [];
   private timer: NodeJS.Timeout | null = null;
   private pinger: NodeJS.Timeout | null = null;
+  /** Runs from the dial to the `welcome`. */
+  private dialer: NodeJS.Timeout | null = null;
   /** The run's epoch from the newest `welcome` (version 2), for the next hello. */
   private epoch: number | null = null;
   /** The protocol version of this connection, from `welcome`. */
@@ -72,6 +76,7 @@ export class Conn {
       backoffMs: 1000,
       maxBackoffMs: 15000,
       breakMs: 0,
+      dialMs: 15000,
       pingMs: 15000,
       log: (s) => process.stderr.write(`ether-runner: ${s}\n`),
       ...o,
@@ -147,8 +152,14 @@ export class Conn {
   private clearTimers(): void {
     if (this.timer) clearTimeout(this.timer);
     if (this.pinger) clearInterval(this.pinger);
+    this.stopDialer();
     this.timer = null;
     this.pinger = null;
+  }
+
+  private stopDialer(): void {
+    if (this.dialer) clearTimeout(this.dialer);
+    this.dialer = null;
   }
 
   private sendEntry(e: Entry): void {
@@ -174,6 +185,10 @@ export class Conn {
       return;
     }
     this.ws = ws;
+    // A new sandbox's proxy can take the connection and never answer.
+    this.dialer = setTimeout(() => {
+      if (this.ws === ws && !this.ready) this.lost(`no answer from the node in ${this.o.dialMs} ms`);
+    }, this.o.dialMs);
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.lastFrame = Date.now();
@@ -221,6 +236,7 @@ export class Conn {
         }
         this.o.spool.ackUpTo(d.ack);
         this.ready = true;
+        this.stopDialer();
         this.lostAt = null;
         this.backoff = this.o.backoffMs;
         // Replay what the node has not acked, in order.
@@ -270,6 +286,7 @@ export class Conn {
     this.ws = null;
     const was = this.ready;
     this.ready = false;
+    this.stopDialer();
     if (ws) {
       ws.onopen = null;
       ws.onmessage = null;
@@ -285,6 +302,8 @@ export class Conn {
     if (was) {
       this.o.log(`${reason}; reconnecting`);
       this.o.onLost();
+    } else {
+      this.o.log(`${reason}; dialing again`);
     }
     const now = Date.now();
     if (this.lostAt === null) this.lostAt = now;
