@@ -51,6 +51,7 @@ jobs:
           old="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ether-sandbox:pi-$pi"
           docker pull -q "$old" || echo "no published image to compare with"
           docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | tee -a "$GITHUB_STEP_SUMMARY"
+          docker history --format '{{.Size}} {{.CreatedBy}}' ether-sandbox:proof
       - name: Build a project of each kind through the egress gateway
         env:
           ETHER_FEEDS_PROOF: >-
