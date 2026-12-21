@@ -85,7 +85,7 @@ export function Home() {
             <>
               <StartComposer placeholder="What should we work on?" />
               <div style={{ height: 12 }} />
-              {lists}
+              <div className="c-flush">{lists}</div>
             </>
           )}
         </div>

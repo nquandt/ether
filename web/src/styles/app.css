@@ -330,6 +330,27 @@ body {
   max-width: 180px;
   /* As wide as the chosen option, not the widest one. */
   field-sizing: content;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+/* On a narrow composer the pills shrink (their text ends in an ellipsis)
+   and the send button stays inside the box. */
+.o .f-composer .bar .f-pill {
+  min-width: 0;
+  flex-shrink: 1;
+}
+.o .f-composer .bar .f-pill > :not(select),
+.o .f-composer .bar .send {
+  flex: none;
+}
+/* A phone wraps the pills rather than cut them: Safari has no field-sizing,
+   so a pill there is as wide as its longest option. */
+.o.ph-app .f-composer .bar {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.o.ph-app .f-composer .bar .send {
+  margin-left: auto;
 }
 /* The select has no ring of its own in a pill: the pill shows it. */
 .o .f-pill:has(select:focus-visible) {
@@ -1167,6 +1188,18 @@ body {
   background: none;
   width: 100%;
   text-align: left;
+}
+/* Rows in a padded page column line up with its headings, as on the
+   StartPhone board. */
+.o.ph-app .c-flush .c-row {
+  padding-left: 0;
+  padding-right: 0;
+}
+.o.ph-app .c-flush .c-row + .c-row::before {
+  left: 0;
+}
+.o.ph-app .c-flush .f-more {
+  padding-left: 0;
 }
 .o.ph-app .c-field textarea,
 .o.ph-app .c-field input {
