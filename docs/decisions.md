@@ -469,6 +469,17 @@ Model calls still go only to the run-scoped gateway, with its allowlist, limits 
 
 In the cloud, the node's key comes from a secret store (Key Vault, read with the node's managed identity) at start. SQLite stays on the container's local disk with the store in the bucket as today, never on a network share. The cloud sandbox's egress denies everything but the node's sandbox listener; the Git host is reached only by the node. A partial clone (`--filter=blob:none`) is measured after the first milestone.
 
+## License: FSL-1.1-ALv2 (2026-12-21)
+
+Owner: "we could change to apache with a custom license note or message", then "FSL makes sense i think."
+
+- **License:** Functional Source License 1.1 with the Apache 2.0 future license (FSL-1.1-ALv2), from 2026-12-21. It replaces the PolyForm Noncommercial License 1.0.0.
+- **Why:** companies, including a work team, may run Ether for internal use. Nobody may sell a competing product or service. Each version becomes Apache 2.0 two years after its release.
+- **Earlier versions** (released before this change) stay under PolyForm Noncommercial 1.0.0.
+- **Name and logo:** not licensed for forks (the FSL trademark clause, plus a line in NOTICE).
+- **Contributions:** the contributor grant in CONTRIBUTING.md stays, so the owner can still offer commercial terms.
+- **No custom restrictions** go on top of the license text, so license scanners and legal teams can read it as the standard FSL.
+
 ## UI v1 (locked 2026-12-19)
 
 See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/first-run-failures-2026-12-19](../design/first-run-failures-2026-12-19/README.md).

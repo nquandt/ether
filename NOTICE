@@ -1,4 +1,8 @@
 Required Notice: Copyright 2026 nquandt (https://github.com/nquandt)
 
-Ether is licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE.md).
-Commercial use of Ether, in whole or in part, needs a separate written license from the copyright holder.
+Ether is licensed under the Functional Source License, Version 1.1, ALv2 Future License (FSL-1.1-ALv2; see LICENSE.md).
+You may use Ether for any purpose other than a Competing Use, including internal use at a company.
+Two years after each version is released, that version is also available under the Apache License, Version 2.0.
+Versions released before 2026-12-21 stay under the PolyForm Noncommercial License 1.0.0.
+
+The name "Ether" and the Ether logo are not licensed for use by forks or competing products.

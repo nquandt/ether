@@ -4,12 +4,12 @@ Thank you for your interest in Ether. The project is in the design phase, so iss
 
 ## Terms for contributions
 
-Ether is licensed under the PolyForm Noncommercial License 1.0.0. The copyright holder keeps the right to offer Ether commercially. So that this stays possible, each contribution needs these terms:
+Ether is licensed under the Functional Source License 1.1, ALv2 Future License (FSL-1.1-ALv2). The copyright holder keeps the right to offer Ether commercially and to change the license of later versions. So that this stays possible, each contribution needs these terms:
 
 1. You wrote the contribution, or you have the right to submit it.
 2. You keep the copyright of your contribution.
 3. You give the copyright holder of Ether a perpetual, worldwide, non-exclusive, royalty-free and irrevocable license to use, copy, change, sublicense and distribute your contribution, under any license, including commercial licenses.
-4. Others receive your contribution under the PolyForm Noncommercial License 1.0.0, the same as the rest of Ether.
+4. Others receive your contribution under FSL-1.1-ALv2, the same as the rest of Ether, and under the Apache License 2.0 when that version's two years end.
 
 When you open a pull request, you agree to these terms.
 
