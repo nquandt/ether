@@ -29,6 +29,7 @@ The personal setup must work smoothly before a team or work setup.
 4. **"Reach your Ether" guide** and an `ether doctor` check: localhost, LAN, Tailscale, a tunnel with an access proxy, dev tunnels. The check confirms that the base URL reaches this node and that something signs people in before it.
 5. **Optional tunnel helper:** `ether install --tunnel-token …` installs the tunnel connector next to the node as its own service. The tunnel, DNS and access rules stay in the provider.
 6. **Recall across projects** (decision 2026-12-20): a full-text index in each space file, `GET /search` and the search page, the Assistant's recall tools, and archive a project (read-only, never deleted). Done (PR #48); see slice 11 in [v1-progress.md](v1-progress.md).
+7. **Supervisor and app** (decision 2026-12-20), after the project access checks and the personal space encryption: a small `ether-supervisor` that the service manager runs, and the app with fewer rights. **Updates with no downtime on one node** are part of this item: the supervisor holds the listeners, starts the new version next to the old one, hands the listeners and the store leases over (writes pause only for the handover), and rolls back. Service settings are repaired with no admin step. One admin step per install to move (`ether install --scope system` again). See "Supervisor and app" in [decisions.md](decisions.md) and slice 1f in [v1-progress.md](v1-progress.md).
 
 ## What the import showed (2026-12-20)
 
