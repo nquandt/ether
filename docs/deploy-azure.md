@@ -2,6 +2,8 @@
 
 This guide puts one Ether server node on Azure Container Apps (ACA), with its store in Blob storage and its node key in Key Vault. Nothing holds a storage key or a password: the node reads Blob and Key Vault with its managed identity.
 
+A team that takes over a deployment: start with the checklist in [handoff.md](handoff.md) (prerequisites, steps, what is verified, gaps, operations).
+
 **Status (2026-12-21).** The image, container mode, the Key Vault reader and the template are in the repository and tested locally (unit tests, `bicep build`). A first test deployment on Azure (image `test-2ac1a15`, 2026-12-21) proved the parts marked **[verified]**: the node read its key from Key Vault with the user-assigned identity, opened its spaces in Blob with the managed identity (leader at epoch 1), and served 923 ms after the process started; the sandbox group deployed. A second test (2026-12-21) with an internal environment proved the runs' network path: a sandbox of the group, from the run image's disk image, reached the node's `/runner` on the internal load balancer through deny-by-default egress (section "The sandbox listener and the sandbox group"). Marks in this guide and in the template:
 
 - **[verified]**: seen in that test deployment.
