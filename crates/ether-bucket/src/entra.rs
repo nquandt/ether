@@ -98,10 +98,7 @@ impl TokenSource for Managed {
             let status = r.status();
             let body = r.text().await.unwrap_or_default();
             if !status.is_success() {
-                return Err(format!(
-                    "managed identity: {status} {}",
-                    error_words(&body)
-                ));
+                return Err(format!("managed identity: {status} {}", error_words(&body)));
             }
             parse_token(&body, (self.clock)()).map_err(|e| format!("managed identity: {e}"))
         })
@@ -213,7 +210,9 @@ fn error_words(body: &str) -> String {
         .lines()
         .next()
         .unwrap_or_default();
-    format!("{code}: {desc}").trim_matches([':', ' ']).to_string()
+    format!("{code}: {desc}")
+        .trim_matches([':', ' '])
+        .to_string()
 }
 
 #[cfg(test)]
@@ -223,12 +222,20 @@ mod tests {
     #[test]
     fn answers_parse() {
         let t = parse_token(r#"{"access_token":"a","expires_in":3599}"#, 100).unwrap();
-        assert_eq!(t, Token { value: "a".into(), expires: 3699 });
+        assert_eq!(
+            t,
+            Token {
+                value: "a".into(),
+                expires: 3699
+            }
+        );
         let t = parse_token(r#"{"access_token":"b","expires_on":"1800000000"}"#, 100).unwrap();
         assert_eq!(t.expires, 1_800_000_000);
         assert!(parse_token(r#"{"expires_in":1}"#, 0).is_err());
         assert_eq!(
-            error_words(r#"{"error":"invalid_client","error_description":"AADSTS700211: No matching federated identity record found.\r\nTrace ID: x"}"#),
+            error_words(
+                r#"{"error":"invalid_client","error_description":"AADSTS700211: No matching federated identity record found.\r\nTrace ID: x"}"#
+            ),
             "invalid_client: AADSTS700211: No matching federated identity record found."
         );
         assert_eq!(EntraMode::parse("Federated"), Some(EntraMode::Federated));

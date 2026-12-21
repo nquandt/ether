@@ -5833,7 +5833,7 @@
       },
       "TrustKey": {
         "type": "object",
-        "description": "The issuer key of a node, as `ether node issuer-key` prints it.",
+        "description": "The issuer key of a node, as `ether issuer-key` prints it.",
         "required": [
           "key"
         ],

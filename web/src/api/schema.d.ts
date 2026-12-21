@@ -2145,7 +2145,7 @@ export interface components {
             space: string;
             task: string;
         };
-        /** @description The issuer key of a node, as `ether node issuer-key` prints it. */
+        /** @description The issuer key of a node, as `ether issuer-key` prints it. */
         TrustKey: {
             key: string;
         };

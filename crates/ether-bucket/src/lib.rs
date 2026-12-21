@@ -37,7 +37,14 @@ pub use token::{AssertionSigner, CachedToken, Clock, Token, TokenSource};
 
 /// The query parameters of an Azure location that are not secret: how the
 /// node signs in with Entra. Every other parameter (a SAS) is a secret.
-const AZURE_PUBLIC_PARAMS: &[&str] = &["auth", "tenant", "client", "subject", "audience", "authority"];
+const AZURE_PUBLIC_PARAMS: &[&str] = &[
+    "auth",
+    "tenant",
+    "client",
+    "subject",
+    "audience",
+    "authority",
+];
 
 /// The Entra settings of an Azure location, for display. No secret.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -306,8 +313,8 @@ fn entra_auth(
     env: &impl Fn(&str) -> Option<String>,
     ctx: &OpenCtx,
 ) -> io::Result<AzureAuth> {
-    let mode = EntraMode::parse(mode)
-        .ok_or_else(|| bad("azure: auth must be managed or federated"))?;
+    let mode =
+        EntraMode::parse(mode).ok_or_else(|| bad("azure: auth must be managed or federated"))?;
     let get = |k: &str, var: &str| param(k).or_else(|| env(var).map(|v| v.trim().to_string()));
     let clock = ctx.clock.clone().unwrap_or_else(token::system_clock);
     let client = get("client", "ETHER_AZURE_CLIENT_ID").filter(|c| !c.is_empty());
@@ -754,7 +761,9 @@ mod tests {
         assert!(matches!(m.open_with(none), Ok(Bucket::Azure(_))));
         assert_eq!(m.azure_entra().unwrap().mode, EntraMode::Managed);
         // Or from the environment.
-        let plain: Location = "azure+https://acct.blob.core.windows.net/c".parse().unwrap();
+        let plain: Location = "azure+https://acct.blob.core.windows.net/c"
+            .parse()
+            .unwrap();
         assert!(plain.azure_entra().is_none());
         let env = |k: &str| (k == "ETHER_AZURE_AUTH").then(|| "managed".to_string());
         assert!(matches!(plain.open_with(env), Ok(Bucket::Azure(_))));

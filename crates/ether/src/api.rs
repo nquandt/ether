@@ -3265,11 +3265,7 @@ struct TrustedKey {
 #[utoipa::path(post, path = "/deployment/storage/issuer-keys", tag = "setup",
     request_body = TrustKey,
     responses((status = 200, body = TrustedKey), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
-async fn storage_trust_key(
-    State(app): S,
-    Me(p): Me,
-    Json(t): Json<TrustKey>,
-) -> R<TrustedKey> {
+async fn storage_trust_key(State(app): S, Me(p): Me, Json(t): Json<TrustKey>) -> R<TrustedKey> {
     if !p.owner {
         return Err(forbidden("only an owner can publish an issuer key"));
     }

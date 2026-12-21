@@ -136,7 +136,10 @@ mod tests {
     #[test]
     fn numbers_come_as_numbers_or_strings() {
         assert_eq!(json_u64(&serde_json::json!(5)), Some(5));
-        assert_eq!(json_u64(&serde_json::json!("1700000000")), Some(1_700_000_000));
+        assert_eq!(
+            json_u64(&serde_json::json!("1700000000")),
+            Some(1_700_000_000)
+        );
         assert_eq!(json_u64(&serde_json::json!("x")), None);
     }
 }

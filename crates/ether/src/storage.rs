@@ -123,7 +123,9 @@ impl Credential {
         matches!(
             (self, loc),
             (
-                Credential::AzureSas { .. } | Credential::AzureKey { .. } | Credential::Entra { .. },
+                Credential::AzureSas { .. }
+                    | Credential::AzureKey { .. }
+                    | Credential::Entra { .. },
                 Location::Azure(_)
             ) | (Credential::S3 { .. }, Location::S3(_))
         )
@@ -185,15 +187,23 @@ impl Candidate {
             if !env.is_empty() {
                 return Err("give a SAS or Entra, not both".into());
             }
-            let id = |v: &Option<String>| v.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(String::from);
+            let id = |v: &Option<String>| {
+                v.as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(String::from)
+            };
             let (tenant, client) = (id(tenant_id), id(client_id));
             let plain = |v: &Option<String>| {
                 v.as_deref().is_none_or(|v| {
-                    v.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+                    v.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
                 })
             };
             if !plain(&tenant) || !plain(&client) {
-                return Err("a tenant or client ID has only letters, digits, '-', '.' and '_'".into());
+                return Err(
+                    "a tenant or client ID has only letters, digits, '-', '.' and '_'".into(),
+                );
             }
             if *mode == AzureAuthMode::Federated && (tenant.is_none() || client.is_none()) {
                 return Err("federated sign-in needs the tenant ID and the client ID".into());
@@ -580,7 +590,11 @@ fn explain(step: Step, e: &StoreError, cred: CredKind) -> String {
     let words = if has("entra token:") {
         if has("AADSTS700211") || has("AADSTS700213") || has("AADSTS70021") {
             "Entra found no federated credential that matches: check its issuer (the base URL), subject and audience".to_string()
-        } else if has("AADSTS50027") || has("AADSTS5002738") || has("AADSTS700024") || has("AADSTS700027") {
+        } else if has("AADSTS50027")
+            || has("AADSTS5002738")
+            || has("AADSTS700024")
+            || has("AADSTS700027")
+        {
             "Entra could not check the assertion: the issuer documents must be reachable from the internet at the base URL, and the node's clock must be right".to_string()
         } else if has("AADSTS700016") || has("AADSTS90002") || has("AADSTS900023") {
             "Entra does not know the tenant ID or the client ID: check both".to_string()
@@ -696,7 +710,11 @@ impl Ctl {
         }
     }
 
-    pub(crate) fn set_issuer(&self, i: Arc<crate::issuer::Issuer>, wall: Arc<dyn ether_trust::Wall>) {
+    pub(crate) fn set_issuer(
+        &self,
+        i: Arc<crate::issuer::Issuer>,
+        wall: Arc<dyn ether_trust::Wall>,
+    ) {
         let _ = self.issuer.set((i, wall));
     }
 
@@ -868,7 +886,11 @@ pub fn credential_view(
     if loc.is_folder() {
         return (None, None);
     }
-    let env_auth = || std::env::var("ETHER_AZURE_AUTH").ok().filter(|v| !v.is_empty());
+    let env_auth = || {
+        std::env::var("ETHER_AZURE_AUTH")
+            .ok()
+            .filter(|v| !v.is_empty())
+    };
     let keys = load_keys(dir).filter(|k| k.location == loc.to_string());
     let has = |k: &str| keys.as_ref().is_some_and(|x| x.env.contains_key(k));
     let entra = loc.azure_entra().or_else(|| {
@@ -888,9 +910,18 @@ pub fn credential_view(
             mode: e.mode.as_str().into(),
             tenant_id: e.tenant,
             client_id: e.client,
-            issuer: signer.as_ref().filter(|_| federated).map(|s| s.url().to_string()),
+            issuer: signer
+                .as_ref()
+                .filter(|_| federated)
+                .map(|s| s.url().to_string()),
             subject: federated
-                .then(|| e.subject.or_else(|| signer.as_ref().map(|s| ether_bucket::AssertionSigner::subject(&**s))))
+                .then(|| {
+                    e.subject.or_else(|| {
+                        signer
+                            .as_ref()
+                            .map(|s| ether_bucket::AssertionSigner::subject(&**s))
+                    })
+                })
                 .flatten(),
             audience: federated.then(|| {
                 e.audience
@@ -989,12 +1020,17 @@ mod tests {
         let e = StoreError::Io(io::Error::other(
             "azure list: 403 Forbidden AuthorizationPermissionMismatch",
         ));
-        assert!(explain(Step::List, &e, CredKind::Sas).starts_with("the SAS has no list permission"));
+        assert!(
+            explain(Step::List, &e, CredKind::Sas).starts_with("the SAS has no list permission")
+        );
         assert!(explain(Step::List, &e, CredKind::Entra).contains("Storage Blob Data Contributor"));
         let e = StoreError::Io(io::Error::other(
             "entra token: 400 Bad Request invalid_client: AADSTS700211: No matching federated identity record found",
         ));
-        assert!(explain(Step::Reach, &e, CredKind::Entra).contains("issuer (the base URL), subject and audience"));
+        assert!(
+            explain(Step::Reach, &e, CredKind::Entra)
+                .contains("issuer (the base URL), subject and audience")
+        );
         let e = StoreError::Io(io::Error::other(
             "azure put: 404 Not Found ContainerNotFound",
         ));
@@ -1024,10 +1060,15 @@ mod tests {
         );
         assert!(keys.env.is_empty(), "no secret to keep");
         assert_eq!(keys.location, loc.to_string());
-        let e = c(AzureAuthMode::Federated, Some("t-1"), None).resolve().unwrap_err();
+        let e = c(AzureAuthMode::Federated, Some("t-1"), None)
+            .resolve()
+            .unwrap_err();
         assert!(e.contains("client ID"), "{e}");
         let (m, _) = c(AzureAuthMode::Managed, None, None).resolve().unwrap();
-        assert_eq!(m.to_string(), "azure+https://acct.blob.core.windows.net/c/p?auth=managed");
+        assert_eq!(
+            m.to_string(),
+            "azure+https://acct.blob.core.windows.net/c/p?auth=managed"
+        );
         // The URL alone is enough.
         let url = Candidate {
             location: "azure+https://acct.blob.core.windows.net/c?auth=managed".into(),

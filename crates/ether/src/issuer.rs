@@ -22,7 +22,9 @@ use std::sync::Mutex;
 
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rsa::{KeyPair, KeySize, PublicKeyComponents};
-use aws_lc_rs::signature::{ED25519, Ed25519KeyPair, KeyPair as _, RSA_PKCS1_SHA256, UnparsedPublicKey};
+use aws_lc_rs::signature::{
+    ED25519, Ed25519KeyPair, KeyPair as _, RSA_PKCS1_SHA256, UnparsedPublicKey,
+};
 use data_encoding::{BASE32_NOPAD, BASE64URL_NOPAD};
 use ether_bucket::AssertionSigner;
 use ether_mesh::EndpointId;
@@ -157,7 +159,11 @@ pub struct KeyOffer {
 impl fmt::Display for KeyOffer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let raw = serde_json::to_vec(self).map_err(|_| fmt::Error)?;
-        write!(f, "{TEXT_PREFIX}{}", BASE32_NOPAD.encode(&raw).to_lowercase())
+        write!(
+            f,
+            "{TEXT_PREFIX}{}",
+            BASE32_NOPAD.encode(&raw).to_lowercase()
+        )
     }
 }
 
@@ -179,7 +185,12 @@ impl KeyOffer {
     /// Checks the offer against this deployment's membership `ours` at
     /// `now`: the certificate is signed by an owner of this deployment, for
     /// the node that signed the key, not expired and not removed.
-    pub fn check(&self, ours: &Membership, now: u64, removals: &Removals) -> Result<NodeKey, String> {
+    pub fn check(
+        &self,
+        ours: &Membership,
+        now: u64,
+        removals: &Removals,
+    ) -> Result<NodeKey, String> {
         self.membership
             .cert
             .check(&ours.trust, &self.key.node, now, removals)
@@ -339,8 +350,9 @@ impl AssertionSigner for Issuer {
 
 fn load_or_create(path: &Path) -> io::Result<KeyPair> {
     match fs::read(path) {
-        Ok(raw) => KeyPair::from_pkcs8(&raw)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "issuer.key is not an RSA key")),
+        Ok(raw) => KeyPair::from_pkcs8(&raw).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "issuer.key is not an RSA key")
+        }),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let pair = KeyPair::generate(KeySize::Rsa2048)
                 .map_err(|_| io::Error::other("RSA key generation failed"))?;
@@ -441,7 +453,13 @@ mod tests {
         // The list is kept for the next start.
         let again = Issuer::load(t1.path(), "https://e.example", "dep", &node(t1.path())).unwrap();
         assert!(again.own_is_known());
-        assert_eq!(again.jwks(&Removals::default())["keys"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            again.jwks(&Removals::default())["keys"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
         let d = a.discovery();
         assert_eq!(d["issuer"], "https://e.example");
         assert_eq!(d["jwks_uri"], "https://e.example/.well-known/jwks.json");

@@ -108,10 +108,7 @@ async fn fake_blob() -> (String, Arc<Mutex<Vec<Seen>>>) {
         if s.header("authorization").as_deref() != Some("Bearer good-token") {
             return (
                 403,
-                vec![(
-                    "x-ms-error-code".into(),
-                    "AuthenticationFailed".into(),
-                )],
+                vec![("x-ms-error-code".into(), "AuthenticationFailed".into())],
                 String::new(),
             );
         }
@@ -157,14 +154,27 @@ async fn a_managed_identity_from_imds_gives_the_bearer_token() {
     assert_eq!(imds.len(), 1, "the token is fetched once while it is fresh");
     let r = &imds[0];
     assert_eq!(r.header("metadata").as_deref(), Some("true"));
-    assert!(r.line().starts_with("GET /metadata/identity/oauth2/token?api-version=2018-02-01&"), "{}", r.line());
-    assert!(r.line().contains("resource=https%3A%2F%2Fstorage.azure.com%2F"), "{}", r.line());
+    assert!(
+        r.line()
+            .starts_with("GET /metadata/identity/oauth2/token?api-version=2018-02-01&"),
+        "{}",
+        r.line()
+    );
+    assert!(
+        r.line()
+            .contains("resource=https%3A%2F%2Fstorage.azure.com%2F"),
+        "{}",
+        r.line()
+    );
     assert!(r.line().contains("client_id=uai-1"), "{}", r.line());
 
     let blob = blob_log.lock().unwrap().clone();
     assert_eq!(blob.len(), 2);
     for s in &blob {
-        assert_eq!(s.header("authorization").as_deref(), Some("Bearer good-token"));
+        assert_eq!(
+            s.header("authorization").as_deref(),
+            Some("Bearer good-token")
+        );
         assert_eq!(s.header("x-ms-version").as_deref(), Some("2021-12-02"));
         assert!(!s.line().contains("sig="), "no SAS: {}", s.line());
     }
@@ -178,7 +188,11 @@ async fn a_managed_identity_from_imds_gives_the_bearer_token() {
 #[tokio::test]
 async fn a_managed_identity_on_app_service_uses_the_identity_endpoint() {
     let (ep, log) = fake(Arc::new(|_: &Seen| {
-        (200, vec![], r#"{"access_token":"good-token","expires_on":1800003600}"#.into())
+        (
+            200,
+            vec![],
+            r#"{"access_token":"good-token","expires_on":1800003600}"#.into(),
+        )
     }))
     .await;
     let (blob, _) = fake_blob().await;
@@ -197,8 +211,16 @@ async fn a_managed_identity_on_app_service_uses_the_identity_endpoint() {
     let b = loc.open_ctx(env, &ctx).unwrap();
     b.put("a", b"1", Cond::IfAbsent).await.unwrap();
     let r = log.lock().unwrap()[0].clone();
-    assert_eq!(r.header("x-identity-header").as_deref(), Some("header-value"));
-    assert!(r.line().starts_with("GET /msi/token?api-version=2019-08-01&resource="), "{}", r.line());
+    assert_eq!(
+        r.header("x-identity-header").as_deref(),
+        Some("header-value")
+    );
+    assert!(
+        r.line()
+            .starts_with("GET /msi/token?api-version=2019-08-01&resource="),
+        "{}",
+        r.line()
+    );
 }
 
 /// Signs nothing real: the assertion names its claims, so the fake token
@@ -237,7 +259,11 @@ async fn federation_trades_the_assertion_at_the_tenant_endpoint() {
     let reqs = log.lock().unwrap().clone();
     assert_eq!(reqs.len(), 1);
     let r = &reqs[0];
-    assert!(r.line().starts_with("POST /tenant-1/oauth2/v2.0/token "), "{}", r.line());
+    assert!(
+        r.line().starts_with("POST /tenant-1/oauth2/v2.0/token "),
+        "{}",
+        r.line()
+    );
     assert_eq!(
         r.header("content-type").as_deref(),
         Some("application/x-www-form-urlencoded")
@@ -250,7 +276,10 @@ async fn federation_trades_the_assertion_at_the_tenant_endpoint() {
     let get = |k: &str| form.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
     assert_eq!(get("client_id"), Some("client-1"));
     assert_eq!(get("grant_type"), Some("client_credentials"));
-    assert_eq!(get("scope"), Some("https%3A%2F%2Fstorage.azure.com%2F.default"));
+    assert_eq!(
+        get("scope"),
+        Some("https%3A%2F%2Fstorage.azure.com%2F.default")
+    );
     assert_eq!(
         get("client_assertion_type"),
         Some("urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer")
@@ -260,7 +289,10 @@ async fn federation_trades_the_assertion_at_the_tenant_endpoint() {
         Some("stub.ether%3Adep%3Astorage.api%3A%2F%2FAzureADTokenExchange.1800000000.300")
     );
     for s in blob_log.lock().unwrap().iter() {
-        assert_eq!(s.header("authorization").as_deref(), Some("Bearer good-token"));
+        assert_eq!(
+            s.header("authorization").as_deref(),
+            Some("Bearer good-token")
+        );
         assert!(s.line().starts_with("PUT /acct/c/prefix/"), "{}", s.line());
     }
 }
@@ -284,7 +316,10 @@ async fn subject_and_audience_can_be_set_for_another_trust() {
         .await
         .unwrap();
     let body = log.lock().unwrap()[0].body.clone();
-    assert!(body.contains("client_assertion=stub.custom.aud-x.1800000000.300"), "{body}");
+    assert!(
+        body.contains("client_assertion=stub.custom.aud-x.1800000000.300"),
+        "{body}"
+    );
 }
 
 #[tokio::test]
@@ -316,5 +351,8 @@ async fn a_refused_assertion_is_an_error_with_the_entra_code() {
     assert!(e.contains("entra token: 400"), "{e}");
     assert!(e.contains("AADSTS700211"), "{e}");
     assert!(!e.contains("Trace ID"), "{e}");
-    assert!(blob_log.lock().unwrap().is_empty(), "no blob call without a token");
+    assert!(
+        blob_log.lock().unwrap().is_empty(),
+        "no blob call without a token"
+    );
 }

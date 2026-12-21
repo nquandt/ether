@@ -157,13 +157,14 @@ async fn token(
         .iter()
         .find(|k| Some(k["kid"].as_str().unwrap()) == header.kid.as_deref())
     else {
-        return refuse("AADSTS700027", "the key was not found in the issuer's keys.");
+        return refuse(
+            "AADSTS700027",
+            "the key was not found in the issuer's keys.",
+        );
     };
-    let dk = DecodingKey::from_rsa_components(
-        key["n"].as_str().unwrap(),
-        key["e"].as_str().unwrap(),
-    )
-    .unwrap();
+    let dk =
+        DecodingKey::from_rsa_components(key["n"].as_str().unwrap(), key["e"].as_str().unwrap())
+            .unwrap();
     let mut v = Validation::new(Algorithm::RS256);
     v.set_issuer(&[&e.issuer]);
     v.set_audience(&[AUDIENCE]);
@@ -232,11 +233,15 @@ async fn blob(
         .into_owned()
         .collect();
     // The unauthenticated clock probe of the test.
-    if q.get("restype").is_some() && !q.contains_key("comp") && h("authorization").is_empty() {
+    if q.contains_key("restype") && !q.contains_key("comp") && h("authorization").is_empty() {
         return StatusCode::FORBIDDEN.into_response();
     }
     b.calls.fetch_add(1, Ordering::SeqCst);
-    assert_eq!(h("x-ms-version"), "2021-12-02", "every call names the version");
+    assert_eq!(
+        h("x-ms-version"),
+        "2021-12-02",
+        "every call names the version"
+    );
     if h("authorization") != "Bearer good-token" {
         return azure_err(StatusCode::FORBIDDEN, "AuthorizationPermissionMismatch");
     }
@@ -249,8 +254,10 @@ async fn blob(
             .filter(|k| k.starts_with(&prefix))
             .map(|k| format!("<Blob><Name>{k}</Name></Blob>"))
             .collect();
-        return format!("<EnumerationResults><Blobs>{names}</Blobs><NextMarker/></EnumerationResults>")
-            .into_response();
+        return format!(
+            "<EnumerationResults><Blobs>{names}</Blobs><NextMarker/></EnumerationResults>"
+        )
+        .into_response();
     }
     let etag = |v: u64| format!("\"{v}\"");
     match method {
@@ -370,7 +377,10 @@ async fn a_federated_location_passes_the_test_with_no_secret() {
     let notes = report["notes"].to_string();
     assert!(notes.contains(&format!("issuer {base}")), "{notes}");
     assert!(notes.contains(SUBJECT), "{notes}");
-    assert!(notes.contains("HTTPS"), "a plain http issuer is named: {notes}");
+    assert!(
+        notes.contains("HTTPS"),
+        "a plain http issuer is named: {notes}"
+    );
     // One token for the whole test: it is kept until shortly before it ends.
     assert_eq!(entra.issued.load(Ordering::SeqCst), 1);
     assert!(blob.calls.load(Ordering::SeqCst) > 5);
@@ -381,7 +391,10 @@ async fn a_federated_location_passes_the_test_with_no_secret() {
     let report = test(format!("{loc}&subject=ether:other:storage")).await;
     assert_eq!(report["ok"], false);
     let error = report["error"].as_str().unwrap();
-    assert!(error.contains("no federated credential that matches"), "{error}");
+    assert!(
+        error.contains("no federated credential that matches"),
+        "{error}"
+    );
     assert!(!error.contains("Trace ID"), "{error}");
 
     // A token that the blob service refuses: the identity has no role.

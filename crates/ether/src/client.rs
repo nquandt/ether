@@ -425,7 +425,7 @@ impl Api {
         Ok(v["node"].as_str().unwrap_or_default().to_string())
     }
 
-        /// Ends this session on the node: the device leaves Your devices.
+    /// Ends this session on the node: the device leaves Your devices.
     pub async fn sign_out(&self) -> Result<()> {
         self.raw::<()>(Method::POST, "/sign-out", None, None)
             .await?;

@@ -948,18 +948,22 @@ impl Inner {
             LocalRequest::StorageShow => {
                 LocalResponse::Storage(Box::new(crate::storage::info(&self.app).await))
             }
-            LocalRequest::StorageTest(c) => match crate::storage::test(&c, &self.app.storage.ctx()).await {
-                Ok(r) => LocalResponse::StorageTest(r),
-                Err(e) => LocalResponse::Error(e),
-            },
+            LocalRequest::StorageTest(c) => {
+                match crate::storage::test(&c, &self.app.storage.ctx()).await {
+                    Ok(r) => LocalResponse::StorageTest(r),
+                    Err(e) => LocalResponse::Error(e),
+                }
+            }
             LocalRequest::StorageMove(c) => match self.app.storage.start(&c) {
                 Ok(s) => LocalResponse::StorageMove(s),
                 Err(e) => LocalResponse::Error(e),
             },
-            LocalRequest::StorageTrustKey(text) => match crate::issuer::trust(&self.app, &text).await {
-                Ok(k) => LocalResponse::Trusted { node: k.node },
-                Err(e) => LocalResponse::Error(e),
-            },
+            LocalRequest::StorageTrustKey(text) => {
+                match crate::issuer::trust(&self.app, &text).await {
+                    Ok(k) => LocalResponse::Trusted { node: k.node },
+                    Err(e) => LocalResponse::Error(e),
+                }
+            }
             LocalRequest::Remove(text) => match text.parse::<Removal>() {
                 Err(e) => LocalResponse::Error(e.to_string()),
                 Ok(r) => match self.mesh.apply_removals(&[r]) {
@@ -1156,10 +1160,12 @@ fn uses_federation(cfg: &NodeConfig) -> bool {
             .and_then(|v| ether_bucket::EntraMode::parse(&v))
             == Some(ether_bucket::EntraMode::Federated)
     };
-    [&cfg.referee, cfg.bucket()].iter().any(|l| match l.azure_entra() {
-        Some(e) => e.mode == ether_bucket::EntraMode::Federated,
-        None => matches!(l, ether_bucket::Location::Azure(_)) && env_federated(),
-    })
+    [&cfg.referee, cfg.bucket()]
+        .iter()
+        .any(|l| match l.azure_entra() {
+            Some(e) => e.mode == ether_bucket::EntraMode::Federated,
+            None => matches!(l, ether_bucket::Location::Azure(_)) && env_federated(),
+        })
 }
 
 /// Reads the published issuer keys into the issuer, and publishes this
