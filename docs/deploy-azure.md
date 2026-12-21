@@ -142,6 +142,7 @@ Parameters that matter:
 | `deploySandboxGroup` | Optional: a sandbox group for runs (below). With `internalEnvironment=true` it adds the gateway app too. |
 | `sandboxImage` | The run image for the group: the sandbox image pinned by digest (`ghcr.io/<owner>/ether-sandbox@sha256:<digest>`), or `disk:<id>` of a group disk image. Empty: no runs (`ETHER_SLOTS=0`). |
 | `sandboxSlots` | Runs at once on the group (4), when runs are on. |
+| `egressFeeds` | The public package hosts that run sandboxes may read: presets and host names. All presets by default; `''` for none ([Package feeds](#package-feeds)). |
 
 The outputs name the app's URL, the vault and the identity's client ID; with the gateway app, `gatewayName`, `gatewayUrl` and `runnerUrl`.
 
@@ -295,6 +296,7 @@ The template builds none of the proxies. With runs on the group the environment 
   | `ETHER_ENTRA_GRAPH` | `https://graph.microsoft.com` (a national cloud sets its own) |
   | `ETHER_ACA_NODE_URL` | none: the gateway's stable name as a sandbox reaches it: `https://<gateway app FQDN>` (port 443 by default; the egress rule is an HTTPS rule for the host), or `http://<IPv4 address>:<port>` (a TCP rule; it cannot sit next to the egress layer's HTTP rules). Runs on the group need it |
   | `ETHER_ACA_EGRESS_GATEWAY` | none: the egress layer's Rewrite rules for the ruled hosts go to this host name of the gateway (`https://<fqdn>`, `http://<fqdn>` or a bare FQDN; no IP address, no port) ([The egress layer on ACA](#the-egress-layer-on-aca)) |
+  | `ETHER_EGRESS_FEEDS` | none: a sandbox reaches no package host. Presets and host names, comma-separated; the template sets `egressFeeds`, all presets by default ([Package feeds](#package-feeds)). An unknown name stops the start with the reason |
   | `ETHER_ADO_ORG` | none: the Azure DevOps organization URL for a Microsoft Entra connection when the form leaves it empty; the template sets `adoOrgUrl` |
   | `ETHER_AGENT_ID_BLUEPRINT` | none: no team agent acts on Azure DevOps. The Agent ID blueprint's client ID; the template sets `agentIdBlueprint` |
   | `ETHER_ENTRA_TOKEN_KEY_SECRET` | none: no Microsoft account tokens are kept. The token key's secret name in `ETHER_KEYVAULT_URL`; the template sets `entraTokenKeySecretName` |
@@ -407,7 +409,37 @@ The egress policy that the driver writes with the setting on ([sandbox/aca.rs](.
 - **Labels.** The service refuses a label value over 63 characters [seen live]. The driver cuts a longer value (a node ID has 64) and ends it with a hash ([sandbox/mod.rs](../crates/ether/src/sandbox/mod.rs) `label_value`).
 - **Verified on Azure** (2026-12-21): a complete project run on GitHub. The gateway app made the sandbox, the real runner connected through the proxy, the repository was cloned, the agent called its model and answered, and the sandbox was deleted at the end. A second run changed a file, pushed and opened a PR, 21 s after the sandbox was created. A new sandbox's network needs 11 to 13 s: the proxy takes TCP and TLS at once, but holds every request until the VNet connection is ready; after that a request takes 35 ms. The first run's start took about 95 s: its first connection stayed dead, and the runner then had no limit for a dial. Why it stayed dead is not known.
 - **Verified on Azure** (2026-12-21, with a test sandbox in the group): the runner's WebSocket upgrade reaches the gateway app through the proxy; the group's identity gives the sandbox no token; a Rewrite to the gateway app's internal FQDN with `routingMode: Vnet` reaches the egress gateway with the two `x-ether-` headers, for `curl` and for `git`; a host with no rule gets a 403 from the platform.
-- **Not verified on Azure:** a pattern host such as `*.visualstudio.com` (the `Host` that the node gets); a private feed.
+- **Not verified on Azure:** a pattern host such as `*.visualstudio.com` (the `Host` that the node gets); the package feeds and the install of a project's tools; a private feed.
+
+### Package feeds
+
+A run can build a project only if its sandbox can read the toolchain and the packages. `egressFeeds` (`ETHER_EGRESS_FEEDS` on the gateway app) names the public hosts, separated by commas. Each becomes a ruled host: a Rewrite rule to the egress gateway, which forwards `GET` and `HEAD`, refuses other methods with 405, and adds no credential.
+
+| Preset | For | Hosts |
+| --- | --- | --- |
+| `npm` | npm, pnpm, Yarn | `registry.npmjs.org`, `registry.yarnpkg.com` |
+| `nuget` | NuGet packages | `api.nuget.org`, `globalcdn.nuget.org` |
+| `crates` | Cargo packages | `index.crates.io`, `static.crates.io` |
+| `rust` | the Rust toolchain | `sh.rustup.rs`, `static.rust-lang.org`, `mise-versions.jdx.dev` |
+| `go` | the Go toolchain and modules | `dl.google.com/go/`, `proxy.golang.org`, `sum.golang.org`, `storage.googleapis.com/proxy-golang-org-prod/`, `mise-versions.jdx.dev` |
+| `dotnet` | the .NET SDK (add `nuget` for packages) | `dot.net`, `builds.dotnet.microsoft.com`, `mise-versions.jdx.dev` |
+| `pypi` | pip packages (Python is in the image) | `pypi.org`, `files.pythonhosted.org` |
+| `node` | another Node version (add `npm` for packages) | `nodejs.org`, `mise-versions.jdx.dev` |
+| `apt` | system packages with `apt-get install` (Debian, over HTTPS) | `deb.debian.org` |
+
+An entry with a dot is a host name: `npm,rust,crates,packages.example.com`.
+
+**The default.** The server image has none, so an upgrade of the image never opens a host. The template has all presets, in plain sight in the parameter file, so that a first run can build a normal project. Decide before you deploy:
+
+- **Feeds widen egress.** Read only does not mean that nothing leaves: a `GET` to a public host carries data out in its URL. An agent that was tricked by text in a repository, or a dependency's install script, can use it. The Go proxy is the widest: it fetches a module from any host that the path names.
+- Remove the presets that your projects do not use. Set `''` if no run may reach a public host.
+- The audit records name each host that a sandbox called, not the URL.
+
+The agent may install tools itself during a run (`mise use -g`, `apt-get`, `npm`, `pip`, `cargo`, `go`, `dotnet`); the same feeds apply. `apt-get install` needs root. The sandbox image names no user, so its processes are root in Docker and microsandbox; on Azure this is not checked.
+
+**What does not work through the presets:** tools that mise takes from GitHub releases (Python versions, `ripgrep` and many others), because `github.com` is open only for the run's own repository; a .NET channel such as `LTS` (it needs `aka.ms`; pin the SDK in `global.json`); `npm audit` (a `POST`; `npm install` works without it); packages that download a binary from their own host at install; private feeds.
+
+**Verified:** the runner's step and a small project with one public package in Rust, Go, .NET and Node, and tools that the agent installs itself (`mise use -g`, `npm -g`, `cargo install`, `go install`, `dotnet tool install -g`, `pip`, `apt-get`), through a node's egress gateway with only the presets, in a container of the sandbox image, in the [sandbox image workflow](../.github/workflows/sandbox-image.yml). **Not verified on Azure yet:** the same through the platform's Rewrite rules, and whether a sandbox's disk has room for a large toolchain.
 
 ## Azure DevOps with Microsoft Entra (Agent ID)
 

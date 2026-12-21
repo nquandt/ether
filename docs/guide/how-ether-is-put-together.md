@@ -48,6 +48,9 @@ One node at a time is in charge of each space. Any node can take your request an
 
 1. You write a task in a thread, or start a work item.
 2. A node with a free place starts a **sandbox**: a small, separate machine for this one task. The agent works there on a copy of the repository.
+   - If the repository names its tools in a file, Ether installs them first. It reads `mise.toml`, `.tool-versions`, `rust-toolchain.toml`, `global.json`, `.nvmrc`, `.node-version`, `.go-version` and `go.mod` in the top folder. Give a full version, such as `1.24.5`. The thread shows what was installed and how long it took.
+   - If an install fails, the task goes on, and the thread shows the error. "Blocked" and a host name means that your administrator must allow that host.
+   - In a company deployment the sandbox can read only the package sites that the administrator allowed.
 3. The agent asks the node when it needs a model. The node adds the key, so no key is in the sandbox.
 4. If the agent needs you, the question goes to your **Inbox**.
 5. When the agent is done, Ether pushes a branch and opens a pull request. Ether never merges: people review and merge on GitHub or Azure DevOps.
