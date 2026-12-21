@@ -11,6 +11,7 @@ import {
   nextReach,
   reachCaches,
   ReachStore,
+  signedOutBy,
   WritesOffError,
 } from './reach';
 
@@ -159,5 +160,29 @@ describe('the copy', () => {
     // A sign-in that ran out is not "offline": it has its own banner.
     expect(banner('reauth', at, now)).toBeNull();
     expect(banner('no-node', undefined, now)?.text).toBe('No node is on: you see the copy this browser kept. Changes are off; new messages wait here.');
+  });
+});
+
+describe('signed out by another device', () => {
+  it('a 401 on any call but me signs the browser out', () => {
+    const e = new ApiError(401, 'unauthorized', 'Sign in');
+    expect(signedOutBy(e, ['inbox'])).toBe(true);
+    expect(signedOutBy(e, [])).toBe(true);
+    expect(signedOutBy(e, ['me'])).toBe(false);
+    expect(signedOutBy(new ApiError(403, 'forbidden', 'No'), ['inbox'])).toBe(false);
+  });
+  it('the caches ask me again after a refused query', async () => {
+    let asked = 0;
+    const qc = new QueryClient({
+      ...reachCaches(new ReachStore('live'), () => asked++),
+      defaultOptions: { queries: { retry: false } },
+    });
+    await qc
+      .fetchQuery({
+        queryKey: ['inbox'],
+        queryFn: () => Promise.reject(new ApiError(401, 'unauthorized', 'Sign in')),
+      })
+      .catch(() => {});
+    expect(asked).toBe(1);
   });
 });

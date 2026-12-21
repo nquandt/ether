@@ -18,8 +18,10 @@ import './styles/app.css';
 const WEEK = 7 * 86_400_000;
 
 const queryClient = new QueryClient({
-  // Every call tells whether a node answered; see lib/reach.ts.
-  ...reachCaches(reach),
+  // Every call tells whether a node answered; see lib/reach.ts. A call refused
+  // as signed out (another device signed this one out) asks `me` again, which
+  // shows the sign-in page instead of the copy in the cache.
+  ...reachCaches(reach, () => void queryClient.invalidateQueries({ queryKey: keys.me })),
   defaultOptions: {
     queries: {
       gcTime: WEEK,
