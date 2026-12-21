@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use clap::{Parser, Subcommand, ValueEnum};
 use ether::install::{self as inst, Account, Env, Options, Scope};
 use ether::local::call;
+use ether::update::Supervisor;
 use ether::{
     LocalRequest, LocalResponse, NetworkKind, Node, NodeConfig, default_data_dir, secure_dir,
 };
@@ -65,6 +66,10 @@ enum Cmd {
         /// Run under the Windows service manager. `ether service install` sets this.
         #[arg(long, hide = true)]
         service: bool,
+        /// What starts the node again after a self-update: `systemd`,
+        /// `launchd` or `task`. `ether install` sets this.
+        #[arg(long, hide = true)]
+        supervisor: Option<String>,
     },
     /// Install the node to start by itself: for you, at your sign-in (user
     /// scope), or for the whole computer, at boot (system scope; admin once).
@@ -95,6 +100,16 @@ enum Cmd {
         /// A membership from `ether owner sign`, saved before the node starts.
         #[arg(long)]
         member: Option<String>,
+        /// Where updates come from: `upstream` (the GitHub releases of
+        /// Ether) or `mirror:<url or folder>`. Used only if the deployment
+        /// has no update settings yet; the owner changes them in Settings.
+        #[arg(long, value_name = "SOURCE")]
+        update_source: Option<String>,
+        /// How updates are applied: `notify`, `auto`, `auto:HH:MM-HH:MM`
+        /// (a UTC window) or `pinned:<version>`. Used only if the
+        /// deployment has no update settings yet.
+        #[arg(long, value_name = "POLICY")]
+        update_policy: Option<String>,
         /// Show every change, and change nothing.
         #[arg(long)]
         print: bool,
@@ -253,6 +268,29 @@ enum ReleaseCmd {
         #[arg(long)]
         no_upstream: bool,
     },
+    /// Copy one release into a mirror folder after checking its signature
+    /// and archives: `<to>/v<version>/`, and `stable.json` and
+    /// `preview.json` move to it if it is newer. Serve the folder over
+    /// HTTPS or give its path to the nodes (`--update-source mirror:<url>`).
+    Mirror {
+        #[arg(long)]
+        version: String,
+        #[arg(long, value_name = "DIR")]
+        to: PathBuf,
+        /// Another mirror (URL or folder) to copy from. Default: the
+        /// GitHub releases of Ether.
+        #[arg(long, value_name = "URL")]
+        from: Option<String>,
+        /// Sign the copy with your key (a file from `ether release keygen`),
+        /// after checking the first signature. The nodes then need your
+        /// public key in their trusted keys.
+        #[arg(long, value_name = "FILE")]
+        sign_key: Option<PathBuf>,
+        /// One more trusted public key (base64) for the source. Can be
+        /// given more than once.
+        #[arg(long)]
+        key: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -343,11 +381,21 @@ async fn run_cli(cli: Cli) -> Res {
             space,
             network,
         } => setup(&data, referee, bucket, space, network),
-        Cmd::Run { member, service } => {
+        Cmd::Run {
+            member,
+            service,
+            supervisor,
+        } => {
             if service {
+                ether::update::set_supervisor(Supervisor::Scm);
                 return run_service(data);
             }
-            run(&data, member).await
+            let sup = match supervisor {
+                Some(s) => s.parse::<Supervisor>()?,
+                None => Supervisor::None,
+            };
+            ether::update::set_supervisor(sup);
+            run(&data, member, sup).await
         }
         Cmd::Install {
             scope,
@@ -357,9 +405,25 @@ async fn run_cli(cli: Cli) -> Res {
             msb,
             from_user,
             member,
+            update_source,
+            update_policy,
             print,
         } => {
             let mut o = Options::new(scope.into());
+            if update_source.is_some() || update_policy.is_some() {
+                let seed = ether::update::UpdateSeed {
+                    source: update_source
+                        .as_deref()
+                        .map(ether::update::parse_source)
+                        .transpose()?,
+                    policy: update_policy
+                        .as_deref()
+                        .map(ether::update::parse_policy)
+                        .transpose()?,
+                };
+                seed.settings().check()?;
+                o.update_seed = Some(seed);
+            }
             o.data = data_flag;
             o.base_url = base_url;
             o.http = http;
@@ -453,6 +517,16 @@ async fn run_cli(cli: Cli) -> Res {
             Ok(())
         }
         Cmd::Owner { dir, cmd } => owner(&dir, cmd),
+        Cmd::Release {
+            cmd:
+                ReleaseCmd::Mirror {
+                    version,
+                    to,
+                    from,
+                    sign_key,
+                    key,
+                },
+        } => release_mirror(version, to, from, sign_key, key).await,
         Cmd::Release { cmd } => release(cmd),
         Cmd::Claim => answer(call(&data, LocalRequest::Claim).await?),
         Cmd::Up {
@@ -584,14 +658,27 @@ fn setup(
     Ok(())
 }
 
-async fn run(data: &Path, member: Option<String>) -> Res {
+async fn run(data: &Path, member: Option<String>, sup: Supervisor) -> Res {
     let cfg = NodeConfig::load(data)?;
+    if ether::update::startup(&cfg, sup) {
+        ether::update::exit_for_restart(&cfg, sup);
+    }
     let member = member.map(|m| m.parse::<Membership>()).transpose()?;
     let node = Node::start(data, &cfg, member, SystemWall).await?;
     let name = node.mesh().name().to_string();
     println!("{name}: running, node {}", node.mesh().id());
-    stop_signal().await?;
+    let restart = tokio::select! {
+        r = stop_signal() => {
+            r?;
+            false
+        }
+        _ = node.restart_requested() => true,
+    };
     node.stop().await;
+    if restart {
+        println!("{name}: stopped, leases released; restarting into the new version");
+        ether::update::exit_for_restart(&cfg, sup);
+    }
     println!("{name}: stopped, leases released");
     Ok(())
 }
@@ -810,6 +897,7 @@ fn owner(dir: &Path, cmd: OwnerCmd) -> Res {
 fn release(cmd: ReleaseCmd) -> Res {
     use ether::release::{self as rel, SigningKey};
     match cmd {
+        ReleaseCmd::Mirror { .. } => unreachable!("handled in run_cli"),
         ReleaseCmd::Keygen { out } => {
             fs::create_dir_all(&out)?;
             let key_path = out.join("ether-release.key");
@@ -892,6 +980,58 @@ fn release(cmd: ReleaseCmd) -> Res {
             Ok(())
         }
     }
+}
+
+async fn release_mirror(
+    version: String,
+    to: PathBuf,
+    from: Option<String>,
+    sign_key: Option<PathBuf>,
+    key: Vec<String>,
+) -> Res {
+    let mut keys = ether::release::upstream_keys();
+    for k in key {
+        keys.push(k.parse()?);
+    }
+    let sign_key = match sign_key {
+        Some(f) => Some(ether::release::SigningKey::from_text(&fs::read_to_string(
+            f,
+        )?)?),
+        None => None,
+    };
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("ether/", env!("CARGO_PKG_VERSION")))
+        .build()?;
+    let from = from.map(|f| {
+        if ether::update::source::is_http(&f) {
+            f
+        } else {
+            std::path::absolute(&f)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or(f)
+        }
+    });
+    let m = ether::update::mirror::mirror(
+        &client,
+        from.as_deref(),
+        &ether::update::source::Upstream::default(),
+        &version,
+        &to,
+        &keys,
+        sign_key.as_ref(),
+    )
+    .await?;
+    for a in &m.offer.manifest.artifacts {
+        println!("{} {} {} bytes", a.target, a.sha256, a.size);
+    }
+    if let Some(k) = m.signed_by {
+        println!("signed again with {k}");
+    }
+    for p in &m.pointers {
+        println!("{p} now names {version}");
+    }
+    println!("wrote {}", m.folder.display());
+    Ok(())
 }
 
 /// `<manifest>.sig`.

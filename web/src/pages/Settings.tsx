@@ -8,6 +8,7 @@ import { backendRow, joined, removeModelEffect } from '../lib/settings';
 import { useCtx } from '../shell/me';
 import { PhoneTop, useSignOut } from '../shell/Shell';
 import { oidcStart } from './SignIn';
+import { UpdatesSection } from './Updates';
 import { Confirm, ErrorLine, Field, Group, QueryState, Seg, useConfirm } from '../ui/bits';
 import { GitForm, kindName, ModelForm, useCopilotSignIn } from '../ui/forms';
 import { ChevDown, ChevRight, Copy, Plus } from '../ui/icons';
@@ -74,6 +75,7 @@ export function SettingsPage() {
       <PeopleSection />
       <SignInSection />
       {owner && <DeploymentSection />}
+      <UpdatesSection />
       <BrowserSection />
     </div>
   );

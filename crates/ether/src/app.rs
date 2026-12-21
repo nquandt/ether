@@ -36,6 +36,8 @@ pub struct App {
     /// True once the node stops. Long-lived answers (the event stream) end
     /// on it, so the HTTP server can drain.
     pub stopped: tokio::sync::watch::Receiver<bool>,
+    /// Self-update of this node.
+    pub updater: crate::update::Updater,
 }
 
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;

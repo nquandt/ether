@@ -74,3 +74,74 @@ Rotation: add the new public key next to the old one, release, switch the secret
 ### Code signing
 
 The archives are not code-signed yet (no Authenticode on Windows, no Developer ID or notarization on macOS). The Ed25519 manifest proves where a release comes from for the updater; a person who downloads an archive by hand sees the OS's warning for an unsigned program.
+
+## Updates
+
+Each node updates itself from signed releases. The deployment's update settings (in the replicated store, one object) say where releases come from and when they apply; only an owner changes them, in Settings, Updates, or with `PATCH /api/v1/deployment/updates`.
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| Source | `upstream` (the GitHub releases of `nquandt/ether`), or a mirror: a URL or a folder path | `upstream` |
+| Policy | `notify`: show the new version, update on "Update now"; `auto`, with an optional UTC window `HH:MM-HH:MM`: update by itself (outside the window it downloads and waits); `pinned:<version>`: every node goes to exactly this version, up or down | `notify` |
+| Channel | `stable`, or `preview` (pre-releases too) | `stable` |
+| Extra keys | public keys (base64) trusted next to the keys pinned in the binary | none |
+
+`ether install --update-source <upstream|mirror:URL> --update-policy <notify|auto|auto:02:00-04:00|pinned:0.2.0>` writes these into the node's `config.json` (`update_seed`). The node puts them into the deployment only if the deployment has no update settings yet: settings an owner made always win.
+
+### What a node does
+
+1. **Check**, 10 minutes after it starts, then every 6 hours, and at once on "Check now" (`POST /updates/check`; the other nodes check within a minute). It reads the manifest of the newest release of its channel (or of the pinned version), and checks its signature with the trusted keys. A manifest with a bad signature is not used; the node shows the error.
+2. **Decide** with the policy. Only a newer version counts (semver), except a pinned one. A version that failed to start on any node is not applied again by the policy; "Update now" tries it again.
+3. **Stage**: download the archive of its own target, check its size and SHA-256 against the manifest, and unpack only `ether` and `web/` into `<program>/staged/<version>/`. A mismatch deletes the download. Only one staged version is kept.
+4. **Wait** until no run is running on the node, at most one hour; meanwhile the node takes no new run.
+5. **Take the update lease** in the store: one node of a deployment updates at a time. The lease ends when the updated node serves again, or after 30 minutes.
+6. **Swap** in the program folder: the running program is renamed to `ether.old` (`ether.old.exe`) and `web/` to `web.old/`, the staged ones move in, and `pending-update.json` says from which version to which. Then the node stops cleanly and exits, and its service manager starts the new program.
+7. **Confirm**: when the new version serves, it deletes the marker, `ether.old` and `web.old`, and releases the lease. If it is started 3 times without getting there, the next start puts the old program and web app back, writes `update-failed.json`, and exits so the service manager starts the old version. The nodes then show that version as failed.
+
+A node that no service manager runs (`ether run` by hand, a development build) only checks and shows; it never replaces itself. `GET /updates` lists every node: version, target, available version, notes, state (`idle`, `downloading`, `staged`, `applying`, `failed`), what it waits for, and its error.
+
+### Restart per OS
+
+| Install | Service manager | After the swap the node | The service manager |
+| --- | --- | --- | --- |
+| Windows, system scope | Windows service (`run --service`) | stops with an error status | starts it again: recovery actions `sc failure ether reset= 86400 actions= restart/5000/restart/10000/restart/60000` and `sc failureflag ether 1` |
+| Windows, user scope | scheduled task (`run --supervisor task`) | starts the new program detached, then exits | (none needed) |
+| Linux | systemd (`run --supervisor systemd`) | exits with code 75 | `Restart=always` (system) or `Restart=on-failure` (user) starts it |
+| macOS | launchd (`run --supervisor launchd`) | exits with code 75 | `KeepAlive` (system: always; user: on a non-zero exit) starts it |
+
+### Permissions
+
+The service may replace its own program, so the program folder is writable by the service account:
+
+- Windows, system scope: the virtual account `NT SERVICE\ether` gets Modify on `C:\Program Files\Ether` (data folder: Modify, as before). With `--account system`, LocalSystem can write there already.
+- Linux, system scope: `/opt/ether` belongs to the `ether` user.
+- macOS, system scope: the daemon runs as root.
+- User scope: the program folder is the person's.
+
+The trade-off: whoever controls the service account can change the program that admins run (`/usr/local/bin/ether` links to it on Linux). The signature check is what stops a changed release; a node takes no program from anywhere else.
+
+### Mirrors
+
+A company can vet releases and serve them itself:
+
+```
+ether release mirror --version 0.2.0 --to <dir> [--from <url or folder>] [--sign-key <your key file>] [--key <public key>]...
+```
+
+It downloads the release (from the GitHub releases, or `--from` another mirror), checks the signature and every archive, and writes `<dir>/v0.2.0/`. `stable.json` and `preview.json` in `<dir>` move to the version if it is newer (a stable version also counts for the preview channel). With `--sign-key`, the copy is signed again with your key (from `ether release keygen`), and the first signature stays next to it as `ether-release.json.sig.upstream`; add your public key to the deployment's extra keys. Then set the source to the mirror: `ether install --update-source mirror:https://…`, or in Settings.
+
+Hosting the folder:
+
+- **Azure Blob Storage**: a container with anonymous read for blobs, or a static website. Upload the folder as it is: `az storage blob upload-batch -d <container> -s <dir> --account-name <account> --auth-mode login --overwrite`. The source is `https://<account>.blob.core.windows.net/<container>`.
+- **Your own GitHub releases**: make a release with tag `v<version>` in a repository of yours, with the files of `<dir>/v<version>/` as its assets, and set the source to `https://github.com/<owner>/<repo>/releases/download`. A release URL has no place for `stable.json`, so use the policy `pinned:<version>` with such a source, and change the pin to roll out a version.
+- **A file share**: give the folder path as the source; every node must be able to read it.
+
+### First update: manual reinstall
+
+Nodes installed before the updater know neither `--supervisor` nor the program folder access. Once, on each computer, install a release with the updater again: download the archive for the computer, unpack it, and run its `ether install --scope <user|system>` (the same scope as before; the data folder stays). After that the node updates itself.
+
+### Not covered yet
+
+- No code signing of the archives (see above); Windows SmartScreen and macOS Gatekeeper warn on a hand download.
+- The update lease is a new store command (`Lease`): a node of an older version cannot read a command log that has one. In a cluster, update every node by hand to the first version with the updater (see above) before the nodes update themselves.
+- A node checks the deployment's settings; a node that cannot reach the store leader does not update.

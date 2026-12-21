@@ -37,6 +37,8 @@ pub fn unit(layout: &Layout) -> String {
         "--data",
         &layout.data.to_string_lossy(),
         "run",
+        "--supervisor",
+        "systemd",
     ]
     .iter()
     .map(|a| systemd_quote(a))
@@ -148,6 +150,13 @@ pub fn install(env: &Env, opts: &Options, layout: &Layout) -> Result<Plan, Strin
             );
             plan.run(cmd(&["chown", "-R", "ether:ether", &data]));
             plan.run(cmd(&["chmod", "700", &data]));
+            // Self-update replaces the program and web/ in its folder.
+            plan.run(cmd(&[
+                "chown",
+                "-R",
+                "ether:ether",
+                &layout.program.to_string_lossy(),
+            ]));
             plan.push(Step::Write {
                 path: SYSTEM_UNIT.into(),
                 text: unit(layout),
@@ -215,7 +224,7 @@ mod tests {
         assert!(unit.contains("Restart=always"));
         assert!(unit.contains("TimeoutStopSec=30\n"));
         assert!(unit.contains("WantedBy=multi-user.target"));
-        assert!(unit.contains(r#"ExecStart="/opt/ether/ether" "--data" "/var/lib/ether" "run""#));
+        assert!(unit.contains(r#"ExecStart="/opt/ether/ether" "--data" "/var/lib/ether" "run" "--supervisor" "systemd""#));
         let cmds = plan.commands();
         assert!(cmds.contains(
             &"useradd --system --user-group --home-dir /var/lib/ether --no-create-home --shell /usr/sbin/nologin ether"
@@ -224,6 +233,8 @@ mod tests {
         assert!(cmds.contains(&"usermod -aG kvm ether".to_string()));
         assert!(cmds.contains(&"install -d -m 700 -o ether -g ether /var/lib/ether".to_string()));
         assert!(cmds.contains(&"chown -R ether:ether /var/lib/ether".to_string()));
+        // The service account may replace its own program (self-update).
+        assert!(cmds.contains(&"chown -R ether:ether /opt/ether".to_string()));
         assert_eq!(cmds.last().unwrap(), "systemctl restart ether.service");
         // Docker is only printed: the docker group is root-equivalent.
         assert!(!cmds.iter().any(|c| c.contains("docker")));
@@ -261,7 +272,7 @@ mod tests {
             .file(Path::new("/home/sam/.config/systemd/user/ether.service"))
             .unwrap();
         assert!(unit.contains(
-            r#"ExecStart="/home/sam/ether/ether" "--data" "/home/sam/.local/share/ether" "run""#
+            r#"ExecStart="/home/sam/ether/ether" "--data" "/home/sam/.local/share/ether" "run" "--supervisor" "systemd""#
         ));
         assert!(unit.contains("Restart=on-failure"));
         assert!(!unit.contains("User="));

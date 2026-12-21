@@ -130,6 +130,16 @@ pub enum Cmd {
         secret_hash: String,
         now: u64,
     },
+    /// Takes or renews the named lease `id` (kind `lease`) for `node` until
+    /// `now + ttl`. Refused while another node holds it at `now`. With
+    /// `ttl` 0 it releases the lease if `node` holds it, and else changes
+    /// nothing. Returns the holder.
+    Lease {
+        id: String,
+        node: String,
+        now: u64,
+        ttl: u64,
+    },
 }
 
 /// What a write returns: for `RunTake`, the new lease epoch.
@@ -442,6 +452,31 @@ fn apply(tx: &Transaction<'_>, cmd: &Cmd) -> Result<Out, Refuse> {
             set_data(tx, "pairing", id, &p)?;
             return Ok(p);
         }
+        Cmd::Lease { id, node, now, ttl } => {
+            let held = get_raw(tx, "lease", id)?;
+            let holder = held
+                .as_ref()
+                .and_then(|l| l["node"].as_str())
+                .unwrap_or_default()
+                .to_string();
+            let until = held.as_ref().and_then(|l| l["until"].as_u64()).unwrap_or(0);
+            let free = holder.is_empty() || holder == *node || until <= *now;
+            if *ttl == 0 {
+                if holder == *node {
+                    tx.execute(
+                        "DELETE FROM obj WHERE kind = 'lease' AND id = ?1",
+                        params![id],
+                    )?;
+                }
+                return Ok(Value::Null);
+            }
+            if !free {
+                return refuse(format!("node {holder} holds the lease {id}"));
+            }
+            let data = serde_json::json!({"id": id, "node": node, "until": now + ttl});
+            put(tx, "lease", id, &None, 0, &data, false)?;
+            return Ok(Value::from(node.as_str()));
+        }
     }
     Ok(Value::Null)
 }
@@ -545,5 +580,47 @@ pub fn list_q<T: Obj>(parent: Option<&str>) -> Query {
         after: None,
         limit: None,
         desc: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ether_store::Machine;
+
+    fn db() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        Model::init(&c).unwrap();
+        c
+    }
+
+    fn lease(c: &mut Connection, node: &str, now: u64, ttl: u64) -> Result<Out, String> {
+        let tx = c.transaction().unwrap();
+        let cmd = Cmd::Lease {
+            id: "update".into(),
+            node: node.into(),
+            now,
+            ttl,
+        };
+        let r = Model::apply(&tx, &cmd);
+        tx.commit().unwrap();
+        r
+    }
+
+    #[test]
+    fn one_node_holds_a_lease_until_it_expires_or_is_released() {
+        let mut c = db();
+        assert_eq!(lease(&mut c, "a", 100, 50).unwrap(), "a");
+        assert!(lease(&mut c, "b", 120, 50).is_err());
+        // The holder renews it.
+        assert_eq!(lease(&mut c, "a", 140, 50).unwrap(), "a");
+        assert!(lease(&mut c, "b", 189, 50).is_err());
+        // Expired: another node takes it.
+        assert_eq!(lease(&mut c, "b", 190, 50).unwrap(), "b");
+        // Only the holder releases it.
+        lease(&mut c, "a", 200, 0).unwrap();
+        assert!(lease(&mut c, "a", 200, 50).is_err());
+        lease(&mut c, "b", 200, 0).unwrap();
+        assert_eq!(lease(&mut c, "a", 201, 50).unwrap(), "a");
     }
 }

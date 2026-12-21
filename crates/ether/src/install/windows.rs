@@ -56,7 +56,7 @@ fn xml(text: &str) -> String {
 pub fn task_xml(env: &Env, layout: &Layout) -> String {
     let log = env.os.join(&layout.data, "ether.log");
     let args = format!(
-        "--headless cmd.exe /c \"{} --data {} run >> {} 2>&1\"",
+        "--headless cmd.exe /c \"{} --data {} run --supervisor task >> {} 2>&1\"",
         q(&layout.exe),
         q(&layout.data),
         q(&log)
@@ -223,7 +223,9 @@ pub fn install(env: &Env, opts: &Options, layout: &Layout) -> Result<Plan, Strin
                     "icacls".to_string(),
                     layout.program.to_string_lossy().into_owned(),
                     "/grant".into(),
-                    format!("{}:(OI)(CI)RX", account_name(opts.account)),
+                    // Modify, not only read and run: self-update replaces
+                    // the program and web/ in this folder.
+                    format!("{}:(OI)(CI)M", account_name(opts.account)),
                 ]));
             }
             data_steps(&mut plan, opts, layout);
@@ -367,6 +369,10 @@ mod tests {
         let plan = install_plan(&e, &Options::new(Scope::System)).unwrap();
         let cmds = plan.commands();
         let acl = r#"icacls C:\ProgramData\ether /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "NT SERVICE\ether:(OI)(CI)M""#;
+        // Self-update: the service may replace its program and web/.
+        assert!(cmds.contains(
+            &r#"icacls "C:\Program Files\Ether" /grant "NT SERVICE\ether:(OI)(CI)M""#.to_string()
+        ));
         let at = |c: &str| {
             cmds.iter()
                 .position(|x| x == c)
@@ -474,7 +480,7 @@ mod tests {
         assert!(x.contains("<RunLevel>LeastPrivilege</RunLevel>"));
         assert!(x.contains("<Command>conhost.exe</Command>"));
         assert!(x.contains(
-            r"<Arguments>--headless cmd.exe /c &quot;&quot;C:\Users\sam\AppData\Local\ether-app\ether.exe&quot; --data &quot;C:\Users\sam\AppData\Local\ether&quot; run &gt;&gt; &quot;C:\Users\sam\AppData\Local\ether\ether.log&quot; 2&gt;&amp;1&quot;</Arguments>"
+            r"<Arguments>--headless cmd.exe /c &quot;&quot;C:\Users\sam\AppData\Local\ether-app\ether.exe&quot; --data &quot;C:\Users\sam\AppData\Local\ether&quot; run --supervisor task &gt;&gt; &quot;C:\Users\sam\AppData\Local\ether\ether.log&quot; 2&gt;&amp;1&quot;</Arguments>"
         ));
         let plan = install_plan(&e, &Options::new(Scope::User)).unwrap();
         assert!(plan.commands().contains(

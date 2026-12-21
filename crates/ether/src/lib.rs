@@ -21,6 +21,7 @@ pub mod service;
 pub mod spaces;
 pub mod triggers;
 pub mod types;
+pub mod update;
 pub mod web;
 
 pub use config::{CopilotHosts, GitHosts, NetworkKind, NodeConfig, default_data_dir, secure_dir};
