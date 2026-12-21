@@ -737,6 +737,46 @@ No VM sizing and no quota work.
 - **No supervisor in a container.** The supervisor swaps programs, repairs service settings and holds listeners on a computer. In a container the platform starts and restarts the app, the image is the version, and a rollback is the previous tag. The app is the container's main process; the supervisor decision applies to installs on a computer only.
 - **Ingress**: the web app and API as the public ingress (behind an access proxy, as today), and the sandbox listener on a second port reachable only inside the VNet. Whether the platform keeps one port internal while the main one is public, or the whole environment must be internal with the web through a tunnel, is a preflight check.
 
+## Work team hand-off
+
+The work team listed what blocks an ACA deployment for them. Each item, what the design does with it, and what is left for them.
+
+1. **Pi transport.** They planned exec streaming without a TTY, with an outbound bridge as the fallback.
+   - **In the design:** the outbound bridge from the start. The runner dials the node, and Pi runs as the runner's child process. No exec stream carries the run, so the non-TTY question does not arise (section 2).
+   - **Their first proof:** one runner `hello` and one Pi turn over the WebSocket, from a disposable sandbox.
+2. **Workspace and checkpoints.** They assumed Git and the push on the control app.
+   - **Owner decision:** clone, commit and push run in the sandbox, through the node's Git route. Credentials are still never in the sandbox (sections 5 and 6).
+   - The node opens the PR and writes comments through the outbox. A checkpoint is the session and the diff, sent to the store.
+   - The milestone has the kill-and-resume test, with exactly one PR (section 11).
+3. **Gateway reachability and isolation.** They assumed private HTTPS.
+   - **In the design:** one private host serves `/runner`, `/gw` and `/git` (section 7). Deny-mode egress was seen to allow only plain HTTP on port 80 [seen on Azure by an earlier internal project], so TLS on the private route is a preflight item.
+   - **Added to the preflight below:** a sandbox cannot reach Blob storage, the identity endpoint (identity lifecycle `none`), or any other private service in the VNet.
+   - One replica first (section 12).
+4. **Lifecycle and fencing.**
+   - **In the design:** names and labels per run and epoch, and the orphan sweep under the leader's lease (section 5).
+   - The run token is bound to the runner connection and closed when the run is taken with a new epoch, so a fenced run can use neither the gateway nor the Git route. A push from an old epoch is refused.
+5. **Packaging and provisioning: left for the work team.**
+   - the server image and the pinned runner (sandbox) image, by digest;
+   - templates for the app, the sandbox group, Blob storage and the network;
+   - the node key in Key Vault;
+   - one live revision holding the node identity at a time (single-revision mode);
+   - quota and role (RBAC) preflight;
+   - a live check of managed-identity access to Blob.
+6. **Before real teams: authorization and operations.**
+   - **Project authorization** is PR #72: membership, agent assignment and a signed forward.
+   - **Still open** (in [roadmap.md](../roadmap.md), "After V1"):
+     - offboarding (remove a person: sessions revoked, memberships removed, devices removed);
+     - an audit view of run and Git actions (`gwcall`, `gitcall`);
+     - a tested backup restore.
+   - **One deployment per trust boundary.** Separate trust boundaries get separate deployments.
+
+**Isolation checks for the ACA preflight** (added with this hand-off):
+
+- [ ] From a sandbox: Blob storage of the deployment is not reachable (by name and by private address).
+- [ ] From a sandbox: the identity endpoint gives no token (identity lifecycle `none`).
+- [ ] From a sandbox: no other private address in the VNet answers, only the sandbox listener.
+- [ ] TLS on the private route to the listener, if deny mode allows it; else plain HTTP on port 80 inside the VNet, with the runner token as a header added outside the sandbox.
+
 ## Build steps after the design is agreed
 
 Local kinds first (the owner's deployment and local nodes):

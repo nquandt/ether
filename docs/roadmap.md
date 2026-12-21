@@ -61,6 +61,12 @@ We read the shapes of real agent sessions of one project in another tool, to des
 - S3 with AWS IAM federation (STS AssumeRoleWithWebIdentity) and AWS compute roles; R2 stays key-based.
 - **A channel per sandbox to the gateway** (decision "Gateway limits", 2026-12-20): vsock for microsandbox, a Unix socket for Docker on Linux, with a sandbox network allowlist; the port stays as the fallback for Docker Desktop, where the gateway cannot tell containers apart.
 - The items in "Not in V1 yet" in [v1-progress.md](v1-progress.md).
+- **Before real teams** (from the work team's ACA hand-off, 2026-12-20; project authorization is PR #72):
+  - **Offboarding:** remove a person in one step. Their sessions are revoked, their memberships removed and their devices removed.
+  - **An audit view** of run and Git actions (`gwcall`, `gitcall`), by person, project and run.
+  - **A tested backup restore:** a restore of a deployment from its bucket into an empty one, in CI.
+  - **Separate deployments for separate trust boundaries:** one deployment per team or company, not shared spaces across them.
+- **The ACA sandbox group** (the work team): see "Work team hand-off" in [design/remote-runner.md](design/remote-runner.md#work-team-hand-off).
 
 ## Maybe never
 
