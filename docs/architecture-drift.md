@@ -15,9 +15,9 @@ Checked against main on 2026-12-21 (after PR #58).
 
 | Status | Rows |
 | --- | --- |
-| on track | 19 |
+| on track | 20 |
 | changed on purpose | 6 |
-| drift | 7 |
+| drift | 6 |
 | not built yet | 9 |
 
 **Top 5 drifts to decide:**
@@ -26,7 +26,7 @@ Checked against main on 2026-12-21 (after PR #58).
 2. **The gateway is on the public listener.** `/gw/<run token>/...` is served next to the API and the web app, so it is reachable from the node's public address. Known gap; the fix (a sandbox-only listener) is designed in PR #59.
 3. **Personal space trust is weaker than the spec.** Every node leads every personal space unless the owner signs a space list, and the person has no opt-in. A leader trusts the person ID that a follower sends, not the person's own session token.
 4. **No space keys.** The bucket holds each space's SQLite snapshots and log in plain form. Anyone with the bucket credential reads every space, personal ones too. The spec put space keys in build step 2.
-5. **Failover on a crash takes 24 to 30 s.** The target is under 20 s. The lease is 15 s plus 3 s grace, plus the tick and the restore.
+5. **No egress filter.** Sandboxes reach any address: microsandbox runs with `--net public,host`, Docker with the default network. PR #59 proposes "egress later"; not decided.
 
 ## Table
 
@@ -35,7 +35,7 @@ Checked against main on 2026-12-21 (after PR #58).
 | Spaces and the store format | One SQLite file per space on its leader; Litestream LTX "where practical" ([build spec, decision 11](v1-build-spec.md#decisions-owner-2026-12-19)) | One file per space; a typed command log and `VACUUM INTO` snapshots in the bucket, not LTX ([ether-store](../crates/ether-store/src/lib.rs)) | `changed on purpose` ([v1-progress.md, "Store format"](v1-progress.md#store-format-2a)) |
 | A space file per project | Each project gets its own space file; an archived project needs no leader ([decisions.md, Recall](decisions.md#recall-across-projects-2026-12-20)) | All projects share the one team space file `default` ([config.rs](../crates/ether/src/config.rs), [types.rs](../crates/ether/src/types.rs) `Deployment.team_space`) | `not built yet` (After V1 in [roadmap.md](roadmap.md#after-v1)) |
 | Leader per space by lease | One leader per space by a lease with an epoch on the referee; a fenced leader's writes are refused ([build spec](v1-build-spec.md#v1-scope)) | Elector and fence on conditional writes; every node takes part in the deployment space; the manifest is claimed with the epoch ([ether-lease](../crates/ether-lease/src/elector.rs), [node.rs](../crates/ether/src/node.rs)) | `on track` |
-| Failover time | About 20 s after a kill, as celld ([topology.html](architecture/topology.html)); owner target under 20 s | Lease 15 s + grace 3 s by default; measured 24 to 30 s after a kill on Azure Blob, about 3 s on a clean stop ([config.rs](../crates/ether/src/config.rs), [install.md](install.md#two-nodes-on-a-shared-store)) | `drift` |
+| Failover time | About 20 s after a kill, as celld ([topology.html](architecture/topology.html)); owner target under 20 s | Lease 10 s + grace 2 s by default (`space_lease_ms`); the follower reads the lease each second and at its expiry; the record names its length (`ttl_ms`); a waiting forwarded request follows the lease (`until_moved`); segments fetched 16 at a time. Measured 10.8 to 14.4 s after a kill on Azure Blob (was 24 to 30 s), 2.6 s on a clean stop ([config.rs](../crates/ether/src/config.rs), [elector.rs](../crates/ether-lease/src/elector.rs), [forward.rs](../crates/ether/src/forward.rs), [install.md](install.md#two-nodes-on-a-shared-store)) | `on track` ([decisions.md, Failover under 20 s](decisions.md#failover-under-20-s-2026-12-21)) |
 | Write safety | V1: answer at once, ship about once a second; a crash may lose the last second ([build spec](v1-build-spec.md#write-safety-owner-2026-12-19)) | Ship before answer, writes grouped within 200 ms, 503 after 10 s ([spaces.rs](../crates/ether/src/spaces.rs) `durable`) | `changed on purpose` ([decisions.md, Durability](decisions.md#durability-and-joining-2026-12-20)) |
 | Request IDs and one-time outside effects | A write carries a request ID, kept for the last 10,000 writes; PRs and pushes look up the earlier result; other effects get IDs from what they answer ([decisions.md](decisions.md#durability-and-joining-2026-12-20)) | `write_once` and `_ether_req` ([ether-store](../crates/ether-store/src/lib.rs)); `key_id` for Inbox items, fix runs and trigger threads ([runner.rs](../crates/ether/src/runner.rs), [triggers.rs](../crates/ether/src/triggers.rs)) | `on track` |
 | Offline outbox and version checks | Messages wait offline and send later without a second copy; old and new nodes work together in a rolling upgrade ([decisions.md](decisions.md#durability-and-joining-2026-12-20)) | Outbox with `client_id` ([outbox.ts](../web/src/lib/outbox.ts), [api.rs](../crates/ether/src/api.rs) `post_message`); `http/1` and `req/1` in the hello ([spaces.rs](../crates/ether/src/spaces.rs), [forward.rs](../crates/ether/src/forward.rs)) | `on track` |

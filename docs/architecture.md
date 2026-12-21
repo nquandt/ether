@@ -217,6 +217,7 @@ sequenceDiagram
 - **Which leader.** `forward::target` maps a path to a space: `/s/{space}/...` goes to that space's leader; `/me`, `/people`, `/projects`, `/threads`, `/inbox` and the other shared lists go to the deployment space leader, which reads the other spaces through their leaders. Node-local paths (version, updates, storage, Nodes, the event stream, sign-in steps) stay on the node that got the request ([forward.rs](../crates/ether/src/forward.rs)).
 - **Ship before answer.** The leader answers a write only once it is in the bucket. Writes within `ship_group_ms` (200 ms) share one ship. A write not shipped within 10 s, or whose leader lost the lease first, ends with 503 and `Retry-After` ([spaces.rs](../crates/ether/src/spaces.rs) `local`, `durable`).
 - **Request IDs.** Each write gets a request ID where it starts. The space file keeps the last 10,000 (`_ether_req`), so a write sent again, also to a new leader, applies once ([ether-store](../crates/ether-store/src/lib.rs) `write_once`).
+- **A forwarded request follows the lease.** While a whole request waits at a leader, the follower watches the space's role (`Spaces::role_moved`). If the lease moves, a GET goes to the new leader (at most 3 tries), and any other method ends at once with 503 and `Retry-After`, because it may have run at the old leader; its request ID makes a resend apply once. An answer that has started and then stops coming (a killed leader) ends with an error when the lease moves (`until_moved`), not at the mesh idle timeout of about 30 s ([forward.rs](../crates/ether/src/forward.rs) `layer`, `until_moved`).
 - **Version checks.** A node says what it can do in its hello (`http/1`, `req/1`). A follower sends a leader of an older version one call per read and write, as before.
 - **Offline outbox.** With no node on, the web app keeps new thread messages in a local queue and sends them later with a `client_id`; a repeat adds nothing ([web/src/lib/outbox.ts](../web/src/lib/outbox.ts)).
 
@@ -225,16 +226,18 @@ sequenceDiagram
 ```mermaid
 stateDiagram-v2
   [*] --> Follower
-  Follower --> Leader: lease free, or unchanged for ttl + grace (15 s + 3 s)
-  Leader --> Leader: renew about 3 times per ttl
+  Follower --> Leader: lease free, or unchanged for ttl + grace (10 s + 2 s)
+  Leader --> Leader: renew every ttl/3 (3.3 s)
   Leader --> Released: clean stop, runs hand over, last ship, release
   Released --> [*]
   Leader --> Fenced: a newer epoch on the fence
   Fenced --> Follower: drop unshipped writes and stop its sandboxes
 ```
 
-- **Clean stop.** The runner stops first: each run saves its Pi session and frees its run lease. Then the node ships and releases its leases. Another node takes over in about 3 s ([node.rs](../crates/ether/src/node.rs) `stop`).
-- **Crash.** A follower takes the lease when the record has not changed for `ttl + grace` (15 s + 3 s by default, `space_lease_ms`). Measured on two computers with Azure Blob: writes work again 24 to 30 s after a kill ([install.md](install.md#two-nodes-on-a-shared-store)).
+- **Clean stop.** The runner stops first: each run saves its Pi session and frees its run lease. Then the node ships and releases its leases. Another node takes over in about 3 s (measured 2.6 s) ([node.rs](../crates/ether/src/node.rs) `stop`).
+- **Crash.** A follower takes the lease when the record has not changed for `ttl + grace` on its own clock: 10 s + 2 s by default (`space_lease_ms`; grace is ttl/5). It reads the record every second and once more at the moment the lease can run out (`Elector::next_tick`). A leader that cannot renew steps down at the end of its own lease, before any follower may take over. Measured on two computers with Azure Blob: writes work again 10.8 to 14.4 s after a kill ([install.md](install.md#two-nodes-on-a-shared-store), [decisions.md](decisions.md#failover-under-20-s-2026-12-21)).
+- **Lease length in the record.** The lease record carries `ttl_ms`. A follower waits for the longer of its own lease and the holder's, and a record without `ttl_ms` (an older node) counts as 15 s, so nodes with different settings and a rolling upgrade never take a lease early ([ether-lease elector.rs](../crates/ether-lease/src/elector.rs)).
+- **Restore.** A new leader fetches log segments 16 at a time and applies them in order; a space with 120 segments since its snapshot gets a new snapshot at its next ship ([ether-store](../crates/ether-store/src/lib.rs), [spaces.rs](../crates/ether/src/spaces.rs) `SNAPSHOT_SEGMENTS`).
 - **Runs.** A run whose run lease ran out (30 s, `run_lease_ms`) is free; a node with a slot takes it and resumes from the last committed step and the saved diff. The old node's next commit is refused.
 - **Catch-up.** Only the leader of the team space fires schedules and triggers. It catches up Git host events from a watermark per project; a gap longer than 5 min is a pause and adds a "While Ether was paused" Inbox item ([triggers.rs](../crates/ether/src/triggers.rs)).
 
