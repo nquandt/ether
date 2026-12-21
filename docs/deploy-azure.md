@@ -160,6 +160,8 @@ A proxy in front (Azure Front Door, a tunnel) must send the same host name to th
 
 **A deployment replaces what was set on the app by hand.** That includes a host name bound with `az containerapp hostname bind` and the app's secrets: with Container Apps authentication ("Easy Auth") in front, set its client secret again after each deployment (`az containerapp secret set`).
 
+**Easy Auth needs ID tokens.** If you put Easy Auth in front and use an app registration for it, turn ID tokens on (`az ad app update --id <app ID> --enable-id-token-issuance true`) and add the redirect URI `https://<host>/.auth/login/aad/callback`. Without ID tokens each sign-in ends in HTTP 401, and the log of the `http-auth` container shows `AADSTS700054`.
+
 ## 4. Set the node's secrets
 
 With Key Vault Secrets Officer on the vault (`vaultAdminPrincipalId`, or ask the vault's admin):
@@ -211,6 +213,7 @@ As on any node ([v1-progress.md](v1-progress.md#sign-in-on-a-new-device)):
 For an enterprise deployment (owner decision 2026-12-21, [decisions.md](decisions.md#enterprise-sign-in-with-microsoft-entra-id-2026-12-21)). Two Entra groups say who gets in; Ether has no claim code and no invites:
 
 - A member of the **admin group** is an Ether owner.
+- **The deployment is for a team**: new projects act as an agent, and the first owner is not asked who Ether is for. An owner can change it in Settings, This Ether.
 - A member of the **users group** is a member. The person is made at their first sign-in, with the name and email from the token; nobody invites them.
 - Anyone else is refused: "your Microsoft Entra account is in neither of this Ether's groups".
 - The groups are read again at **each sign-in** and at each **session renewal** (once a day of use). Leaving the admin group makes an owner a member; leaving both groups ends the session. So a removal takes effect at the latest a day after it, sooner if the person signs in again.
