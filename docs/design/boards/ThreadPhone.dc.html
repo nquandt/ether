@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Thread, phone</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="/_blob/a8620b73575643b6191e41e2ec6518ff">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div class="o ph-root t-{{theme}}">
+<div class="m-status"><span>9:41</span><span class="ic" aria-hidden="true">
+<svg width="18" height="12" viewBox="0 0 18 12" fill="currentColor"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5" y="5.5" width="3" height="6.5" rx="1"/><rect x="10" y="3" width="3" height="9" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg>
+<svg width="16" height="12" viewBox="0 0 16 12" fill="currentColor"><path d="M8 2.4c2.3 0 4.4.9 6 2.4l1.2-1.3A10.4 10.4 0 0 0 8 .6 10.4 10.4 0 0 0 .8 3.5L2 4.8a8.6 8.6 0 0 1 6-2.4Zm0 3.6c1.3 0 2.6.5 3.5 1.4l1.2-1.3A6.7 6.7 0 0 0 8 4.2a6.7 6.7 0 0 0-4.7 1.9l1.2 1.3C5.4 6.5 6.7 6 8 6Zm0 3.5a1.3 1.3 0 1 0 0 2.5A1.3 1.3 0 0 0 8 9.5Z"/></svg>
+<svg width="27" height="13" viewBox="0 0 27 13" fill="none"><rect x="0.5" y="0.5" width="23" height="12" rx="3.5" stroke="currentColor" opacity="0.4"/><rect x="2" y="2" width="17" height="9" rx="2" fill="currentColor"/><path d="M25 4.5v4a2 2 0 0 0 0-4Z" fill="currentColor" opacity="0.4"/></svg>
+</span></div>
+<div class="c-nav"><a class="c-back" href="StartPhone.dc.html"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg></a><a class="mid" href="ThreadPhoneSession.dc.html" style="pointer-events: auto; color: var(--foreground)"><b>Retry failed payouts</b><span style="display: inline-flex; align-items: center; gap: 4px">Rook is working<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></span></a><span style="flex: 1"></span><button class="c-ic" aria-label="Changes, 6 files"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3.5h7l4 4V20.5H7z"/><path d="M14 3.5v4h4M10 12h5M10 15.5h5"/></svg></button></div>
+<a href="ThreadPhoneSession.dc.html" style="margin: 2px 16px 0; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 14px; border-radius: 12px; background: var(--field); color: var(--foreground); font-size: 14px"><span style="display: flex; gap: 3px"><span style="width: 14px; height: 4px; border-radius: 2px; background: var(--ok)"></span><span style="width: 14px; height: 4px; border-radius: 2px; background: var(--ok)"></span><span style="width: 14px; height: 4px; border-radius: 2px; background: var(--info)"></span><span style="width: 14px; height: 4px; border-radius: 2px; background: var(--input)"></span></span><span style="flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Plan 3 of 4 · keep the old route</span><span style="color: var(--faint)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9.5 6 6 6-6 6"/></svg></span></a>
+<div class="c-scroll" style="justify-content: flex-end; gap: 18px; padding: 0 20px 16px; font-size: 17px; line-height: 25px">
+<div style="align-self: flex-end; max-width: 290px; border-radius: 20px 20px 6px 20px; background: var(--segment-on); padding: 10px 14px; font-size: 16px; line-height: 22px">Failed payouts should retry three times with back-off. Move the invoice PDF to the new route.</div>
+<p>I will add a retry queue to the payouts worker, move the PDF to the v2 route, and update the tests. Then I open a PR.</p>
+<a href="#" style="font-size: 15px; color: var(--muted-foreground); display: flex; align-items: center; gap: 4px">Edited 6 files · 212 tests passed<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9.5 6 6 6-6 6"/></svg></a>
+<p style="font-size: 15px; color: var(--muted-foreground)">You answered: keep the old route as a redirect.</p>
+<p style="display: flex; align-items: center; gap: 12px; font-size: 15px; color: var(--muted-foreground)"><span class="c-live"></span>Adding the redirect</p>
+</div>
+<div class="c-comp"><div class="c-field"><span class="ph" style="padding-left: 10px">Steer Rook</span><span class="c-round" style="color: var(--muted-foreground)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/></svg></span><span class="c-round" style="background: var(--foreground)" aria-label="Stop"><span style="width: 12px; height: 12px; border-radius: 3px; background: var(--background)"></span></span></div></div>
+<div class="c-home" aria-hidden="true"></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() {
+return { theme: this.props.theme ?? 'dark' };
+}
+}
+</script>
+</body>
+</html>
