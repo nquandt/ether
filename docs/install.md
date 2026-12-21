@@ -161,6 +161,8 @@ Checked on 2026-12-21 with two Linux nodes in containers on two computers and an
 
 6. **Check**: `ether status` on each node shows each space as `leader, epoch N` on one node and `follower of <node ID>` on the other, and the peer `online`. Settings, Nodes shows the same. Sign in on either node's address: the session, the data and the writes are the same.
 
+A follower forwards every read and write of a space to its leader. Each forwarded request opens a new connection to the leader, so it takes about 1 s (measured between two computers on one LAN through containers), while the leader answers its own requests in well under 0.1 s. Point a tunnel or a proxy at the node that usually leads when you can.
+
 What happens when a node goes away:
 
 - **A clean stop** (Ctrl+C, the service manager, a container stop): the node releases its leases, and another node leads within a few seconds (measured: a write through B worked 3 s after A was told to stop).
