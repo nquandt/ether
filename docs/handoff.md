@@ -1,0 +1,283 @@
+# Hand-off: deploy Ether on Azure
+
+This is the checklist for a team that did not build Ether and wants to run it in its own Azure subscription. The target is one Ether server node as an Azure Container App, an ACA sandbox group for runs, managed identity everywhere, and no secret in any config file or app setting.
+
+Status as of 2026-12-21, checked against main after PR #88. Each claim below names its evidence. When this page and the code disagree, the code wins: please fix the page.
+
+## 1. What Ether is
+
+Ether is a distributed environment for agentic project work. People and team agents work together on threads, work items and pull requests. One daemon (a "node") serves the web app and the API, leads its spaces through a lease in a shared bucket, and runs agent runs in sandboxes. On Azure, the node runs in a container app. Its store is a Blob container. Its node key is in Key Vault. Each agent run gets its own sandbox in an ACA sandbox group. Inside the sandbox, `ether-runner` drives the harness (Pi) and dials back to the node. Model calls and Git go through the node, so the sandbox holds no model key and no Git credential.
+
+Read next:
+
+| Page | What it covers |
+| --- | --- |
+| [README.md](../README.md) | The repository and the list of docs |
+| [architecture.md](architecture.md) | How the code works today, with diagrams and a code map |
+| [architecture-drift.md](architecture-drift.md) | Design vs code, one row per area |
+| [deploy-azure.md](deploy-azure.md) | The full Azure guide: image, container mode, template, sandbox listener, runs on the group |
+| [design/remote-runner.md](design/remote-runner.md) | The design of the runner in the sandbox, the ACA preflight and the work team hand-off |
+| [research/aca-sandboxes.md](research/aca-sandboxes.md) | Facts about the ACA sandbox API, each one marked documented, SDK or seen live |
+| [guide/](guide/README.md) | The user guide (most pages are still planned) |
+| [v1-progress.md](v1-progress.md) | The build slices and their tests |
+
+## 2. Prerequisites
+
+### Roles
+
+For the person who deploys, on the resource group (or inherited from the subscription):
+
+- **Contributor** (or Owner), to make the resources.
+- **Owner**, **User Access Administrator** or **Role Based Access Control Administrator**, because the template makes role assignments.
+- **Key Vault Secrets Officer** on the vault, to set the two node secrets. The template gives it to `vaultAdminPrincipalId` if you set that parameter.
+
+The template gives the node's user-assigned identity these roles, each on one resource only ([main.bicep](../deploy/azure/main.bicep), [modules/sandbox-group.bicep](../deploy/azure/modules/sandbox-group.bicep)):
+
+| Role | Scope | Why |
+| --- | --- | --- |
+| Storage Blob Data Contributor | The blob container | The bucket and the referee |
+| Key Vault Secrets User | The vault | The node key and the membership at start |
+| Container Apps SandboxGroup Data Owner | The sandbox group | Create, list, stop and delete sandboxes; make the group's disk image |
+
+The other built-in sandbox role is "Container Apps SandboxGroup Contributor" (control plane). The template does not assign it.
+
+### Resource providers
+
+Registered in the subscription: `Microsoft.App`, `Microsoft.OperationalInsights`, `Microsoft.Network`, `Microsoft.ManagedIdentity`, `Microsoft.Storage`, `Microsoft.KeyVault`. The preflight checks them. It does not register them.
+
+### Region
+
+The sandbox group type is `Microsoft.App/sandboxGroups@2026-07-01` (GA), with the child `vnetConnections`. The only region where Ether has seen a sandbox group work is **Central US** ([research/aca-sandboxes.md](research/aca-sandboxes.md)). Microsoft's docs list more regions. The preflight prints the regions that your subscription offers. Any other region is untested.
+
+### Images
+
+Both images are built in GitHub Actions and pushed to GitHub Container Registry as public packages. Pin both by digest.
+
+| Image | Built by | Tags |
+| --- | --- | --- |
+| Server: `ghcr.io/<owner>/ether-server` | [server-image.yml](../.github/workflows/server-image.yml) | `<version>` on a `v*` release tag; `test-<short sha>` on a pull request from this repository or a manual run |
+| Sandbox (Pi, Node, Git, `ether-runner`): `ghcr.io/<owner>/ether-sandbox` | [sandbox-image.yml](../.github/workflows/sandbox-image.yml) | `pi-<version>` and `pi-<version>-<commit sha>` on each push to main that changes `sandbox/` or `runner/`; the job summary prints the digest |
+
+Note: on 2026-12-21 no release tag has pushed a server image yet. The latest release, v0.1.5, came before the server image workflow (PR #76). Only `test-<short sha>` server images exist. Ask for a release, or build the image yourself (`docker build -f deploy/server/Dockerfile .` from the repository root) and push it to your own registry. If your registry is private, the template has no pull credential for it yet; that is a change for you to make.
+
+### Files
+
+| File | What it is |
+| --- | --- |
+| [deploy/azure/main.bicep](../deploy/azure/main.bicep) | The template: Log Analytics, VNet, Container Apps environment, the app, the identity, storage, Key Vault, role assignments |
+| [deploy/azure/modules/sandbox-group.bicep](../deploy/azure/modules/sandbox-group.bicep) | The optional sandbox group, its VNet connection and the Data Owner role |
+| [deploy/azure/main.example.bicepparam](../deploy/azure/main.example.bicepparam) | Example parameters, placeholders only |
+| [deploy/azure/preflight.sh](../deploy/azure/preflight.sh) | Read-only `az` checks |
+| [deploy/server/Dockerfile](../deploy/server/Dockerfile) | The server image |
+
+Tools: the Azure CLI with Bicep (`az bicep install`), and the `ether` CLI on an admin computer ([install.md](install.md)) for the owner key and the node key.
+
+## 3. Deploy, step by step
+
+### 3.1 Preflight
+
+```
+deploy/azure/preflight.sh <region> <resource-group>
+```
+
+It only reads. It prints PASS, WARN or FAIL for: providers, Container Apps in the region, the sandbox group type and its API versions, quota, your roles, the resource group, and policies that often block the template (public network access, shared keys, allowed locations). Keep the output. Fix every FAIL first. In Git Bash on Windows the script sets `MSYS_NO_PATHCONV=1` itself.
+
+### 3.2 Keys, on an admin computer
+
+```
+ether owner --dir <owner folder> init
+ether --data <key folder> node id
+ether owner --dir <owner folder> sign --node <node ID> --name server-1
+```
+
+The first makes the owner key and the recovery key. Keep the owner folder safe and off Azure. The second makes the node key (`<key folder>/node.key`, 32 bytes) and prints the node ID. The third prints the membership (`ethermember1…`). See [deploy-azure.md, section 2](deploy-azure.md#2-the-owner-key-and-the-node-key).
+
+### 3.3 Parameters
+
+Copy `main.example.bicepparam` and set:
+
+| Parameter | Value for this target |
+| --- | --- |
+| `serverImage` | The server image, pinned by digest |
+| `namePrefix` | 3 to 11 letters and digits |
+| `internalEnvironment` | `true` (needed for runs on the group) |
+| `sandboxListener` | `true` (needed for runs on the group) |
+| `deploySandboxGroup` | `true` |
+| `sandboxImage` | `ghcr.io/<owner>/ether-sandbox@sha256:<digest>` |
+| `sandboxSlots` | Runs at once (default 4) |
+| `ingressAllowedCidrs` | Your VNet or VPN ranges. With a list, the template adds the sandbox subnet (`allow-sandboxes`) |
+| `vaultAdminPrincipalId` | The object ID of the person or group that sets the node secrets |
+| `tags` | Tags for every resource, for cost and cleanup |
+| `baseUrl` | The URL people use, if a proxy or a custom domain is in front |
+
+Runs on the group need all four: an internal environment, the listener, the group and the sandbox image. Without one of them the template sets `ETHER_SLOTS=0` and the node runs no agents.
+
+### 3.4 Deploy
+
+```
+az deployment group create -g <resource-group> \
+  -f deploy/azure/main.bicep -p <your .bicepparam>
+```
+
+Outputs: `appUrl`, `appName`, `nodeIdentityClientId`, `keyVaultName`, `keyVaultUrl`, `storageAccountName`, `storeLocation`, `sandboxGroupEndpoint`, `sandboxListenerUrl`.
+
+The first start fails with "key vault: no secret ether-node-key". That is expected. The platform restarts the container.
+
+### 3.5 The node secrets in Key Vault
+
+```
+az keyvault secret set --vault-name <vault> --name ether-node-key \
+  --encoding base64 --file <key folder>/node.key
+az keyvault secret set --vault-name <vault> --name ether-node-membership \
+  --value '<membership>'
+```
+
+Then delete `<key folder>`: the vault is the only copy of the node key. Restart the revision. The node log then says `container: node key from Key Vault`. No secret is in the app settings: the node reads both secrets at start with its managed identity.
+
+### 3.6 Reach the web app
+
+With `internalEnvironment=true` the environment has no public address. The web app (port 4747) and the sandbox listener (port 4748) are on the environment's internal load balancer, for the VNet only. The template makes no DNS record, no VPN, no tunnel and no proxy. Pick one:
+
+- A VPN or a VNet peering into the VNet.
+- A tunnel connector or an access proxy that runs inside the VNet.
+
+`appUrl` uses the environment's default domain. Inside the VNet, that name needs a private DNS zone that points to the environment's static IP; the template does not make it. Until you have DNS, an admin machine in the VNet can map the app's host name to that IP in its hosts file. The node itself reaches its listener by IP (`sandboxListenerUrl`, for example `http://10.0.0.4:4748`).
+
+Never make port 4748 public. It serves `/runner`, `/gw` and `/git`.
+
+### 3.7 Claim
+
+The node prints no claim link in a container. Get the owner code from the node:
+
+```
+az containerapp exec -g <resource-group> -n <prefix>-server --command "ether node claim"
+```
+
+It prints a one-time code and a link. Open `<app URL>/claim` from inside the VNet, enter the code and your name. You are now the owner.
+
+This step is not verified on Azure. `ether node claim` talks to the node through its local socket in `/var/lib/ether`. That needs the exec shell to run as the image's user (uid 10001). If it runs as another user, tell us.
+
+### 3.8 First project and first run
+
+Use a throwaway test repository.
+
+1. Settings, Models: add a shared model (an API key). The key is stored in the deployment's store in Blob (see "Decisions" below).
+2. Settings, Git for this Ether: connect a GitHub App ([v1-progress.md, "Connect a GitHub App"](v1-progress.md#connect-a-github-app)). Agents push and open PRs as the app.
+3. New project: pick the test repository.
+4. Start a thread in the project with a small task.
+
+What should happen: the node creates a sandbox named `ether-<deployment>-<run>-e<epoch>` in the group, from the group's disk image. The runner dials `ws://<listener>/runner`. It clones and pushes through the node's Git route. The node opens the PR. The sandbox is deleted at the end.
+
+This path is proven in CI with a host group, and on Azure up to the runner's connection. A full run on Azure has not been done (see the table). Please report what you see.
+
+## 4. Capability checklist
+
+Status:
+
+- **verified live**: seen on a real Azure deployment or a real sandbox group.
+- **verified in CI**: a test in CI proves it, with fakes or local groups.
+- **built, not verified**: the code is on main, no proof yet.
+- **not built**: not in the code.
+
+| Capability | Status | Evidence |
+| --- | --- | --- |
+| Deploy the template (app, identity, storage, vault, VNet, logs) | verified live | PR #76 (first test deployment); PR #88 (second, internal environment) |
+| Server image built in GitHub Actions | verified in CI | PR #76, `server-image.yml` (no release-tag image yet; see section 2) |
+| Container mode: settings from `ETHER_*` variables, logs to stdout | verified in CI | PR #76, PR #87, `container.rs` unit tests (`a_bad_container_config_says_what_is_wrong`) |
+| Node key and membership from Key Vault | verified live | PR #76; test `key_vault_is_read_with_the_managed_identity` |
+| Blob store with managed identity (no keys) | verified live | PR #76 (spaces opened, leader at epoch 1) |
+| Revision change: the new copy takes the leases | verified live | PR #88 and [v1-progress.md](v1-progress.md) row 1g; tests `two_copies_of_one_node_never_take_the_lease_from_each_other`, `a_clean_stop_hands_over_to_the_new_copy_within_a_second` (PR #76) |
+| Lease survives a slow open or a late renewal | verified in CI | PR #84 (`an_open_longer_than_the_lease_keeps_the_lease`), PR #87 (`a_late_renewal_keeps_the_lease_at_its_epoch`) |
+| Sandbox group create, VNet connection, Data Owner role | verified live | PR #76; [deploy-azure.md](deploy-azure.md#the-sandbox-listener-and-the-sandbox-group) |
+| ACA data-plane client | verified live | PR #80 (client), PR #83 (live test on a group with no VNet) |
+| ACA driver on the sandbox-group interface | verified live | PR #85, `the_aca_group_conforms` (group with no VNet); `crates/ether/tests/aca_group.rs` in CI |
+| Sandbox reaches the node's listener in the VNet | verified live | PR #88, `the_runner_in_an_aca_sandbox_reaches_the_node` |
+| Egress deny except the node's listener (TCP rule) | verified live | PR #88 (a public host was refused); PR #85 (public-side egress check) |
+| Sandbox cannot reach Blob, the identity endpoint or other VNet addresses | built, not verified | [design/remote-runner.md](design/remote-runner.md#work-team-hand-off), "Isolation checks" |
+| Run image as a group disk image, made by the node's identity | verified live | PR #88 (deployed node made it at start; sandbox from it ran in about 7 s) |
+| Runner connects to `/runner` | verified live (unknown token only); verified in CI | PR #88 (401 for an unknown token through the VNet); PR #78, `tests/runner.rs` |
+| Full run: sandbox, runner, Git route, push, PR, sandbox deleted | verified in CI (host group); not verified on Azure | PR #86, `a_run_through_the_runner_pushes_through_the_git_route` |
+| Stop, and a lost runner fails the run | verified in CI | PR #86, `stop_while_the_runner_waits_on_a_question`, `a_lost_runner_fails_the_run_clearly` |
+| Git route: push policy, caps, audit | verified in CI | PR #77, `crates/ether/tests/git_route.rs` |
+| Dispatch: capacity, claim rule, queued reason, idle park | verified in CI | PR #82, `dispatch.rs` and `runner.rs` unit tests |
+| Sandbox interface, orphan sweep | verified in CI | PR #79, `the_fake_group_conforms`, `the_host_group_conforms` |
+| Claim with `az containerapp exec ... ether node claim` | built, not verified | [deploy-azure.md, section 5](deploy-azure.md#5-claim-ether) |
+| Preflight script | built, not verified | PR #76 (checked with `bash -n` only) |
+| Failover after a node kill (store and leases) | verified live on Azure Blob with two Linux nodes, not on Container Apps | [install.md](install.md) (10.8 to 14.4 s), [architecture-drift.md](architecture-drift.md) "Failover time" |
+| A run survives a node kill (resume on a new epoch, one PR) | built, not verified | PR #86 gaps; [v1-progress.md](v1-progress.md) row 3e |
+| Keepalive while a turn runs | not built in the run path | The driver has `keepalive` (PR #85), but `remote.rs` and `runner.rs` never call it |
+| Self-update policy "managed by the image" | verified in CI | PR #76, `a_node_in_a_container_never_updates_itself` |
+| Backup: the store is the bucket; each start restores from it | verified live | PR #76 (spaces restored at start) |
+| A tested restore into an empty deployment | not built | [roadmap.md](roadmap.md#after-v1), "Before real teams" |
+| Node certificate renewal | not built | [architecture-drift.md](architecture-drift.md) "Certificate renewal" |
+| Private endpoints, NAT gateway or firewall, DNS, access proxy | not built | [deploy-azure.md, "What is not built"](deploy-azure.md#what-is-not-built) |
+
+Design: PR #70 ([design/remote-runner.md](design/remote-runner.md)).
+
+## 5. Known gaps and decisions for the team
+
+### Gaps
+
+From [deploy-azure.md, "What is not built"](deploy-azure.md#what-is-not-built), the `not built yet` rows of [architecture-drift.md](architecture-drift.md), and [v1-progress.md](v1-progress.md):
+
+- **No full run on Azure yet.** Everything up to the runner's connection is proven. The node-kill proof (milestone 2 in [design/remote-runner.md](design/remote-runner.md#11-proof-tests-milestones-and-the-preflight)) is not done.
+- **No keepalive during a turn.** The ACA service suspends an idle sandbox. Outbound traffic does not reset the idle timer; an exec does ([research/aca-sandboxes.md](research/aca-sandboxes.md)). The driver sends no lifecycle setting, so the service default applies (300 s per the SDK). A turn with a long model call may suspend its sandbox. Then the node fails the run with "the runner's sandbox stopped". Watch for this in your first long run.
+- **Sandbox isolation checks** are not done: Blob, the identity endpoint and other VNet addresses from inside a sandbox.
+- **Assistant runs** with the recall tools stay on the stdio path, so they do not run on the group.
+- **Docker inside a run** is not built.
+- **Certificate renewal** is not built. Renew by hand: `ether owner sign` again and a new `ether-node-membership` secret.
+- **Space keys** (encryption of the store in the bucket) are not built. Anyone who can read the blob container can read the data.
+- **Webhooks** are not built. Ether polls the Git host.
+- **Entra agent identities** and **teams** are not built.
+- **Before real teams** ([roadmap.md](roadmap.md#after-v1)): offboarding in one step, an audit view of `gwcall` and `gitcall`, a tested backup restore.
+- **Git route**: protected branches come from the GitHub API only; on Azure DevOps only the default branch is guarded. The mirror cache has no size cap.
+
+### Decisions you must make
+
+1. **How people reach the web app.** VPN, peering, a tunnel connector or an access proxy in the VNet. Also the private DNS zone for the environment's domain, and `baseUrl`.
+2. **Outbound control for the server.** The node calls the Git host and the model providers. The template adds no NAT gateway and no firewall. Check that nothing blocks these calls.
+3. **Private endpoints** for Blob and Key Vault. `dataPublicNetworkAccess=Disabled` needs them, and the template does not make them.
+4. **Where model and Git credentials live.** Model keys and the GitHub App key are secrets in the deployment's store, in Blob, not encrypted by Ether yet. Storage RBAC is the control today.
+5. **Region.** Only Central US is seen working for sandbox groups.
+6. **Image source.** Use the public GHCR images, or mirror them into your own registry (then add a pull credential to the template).
+7. **Sandbox size and slots.** Each run's sandbox asks for 2 cores and 4 GiB (`Size::default` in [sandbox/mod.rs](../crates/ether/src/sandbox/mod.rs)). Set `sandboxSlots` against your quota.
+8. **One deployment per trust boundary.** Do not share one deployment across teams or companies that must not see each other's data.
+9. **Backups.** The template turns on no blob soft delete and no versioning. Decide your own retention.
+
+## 6. Operations
+
+### Logs
+
+The node logs to stdout and stderr. Container Apps sends them to the Log Analytics workspace of the template (30 days of retention). For a live view:
+
+```
+az containerapp logs show -g <resource-group> -n <prefix>-server --follow
+```
+
+Useful lines: `container: node key from Key Vault`, the space lines (`space <name>: leader, epoch <n>`), and at start the reason for 0 slots when a runs setting is missing.
+
+### Health and version
+
+- `GET /api/v1/version`: the version, the node ID and the node name. No sign-in needed. The startup, readiness and liveness probes use it.
+- `GET /api/v1/setup`: whether Ether is claimed and has a model, a Git connection and a project. No sign-in needed.
+
+Both are on port 4747, so they are reachable only from the VNet in an internal environment.
+
+### Updates
+
+The image tag is the version. The node never updates itself in a container. To update, deploy the template with the new image. To roll back, deploy the previous image. Keep one replica and single revision mode: two live copies would share one node key.
+
+### Cost
+
+- **The server does not scale to zero.** The template sets one replica (min 1, max 1), 1 CPU and 2 GiB on the Consumption profile.
+- **Sandboxes** are made per run and deleted at the end of the run and when a run parks. A stopped (suspended) sandbox keeps its disk and does not bill compute (documented). Sandbox pricing per hour is still an open question.
+- **Quota:** 300 active cores per region per subscription for sandboxes, and 3,000 API calls per minute (documented). At 2 cores per run, that is at most 150 runs at once in a region.
+- **Disk images** of the group are deleted by the service after 30 days by default. The node makes the image again when it needs it.
+- **Storage** is ZRS by default (`storageSku`). **Log Analytics** is pay per GB.
+
+### Cleanup
+
+- **Sandboxes.** Each sandbox has the labels `ether.deployment`, `ether.space`, `ether.run`, `ether.epoch`, `ether.node`, `ether.kind` and `ether.name`. The node deletes its stale sandboxes at start and every 5 minutes (the orphan sweep; on a shared group only the leader sweeps). To check by hand, list the group's sandboxes by label on the data plane (see the `curl` pattern in [deploy-azure.md](deploy-azure.md#runs-on-the-sandbox-group); the list call is `GET <group path>/sandboxes?labels=ether.deployment=<id>`).
+- **Azure resources.** Every resource of the template carries the `tags` parameter. List them with `az resource list --tag <name>=<value>`, or delete the resource group if it holds only Ether.
+- **Key Vault** has purge protection. After a delete, the vault name stays taken for 90 days and cannot be purged. Use a new `namePrefix` or resource group for a new test.
+- Before you delete the sandbox group, stop the node, or deploy with an empty `sandboxImage` (the template then sets `ETHER_SLOTS=0`), so no new sandbox starts.
