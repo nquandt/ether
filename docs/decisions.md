@@ -173,6 +173,84 @@ Decided by the owner after the cluster fixes (PR #51) showed that an answered wr
 - **The issuer and the token step are generic.** The assertion has a configurable subject and audience (`subject=` and `audience=` in the location URL), so other clouds can trade the same assertion later without a change to the issuer (AWS STS `AssumeRoleWithWebIdentity`, Google Cloud workload identity federation).
 - **After V1** (see [roadmap.md](roadmap.md)): a service principal with a certificate that Ether rotates; a SAS or the account key as a "simple mode" with a warning 30 days before a SAS expires, and an encrypted hand-over of the credential to a joining node after its certificate check; S3 with AWS IAM federation and AWS compute roles.
 
+## Agent tools (2026-12-20)
+
+The owner left the design to the build, for the long term and the most flexibility. Today a run has three hand-written Pi tools: `ask_person` (`sandbox/ask.ts`, an RPC dialog that the runner sends to the Inbox) and, for the Assistant only, `recall_search` and `recall_read_thread` (`sandbox/recall.ts`, calls to `/gw/<run token>/ether/…`). Each new tool would mean a new file, a new switch arm in the gateway and a new line in the instructions. This decision replaces that with one registry.
+
+### One registry in the node
+
+- **Every agent tool is a row in one registry in the node.** A row has: a name (`ether_<noun>_<verb>`), a version, a JSON schema for the input and one for the output, `read` or `write`, the identities that may use it (the Assistant, a project agent, later a product-owned agent), a confirmation rule (`none` or `person`), and the API route that it wraps.
+- **A tool wraps an API route; it adds no rights.** A tool call goes through the same permission check as the web app and the CLI, as the identity that the run acts for (the person for the Assistant, the agent for a project run). A tool never does more than that identity can do in the web app. A tool with no route behind it is not allowed: the route comes first, then the tool.
+- **The schemas come from the same Rust types as the OpenAPI contract.** So a tool and its route cannot drift, and CI checks both.
+- **One description per tool, written for a model.** Short, with when to use it and when not. The instructions of a run no longer list tools by hand.
+
+### Two exposures of the same registry
+
+- **Pi: one generic extension, `sandbox/ether.ts`.** At start it asks the gateway for the run's tool list (`GET /gw/<token>/tools`) and registers each tool with its schema. A call goes to `POST /gw/<token>/tools/<name>`. It replaces `recall.ts` and the hand-written tools over time. `ask_person` stays a harness dialog (it needs the RPC wait), but it is listed in the registry like the others.
+- **Other harnesses: one MCP endpoint per run token**, on the gateway (`/gw/<token>/mcp`, streamable HTTP). Copilot, Claude Code and Codex connect to it later. Not one MCP server per tool, and not one per product.
+
+### Core set and the long tail
+
+- **About 8 to 10 core tools are always loaded** for each kind of run (the table below).
+- **Two more tools reach the rest:** `ether_tools_search` (find a tool by words; returns names, one-line descriptions and schemas) and `ether_tool_call` (call a found tool by name and version). This is the MCP gateway pattern: the tool list stays small, so it does not fill the context, and the registry can grow.
+- A tool that a run may not use is not in its list and not in its search. A call to it is refused with the same error as an unknown tool.
+
+### Scope
+
+- **A run's scope is fixed at run start**, in the node's run record:
+  - the **Assistant**: everything the person can read now: their personal space, and every project they can read, archived ones included. It is checked live on each call, so a person who leaves a project loses it in the middle of a run.
+  - a **project agent run**: only the project of that run, also when the agent is assigned to several projects. Never anyone's personal space. Inside its project it can search and read the whole history: every thread, work item, plan, decision and PR of the project, by people and by other agents, archived ones included, as a project member can. This is V1: an agent that cannot look back repeats work and misses earlier decisions.
+- **Today the node enforces this on each tool call, not the storage.** All projects share the team space file, so a project agent's isolation from other projects is a check in the node. A space file per project (After V1) adds isolation by storage later. The personal space is its own file already, and only nodes that the person opted in to can read it.
+- **Flow between scopes goes one way, through a person.** When the Assistant hands work to a project agent or writes into a project, only the text that it writes in that hand-over goes into the project. The confirm card shows that text to the person first. A project agent can never read from a personal space.
+- **Lists are filtered by scope.** Search results and tool lists hold only what is in scope, so an out-of-scope tool or item is not even listed.
+
+### How a run gets permission to call tools
+
+How it works today: the node makes a random 32-byte run token for each run (`new_token` in `node.rs`), keeps a route for it in a map in memory (`gateway::open` and `close`), and writes it into Pi's `models.json` as the path `/gw/<token>` of the base URL and as the API key. Model keys and Git credentials stay on the node; the gateway adds them on the way out. Recall checks the person again on each call.
+
+- **The token is a handle, not a credential with claims.** The node keeps the run record: the identity it acts as, the project, the tool list, the policy. The token carries nothing. It ends when the run ends; a resumed run gets a new token.
+- **The same token opens the MCP endpoint.** No second secret.
+- **Gap 1, decided: `/gw` moves off the public origin.** Today `/gw` is on the main API router, on the same port that a public tunnel serves, so a leaked run token works from the internet while the run lives. The fix: the node serves `/gw`, the tool routes and the MCP endpoint only on a separate listener that the sandbox reaches (bound to the host side of the sandbox network), and the public origin refuses `/gw`.
+- **Gap 2, later: egress.** A microsandbox run has `--net public,host` today, so an agent can send data out. An egress policy for each run (an allow-list) is an After-V1 item.
+- **Confirm cards are held by the node.** A write that needs a confirm waits in the node as an Inbox card. The run sees "waiting for the person". Nothing in the run's reach can approve it: no tool, no route on the gateway listener.
+
+### Confirmation and audit
+
+- **The Assistant's config writes need a confirm card**: make or archive a project, add or change an agent, a schedule or a trigger, record a decision, and every hand-over into a project. The card shows the exact input, in words, before the write.
+- **Small writes log into the thread** with no card: a comment, a new work item, a note in the person's own space. The thread shows a folded line ("Made work item #12"), with Undo where the route allows it.
+- **Project agents have no confirm card.** The project scope bounds them, and the existing approval rules for outside effects stay (PRs are reviewed and merged by people in the Git host; Ether never merges).
+- **Every tool call is logged**: who (the identity and the person it acts for), the tool, its version, a SHA-256 digest of the input, the result (ok, refused, error, waiting) and the time. The log is in the space of the run, so it moves with the space and is searchable by the owner.
+
+### Idempotency
+
+- **A write tool follows "A step that cannot run twice has a key"** (Durability and joining). The tool call ID from the harness and the run's step make the request ID. A tool call that runs again after a resume, a retry or a failover gets the first answer and makes nothing twice. A write tool whose route has no request ID is not allowed in the registry.
+
+### The first tool list
+
+| Area | Tools | Assistant | Project agent |
+| --- | --- | --- | --- |
+| History | `ether_recall_search`, `ether_thread_read` | Core; all spaces the person reads | Core; this project only |
+| Projects | `ether_project_list`, `ether_project_read`; `ether_project_create`, `ether_project_archive` | Core read; writes with a confirm | Read this project only |
+| Work items | `ether_work_list`, `ether_work_read`, `ether_work_create`, `ether_work_comment` | Core; small writes logged | Core; this project |
+| Threads and runs | `ether_thread_list`, `ether_run_status`, `ether_handover` (start work in a project with a written brief) | Core; hand-over with a confirm | Read this project's threads; no hand-over |
+| Ask | `ask_person` | Core | Core |
+| Outputs | `ether_output` (the run's result: a summary and at most 3 next-step hints) | Core | Core |
+| Schedules and triggers | `ether_schedule_*`, `ether_trigger_*` | Long tail; writes with a confirm | Long tail; read only |
+| Deployment | `ether_deployment_read` (nodes, version, models in words; no secrets) | Long tail; read only | No |
+| Notes and decisions | `ether_note_*`, `ether_decision_*` | Core read; decisions with a confirm | Core; this project |
+
+Core means always loaded; the rest are found with `ether_tools_search`. The table is a start; each row gets its API route first.
+
+### Versions, removal and tools from products
+
+- **A version is part of the name a run sees only when two versions live at once.** A change that breaks the input or output schema is a new version; the old one stays for runs that started with it (a resumed run keeps its tool list) and goes after 30 days with no calls. Additive changes keep the version.
+- **Removal** marks a tool `retired`: it leaves new tool lists at once, old runs get a clear error, and the log keeps its name.
+- **Tools from products later.** A plugin (V2) or a product-owned agent registers its own rows at deploy: scoped to its own routes, capped in number, under the same check, log and search. A plugin tool can never wrap a route that the plugin does not own.
+
+### Outside MCP servers later
+
+A person's or a project's own connectors (an issue tracker, a docs tool, a design tool) plug into the same gateway: the gateway calls them, and their tools appear in `ether_tools_search` with a source tag, under the same scope, confirmation rules and log. Their secrets stay on the node, as model keys do; nothing of them goes into the sandbox. Each connector is set per person (for the Assistant) or per project (for its agents), never across.
+
 ## UI v1 (locked 2026-12-19)
 
 See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/first-run-failures-2026-12-19](../design/first-run-failures-2026-12-19/README.md).

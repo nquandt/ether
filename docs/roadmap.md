@@ -30,6 +30,23 @@ The personal setup must work smoothly before a team or work setup.
 5. **Optional tunnel helper:** `ether install --tunnel-token …` installs the tunnel connector next to the node as its own service. The tunnel, DNS and access rules stay in the provider.
 6. **Recall across projects** (decision 2026-12-20): a full-text index in each space file, `GET /search` and the search page, the Assistant's recall tools, and archive a project (read-only, never deleted). In review; see slice 11 in [v1-progress.md](v1-progress.md).
 
+## What the import showed (2026-12-20)
+
+We read the shapes of real agent sessions of one project in another tool, to design the import ([import.md](import.md)). They show what a project produces besides PRs, and what Ether lacks to hold it. Today a space has threads, messages, work items, runs, questions and answers, and the recall index; it has no files, notes or memory, and agents have three hand-written tools.
+
+| Feature | When | Why, and the cost |
+| --- | --- | --- |
+| **Import** (bundle, cleaner, Claude Code converter, `ether import`) | V1 | Small: a converter, a cleaner and an apply step over the existing API. It is the fastest way to give the Assistant real history. |
+| **First agent tools** (the registry, `sandbox/ether.ts`, the core set; `/gw` off the public origin) | V1 | The registry replaces hand-written tools before there are many. The core set wraps routes that exist. The listener move closes a real gap. See "Agent tools" in [decisions.md](decisions.md). |
+| **Plain artifacts in threads**: files (HTML pages, images, JSON) stored in the space, versions, a plain viewer (HTML in a sandboxed frame, images inline) | V1 | The sessions made many HTML pages and images; without a place for them, import loses the main output. Cost: object storage in the bucket per space, a files table, one viewer page. No editing. |
+| **The MCP endpoint per run token** | V2 | Only Pi runs in V1; the endpoint matters when a second harness comes. The registry makes it cheap then. |
+| **Notes and memory**: project notes, decisions as their own objects, memory files that agents read at start and write with a tool | V2 | Agents need a durable place for what they learned, beyond threads. Cost: two object kinds, the tools, rules for who writes what, and the UI. Import keeps notes as read-only files until then. |
+| **Richer artifacts**: diagrams rendered, design canvases (a board tool), comments on an artifact, a diff between versions | V2 | Useful for design work, but each kind is its own viewer. The plain viewer covers the first need. |
+| **Indexable types and search** over files and notes (and their text in recall), with filters by type | V2 | Recall indexes threads and items today. Files and notes join the same FTS5 index once they exist. Cost: text extraction for HTML and Markdown; no new index. |
+| **Outside MCP connectors** for a person or a project, through the gateway | V2 | Wanted for real work (trackers, docs, design tools), but each one brings secrets, scope and audit to get right. The gateway and the registry are the base; build them first. |
+| **Code search** in the indexed types (files of the project's repos) | V3 | A good code index is large work (many repos, branches, updates). Agents can search the clone in their sandbox meanwhile. |
+| **A code graph**: symbols and references, for agents and the Assistant | V3 | High value for large repos, high cost: parsers per language, updates on every push, storage. Not V1. Pick an existing indexer (an LSP index format or a tree-sitter graph) behind an adapter when the time comes. |
+
 ## After V1
 
 - **Event intake** for webhooks (see decisions): a Cloudflare Worker with a queue first, then an Azure Function with Service Bus. Polling slows down while the intake is healthy; catch-up stays.
