@@ -236,10 +236,12 @@ async fn resume_on_another_node(stop: StopKind) {
     let thread = t["thread"]["id"].as_str().unwrap().to_string();
     let path = format!("/s/{space}/threads/{thread}");
 
-    // 1. On node A the run reaches a saved step: the question.
+    // 1. On node A the run reaches a saved step: the question. The thread
+    // state is a later write than the run's (each is answered after its
+    // ship), so wait for both.
     let before = c
         .wait("question on node A", &path, |v| {
-            v["run"]["state"] == "needs_input"
+            v["run"]["state"] == "needs_input" && v["thread"]["state"] == "needs_you"
         })
         .await;
     let run = before["run"]["id"].as_str().unwrap().to_string();
