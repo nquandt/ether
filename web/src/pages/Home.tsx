@@ -6,10 +6,10 @@ import { plural, useIsPhone } from '../lib/format';
 import { showNudge } from '../lib/storage';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
-import { ErrorLine } from '../ui/bits';
+import { Dot, ErrorLine } from '../ui/bits';
 import { StartComposer } from '../ui/Composer';
 import { AgentForm, CopilotSignInButton, GitForm, kindName, ModelForm, ProjectForm } from '../ui/forms';
-import { Check, ChevRight, InboxIc } from '../ui/icons';
+import { Check, ChevRight } from '../ui/icons';
 import { ThreadRow } from '../ui/rows';
 import { PausedView } from './Paused';
 
@@ -24,7 +24,7 @@ export function Home() {
   const threads = useThreads();
   const projects = useProjects();
   const inbox = useInbox();
-  const waiting = needsYou(inbox.data).length;
+  const waiting = needsYou(inbox.data);
   const list = threads.data ?? [];
   const running = list.filter(isActive);
   const [all, setAll] = useState(false);
@@ -36,10 +36,15 @@ export function Home() {
 
   const lists = (
     <>
-      {waiting > 0 && (
-        <Link to="/inbox" className="banner warn" style={{ margin: phone ? '0 0 8px' : '0 0 12px', color: 'var(--foreground)' }}>
-          <InboxIc />
-          <span className="grow">{plural(waiting, 'thing')} in your inbox</span>
+      {waiting.length > 0 && (
+        // The Inbox in one line, as on the Start boards: the count, then the first question.
+        <Link to="/inbox" className="banner warn need-line" style={{ margin: phone ? '0 0 8px' : '0 0 12px' }}>
+          <Dot tone="warn" />
+          <b>{waiting.length} need you</b>
+          <span className="muted grow">
+            {waiting[0]!.title}
+            {waiting.length > 1 && ` and ${waiting.length - 1} more`}
+          </span>
           <ChevRight />
         </Link>
       )}
@@ -71,7 +76,10 @@ export function Home() {
     </>
   );
 
+  // StartPhone board: the title, the lists, and a one-line composer docked
+  // at the bottom, above the tab bar.
   if (phone) {
+    const setupFirst = checklist && setup.data;
     return (
       <>
         <PhoneTop />
@@ -79,16 +87,9 @@ export function Home() {
           <h1 className="c-title" style={{ padding: '4px 0 12px' }}>
             Threads
           </h1>
-          {checklist && setup.data ? (
-            <Checklist done={setup.data} />
-          ) : (
-            <>
-              <StartComposer placeholder="What should we work on?" />
-              <div style={{ height: 12 }} />
-              <div className="c-flush">{lists}</div>
-            </>
-          )}
+          {setupFirst ? <Checklist done={setup.data!} /> : <div className="c-flush">{lists}</div>}
         </div>
+        {!setupFirst && <StartComposer docked />}
       </>
     );
   }

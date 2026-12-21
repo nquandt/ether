@@ -845,7 +845,7 @@
         "tags": [
           "setup"
         ],
-        "summary": "Changes the signed-in person's own name or email.",
+        "summary": "Changes the signed-in person's own name, email or settings.",
         "operationId": "patch_me",
         "requestBody": {
           "content": {
@@ -3446,6 +3446,17 @@
               "null"
             ],
             "description": "Hide (or show again) the nudge to add cloud storage."
+          },
+          "theme": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Theme",
+                "description": "The theme of the web client: `system`, `light` or `dark`."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -4406,6 +4417,10 @@
           "storage_nudge_dismissed": {
             "type": "boolean",
             "description": "The person hid the nudge to add cloud storage."
+          },
+          "theme": {
+            "$ref": "#/components/schemas/Theme",
+            "description": "The person's theme for the web client: the system setting, light or dark."
           }
         }
       },
@@ -5127,6 +5142,15 @@
             "description": "The last ship error, if the last ship failed."
           }
         }
+      },
+      "Theme": {
+        "type": "string",
+        "description": "The theme of the web client, per person.",
+        "enum": [
+          "system",
+          "light",
+          "dark"
+        ]
       },
       "Thread": {
         "type": "object",

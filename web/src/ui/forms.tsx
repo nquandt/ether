@@ -6,6 +6,7 @@ import { keys, useAct, useAgents, useBackends, useGit, usePiLogins, useRepos } f
 import { useCtx } from '../shell/me';
 import { ErrorLine, Field, Seg } from './bits';
 import { Copy } from './icons';
+import { Picker } from './Picker';
 
 const kinds: { value: BackendKind; label: string }[] = [
   { value: 'anthropic', label: 'Anthropic' },
@@ -103,14 +104,16 @@ export function ModelForm({ onDone, scope = 'all' }: { onDone?: () => void; scop
       )}
       {kind === 'pi_login' && (
         <Field label="Pi provider" hint="A login that Pi holds on this node (pi auth login). For your own threads only, never for agents.">
-          <select className="inp" value={provider} onChange={(e) => setProvider(e.target.value)}>
-            {(logins.data ?? []).map((l) => (
-              <option key={l.provider} value={l.provider}>
-                {l.provider}
-                {l.ready ? '' : ' (not signed in on this node)'}
-              </option>
-            ))}
-          </select>
+          <Picker
+            label="Pi provider"
+            value={provider}
+            onChange={setProvider}
+            options={(logins.data ?? []).map((l) => ({
+              value: l.provider,
+              label: l.provider,
+              hint: l.ready ? undefined : 'not signed in on this node',
+            }))}
+          />
         </Field>
       )}
       {kind === 'openai_compatible' && (
@@ -436,13 +439,16 @@ export function ProjectForm({ onDone }: { onDone?: (p: Project) => void }) {
     >
       {conns.length > 1 && (
         <Field label="Connection">
-          <select className="inp" value={connId} onChange={(e) => setConn(e.target.value)}>
-            {conns.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.login} · {c.host === 'github' ? 'GitHub' : 'Azure DevOps'}
-              </option>
-            ))}
-          </select>
+          <Picker
+            label="Connection"
+            value={connId ?? ''}
+            onChange={setConn}
+            options={conns.map((c) => ({
+              value: c.id,
+              label: c.login,
+              hint: c.host === 'github' ? 'GitHub' : 'Azure DevOps',
+            }))}
+          />
         </Field>
       )}
       <Field label="Repository">
@@ -478,14 +484,15 @@ export function ProjectForm({ onDone }: { onDone?: (p: Project) => void }) {
       </div>
       {(team || (agents.data?.length ?? 0) > 0) && (
         <Field label="Acts as" hint={team ? 'In a team, a project acts as an agent.' : 'It acts as you unless you choose an agent.'}>
-          <select className="inp" value={agent} onChange={(e) => setAgent(e.target.value)}>
-            {!team && <option value="">You ({me.person.name})</option>}
-            {(agents.data ?? []).map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </select>
+          <Picker
+            label="Acts as"
+            value={agent}
+            onChange={setAgent}
+            options={[
+              ...(team ? [] : [{ value: '', label: `You (${me.person.name})` }]),
+              ...(agents.data ?? []).map((a) => ({ value: a.id, label: a.name, group: 'Agents' })),
+            ]}
+          />
         </Field>
       )}
       <ErrorLine error={add.error} />
@@ -554,22 +561,24 @@ export function AgentForm({ agent, projects, onDone }: { agent?: Agent; projects
       )}
       <div className="two">
         <Field label="Model backend">
-          <select className="inp" value={be?.id ?? ''} onChange={(e) => setBackend(e.target.value)}>
-            {usable.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </select>
+          <Picker
+            label="Model backend"
+            value={be?.id ?? ''}
+            onChange={setBackend}
+            options={usable.map((b) => ({ value: b.id, label: b.name }))}
+          />
         </Field>
         <Field label="Model">
-          <select className="inp" value={model || be?.default_model || ''} onChange={(e) => setModel(e.target.value)}>
-            {(be?.models ?? []).map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
+          <Picker
+            label="Model"
+            value={model || be?.default_model || ''}
+            onChange={setModel}
+            options={(be?.models ?? []).map((m) => ({
+              value: m,
+              label: m,
+              hint: m === be?.default_model ? 'default' : undefined,
+            }))}
+          />
         </Field>
       </div>
       <Field label="Budget per month ($)" hint="Ether warns at 80% and stops the agent at 100%.">

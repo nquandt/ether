@@ -394,7 +394,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Changes the signed-in person's own name or email. */
+        /** Changes the signed-in person's own name, email or settings. */
         patch: operations["patch_me"];
         trace?: never;
     };
@@ -1396,6 +1396,7 @@ export interface components {
             name?: string | null;
             /** @description Hide (or show again) the nudge to add cloud storage. */
             storage_nudge_dismissed?: boolean | null;
+            theme?: components["schemas"]["Theme"] | null;
         };
         Message: {
             author: components["schemas"]["AuthorKind"];
@@ -1687,6 +1688,8 @@ export interface components {
             space: string;
             /** @description The person hid the nudge to add cloud storage. */
             storage_nudge_dismissed?: boolean;
+            /** @description The person's theme for the web client: the system setting, light or dark. */
+            theme?: components["schemas"]["Theme"];
         };
         PiLogin: {
             provider: string;
@@ -1914,6 +1917,11 @@ export interface components {
             /** @description The last ship error, if the last ship failed. */
             ship_error?: string | null;
         };
+        /**
+         * @description The theme of the web client, per person.
+         * @enum {string}
+         */
+        Theme: "system" | "light" | "dark";
         Thread: {
             /** Format: int64 */
             created: number;

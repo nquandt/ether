@@ -49,7 +49,6 @@ export function plural(n: number, one: string, many = `${one}s`): string {
 }
 
 const phoneQuery = '(max-width: 760px)';
-const lightQuery = '(prefers-color-scheme: light)';
 
 const subscribeTo = (q: string) => (cb: () => void) => {
   const m = window.matchMedia(q);
@@ -57,12 +56,9 @@ const subscribeTo = (q: string) => (cb: () => void) => {
   return () => m.removeEventListener('change', cb);
 };
 const subscribe = subscribeTo(phoneQuery);
-const subscribeLight = subscribeTo(lightQuery);
 
-/** The theme class: the app follows the light or dark setting of the system. */
-export function useTheme(): 't-light' | 't-dark' {
-  return useSyncExternalStore(subscribeLight, () => (window.matchMedia(lightQuery).matches ? 't-light' : 't-dark'));
-}
+/** The theme class: the person's choice, or the light or dark setting of the device. */
+export { useTheme } from './theme';
 
 /** True on a narrow screen: the app shows its phone layout. */
 export function useIsPhone(): boolean {

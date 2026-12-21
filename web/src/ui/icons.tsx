@@ -167,3 +167,15 @@ export const StopIc = ({ size = 14 }: P) => (
     <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
   </svg>
 );
+/** Ask (the project, an agent): a four-point spark, as on the boards. */
+export const AskIc = ({ size }: P) => (
+  <Svg size={size}>
+    <path d="M12 3.5 13.8 9l5.7 1.2-5.7 1.6L12 17.5l-1.8-5.7L4.5 10.2 10.2 9z" />
+  </Svg>
+);
+/** Filter: three lines, each shorter. */
+export const FilterIc = ({ size }: P) => (
+  <Svg size={size}>
+    <path d="M4 6h16M7 12h10M10 18h4" />
+  </Svg>
+);

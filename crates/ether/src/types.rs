@@ -65,8 +65,22 @@ pub struct Person {
     /// The person hid the nudge to add cloud storage.
     #[serde(default)]
     pub storage_nudge_dismissed: bool,
+    /// The person's theme for the web client: the system setting, light or dark.
+    #[serde(default)]
+    pub theme: Theme,
 }
 obj!(Person, "person", sort: created);
+
+/// The theme of the web client, per person.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    /// Follow the light or dark setting of the device.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
 
 /// A sign-in session: one device of a person. The ID is the SHA-256 of the
 /// cookie value. A session renews on use (at most one write a day): it
