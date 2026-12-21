@@ -307,6 +307,13 @@ body {
   cursor: pointer;
   outline: none;
   max-width: 180px;
+  /* As wide as the chosen option, not the widest one. */
+  field-sizing: content;
+}
+/* The select has no ring of its own in a pill: the pill shows it. */
+.o .f-pill:has(select:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 .o .f-pill select option {
   background: var(--popover);
