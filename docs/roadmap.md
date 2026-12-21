@@ -28,6 +28,7 @@ The personal setup must work smoothly before a team or work setup.
 3. **A second node.** Move the owner's store to Azure Blob, add a second computer as a node, run the tunnel connector on both (replicas), and check that the phone still works when the first computer shuts down.
 4. **"Reach your Ether" guide** and an `ether doctor` check: localhost, LAN, Tailscale, a tunnel with an access proxy, dev tunnels. The check confirms that the base URL reaches this node and that something signs people in before it.
 5. **Optional tunnel helper:** `ether install --tunnel-token …` installs the tunnel connector next to the node as its own service. The tunnel, DNS and access rules stay in the provider.
+6. **Recall across projects** (decision 2026-12-20): a full-text index in each space file, `GET /search` and the search page, the Assistant's recall tools, and archive a project (read-only, never deleted). In review; see slice 11 in [v1-progress.md](v1-progress.md).
 
 ## After V1
 
@@ -35,6 +36,8 @@ The personal setup must work smoothly before a team or work setup.
 - A real OIDC provider check, and an Azure DevOps check on a real project.
 - Passkeys.
 - Code signing of release archives.
+- **End-of-thread summary** (recall, part 4): when a thread ends, a short summary (decisions, costs, plan) is written into the thread and indexed, so recall finds the gist first.
+- **A space file per project** (recall): today every project lives in the one team space file. When a project gets its own file, its index moves with it, and an archived project's file needs no leader: reads and search come from its last copy in the bucket.
 - The items in "Not in V1 yet" in [v1-progress.md](v1-progress.md).
 
 ## Maybe never

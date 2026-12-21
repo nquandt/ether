@@ -13,11 +13,12 @@ import {
   useWork,
 } from '../api/hooks';
 import { ago, initials, plural, useIsPhone } from '../lib/format';
+import { canArchive } from '../lib/search';
 import { threadStateText, workGroups, workLine } from '../lib/work';
 import { everyText, lateText, missedText, nextText } from '../lib/schedule';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
-import { Dot, Empty, ErrorLine, Field, Seg, useEscape } from '../ui/bits';
+import { Confirm, Dot, Empty, ErrorLine, Field, Group, Seg, useEscape } from '../ui/bits';
 import { StartComposer } from '../ui/Composer';
 import { ProjectForm } from '../ui/forms';
 import { AskIc, Close, External, FilterIc, Plus } from '../ui/icons';
@@ -29,7 +30,7 @@ import { AgentRow } from './Agents';
 export function WorkHome() {
   const projects = useProjects();
   const phone = useIsPhone();
-  const first = projects.data?.[0];
+  const first = projects.data?.find((p) => p.archived == null);
   if (first) return <Navigate to="/projects/$id/$tab" params={{ id: first.id, tab: 'work' }} search={{}} replace />;
   if (!projects.data) return <div className="f-col" />;
   return (
@@ -129,6 +130,11 @@ export function ProjectPage() {
         <h1 className="c-title" style={{ padding: '4px 16px 2px' }}>
           {p.name}
         </h1>
+        {p.archived != null && (
+          <p className="muted" style={{ padding: '0 16px 4px', fontSize: 14 }}>
+            Archived · read-only
+          </p>
+        )}
         <div className="ph-tabs">{tabs}</div>
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>{body}</div>
       </>
@@ -145,14 +151,20 @@ export function ProjectPage() {
         </span>
         {tabs}
         <span className="grow" />
-        <button className="f-btn" onClick={ask} title="Ask the project" aria-label="Ask the project">
-          <AskIc size={16} />
-          <span className="hd-label">Ask the project</span>
-        </button>
-        <button className="f-btn pri" onClick={newItem} title="New item" aria-label="New item">
-          <Plus size={16} />
-          <span className="hd-label">New item</span>
-        </button>
+        {p.archived != null ? (
+          <span className="st">Archived · read-only</span>
+        ) : (
+          <>
+            <button className="f-btn" onClick={ask} title="Ask the project" aria-label="Ask the project">
+              <AskIc size={16} />
+              <span className="hd-label">Ask the project</span>
+            </button>
+            <button className="f-btn pri" onClick={newItem} title="New item" aria-label="New item">
+              <Plus size={16} />
+              <span className="hd-label">New item</span>
+            </button>
+          </>
+        )}
       </div>
       <div style={{ flex: 1, minHeight: 0, display: 'flex', position: 'relative' }}>{body}</div>
     </div>
@@ -264,10 +276,12 @@ function ProjectThreads({ p }: { p: Project }) {
   return (
     <div className="scroll" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
       <div className="page" style={{ padding: phone ? '12px 16px' : '24px 24px', gap: 12 }}>
-        <StartComposer
-          project={p.id}
-          placeholder={search.ask ? `Ask about ${p.name}: the code, the work, the PRs` : `Start a thread in ${p.name}`}
-        />
+        {p.archived == null && (
+          <StartComposer
+            project={p.id}
+            placeholder={search.ask ? `Ask about ${p.name}: the code, the work, the PRs` : `Start a thread in ${p.name}`}
+          />
+        )}
         <div>
           {list.map((t) => (
             <ThreadRow key={t.id} t={t} projects={projects.data} phone={phone} />
@@ -415,7 +429,7 @@ function WorkBoard({ p }: { p: Project }) {
             </span>
           )}
           <span className="grow" />
-          {phone && (
+          {phone && p.archived == null && (
             <button className="f-btn pri" onClick={() => setAdding(true)} aria-label="New item">
               <Plus size={16} />
             </button>
@@ -479,10 +493,12 @@ function WorkBoard({ p }: { p: Project }) {
           )}
           {work.data && all.length === 0 && !adding && (
             <Empty title="No work items yet">
-              <button className="f-btn pri" onClick={() => setAdding(true)}>
-                <Plus />
-                New item
-              </button>
+              {p.archived == null && (
+                <button className="f-btn pri" onClick={() => setAdding(true)}>
+                  <Plus />
+                  New item
+                </button>
+              )}
             </Empty>
           )}
           {work.data && all.length > 0 && items.length === 0 && <Empty title="No items match the filter" />}
@@ -716,7 +732,50 @@ function ProjectSettings({ p }: { p: Project }) {
 
         <ScheduleList p={p} />
         <TriggerList p={p} />
+        {canArchive(p, { id: me.person.id, owner: me.person.owner }) && <ArchiveSection p={p} />}
       </div>
+    </div>
+  );
+}
+
+/** Archive: the project becomes read-only and leaves the main list; nothing is deleted. */
+function ArchiveSection({ p }: { p: Project }) {
+  const [asking, setAsking] = useState(false);
+  const archive = useAct(() => call(api.POST('/projects/{id}/archive', { params: { path: { id: p.id } } })));
+  const unarchive = useAct(() => call(api.POST('/projects/{id}/unarchive', { params: { path: { id: p.id } } })));
+  const archived = p.archived != null;
+  return (
+    <div className="form">
+      <Group
+        label={archived ? 'Archived' : 'Archive'}
+        hint={
+          archived
+            ? 'The project is read-only. Unarchive it to start threads and change work again.'
+            : 'The project becomes read-only and leaves the main list. Nothing is deleted: its threads stay, and search still finds them.'
+        }
+      >
+        <div className="acts">
+          {archived ? (
+            <button className="f-btn" disabled={unarchive.blocked} onClick={() => unarchive.mutate(undefined)}>
+              Unarchive
+            </button>
+          ) : (
+            <button className="f-btn" disabled={archive.blocked} onClick={() => setAsking(true)}>
+              Archive project
+            </button>
+          )}
+        </div>
+      </Group>
+      <Confirm
+        open={asking}
+        title={`Archive ${p.name}?`}
+        effect="It becomes read-only: no new threads, messages, work items or schedule runs until you unarchive it."
+        action="Archive"
+        busy={archive.blocked}
+        onConfirm={() => archive.mutate(undefined, { onSuccess: () => setAsking(false) })}
+        onCancel={() => setAsking(false)}
+      />
+      <ErrorLine error={archive.error ?? unarchive.error} />
     </div>
   );
 }

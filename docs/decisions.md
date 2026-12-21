@@ -1,6 +1,6 @@
 # Decisions and open questions
 
-This file lists the owner's decisions up to 2026-12-19. The architecture page gives the detail and the reasons. "Draft" means a proposal that the owner has not decided yet.
+This file lists the owner's decisions up to 2026-12-20. The architecture page gives the detail and the reasons. "Draft" means a proposal that the owner has not decided yet.
 
 ## Product
 
@@ -133,6 +133,18 @@ See "The CLI: client and node" in [install.md](install.md).
 - **Fallback**: a client command with no login uses the local socket when this user can read the node's `local.token` (a user-scope install, or an admin), as before.
 - Why: on a system install the data folder is admin-only, so a normal user could run no client command; signing in as a person also gives the CLI the same rights as that person in the web, not the machine's.
 - Behind Cloudflare Access, the CLI sends an Access service token from `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. Nothing more for proxies.
+
+## Recall across projects (2026-12-20)
+
+The goal (owner): the Assistant knows every project in progress and can go back in history. "A year later, what did we do for that house project, what did it cost, what did we decide to buy, what was the plan", also when the project is archived or old. Ether never loses this information.
+
+- **One SQLite file per space** (decided 2026-12-19). **Today that means two kinds of file**: the personal space of each person, and the one team space of the deployment, which holds **all** projects. A project has no file of its own yet: all projects share the team space file. "A space file per project" is an After-V1 item (see [roadmap.md](roadmap.md)). There is no central copy of data across spaces. A search fans out at read time over the spaces that the person can read **now**, so a person who leaves a project no longer finds it.
+- **1. A full-text index in each space file.** SQLite FTS5 over messages, decisions and answers, plans, work items and PR titles, with the time, the thread and the project. Triggers on the object table keep it in step with every write, so it is part of the space file and of its snapshots in the bucket. An existing space file gets the index when it opens (a migration that fills it from the data).
+- **2. A recall tool for the Assistant**, the agent of the personal space: it searches every space and project that the person can read, archived ones included, with filters for a date range, a project and a kind. It returns snippets with links (space, thread, message, date). The Assistant then reads the threads it needs and answers. The same search is a plain API, `GET /search?q=&from=&to=&space=&kind=`, and the web app has a simple search page behind the search icon of the sidebar.
+- **3. Archive a project**: read-only, never deleted. An archived project leaves the main project list (an "Archived" group); its threads, work items and search stay. Writes to it are refused with a clear error, and no run, schedule or trigger starts in it. Unarchive brings it back. Only the owner of the deployment or the person who made the project archives or unarchives it.
+- **4. After V1, document only:** at the end of a thread, a short summary (decisions, costs, next steps) written into the space, for better recall.
+
+How it maps to the code today (checked 2026-12-20): there is one file per space, the personal space of each person and the team space (`team_space` of the deployment). Every project lives in that one team space file; no project has its own file. So the search reads the person's own space and the team space, and in the team space only the projects that the person is a member of. After V1, when each project gets its own space file, the same index moves with it, and an archived project's space needs no leader: reads and search come from its last copy in the bucket.
 
 ## UI v1 (locked 2026-12-19)
 

@@ -35,8 +35,8 @@ const COOKIE: &str = "ether_session";
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct ApiError {
-    /// `refused`, `unavailable`, `not_found`, `unauthorized`, `forbidden` or
-    /// `too_many`.
+    /// `refused`, `unavailable`, `not_found`, `unauthorized`, `forbidden`,
+    /// `too_many` or `archived` (a write in an archived project).
     pub code: String,
     pub message: String,
 }
@@ -63,6 +63,30 @@ fn not_found(what: &str) -> Fail {
 
 fn forbidden(msg: impl Into<String>) -> Fail {
     Fail::new(StatusCode::FORBIDDEN, "forbidden", msg)
+}
+
+/// The answer to a write in an archived project.
+pub const ARCHIVED: &str =
+    "this project is archived, so it is read-only: unarchive it to change it";
+
+/// Refuses a write in an archived project (409, code `archived`).
+fn writable(pr: &Project) -> Result<(), Fail> {
+    if pr.archived.is_some() {
+        return Err(Fail::new(StatusCode::CONFLICT, "archived", ARCHIVED));
+    }
+    Ok(())
+}
+
+/// Refuses a write in a thread of an archived project.
+async fn writable_thread(app: &App, project: Option<&str>) -> Result<(), Fail> {
+    let Some(id) = project else {
+        return Ok(());
+    };
+    let t = team(app).await?;
+    if let Some(pr) = app.spaces.get::<Project>(&t, id).await? {
+        writable(&pr)?;
+    }
+    Ok(())
 }
 
 impl From<SpaceError> for Fail {
@@ -2049,6 +2073,7 @@ async fn add_project(State(app): S, Me(p): Me, Json(b): Json<NewProject>) -> R<P
         members: vec![p.id.clone()],
         next_item: 1,
         created: now_ms(),
+        archived: None,
     };
     app.spaces.put(&t, &project).await?;
     Ok(Json(project))
@@ -2061,6 +2086,10 @@ pub struct ProjectPatch {
     /// Acts as the signed-in owner (only while the project has one member).
     pub acts_as_owner: Option<bool>,
     pub add_member: Option<String>,
+    /// Removes a member. The owner of the deployment and the person who made
+    /// the project remove anyone; a member removes themselves. The last
+    /// member stays.
+    pub remove_member: Option<String>,
     pub default_branch: Option<String>,
 }
 
@@ -2078,6 +2107,7 @@ async fn patch_project(
         .get::<Project>(&t, &id)
         .await?
         .ok_or_else(|| not_found("project"))?;
+    writable(&pr)?;
     if let Some(n) = b.name {
         pr.name = n;
     }
@@ -2111,6 +2141,100 @@ async fn patch_project(
             pr.members.push(m);
         }
     }
+    if let Some(m) = b.remove_member {
+        if m != p.id && !admin_of(&p, &pr) {
+            return Err(forbidden(
+                "only the owner or the person who made the project removes other members",
+            ));
+        }
+        if !pr.members.contains(&m) {
+            return Err(not_found("member"));
+        }
+        if pr.members.len() == 1 {
+            return Err(bad("a project keeps at least one member"));
+        }
+        pr.members.retain(|x| *x != m);
+    }
+    app.spaces.put(&t, &pr).await?;
+    Ok(Json(pr))
+}
+
+/// The owner of the deployment, or the person who made the project.
+fn admin_of(p: &Person, pr: &Project) -> bool {
+    p.owner || pr.admin() == Some(p.id.as_str())
+}
+
+/// Archives a project: it becomes read-only and leaves the main project
+/// list. Nothing is deleted; its threads, work items and search stay. Only
+/// the owner of the deployment or the person who made the project archives
+/// it, and only while none of its threads works.
+#[utoipa::path(post, path = "/projects/{id}/archive", tag = "projects", params(("id" = String, Path)),
+    responses((status = 200, body = Project), (status = 403, body = ApiError), (status = 409, body = ApiError)))]
+async fn archive_project(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Project> {
+    let t = team(&app).await?;
+    let mut pr = app
+        .spaces
+        .get::<Project>(&t, &id)
+        .await?
+        .ok_or_else(|| not_found("project"))?;
+    if !admin_of(&p, &pr) {
+        return Err(forbidden(
+            "only the owner or the person who made the project archives it",
+        ));
+    }
+    if pr.archived.is_some() {
+        return Ok(Json(pr));
+    }
+    let q = Query::List {
+        kind: "thread".into(),
+        parent: None,
+        after: None,
+        limit: Some(10_000),
+        desc: true,
+    };
+    let working = app
+        .spaces
+        .list_q::<Thread>(&t, q)
+        .await?
+        .into_iter()
+        .filter(|th| {
+            th.project.as_deref() == Some(id.as_str())
+                && matches!(th.state, ThreadState::Running | ThreadState::NeedsYou)
+        })
+        .count();
+    if working > 0 {
+        let what = if working == 1 {
+            "1 thread still works".to_string()
+        } else {
+            format!("{working} threads still work")
+        };
+        return Err(Fail::new(
+            StatusCode::CONFLICT,
+            "refused",
+            format!("{what} in this project: stop it first, then archive"),
+        ));
+    }
+    pr.archived = Some(now_ms());
+    app.spaces.put(&t, &pr).await?;
+    Ok(Json(pr))
+}
+
+/// Unarchives a project: it is writable again and back in the main list.
+#[utoipa::path(post, path = "/projects/{id}/unarchive", tag = "projects", params(("id" = String, Path)),
+    responses((status = 200, body = Project), (status = 403, body = ApiError)))]
+async fn unarchive_project(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Project> {
+    let t = team(&app).await?;
+    let mut pr = app
+        .spaces
+        .get::<Project>(&t, &id)
+        .await?
+        .ok_or_else(|| not_found("project"))?;
+    if !admin_of(&p, &pr) {
+        return Err(forbidden(
+            "only the owner or the person who made the project unarchives it",
+        ));
+    }
+    pr.archived = None;
     app.spaces.put(&t, &pr).await?;
     Ok(Json(pr))
 }
@@ -2276,6 +2400,7 @@ async fn member_project(app: &App, p: &Person, id: &str) -> Result<(String, Proj
     if !pr.members.contains(&p.id) {
         return Err(forbidden("only a member of the project can change it"));
     }
+    writable(&pr)?;
     Ok((t, pr))
 }
 
@@ -2501,6 +2626,7 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
                 .get::<Project>(&t, id)
                 .await?
                 .ok_or_else(|| not_found("project"))?;
+            writable(&pr)?;
             (t.clone(), Some(pr))
         }
         _ => (p.space.clone(), None),
@@ -2611,6 +2737,9 @@ async fn post_message(
     Json(b): Json<NewMessage>,
 ) -> R<ThreadView> {
     let view = thread_view(&app, &p, &space, &id).await?;
+    if let Some(pr) = &view.project {
+        writable(pr)?;
+    }
     let text = b.text.trim();
     if text.is_empty() {
         return Err(bad("write a message"));
@@ -2720,6 +2849,7 @@ async fn set_auto_fix(
         .get::<Run>(&space, &id)
         .await?
         .ok_or_else(|| not_found("run"))?;
+    writable_thread(&app, run.project.as_deref()).await?;
     let Some(pr) = run.pr.as_mut() else {
         return Err(bad("the run has no PR yet"));
     };
@@ -2728,6 +2858,66 @@ async fn set_auto_fix(
         .patch::<Run>(&space, &id, json!({"pr": run.pr}))
         .await?;
     Ok(Json(run))
+}
+
+// ---- Search ----
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct SearchParams {
+    /// The words to find: every word must match (a word or its start).
+    pub q: String,
+    /// From this day (`YYYY-MM-DD`, UTC) or time (ms), included.
+    pub from: Option<String>,
+    /// Up to this day (`YYYY-MM-DD`, the whole day included) or time (ms).
+    pub to: Option<String>,
+    /// One space: your own space, the team space, or a project ID.
+    pub space: Option<String>,
+    /// Kinds, split by commas: `message`, `thread`, `decision`, `plan`,
+    /// `work_item`, `pr`.
+    pub kind: Option<String>,
+    /// At most this many hits (default 20, at most 50).
+    pub limit: Option<usize>,
+}
+
+impl SearchParams {
+    pub fn filter(&self) -> Result<crate::recall::Filter, String> {
+        Ok(crate::recall::Filter {
+            q: self.q.clone(),
+            from: match &self.from {
+                Some(v) if !v.trim().is_empty() => Some(crate::recall::parse_time(v, false)?),
+                _ => None,
+            },
+            to: match &self.to {
+                Some(v) if !v.trim().is_empty() => Some(crate::recall::parse_time(v, true)?),
+                _ => None,
+            },
+            space: self.space.clone(),
+            kinds: crate::recall::parse_kinds(self.kind.as_deref().unwrap_or_default())?,
+            limit: self.limit,
+        })
+    }
+}
+
+impl From<crate::recall::RecallError> for Fail {
+    fn from(e: crate::recall::RecallError) -> Self {
+        match e {
+            crate::recall::RecallError::Bad(w) => bad(w),
+            crate::recall::RecallError::Forbidden(w) => forbidden(w),
+            crate::recall::RecallError::Space(e) => e.into(),
+        }
+    }
+}
+
+/// Searches every space that you can read now: your own space and the
+/// projects that you are a member of, archived ones included. Each hit links
+/// to its thread.
+#[utoipa::path(get, path = "/search", tag = "search", params(SearchParams),
+    responses((status = 200, body = crate::recall::SearchResult), (status = 400, body = ApiError),
+        (status = 403, body = ApiError)))]
+async fn search(State(app): S, Me(p): Me, Q(q): Q<SearchParams>) -> R<crate::recall::SearchResult> {
+    let f = q.filter().map_err(bad)?;
+    Ok(Json(crate::recall::search(&app, &p, &f).await?))
 }
 
 // ---- Work ----
@@ -2769,6 +2959,7 @@ async fn add_work(State(app): S, Me(p): Me, Json(b): Json<NewWorkItem>) -> R<Wor
         .get::<Project>(&t, &b.project)
         .await?
         .ok_or_else(|| not_found("project"))?;
+    writable(&pr)?;
     let n = pr.next_item;
     pr.next_item += 1;
     app.spaces.put(&t, &pr).await?;
@@ -2854,6 +3045,7 @@ async fn start_work(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Threa
         .get::<WorkItem>(&t, &id)
         .await?
         .ok_or_else(|| not_found("work item"))?;
+    writable_thread(&app, Some(&item.project)).await?;
     let (_, thread) = start_item(&app, &p, &t, item).await?;
     Ok(Json(thread_view(&app, &p, &t, &thread).await?))
 }
@@ -2879,6 +3071,7 @@ async fn patch_work(
         .get::<WorkItem>(&t, &id)
         .await?
         .ok_or_else(|| not_found("work item"))?;
+    writable_thread(&app, Some(&item.project)).await?;
     if let Some(x) = b.title {
         item.title = x;
     }
@@ -3346,6 +3539,9 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(git_repos))
         .routes(routes!(projects, add_project))
         .routes(routes!(patch_project))
+        .routes(routes!(archive_project))
+        .routes(routes!(unarchive_project))
+        .routes(routes!(search))
         .routes(routes!(agents, add_agent))
         .routes(routes!(patch_agent))
         .routes(routes!(agent_runs))

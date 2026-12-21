@@ -16,6 +16,7 @@ pub mod local;
 pub mod model;
 pub mod node;
 pub mod oidc;
+pub mod recall;
 pub mod release;
 pub mod runner;
 pub mod service;

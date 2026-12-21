@@ -136,7 +136,13 @@ export function ThreadPage() {
         <div className="scroll" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
           <Conversation v={v} detail={detail} setDetail={setDetail} openDiff={() => setPane('diff')} />
         </div>
-        <ThreadComposer v={v} />
+        {v.project?.archived != null ? (
+          <p className="muted" style={{ textAlign: 'center', padding: '10px 24px 18px', fontSize: 14 }}>
+            {v.project.name} is archived: this thread is read-only.
+          </p>
+        ) : (
+          <ThreadComposer v={v} />
+        )}
       </div>
       {pane === 'diff' && run && <DiffPane space={space} run={run} close={() => setPane(null)} />}
       {pane === 'details' && <DetailsPane v={v} close={() => setPane(null)} phone={phone} />}

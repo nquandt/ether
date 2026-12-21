@@ -6,7 +6,8 @@ import { needsYou, useAgents, useInbox, useNodes, useProjects, useThreads } from
 import { initials, letter, useTheme } from '../lib/format';
 import { banner, copyTime, useReach } from '../lib/reach';
 import { PairBanners } from '../ui/pairing';
-import { AgentIc, Gear, InboxIc, NodeIc, Plus, ThreadsIc, WorkIc } from '../ui/icons';
+import { AgentIc, Gear, InboxIc, NodeIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
+import { splitArchived } from '../lib/search';
 import { spaceName, useCtx } from './me';
 
 function useCounts() {
@@ -41,6 +42,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
   const path = loc.pathname;
   const navigate = useNavigate();
   const projects = useProjects();
+  const split = splitArchived(projects.data);
   const counts = useCounts();
 
   const on = (test: boolean) => (test ? ' on' : '');
@@ -54,6 +56,15 @@ export function DesktopShell({ children }: { children: ReactNode }) {
         <div className="f-brand">
           <span className="f-mark">e</span>
           <span style={{ flex: 1 }}>{me.deployment.name}</span>
+          <Link
+            to="/search"
+            search={{}}
+            aria-label="Search"
+            title="Search"
+            style={{ color: path === '/search' ? 'var(--foreground)' : 'var(--faint)', display: 'inline-flex' }}
+          >
+            <Search />
+          </Link>
         </div>
         <a
           className="f-new"
@@ -85,7 +96,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
           <span className="l">{letter(me.person.name)}</span>
           <span className="n">{spaceName(me.person.name)}</span>
         </Link>
-        {(projects.data ?? []).map((p) => (
+        {split.active.map((p) => (
           <Link
             key={p.id}
             to="/projects/$id/$tab"
@@ -98,6 +109,11 @@ export function DesktopShell({ children }: { children: ReactNode }) {
             <span className="n">{p.name}</span>
           </Link>
         ))}
+        {split.archived.length > 0 && (
+          <Link to="/archived" className={'f-proj' + on(path === '/archived')} title="Archived projects">
+            <span className="n faint">Archived · {split.archived.length}</span>
+          </Link>
+        )}
         <span style={{ flex: 1 }} />
         <Link to="/agents" className={'f-nav' + on(path.startsWith('/agents'))}>
           <AgentIc />
@@ -325,6 +341,9 @@ export function PhoneTop({ children }: { children?: ReactNode }) {
       </button>
       <span className="grow" />
       {children}
+      <Link to="/search" search={{}} className="c-ic" aria-label="Search">
+        <Search size={22} />
+      </Link>
     </div>
   );
 }

@@ -164,6 +164,18 @@ pub enum Query {
     },
     /// The last sequence number of the space: it changes at each write.
     Seq,
+    /// A full-text search of the space's recall index (see
+    /// [`crate::recall`]). `expr` is an FTS5 query from
+    /// [`crate::recall::match_expr`]. `projects` keeps only rows of these
+    /// projects; `kinds` only these kinds.
+    Search {
+        expr: String,
+        from: Option<u64>,
+        to: Option<u64>,
+        kinds: Option<Vec<String>>,
+        projects: Option<Vec<String>>,
+        limit: i64,
+    },
 }
 
 pub struct Model;
@@ -184,7 +196,12 @@ impl ether_store::Machine for Model {
             );
             CREATE INDEX obj_list ON obj (kind, parent, sort);
             CREATE INDEX obj_kind ON obj (kind, sort);",
-        )
+        )?;
+        crate::recall::migrate(conn)
+    }
+
+    fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+        crate::recall::migrate(conn)
     }
 
     fn apply(tx: &Transaction<'_>, cmd: &Cmd) -> Result<Out, String> {
@@ -498,6 +515,22 @@ fn fenced(tx: &Connection, id: &str, epoch: u64) -> Result<Value, Refuse> {
 pub fn query(conn: &Connection, q: &Query, seq: u64) -> Result<Value, String> {
     let r: rusqlite::Result<Value> = (|| match q {
         Query::Seq => Ok(Value::from(seq)),
+        Query::Search {
+            expr,
+            from,
+            to,
+            kinds,
+            projects,
+            limit,
+        } => crate::recall::query(
+            conn,
+            expr,
+            *from,
+            *to,
+            kinds.as_deref(),
+            projects.as_deref(),
+            (*limit).clamp(1, 200),
+        ),
         Query::Get { kind, id } => Ok(get_raw(conn, kind, id)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.0.into()))?
             .unwrap_or(Value::Null)),
