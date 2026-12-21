@@ -384,6 +384,7 @@ async fn admit(
         email: email.filter(|e| !e.trim().is_empty()),
         owner: first,
         created: now_ms(),
+        storage_nudge_dismissed: false,
     };
     app.spaces.put(DEPLOYMENT, &person).await?;
     if first {
@@ -452,6 +453,8 @@ pub struct MePatch {
     pub name: Option<String>,
     /// An empty string removes the email.
     pub email: Option<String>,
+    /// Hide (or show again) the nudge to add cloud storage.
+    pub storage_nudge_dismissed: Option<bool>,
 }
 
 /// Changes the signed-in person's own name or email.
@@ -468,6 +471,9 @@ async fn patch_me(State(app): S, Me(mut p): Me, Json(b): Json<MePatch>) -> R<Per
     if let Some(e) = b.email {
         let e = e.trim();
         p.email = (!e.is_empty()).then(|| e.to_string());
+    }
+    if let Some(d) = b.storage_nudge_dismissed {
+        p.storage_nudge_dismissed = d;
     }
     app.spaces.put(DEPLOYMENT, &p).await?;
     Ok(Json(p))
@@ -2956,6 +2962,51 @@ async fn answer_inbox(
     Ok(Json(item))
 }
 
+// ---- Storage ----
+
+/// Where the data of the deployment lives (owner only). Never with a secret.
+#[utoipa::path(get, path = "/deployment/storage", tag = "setup",
+    responses((status = 200, body = crate::storage::StorageInfo), (status = 403, body = ApiError)))]
+async fn storage_info(State(app): S, Me(p): Me) -> R<crate::storage::StorageInfo> {
+    if !p.owner {
+        return Err(forbidden("only an owner can see the storage"));
+    }
+    Ok(Json(crate::storage::info(&app).await))
+}
+
+/// Tests a storage location and its credential: write, conditional write,
+/// list, read, delete and a lease, under a temporary prefix. The answer says
+/// what failed; the credential is not kept.
+#[utoipa::path(post, path = "/deployment/storage/test", tag = "setup",
+    request_body = crate::storage::Candidate,
+    responses((status = 200, body = crate::storage::CheckReport), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
+async fn storage_test(
+    Me(p): Me,
+    Json(c): Json<crate::storage::Candidate>,
+) -> R<crate::storage::CheckReport> {
+    if !p.owner {
+        return Err(forbidden("only an owner can test storage"));
+    }
+    Ok(Json(crate::storage::test(&c).await.map_err(bad)?))
+}
+
+/// Starts moving the store (the bucket and the referee) to a new location.
+/// Poll `GET /deployment/storage` for its state; a failed move leaves the
+/// old store in use.
+#[utoipa::path(post, path = "/deployment/storage/move", tag = "setup",
+    request_body = crate::storage::Candidate,
+    responses((status = 200, body = crate::storage::MoveState), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
+async fn storage_move(
+    State(app): S,
+    Me(p): Me,
+    Json(c): Json<crate::storage::Candidate>,
+) -> R<crate::storage::MoveState> {
+    if !p.owner {
+        return Err(forbidden("only an owner can move the storage"));
+    }
+    Ok(Json(app.storage.start(&c).map_err(bad)?))
+}
+
 // ---- Nodes ----
 
 #[derive(Serialize, ToSchema)]
@@ -3312,6 +3363,9 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(updates))
         .routes(routes!(check_updates))
         .routes(routes!(apply_update))
+        .routes(routes!(storage_info))
+        .routes(routes!(storage_test))
+        .routes(routes!(storage_move))
         .routes(routes!(events))
         .split_for_parts()
 }

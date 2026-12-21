@@ -142,6 +142,15 @@ enum Cmd {
     },
     /// Show the state of the running node.
     Status,
+    /// Where the data lives: show it, test a cloud location, move the store
+    /// there. The credential comes from the environment, never from the
+    /// arguments: `ETHER_AZURE_SAS` or `ETHER_AZURE_ACCOUNT_KEY` for Azure
+    /// Blob, `ETHER_S3_ACCESS_KEY_ID` and `ETHER_S3_SECRET_ACCESS_KEY` for R2
+    /// and S3.
+    Storage {
+        #[command(subcommand)]
+        cmd: StorageCmd,
+    },
     /// Print a join ticket for the running node.
     Ticket,
     /// Join the mesh through the member node at a ticket's address.
@@ -197,6 +206,29 @@ enum Cmd {
         dir: PathBuf,
         #[command(subcommand)]
         cmd: OwnerCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum StorageCmd {
+    /// Where the store is, whether it is in sync, and the last move.
+    Show,
+    /// Test a location: write, conditional write, list, read, delete and a
+    /// lease, under a temporary prefix.
+    Test {
+        /// `azure+https://<account>.blob.core.windows.net/<container>[/<prefix>]`,
+        /// `s3+https://<endpoint>/<bucket>[/<prefix>][?region=<region>]` or a
+        /// folder.
+        location: String,
+    },
+    /// Move the store (the bucket and the referee) to a location: test it,
+    /// pause writes, copy everything, switch, resume. A failed move leaves
+    /// the old store in use.
+    Move {
+        location: String,
+        /// Start the move and return; `ether storage show` shows its state.
+        #[arg(long)]
+        no_wait: bool,
     },
 }
 
@@ -509,6 +541,7 @@ async fn run_cli(cli: Cli) -> Res {
             }
             other => answer(other),
         },
+        Cmd::Storage { cmd } => storage(&data, cmd).await,
         Cmd::Ticket => answer(call(&data, LocalRequest::Ticket).await?),
         Cmd::Join { ticket } => answer(call(&data, LocalRequest::Join(ticket)).await?),
         Cmd::Remove { entry } => answer(call(&data, LocalRequest::Remove(entry)).await?),
@@ -583,9 +616,152 @@ fn answer(resp: LocalResponse) -> Res {
                 "A device where you are signed in can also approve a new one: open Ether on the new device."
             );
         }
+        LocalResponse::Storage(s) => print_storage(&s),
+        LocalResponse::StorageTest(r) => {
+            println!("{} ({})", r.location, r.kind);
+            for p in &r.passed {
+                println!("  ok: {p}");
+            }
+            for n in &r.notes {
+                println!("  note: {n}");
+            }
+            match r.error {
+                None => println!("The location works for Ether."),
+                Some(e) => return Err(e.into()),
+            }
+        }
+        LocalResponse::StorageMove(m) => {
+            println!("moving to {}: {}", m.to.unwrap_or_default(), m.step)
+        }
         LocalResponse::Error(e) => return Err(e.into()),
     }
     Ok(())
+}
+
+fn print_storage(s: &ether::storage::StorageInfo) {
+    println!("store: {} ({})", s.location, s.kind);
+    if s.referee != s.location {
+        println!("referee: {} ({})", s.referee, s.referee_kind);
+    }
+    if s.only_here {
+        println!(
+            "Your data is only on this computer. Add cloud storage: ether storage move <location>"
+        );
+    }
+    println!("nodes in the mesh: {}", s.nodes);
+    match (&s.ship_error, s.in_sync) {
+        (Some(e), _) => println!("last ship failed: {e}"),
+        (None, true) => println!("in sync"),
+        (None, false) => println!("writes waiting to ship"),
+    }
+    let m = &s.moving;
+    if m.state != "idle" {
+        println!(
+            "move to {}: {} ({}; {} of {} objects)",
+            m.to.clone().unwrap_or_default(),
+            m.state,
+            m.step,
+            m.copied,
+            m.total
+        );
+        if let Some(e) = &m.error {
+            println!("  error: {e}");
+            println!("  the old store is still in use");
+        }
+        for w in &m.warnings {
+            println!("  warning: {w}");
+        }
+    }
+}
+
+/// A location from the command line, with its credential from the
+/// environment.
+fn candidate(location: String) -> Res<ether::storage::Candidate> {
+    use ether::storage::{Candidate, Credential};
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let loc: Location = location.parse()?;
+    let credential = match loc {
+        Location::Folder(_) => None,
+        Location::Azure(_) => match (env("ETHER_AZURE_SAS"), env("ETHER_AZURE_ACCOUNT_KEY")) {
+            (Some(sas), _) => Some(Credential::AzureSas { sas }),
+            (None, Some(account_key)) => Some(Credential::AzureKey { account_key }),
+            (None, None) => None,
+        },
+        Location::S3(_) => match (
+            env("ETHER_S3_ACCESS_KEY_ID"),
+            env("ETHER_S3_SECRET_ACCESS_KEY"),
+        ) {
+            (Some(access_key_id), Some(secret_access_key)) => Some(Credential::S3 {
+                access_key_id,
+                secret_access_key,
+            }),
+            _ => None,
+        },
+    };
+    let location = match loc {
+        Location::Folder(p) => std::path::absolute(p)?.display().to_string(),
+        other => other.to_string(),
+    };
+    Ok(Candidate {
+        location,
+        credential,
+    })
+}
+
+async fn storage(data: &Path, cmd: StorageCmd) -> Res {
+    match cmd {
+        StorageCmd::Show => answer(call(data, LocalRequest::StorageShow).await?),
+        StorageCmd::Test { location } => {
+            answer(call(data, LocalRequest::StorageTest(candidate(location)?)).await?)
+        }
+        StorageCmd::Move { location, no_wait } => {
+            answer(call(data, LocalRequest::StorageMove(candidate(location)?)).await?)?;
+            if no_wait {
+                return Ok(());
+            }
+            let mut last = String::new();
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                let LocalResponse::Storage(s) = call(data, LocalRequest::StorageShow).await? else {
+                    return Err("unexpected answer".into());
+                };
+                let m = &s.moving;
+                if m.step != last {
+                    println!("{} ({} of {} objects)", m.step, m.copied, m.total);
+                    last = m.step.clone();
+                }
+                if m.state != "running" {
+                    for w in &m.warnings {
+                        println!("warning: {w}");
+                    }
+                    return match &m.error {
+                        None => {
+                            println!("Done: the store is at {}", s.location);
+                            Ok(())
+                        }
+                        Some(e) => Err(format!("{e}; the old store is still in use").into()),
+                    };
+                }
+            }
+        }
+    }
+}
+
+/// Keeps the credential of a cloud referee (from its URL or the environment)
+/// in `storage.key`, so the config holds no secret and the node finds it
+/// when a service manager starts it without that environment.
+fn keep_credential(data: &Path, referee: Location) -> Res<Location> {
+    let keys = ether::storage::Keys::from_env(&referee);
+    let bare: Location = keys.location.parse()?;
+    if !keys.env.is_empty() {
+        fs::create_dir_all(data)?;
+        ether::storage::save_keys(data, &keys)?;
+        println!(
+            "Kept the storage credential in {}",
+            data.join(ether::storage::KEY_FILE).display()
+        );
+    }
+    Ok(bare)
 }
 
 /// Waits for Ctrl+C, or for SIGTERM from systemd or launchd.
@@ -640,6 +816,7 @@ fn setup(
         Net::Public => NetworkKind::Public,
         Net::Direct => NetworkKind::Direct,
     };
+    let referee = keep_credential(data, referee)?;
     let mut cfg = NodeConfig::new(referee, spaces, network);
     cfg.bucket = bucket;
     cfg.save(data)?;
@@ -718,7 +895,7 @@ async fn up(
     }
     if referee.is_some() || bucket.is_some() {
         if let Some(r) = referee {
-            cfg.referee = r;
+            cfg.referee = keep_credential(data, r)?;
         }
         if bucket.is_some() {
             cfg.bucket = bucket;

@@ -19,6 +19,7 @@ pub mod release;
 pub mod runner;
 pub mod service;
 pub mod spaces;
+pub mod storage;
 pub mod triggers;
 pub mod types;
 pub mod update;

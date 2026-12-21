@@ -23,6 +23,9 @@ ether install --scope user|system [--base-url URL] [--http ADDR] [--account virt
               [--msb DIR] [--from-user [DIR]] [--member MEMBERSHIP] [--print]
 ether uninstall --scope user|system [--purge] [--print]
 ether doctor [--scope user|system]
+ether storage show
+ether storage test <location>
+ether storage move <location> [--no-wait]
 ```
 
 - `--print` shows every change (files with their text, commands, access lists) and changes nothing. Use it first.
@@ -32,6 +35,8 @@ ether doctor [--scope user|system]
 - `--member` saves a membership from `ether owner sign` (a node of an existing deployment).
 - `ether uninstall` removes the start of the node (and in the system scope the program folder). The data folder stays unless `--purge`.
 - `ether doctor` shows which scopes are installed, the data folder, whether a node runs, the `msb` in use, whether `msb doctor` passes, whether the sandbox image is there, Docker, and on Linux KVM access. It ends with what is missing and the command that fixes it.
+- `ether storage show` says where the data of the deployment lives (over the local socket of the running node). With a folder it says that the data is only on this computer.
+- `ether storage test <location>` tests a cloud location and `ether storage move <location>` moves the store there (see "Cloud storage" in [v1-progress.md](v1-progress.md)). The credential comes from the environment, never from the command line: `ETHER_AZURE_SAS` or `ETHER_AZURE_ACCOUNT_KEY` for Azure Blob, `ETHER_S3_ACCESS_KEY_ID` and `ETHER_S3_SECRET_ACCESS_KEY` for R2 and S3. The node keeps it in `storage.key` in its data folder. Locations: `azure+https://<account>.blob.core.windows.net/<container>[/<prefix>]`, `s3+https://<account id>.r2.cloudflarestorage.com/<bucket>?region=auto`, `s3+https://<endpoint>/<bucket>?region=<region>`. Stop the other nodes first; afterwards set them up with `ether setup --referee <location>` and the same environment.
 - `ether service install` and `ether service uninstall` still work: the system scope on Windows, the user scope on Linux and macOS.
 
 Only one node runs on a data folder: the node holds a lock on `node.lock` in it.

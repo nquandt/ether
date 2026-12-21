@@ -1,7 +1,7 @@
 //! A running node: the mesh, one leader lease per configured space, and the
 //! local socket.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ether_bucket::Bucket;
-use ether_lease::{Elector, ElectorConfig, Role, SystemClock};
+use ether_lease::{Cond, Elector, ElectorConfig, LeaseRecord, ObjectStore, Role, SystemClock};
 use ether_mesh::{Mesh, MeshConfig, Network, Ticket};
 use ether_trust::{Membership, Removal, Wall};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -34,7 +34,9 @@ struct Inner {
     app: Arc<App>,
     leased: Mutex<BTreeSet<String>>,
     leases: Mutex<Vec<JoinHandle<()>>>,
-    referee: Bucket,
+    /// Ends the lease task of a space for good, for a move of the store.
+    retire: Mutex<BTreeMap<String, mpsc::UnboundedSender<Retire>>>,
+    referee: Mutex<Bucket>,
     elector: ElectorConfig,
     stopped: watch::Receiver<bool>,
 }
@@ -87,8 +89,8 @@ impl Node {
             )
             .into());
         }
-        let bucket = cfg.bucket().open()?;
-        let referee = cfg.referee.open()?;
+        let bucket = crate::storage::open(dir, cfg.bucket())?;
+        let referee = crate::storage::open(dir, &cfg.referee)?;
         let spaces = Spaces::new(mesh.clone(), bucket, dir.join("spaces"));
         mesh.set_app(Arc::new(Forwarded(spaces.clone())));
 
@@ -126,6 +128,7 @@ impl Node {
                 cfg.update_seed.clone(),
                 crate::app::now_ms(),
             ),
+            storage: crate::storage::Ctl::new(cfg.referee.clone(), cfg.bucket().clone()),
         });
 
         let inner = Arc::new(Inner {
@@ -134,7 +137,8 @@ impl Node {
             app: app.clone(),
             leased: Mutex::new(BTreeSet::new()),
             leases: Mutex::new(Vec::new()),
-            referee,
+            retire: Mutex::new(BTreeMap::new()),
+            referee: Mutex::new(referee),
             elector: ElectorConfig {
                 ttl: Duration::from_millis(cfg.space_lease_ms),
                 grace: Duration::from_millis(cfg.space_lease_ms / 5),
@@ -191,6 +195,20 @@ impl Node {
                                 }
                             }
                         }
+                        _ = stopped.changed() => return,
+                    }
+                }
+            }));
+        }
+        // Moves of the store, one at a time.
+        {
+            let (tx, mut jobs) = mpsc::unbounded_channel();
+            app.storage.on_job(tx);
+            let (inner, mut stopped) = (inner.clone(), stopped.clone());
+            tasks.push(tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        Some(job) = jobs.recv() => inner.move_store(job).await,
                         _ = stopped.changed() => return,
                     }
                 }
@@ -450,7 +468,7 @@ impl Inner {
         if !self.leased.lock().expect("lock").insert(space.clone()) {
             return Ok(());
         }
-        let store = self.referee.clone();
+        let store = self.referee.lock().expect("lock").clone();
         let ecfg = self.elector.clone();
         let every = ecfg.ttl / 3;
         let key = format!("spaces/{space}/lease");
@@ -459,6 +477,15 @@ impl Inner {
         let first = elector.tick().await?;
         self.spaces.set_role(&space, first).await;
         let (spaces, mut stopped) = (self.spaces.clone(), self.stopped.clone());
+        let (retire_tx, mut retire) = mpsc::unbounded_channel::<Retire>();
+        self.retire
+            .lock()
+            .expect("lock")
+            .insert(space.clone(), retire_tx);
+        let mut told = elector.moved_to().is_some();
+        if let Some(to) = elector.moved_to() {
+            eprintln!("{space}: {}", moved_note(to));
+        }
         let task = tokio::spawn(async move {
             let mut timer = tokio::time::interval(every);
             timer.tick().await;
@@ -469,6 +496,16 @@ impl Inner {
                             Ok(role) => spaces.set_role(&space, role).await,
                             Err(e) => eprintln!("{space}: referee error: {e}"),
                         }
+                        if let (Some(to), false) = (elector.moved_to(), told) {
+                            eprintln!("{space}: {}", moved_note(to));
+                            told = true;
+                        }
+                    }
+                    Some((to, reply)) = retire.recv() => {
+                        // The store moved: end this lease for good. The
+                        // move has shipped everything already.
+                        let _ = reply.send(elector.retire(&to).await.map_err(|e| e.to_string()));
+                        return;
                     }
                     _ = stopped.changed() => {
                         // Ship the last writes before another node takes over.
@@ -482,6 +519,198 @@ impl Inner {
             }
         });
         self.leases.lock().expect("lock").push(task);
+        Ok(())
+    }
+
+    /// Moves the store (the bucket and the referee) to `job.to`. See
+    /// [`Inner::try_move`]; this keeps the state for polling.
+    async fn move_store(self: &Arc<Self>, job: crate::storage::Job) {
+        let res = self.try_move(job).await;
+        self.app.storage.update(|s| {
+            s.finished = Some(crate::app::now_ms());
+            match res {
+                Ok(()) => {
+                    s.state = "done".into();
+                    s.step = "the store is in its new place".into();
+                }
+                Err(e) => {
+                    s.state = "failed".into();
+                    s.error = Some(e);
+                }
+            }
+        });
+    }
+
+    /// The move. Until the config is switched, a failure leaves the old
+    /// store in use, as it was. One leader at a time throughout:
+    ///
+    /// 1. The new location passes the connection test and has no store yet;
+    ///    no other node is online, and this node leads every lease that is
+    ///    not released.
+    /// 2. Writes pause (the gate): the led spaces snapshot to the old bucket.
+    /// 3. Every object of the old referee and bucket is copied to the new
+    ///    location and read back.
+    /// 4. The credential (`storage.key`) and then `config.json` switch.
+    /// 5. Each lease on the old referee is retired by its leader with a
+    ///    conditional write ([`Elector::retire`]): no node takes it again,
+    ///    so the old store never gets a second leader.
+    /// 6. The node leases the spaces on the new referee: the copied records
+    ///    name this node, so it takes them at once with a higher epoch and
+    ///    restores each space from the copied snapshot. Writes resume.
+    async fn try_move(self: &Arc<Self>, job: crate::storage::Job) -> Result<(), String> {
+        use crate::storage;
+        let step = |s: &str| {
+            let s = s.to_string();
+            self.app.storage.update(move |m| m.step = s);
+        };
+        let (old_referee_loc, old_bucket_loc) = self.app.storage.locations();
+        if job.to.public() == old_bucket_loc.public() && job.to.public() == old_referee_loc.public()
+        {
+            return Err("the store is there already".into());
+        }
+        let new = job.keys.open(&job.to).map_err(|e| e.to_string())?;
+        let mut passed = Vec::new();
+        let mut notes = Vec::new();
+        let sas = job.keys.env.contains_key("ETHER_AZURE_SAS");
+        storage::check(&new, sas, &mut passed, &mut notes)
+            .await
+            .map_err(|e| format!("the new location failed the test: {e}"))?;
+        if !new
+            .list("spaces/")
+            .await
+            .map_err(|e| e.to_string())?
+            .is_empty()
+        {
+            return Err(
+                "the new location holds an Ether store already: pick an empty container or a new prefix"
+                    .into(),
+            );
+        }
+        step("checking the other nodes");
+        for p in self.mesh.peers() {
+            if self.mesh.ping(p.id).await.is_ok() {
+                return Err(format!(
+                    "{} is online: stop the other nodes first, move, then set them up with the new location",
+                    p.name
+                ));
+            }
+        }
+        let referee = self.referee.lock().expect("lock").clone();
+        let me = self.mesh.id().to_string();
+        let leased: Vec<String> = self.leased.lock().expect("lock").iter().cloned().collect();
+        let roles = self.spaces.roles.lock().expect("lock").clone();
+        for space in &leased {
+            if !matches!(roles.get(space), Some(Role::Leader { .. })) {
+                return Err(format!(
+                    "this node does not lead space {space} now; try again when it does"
+                ));
+            }
+        }
+        let lease_keys = lease_keys(&referee).await?;
+        for (key, rec) in &lease_keys {
+            if rec.holder != me && !rec.released && rec.moved.is_none() {
+                return Err(format!(
+                    "{key} is held by node {}: stop it, or wait until this node takes over",
+                    rec.holder
+                ));
+            }
+        }
+
+        step("pausing writes");
+        let _gate = self.spaces.gate.write().await;
+        step("saving a snapshot of each space");
+        self.spaces.snapshot_all().await?;
+
+        step("copying");
+        let bucket = self.spaces.bucket();
+        let mut plan: Vec<(Bucket, Vec<String>)> = Vec::new();
+        let rk = referee.list("").await.map_err(|e| e.to_string())?;
+        let same = old_bucket_loc.public() == old_referee_loc.public();
+        let bk = if same {
+            Vec::new()
+        } else {
+            bucket.list("").await.map_err(|e| e.to_string())?
+        };
+        let total = (rk.len() + bk.len()) as u64;
+        self.app.storage.update(|m| m.total = total);
+        plan.push((referee.clone(), rk));
+        if !same {
+            plan.push((bucket.clone(), bk));
+        }
+        let mut base = 0u64;
+        let mut copied: Vec<String> = Vec::new();
+        for (from, keys) in &plan {
+            let app = self.app.clone();
+            let res = storage::copy(from, &new, keys, |n| {
+                app.storage.update(|m| m.copied = base + n);
+            })
+            .await;
+            copied.extend(keys.iter().cloned());
+            if let Err(e) = res {
+                // Take back what this move wrote, so a new try finds the
+                // location empty.
+                for k in &copied {
+                    let _ = new.delete(k).await;
+                }
+                return Err(e);
+            }
+            base += keys.len() as u64;
+        }
+
+        step("switching the config");
+        let dir = self.app.data_dir.clone();
+        storage::save_keys(&dir, &job.keys).map_err(|e| format!("save the credential: {e}"))?;
+        if dir.join("config.json").exists() {
+            let mut cfg =
+                crate::config::NodeConfig::load(&dir).map_err(|e| format!("read config: {e}"))?;
+            cfg.referee = job.to.clone();
+            cfg.bucket = None;
+            cfg.save(&dir).map_err(|e| format!("save config: {e}"))?;
+        }
+
+        // From here on the new store is the store: what fails is a warning.
+        let warn = |w: String| {
+            eprintln!("storage move: {w}");
+            self.app.storage.update(move |m| m.warnings.push(w));
+        };
+        step("retiring the old leases");
+        let to = job.to.public();
+        let retire: Vec<_> = std::mem::take(&mut *self.retire.lock().expect("lock"))
+            .into_iter()
+            .collect();
+        for (space, tx) in retire {
+            let (reply, answer) = oneshot::channel();
+            if tx.send((to.clone(), reply)).is_err() {
+                continue;
+            }
+            match answer.await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => warn(format!("{space}: retire the old lease: {e}")),
+                Err(_) => warn(format!("{space}: the old lease task ended")),
+            }
+        }
+        // The leases that no task of this node held (released ones).
+        for (key, _) in lease_keys {
+            if let Err(e) = retire_record(&referee, &key, &to).await {
+                warn(format!("{key}: retire: {e}"));
+            }
+        }
+
+        step("starting on the new store");
+        *self.referee.lock().expect("lock") = new.clone();
+        self.spaces.switch_bucket(new);
+        self.leased.lock().expect("lock").clear();
+        self.app
+            .storage
+            .set_locations(job.to.clone(), job.to.clone());
+        for space in leased {
+            if let Err(e) = self.lease(space.clone()).await {
+                warn(format!("{space}: lease on the new store: {e}"));
+            }
+        }
+        for n in notes {
+            warn(n);
+        }
         Ok(())
     }
 
@@ -504,6 +733,17 @@ impl Inner {
                     link,
                 },
                 Err(e) => LocalResponse::Error(e.to_string()),
+            },
+            LocalRequest::StorageShow => {
+                LocalResponse::Storage(Box::new(crate::storage::info(&self.app).await))
+            }
+            LocalRequest::StorageTest(c) => match crate::storage::test(&c).await {
+                Ok(r) => LocalResponse::StorageTest(r),
+                Err(e) => LocalResponse::Error(e),
+            },
+            LocalRequest::StorageMove(c) => match self.app.storage.start(&c) {
+                Ok(s) => LocalResponse::StorageMove(s),
+                Err(e) => LocalResponse::Error(e),
             },
             LocalRequest::Remove(text) => match text.parse::<Removal>() {
                 Err(e) => LocalResponse::Error(e.to_string()),
@@ -551,6 +791,48 @@ impl Inner {
             removals: self.mesh.removals().len(),
         }
     }
+}
+
+/// A request to retire a lease: the new location, and the answer.
+type Retire = (String, oneshot::Sender<Result<(), String>>);
+
+fn moved_note(to: &str) -> String {
+    format!(
+        "the store moved to {to}: this node stays a follower here; set it up with `ether setup --referee {to}` (and its credential)"
+    )
+}
+
+/// The lease records at a referee, by key.
+async fn lease_keys(referee: &Bucket) -> Result<Vec<(String, LeaseRecord)>, String> {
+    let mut out = Vec::new();
+    let keys = referee.list("spaces/").await.map_err(|e| e.to_string())?;
+    for k in keys.into_iter().filter(|k| k.ends_with("/lease")) {
+        if let Some((raw, _)) = referee.get(&k).await.map_err(|e| e.to_string())?
+            && let Ok(rec) = serde_json::from_slice::<LeaseRecord>(&raw)
+        {
+            out.push((k, rec));
+        }
+    }
+    Ok(out)
+}
+
+/// Marks a lease record moved, if it is not yet, with a conditional write.
+async fn retire_record(referee: &Bucket, key: &str, to: &str) -> Result<(), String> {
+    let Some((raw, v)) = referee.get(key).await.map_err(|e| e.to_string())? else {
+        return Ok(());
+    };
+    let mut rec: LeaseRecord = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+    if rec.moved.is_some() {
+        return Ok(());
+    }
+    rec.moved = Some(to.to_string());
+    rec.beat += 1;
+    let data = serde_json::to_vec(&rec).map_err(|e| e.to_string())?;
+    referee
+        .put(key, &data, Cond::IfMatch(v))
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 pub fn describe(role: &Role) -> String {
@@ -632,7 +914,7 @@ fn new_token() -> String {
 }
 
 /// Writes a file that only the current user can read (mode 0600 on Unix).
-fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let _ = fs::remove_file(path);
     let mut opts = fs::OpenOptions::new();

@@ -62,6 +62,9 @@ pub struct Person {
     /// The person's own space.
     pub space: String,
     pub created: u64,
+    /// The person hid the nudge to add cloud storage.
+    #[serde(default)]
+    pub storage_nudge_dismissed: bool,
 }
 obj!(Person, "person", sort: created);
 

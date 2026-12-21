@@ -310,3 +310,34 @@ async fn proof_on_a_folder_referee() {
         })
     ));
 }
+
+#[tokio::test]
+async fn a_retired_lease_is_never_taken_again() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let mut a = node(&store, &clock, "a");
+    let mut b = node(&store, &clock, "b");
+    assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 1 });
+    assert_eq!(
+        b.tick().await.unwrap(),
+        Role::Follower {
+            leader: Some("a".into())
+        }
+    );
+
+    // The store moved: the leader retires its lease.
+    a.retire("azure+https://example.test/c").await.unwrap();
+    assert_eq!(a.role(), Role::Follower { leader: None });
+
+    // Not after the lease time, not by the same node after a restart.
+    clock.advance(secs(60));
+    assert_eq!(b.tick().await.unwrap(), Role::Follower { leader: None });
+    assert_eq!(b.moved_to(), Some("azure+https://example.test/c"));
+    let mut again = node(&store, &clock, "a");
+    assert_eq!(again.tick().await.unwrap(), Role::Follower { leader: None });
+    clock.advance(secs(60));
+    assert_eq!(b.tick().await.unwrap(), Role::Follower { leader: None });
+
+    // A follower cannot retire a lease that it does not hold.
+    assert!(matches!(b.retire("x").await, Err(StoreError::Conflict)));
+}

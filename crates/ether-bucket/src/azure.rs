@@ -13,7 +13,7 @@ use reqwest::{Method, StatusCode, Url};
 use time::OffsetDateTime;
 
 use crate::sign::{enc, hmac, rfc1123, tags};
-use crate::{check_key, err, http_client};
+use crate::{check_key, err, http_client, http_err};
 
 const API_VERSION: &str = "2021-12-02";
 
@@ -82,7 +82,7 @@ impl AzureBlob {
         match r.status() {
             StatusCode::OK => {
                 let v = etag(&r)?;
-                let data = r.bytes().await.map_err(err)?.to_vec();
+                let data = r.bytes().await.map_err(http_err)?.to_vec();
                 Ok(Some((data, v)))
             }
             StatusCode::NOT_FOUND if code(&r) == "BlobNotFound" => Ok(None),
@@ -111,6 +111,35 @@ impl AzureBlob {
         }
     }
 
+    /// Deletes a blob, if it is there. Needs the delete permission (`d`) in a
+    /// SAS.
+    pub async fn delete(&self, key: &str) -> Result<(), StoreError> {
+        check_key(key)?;
+        let r = self
+            .send(Method::DELETE, Some(key), &[], vec![], vec![])
+            .await?;
+        match r.status() {
+            StatusCode::ACCEPTED | StatusCode::OK => Ok(()),
+            StatusCode::NOT_FOUND if code(&r) == "BlobNotFound" => Ok(()),
+            s => Err(fail("delete", s, &r)),
+        }
+    }
+
+    /// The `Date` of an answer of the service, to compare clocks. Any answer
+    /// has one, so this needs no permission.
+    pub async fn server_date(&self) -> Result<Option<String>, StoreError> {
+        let r = self
+            .http
+            .get(format!("{}?restype=container", self.container_url))
+            .send()
+            .await
+            .map_err(http_err)?;
+        Ok(r.headers()
+            .get("date")
+            .and_then(|v| v.to_str().ok())
+            .map(String::from))
+    }
+
     pub async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
         let full = format!("{}{prefix}", self.prefix);
         let mut keys = Vec::new();
@@ -129,7 +158,7 @@ impl AzureBlob {
             if r.status() != StatusCode::OK {
                 return Err(fail("list", r.status(), &r));
             }
-            let body = r.text().await.map_err(err)?;
+            let body = r.text().await.map_err(http_err)?;
             for name in tags(&body, "Name") {
                 if let Some(k) = name.strip_prefix(&self.prefix) {
                     keys.push(k.to_string());
@@ -183,7 +212,7 @@ impl AzureBlob {
         for (k, v) in headers {
             req = req.header(k, v);
         }
-        req.body(body).send().await.map_err(err)
+        req.body(body).send().await.map_err(http_err)
     }
 }
 

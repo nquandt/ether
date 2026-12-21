@@ -16,6 +16,12 @@ pub struct LeaseRecord {
     pub beat: u64,
     /// The leader gave the lease up (planned handover). Any node may take it now.
     pub released: bool,
+    /// The store of the deployment moved to another location (shown without
+    /// a secret). Nobody takes this lease again: a node that still names
+    /// this referee stays a follower, so the old store never gets a second
+    /// leader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -70,6 +76,8 @@ pub struct Elector<S, C> {
     me: String,
     cfg: ElectorConfig,
     state: State,
+    /// The last record said the store moved there.
+    moved: Option<String>,
 }
 
 impl<S: ObjectStore, C: Clock> Elector<S, C> {
@@ -84,7 +92,14 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
                 seen: None,
                 leader: None,
             },
+            moved: None,
         }
+    }
+
+    /// Where the store moved, if the lease record says it moved. The node
+    /// then stays a follower of this lease.
+    pub fn moved_to(&self) -> Option<&str> {
+        self.moved.as_deref()
     }
 
     pub fn role(&self) -> Role {
@@ -156,6 +171,34 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
         Ok(())
     }
 
+    /// Ends the lease for good, because the store moved to `to`: the record
+    /// says so, and no node takes it again ([`LeaseRecord::moved`]). Only a
+    /// leader can retire its lease; the write is conditional on the version
+    /// that it holds, so the lease never has a second holder in between.
+    /// A conflict means that this node had lost the lease already.
+    pub async fn retire(&mut self, to: &str) -> Result<(), StoreError> {
+        let State::Leader {
+            record, version, ..
+        } = &self.state
+        else {
+            return Err(StoreError::Conflict);
+        };
+        let next = LeaseRecord {
+            beat: record.beat + 1,
+            moved: Some(to.to_string()),
+            ..record.clone()
+        };
+        let res = self
+            .store
+            .put(&self.key, &encode(&next), Cond::IfMatch(version.clone()))
+            .await;
+        self.step_down(None);
+        if res.is_ok() {
+            self.moved = Some(to.to_string());
+        }
+        res.map(|_| ())
+    }
+
     async fn follow(&mut self, now: Duration) -> Result<(), StoreError> {
         let Some((raw, version)) = self.store.get(&self.key).await? else {
             let first = LeaseRecord {
@@ -163,10 +206,17 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
                 epoch: 1,
                 beat: 0,
                 released: false,
+                moved: None,
             };
             return self.take(first, Cond::IfAbsent, now).await;
         };
         let record: LeaseRecord = decode(&raw)?;
+        if let Some(to) = record.moved {
+            // The store moved: never lead here again.
+            self.moved = Some(to);
+            self.step_down(None);
+            return Ok(());
+        }
         let State::Follower { seen, .. } = &self.state else {
             unreachable!()
         };
@@ -184,6 +234,7 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
                 epoch: record.epoch + 1,
                 beat: 0,
                 released: false,
+                moved: None,
             };
             return self.take(next, Cond::IfMatch(version), now).await;
         }

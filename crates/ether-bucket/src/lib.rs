@@ -43,6 +43,49 @@ impl Location {
         matches!(self, Location::Folder(_))
     }
 
+    /// `folder`, `azure` or `s3`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Location::Folder(_) => "folder",
+            Location::Azure(_) => "azure",
+            Location::S3(_) => "s3",
+        }
+    }
+
+    /// The location to show: a folder's path, or the URL with no secret.
+    /// An Azure URL loses its query (a SAS); an S3 URL keeps only
+    /// `region=`, which is not a secret.
+    pub fn public(&self) -> String {
+        match self {
+            Location::Folder(p) => p.display().to_string(),
+            Location::Azure(u) => format!("azure+{}", u.split('?').next().unwrap_or_default()),
+            Location::S3(u) => {
+                let (base, q) = u.split_once('?').unwrap_or((u, ""));
+                let region: Vec<&str> = q.split('&').filter(|p| p.starts_with("region=")).collect();
+                if region.is_empty() {
+                    format!("s3+{base}")
+                } else {
+                    format!("s3+{base}?{}", region.join("&"))
+                }
+            }
+        }
+    }
+
+    /// The location without a secret, and the secret that was in it: a SAS
+    /// in an Azure URL. The config keeps the first; the second goes with the
+    /// node's other secrets.
+    pub fn split_secret(&self) -> (Location, Option<String>) {
+        match self {
+            Location::Azure(u) => match u.split_once('?') {
+                Some((base, q)) if q.contains("sig=") => {
+                    (Location::Azure(base.to_string()), Some(q.to_string()))
+                }
+                _ => (self.clone(), None),
+            },
+            _ => (self.clone(), None),
+        }
+    }
+
     /// The same store with `sub` added to the key prefix (a subfolder for a
     /// folder).
     pub fn join(&self, sub: &str) -> Location {
@@ -276,6 +319,27 @@ impl Bucket {
         }
     }
 
+    /// Deletes an object, if it is there. The store itself never deletes;
+    /// the connection check cleans up after itself with this.
+    pub async fn delete(&self, key: &str) -> Result<(), StoreError> {
+        match self {
+            Bucket::Folder(f) => f.delete(key).map_err(StoreError::Io),
+            Bucket::Azure(a) => a.delete(key).await,
+            Bucket::S3(s) => s.delete(key).await,
+        }
+    }
+
+    /// The store's clock, in Unix seconds, from the `Date` of an answer.
+    /// `None` for a folder, or when the answer has no date.
+    pub async fn server_time(&self) -> Result<Option<i64>, StoreError> {
+        let date = match self {
+            Bucket::Folder(_) => return Ok(None),
+            Bucket::Azure(a) => a.server_date().await?,
+            Bucket::S3(s) => s.server_date().await?,
+        };
+        Ok(date.as_deref().and_then(parse_http_date))
+    }
+
     /// Lists in pages of `n` keys, so a test can cover paging.
     pub fn with_page_size(self, n: usize) -> Self {
         match self {
@@ -353,8 +417,10 @@ fn err(e: impl fmt::Display) -> StoreError {
 }
 
 /// An HTTP error with its causes, so a log says why a request failed (a
-/// reset, a closed connection, a timeout) and not only which URL.
+/// reset, a closed connection, a timeout). Never with the URL: an Azure URL
+/// can hold a SAS.
 fn http_err(e: reqwest::Error) -> StoreError {
+    let e = e.without_url();
     let mut msg = e.to_string();
     let mut cause = std::error::Error::source(&e);
     while let Some(c) = cause {
@@ -367,6 +433,31 @@ fn http_err(e: reqwest::Error) -> StoreError {
 
 fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg.to_string())
+}
+
+/// An HTTP date (`Sun, 20 Dec 2026 12:00:00 GMT`) in Unix seconds.
+pub fn parse_http_date(s: &str) -> Option<i64> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    let [_, day, mon, year, hms, "GMT"] = parts.as_slice() else {
+        return None;
+    };
+    let month = MONTHS.iter().position(|m| m == mon)? as u8 + 1;
+    let date = time::Date::from_calendar_date(
+        year.parse().ok()?,
+        time::Month::try_from(month).ok()?,
+        day.parse().ok()?,
+    )
+    .ok()?;
+    let mut t = hms.split(':').map(|x| x.parse::<u8>().ok());
+    let time = time::Time::from_hms(t.next()??, t.next()??, t.next()??).ok()?;
+    Some(
+        time::PrimitiveDateTime::new(date, time)
+            .assume_utc()
+            .unix_timestamp(),
+    )
 }
 
 #[cfg(test)]
@@ -393,6 +484,34 @@ mod tests {
         let s: Location = "s3+http://127.0.0.1:9000/b".parse().unwrap();
         let j = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Location>(&j).unwrap(), s);
+    }
+
+    #[test]
+    fn public_forms_have_no_secret() {
+        let a: Location = "azure+https://acct.blob.core.windows.net/c/p?sv=1&sig=secret"
+            .parse()
+            .unwrap();
+        assert_eq!(a.kind(), "azure");
+        assert_eq!(a.public(), "azure+https://acct.blob.core.windows.net/c/p");
+        let (bare, sas) = a.split_secret();
+        assert_eq!(
+            bare.to_string(),
+            "azure+https://acct.blob.core.windows.net/c/p"
+        );
+        assert_eq!(sas.as_deref(), Some("sv=1&sig=secret"));
+        let s: Location = "s3+https://x.r2.cloudflarestorage.com/b?region=auto"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            s.public(),
+            "s3+https://x.r2.cloudflarestorage.com/b?region=auto"
+        );
+        assert_eq!(s.split_secret().1, None);
+        assert_eq!(
+            parse_http_date("Sun, 20 Dec 2026 12:00:00 GMT"),
+            Some(1_797_768_000)
+        );
+        assert_eq!(parse_http_date("yesterday"), None);
     }
 
     #[test]

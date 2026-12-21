@@ -198,6 +198,65 @@ export interface paths {
         patch: operations["patch_deployment"];
         trace?: never;
     };
+    "/deployment/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Where the data of the deployment lives (owner only). Never with a secret. */
+        get: operations["storage_info"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/deployment/storage/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts moving the store (the bucket and the referee) to a new location.
+         *     Poll `GET /deployment/storage` for its state; a failed move leaves the
+         *     old store in use.
+         */
+        post: operations["storage_move"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/deployment/storage/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tests a storage location and its credential: write, conditional write,
+         *     list, read, delete and a lease, under a temporary prefix. The answer says
+         *     what failed; the credential is not kept.
+         */
+        post: operations["storage_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/deployment/updates": {
         parameters: {
             query?: never;
@@ -1061,6 +1120,15 @@ export interface components {
             /** @description The default model; one of the backend's models. */
             default_model?: string | null;
         };
+        /** @description A location to test or move to, with its credential. */
+        Candidate: {
+            credential?: components["schemas"]["Credential"] | null;
+            /**
+             * @description A folder (a full path), `azure+https://<account>.blob.core.windows.net/<container>[/<prefix>]`
+             *     or `s3+https://<endpoint>/<bucket>[/<prefix>][?region=<region>]`.
+             */
+            location: string;
+        };
         Change: {
             /** Format: int64 */
             seq: number;
@@ -1075,6 +1143,19 @@ export interface components {
         };
         /** @enum {string} */
         Channel: "stable" | "preview";
+        CheckReport: {
+            /** @description What failed, in words. */
+            error?: string | null;
+            /** @description `folder`, `azure` or `s3`. */
+            kind: string;
+            /** @description The location as tested, without a secret. */
+            location: string;
+            /** @description Things to know that do not stop a move. */
+            notes: string[];
+            ok: boolean;
+            /** @description What passed, in order. */
+            passed: string[];
+        };
         /** @enum {string} */
         Checks: "none" | "pending" | "passed" | "failed";
         ClaimBody: {
@@ -1122,6 +1203,21 @@ export interface components {
             user_code: string;
             /** @description Where the person enters the code. */
             verification_uri: string;
+        };
+        /** @description The secret part of a cloud location. */
+        Credential: {
+            /** @enum {string} */
+            kind: "azure_sas";
+            sas: string;
+        } | {
+            account_key: string;
+            /** @enum {string} */
+            kind: "azure_key";
+        } | {
+            access_key_id: string;
+            /** @enum {string} */
+            kind: "s3";
+            secret_access_key: string;
         };
         /** @description The settings of the deployment (one object, ID `deployment`). */
         Deployment: {
@@ -1298,6 +1394,8 @@ export interface components {
             /** @description An empty string removes the email. */
             email?: string | null;
             name?: string | null;
+            /** @description Hide (or show again) the nudge to add cloud storage. */
+            storage_nudge_dismissed?: boolean | null;
         };
         Message: {
             author: components["schemas"]["AuthorKind"];
@@ -1336,6 +1434,33 @@ export interface components {
         };
         /** @enum {string} */
         Mode: "just_me" | "team";
+        /** @description The state of a move of the store, for polling. */
+        MoveState: {
+            /**
+             * Format: int64
+             * @description Objects copied so far, of `total`.
+             */
+            copied: number;
+            /** @description Why it failed. The old store is still in use then. */
+            error?: string | null;
+            /** Format: int64 */
+            finished?: number | null;
+            /**
+             * Format: int64
+             * @description In ms.
+             */
+            started?: number | null;
+            /** @description `idle`, `running`, `done` or `failed`. */
+            state: string;
+            /** @description What it does now, or did last. */
+            step: string;
+            /** @description The new location, without a secret. */
+            to?: string | null;
+            /** Format: int64 */
+            total: number;
+            /** @description Things that went wrong after the switch, which did not undo it. */
+            warnings: string[];
+        };
         NewAgent: {
             backend: string;
             /** Format: int64 */
@@ -1560,6 +1685,8 @@ export interface components {
             owner: boolean;
             /** @description The person's own space. */
             space: string;
+            /** @description The person hid the nudge to add cloud storage. */
+            storage_nudge_dismissed?: boolean;
         };
         PiLogin: {
             provider: string;
@@ -1761,6 +1888,32 @@ export interface components {
         };
         /** @enum {string} */
         StepKind: "setup" | "model" | "tool" | "question" | "answer" | "steer" | "push" | "pr" | "checks" | "review" | "note" | "error";
+        /** @description Where the data of the deployment lives. Never with a secret. */
+        StorageInfo: {
+            /** @description Every write of the spaces that this node leads is in the bucket. */
+            in_sync: boolean;
+            /** @description `folder`, `azure` or `s3`: the bucket of the space stores. */
+            kind: string;
+            /**
+             * Format: int64
+             * @description When this node last shipped its spaces to the bucket with no error,
+             *     in ms.
+             */
+            last_ship?: number | null;
+            /** @description The bucket, without a secret. */
+            location: string;
+            /** @description The move in progress, or the last one. */
+            move: components["schemas"]["MoveState"];
+            /** @description The nodes in the mesh, this one too. */
+            nodes: number;
+            /** @description The data is only on this computer: the bucket is a folder. */
+            only_here: boolean;
+            /** @description The referee of the leases, without a secret. */
+            referee: string;
+            referee_kind: string;
+            /** @description The last ship error, if the last ship failed. */
+            ship_error?: string | null;
+        };
         Thread: {
             /** Format: int64 */
             created: number;
@@ -2263,6 +2416,111 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Deployment"];
+                };
+            };
+        };
+    };
+    storage_info: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageInfo"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    storage_move: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Candidate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoveState"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    storage_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Candidate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckReport"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

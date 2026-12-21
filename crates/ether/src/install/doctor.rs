@@ -39,6 +39,10 @@ pub struct Facts {
     pub kvm: Option<bool>,
     /// Whether Docker answers.
     pub docker: Option<bool>,
+    /// Where the store (the bucket) is, without a secret.
+    pub store: Option<String>,
+    /// The store is a folder: the data is only on this computer.
+    pub store_only_here: bool,
 }
 
 fn quiet(cmd: &mut Command) -> Option<std::process::Output> {
@@ -86,6 +90,8 @@ pub async fn gather(env: &Env, scope: Option<Scope>, data: Option<PathBuf>) -> F
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
         Err(_) => None,
     };
+    let store = config.as_ref().map(|c| c.bucket().public());
+    let store_only_here = config.as_ref().is_some_and(|c| c.bucket().is_folder());
     let msb_home = config
         .as_ref()
         .and_then(|c| c.msb_home.clone())
@@ -141,6 +147,8 @@ pub async fn gather(env: &Env, scope: Option<Scope>, data: Option<PathBuf>) -> F
         image,
         kvm,
         docker: Some(crate::harness::docker_state().await.is_ok()),
+        store,
+        store_only_here,
     }
 }
 
@@ -293,6 +301,18 @@ pub fn report(f: &Facts) -> String {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "(msb default)".into()),
     );
+    if let Some(store) = &f.store {
+        line(
+            "store",
+            if f.store_only_here {
+                format!(
+                    "{store}: data only on this computer. Add cloud storage: Settings, This Ether, Storage (or ether storage move <location>)"
+                )
+            } else {
+                store.clone()
+            },
+        );
+    }
     line("msb", f.msb.clone());
     line(
         "msb version",
@@ -337,6 +357,8 @@ mod tests {
             image: Some(true),
             kvm: (os == Os::Linux).then_some(true),
             docker: Some(false),
+            store: Some("/var/lib/ether/referee".into()),
+            store_only_here: true,
         }
     }
 
@@ -348,6 +370,11 @@ mod tests {
             }
         }
         assert!(report(&ready(Os::Linux, Scope::System)).contains("Nothing is missing."));
+        assert!(report(&ready(Os::Linux, Scope::System)).contains("data only on this computer"));
+        let mut cloud = ready(Os::Linux, Scope::System);
+        cloud.store = Some("azure+https://acct.blob.core.windows.net/ether".into());
+        cloud.store_only_here = false;
+        assert!(!report(&cloud).contains("only on this computer"));
     }
 
     #[test]

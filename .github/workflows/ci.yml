@@ -119,6 +119,12 @@ jobs:
           ETHER_TEST_S3: s3+http://127.0.0.1:9000/ether-test
           ETHER_S3_ACCESS_KEY_ID: ethertest
           ETHER_TEST_BUCKETS_REQUIRED: "1"
+      # Test a location and move a node's store from a folder to Azurite
+      # (crates/ether/tests/storage.rs).
+      - run: cargo test --locked -p ether --test storage -- --nocapture
+        env:
+          ETHER_TEST_AZURITE: azure+http://127.0.0.1:10000/ethertest/ether-test
+          ETHER_TEST_BUCKETS_REQUIRED: "1"
       - if: failure()
         run: |
           docker logs azurite | tail -50

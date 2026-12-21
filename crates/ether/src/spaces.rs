@@ -46,9 +46,26 @@ enum Wire {
     Unavailable(String),
 }
 
+/// How the ships to the bucket went.
+#[derive(Clone, Debug, Default)]
+pub struct ShipHealth {
+    /// The last ship with no error, in ms.
+    pub last_ok: Option<u64>,
+    /// The error of the last ship, if it failed.
+    pub error: Option<String>,
+}
+
 pub struct Spaces {
     mesh: Arc<Mesh>,
-    bucket: Bucket,
+    bucket: std::sync::RwLock<Bucket>,
+    /// Writes and ships take it to read; a move of the store takes it to
+    /// write, so no write comes in while the move copies.
+    pub(crate) gate: tokio::sync::RwLock<()>,
+    health: Mutex<ShipHealth>,
+    /// Counts the moves of the store in this process. The local copies of
+    /// a moved store get new files, so a copy of the old store that a
+    /// request still holds open cannot stop the restore.
+    generation: std::sync::atomic::AtomicU64,
     dir: PathBuf,
     led: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Store>>>>,
     pub roles: Mutex<BTreeMap<String, Role>>,
@@ -62,7 +79,10 @@ impl Spaces {
         let (changes, _) = broadcast::channel(256);
         Arc::new(Spaces {
             mesh,
-            bucket,
+            bucket: std::sync::RwLock::new(bucket),
+            gate: tokio::sync::RwLock::new(()),
+            health: Mutex::new(ShipHealth::default()),
+            generation: Default::default(),
             dir,
             led: Mutex::new(HashMap::new()),
             roles: Mutex::new(BTreeMap::new()),
@@ -83,6 +103,72 @@ impl Spaces {
     /// The node gets the spaces that requests want here.
     pub fn on_want(&self, tx: tokio::sync::mpsc::UnboundedSender<String>) {
         let _ = self.want.set(tx);
+    }
+
+    /// The bucket of the space stores.
+    pub fn bucket(&self) -> Bucket {
+        self.bucket.read().expect("lock").clone()
+    }
+
+    pub fn health(&self) -> ShipHealth {
+        self.health.lock().expect("lock").clone()
+    }
+
+    /// The writes of the led spaces that are not in the bucket yet.
+    pub async fn unshipped(&self) -> u64 {
+        let led: Vec<_> = self.led.lock().expect("lock").values().cloned().collect();
+        let mut n = 0;
+        for store in led {
+            let s = store.lock().await;
+            n += s.seq().saturating_sub(s.shipped_seq());
+        }
+        n
+    }
+
+    /// For a move of the store, with the gate held: a snapshot of each led
+    /// space in the bucket, so the bucket has all of it.
+    pub(crate) async fn snapshot_all(&self) -> Result<(), String> {
+        let led: Vec<_> = self
+            .led
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (space, store) in led {
+            store
+                .lock()
+                .await
+                .snapshot()
+                .await
+                .map_err(|e| format!("{space}: snapshot failed: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// For a move of the store, with the gate held: closes every led space
+    /// and serves from `bucket` from now on. The leases on the new referee
+    /// open the spaces again.
+    pub(crate) fn switch_bucket(&self, bucket: Bucket) {
+        let old: Vec<String> = self.led.lock().expect("lock").keys().cloned().collect();
+        let paths: Vec<_> = old.iter().map(|s| self.local_path(s)).collect();
+        self.led.lock().expect("lock").clear();
+        self.roles.lock().expect("lock").clear();
+        *self.bucket.write().expect("lock") = bucket;
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        for p in paths {
+            // The old local copies; one still open stays until the restart.
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    /// The local file of a led space.
+    fn local_path(&self, space: &str) -> PathBuf {
+        match self.generation.load(std::sync::atomic::Ordering::SeqCst) {
+            0 => self.dir.join(format!("{space}.db")),
+            g => self.dir.join(format!("{space}.{g}.db")),
+        }
     }
 
     pub fn leads(&self, space: &str) -> bool {
@@ -108,8 +194,8 @@ impl Spaces {
                     None => false,
                 };
                 if !same {
-                    let path = self.dir.join(format!("{space}.db"));
-                    match Store::open(self.bucket.clone(), space, *epoch, &path).await {
+                    let path = self.local_path(space);
+                    match Store::open(self.bucket(), space, *epoch, &path).await {
                         Ok(store) => {
                             self.led.lock().expect("lock").insert(
                                 space.to_string(),
@@ -137,6 +223,8 @@ impl Spaces {
     /// Ships each led space to the bucket. Call about once a second. A space
     /// whose fence refuses the ship is dropped: another node leads it now.
     pub async fn ship_all(&self, snapshot: bool) {
+        let _gate = self.gate.read().await;
+        let mut failed = None;
         let led: Vec<_> = self
             .led
             .lock()
@@ -156,12 +244,28 @@ impl Spaces {
                 if matches!(e, ether_store::Error::Fenced { .. }) {
                     drop(s);
                     self.led.lock().expect("lock").remove(&space);
+                } else {
+                    failed = Some(format!("{space}: {e}"));
                 }
             }
+        }
+        let mut h = self.health.lock().expect("lock");
+        match failed {
+            None => {
+                h.last_ok = Some(crate::app::now_ms());
+                h.error = None;
+            }
+            Some(e) => h.error = Some(e),
         }
     }
 
     pub async fn ask(&self, space: &str, ask: Ask) -> Res<Value> {
+        // A write waits while the store moves, and then goes to the store in
+        // its new place; a read does not wait.
+        let _gate = match ask {
+            Ask::Write(_) => Some(self.gate.read().await),
+            Ask::Query(_) => None,
+        };
         let local = self.led.lock().expect("lock").get(space).cloned();
         if let Some(store) = local {
             return self.local(space, &store, ask).await;
