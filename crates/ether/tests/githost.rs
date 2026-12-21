@@ -1160,7 +1160,7 @@ async fn pr_loop(kind: Kind) {
             None
         );
         if let (Kind::GithubApp, Fake::Github(s)) = (kind, &fake) {
-            let agents = app.spaces.list::<ether::types::Agent>("deployment", None);
+            let agents = app.spaces.list::<ether::types::Agent>("default", None);
             let agents = agents.await.unwrap();
             let agent = agents.iter().find(|a| a.name == "Rook").unwrap().id.clone();
             bind(

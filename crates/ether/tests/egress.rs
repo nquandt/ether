@@ -963,7 +963,7 @@ async fn a_sandbox_reads_public_github_and_nothing_private() {
             .method(method)
             .uri(path)
             .header("authorization", "Bearer from-the-sandbox")
-            .header("cookie", "from-the-sandbox")
+            .header("cookie", "sandbox-cookie")
             .header("private-token", "from-the-sandbox")
             .header("x-forged", "from-the-sandbox")
             .body(axum::body::Body::empty())
@@ -1079,9 +1079,13 @@ async fn a_sandbox_reads_public_github_and_nothing_private() {
     // The run's own repository: as before, with its own credential.
     let (h, body) = send("GET", api, "/repos/acme/app").await;
     assert_eq!((h.status.as_u16(), body.contains("private")), (200, true));
-    assert_eq!(
-        take(),
-        [("GET /api/repos/acme/app".into(), "Bearer own-token".into())]
+    let own = take();
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].0, "GET /api/repos/acme/app");
+    assert!(own[0].1.contains("Bearer own-token"), "{own:?}");
+    assert!(
+        !own[0].1.contains("Bearer from-the-sandbox") && !own[0].1.contains("sandbox-cookie"),
+        "{own:?}"
     );
     let (h, _) = send("POST", api, "/repos/acme/app/issues").await;
     assert_eq!(h.status, 403);
