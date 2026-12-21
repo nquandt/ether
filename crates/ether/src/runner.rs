@@ -178,11 +178,49 @@ pub async fn start_run(
     backend: Option<String>,
     model: Option<String>,
 ) -> Res<Run> {
+    start_run_as(app, starter, space, thread_id, backend, model, None).await
+}
+
+/// Queues a run with the ID `key` (see [`key_id`]), once: a step that runs
+/// again finds the run of its first run, and starts no second one.
+pub async fn start_run_once(
+    app: &App,
+    starter: &Person,
+    space: &str,
+    thread_id: &str,
+    key: String,
+) -> Res<Run> {
+    start_run_as(app, starter, space, thread_id, None, None, Some(key)).await
+}
+
+async fn start_run_as(
+    app: &App,
+    starter: &Person,
+    space: &str,
+    thread_id: &str,
+    backend: Option<String>,
+    model: Option<String>,
+    key: Option<String>,
+) -> Res<Run> {
     let thread = app
         .spaces
         .get::<Thread>(space, thread_id)
         .await?
         .ok_or_else(|| refused("no such thread"))?;
+    if let Some(id) = &key
+        && let Some(r) = app.spaces.get::<Run>(space, id).await?
+    {
+        if thread.run.as_deref() != Some(id.as_str()) {
+            app.spaces
+                .patch::<Thread>(
+                    space,
+                    &thread.id,
+                    json!({"run": id, "state": ThreadState::Running, "worker": r.worker, "updated": now_ms()}),
+                )
+                .await?;
+        }
+        return Ok(r);
+    }
     let (acts_as, be, model, worker) = actor(app, starter, space, &thread, backend, model).await?;
     let team = app
         .deployment()
@@ -208,7 +246,7 @@ pub async fn start_run(
     let base = project.as_ref().map(|p| p.default_branch.clone());
     let now = now_ms();
     let run = Run {
-        id: new_id("run"),
+        id: key.clone().unwrap_or_else(|| new_id("run")),
         space: space.into(),
         thread: thread.id.clone(),
         project: thread.project.clone(),
@@ -244,7 +282,11 @@ pub async fn start_run(
         seen_comment: prev.as_ref().map(|p| p.seen_comment).unwrap_or(0),
         fix_runs: prev.as_ref().map(|p| p.fix_runs).unwrap_or(0),
     };
-    app.spaces.put(space, &run).await?;
+    if key.is_some() {
+        app.spaces.insert(space, &run).await?;
+    } else {
+        app.spaces.put(space, &run).await?;
+    }
     // The next run continues the Pi session of the previous one.
     if let Some(p) = &prev {
         let st = app
@@ -672,26 +714,30 @@ impl Runner {
             patch["seen_comment"] = json!(fresh.iter().map(|c| c.id).max().unwrap_or(0));
         }
         let Some(note) = note else { return Ok(()) };
-        app.spaces
-            .patch::<Run>(space, &run.id, patch)
+        // The message and the fix run have IDs made from what they answer
+        // (the failed commit or the newest comment): if this stops half
+        // way, the next check makes only what is missing.
+        let what = patch.to_string();
+        app.system_message_once(space, &t.id, &key_id("msg", &[&run.id, &what]), &note)
             .await
             .map_err(|e| e.to_string())?;
-        app.add_message(
+        let new = start_run_once(
+            app,
+            &starter,
             space,
             &t.id,
-            AuthorKind::System,
-            "ether",
-            "Ether",
-            &note,
-            None,
+            key_id("run", &[&run.id, &what]),
         )
         .await
         .map_err(|e| e.to_string())?;
-        let new = start_run(app, &starter, space, &t.id, None, None)
+        let mut fixed = patch.clone();
+        fixed["fix_runs"] = json!(run.fix_runs + 1);
+        app.spaces
+            .patch::<Run>(space, &new.id, fixed)
             .await
             .map_err(|e| e.to_string())?;
         app.spaces
-            .patch::<Run>(space, &new.id, json!({"fix_runs": run.fix_runs + 1}))
+            .patch::<Run>(space, &run.id, patch)
             .await
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -1638,14 +1684,14 @@ impl Job {
                 .spaces
                 .patch::<Agent>(&a.space, &a.id, json!({"stopped": true}))
                 .await;
-            let _ = app.inbox(budget_item(&fresh, 100, &self.run)).await;
+            let _ = app.inbox(budget_item(&fresh, 100, &self.run, &month)).await;
         } else if spent * 100 >= fresh.budget_cents * 80 && fresh.warned.as_deref() != Some(&month)
         {
             let _ = app
                 .spaces
                 .patch::<Agent>(&a.space, &a.id, json!({"warned": month}))
                 .await;
-            let _ = app.inbox(budget_item(&fresh, 80, &self.run)).await;
+            let _ = app.inbox(budget_item(&fresh, 80, &self.run, &month)).await;
         }
         self.agent = Some(fresh);
         Ok(())
@@ -1731,7 +1777,7 @@ impl Job {
             .await
             .map_err(|e| e.to_string())?;
         let item = InboxItem {
-            id: new_id("ib"),
+            id: key_id("ib", &[&self.run.id, "question", &id, &text]),
             space: self.space.clone(),
             kind: InboxKind::Question,
             project: self.run.project.clone(),
@@ -1931,7 +1977,7 @@ impl Job {
             }
             if !had {
                 let item = InboxItem {
-                    id: new_id("ib"),
+                    id: key_id("ib", &[&self.space, "review", &pr.url]),
                     space: self.space.clone(),
                     kind: InboxKind::Review,
                     project: self.run.project.clone(),
@@ -2036,7 +2082,7 @@ impl Job {
                     None => format!("Saved: {steps}. No PR yet."),
                 };
                 let item = InboxItem {
-                    id: new_id("ib"),
+                    id: key_id("ib", &[&self.run.id, "failed", &self.run.step.to_string()]),
                     space: self.space.clone(),
                     kind: InboxKind::Failed,
                     project: self.run.project.clone(),
@@ -2080,7 +2126,7 @@ fn agent_of(run: &Run) -> Option<String> {
     }
 }
 
-fn budget_item(a: &Agent, pct: u32, run: &Run) -> InboxItem {
+fn budget_item(a: &Agent, pct: u32, run: &Run, month: &str) -> InboxItem {
     let (title, body) = if pct >= 100 {
         (
             format!("{} used its budget and stopped", a.name),
@@ -2097,7 +2143,16 @@ fn budget_item(a: &Agent, pct: u32, run: &Run) -> InboxItem {
         )
     };
     InboxItem {
-        id: new_id("ib"),
+        id: key_id(
+            "ib",
+            &[
+                &a.id,
+                "budget",
+                &pct.to_string(),
+                month,
+                &a.budget_cents.to_string(),
+            ],
+        ),
         space: a.space.clone(),
         kind: InboxKind::Budget,
         project: run.project.clone(),

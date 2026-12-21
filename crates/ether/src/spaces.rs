@@ -10,10 +10,11 @@ use ether_bucket::Bucket;
 use ether_lease::Role;
 use ether_mesh::{AppHandler, CertBody, EndpointId, Mesh, MeshError};
 use ether_store::SpaceStore;
+use futures_util::FutureExt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::Instant;
 
 use crate::model::{self, Cmd, Model, Obj, Query};
@@ -23,9 +24,20 @@ type Store = SpaceStore<Model, Bucket>;
 /// A request for a space.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Ask {
+    /// A write with no request ID (a node of an earlier version sends it).
     Write(Cmd),
     Query(Query),
+    /// A write with a request ID: the store applies it once, also when the
+    /// request goes to a new leader after the old one applied it (see
+    /// `SpaceStore::write_once`). Only to a leader that has [`CAP_REQ`].
+    WriteOnce {
+        req: String,
+        cmd: Cmd,
+    },
 }
+
+/// The capability of a node that takes [`Ask::WriteOnce`].
+pub const CAP_REQ: &str = "req/1";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpaceError {
@@ -74,7 +86,19 @@ pub struct Spaces {
     /// Asks the node to join the lease of a space that it does not serve yet.
     want: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>,
     forwarding: Forwarding,
+    /// Wakes the shipper: a write waits for its ship.
+    ship_wake: Notify,
+    /// Counts the ships (and the losses of a lead), so a waiting write looks
+    /// again.
+    shipped: watch::Sender<u64>,
+    /// Learns about a leader that is not a peer yet (auto-join).
+    finder: std::sync::OnceLock<Finder>,
 }
+
+/// Looks up a node that is not a peer yet, by its record in the referee,
+/// and makes it a peer if its certificate is good. True if it is a peer now.
+pub type Finder =
+    Arc<dyn Fn(EndpointId) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
 impl Spaces {
     pub fn new(mesh: Arc<Mesh>, bucket: Bucket, dir: PathBuf) -> Arc<Self> {
@@ -91,7 +115,58 @@ impl Spaces {
             changes,
             want: std::sync::OnceLock::new(),
             forwarding: Forwarding::new(FORWARD_LIMIT),
+            ship_wake: Notify::new(),
+            shipped: watch::Sender::new(0),
+            finder: std::sync::OnceLock::new(),
         })
+    }
+
+    /// The node gives the lookup of nodes that are not peers yet.
+    pub fn on_unknown(&self, f: Finder) {
+        let _ = self.finder.set(f);
+    }
+
+    /// Makes `id` a peer if it is not one yet: from its record in the
+    /// referee. True if it is a peer now.
+    pub(crate) async fn know(&self, id: EndpointId) -> bool {
+        if self.mesh.peers().iter().any(|p| p.id == id) {
+            return true;
+        }
+        match self.finder.get() {
+            Some(f) => f(id).await,
+            None => false,
+        }
+    }
+
+    /// The leader of `space` as this node sees it: its node ID.
+    pub fn leader_of(&self, space: &str) -> Option<String> {
+        match self.roles.lock().expect("lock").get(space)? {
+            Role::Follower { leader } => leader.clone(),
+            Role::Leader { .. } => None,
+        }
+    }
+
+    /// Whether the leader `id` failed to answer a forward just now (see
+    /// [`SUSPECT_FOR`]): a request for it gets a 503 at once.
+    pub(crate) fn silent(&self, id: &str) -> bool {
+        self.forwarding.silent(id)
+    }
+
+    /// The leader `id` did not answer a forward.
+    pub(crate) fn went_silent(&self, id: &str) {
+        self.forwarding
+            .silent
+            .lock()
+            .expect("lock")
+            .insert(id.to_string(), Instant::now());
+    }
+
+    /// Ships the led spaces until `stopped`: see [`shipper`].
+    pub async fn ship_loop(self: Arc<Self>, group: Duration, stopped: watch::Receiver<bool>) {
+        shipper(&self.ship_wake, group, stopped, |snapshot| {
+            self.ship_all(snapshot)
+        })
+        .await
     }
 
     pub fn mesh(&self) -> &Mesh {
@@ -214,7 +289,11 @@ impl Spaces {
                 }
             }
             Role::Follower { .. } => {
-                self.led.lock().expect("lock").remove(space);
+                if self.led.lock().expect("lock").remove(space).is_some() {
+                    // A write that waits for its ship hears that it will
+                    // not come from this node.
+                    self.shipped.send_modify(|n| *n += 1);
+                }
             }
         }
         let old = self
@@ -259,26 +338,43 @@ impl Spaces {
                 }
             }
         }
-        let mut h = self.health.lock().expect("lock");
-        match failed {
-            None => {
-                h.last_ok = Some(crate::app::now_ms());
-                h.error = None;
+        {
+            let mut h = self.health.lock().expect("lock");
+            match failed {
+                None => {
+                    h.last_ok = Some(crate::app::now_ms());
+                    h.error = None;
+                }
+                Some(e) => h.error = Some(e),
             }
-            Some(e) => h.error = Some(e),
         }
+        self.shipped.send_modify(|n| *n += 1);
     }
 
     pub async fn ask(&self, space: &str, ask: Ask) -> Res<Value> {
+        // A write gets its request ID where it starts: if it goes to a new
+        // leader after the old one applied it, it is applied once.
+        let ask = match ask {
+            Ask::Write(cmd) => Ask::WriteOnce {
+                req: crate::app::new_id("rq"),
+                cmd,
+            },
+            a => a,
+        };
+        self.serve(space, ask).await
+    }
+
+    /// Serves `ask` here if this node leads the space, else at its leader.
+    async fn serve(&self, space: &str, ask: Ask) -> Res<Value> {
         // A write waits while the store moves, and then goes to the store in
         // its new place; a read does not wait.
-        let _gate = match ask {
-            Ask::Write(_) => Some(self.gate.read().await),
+        let gate = match ask {
             Ask::Query(_) => None,
+            _ => Some(self.gate.read().await),
         };
         let local = self.led.lock().expect("lock").get(space).cloned();
         if let Some(store) = local {
-            return self.local(space, &store, ask).await;
+            return self.local(space, store, ask, gate).await;
         }
         let mut role = self.roles.lock().expect("lock").get(space).cloned();
         if role.is_none() && self.mesh.allows(space) {
@@ -290,7 +386,7 @@ impl Spaces {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     let led = self.led.lock().expect("lock").get(space).cloned();
                     if let Some(store) = led {
-                        return self.local(space, &store, ask).await;
+                        return self.local(space, store, ask, gate).await;
                     }
                     role = self.roles.lock().expect("lock").get(space).cloned();
                     if matches!(role, Some(Role::Follower { leader: Some(_) })) {
@@ -305,11 +401,15 @@ impl Spaces {
             &self.forwarding,
             || self.leads(space),
             |leader| {
-                let body = serde_json::to_vec(&ask).expect("asks serialize");
+                let ask = &ask;
                 async move {
                     let id: EndpointId = leader
                         .parse()
                         .map_err(|_| MeshError::Refused(format!("bad leader id {leader}")))?;
+                    // A leader that is not a peer yet: its record in the
+                    // referee makes it one (auto-join).
+                    self.know(id).await;
+                    let body = self.encode(id, ask).await;
                     self.mesh.app_call(id, space, body).await
                 }
             },
@@ -325,7 +425,7 @@ impl Spaces {
                         "space {space} is starting on this node"
                     )));
                 };
-                return self.local(space, &store, ask).await;
+                return self.local(space, store, ask, gate).await;
             }
         };
         match serde_json::from_slice(&raw) {
@@ -336,22 +436,98 @@ impl Spaces {
         }
     }
 
-    async fn local(&self, space: &str, store: &tokio::sync::Mutex<Store>, ask: Ask) -> Res<Value> {
-        let mut s = store.lock().await;
-        match ask {
-            Ask::Write(cmd) => match s.write(cmd) {
-                Ok(v) => {
-                    let _ = self.changes.send(space.to_string());
-                    Ok(v)
+    /// `ask` as the leader `id` reads it: a leader of an earlier version
+    /// gets a write without its request ID. The first call to a leader asks
+    /// it what it can do.
+    async fn encode(&self, id: EndpointId, ask: &Ask) -> Vec<u8> {
+        if let Ask::WriteOnce { cmd, .. } = ask {
+            if self.mesh.caps(&id).is_none() {
+                let _ = self.mesh.ping(id).await;
+            }
+            let new = self
+                .mesh
+                .caps(&id)
+                .is_some_and(|c| c.iter().any(|c| c == CAP_REQ));
+            if !new {
+                return serde_json::to_vec(&Ask::Write(cmd.clone())).expect("asks serialize");
+            }
+        }
+        serde_json::to_vec(ask).expect("asks serialize")
+    }
+
+    /// Serves `ask` from the led store. A write is answered only once it is
+    /// in the bucket (the space's durable point): first the write, then the
+    /// gate goes (a move of the store must not wait for the ship), then the
+    /// wait for the ship.
+    async fn local(
+        &self,
+        space: &str,
+        store: Arc<tokio::sync::Mutex<Store>>,
+        ask: Ask,
+        gate: Option<tokio::sync::RwLockReadGuard<'_, ()>>,
+    ) -> Res<Value> {
+        let written = {
+            let mut s = store.lock().await;
+            let res = match ask {
+                Ask::Write(cmd) => s.write(cmd).map(|v| (v, s.seq())),
+                Ask::WriteOnce { req, cmd } => s.write_once(&req, cmd),
+                Ask::Query(q) => {
+                    let seq = s.seq();
+                    return s
+                        .read(|c| Ok(model::query(c, &q, seq)))
+                        .map_err(|e| SpaceError::Unavailable(e.to_string()))?
+                        .map_err(SpaceError::Unavailable);
                 }
-                Err(ether_store::Error::Refused(w)) => Err(SpaceError::Refused(w)),
-                Err(e) => Err(SpaceError::Unavailable(e.to_string())),
-            },
-            Ask::Query(q) => {
-                let seq = s.seq();
-                s.read(|c| Ok(model::query(c, &q, seq)))
-                    .map_err(|e| SpaceError::Unavailable(e.to_string()))?
-                    .map_err(SpaceError::Unavailable)
+            };
+            match res {
+                Ok(w) => w,
+                Err(ether_store::Error::Refused(w)) => return Err(SpaceError::Refused(w)),
+                Err(e) => return Err(SpaceError::Unavailable(e.to_string())),
+            }
+        };
+        let (v, seq) = written;
+        let _ = self.changes.send(space.to_string());
+        drop(gate);
+        self.durable(space, &store, seq).await?;
+        Ok(v)
+    }
+
+    /// Waits until write `seq` of the led `store` is in the bucket.
+    async fn durable(
+        &self,
+        space: &str,
+        store: &Arc<tokio::sync::Mutex<Store>>,
+        seq: u64,
+    ) -> Res<()> {
+        let mut shipped = self.shipped.subscribe();
+        self.ship_wake.notify_one();
+        let wait = async {
+            loop {
+                {
+                    let s = store.lock().await;
+                    if s.shipped_seq() >= seq {
+                        return Ok(());
+                    }
+                    let led = self.led.lock().expect("lock").get(space).cloned();
+                    if s.fenced() || !led.is_some_and(|l| Arc::ptr_eq(&l, store)) {
+                        return Err(SpaceError::Unavailable(format!(
+                            "this node lost the lead of space {space} before the write was in the store: it is not saved"
+                        )));
+                    }
+                }
+                if shipped.changed().await.is_err() {
+                    return Err(SpaceError::Unavailable("the node stops".into()));
+                }
+            }
+        };
+        match tokio::time::timeout(DURABLE_LIMIT, wait).await {
+            Ok(r) => r,
+            Err(_) => {
+                let why = self.health().error.unwrap_or_default();
+                Err(SpaceError::Unavailable(format!(
+                    "the write is not in the store after {} s (it may be saved later): {why}",
+                    DURABLE_LIMIT.as_secs()
+                )))
             }
         }
     }
@@ -407,6 +583,13 @@ impl Spaces {
         Ok(self.query(space, Query::Seq).await?.as_u64().unwrap_or(0))
     }
 }
+
+/// How long a write waits for its ship before the answer is a 503.
+pub const DURABLE_LIMIT: Duration = Duration::from_secs(10);
+
+/// The shortest time between two ship starts, by default
+/// (`ship_group_ms`): the writes that come within it share one ship.
+pub const SHIP_GROUP: Duration = Duration::from_millis(200);
 
 /// How long a forwarded request may take before this node gives up on the
 /// leader and answers 503.
@@ -562,7 +745,8 @@ impl AppHandler for Forwarded {
             let wire = if !self.0.leads(&space) {
                 Wire::Unavailable(format!("this node does not lead space {space} now"))
             } else {
-                match self.0.ask(&space, ask).await {
+                // `serve`, not `ask`: a write keeps the caller's request ID.
+                match self.0.serve(&space, ask).await {
                     Ok(v) => Wire::Ok(v),
                     Err(SpaceError::Refused(w)) => Wire::Refused(w),
                     Err(SpaceError::Unavailable(w)) => Wire::Unavailable(w),
@@ -577,6 +761,46 @@ impl AppHandler for Forwarded {
 /// snapshots.
 pub const SHIP_EVERY: Duration = Duration::from_secs(1);
 pub const SNAPSHOT_EVERY: u32 = 600;
+
+/// Ships with `ship` until `stopped`, then ships once more. A write that
+/// waits wakes it (`wake`): the ship starts at once, but at most one ship
+/// starts per `group`, so the writes that come within it share one ship.
+/// It also ships every [`SHIP_EVERY`], with a snapshot every
+/// [`SNAPSHOT_EVERY`] of these.
+pub(crate) async fn shipper<F, Fut>(
+    wake: &Notify,
+    group: Duration,
+    mut stopped: watch::Receiver<bool>,
+    ship: F,
+) where
+    F: Fn(bool) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let mut timer = tokio::time::interval_at(Instant::now() + SHIP_EVERY, SHIP_EVERY);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut n: u32 = 0;
+    let mut last: Option<Instant> = None;
+    loop {
+        let snapshot = tokio::select! {
+            _ = timer.tick() => {
+                n = n.wrapping_add(1);
+                n.is_multiple_of(SNAPSHOT_EVERY)
+            }
+            _ = wake.notified() => false,
+            _ = stopped.changed() => {
+                ship(false).await;
+                return;
+            }
+        };
+        if let Some(l) = last {
+            tokio::time::sleep_until(l + group).await;
+        }
+        // The writes that woke it while it waited are in this ship.
+        let _ = wake.notified().now_or_never();
+        last = Some(Instant::now());
+        ship(snapshot).await;
+    }
+}
 
 /// The log line for a new role of `space`, or none if nothing changed: the
 /// node logs when it takes or loses a lease, so a failover shows in the log.
@@ -752,6 +976,50 @@ mod tests {
         let why = unavailable(route("s", &starting, &fwd, || false, &call).await);
         assert_eq!(why, "space s is starting on this node");
         assert!(log.try_recv().is_err());
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// A write that comes alone ships at once; the writes of a burst share
+    /// one ship, at most one per group; the timer ships too; a stop ships
+    /// the last writes.
+    #[tokio::test(start_paused = true)]
+    async fn the_writes_of_a_burst_share_one_ship() {
+        let wake = Notify::new();
+        let (stop, stopped) = watch::channel(false);
+        let (tx, mut ships) = mpsc::unbounded_channel();
+        let start = Instant::now();
+        let shipping = shipper(&wake, ms(200), stopped, |snapshot| {
+            let tx = tx.clone();
+            async move {
+                let _ = tx.send((start.elapsed(), snapshot));
+            }
+        });
+        let test = async {
+            wake.notify_one();
+            assert_eq!(ships.recv().await.unwrap(), (ms(0), false), "at once");
+            tokio::time::sleep(ms(50)).await;
+            wake.notify_one();
+            wake.notify_one();
+            tokio::time::sleep(ms(20)).await;
+            wake.notify_one();
+            assert_eq!(ships.recv().await.unwrap(), (ms(200), false), "one ship");
+            // Nothing more until the timer.
+            assert_eq!(ships.recv().await.unwrap(), (ms(1000), false));
+            // A write right after a ship waits for the group.
+            wake.notify_one();
+            assert_eq!(ships.recv().await.unwrap(), (ms(1200), false));
+            stop.send(true).unwrap();
+            assert_eq!(
+                ships.recv().await.unwrap(),
+                (ms(1200), false),
+                "at the stop"
+            );
+        };
+        tokio::join!(shipping, test);
+        assert!(ships.try_recv().is_err());
     }
 
     #[test]

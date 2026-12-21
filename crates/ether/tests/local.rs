@@ -94,7 +94,8 @@ async fn proof_the_cli_drives_two_nodes_through_their_sockets() {
     assert_eq!(sa.leases[0].role, "leader, epoch 1");
     let sb = status(&w.dir("ci-west-2")).await;
     assert_eq!(sb.leases[0].role, format!("follower of {a_id}"));
-    assert!(sb.peers.is_empty());
+    // B may know A already from A's record in the referee (auto-join);
+    // `ether join` still works and adds nothing twice.
 
     let LocalResponse::Ticket(ticket) = call(&w.dir("mini-1"), LocalRequest::Ticket).await.unwrap()
     else {

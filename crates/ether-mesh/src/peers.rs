@@ -52,17 +52,29 @@ impl Peers {
             .cloned()
     }
 
-    /// Adds or renames peers, and saves the list.
+    /// Adds or renames peers, and saves the list if it changed (each call
+    /// adds its caller: most calls change nothing).
     pub fn add(&self, peers: impl IntoIterator<Item = Peer>, me: &EndpointId) -> io::Result<()> {
         let mut list = self.list.lock().expect("lock");
+        let mut changed = false;
         for p in peers {
             if &p.id == me {
                 continue;
             }
             match list.iter_mut().find(|q| q.id == p.id) {
-                Some(q) => *q = p,
-                None => list.push(p),
+                Some(q) if *q == p => {}
+                Some(q) => {
+                    *q = p;
+                    changed = true;
+                }
+                None => {
+                    list.push(p);
+                    changed = true;
+                }
             }
+        }
+        if !changed {
+            return Ok(());
         }
         save_json(&self.path, &*list)
     }

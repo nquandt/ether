@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use ether_trust::{CertBody, Membership, Removal, Removals, TrustError, Wall};
+use ether_trust::{Cert, CertBody, Membership, Removal, Removals, TrustError, Wall};
+use futures_util::Stream;
 use iroh::endpoint::{ConnectOptions, Connection, RecvStream, SendStream, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
@@ -33,6 +34,26 @@ pub trait AppHandler: Send + Sync + 'static {
         body: Vec<u8>,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + '_>>;
 }
+
+/// The body of a forwarded HTTP answer, in pieces as they come.
+pub type BodyStream = Pin<Box<dyn Stream<Item = Result<Vec<u8>, String>> + Send>>;
+
+/// The answer of an [`HttpHandler`]: the head and the body.
+pub type HttpAnswer<'a> =
+    Pin<Box<dyn Future<Output = Result<(Vec<u8>, BodyStream), String>> + Send + 'a>>;
+
+/// Answers the whole HTTP requests that other nodes forward to this node
+/// (the leader of the deployment). `req` is the request as the caller's
+/// application encoded it; the answer is a head (status and headers, in the
+/// application's form) and the body, which streams back to the caller.
+pub trait HttpHandler: Send + Sync + 'static {
+    fn handle(&self, caller: CertBody, req: Vec<u8>) -> HttpAnswer<'_>;
+}
+
+/// What a node of this version can do, as it says in each call and answer.
+/// A node of an earlier version says nothing: a caller then uses only what
+/// that version had. `http/1`: [`Mesh::http_call`].
+pub const CAP_HTTP: &str = "http/1";
 
 /// How the node reaches other nodes.
 #[derive(Clone, Copy, Debug)]
@@ -82,6 +103,10 @@ struct Hello {
     cert: ether_trust::Cert,
     removals: Vec<Removal>,
     addr: EndpointAddr,
+    /// What this node can do (see [`CAP_HTTP`]). A node of an earlier
+    /// version sends none and ignores it.
+    #[serde(default)]
+    caps: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -94,13 +119,23 @@ enum Request {
         space: String,
         body: Vec<u8>,
     },
+    /// A whole HTTP request, forwarded to the leader of the deployment. Only
+    /// to a node that has [`CAP_HTTP`]. The answer is framed: the length of
+    /// the reply as 4 bytes, the reply, then the body until the stream ends.
+    Http {
+        req: Vec<u8>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
 enum Response {
-    Joined { peers: Vec<Peer> },
+    Joined {
+        peers: Vec<Peer>,
+    },
     Pong,
     App(Vec<u8>),
+    /// The head of an HTTP answer; the body follows on the stream.
+    Http(Vec<u8>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -126,6 +161,11 @@ struct State {
     removals_path: PathBuf,
     wall: Arc<dyn Wall>,
     app: OnceLock<Arc<dyn AppHandler>>,
+    http: OnceLock<Arc<dyn HttpHandler>>,
+    /// What this node can do, beyond the mesh's own [`CAP_HTTP`].
+    caps: OnceLock<Vec<String>>,
+    /// What each peer said it can do, from its last call or answer.
+    peer_caps: Mutex<HashMap<EndpointId, Vec<String>>>,
     /// The connection to each peer that this node called, kept for the next
     /// call. One async lock per peer, so two calls at once share one connect.
     conns: Mutex<HashMap<EndpointId, Arc<tokio::sync::Mutex<Option<Connection>>>>>,
@@ -135,26 +175,50 @@ struct State {
 
 impl State {
     fn hello(&self) -> Hello {
+        let mut caps = vec![CAP_HTTP.to_string()];
+        caps.extend(self.caps.get().cloned().unwrap_or_default());
         Hello {
             cert: self.member.cert.clone(),
             removals: self.removals.lock().expect("lock").entries(),
             addr: self.endpoint.addr(),
+            caps,
         }
     }
 
     /// Takes in the other side's removals, then checks its certificate.
     fn check(&self, id: EndpointId, hello: &Hello) -> Result<CertBody, MeshError> {
-        let now = self.wall.unix();
         self.merge_removals(&hello.removals)?;
+        let body = self.admit(id, &hello.cert, &hello.addr)?;
+        self.peer_caps
+            .lock()
+            .expect("lock")
+            .insert(id, hello.caps.clone());
+        Ok(body)
+    }
+
+    /// Checks the certificate of node `id` against the trust root and the
+    /// removals, and adds the node to the peers (or updates its address).
+    fn admit(
+        &self,
+        id: EndpointId,
+        cert: &Cert,
+        addr: &EndpointAddr,
+    ) -> Result<CertBody, MeshError> {
+        let now = self.wall.unix();
         let removals = self.removals.lock().expect("lock").clone();
-        let body = hello
-            .cert
+        let body = cert
             .check(&self.member.trust, &id.to_string(), now, &removals)
             .map_err(|e| MeshError::Refused(format!("node {}: {e}", id.fmt_short())))?;
+        if addr.id != id {
+            return Err(MeshError::Refused(format!(
+                "node {}: the address is of another node",
+                id.fmt_short()
+            )));
+        }
         let peer = Peer {
             id,
             name: body.name.clone(),
-            addr: hello.addr.clone(),
+            addr: addr.clone(),
         };
         self.peers.add([peer], &self.endpoint.id())?;
         Ok(body)
@@ -229,6 +293,9 @@ impl Mesh {
             removals_path,
             wall: Arc::new(wall),
             app: OnceLock::new(),
+            http: OnceLock::new(),
+            caps: OnceLock::new(),
+            peer_caps: Mutex::new(HashMap::new()),
             conns: Mutex::new(HashMap::new()),
             connects: AtomicU64::new(0),
         });
@@ -259,6 +326,127 @@ impl Mesh {
     /// The certificate body of this node.
     pub fn cert(&self) -> &CertBody {
         &self.state.me
+    }
+
+    /// The signed certificate of this node, as the owner made it.
+    pub fn signed_cert(&self) -> &Cert {
+        &self.state.member.cert
+    }
+
+    /// The current address of this node.
+    pub fn addr(&self) -> EndpointAddr {
+        self.state.endpoint.addr()
+    }
+
+    /// Takes in node `id` from its certificate and address, as the node
+    /// published them (auto-join): a certificate that the owner signed for
+    /// that node, not removed and not expired, makes it a peer. Anything else
+    /// is refused, so a removed node stays out.
+    pub fn learn(
+        &self,
+        id: EndpointId,
+        cert: &Cert,
+        addr: &EndpointAddr,
+    ) -> Result<CertBody, MeshError> {
+        if id == self.id() {
+            return Err(MeshError::Refused("this node itself".into()));
+        }
+        self.state.admit(id, cert, addr)
+    }
+
+    /// What peer `id` said it can do in its last call or answer; None if it
+    /// has not said yet (call [`Mesh::ping`] first). An empty list is a node
+    /// of an earlier version.
+    pub fn caps(&self, id: &EndpointId) -> Option<Vec<String>> {
+        self.state.peer_caps.lock().expect("lock").get(id).cloned()
+    }
+
+    /// Says what this node can do beyond the mesh itself. Only the first
+    /// call counts; call it before the node takes calls.
+    pub fn set_caps(&self, caps: Vec<String>) {
+        let _ = self.state.caps.set(caps);
+    }
+
+    /// Sets the handler of forwarded HTTP requests. Only the first call counts.
+    pub fn set_http(&self, handler: Arc<dyn HttpHandler>) {
+        let _ = self.state.http.set(handler);
+    }
+
+    /// Forwards a whole HTTP request to peer `id`, which must have
+    /// [`CAP_HTTP`], and returns the head of its answer and the body as it
+    /// streams. `again`: the request changes nothing (a GET), so a call on a
+    /// kept connection that turns out to be dead tries once more on a new one.
+    pub async fn http_call(
+        &self,
+        id: EndpointId,
+        req: Vec<u8>,
+        again: bool,
+    ) -> Result<(Vec<u8>, BodyStream), MeshError> {
+        let Some(peer) = self.state.peers.get(&id) else {
+            return Err(MeshError::Refused("not a known peer of this node".into()));
+        };
+        let call = serde_json::to_vec(&Call {
+            hello: self.state.hello(),
+            req: Request::Http { req },
+        })?;
+        let (conn, kept) = self.connection(peer.addr.clone()).await?;
+        match self.http_exchange(&conn, &call).await {
+            Err(MeshError::Net(e)) => {
+                self.forget(&conn);
+                if !(kept && again) {
+                    return Err(MeshError::Net(e));
+                }
+                let (conn, _) = self.connection(peer.addr).await?;
+                let res = self.http_exchange(&conn, &call).await;
+                if matches!(res, Err(MeshError::Net(_))) {
+                    self.forget(&conn);
+                }
+                res
+            }
+            res => res,
+        }
+    }
+
+    async fn http_exchange(
+        &self,
+        conn: &Connection,
+        call: &[u8],
+    ) -> Result<(Vec<u8>, BodyStream), MeshError> {
+        let remote = conn.remote_id();
+        let (mut send, mut recv) = conn.open_bi().await.map_err(net)?;
+        send.write_all(call).await.map_err(net)?;
+        send.finish().map_err(net)?;
+        let mut len = [0u8; 4];
+        recv.read_exact(&mut len).await.map_err(net)?;
+        let len = u32::from_be_bytes(len) as usize;
+        if len > MAX_MESSAGE {
+            return Err(MeshError::Net(format!("an answer of {len} bytes")));
+        }
+        let mut raw = vec![0u8; len];
+        recv.read_exact(&mut raw).await.map_err(net)?;
+        let head = match serde_json::from_slice(&raw)? {
+            Reply::Refused(why) => return Err(MeshError::Refused(why)),
+            Reply::Ok { hello, resp } => {
+                self.state.check(remote, &hello)?;
+                match resp {
+                    Response::Http(head) => head,
+                    _ => return Err(MeshError::Refused("unexpected answer".into())),
+                }
+            }
+        };
+        let body = futures_util::stream::unfold(Some(recv), |st| async move {
+            let mut r = st?;
+            let mut buf = vec![0u8; 64 * 1024];
+            match r.read(&mut buf).await {
+                Ok(Some(n)) => {
+                    buf.truncate(n);
+                    Some((Ok(buf), Some(r)))
+                }
+                Ok(None) => None,
+                Err(e) => Some((Err(e.to_string()), None)),
+            }
+        });
+        Ok((head, Box::pin(body)))
     }
 
     /// Whether this node's certificate lets it serve or lead `space`.
@@ -647,7 +835,17 @@ async fn answer(
     mut recv: RecvStream,
 ) -> Result<(), MeshError> {
     let raw = recv.read_to_end(MAX_MESSAGE).await.map_err(net)?;
-    let reply = match serde_json::from_slice::<Call>(&raw) {
+    let call = serde_json::from_slice::<Call>(&raw);
+    // An HTTP request gets a framed answer, with its body after it.
+    let framed = matches!(
+        &call,
+        Ok(Call {
+            req: Request::Http { .. },
+            ..
+        })
+    );
+    let mut body: Option<BodyStream> = None;
+    let reply = match call {
         Err(_) => Reply::Refused("bad request".into()),
         Ok(call) => match state.check(remote, &call.hello) {
             Err(MeshError::Refused(why)) => Reply::Refused(why),
@@ -670,6 +868,13 @@ async fn answer(
                             Err("this node does not serve spaces yet".into())
                         }
                     }
+                    Request::Http { req } => match state.http.get() {
+                        Some(h) => h.handle(caller, req).await.map(|(head, b)| {
+                            body = Some(b);
+                            Response::Http(head)
+                        }),
+                        None => Err("this node does not take forwarded HTTP requests".into()),
+                    },
                 };
                 match resp {
                     Ok(resp) => Reply::Ok {
@@ -681,9 +886,27 @@ async fn answer(
             }
         },
     };
-    send.write_all(&serde_json::to_vec(&reply)?)
-        .await
-        .map_err(net)?;
+    let out = serde_json::to_vec(&reply)?;
+    if framed {
+        send.write_all(&(out.len() as u32).to_be_bytes())
+            .await
+            .map_err(net)?;
+    }
+    send.write_all(&out).await.map_err(net)?;
+    if let Some(mut b) = body {
+        use futures_util::StreamExt;
+        while let Some(chunk) = b.next().await {
+            match chunk {
+                Ok(c) => send.write_all(&c).await.map_err(net)?,
+                // The answer breaks off: the caller sees a reset, not a
+                // short body that looks whole.
+                Err(_) => {
+                    let _ = send.reset(1u32.into());
+                    return Ok(());
+                }
+            }
+        }
+    }
     send.finish().map_err(net)?;
     // Wait until the caller has read the answer (or gone), so the stream is
     // not reset before the answer arrives.

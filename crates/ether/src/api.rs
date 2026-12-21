@@ -135,10 +135,32 @@ impl FromRequestParts<Arc<App>> for Me {
     type Rejection = Fail;
 
     async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, Fail> {
-        let jar = CookieJar::from_headers(&parts.headers);
         let unauth = || Fail::new(StatusCode::UNAUTHORIZED, "unauthorized", "sign in first");
+        // A request that another node forwarded: that node checked the
+        // session, and the person comes in the mesh message, never from a
+        // header (see `crate::forward`).
+        if let Some(f) = parts.extensions.get::<crate::forward::ForwardedFor>() {
+            let Some(id) = f.person.clone() else {
+                return Err(unauth());
+            };
+            return app
+                .spaces
+                .get::<Person>(DEPLOYMENT, &id)
+                .await?
+                .map(Me)
+                .ok_or_else(unauth);
+        }
+        let jar = CookieJar::from_headers(&parts.headers);
         signed_in(app, &jar).await?.map(Me).ok_or_else(unauth)
     }
+}
+
+/// The ID of the person of the session cookie, if it is valid (for a
+/// request that goes to the leader whole).
+/// The leader loads the person (a person that is gone is a 401 there), so
+/// this costs the follower one read.
+pub(crate) async fn signed_in_id(app: &App, jar: &CookieJar) -> Result<Option<String>, Fail> {
+    Ok(checked_session(app, jar).await?.map(|s| s.person))
 }
 
 /// The person of the session cookie, if it is valid.
@@ -150,6 +172,18 @@ async fn signed_in(app: &App, jar: &CookieJar) -> Result<Option<Person>, Fail> {
 /// use renews: at most once a day it gets a new `last_used` and expires 30
 /// days after it, so only a session idle for 30 days expires.
 async fn session_of(app: &App, jar: &CookieJar) -> Result<Option<(Session, Person)>, Fail> {
+    let Some(s) = checked_session(app, jar).await? else {
+        return Ok(None);
+    };
+    let Some(person) = app.spaces.get::<Person>(DEPLOYMENT, &s.person).await? else {
+        return Ok(None);
+    };
+    Ok(Some((s, person)))
+}
+
+/// The session of the cookie if it is valid (not expired), renewed when it
+/// is due. One read of the store (and a write once a day).
+async fn checked_session(app: &App, jar: &CookieJar) -> Result<Option<Session>, Fail> {
     let Some(token) = jar.get(COOKIE).map(|c| c.value().to_string()) else {
         return Ok(None);
     };
@@ -164,9 +198,6 @@ async fn session_of(app: &App, jar: &CookieJar) -> Result<Option<(Session, Perso
     if s.expires <= now {
         return Ok(None);
     }
-    let Some(person) = app.spaces.get::<Person>(DEPLOYMENT, &s.person).await? else {
-        return Ok(None);
-    };
     if now.saturating_sub(s.last_used) >= SESSION_RENEW_MS {
         s.last_used = now;
         s.expires = now + SESSION_LIFE_MS;
@@ -185,7 +216,7 @@ async fn session_of(app: &App, jar: &CookieJar) -> Result<Option<(Session, Perso
             Err(e) => return Err(e.into()),
         }
     }
-    Ok(Some((s, person)))
+    Ok(Some(s))
 }
 
 /// Makes a session for a person and puts its cookie into the jar. `label`
@@ -3606,6 +3637,11 @@ pub fn openapi_json() -> String {
 pub fn service(app: Arc<App>) -> axum::Router {
     let (api, doc) = router_and_doc();
     let doc = Arc::new(doc.to_pretty_json().expect("the document serializes"));
+    // A request for a space that another node leads goes there whole.
+    let api = api.layer(axum::middleware::from_fn_with_state(
+        app.clone(),
+        crate::forward::layer,
+    ));
     let mut r = axum::Router::new()
         .nest("/api/v1", api)
         .route(
