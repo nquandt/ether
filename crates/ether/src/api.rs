@@ -2884,6 +2884,47 @@ pub struct PrPatch {
     pub auto_fix: bool,
 }
 
+#[derive(Serialize, ToSchema)]
+pub struct GatewayCalls {
+    /// The calls of the run on the model gateway, over all its resumes.
+    pub count: u64,
+    /// The last calls (at most 500), newest first.
+    pub calls: Vec<crate::types::GatewayCall>,
+}
+
+/// The audit records of a run's calls on the model gateway: path, size,
+/// status and time of each, never a header or a body.
+#[utoipa::path(get, path = "/s/{space}/runs/{id}/gateway", tag = "threads",
+    params(("space" = String, Path), ("id" = String, Path)), responses((status = 200, body = GatewayCalls)))]
+async fn run_gateway(
+    State(app): S,
+    Me(p): Me,
+    Path((space, id)): Path<(String, String)>,
+) -> R<GatewayCalls> {
+    let t = team(&app).await?;
+    if !app.can_see(&p, &space, &t) {
+        return Err(forbidden("this space is private"));
+    }
+    let v = app
+        .spaces
+        .query(
+            &space,
+            Query::List {
+                kind: "gwcall".into(),
+                parent: Some(id),
+                after: None,
+                limit: Some(500),
+                desc: true,
+            },
+        )
+        .await?;
+    let calls: Vec<crate::types::GatewayCall> = serde_json::from_value(v).unwrap_or_default();
+    Ok(Json(GatewayCalls {
+        count: calls.first().map(|c| c.seq).unwrap_or(0),
+        calls,
+    }))
+}
+
 #[utoipa::path(post, path = "/s/{space}/runs/{id}/auto-fix", tag = "threads",
     params(("space" = String, Path), ("id" = String, Path)), request_body = PrPatch,
     responses((status = 200, body = Run)))]
@@ -3667,6 +3708,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(post_message))
         .routes(routes!(stop_thread))
         .routes(routes!(run_diff))
+        .routes(routes!(run_gateway))
         .routes(routes!(set_auto_fix))
         .routes(routes!(work, add_work))
         .routes(routes!(start_work))
