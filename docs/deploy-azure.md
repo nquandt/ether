@@ -262,6 +262,8 @@ The template builds none of the proxies.
   | `ETHER_ENTRA_CREDENTIAL` | `managed_identity` (the federated credential with `ETHER_AZURE_CLIENT_ID`'s identity); or `key_vault_secret`, with `ETHER_ENTRA_SECRET_NAME` in `ETHER_KEYVAULT_URL` |
   | `ETHER_ENTRA_GRAPH` | `https://graph.microsoft.com` (a national cloud sets its own) |
   | `ETHER_ACA_NODE_URL` | none: the node's sandbox listener as a sandbox reaches it, `http://<address>:<port>` (an IPv4 address: the egress rule to it is a TCP rule). Runs on the group need it |
+  | `ETHER_ADO_ORG` | none: the Azure DevOps organization URL for a managed identity connection when the form leaves it empty; the template sets `adoOrgUrl` |
+  | `ETHER_ADO_CLIENT_ID` | `ETHER_AZURE_CLIENT_ID`, else `ETHER_ACA_CLIENT_ID`, else the system identity: the managed identity that signs in to Azure DevOps; the template sets the node identity with `adoOrgUrl` |
 
   With `deploySandboxGroup=true` the template sets the four `ETHER_ACA_*` variables (group ID, endpoint, the node identity's client ID, VNet connection); without it, none. With an internal environment, the sandbox listener and `sandboxImage` as well, it also sets `ETHER_ACA_IMAGE`, `ETHER_ACA_NODE_URL` (the environment's internal load balancer address and port 4748) and `ETHER_SLOTS`. A node with a group but without the image, the address or the VNet connection starts with 0 slots and says which setting is missing. A container signs in to the group with its managed identity only. Another `ETHER_ACA_*` variable without `ETHER_ACA_GROUP`, or a group with neither a region nor an endpoint, stops the start with the reason.
 
@@ -325,9 +327,27 @@ Set `internalEnvironment=true`, `sandboxListener=true`, `deploySandboxGroup=true
 
 Sources (read on 2026-12-21): the [sandbox quickstart with Bicep](https://sandboxes.azure.com/docs/sandboxes/quickstart/setup-bicep), [Container Apps sandboxes overview](https://learn.microsoft.com/en-us/azure/container-apps/sandboxes-overview).
 
+## Azure DevOps with the node's identity
+
+Agents can work on Azure DevOps repositories with the node's user-assigned identity: no PAT, nothing stored. The node asks the identity endpoint for a token for Azure DevOps, renews it 5 minutes before it expires, and adds it as a bearer token to Azure DevOps REST calls and to Git through the Git route. The sandbox never gets it. Agents push and open PRs as the identity. GitHub can be connected next to it.
+
+1. Deploy with `adoOrgUrl=https://dev.azure.com/<org>` (the template then sets `ETHER_ADO_ORG` and `ETHER_ADO_CLIENT_ID`). The output `nodeIdentityPrincipalId` is the identity's object ID.
+2. As an Azure DevOps organization admin, signed in with `az login` in the organization's tenant, give the identity access ([deploy/azure/ado-grant.sh](../deploy/azure/ado-grant.sh)):
+
+   ```bash
+   deploy/azure/ado-grant.sh https://dev.azure.com/<org> "<project>" <nodeIdentityPrincipalId> <repo> [<repo> ...]
+   ```
+
+   It adds the identity to the organization as a service principal with **Basic** access (Stakeholder has no Code; Basic is a paid seat) and to the project's **Readers** group (the project, its builds and branch policies, so Ether reads build validation as checks), then on each repository allows **Contribute**, **Create branch** and **Contribute to pull requests**. Running it again changes nothing that is in place. To do it by hand: Organization settings, Users, Add, the identity's name, Basic; then on each repository, Security, add the identity with those three permissions.
+3. In Ether, as an owner: Settings, Git, Azure DevOps, **Managed identity** (the organization URL is optional when `ETHER_ADO_ORG` is set). Ether checks the sign-in at once; Settings shows the connection as "Managed identity".
+4. New project: pick an Azure DevOps repository.
+
+On the Git route an Azure DevOps repository is `dev.azure.com/<org>/<project>/<repo>` (the organization URL without the scheme, then the project and the repository, percent-encoded as in the URL). The push policy is the same as on GitHub: only the run branch; never the default branch or a branch with an enabled, blocking branch policy (a prefix policy covers each branch under it); the size caps. A PAT connection works the same way on any install, as the token's owner.
+
 ## What is not built
 
 - **A full run on the ACA sandbox group.** Built and checked up to the runner's connection (above); a run end to end (stage, turns, Git through the route, the PR) on Azure needs a claimed node with a space. The node-kill proof of the design is not done.
 - **Private endpoints** for Blob and Key Vault, and a NAT gateway or firewall for outbound traffic.
 - **The access proxy**, DNS and certificates.
+- **Azure DevOps with the node's identity against a real organization.** Tested with a fake identity endpoint and a fake Azure DevOps only.
 - **Certificate renewal**: a node certificate from `ether owner sign` expires; renew it with `ether owner sign` and a new `ether-node-membership` secret.

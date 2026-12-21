@@ -281,9 +281,11 @@ impl CopilotHosts {
     }
 }
 
-/// The addresses of the Git hosts, for a test or a self-hosted host. Each
-/// one falls back to its environment variable (`ETHER_GITHUB_API`,
-/// `ETHER_GITHUB_GIT`, `ETHER_ADO_GIT`), then to the public host.
+/// The addresses of the Git hosts, for a test or a self-hosted host, and the
+/// Azure DevOps sign-in of a deployment on Azure. Each one falls back to its
+/// environment variable (`ETHER_GITHUB_API`, `ETHER_GITHUB_GIT`,
+/// `ETHER_ADO_GIT`, `ETHER_ADO_ORG`, `ETHER_ADO_CLIENT_ID`,
+/// `ETHER_ADO_IDENTITY`), then to the public host.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitHosts {
     /// The GitHub REST API base, for example `https://api.github.com`.
@@ -297,6 +299,20 @@ pub struct GitHosts {
     /// organization URL.
     #[serde(default)]
     pub ado_git: Option<String>,
+    /// The Azure DevOps organization URL of the deployment
+    /// (`https://dev.azure.com/<org>`): the default of a managed identity
+    /// connection.
+    #[serde(default)]
+    pub ado_org: Option<String>,
+    /// The client ID of the user-assigned managed identity that signs in to
+    /// Azure DevOps. Else `ETHER_AZURE_CLIENT_ID`, else `ETHER_ACA_CLIENT_ID`,
+    /// else the system identity.
+    #[serde(default)]
+    pub ado_client_id: Option<String>,
+    /// A managed identity endpoint in the IMDS form, in place of the
+    /// platform's (a test).
+    #[serde(default)]
+    pub ado_identity: Option<String>,
 }
 
 impl GitHosts {
@@ -320,6 +336,24 @@ impl GitHosts {
     /// The clone base of Azure DevOps, if it is not the organization URL.
     pub fn ado_git(&self) -> Option<String> {
         Self::pick(&self.ado_git, "ETHER_ADO_GIT")
+    }
+
+    /// The deployment's Azure DevOps organization URL, if set.
+    pub fn ado_org(&self) -> Option<String> {
+        Self::pick(&self.ado_org, "ETHER_ADO_ORG")
+    }
+
+    /// The client ID of the managed identity for Azure DevOps, if set.
+    pub fn ado_client_id(&self) -> Option<String> {
+        Self::pick(&self.ado_client_id, "ETHER_ADO_CLIENT_ID")
+            .or_else(|| Self::pick(&None, "ETHER_AZURE_CLIENT_ID"))
+            .or_else(|| Self::pick(&None, "ETHER_ACA_CLIENT_ID"))
+    }
+
+    /// The managed identity endpoint for Azure DevOps tokens, if it is not
+    /// the platform's.
+    pub fn ado_identity(&self) -> Option<String> {
+        Self::pick(&self.ado_identity, "ETHER_ADO_IDENTITY")
     }
 }
 

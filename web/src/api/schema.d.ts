@@ -1625,7 +1625,7 @@ export interface components {
             git_count: number;
         };
         /** @enum {string} */
-        GitAuth: "app" | "pat";
+        GitAuth: "app" | "pat" | "managed";
         /**
          * @description The audit record of one call on the Git route (see
          *     [`crate::git_route`]). Never a header or a body: the service, the ref
@@ -1945,6 +1945,10 @@ export interface components {
              *     installation on `repo`, or the app's only installation.
              */
             installation_id?: number | null;
+            /**
+             * @description For Azure DevOps: the organization URL. With `managed`, the node's
+             *     `ETHER_ADO_ORG` when not given.
+             */
             org?: string | null;
             /** @description A personal connection of the signed-in person; else a shared one. */
             personal?: boolean;

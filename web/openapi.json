@@ -3918,7 +3918,8 @@
         "type": "string",
         "enum": [
           "app",
-          "pat"
+          "pat",
+          "managed"
         ]
       },
       "GitCall": {
@@ -4814,7 +4815,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/GitAuth",
-                "description": "`pat` (the default) or `app` (a GitHub App of the deployment)."
+                "description": "`pat` (the default), `app` (a GitHub App of the deployment) or\n`managed` (Azure DevOps with the node's managed identity: no token)."
               },
               {
                 "type": "null"
@@ -4837,7 +4838,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "For Azure DevOps: the organization URL. With `managed`, the node's\n`ETHER_ADO_ORG` when not given."
           },
           "personal": {
             "type": "boolean",

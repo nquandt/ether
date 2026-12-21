@@ -76,14 +76,35 @@ export function looksLikeCode(code: string): boolean {
   return /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code);
 }
 
-export type GitAuth = 'app' | 'pat';
+export type GitAuth = 'app' | 'pat' | 'managed';
+export type GitHostName = 'github' | 'azure_devops';
 
 /**
- * The way the Git form opens on. The GitHub App is the main path (row 9,
- * FirstRunSetup); only an owner can connect one, so anyone else gets a token.
+ * The way the Git form opens on. On GitHub the GitHub App is the main path
+ * (row 9, FirstRunSetup); on Azure DevOps a token, which works on every
+ * install (the node's managed identity only on Azure). Only an owner can
+ * connect an app or the managed identity, so anyone else gets a token.
  */
-export function defaultGitAuth(owner: boolean): GitAuth {
-  return owner ? 'app' : 'pat';
+export function defaultGitAuth(owner: boolean, host: GitHostName = 'github'): GitAuth {
+  return owner && host === 'github' ? 'app' : 'pat';
+}
+
+/** The ways an owner may pick from for a shared connection on a host. */
+export function gitAuthOptions(host: GitHostName): { value: GitAuth; label: string }[] {
+  return host === 'github'
+    ? [
+        { value: 'app', label: gitAuthLabel('app') },
+        { value: 'pat', label: gitAuthLabel('pat') },
+      ]
+    : [
+        { value: 'pat', label: gitAuthLabel('pat') },
+        { value: 'managed', label: gitAuthLabel('managed') },
+      ];
+}
+
+/** How a Git connection signs in, in words. */
+export function gitAuthLabel(auth: GitAuth): string {
+  return auth === 'app' ? 'GitHub App' : auth === 'managed' ? 'Managed identity' : 'Token';
 }
 
 /** A node row of "Nodes that hold my personal space". */

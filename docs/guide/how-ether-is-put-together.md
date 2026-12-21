@@ -40,7 +40,7 @@ One node at a time is in charge of each space. Any node can take your request an
 ## Who does the work
 
 - **The Assistant** works for you in your own space. It uses your model login and your Git access. It can look back over your past threads and your projects.
-- **A project agent** works for a team in a project. It has its own model, a monthly budget and a stop switch. It opens pull requests with the deployment's shared Git connection, for example its GitHub App.
+- **A project agent** works for a team in a project. It has its own model, a monthly budget and a stop switch. It opens pull requests with the deployment's shared Git connection: a GitHub App, or on Azure DevOps a token or, when Ether runs on Azure, the server's own managed identity (no token to store or renew). A deployment can connect GitHub and Azure DevOps at once.
 - A project that only you use can act as you instead of an agent.
 
 ## How an agent works

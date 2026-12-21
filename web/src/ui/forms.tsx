@@ -5,7 +5,7 @@ import { api, call } from '../api/client';
 import { keys, useAct, useAgents, useBackends, useGit, usePiLogins, useRepos } from '../api/hooks';
 import { addProject } from '../lib/project';
 import { text } from '../lib/changed';
-import { defaultGitAuth, type GitAuth } from '../lib/settings';
+import { defaultGitAuth, gitAuthOptions, type GitAuth, type GitHostName } from '../lib/settings';
 import { useCtx } from '../shell/me';
 import { ErrorLine, Field, Seg } from './bits';
 import { Changed, useEdit } from './changed';
@@ -248,14 +248,14 @@ export function CopilotSignInButton({ note = 'Your Copilot plan, for your own th
 }
 
 /**
- * Connects a Git host with a token, or (owner) a GitHub App (POST /git).
- * `personal`: a token for the person's own threads only. Else an owner
- * connects a shared one (a token or a GitHub App).
+ * Connects a Git host with a token, or (owner) a GitHub App or, on Azure
+ * DevOps, the node's managed identity (POST /git). `personal`: a token for
+ * the person's own threads only. Else an owner connects a shared one.
  */
 export function GitForm({ onDone, personal: mine }: { onDone?: () => void; personal?: boolean }) {
   const { me } = useCtx();
   const owner = me.person.owner && !mine;
-  const [host, setHost] = useState<'github' | 'azure_devops'>('github');
+  const [host, setHostOnly] = useState<GitHostName>('github');
   // The GitHub App is the main path (row 9, FirstRunSetup); a token is the other way.
   const [auth, setAuth] = useState<GitAuth>(defaultGitAuth(owner));
   const [token, setToken] = useState('');
@@ -265,7 +265,12 @@ export function GitForm({ onDone, personal: mine }: { onDone?: () => void; perso
   const [privateKey, setPrivateKey] = useState('');
   const [installation, setInstallation] = useState('');
   const [repo, setRepo] = useState('');
+  const setHost = (h: GitHostName) => {
+    setHostOnly(h);
+    setAuth(defaultGitAuth(owner, h));
+  };
   const app = host === 'github' && auth === 'app';
+  const managed = host === 'azure_devops' && auth === 'managed';
   const add = useAct(() =>
     call(
       api.POST('/git', {
@@ -278,13 +283,15 @@ export function GitForm({ onDone, personal: mine }: { onDone?: () => void; perso
               installation_id: installation.trim() ? Number(installation.trim()) : null,
               repo: repo.trim() || null,
             }
-          : { host, token, org: host === 'azure_devops' ? org.trim() : null, personal },
+          : managed
+            ? { host, auth: 'managed', org: org.trim() || null }
+            : { host, token, org: host === 'azure_devops' ? org.trim() : null, personal },
       }),
     ),
   );
   const ok = app
     ? appId.trim() && privateKey.trim() && (!installation.trim() || /^\d+$/.test(installation.trim()))
-    : token.trim() && (host !== 'azure_devops' || org.trim());
+    : managed || (token.trim() && (host !== 'azure_devops' || org.trim()));
   return (
     <form
       className="form"
@@ -304,21 +311,13 @@ export function GitForm({ onDone, personal: mine }: { onDone?: () => void; perso
           label="Git host"
         />
       </div>
-      {host === 'github' && owner && (
+      {owner && (
         <div>
-          <Seg
-            value={auth}
-            options={[
-              { value: 'app', label: 'GitHub App' },
-              { value: 'pat', label: 'Token' },
-            ]}
-            onChange={setAuth}
-            label="How Ether signs in"
-          />
+          <Seg value={auth} options={gitAuthOptions(host)} onChange={setAuth} label="How Ether signs in" />
         </div>
       )}
       {host === 'azure_devops' && (
-        <Field label="Organization URL">
+        <Field label={managed ? 'Organization URL (optional)' : 'Organization URL'} hint={managed ? "Else the deployment's setting." : undefined}>
           <input className="inp" value={org} onChange={(e) => setOrg(e.target.value)} placeholder="https://dev.azure.com/…" />
         </Field>
       )}
@@ -354,6 +353,18 @@ export function GitForm({ onDone, personal: mine }: { onDone?: () => void; perso
           <p className="muted" style={{ fontSize: 13, lineHeight: '19px' }}>
             Agents push and open PRs as the app&apos;s bot. Ether keeps the key as a secret, gets a short-lived installation token for
             each repository and never puts a token in a sandbox. Your own threads keep using your own token.
+          </p>
+        </>
+      ) : managed ? (
+        <>
+          <div className="note-box">
+            <b>What the identity needs</b>
+            Added to the organization as a service principal with Basic access · on each repo: Contribute, Create branch, Contribute
+            to pull requests · Build: read
+          </div>
+          <p className="muted" style={{ fontSize: 13, lineHeight: '19px' }}>
+            Agents push and open PRs as the node&apos;s managed identity. Ether keeps no secret: the node gets a short-lived token from
+            Azure, renews it before it expires and never puts it in a sandbox. Only on Azure.
           </p>
         </>
       ) : (

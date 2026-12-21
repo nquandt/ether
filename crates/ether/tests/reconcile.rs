@@ -172,6 +172,7 @@ impl World {
             github_api: Some(api),
             github_git: None,
             ado_git: None,
+            ..Default::default()
         };
         let node = Node::start(&dir, &cfg, Some(m), ManualWall::new(T0))
             .await

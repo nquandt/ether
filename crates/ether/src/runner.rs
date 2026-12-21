@@ -1190,6 +1190,12 @@ fn watched(run: &Run, pr: &PrRef) -> bool {
 /// connection an installation token (narrowed to `repo` if given), which
 /// makes commits pushed and PRs opened show as the app's bot.
 pub(crate) async fn conn_token(app: &App, conn: &GitConn, repo: Option<&str>) -> Res<String> {
+    if conn.auth == GitAuth::Managed {
+        // No stored secret: the node's managed identity gives the token.
+        return crate::ado::managed_token(&app.git_hosts)
+            .await
+            .map_err(|e| refused(format!("Azure DevOps managed identity: {e}")));
+    }
     let secret = app
         .secret(&conn.id)
         .await?
@@ -1242,15 +1248,16 @@ pub(crate) async fn git_conn(
                 .find(|c| owner && c.person.is_none())
         })
         .cloned()
-        .ok_or_else(|| refused("connect GitHub first: Settings, Git"))?;
+        .ok_or_else(|| {
+            refused(match host_kind {
+                GitHost::Github => "connect GitHub first: Settings, Git",
+                GitHost::AzureDevops => "connect Azure DevOps first: Settings, Git",
+            })
+        })?;
     let token = conn_token(app, &conn, repo).await?;
     let host = match conn.host {
         GitHost::Github => Host::Github(crate::github::Github::new(&app.git_hosts, &token)),
-        GitHost::AzureDevops => Host::Ado(crate::ado::Ado::new(
-            &app.git_hosts,
-            conn.org.as_deref().unwrap_or(""),
-            &token,
-        )),
+        GitHost::AzureDevops => Host::Ado(crate::ado::Ado::for_conn(&app.git_hosts, &conn, &token)),
     };
     Ok((conn, token, host))
 }
@@ -1317,8 +1324,10 @@ impl GitCtx {
     }
 
     /// The Git route of a run on `repo` and `branch`: the sandbox names the
-    /// repository `<host>/<repo>`, and the node adds the run's credential at
-    /// each call. A project's policy narrows the node's limits.
+    /// repository `<host>/<repo>` (on Azure DevOps
+    /// `<org URL without the scheme>/<project>/<repo>`, see
+    /// [`crate::ado::Ado::route_name`]), and the node adds the run's
+    /// credential at each call. A project's policy narrows the node's limits.
     fn route(
         &self,
         run: &Run,
@@ -1338,9 +1347,13 @@ impl GitCtx {
             .unwrap_or_default()
             .to_string();
         let git = project.and_then(|p| p.git.clone()).unwrap_or_default();
+        let name = match &self.host {
+            Host::Github(_) => format!("{host}/{repo}"),
+            Host::Ado(a) => a.route_name(repo),
+        };
         crate::git_route::GitRoute {
             epoch: run.lease_epoch,
-            name: format!("{host}/{repo}"),
+            name,
             upstream,
             branch: branch.into(),
             cred: crate::git_route::GitCred::Conn {
@@ -1713,7 +1726,10 @@ impl Job {
                         .default_branch(&repo)
                         .await
                         .unwrap_or_else(|_| "main".into()),
-                    Host::Ado(_) => "main".into(),
+                    Host::Ado(a) => a
+                        .default_branch(&repo)
+                        .await
+                        .unwrap_or_else(|_| "main".into()),
                 },
             };
             let branch = match self.run.branch.clone() {

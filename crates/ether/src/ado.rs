@@ -1,6 +1,24 @@
 //! The Azure DevOps adapter, behind the same calls as GitHub. A project's
 //! repository is `project/repo` in the connection's organization.
+//!
+//! Two ways to sign in, the same for REST and for Git over HTTPS:
+//!
+//! - A personal access token (`Basic` with an empty user), for a personal
+//!   install.
+//! - The node's managed identity (`Bearer`, an Entra token for the Azure
+//!   DevOps resource), for a deployment on Azure: no secret is stored. See
+//!   [`managed_token`].
+//!
+//! On the Git route a repository is `<org URL without the scheme>/<project>/<repo>`,
+//! for example `dev.azure.com/acme/web/app` for
+//! `https://dev.azure.com/acme/web/_git/app` ([`Ado::route_name`]).
 
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+
+use ether_bucket::CachedToken;
+use ether_bucket::entra::{Managed, ManagedEndpoint};
+use ether_bucket::token::{Clock, system_clock};
 use serde_json::{Value, json};
 
 use crate::api::Repo;
@@ -8,10 +26,13 @@ use crate::config::GitHosts;
 use crate::github::{CheckSummary, Comment, GhError, Pull, PullHead, ReviewComment, Reviews, User};
 use crate::triggers::{HostEvent, iso_of, ms_of_iso};
 use crate::types::{EventKind, ReviewState};
+use crate::types::{GitAuth, GitConn};
 
 pub struct Ado {
     org: String,
     token: String,
+    /// The token is an Entra token (`Bearer`), not a personal access token.
+    bearer: bool,
     http: reqwest::Client,
     /// The clone base: the organization URL, or the configured one.
     git: String,
@@ -28,13 +49,15 @@ const WIT_COMMENTS: &str = "api-version=7.1-preview.4";
 pub const ETHER_KEY: &str = "ether.key";
 
 impl Ado {
-    /// `org` is the organization URL, for example `https://dev.azure.com/acme`.
+    /// With a personal access token. `org` is the organization URL, for
+    /// example `https://dev.azure.com/acme`.
     pub fn new(hosts: &GitHosts, org: &str, token: &str) -> Self {
         let org = org.trim_end_matches('/').to_string();
         Ado {
             git: hosts.ado_git().unwrap_or_else(|| org.clone()),
             org,
             token: token.into(),
+            bearer: false,
             http: reqwest::Client::builder()
                 .user_agent("ether-node")
                 .build()
@@ -42,11 +65,40 @@ impl Ado {
         }
     }
 
+    /// With an Entra token (the node's managed identity).
+    pub fn bearer(hosts: &GitHosts, org: &str, token: &str) -> Self {
+        Ado {
+            bearer: true,
+            ..Ado::new(hosts, org, token)
+        }
+    }
+
+    /// The adapter of a connection with its current token: a managed
+    /// identity connection sends it as a bearer token.
+    pub fn for_conn(hosts: &GitHosts, conn: &GitConn, token: &str) -> Self {
+        let org = conn.org.as_deref().unwrap_or("");
+        if conn.auth == GitAuth::Managed {
+            Ado::bearer(hosts, org, token)
+        } else {
+            Ado::new(hosts, org, token)
+        }
+    }
+
+    /// The `Authorization` header value of a call with `token`.
+    fn authorization(&self, token: &str) -> String {
+        if self.bearer {
+            format!("Bearer {token}")
+        } else {
+            let basic = data_encoding::BASE64.encode(format!(":{token}").as_bytes());
+            format!("Basic {basic}")
+        }
+    }
+
     async fn call(&self, method: reqwest::Method, url: &str, body: Option<Value>) -> Res<Value> {
         let mut req = self
             .http
             .request(method, url)
-            .basic_auth("", Some(&self.token));
+            .header("authorization", self.authorization(&self.token));
         if let Some(b) = body {
             req = req.json(&b);
         }
@@ -111,6 +163,11 @@ impl Ado {
 
     /// The default branch of a repository (`project/repo`).
     pub async fn default_branch(&self, repo: &str) -> Res<String> {
+        Ok(self.repository(repo).await?.0)
+    }
+
+    /// The default branch and the ID of a repository.
+    async fn repository(&self, repo: &str) -> Res<(String, String)> {
         let (p, r) = Self::split(repo);
         let v = self
             .call(
@@ -119,11 +176,45 @@ impl Ado {
                 None,
             )
             .await?;
-        Ok(v["defaultBranch"]
-            .as_str()
-            .unwrap_or("refs/heads/main")
-            .trim_start_matches("refs/heads/")
-            .into())
+        Ok((
+            v["defaultBranch"]
+                .as_str()
+                .unwrap_or("refs/heads/main")
+                .trim_start_matches("refs/heads/")
+                .into(),
+            v["id"].as_str().unwrap_or_default().into(),
+        ))
+    }
+
+    /// The branches that a run never pushes: the default branch, and the
+    /// branches under an enabled, blocking branch policy of the repository
+    /// (or of every repository of the project). A policy on a prefix
+    /// (`refs/heads/release/`) gives `release/*`.
+    pub async fn branch_policy(&self, repo: &str) -> Res<(String, Vec<String>)> {
+        let (default, id) = self.repository(repo).await?;
+        let (p, _) = Self::split(repo);
+        let url = format!("{}/{p}/_apis/policy/configurations?{V}", self.org);
+        let v = self.call(reqwest::Method::GET, &url, None).await?;
+        Ok((
+            default,
+            protected_of(
+                v["value"].as_array().map(Vec::as_slice).unwrap_or_default(),
+                &id,
+            ),
+        ))
+    }
+
+    /// The repository's name on the Git route: the organization URL without
+    /// its scheme, the project and the repository, each name
+    /// percent-encoded (a project name may have spaces).
+    pub fn route_name(&self, repo: &str) -> String {
+        let (p, r) = Self::split(repo);
+        let org = self
+            .org
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or(&self.org);
+        format!("{org}/{}/{}", seg(p), seg(r))
     }
 
     fn api(&self, repo: &str, rest: &str) -> String {
@@ -475,15 +566,128 @@ impl Ado {
         Ok(out)
     }
 
-    /// The clone URL and the header with the token.
+    /// The clone URL and the header with the token: `Basic` for a personal
+    /// access token, `Bearer` for an Entra token.
     pub fn git_auth(&self, repo: &str, token: &str) -> (String, String) {
         let (p, r) = Self::split(repo);
-        let basic = data_encoding::BASE64.encode(format!(":{token}").as_bytes());
         (
-            format!("{}/{p}/_git/{r}", self.git),
-            format!("http.extraHeader=Authorization: Basic {basic}"),
+            format!("{}/{}/_git/{}", self.git, seg(p), seg(r)),
+            format!(
+                "http.extraHeader=Authorization: {}",
+                self.authorization(token)
+            ),
         )
     }
+}
+
+/// One path segment: letters, digits and `-._~` stay, the rest is
+/// percent-encoded.
+fn seg(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The protected branches from the branch policy configurations of a
+/// project, for the repository `repo_id`.
+fn protected_of(configs: &[Value], repo_id: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for c in configs {
+        if c["isEnabled"].as_bool() != Some(true)
+            || c["isBlocking"].as_bool() != Some(true)
+            || c["isDeleted"].as_bool() == Some(true)
+        {
+            continue;
+        }
+        for s in c["settings"]["scope"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            let repo_ok = match s["repositoryId"].as_str() {
+                None => true,
+                Some(id) => id.eq_ignore_ascii_case(repo_id),
+            };
+            let Some(name) = s["refName"]
+                .as_str()
+                .and_then(|r| r.strip_prefix("refs/heads/"))
+            else {
+                continue;
+            };
+            if !repo_ok || name.is_empty() {
+                continue;
+            }
+            let b = if s["matchKind"].as_str() == Some("Prefix") {
+                format!("{name}*")
+            } else {
+                name.to_string()
+            };
+            if !out.contains(&b) {
+                out.push(b);
+            }
+        }
+    }
+    out
+}
+
+// ---- The managed identity ----
+
+/// The Azure DevOps resource of an Entra token: the application ID of Azure
+/// DevOps, the same in every tenant (scope `<id>/.default`).
+pub const ADO_RESOURCE: &str = "499b84ac-1321-427f-aa17-267ca6975798";
+
+/// A cached token's key: the identity endpoint and the client ID.
+type TokenKey = (String, Option<String>);
+
+/// One cached token per identity endpoint and client ID.
+static TOKENS: LazyLock<Mutex<HashMap<TokenKey, Arc<CachedToken>>>> =
+    LazyLock::new(Default::default);
+
+/// The node's managed identity token for Azure DevOps, kept until shortly
+/// before it expires ([`ether_bucket::token::REFRESH_BEFORE`]) and then
+/// fetched again. The identity is `ETHER_ADO_CLIENT_ID` (a user-assigned
+/// identity), else `ETHER_AZURE_CLIENT_ID`, else `ETHER_ACA_CLIENT_ID`, else
+/// the system identity. The endpoint is the platform's (`IDENTITY_ENDPOINT`
+/// with `IDENTITY_HEADER` on Container Apps, else IMDS), or
+/// [`GitHosts::ado_identity`] (IMDS form) in a test.
+pub async fn managed_token(hosts: &GitHosts) -> Result<String, String> {
+    managed_token_at(hosts, system_clock()).await
+}
+
+/// [`managed_token`] with a clock (tests).
+pub async fn managed_token_at(hosts: &GitHosts, clock: Clock) -> Result<String, String> {
+    let endpoint = match hosts.ado_identity() {
+        Some(url) => ManagedEndpoint::Imds(url),
+        None => ManagedEndpoint::from_env(|k| std::env::var(k).ok().filter(|v| !v.is_empty())),
+    };
+    let client_id = hosts.ado_client_id();
+    let key = (format!("{endpoint:?}"), client_id.clone());
+    let cached = TOKENS
+        .lock()
+        .expect("lock")
+        .entry(key)
+        .or_insert_with(|| {
+            Arc::new(CachedToken::new(
+                Managed {
+                    http: reqwest::Client::new(),
+                    endpoint,
+                    client_id,
+                    resource: Some(ADO_RESOURCE.into()),
+                    clock: clock.clone(),
+                },
+                clock,
+            ))
+        })
+        .clone();
+    cached.get().await.map_err(|e| {
+        format!("{e} (the node needs a managed identity on Azure; give a user-assigned one in ETHER_ADO_CLIENT_ID)")
+    })
 }
 
 /// Events from an Azure DevOps PR list.
@@ -777,6 +981,49 @@ mod tests {
             sum(&[reviewers, disabled, ev("notApplicable", None, None)]),
             (0, 0, vec![], String::new())
         );
+    }
+
+    #[test]
+    fn a_repository_has_one_clear_name_on_the_git_route() {
+        let h = GitHosts::default();
+        let a = Ado::bearer(&h, "https://dev.azure.com/acme/", "t");
+        assert_eq!(a.route_name("web/app"), "dev.azure.com/acme/web/app");
+        assert_eq!(
+            a.route_name("Web App/my.repo"),
+            "dev.azure.com/acme/Web%20App/my.repo"
+        );
+        let (url, header) = a.git_auth("Web App/app", "tok");
+        assert_eq!(url, "https://dev.azure.com/acme/Web%20App/_git/app");
+        assert_eq!(header, "http.extraHeader=Authorization: Bearer tok");
+        // An organization on the old host name keeps it.
+        let old = Ado::new(&h, "https://acme.visualstudio.com", "pat");
+        assert_eq!(old.route_name("web/app"), "acme.visualstudio.com/web/app");
+        let (_, header) = old.git_auth("web/app", "pat");
+        let basic = data_encoding::BASE64.encode(b":pat");
+        assert_eq!(
+            header,
+            format!("http.extraHeader=Authorization: Basic {basic}")
+        );
+    }
+
+    #[test]
+    fn blocking_branch_policies_protect_their_branches() {
+        let p = |enabled: bool, blocking: bool, repo: Option<&str>, r: &str, kind: &str| {
+            json!({"isEnabled": enabled, "isBlocking": blocking, "settings": {"scope": [
+                {"repositoryId": repo, "refName": r, "matchKind": kind}
+            ]}})
+        };
+        let configs = [
+            p(true, true, Some("R1"), "refs/heads/main", "Exact"),
+            p(true, true, None, "refs/heads/release/", "Prefix"),
+            p(true, true, Some("r1"), "refs/heads/main", "Exact"),
+            // Not this repository, not blocking, disabled, not a branch.
+            p(true, true, Some("r2"), "refs/heads/other", "Exact"),
+            p(true, false, Some("r1"), "refs/heads/soft", "Exact"),
+            p(false, true, Some("r1"), "refs/heads/off", "Exact"),
+            p(true, true, Some("r1"), "refs/tags/v1", "Exact"),
+        ];
+        assert_eq!(protected_of(&configs, "r1"), vec!["main", "release/*"]);
     }
 
     #[test]
