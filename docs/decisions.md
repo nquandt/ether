@@ -252,6 +252,16 @@ Core means always loaded; the rest are found with `ether_tools_search`. The tabl
 
 A person's or a project's own connectors (an issue tracker, a docs tool, a design tool) plug into the same gateway: the gateway calls them, and their tools appear in `ether_tools_search` with a source tag, under the same scope, confirmation rules and log. Their secrets stay on the node, as model keys do; nothing of them goes into the sandbox. Each connector is set per person (for the Assistant) or per project (for its agents), never across.
 
+## Gateway limits (2026-12-20)
+
+Before this, the gateway sent a POST for any path after the run token to the provider, so a live run token could call any POST endpoint of the provider (file uploads, batches, fine-tunes) with the owner's key. It never returned a secret; it still does not.
+
+- **A path allowlist per backend kind**: only the model endpoints that Pi calls. Anthropic and a Pi login for `anthropic`: `v1/messages` (with `?beta=true`, as the Anthropic SDK sends it). OpenAI, OpenAI-compatible, Echo and the other Pi logins: `chat/completions`. GitHub Copilot: `chat/completions`, `responses` and `v1/messages` (the shape follows the model). The gateway checks the raw path: any percent encoding, a backslash, an empty, `.` or `..` part, and any other query are refused. Everything else gets 403 with the reason, and nothing goes upstream. `ether/…` tool paths keep their own checks.
+- **Limits per run** (`gateway_limits` in the node config): at most 2,000 calls (`max_calls`, over all resumes of the run; then 429) and 32 MiB per request (`max_request_bytes`; then 413, since the same body would fail again). Why 32 MiB and not 8: Pi sends the whole conversation at each call and keeps each image up to 4.5 MiB, so two images in a history pass 8 MiB; 32 MB is also the most that the Anthropic API takes.
+- **An audit record per call** (kind `gwcall`, parent the run, in the run's space): the call's number in the run, the backend kind, the path, the request size, the status and the time to the answer's headers. Never a header or a body. `GET /s/{space}/runs/{id}/gateway` gives the count and the last 500; no web view yet.
+- **A token bound to its sandbox, where the address tells.** Docker Engine on Linux: the node listens on the bridge, the runner reads the container's address after the start and before the first prompt, and the gateway then takes the token only from that address (the peer address of the connection). Host processes and other containers are refused. Docker Desktop (Windows, macOS) sends the calls of every container from one address of its own, and rootless Docker from its network helper, so the gateway cannot tell containers apart: the token stays unbound there. Microsandbox: not bound (its calls come over the host's loopback); after V1, vsock. If the address is not found, the run goes on unbound and the node logs it.
+- **After V1** (see [roadmap.md](roadmap.md#after-v1)): a channel per sandbox (vsock for microsandbox, a Unix socket for Docker on Linux) with a sandbox network allowlist; the port stays as the fallback for Docker Desktop.
+
 ## UI v1 (locked 2026-12-19)
 
 See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/first-run-failures-2026-12-19](../design/first-run-failures-2026-12-19/README.md).

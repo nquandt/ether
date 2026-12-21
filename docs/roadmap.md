@@ -57,6 +57,7 @@ We read the shapes of real agent sessions of one project in another tool, to des
 - **A space file per project** (recall): today every project lives in the one team space file. When a project gets its own file, its index moves with it, and an archived project's file needs no leader: reads and search come from its last copy in the bucket.
 - **Storage credentials after Entra V1** (decision 2026-12-21): a service principal with a certificate that Ether rotates; a SAS or the account key as a "simple mode", with a warning 30 days before a SAS expires and an encrypted hand-over of the credential to a joining node after its certificate check.
 - S3 with AWS IAM federation (STS AssumeRoleWithWebIdentity) and AWS compute roles; R2 stays key-based.
+- **A channel per sandbox to the gateway** (decision "Gateway limits", 2026-12-20): vsock for microsandbox, a Unix socket for Docker on Linux, with a sandbox network allowlist; the port stays as the fallback for Docker Desktop, where the gateway cannot tell containers apart.
 - The items in "Not in V1 yet" in [v1-progress.md](v1-progress.md).
 
 ## Maybe never
