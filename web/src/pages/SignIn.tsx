@@ -171,6 +171,12 @@ export function oidcStart(params: { code?: string; link?: boolean } = {}): strin
 
 /** "Sign in with <provider>" when the deployment has one, and the reason
  * when a sign-in there came back refused. */
+/** This browser signs in another way: its request to be approved goes, so
+ * nobody is asked about it. `keepalive`: the page is left at the same time. */
+function dropPairing() {
+  void api.DELETE('/pair', { keepalive: true }).catch(() => undefined);
+}
+
 function OidcSignIn({ code, noError }: { code?: string; noError?: boolean }) {
   const oidc = useOidc();
   return (
@@ -178,7 +184,7 @@ function OidcSignIn({ code, noError }: { code?: string; noError?: boolean }) {
       {!noError && <OidcError />}
       {oidc.data?.configured && (
         <div className="acts" style={{ paddingTop: 10 }}>
-          <a className="f-btn pri lg" href={oidcStart({ code })}>
+          <a className="f-btn pri lg" href={oidcStart({ code })} onClick={dropPairing}>
             Sign in with {oidc.data.name}
           </a>
         </div>
@@ -414,6 +420,10 @@ export function SignIn({ unclaimed, approving, way: initial, code }: { unclaimed
   const [way, setWay] = useState<Way>(initial ?? (approving ? 'code' : 'approve'));
   const path = useLocation().pathname;
   const setup = useSetup();
+  const theme = useTheme();
+  // The approve way asks the node for a request as soon as it shows: first
+  // learn how people sign in here.
+  if (setup.isPending) return <div className={`o f-desk ${theme}`} />;
   if (setup.data?.entra) return <EntraSignIn />;
   if (unclaimed) {
     return (
@@ -432,7 +442,7 @@ export function SignIn({ unclaimed, approving, way: initial, code }: { unclaimed
   }
   const switchTo = (w: Way) => {
     // Leaving the waiting request: it goes, so nobody is asked about it.
-    if (w === 'code') void api.DELETE('/pair').catch(() => undefined);
+    if (w === 'code') dropPairing();
     setWay(w);
   };
   const other =
