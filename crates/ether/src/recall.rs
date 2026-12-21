@@ -411,7 +411,7 @@ pub async fn search(app: &App, person: &Person, f: &Filter) -> Result<SearchResu
             .list::<Project>(t, None)
             .await?
             .into_iter()
-            .filter(|p| p.members.contains(&person.id))
+            .filter(|p| p.readable_by(person))
             .collect(),
         None => Vec::new(),
     };
@@ -590,7 +590,7 @@ pub async fn read_thread(
             .get::<Project>(space, pid)
             .await
             .map_err(|e| e.to_string())?
-            .filter(|p| p.members.contains(&person.id))
+            .filter(|p| p.readable_by(person))
             .ok_or("you are not a member of this thread's project")?;
         project = Some(pr);
     }
