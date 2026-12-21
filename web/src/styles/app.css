@@ -33,6 +33,12 @@ body,
 .o.t-light {
   color-scheme: light;
 }
+/* The light palette's segment color is the page color: the phone avatar and
+   the letter in a pill take the accent so their shapes show. */
+.o.t-light .c-me,
+.o.t-light .f-pill .l {
+  background: var(--accent);
+}
 html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
