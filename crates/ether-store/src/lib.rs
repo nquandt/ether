@@ -200,6 +200,7 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
         let mut conn = Connection::open(path)?;
         let to = t0.elapsed();
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "OFF")?;
         let tw = t0.elapsed();
         conn.execute(META, [])?;
         conn.execute_batch(REQS)?;
