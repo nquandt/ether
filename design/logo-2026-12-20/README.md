@@ -10,9 +10,30 @@ Open [index.html](index.html) in a browser. It needs no build step and makes no 
 | [Thread](thread/) | One line that loops once, like a hand-written e, and ends at a node. |
 | [Arch](arch/) | An open doorway with a node inside: your own place. |
 | [Tether](tether/) | An epsilon (first letter of aither) of two bowls held by one short line. |
-| [Cairn](cairn/) | Three stacked stones; the top one, in the accent color, leads. **Recommended.** |
+| [Cairn](cairn/) | Three stacked stones; the top one, in the accent color, leads. Round-1 pick; the owner was not convinced. |
 
 All five share one wordmark, "ether" in lowercase, drawn as monoline paths (no font needed). The colors come from the app theme in `web/src/styles/ether.css`: ink `#18191C` / `#E4E5E8` and the blue accent `#3D5CC2` / `#7B98E6` for one detail.
+
+## Round 2
+
+Owner feedback on round 1: Relay and Thread are liked, Cairn is a maybe, Arch and Tether are out. Round 2 in [round-2/](round-2/) has eight marks: three variations of Relay, three of Thread, and two hybrids that put Relay's hand-off node on a single running line. Open [round-2/index.html](round-2/index.html); it adds a row with all eight side by side at 16 and 32 px. Round 1 is kept as it was.
+
+| Mark | Family | The idea |
+| --- | --- | --- |
+| [Relay bold](round-2/relay-bold/) | Relay | Heavier stroke, larger node, wider gap to it. **Top pick.** |
+| [Relay inline](round-2/relay-inline/) | Relay | Flat ends; the node sits in the mouth of the e, on its circle |
+| [Relay ball](round-2/relay-ball/) | Relay | The node is joined to the stroke as a ball terminal |
+| [Thread bold](round-2/thread-bold/) | Thread | Heavier stroke, larger loop. **Runner-up.** |
+| [Thread spiral](round-2/thread-spiral/) | Thread | The line starts inside the loop: no crossing, an open counter |
+| [Thread ball](round-2/thread-ball/) | Thread | The loop ends in the node, a ball terminal |
+| [Through-line](round-2/hybrid-through/) | Hybrid | Relay's round e; its bar runs in from outside as one thread, then hands off |
+| [Sweep](round-2/hybrid-sweep/) | Hybrid | A line sweeps up from the baseline into the bar of a round e, then hands off |
+
+- **Top pick, Relay bold:** it is the clearest of the eight at 16 px, with an open e and a node that stays a separate dot.
+- **Runner-up, Thread bold:** it is the Thread with the most character that still holds at 16 px.
+- **Small sizes:** Relay bold and Thread bold need no separate small-size master. Thread spiral, Thread ball and Sweep are drawn at 3.75 units and fill in at 16 px. If one of them is picked, its favicon needs a 16 px master at 4.25 to 4.5 units.
+
+Each round-2 folder has the same files as round 1 (below). `round-2/build.cjs` writes them.
 
 ## Files in each concept folder
 
