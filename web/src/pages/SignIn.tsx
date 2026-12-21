@@ -7,6 +7,7 @@ import { useIsPhone, useTheme } from '../lib/format';
 import { expiresText, pairLink, pairStep, qrPath, type Way } from '../lib/pairing';
 import { looksLikeCode, normalizeCode } from '../lib/settings';
 import { ErrorLine, Field } from '../ui/bits';
+import { LogoMark } from '../ui/Logo';
 
 /** A page outside the app: no sidebar, one centered column. */
 export function Bare({ children, side }: { children: ReactNode; side?: ReactNode }) {
@@ -25,7 +26,9 @@ export function Bare({ children, side }: { children: ReactNode; side?: ReactNode
     <div className={`o f-desk ${theme}`}>
       <aside className="f-side">
         <div className="f-brand">
-          <span className="f-mark">e</span>
+          <span className="f-mark">
+            <LogoMark size={20} />
+          </span>
           <span style={{ flex: 1 }}>Ether</span>
         </div>
         {side}
