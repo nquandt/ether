@@ -1,4 +1,4 @@
-# Remote sandbox runner (Container Apps)
+# Remote sandbox runner
 
 Status: design, 2026-12-20. Not built. Decided (see "Runner in the sandbox" in [decisions.md](../decisions.md#runner-in-the-sandbox-2026-12-20)):
 
@@ -6,15 +6,75 @@ Status: design, 2026-12-20. Not built. Decided (see "Runner in the sandbox" in [
 - Git through the node's Git proxy;
 - Pi first through `pi --mode rpc -na` inside the sandbox, the SDK later behind a gate test;
 - Ether's own harness-neutral protocol;
-- one execution model for every kind, the Container Apps kind first.
+- one execution model for every kind.
 
-Also decided: model calls and Git calls over the runner connection, and the node key from a secret store in the cloud. The rest of this page is a draft until the owner answers the open questions at the end.
+Also decided: model calls and Git calls go over the runner connection, and in the cloud the node key comes from a secret store. The rest of this page is a draft until the owner answers the open questions at the end.
 
-Goal: agent runs work when the Ether node itself runs in Azure Container Apps, and each run executes in an Azure Container Apps sandbox (a sandbox in a sandbox group, the dynamic sessions feature). This page says what is missing, the design, how it behaves in the cloud and on one computer, and the first milestone. Nothing here calls Azure. The Azure parts are marked "confirm" until the proof test and the preflight say they hold.
+**Scope.** The focus is the owner's personal deployment and local nodes. The runner, the Git route and egress deny come first for the local kinds (Docker, microsandbox, Host). The Azure Container Apps (ACA) sandbox group is built later by the work team. For ACA, this page is the design and the preflight list, and the sandbox-group interface (section 5) is the contract they build against; the local group implements the same interface first.
+
+Goal: agent runs work the same way whether the sandbox is on the node's computer or in a cloud sandbox group (ACA sandboxes, a sandbox in a sandbox group), and whether the node itself runs on a computer or in a container app. This page says:
+
+- what is missing;
+- the design;
+- what each platform gives;
+- how it behaves in the cloud and on one computer;
+- the milestones.
+
+Nothing here calls Azure.
+
+**How facts are marked**, where it matters:
+
+- **[seen on Azure by an earlier internal project]**: observed in practice;
+- **[docs]**: from the platform's documentation;
+- **[unverified]**: neither; the preflight or the proof test settles it.
 
 The design follows a pattern that worked in an earlier internal project: the harness lives inside the sandbox, next to a small runner that dials out to the control side. The node never connects in to a sandbox.
 
-**The rule for the node: control plane only.** The node holds the leases, the store, the checkpoints, the credentials, and the effects at the Git host (the PR and its comments). It does no workspace work: no clone, no diff, no commit, no push from a working tree. Everything the node adds beyond the control plane is an optimization, such as the Git mirror cache in section 6, and everything works with it off.
+**The rule for the node: control plane only.**
+
+- **What the node holds:** the leases, the store, the checkpoints, the credentials, and the effects at the Git host (the PR and its comments).
+- **What it does not do:** no workspace work. No clone, no diff, no commit, no push from a working tree.
+- **Optimizations:** anything the node adds beyond the control plane is an optimization, such as the Git mirror cache in section 6. Everything works with it off.
+
+**The frame: one sandbox-group shape everywhere; dispatch is the only difference** (owner, 2026-12-20).
+
+- **The backend is a sandbox group.** The interface (section 5) is modelled on the ACA sandbox group's data plane: create a sandbox from a spec, destroy, list by label, inspect, stop and resume, exec, keepalive. The spec holds the image digest, the labels, the size and an egress policy.
+- **One egress policy object.** For every kind it holds: default deny, allow rules, and transform rules that add a header on a matching route (the runner token; later feed credentials).
+- **A local sandbox group per machine.** Each node with slots runs a local group with the same operations, backed by microsandbox, Docker or a host process. Its egress layer is a small local proxy that applies the same policy object, header transform included. So the runner token stays outside the sandbox locally too, as on ACA. `keepalive` is a no-op locally. The local proxy passes WebSocket upgrades. One conformance suite runs against the local group now and the ACA group later.
+- **Dispatch differs:**
+  - **Cloud:** one server node (or a few) and one sandbox group. Every sandbox goes to that group, and the platform places it. The dispatch policy is "always the group".
+  - **Local:** placement is which node takes the run. The existing run lease (`RunTake`) decides it: a node with a free slot and the needed capability takes the run and creates the sandbox in its own machine's group. The runner dials that node's own sandbox listener, so no sandbox traffic crosses the mesh. See "Dispatch" in section 5.
+
+```mermaid
+flowchart LR
+  subgraph Local["Local: dispatch is which node takes the run"]
+    direction TB
+    Q1[("Run queue<br/>(space store)")]
+    subgraph MA["Machine A"]
+      NA["Node A<br/>listener + Git proxy"] --> GA["Local sandbox group<br/>(microsandbox / Docker / host)<br/>egress proxy: deny, allow, header"]
+      GA --> SA1["sandbox: runner + Pi"]
+      GA --> SA2["sandbox: runner + Pi"]
+      SA1 -. "dials out" .-> NA
+      SA2 -. "dials out" .-> NA
+    end
+    subgraph MB["Machine B"]
+      NB["Node B<br/>listener + Git proxy"] --> GB["Local sandbox group"]
+      GB --> SB1["sandbox: runner + Pi"]
+      SB1 -. "dials out" .-> NB
+    end
+    Q1 -- "RunTake by A" --> NA
+    Q1 -- "RunTake by B" --> NB
+  end
+  subgraph Cloud["Cloud: dispatch is always the group"]
+    direction TB
+    Q2[("Run queue<br/>(space store)")] -- "RunTake" --> NS["Server node(s)<br/>listener + Git proxy"]
+    NS -- "create / list / delete" --> AG["ACA sandbox group<br/>egress: deny, allow, header"]
+    AG --> SC1["sandbox: runner + Pi"]
+    AG --> SC2["sandbox: runner + Pi"]
+    SC1 -. "dials out (VNet)" .-> NS
+    SC2 -. "dials out (VNet)" .-> NS
+  end
+```
 
 ## 1. The two gaps
 
@@ -27,9 +87,11 @@ Execution today is host-local, and the inference gateway is loopback-only. Both 
 - reads Pi's session from the mounted folder (`Pi::session`, the newest `.jsonl`), and the change with `git diff` in the mounted clone ([runner.rs](../../crates/ether/src/runner.rs) `Job::diff`);
 - commits and pushes from the same clone (`Job::ship`).
 
-A Container Apps sandbox has none of this: no child process of the node, no stdin pipe, no bind mount, no shared disk.
+A cloud sandbox has none of this: no child process of the node, no stdin pipe, no bind mount, and no shared disk.
 
-**Gap 2: gateway reachability.** Pi calls models only at `<gateway>/gw/<run token>/...`, and the node adds the real credential ([gateway.rs](../../crates/ether/src/gateway.rs) `handle`; [harness.rs](../../crates/ether/src/harness.rs) `models_json`, `gateway_base`). Since PR #64 the gateway listens on loopback only (plus the Docker bridge on Linux). A sandbox in a sandbox group cannot reach the node's loopback.
+**Gap 2: gateway reachability.** Pi calls models only at `<gateway>/gw/<run token>/...`, and the node adds the real credential ([gateway.rs](../../crates/ether/src/gateway.rs) `handle`; [harness.rs](../../crates/ether/src/harness.rs) `models_json`, `gateway_base`). Since PR #64 the gateway listens on loopback only (plus the Docker bridge on Linux). A cloud sandbox cannot reach the node's loopback.
+
+**A local gap too: egress is wide open.** microsandbox runs with `--net public,host` and Docker with the default bridge ([harness.rs](../../crates/ether/src/harness.rs) `Pi::start`). A local sandbox can reach the internet and the host. With the runner it needs only the node's sandbox listener (section 7).
 
 **What stays.** The inference gateway pattern stays and now covers Git as well:
 
@@ -41,20 +103,22 @@ Only how the sandbox reaches the gateway changes.
 
 ## 2. The model: a runner inside the sandbox that dials out
 
-The sandbox image gets one more program: **`ether-runner`**. The node starts a sandbox with the runner as its entry point and gives it three values:
+The sandbox image gets one more program: **`ether-runner`**. The node starts a sandbox with the runner as its entry point. It gives the runner:
 
 - the node's sandbox address;
 - the run ID with its lease epoch;
-- a runner token for this one sandbox.
+- a runner token for this one sandbox. The token is added outside the sandbox by the group's egress (section 8).
+
+**One sandbox per run attempt.** A sandbox serves one run at one epoch and is disposable. All durable state is in the store.
 
 The runner:
 
-1. **Dials out** to the node over a private route (section 7): one WebSocket to the node's sandbox listener. The node needs no inbound access to the sandbox, and no platform exec stream is used.
+1. **Dials out** to the node: one WebSocket to the node's sandbox listener (section 7). The node needs no inbound access to the sandbox, and no platform exec stream carries the run.
 2. **Makes the workspace itself** (section 5). It clones `/work` through the node's Git proxy, checks out the base and the run branch, and applies the saved change. It owns `/work` and the harness's session folder inside the sandbox.
-3. **Runs the harness** through a harness adapter. Pi is the first adapter: `pi --mode rpc -na` runs as the runner's own child. Its stdin and stdout are local to the sandbox and never cross the boundary. Pi's SDK replaces the child later, behind a gate test (section 3).
-4. **Streams events up** (text, messages with usage, tool starts and ends, settled) and takes **commands down** (a turn, steer, the result of an Ether tool, ship, cancel, stop).
-5. **Pushes a checkpoint out** at each checkpoint: the session and the change, which the runner computes in `/work`. The node commits it to the store, as it does today. A run then resumes on any node from the store, never from the sandbox.
-6. **Ships**: when the node says `ship`, the runner commits and pushes the run branch through the Git proxy (section 5).
+3. **Runs the harness** through a harness adapter. Pi is the first adapter: `pi --mode rpc -na` as the runner's own child. Its stdin and stdout are local to the sandbox and never cross the boundary. Pi's SDK replaces the child later, behind a gate test (section 3).
+4. **Streams events up** (text, messages with usage, tool starts and ends, settled) and takes **commands down** (a turn, steer, the result of an Ether tool, park, ship, cancel, stop).
+5. **Pushes a checkpoint out** at each checkpoint: the session and the change, which it computes in `/work`. The node commits it to the store, as it does today. A run then resumes on any node from the store, never from the sandbox.
+6. **Ships**: on `ship` it commits and pushes the run branch through the Git proxy (section 5).
 7. **Serves Ether's tools** (`ask_person`, the recall tools, later the tool registry) as the adapter's tools (section 3). A call goes up the connection as a tool call; the node runs it with its own checks and sends the result down.
 8. **Carries model calls and Git calls** to the run-scoped gateway and Git proxy (sections 6 and 7).
 9. **Ends itself** when the node says so. It also ends when it cannot reach its node for 60 s: it cancels the harness and exits. The node or the sweep deletes the sandbox (section 5); the runner never does.
@@ -65,16 +129,25 @@ The node speaks one protocol to every runner; Pi's shapes stay inside the Pi ada
 
 | Direction | Message | Meaning |
 | --- | --- | --- |
-| up | `hello` | Protocol version, run ID, epoch, runner token, runner version, harness name and version, and the operations each side knows |
-| down | `stage` | The Git block: the remote as a path on the runner's local forward, the base, the run branch, the commit author (name and email), the clone options (partial clone, a reference repository). Also: the saved diff with its base and start, the saved session (opaque to the node), a pending answer, the instructions, the model, and the tool list (chunked) |
+| up | `hello` | Protocol version; run ID and epoch; runner token; runner version, harness name and version, session format versions it reads; image digest; the last ack it holds; the operations each side knows |
+| down | `stage` | The Git block (see below), the saved diff with its base and start, the saved session (opaque to the node), a pending answer, a restore note, the instructions, the model, the tool list (chunked) |
 | down | `turn`, `steer` | A new prompt; a message into the running turn |
+| down | `park` | Checkpoint now, stop the harness cleanly, answer `parked`; the node then destroys or suspends the sandbox |
 | down | `ship` | Commit with this message and push the run branch |
 | down | `cancel`, `stop` | Abort the turn; end the harness and close |
+| down | `superseded` | This connection is replaced by a newer one of the same run and epoch; close it |
 | up | `text`, `message`, `tool_start`, `tool_end`, `settled`, `error` | Harness events in neutral form (see below) |
-| up | `shipped` | The commit that is now the head of the run branch, and whether a push happened; or the push's error |
+| up | `parked`, `shipped` | Parking is done, with the last checkpoint's sequence; the head commit of the run branch and whether a push happened, or the push's error |
 | up / down | `tool_call` / `tool_result` | A call of an Ether tool, and its result from the node |
-| up | `ckpt` | A checkpoint: the session (opaque bytes, tagged with the harness and its session format version) and the change (diff against base, diff against start, numstat) |
+| up | `ckpt` | A checkpoint: the session (opaque bytes, tagged with the harness and its session format version), the change (diff against base, diff against start, numstat), and a hash of each |
 | both | `ping`, `ack` | Liveness; the node acks each event and checkpoint after it has handled or committed it |
+
+The Git block in `stage` holds:
+
+- the remote, as a path on the runner's local forward;
+- the base and the run branch;
+- the commit author (name and email);
+- the clone options (partial clone, a reference repository).
 
 The harness events in neutral form:
 
@@ -85,29 +158,56 @@ The harness events in neutral form:
 - `settled`: the harness will not continue by itself (with `aborted`);
 - `error`: a harness failure with its reason.
 
-How the connection behaves:
+**The connection:**
 
-- **One WebSocket**, opened by the runner, to `/runner` on the sandbox listener. WebSocket, because a sandbox with egress in deny mode may allow only plain HTTP with an upgrade to one host (seen in the earlier project; confirm in the proof test).
-- **Refusals.** The node refuses a wrong token, an old epoch (a fenced run), and a second connection for the same sandbox.
-- **Reconnect.** The runner keeps unacked messages. After a short network break it reconnects with the last ack and sends the rest. A break longer than 60 s ends the run on that sandbox.
-- **Checkpoint order.** The runner sends `ckpt` right before the event that caused it: a finished assistant message, and the end of a tool that can change files (`write`, `edit`, `bash`). These are the points where the node commits today (`on_assistant`, `on_tool`), so the step, the session and the diff still go into one store commit.
-- **Session operations move into the adapter.** Today the node edits Pi's session format itself:
-  - `with_cwd` moves a session to a new folder;
-  - `with_answer` adds the answer of an open `ask_person` as its result.
+- **One WebSocket**, opened by the runner, to `/runner` on the sandbox listener: plain HTTP with an upgrade, on one host and one port. ACA deny-mode egress was seen to allow only HTTP on port 80 to one host or IP, with a WebSocket upgrade on it working [seen on Azure by an earlier internal project].
+- **Refusals.** The node refuses a wrong token and an older epoch (a fenced run).
+- **Supersede.** A second connection with the same token, run and epoch replaces the first: the node sends `superseded` on the old one and closes it. A runner that reconnects after a network break therefore always wins over its own dead socket. The token is scoped to the run and epoch, and is not visible inside the sandbox: the group's egress adds it (section 8).
+- **Spool.** The runner keeps a durable spool of unacked events and checkpoints, in a file in the sandbox, with a cap (64 MiB to start). When the spool is full, the runner pauses the harness: it stops reading Pi's output, and the pipe holds Pi back. The harness goes on when acks free room.
+- **Reconnect.** After a break, the runner reconnects with backoff (1 s doubling to 15 s), sends its last ack in `hello`, and replays the rest. A break longer than 60 s ends the run on that sandbox, and the run resumes from the store.
+- **Fallback transport.** Server-sent events down plus HTTP POST up, on the same listener with the same token and acks. It is documented and kept in the protocol tests. It is used only if a platform breaks WebSocket upgrades.
+- **Additive changes only**, as on the supervisor channel: both sides list their operations in `hello`, and an unknown operation gets "unknown".
 
-  With the neutral protocol the node stores the session as opaque bytes. `stage` carries the session plus a pending answer, and the Pi adapter applies both. The node keeps its own copies only until the stdio path is removed.
-- **Additive changes only**, as on the supervisor channel: both sides list their operations in `hello`; an unknown operation gets "unknown".
+**Checkpoints:**
+
+- **Order.** The runner sends `ckpt` right before the event that caused it: a finished assistant message, or the end of a tool that can change files (`write`, `edit`, `bash`). These are the points where the node commits today (`on_assistant`, `on_tool`), so the step, the session and the diff still go into one store commit.
+- **Committed only with all its bytes.** A checkpoint is chunked. The node commits it only when every chunk has arrived and the hashes match, then acks. The runner drops it from the spool only after the ack.
+- **The snapshot never touches the repository's state.** The runner computes the change with a temporary index (`GIT_INDEX_FILE` set to a file outside `/work/.git`, `git add -A` into it, `git diff --cached` against base and start). The repository's refs, its index and the agent's staging stay as they are.
+- **A restore note.** When a run resumes from a checkpoint, `stage` carries a restore note, which the adapter adds to the session. It names the tool calls that started after that checkpoint (the node saw their `tool_start`) and marks their outcome as unknown. The agent is told to check the state before it repeats any of them. Nothing is re-run silently.
+
+**Session operations move into the adapter.** Today the node edits Pi's session format itself:
+
+- `with_cwd` moves a session to a new folder;
+- `with_answer` adds the answer of an open `ask_person` as its result.
+
+With the neutral protocol the node stores the session as opaque bytes. `stage` carries the session, a pending answer and the restore note, and the Pi adapter applies them. The node keeps its own copies only until the stdio path is removed.
+
+**Update at a safe point.**
+
+- `hello` reports the runner version, the harness version and the image digest.
+- If they are older than what the node pins, the node parks the run at the next turn end and stages it into a new sandbox from the current image.
+- A turn is never cut for an update.
+
+### Park: between turns and while a person answers
+
+A run that has no turn running does not keep a sandbox.
+
+- **At the end of a turn,** and when a run waits on `ask_person` past a short grace (2 min to start), the node sends `park`. The runner checkpoints, stops the harness and answers `parked`, and the node destroys the sandbox.
+- **The next turn, or the answer,** stages a new sandbox from the store. The answer goes into `stage`, and the adapter adds it to the session.
+- **Suspend instead of destroy** is an optional fast path for groups with the `suspend` capability, with a cap (30 min to start), after which the sandbox is destroyed. It is never needed for correctness.
+- **Locally,** the sandbox is destroyed after each turn. There is no warm pool in V1.
+- **An answer within the grace** goes down as `tool_result` to the living sandbox, as today.
 
 ### The platform exec stream: a note
 
-The platform's exec stream could carry a harness's stdin and stdout from the node. It is not part of this design, for four reasons:
+The platform's exec stream could carry a harness's stdin and stdout from the node. It is not the transport of this design, for four reasons:
 
 - The earlier project never tested its non-TTY mode, and a TTY changes bytes.
-- The node would need the exec right and a long-lived stream into each sandbox.
+- The node would need a long-lived stream into each sandbox.
 - Files would need another path.
 - It does not solve gap 2.
 
-It stays a note in case the private route fails in the proof test.
+The exec stream is still used on ACA, as a no-op keepalive (section 9), and every group offers it for diagnostics.
 
 ## 3. Pi in the runner: `pi --mode rpc -na` first, the SDK behind a gate
 
@@ -148,105 +248,206 @@ Also to check at the switch:
 
 **Version pinning.**
 
-- **One Pi version in two places.** The sandbox image pins Pi by exact version (`PI_VERSION`, today 1.5.2), as now. The runner's `package.json` pins `@earendil-works/pi-coding-agent` to the same exact version, with a lockfile (for the SDK types and, later, the SDK). A test fails the build if the two differ, like `the_image_names_follow_the_pi_version`.
+- **The image, by digest.** The node pins the sandbox image by digest, not by tag. The image pins Pi by exact version (`PI_VERSION`, today 1.5.2), as now. The runner's `package.json` pins `@earendil-works/pi-coding-agent` to the same exact version, with a lockfile. A test fails the build if the two differ, like `the_image_names_follow_the_pi_version`.
 - **A session check in CI.** CI runs one Echo-model run through the runner and checks the session file: it opens again, and the adapter's `with_cwd` and `with_answer` give a session that resumes.
-- **Session format versions.** `hello` reports the harness name and version and the session format version, and each checkpoint tags its session with them. A node refuses to stage a session whose format version the runner does not list as readable. Pi migrates older session versions on load, so a newer Pi reads older sessions.
-- **Upgrades.** A Pi upgrade is one pull request: the image tag, the runner pin and the tests.
+- **Session format versions.** `hello` lists the session format versions that the runner reads, and each checkpoint tags its session with its own. A node refuses to stage a session whose format version the runner does not list. Pi migrates older session versions on load, so a newer Pi reads older sessions.
+- **Upgrades.** A Pi upgrade is one pull request: the image and its digest, the runner pin and the tests. Running runs move at a safe point (section 2).
 
 ## 4. One execution model for all kinds, or only for the cloud
 
-Today there are three kinds: microsandbox (the default), Docker (the fallback) and Host (tests only), all through a node-side clone, bind mounts and the child's stdio. There are two choices:
+Today there are three kinds: microsandbox (the default), Docker (the fallback) and Host (tests only). All of them work through a node-side clone, bind mounts and the child's stdio. There are two choices:
 
 - **A. The runner for every kind.** Docker, microsandbox and Host start `ether-runner`. No bind mounts, no stdio pipe, no clone on the node.
 - **B. The runner only for the cloud kind.** The local kinds stay as they are.
 
 | | **A. The runner for every kind** | **B. The runner only for the cloud kind** |
 | --- | --- | --- |
-| Code paths | One: workspace, harness, events, Ether tools, checkpoints, Git, gateway, resume. A local driver only creates and deletes a sandbox | Two: the stdio path and the runner path, each with its own bugs and tests |
+| Code paths | One: workspace, harness, events, Ether tools, checkpoints, Git, gateway, resume. A sandbox group only creates, lists and deletes sandboxes | Two: the stdio path and the runner path, each with its own bugs and tests |
 | Resume | The same everywhere: every run checkpoints from inside the sandbox, so CI proves the cloud's resume on every local run | Local runs resume from node-local files; the cloud path is proved only where Azure is |
-| Security | No node folder and no credential in any sandbox. The gateway and the Git proxy bind a run token to its runner connection. This gives Docker Desktop and microsandbox the binding that gateway-hardening leaves out (it binds by address on Docker Engine on Linux only). Egress can shrink to the sandbox listener | The local gaps stay: no binding on Docker Desktop and microsandbox, and node folders shared into the sandbox |
-| Local performance | A clone through the Git proxy per run start, over loopback. After the first run of a repository it is served from the node's mirror cache (section 6), with no fetch from the host. A partial clone (`--filter=blob:none`), or a reference to the read-only mirror for Docker and microsandbox, keeps time and disk per run near the size of the working tree. A checkpoint is a diff and the session, about what the node computes today. With the cache off, each run start fetches from the host, which is still correct | No change |
-| Debugging | `/work` lives in the sandbox and the node holds no clone. The run shows the change as today (the checkpoint's diff). For a closer look at a running run: `docker exec` or `msb` into the sandbox on one computer, the platform's console in the cloud. After a run: its branch, or the diff in the store | The clone is on the node during the run |
-| Cost to build | Larger: the runner, the protocol, the Git proxy, and the move of every kind | Smaller first, then a second path to keep forever |
+| Security | No node folder and no credential in any sandbox. The gateway and the Git proxy bind a run token to its runner connection, which also gives Docker Desktop and microsandbox a binding (gateway-hardening binds by address on Docker Engine on Linux only). Egress shrinks to the sandbox listener | The local gaps stay: no binding on Docker Desktop and microsandbox, node folders shared into the sandbox, and wide-open egress |
+| Local performance | A clone through the Git proxy per sandbox start, over loopback, served from the node's mirror cache after the first run of a repository (section 6). A partial clone (`--filter=blob:none`), or a reference to the read-only mirror, keeps time and disk per run near the size of the working tree. microsandbox boots in under 100 ms [docs]. A checkpoint is a diff and the session, about what the node computes today. With the cache off, each start fetches from the host, which is still correct | No change |
+| Debugging | `/work` lives in the sandbox, and the node holds no clone. The run shows the change as today (the checkpoint's diff). For a closer look at a running run: `docker exec` or `msb` into the sandbox on one computer, the platform's console in the cloud. After a run: its branch, or the diff in the store | The clone is on the node during the run |
+| Cost to build | Larger: the runner, the protocol, the Git proxy, local egress deny, and the move of every kind | Smaller first, then a second path to keep forever |
 
-**Decided: A, in two steps.**
+**Decided: A, local kinds first.**
 
-1. Build the runner, the Git proxy and the cloud kind first (the milestone in section 10). The runner also runs under the Docker driver in CI from day one, since that is how the protocol is tested.
-2. After the milestone, move Docker and microsandbox onto the runner. The current local path stays until the moved kinds pass the same tests (`tests/` resume, githost, gateway, and a real run per kind): the node-side clone in the node's work folder, the bind mounts of the clone and Pi's folder, and the stdio pipe. Then it is removed. Host becomes the runner as a plain Node process on loopback.
+1. Build the runner, the Git proxy and egress deny for the local kinds (Docker, microsandbox, Host), behind a setting.
+2. The current local path stays until the moved kinds pass the same tests (`tests/` resume, githost, gateway, and a real run per kind). The current local path means the node-side clone in the node's work folder, the bind mounts of the clone and Pi's folder, and the stdio pipe. Then it is removed. Host becomes the runner as a plain Node process on loopback.
+3. The ACA group comes after, from the work team, against the same sandbox-group interface and conformance suite (section 5).
 
 The reasons:
 
 - one resume path, proved on every run;
 - no workspace work on the node;
 - a binding per connection for every kind, which closes the open binding gap;
-- no node folder and no credential in any sandbox.
+- no node folder and no credential in any sandbox;
+- egress closed locally too.
 
-The cost, a clone per run start, is small with the mirror cache and a partial clone.
+The cost, a clone per sandbox start, is small with the mirror cache and a partial clone.
 
-A note on the runner token inside the sandbox: the agent's `bash` runs as a child of the runner and could read the runner's environment. The runner reads its token at start and removes it from its environment. The node accepts only one connection per sandbox, so a copied token cannot open a second one. Running the agent's tools as another user in the image is a later hardening.
+## 5. The sandbox group, dispatch, the call sites, the workspace and recovery
 
-## 5. The driver, the call sites, the workspace and recovery
-
-The runner protocol carries the run, so the driver only makes, finds and deletes sandboxes.
+The runner protocol carries the run, so the node's backend only makes, finds and deletes sandboxes. That backend is a **sandbox group**, shaped like the ACA sandbox group's data plane. It has two kinds of implementation: the **local group**, one per machine (backed by microsandbox, Docker or host processes), and later the **ACA group** (one per cloud deployment, built by the work team). **A group holds no run state:** all it knows about a sandbox is in its name and labels, so any node that can reach the group can list and delete what another node made.
 
 ```rust
-/// Makes and deletes sandboxes of one kind. Every kind starts `ether-runner`.
-#[async_trait]
-pub trait SandboxDriver: Send + Sync {
-    fn kind(&self) -> SandboxKind;
-    /// Whether this node can run sandboxes, for its slots (`check_slots`).
-    async fn probe(&self) -> Result<bool, String>;
-    /// Starts a sandbox for `run` at `epoch`; its runner dials the node with
-    /// the token in `boot`. The name and labels carry the run and the epoch.
-    async fn create(&self, run: &str, epoch: u64, boot: &RunnerBoot) -> Result<SandboxRef, String>;
-    /// Deletes a sandbox; no error if it is gone.
-    async fn destroy(&self, sb: &SandboxRef) -> Result<(), String>;
-    /// This deployment's sandboxes that the driver sees, with their labels, for the sweep.
-    async fn list(&self) -> Result<Vec<SandboxRef>, String>;
+/// The same object for every kind. Evaluated by the platform on ACA and by
+/// the local group's egress proxy on a machine.
+pub struct EgressPolicy {
+    pub default: Action,                // Deny
+    pub allow: Vec<Route>,              // host or IP, port, scheme; the node's sandbox listener
+    pub transform: Vec<HeaderTransform>,// on a matching route, set a header (the runner token; later feed credentials)
 }
+pub struct HeaderTransform { pub route: Route, pub header: String, pub value: Secret }
+
+pub struct SandboxSpec {
+    pub name: String,                     // ether-<deployment>-<run>-e<epoch>
+    pub image: String,                    // by digest
+    pub labels: BTreeMap<String, String>, // ether.deployment, ether.run, ether.epoch, ether.node, ether.kind
+    pub size: Size,                       // cpu, memory, disk, pids (section 9)
+    pub egress: EgressPolicy,
+    pub env: BTreeMap<String, String>,    // not secret
+    pub reference: Option<PathBuf>,       // local group only: the Git mirror, read-only
+}
+
+/// What a group can do, from `probe`.
+pub struct Capabilities {
+    pub kinds: Vec<SandboxKind>,     // the backends this group has (local: microsandbox, docker, host)
+    pub images: Vec<String>,         // image digests present or pullable
+    pub max_sandboxes: u32,          // slots (local) or the group's cap (ACA)
+    pub needs_keepalive: bool,       // ACA: yes; local: no (keepalive is a no-op)
+    pub suspend: bool,
+    pub snapshot: bool,              // later, never for correctness
+    pub stage_file: bool,
+    pub transform_on_upgrade: bool,  // header transform works on a WebSocket upgrade (else: section 8 fallback)
+}
+
+pub enum SandboxState { Starting, Running, Suspended, Stopped, Unknown }
+
+/// A sandbox group: the local one on this machine, or an ACA sandbox group.
+#[async_trait]
+pub trait SandboxGroup: Send + Sync {
+    async fn probe(&self) -> Result<Capabilities, GroupError>;
+    /// Idempotent per name (run and epoch): a second call returns the same
+    /// sandbox. Returns when the sandbox is running.
+    async fn create(&self, spec: &SandboxSpec) -> Result<SandboxRef, GroupError>;
+    /// No error if the sandbox is gone.
+    async fn destroy(&self, sb: &SandboxRef) -> Result<(), GroupError>;
+    /// Sandboxes with all of these labels. A state the group cannot read is
+    /// `Unknown`, never `Stopped`.
+    async fn list(&self, labels: &BTreeMap<String, String>) -> Result<Vec<SandboxInfo>, GroupError>;
+    async fn inspect(&self, sb: &SandboxRef) -> Result<Option<SandboxInfo>, GroupError>;
+    async fn stop(&self, sb: &SandboxRef) -> Result<(), GroupError>;   // suspend where the backend can
+    async fn resume(&self, sb: &SandboxRef) -> Result<(), GroupError>;
+    async fn exec(&self, sb: &SandboxRef, argv: &[&str]) -> Result<ExecOutput, GroupError>;
+    /// ACA: a no-op exec that resets the idle timer. Local: does nothing.
+    async fn keepalive(&self, sb: &SandboxRef) -> Result<(), GroupError>;
+    async fn set_egress(&self, sb: &SandboxRef, p: &EgressPolicy) -> Result<(), GroupError>;
+    /// Optional: put a file into a sandbox (`Unsupported` where the group has none).
+    async fn stage_file(&self, sb: &SandboxRef, path: &str, bytes: &[u8]) -> Result<(), GroupError>;
+}
+
+/// `Gone`, `RateLimited { retry_after }`, `Unsupported`, `Quota`, `Other(String)`.
+pub enum GroupError { /* ... */ }
 
 /// The node's side of one runner connection (harness-neutral).
 pub struct RunnerConn { /* the WebSocket, the ack state, the gateway and Git routes */ }
 impl RunnerConn {
-    pub async fn stage(&mut self, s: Staging) -> Result<(), String>; // Git block, diff, session, answer, tools
-    pub async fn send(&mut self, m: Down) -> Result<(), String>;     // turn, steer, tool_result, ship, cancel
-    pub async fn next(&mut self) -> Option<Up>;                      // events, tool_call, ckpt, shipped, exit
+    pub async fn stage(&mut self, s: Staging) -> Result<(), String>; // Git block, diff, session, answer, note, tools
+    pub async fn send(&mut self, m: Down) -> Result<(), String>;     // turn, steer, tool_result, park, ship, cancel
+    pub async fn next(&mut self) -> Option<Up>;                      // events, tool_call, ckpt, parked, shipped, exit
     pub async fn ack(&mut self, seq: u64);
     pub async fn stop(self);
 }
 ```
 
-- **Interrupt** is `cancel` (abort the turn) or `stop`.
-- **Resume** is a new sandbox staged from the store. There is no re-attach to a living sandbox in V1 (a later optimization).
-- **A run that waits for `ask_person`** keeps today's two ways. While the sandbox lives, the answer goes down as `tool_result`. If the run was suspended or moved, the answer goes into `stage` and the adapter adds it to the session.
-- **Kinds:**
-  - `Docker`: `docker run` with the runner as the command, no mount of a clone;
-  - `Microsandbox`: `msb run` the same way;
-  - `Host`: the runner as a plain process;
-  - a new `ContainerAppsSandbox`: a sandbox in one sandbox group, through its data-plane API, with the node's managed identity.
+**What the node does with it:**
+
+- **Rate limits.** The node retries `RateLimited` (an HTTP 429 on ACA create) with the given wait, with backoff, and never has more than `max_sandboxes` creates in flight.
+- **Keepalive.** It calls `keepalive` while a turn runs, on every kind; on the local group the call does nothing.
+- **Optimizations.** `stop`/`resume` (the park fast path) and snapshots are optimizations only; no correctness depends on them.
+
+**Names and labels.**
+
+- **The name** is `ether-<deployment>-<run>-e<epoch>`, shortened to the platform's limit by a hash suffix if needed.
+- **The labels** are `ether.deployment`, `ether.run`, `ether.epoch`, `ether.node` (the node that made it) and `ether.kind`.
+- **Create is idempotent by name,** so a node that retries after a lost answer does not make a second sandbox.
+
+### The local sandbox group
+
+One per machine, inside the node (no second service). It has the same operations as the ACA group, on these backends:
+
+- **microsandbox:** `msb run` with the runner as the command, labels, and `ls`, `stop`, `rm` by label [docs, 0.8.x]. Network: default egress deny plus one allow rule, to this sandbox's port on the egress proxy [docs; that one rule can name only that port without the `host` profile: a local check].
+- **Docker:** `docker run` with the runner as the command, Docker labels, `--network` set to the group's internal network (no route out). The egress proxy runs on that network as a small container from the same image (`ether-runner egress`), and is the only route to the node.
+- **Host (tests):** the runner as a plain process, with a label file in its folder. It is given the egress proxy's address, but nothing stops a host process from going elsewhere. No isolation, tests only.
+
+**The egress proxy** applies each sandbox's `EgressPolicy`:
+
+- it allows only the routes in `allow` (the node's sandbox listener), and refuses the rest;
+- it adds the headers of `transform` on matching requests, so the runner token is set outside the sandbox;
+- it passes WebSocket upgrades and streams both ways.
+
+It knows the sandbox of each request by the proxy port it reaches (microsandbox, Host: one port per sandbox, named in its allow rule), or by its source address on the internal network (Docker: the group maps addresses with `inspect`). The proxy runs in the node process for microsandbox and Host, and as the small container for Docker. It is the same code as the policy evaluator of the conformance suite's fake group.
+
+**Group conformance suite.** One test set that every group passes. It runs in CI against a fake group (in memory, with the capabilities set per test and faults on demand) and against the local group on Docker. It runs on a developer computer against the local group on microsandbox and Host, and the work team runs it against the ACA group. It covers:
+
+- create is idempotent per name and returns a running sandbox;
+- destroy succeeds when the sandbox is gone;
+- list by labels, with `Unknown` kept;
+- the size is applied;
+- egress: only the allowed route is reachable, a WebSocket upgrade works, and any other host is refused;
+- the header transform: the header arrives at the listener, and is not visible inside the sandbox;
+- `RateLimited` is passed up with its wait.
+
+The node's own tests (resume, park, sweep, ship, dispatch) run against the fake group.
+
+### Dispatch
+
+The only part that differs between the cloud and one computer.
+
+**Cloud: always the group.** The server node(s) take runs by `RunTake` as today, and every sandbox goes to the one ACA sandbox group, which places it. A server node's slot count is the group's cap divided among the server nodes (one server node: the whole cap).
+
+**Local: which node takes the run.**
+
+- **Every node with slots advertises** its sandbox capacity in its node record (the referee's `nodes/<id>.json`, already written for auto-join), refreshed every 10 s:
+  - slots and free slots;
+  - the kinds its local group has (from `probe`);
+  - the image digests it has;
+  - its labels (set by the owner, for example `gpu`, `big-disk`, `windows`);
+  - the repositories in its Git mirror cache.
+
+  A record older than 30 s counts as offline.
+- **A run may say what it needs:** a kind, an image digest (the node's pinned one by default), labels. A project or the owner may name a **preferred machine**.
+- **The claim rule.** In `place`, a node takes a queued run with `RunTake` only if:
+  1. it has a free slot and is not draining for an update (as today);
+  2. its group has the kind, and the image (or can pull it);
+  3. it has every label the run needs.
+
+  Among the nodes that pass, preference is a short **hold**, not a negotiation. A node that is not the preferred one waits before it claims (5 s), if a live record shows that a better node has a free slot. A better node is first the preferred machine, then a node that has the repository in its mirror cache. The lease decides any race, as today. After the hold any qualified node takes the run, so a preference never blocks a run.
+- **The sandbox is made on the node that took the run,** in its own machine's group. The runner dials that node's own sandbox listener, so no sandbox traffic crosses the mesh. A resume after a node loss is a new claim by the same rule.
+- **A run no node can place stays queued,** with the reason in the run, for example "Waiting for a node with: label gpu" or "Waiting for a free slot (2 nodes, all busy)". The UI shows it on the run and in the thread. The node that leads the space computes the reason from the node records.
 
 ### Call sites that change
 
 | Where | Today | With the runner |
 | --- | --- | --- |
-| [runner.rs](../../crates/ether/src/runner.rs) `place` (~507) | Slots are this computer's sandboxes | Unchanged; for the cloud kind `slots` is a concurrency cap |
-| `run_inner` workspace (~1190–1264) | Clone into the node's work folder with the Git credential, check out the branch, apply the saved diff; the harness works there | None on the node. `stage` carries the Git block (proxy remote, base, branch, author) and the saved diff with its base and start. The runner clones and applies the diff (see "The workspace") |
-| `run_inner` gateway (~1293) | `gateway::open` (gateway-hardening: `open_run`, then `bind_source` for Docker on Linux) | `open_run`, which now also opens the run's Git scope (the repository and the run branch). Then the token is bound to the runner connection, a new kind of binding next to `bind_source` |
-| `run_inner` harness (~1294–1311) | `Spec`, `Pi::start` | `driver.create`, wait for `hello`, then `stage` with the instructions, model and tool list that `Spec` holds today |
-| `run_inner` end (~1312–1316) | `drive`, then `pi.session()`, `pi.stop()` | `drive`, then the last checkpoint's session, `conn.stop()`, `driver.destroy()` |
-| `drive` (~1435), `check` (~1515) | Pi's events by name; `pi.send` of `prompt`, `steer`, `abort`, `extension_ui_response` | Neutral events; `turn`, `steer`, `cancel`, `tool_result`. `ckpt` is held for the next step's commit, then acked |
-| `on_assistant` (~1601), `on_tool` (~1724), `diff` (~1830) | `pi.session()` reads a file; `self.diff(ws)` runs git in the node's clone | Both come from the held checkpoint; the runner runs the same `git diff` in `/work` |
-| `on_ui` (~1767) | Pi's UI dialog becomes a question | A `tool_call` of `ask_person` becomes the question; the answer is a `tool_result` |
-| Answer after a suspend (~1146) | `harness::with_answer` on the saved session | The answer goes into `stage`; the adapter applies it |
-| `ship` (~1331, ~1861) | Commit, `ls-remote`, push and open the PR, all from the node's clone | The node sends `ship` with the commit message. The runner commits and pushes through the Git proxy and answers `shipped`. The node records the Push step from the proxy's audit, checks the branch head with `ls-remote`, and opens the PR as an outbox effect (see "Exactly one PR") |
-| `GitCtx` (~866) `auth`, `author` | Builds the clone and push URL and header; the author for the commit | `auth` serves only the Git proxy and the node's `ls-remote`. `author` goes into `stage` |
+| [runner.rs](../../crates/ether/src/runner.rs) `place` (~507) | Slots are this computer's sandboxes | Unchanged; the slot count comes from section 9 |
+| `run_inner` workspace (~1190–1264) | Clone into the node's work folder with the Git credential, check out the branch, apply the saved diff; the harness works there | None on the node. `stage` carries the Git block and the saved diff with its base and start. The runner clones and applies the diff (see "The workspace") |
+| `run_inner` gateway (~1293) | `gateway::open` (gateway-hardening: `open_run`, then `bind_source` for Docker on Linux) | `open_run`, which also opens the run's Git scope (the repository and the run branch). The token is bound to the runner connection, a new kind of binding next to `bind_source` |
+| `run_inner` harness (~1294–1311) | `Spec`, `Pi::start` | `group.create(spec)` on this node's group (section 5, Dispatch), wait for `hello`, then `stage` with the instructions, model and tool list that `Spec` holds today |
+| `run_inner` end (~1312–1316) | `drive`, then `pi.session()`, `pi.stop()` | `drive`, then `park` (or `stop`), `group.destroy()` |
+| `drive` (~1435), `check` (~1515) | Pi's events by name; `pi.send` of `prompt`, `steer`, `abort`, `extension_ui_response` | Neutral events; `turn`, `steer`, `cancel`, `tool_result`. A `ckpt` is held for the next step's commit, then acked. A wall-time cap per run (section 9) |
+| `on_assistant` (~1601), `on_tool` (~1724), `diff` (~1830) | `pi.session()` reads a file; `self.diff(ws)` runs git in the node's clone | Both come from the held checkpoint; the runner makes the diff in `/work` with a temporary index |
+| `on_ui` (~1767) | Pi's UI dialog becomes a question | A `tool_call` of `ask_person` becomes the question; the answer is a `tool_result` within the grace, else the run parks |
+| Answer after a suspend (~1146) | `harness::with_answer` on the saved session | The answer goes into `stage`, and the adapter applies it |
+| `ship` (~1331, ~1861) | Commit, `ls-remote`, push and open the PR, all from the node's clone | The node sends `ship`. The runner commits and pushes through the Git proxy and answers `shipped`. The node records the Push step from the proxy's audit, checks the branch head through the host API, and opens the PR as an outbox effect (see "Exactly one PR") |
+| `GitCtx` (~866) `auth`, `author` | Builds the clone and push URL and header; the author for the commit | `auth` serves only the Git proxy and the node's host API calls. `author` goes into `stage` |
 | [harness.rs](../../crates/ether/src/harness.rs) `Pi::start`, `send`, `next`, `session`, `stop`, `with_cwd`, `with_answer` | Spawn, stdio, session edits | Move into the runner's Pi adapter (which still spawns `pi --mode rpc -na`, inside the sandbox); removed from the node with the stdio path |
 | `gateway_base` (~102), [node.rs](../../crates/ether/src/node.rs) (~340) | A host name per kind | The address the runner dials, per kind. Pi and git use the runner's local forward (section 7), the same for every kind |
-| `check_slots` (~529) | `msb doctor`, `docker info` | `driver.probe()`; for the cloud kind, a list call on the sandbox group |
-| [gateway.rs](../../crates/ether/src/gateway.rs) | `/gw/<run token>/...` for models; `ether_tool` (recall over `/gw/.../ether/...`) | Adds `/git/<run token>/...`, the Git proxy (section 6). Ether tools arrive as `tool_call` on the connection; `/gw` serves model calls only |
-| [config.rs](../../crates/ether/src/config.rs) `sandbox` | `microsandbox`, `docker`, `host` | Adds the cloud kind and its settings: the sandbox group's resource ID, the image, the node's private sandbox address. Adds the Git proxy's limits and the mirror cache (on or off, a size cap) |
+| `check_slots` (~529) | `msb doctor`, `docker info` | `group.probe()`; the slot count from section 9, and the node record's capacity (section 5, Dispatch) |
+| [gateway.rs](../../crates/ether/src/gateway.rs) | `/gw/<run token>/...` for models; `ether_tool` (recall over `/gw/.../ether/...`) | Adds `/git/<run token>/...`, the Git proxy (section 6), and `/runner`. Ether tools arrive as `tool_call` on the connection; `/gw` serves model calls only |
+| [config.rs](../../crates/ether/src/config.rs) `sandbox` | `microsandbox`, `docker`, `host` | Adds the image digest, the limits of section 9, the Git proxy's limits and the mirror cache (on or off, a size cap). Later the ACA kind's settings: the sandbox group's resource ID and the node's private sandbox address |
 
-This also changes the tool design in "Agent tools" in [decisions.md](../decisions.md). The registry's Pi exposure becomes the tools of the runner's Pi adapter, fed by the tool list in `stage` and called over the runner connection: through the adapter's generic extension while it runs RPC mode, and as native tools after the SDK switch. It is updated there. The MCP endpoint per run token is unchanged.
+This also changes the tool design in "Agent tools" in [decisions.md](../decisions.md). The registry's Pi exposure becomes the tools of the runner's Pi adapter, fed by the tool list in `stage` and called over the runner connection. While the adapter runs RPC mode, the tools come through its generic extension; after the SDK switch, they are native tools. It is updated there. The MCP endpoint per run token is unchanged.
 
 **No code in this pull request**, for two reasons:
 
@@ -257,31 +458,40 @@ This also changes the tool design in "Agent tools" in [decisions.md](../decision
 
 The runner makes `/work` in the sandbox. The node holds no working clone.
 
-1. **Clone through the proxy.** `git clone <forward>/git/<host>/<owner>/<repo>.git /work`, with `--filter=blob:none` when `stage` asks for a partial clone, or `--reference` to a read-only mirror when the driver gave one (section 6). The remote in `/work/.git/config` is the runner's local forward with no token and no credential. The forward adds the run token on the way to the node, and the node adds the Git credential.
-2. **Check out.** The runner fetches the base, and the run branch if it exists on the remote (`git ls-remote` through the proxy). It checks out the run branch from the remote if it exists, else creates it from the base.
-3. **Apply the saved diff** by the same start rule as `run_inner` today: if the head equals the diff's start, apply the diff against start; else apply the diff against base on the base. A diff that does not apply is reported as an `error` before the first turn, as today.
+1. **Clone through the proxy.** `git clone <forward>/git/<host>/<owner>/<repo>.git /work`. The clone uses `--filter=blob:none` when `stage` asks for a partial clone, or `--reference` to the read-only mirror when the local group mounted one (section 6). The remote in `/work/.git/config` is the runner's local forward, with no token and no credential. The forward adds the run token on the way to the node, and the node adds the Git credential.
+2. **Check out.** The runner fetches the base, and the run branch if it exists on the remote. It checks out the run branch from the remote if it exists, else creates it from the base.
+3. **Apply the saved diff** by the same start rule as `run_inner` today:
+   - if the head equals the diff's start, the runner applies the diff against start;
+   - else it applies the diff against base on the base;
+   - a diff that does not apply is reported as an `error` before the first turn, as today.
 4. **Author.** `stage` carries the commit author that `GitCtx` makes today: the person the run acts as, with their host identity, or "<worker> (Ether agent)" for an agent. The runner sets it with `-c user.name` and `-c user.email` at each commit. Nothing goes into a global Git config.
-5. **Checkpoints** run `git diff` against base and start and `--numstat` in `/work`, as `Job::diff` does on the node today.
-6. **Ship.** On `ship` the runner runs `git add -A`, commits with the given message and the author if anything changed, and pushes `HEAD:refs/heads/<run branch>` through the proxy, with no force. It answers `shipped` with the head commit and whether a push happened. A push that finds the remote at the same commit sends nothing.
+5. **Checkpoints** make the change with a temporary index (section 2), so the agent's index and refs stay untouched.
+6. **Ship.** On `ship`, the runner:
+   - runs `git add -A` and commits with the given message and the author, if anything changed;
+   - pushes `HEAD:refs/heads/<run branch>` through the proxy, with no force;
+   - answers `shipped` with the head commit and whether a push happened.
+
+   A push that finds the remote at the same commit sends nothing.
 
 The agent's own `git` in `bash` uses the same remote, so it is under the same policy: it can fetch the repository and push only the run branch.
 
 ### Recovery
 
 - **Out, at each checkpoint:** the session and the diff go over the connection into the store with the step. A node that dies loses at most the steps after the last commit, as today.
-- **Resume elsewhere:** the next node to take the run (lease expired, `RunTake` with a new epoch) opens a new run token and stages a new sandbox from the store. The runner clones through the proxy and applies the saved diff, and the adapter opens the saved session. Nothing is read back from the old sandbox. A run that ended its turns but lost its sandbox before ship is resumed the same way, only to ship.
+- **Resume elsewhere:** the next node to take the run (lease expired, `RunTake` with a new epoch) opens a new run token. It stages a new sandbox from the store, with a restore note for the tool calls after the checkpoint. The runner clones through the proxy and applies the saved diff, and the adapter opens the saved session. Nothing is read back from the old sandbox. A run that ended its turns but lost its sandbox before ship is resumed the same way, only to ship.
 - **Exactly one PR.**
-  - **Push.** Only the runner pushes, and only on `ship`, only the run branch (the proxy refuses every other ref) and with no force. The old epoch's run token is closed when the run is taken, so a sandbox of an old epoch can no longer push.
+  - **Push.** Only the runner pushes, only on `ship`, only to the run branch (the proxy refuses every other ref, and the default and protected branches always), and with no force. The old epoch's run token is closed when the run is taken, so a sandbox of an old epoch can no longer push.
   - **Push step.** The node records the Push step from the proxy's audit of that receive-pack (old and new commit).
-  - **PR.** The node checks the head with `ls-remote` and opens the PR as an effect in the outbox of PR #65 (open). The effect is idempotent: `open_pull` returns the open PR of the branch if there is one, and a marker in the PR body names the run, so a retry from any node finds the same PR. The run keeps its `pr`, and Inbox items keep their `key_id` IDs.
+  - **PR.** The node checks the run branch's head through the host API: it must equal the commit in `shipped`. It then opens the PR as an effect in the outbox of PR #65 (open). The effect is idempotent: `open_pull` returns the open PR of the branch if there is one, and a marker in the PR body names the run, so a retry from any node finds the same PR. The run keeps its `pr`, and Inbox items keep their `key_id` IDs.
   - **A node that dies during ship** leaves nothing, a pushed branch, or a PR. The next node resumes, ships again (a push is then a no-op or a fast-forward), and the effect finds the PR. No new idempotency key is needed.
-- **What the node does here is orchestration, not workspace work:** the leases, the store, the checkpoints it receives, the PR and comment effects, and `ls-remote` checks of the branch head. None of it needs a working tree.
-- **Old sandboxes.**
-  - A sandbox's name and labels carry the run ID and the epoch.
-  - Before it creates a sandbox, the node deletes the run's sandboxes of an older epoch.
-  - Every few minutes the leader of the deployment space sweeps: a sandbox whose run is not running, or whose epoch is older than the run's, is deleted.
+- **What the node does here is orchestration, not workspace work:** the leases, the store, the checkpoints it receives, the PR and comment effects, and checks of the branch head through the host API. None of it needs a working tree.
+- **The orphan sweep.** The leader of the deployment space runs it every few minutes, under its lease, for every kind, the local ones too: a node crash can leave microsandbox VMs and Docker containers today.
+  - It lists the deployment's sandboxes by the `ether.deployment` label.
+  - It deletes each sandbox whose run is not running, whose epoch is older than the run's, or that is parked past its cap.
+  - A sandbox in state `Unknown` is left for the next pass, never treated as stopped.
+  - Before it creates a sandbox, the node also deletes the run's sandboxes of an older epoch.
   - A dead node's runner has already exited, 60 s after it lost the node.
-  - As a backstop, cloud sandboxes get the platform's idle-suspend policy, and the sweep deletes suspended ones.
+  - On ACA, the platform's auto-suspend is the backstop, and the sweep deletes suspended sandboxes past the park cap.
 
 ## 6. The Git proxy
 
@@ -292,47 +502,45 @@ Git follows the same rule as models: the sandbox gets a run token and a path on 
 - `GET info/refs?service=git-upload-pack` and `POST git-upload-pack` (fetch, clone, `ls-remote`);
 - `GET info/refs?service=git-receive-pack` and `POST git-receive-pack` (push).
 
-Every other path is a 404, and every other service, Git LFS included, is refused for now. The node sends the request to the real remote of the run's Git connection. It drops any `Authorization` header from the sandbox and adds the credential that `git_conn` and `GitCtx::auth` pick today: a GitHub app or personal token, an ADO credential, and later a managed identity for ADO. The `Git-Protocol` header passes through, so protocol v2 works for fetch.
+Every other path is a 404. The dumb HTTP protocol, other services and Git LFS are refused for now. The node sends the request to the real remote of the run's Git connection. It drops any `Authorization` header from the sandbox and adds the credential that `git_conn` and `GitCtx::auth` pick today: a GitHub app or personal token, an ADO credential, and later a managed identity for ADO. The `Git-Protocol` header passes through, so protocol v2 works for fetch.
 
 **Policy, per run token:**
 
 - **The repository.** Only the run's project repository. `<host>/<owner>/<repo>` must equal it, or the call is a 404.
 - **Fetch.** Upload-pack serves any ref of that repository.
-- **Push.** The proxy reads the ref-update commands at the start of the receive-pack request: the pkt-lines before the pack, at most 64 KiB, or the call is refused. It allows exactly one command, for `refs/heads/<run branch>`:
-  - Refused: any other branch, any tag, and a delete (new commit all zeros).
-  - Push options are refused, too.
+- **Push.** The proxy reads the ref-update commands at the start of the receive-pack request: the pkt-lines before the pack, at most 64 KiB, or the call is refused. It allows exactly one command, for `refs/heads/<run branch>`.
+  - Refused: a push to the repository's default branch or a protected branch (from the host API, cached per run), even if a run branch were named so; any other branch; any tag; a delete (new commit all zeros); and push options.
   - The proxy forwards the commands unchanged, so the host applies them as compare-and-swap on the old commit.
+- **Policy can only narrow.** A project or deployment setting may make the policy stricter (for example fetch only the base and the run branch, or a lower size cap). No setting widens it beyond the above.
 - **Force push on the run branch.** The runner never force-pushes. The proxy does not check ancestry, because that needs the whole pack before forwarding. So a push that rewrites the run branch (from the agent's `bash`) reaches the host. The branch belongs to the run, the rewrite shows in the Push step (old and new commit), and the PR shows the result. Fast-forward only is possible: the proxy would spool the pack to disk, check it, then forward it. This is an open question for the owner.
-- **Streaming.** Packs stream both ways and are never held in memory; the gateway's 64 MiB body limit does not apply to `/git`. The limits are counted while the bytes stream:
-  - a push request at most 512 MiB;
+- **Streaming and caps.** Packs stream both ways and are never held in memory; the gateway's 64 MiB body limit does not apply to `/git`. The caps are counted while the bytes stream:
+  - a push request body at most 512 MiB;
   - one fetch response at most 4 GiB;
   - at most 4 open Git calls per run token.
 
-  These are starting values, settable per deployment. A stream over its limit is cut and the call fails.
+  These are starting values, settable per deployment (narrower only per project). A stream over its cap is cut and the call fails.
 - **Audit.** Each Git call is logged like `gwcall`, as `gitcall`: run, epoch, service, repository, the ref commands of a push, bytes in and out, the result (for a push, the `ok`/`ng` of the report-status that streams back), and the duration.
-- **Binding.** The run token is bound to the runner connection, as for model calls. The same token is closed at finish and when the run is taken with a new epoch.
+- **Binding.** The run token is bound to the runner connection, as for model calls. The token is closed at finish and when the run is taken with a new epoch.
 
 **The mirror cache (an optimization).**
 
 - **Fetch-through.** The node may keep one bare mirror per repository in its data folder. On an upload-pack call the proxy first fetches the repository from the host into the mirror, with the credential. Fetches of the same repository are coalesced: one at a time, and the waiting calls use its result. Then the proxy serves the upload-pack from the mirror (`git upload-pack --stateless-rpc`, with `uploadpack.allowFilter` for partial clones).
 - **Pushes always go to the host.** After a push the proxy may fetch the run branch into the mirror.
 - **Size.** The cache has a size cap and drops whole repositories, least recently used first.
-- **A read-only reference, locally.** A local driver may also give the sandbox the mirror read-only (a read-only mount for Docker and microsandbox, or the path for Host). The runner then clones with `--reference` (Git's alternates), and the clone holds only the objects the run makes. While a run may use the mirror as a reference, the cache never prunes objects (garbage collection with prune off). The runner can use `--dissociate` when a copy is wanted.
+- **A read-only reference, locally.** The local group may give the sandbox the mirror read-only (`SandboxSpec.reference`: a read-only mount for Docker and microsandbox, the path for Host). The runner then clones with `--reference` (Git's alternates), and the clone holds only the objects the run makes. While any sandbox may use the mirror as a reference, the cache never prunes objects (garbage collection with prune off). The runner can use `--dissociate` when a copy is wanted.
 - **Optional.** Nothing depends on the cache. With it off, the proxy forwards every call to the host, and everything works, only slower.
 
-**Later: package feeds the same way.** A private package feed (NuGet, npm, a container registry) would be a route per feed on the sandbox listener: `/feed/<run token>/<feed>/...`, with the credential added on the node. This is the same pattern as `/gw` and `/git`, so the sandbox needs no feed credential and no egress rule for the feed host. It is not built now; until then a project that needs a feed gets an egress rule for that host only.
+**Later: package feeds the same way.** A private package feed (NuGet, npm, a container registry) would be a route per feed on the sandbox listener: `/feed/<run token>/<feed>/...`, with the credential added on the node. This is the same pattern as `/gw` and `/git`: the sandbox needs no feed credential and no egress rule for the feed host. It is not built now. Until then, a project that needs a feed gets an egress rule for that host only.
 
-## 7. Gateway and Git reachability
+## 7. Reachability and egress
 
-**A private route.** The sandbox group is connected to a subnet of the deployment's VNet, and the Ether app's environment is in the same VNet. The node's sandbox listener has a private address there and no public ingress. (A sandbox's VNet connection is chosen when it is made and cannot change. Its address in the subnet is a NAT that may change on suspend and resume. Seen in the earlier project; confirm.)
+**One host, one port.** The sandbox listener (today's `gateway_http`, grown) serves every route a sandbox uses, on one address and one port:
 
-**The sandbox listener.** Today's gateway listener (`gateway_http`) grows into the sandbox listener:
+- `/runner`: the WebSocket, and the fallback transport;
+- `/gw/<run token>/...`: models;
+- `/git/<run token>/...`: Git.
 
-- `/gw/<run token>/...`, as today;
-- `/git/<run token>/...`, the Git proxy;
-- `/runner`, the WebSocket.
-
-In the cloud it binds the private address; locally, loopback and the Docker bridge as now. The public listener still answers 404 for all three.
+This is what the strictest platform allows. ACA deny-mode egress was seen to allow only plain HTTP on port 80 to one host or IP [seen on Azure by an earlier internal project], so on ACA the listener is plain HTTP on port 80 at a private address. Whether TLS, other ports or a CIDR rule work there now is a preflight check. The public listener answers 404 for all three routes.
 
 **Model calls and Git calls go through the runner connection.** The runner listens on `127.0.0.1` inside the sandbox:
 
@@ -340,86 +548,168 @@ In the cloud it binds the private address; locally, loopback and the Docker brid
 - The `/work` remote uses it with no token; the forward adds the token.
 - The same port serves the tool extension's calls.
 
-The runner sends each call on the connection as a stream, and the node hands it to the same gateway or Git proxy code, with the same checks: the path allowlist, the limits, the audit and the token check. The binding to the sandbox is the connection itself. A token that arrives on another runner's connection, or on the plain `/gw` or `/git` port from a cloud sandbox, is refused. This replaces binding by source address, which a NAT makes useless in the cloud. Responses stream back on the same connection (server-sent events for models, the pack for Git). The connection multiplexes calls with flow control per call, so a large pack does not hold up a model stream or the events.
+The runner sends each call on the connection as a stream, and the node hands it to the same gateway or Git proxy code, with the same checks: the path allowlist, the limits, the audit and the token check. The binding to the sandbox is the connection itself. A token that arrives on another runner's connection, or on a plain `/gw` or `/git` call without a runner connection, is refused. This replaces binding by source address, which a NAT makes useless in the cloud. Responses stream back on the same connection (server-sent events for models, the pack for Git). The connection multiplexes calls with flow control per call, so a large pack does not hold up a model stream or the events.
 
-Decided: model calls over the runner connection, with the token bound to the connection. Git calls go the same way. Documented fallback, if streams over the connection are too slow: Pi and git call `/gw` and `/git` on the private address directly. The token is then bound to the sandbox identity, if the platform gives one that the node can check (for example a header that the platform's egress proxy sets per sandbox; confirm), else unbound, with the other checks.
+Decided: model calls over the runner connection, with the token bound to the connection. Git calls go the same way. The documented fallback, if streams over the connection are too slow: Pi and git call `/gw` and `/git` on the listener directly, with the token bound to the sandbox identity if the platform gives one that the node can check (for example a header that ACA's egress adds, below), else unbound, with the other checks.
 
-**Egress.** Each cloud sandbox gets an egress policy that denies everything except the node's sandbox listener:
+**Egress in the cloud (ACA, the work team's group):**
 
-- the Git host is not in the sandbox's allowlist, since Git goes through the node;
-- the model providers and package feeds are not in it either; the image carries the tools;
-- a project that needs a package feed gets a rule for that host only, as a later setting, until feed routes exist (section 6).
+- **The private route.** The sandbox group is connected to a subnet of the deployment's VNet, and the Ether app's environment is in the same VNet. A sandbox's VNet connection is chosen when it is made and cannot change. Its address in the subnet is a NAT that may change on suspend and resume [seen on Azure by an earlier internal project].
+- **Deny mode, one rule.** Each sandbox's egress policy denies everything except the sandbox listener. The Git host, the model providers and package feeds are not allowed. There is no inbound to a sandbox at all [seen on Azure by an earlier internal project].
+- **A header added on the route.** A Transform egress rule can add a header to requests on the allowed route [docs]. The runner token can then be added outside the sandbox (section 8). Whether this works on a WebSocket upgrade to a private VNet address is [unverified], and a preflight check.
 
-Model keys and Git credentials stay on the node.
+**Egress locally (the first build): the local group's egress proxy** (section 5) applies the same `EgressPolicy` as ACA, instead of today's `--net public,host` and the default Docker bridge:
 
-## 8. Identity and rights
+- **microsandbox:** default egress deny plus one allow rule, to this sandbox's port on the egress proxy [docs, 0.8.x; one port without the `host` profile: a local check].
+- **Docker:** the group's internal network with no route out; the egress proxy container is the only way to the node.
+- **Host:** the runner is pointed at the proxy, with no enforcement (tests only).
+- **WebSocket upgrades** pass through the proxy; the conformance suite checks it.
 
-- **The sandbox group.** The node's managed identity gets the sandbox group's data-plane role (create, list, delete sandboxes) **scoped to that one sandbox group**; nothing at the resource group or the subscription. It needs no exec right, since the runner dials out.
-- **The image.** The sandbox image comes from the public registry (built by CI), or from a registry that the sandbox group pulls from with its own identity. The node holds no registry credential.
-- **The runner token** is made per sandbox and kept in the node's memory and the sandbox's start settings. It works only for that run and epoch, and dies with the run. It cannot call a model or Git by itself, and the run token works only on that connection.
-- **Git credentials** stay where they are today: the run's Git connection on the node.
-- **Storage** stays on Entra with no secret (managed identity), as decided for the bucket.
+Model keys and Git credentials stay on the node on every kind.
 
-## 9. How it behaves: the cloud and one computer
+## 8. Identity, secrets and rights
 
-### a. The cloud: a server container and a sandbox group
+**The runner token is added outside the sandbox, on every kind.** It is a header transform in the sandbox's `EgressPolicy`, on the route to the sandbox listener:
 
-- **The node.** One Ether server container app (section 11) in a VNet. Its sandbox listener has a private address; the web and API have the public ingress.
+- **On ACA,** a Transform egress rule adds it [docs; on a WebSocket upgrade to a private VNet address: unverified, a preflight check].
+- **On the local group,** the egress proxy adds it.
+- **Inside the sandbox,** the runner holds only a placeholder, so the agent cannot read the token at all.
+- **Fallback, where a transform cannot reach an upgrade** (`transform_on_upgrade` false): the token is in the runner's environment at start. The runner reads it and removes it from its environment before it starts the harness, so the agent's `bash`, a child of the runner, does not inherit it.
+- **The token's scope.** It is made per sandbox, works only for that run and epoch, and dies with the run. It cannot call a model or Git by itself: the run token works only on its connection.
+
+**ACA identity (the work team's group):**
+
+- **The node's role.** The node's managed identity needs the sandbox group's data-plane role. The only data-plane role is SandboxGroup Data Owner [docs]. It is acceptable because it is assigned on one sandbox group that holds only this deployment's Ether sandboxes; nothing at the resource group or the subscription. A narrower role is a preflight check. The node needs exec only for the keepalive (section 9), which the same role covers.
+- **The sandbox's identity.** A sandbox inherits the sandbox group's managed identity unless its identity lifecycle is `none` [docs]. The ACA group sets `none` on every sandbox, so the agent gets no Azure token. The preflight checks that this blocks the identity endpoint.
+- **Not session pools.** ACA dynamic sessions (session pools) are not used: they have no egress allowlist and no suspend [docs].
+- **The image.** The sandbox image comes from the public registry (built by CI) and is pinned by digest. On ACA the disk image is made from that digest in CI or at deploy, never at run time. The node holds no registry credential.
+
+**Everywhere:**
+
+- Git credentials stay where they are today: the run's Git connection on the node.
+- Storage stays on Entra with no secret (managed identity), as decided for the bucket.
+
+## 9. What each platform gives, and the limits
+
+The local group's backends and the ACA group, behind the same interface:
+
+| | Local group: Docker | Local group: microsandbox 0.8.x | Local group: Host (tests) | ACA sandbox group (later) |
+| --- | --- | --- | --- | --- |
+| Isolation | Container | A microVM per sandbox, boot under 100 ms [docs] | None | A sandbox per run, its own disk image |
+| Labels, list and delete by label | Yes | Yes (`ls`, `stop`, `rm` by label) [docs] | A label file | Through the data-plane API [docs] |
+| `EgressPolicy` enforced by | The egress proxy container on an internal network | Deny plus one allow rule to the egress proxy [docs] | Nothing (the proxy address only) | The platform: deny mode, HTTP on port 80 to one host or IP [seen on Azure by an earlier internal project] |
+| Header transform (runner token) | The egress proxy | The egress proxy (microsandbox's own host-side placeholders [docs] are not needed) | The egress proxy | Transform rule [docs; on an upgrade unverified] |
+| `keepalive` | No-op | No-op | No-op | Yes: only management calls (exec, file operations, resume) reset the auto-suspend timer; outbound traffic does not [seen on Azure by an earlier internal project] |
+| `stop` / `resume` | Pause | Pause and resume [docs] | No | Suspend and resume [docs] |
+| `snapshot` | Commit (not used) | Snapshots [docs] (later, not for correctness) | No | Not used |
+| `exec` | Yes | Streamed exec [docs] | Yes | Yes |
+| Limits | CPU, memory, pids | CPU, memory, disk [docs]; pids is a local check | None | Sizes per sandbox [docs] |
+| How the node drives it | CLI | CLI or SDK; there is no HTTP server any more [docs] | Process | Data-plane API with managed identity |
+| Platforms | Linux, macOS, Windows | Linux with KVM, macOS on Apple silicon, Windows (preview) [docs] | All | Azure |
+
+**Keepalive on ACA.** The runner's WebSocket does not keep a sandbox awake. While a turn runs, the node runs a no-op exec in the sandbox about every 4 min (`keepalive`). A parked sandbox gets none and suspends or is destroyed. Keepalive calls count against the platform's management API limit (3,000 calls a minute [docs]): at one call per 4 min, that allows far more sandboxes than a deployment runs.
+
+**Limits (starting values, settable):**
+
+- **Slots.** The default comes from the computer's memory, about one slot per 4 GiB, with a hard maximum (16). The `slots` setting can lower it. With no working backend, 0 slots, as today. On a server node in the cloud, slots are the ACA group's cap divided among the server nodes.
+- **Per local sandbox:** 2 CPUs, 4 GiB of memory, 512 processes (pids), and a disk cap where the backend has one.
+- **Per ACA sandbox:** size M by default, with a per-project override.
+- **A wall-time cap per run,** enforced by the node: the run is parked and marked "stopped: time limit", with its work kept.
+- **ACA create** answers 429 when busy: the group returns `RateLimited`, and the node backs off.
+
+## 10. How it behaves: one computer, and the cloud
+
+### a. One computer: many sandboxes at once (the first build)
+
+- **The node.** One node on the computer, with N slots (section 9) and its machine's local sandbox group. Its sandbox listener is on loopback, plus the Docker bridge on Linux, as the gateway listener is today.
+- **More machines.** Each machine runs its own node and its own local group. A run goes to the node that claims it by the rule in section 5 ("Dispatch"), and its sandbox and all its traffic stay on that machine.
+- **The sandboxes.** N sandboxes at once (Docker or microsandbox), each with its own runner, its own connection, its own run token and its own clone in `/work`, all through the same Git proxy. Egress is deny with one endpoint, through the local group's egress proxy, which also adds the runner token (sections 7 and 8).
+- **One fetch serves all.** The first sandbox start of a repository fetches it from the host into the mirror. Sandboxes that start at the same moment wait for that one fetch, then clone from the mirror over loopback.
+- **Disk per sandbox:**
+  - a full clone costs the repository's size per sandbox;
+  - a partial clone (`--filter=blob:none`) costs the history's commits and trees plus the blobs of the checked-out files;
+  - a reference to the read-only mirror costs about the working tree plus the objects the run makes. The local group mounts the mirror read-only; the runner clones with `--reference`.
+- **Between turns.** The sandbox is parked and destroyed after each turn. The next turn boots a new one (under 100 ms for microsandbox [docs]) and clones from the mirror.
+- **Runs stay apart.** Each run token reaches only its run's repository and pushes only its run's branch. Two runs of the same repository share the mirror but never a working tree, and neither can push the other's branch.
+- **A crash.** A node that crashes leaves sandboxes behind. The next leader's sweep removes them by label.
+- **Host kind (tests).** The runner is a plain process on the computer. Its `/work` is a folder of its own under the node's work folder, and it dials the node on loopback. The flow is the same, and it can use the mirror folder as a reference directly. Host gives no isolation and stays for tests only.
+- **With the cache off,** each sandbox start fetches from the host through the proxy. It is slower, and correct.
+
+### b. The cloud: a server container and an ACA sandbox group (the work team, later)
+
+- **The node.** One Ether server container app (section 12) in a VNet, or a few; dispatch is always the one sandbox group. Its sandbox listener is plain HTTP on port 80 at a private address. The web and the API have the public ingress.
 - **Outbound from the server container:** the Git host, the model providers, the bucket, Key Vault, and the sandbox group's data-plane API. This is the only place that talks to the Git host.
-- **The sandboxes.** The node creates each run's sandbox in the sandbox group, which is connected to a subnet of the same VNet. The egress of each sandbox denies everything but the node's sandbox listener; the Git host is not allowed.
-- **A run.** The runner dials `/runner`, clones `/work` through the proxy over the connection, runs Pi, sends checkpoints, and pushes on `ship`. The node opens the PR.
+- **The sandboxes.** The node creates each run attempt's sandbox in the sandbox group, connected to a subnet of the same VNet. Each has identity lifecycle `none` and deny-mode egress with one rule, to the listener; the Git host is not allowed.
+- **A run.** The runner dials `/runner`, clones `/work` through the proxy over the connection, runs Pi, and sends checkpoints. It pushes on `ship`, and the node opens the PR. While a turn runs, the node keeps the sandbox awake with a no-op exec every 4 min.
+- **Between turns.** The sandbox is parked: suspended up to the cap, then destroyed.
 - **The mirror cache** lives on the container's local disk. A restart or a new revision loses it, which is fine: the first run of each repository after it fetches from the host again. There are no read-only references in the cloud (no shared disk), so the runner clones with `--filter=blob:none` when the repository is large.
 - **A node that dies.** Its runners exit after 60 s. Another node takes the runs and stages new sandboxes from the store; the sweep deletes the old ones.
 
-### b. One computer: many sandboxes at once
+## 11. Proof tests, milestones and the preflight
 
-- **The node.** One node on the computer, with N slots. Its sandbox listener is on loopback, plus the Docker bridge on Linux, as the gateway listener is today.
-- **The sandboxes.** N sandboxes at once (Docker or microsandbox), each with its own runner, its own connection, its own run token and its own clone in `/work`, all through the same Git proxy.
-- **One fetch serves all.** The first run start of a repository fetches it from the host into the mirror. Runs that start at the same moment wait for that one fetch, then clone from the mirror over loopback.
-- **Disk per run:**
-  - a full clone costs the repository's size per run;
-  - a partial clone (`--filter=blob:none`) costs the history's commits and trees plus the blobs of the checked-out files;
-  - a reference to the read-only mirror costs about the working tree plus the objects the run makes. The driver mounts the mirror read-only; the runner clones with `--reference`.
-- **Runs stay apart.** Each run token reaches only its run's repository and pushes only its run's branch. Two runs of the same repository share the mirror but never a working tree, and neither can push the other's branch.
-- **Host kind (tests).** The runner is a plain process on the computer. Its `/work` is a folder of its own under the node's work folder, and it dials the node on loopback. The flow is the same; it can use the mirror folder as a reference directly. Host gives no isolation and stays for tests only.
-- **With the cache off,** each run start fetches from the host through the proxy. It is slower, and correct.
+**Proof test, local, in CI:** the runner in the local group on Docker against a node on loopback, and the group conformance suite against the fake group and the local group on Docker. Dispatch against the fake group with two nodes: the claim rule, the hold for a preferred machine, and a run that no node can place stays queued with its reason.
 
-## 10. First milestone
+- **Transport.** Events and tool calls with very long payloads, Unicode, `\r` and empty strings arrive unchanged both ways.
+- **Connection.**
+  - A dropped connection reconnects with backoff and replays from the last ack.
+  - A full spool pauses the harness.
+  - A second connection supersedes the first, and an older epoch is refused.
+  - The fallback transport (SSE down, POST up) passes the same corpus.
+- **Gateway.** A fake model's server-sent events stream through the gateway forward.
+- **Git, against a local test Git host:**
+  - a clone, full and partial;
+  - a push of the run branch;
+  - a refused push of another branch, the default branch, a tag and a delete;
+  - a pack larger than 64 MiB streams through;
+  - no credential appears in the sandbox (its environment and `/work/.git/config`);
+  - the same checks pass with the mirror cache on and off.
+- **Egress.** Only the listener is reachable, with a WebSocket upgrade; any other host is refused.
+- **Checkpoints.**
+  - A checkpoint leaves the repository's index and refs untouched.
+  - A checkpoint cut short is not committed.
+  - A resume carries the restore note.
+- **A run.** One Echo-model run through the Pi adapter (`pi --mode rpc -na` in the container) checkpoints, parks after its turn, takes a second turn in a new sandbox, is killed, and resumes in a new container from the saved session.
 
-**Before it: a transport proof test.**
-
-1. **Locally, in CI:** the runner under the Docker driver against a node on loopback.
-   - Events and tool calls with very long payloads, Unicode, `\r` and empty strings arrive unchanged both ways.
-   - A dropped connection reconnects and resends from the last ack.
-   - A fenced epoch and a second connection are refused.
-   - A fake model's server-sent events stream through the gateway forward.
-   - Git through the proxy against a local test Git host: a clone (full, and partial), a push of the run branch, and a refused push of another branch, a tag and a delete. A pack larger than 64 MiB streams through, and no credential appears in the sandbox (its environment and `/work/.git/config`).
-   - The same Git checks pass with the mirror cache on and off.
-   - One Echo-model run through the Pi adapter (`pi --mode rpc -na` in the container) checkpoints, is killed, and resumes in a new container from the saved session.
-2. **On Azure, with a throwaway runner image:**
-   - A sandbox in the sandbox group dials a test listener in the VNet over the private route, with egress denied except that listener, and repeats the corpus, Git included.
-   - It also holds the connection idle past the platform's idle-suspend interval, to learn whether an outbound connection keeps the sandbox awake. This is unknown; if it does not, the node pings the sandbox through the data-plane API while a turn runs.
-
-**The milestone: one real run against a disposable test repository.** The node runs in a container app with the cloud kind and a real model through the gateway.
+**Milestone 1 (local, the first build): one real run on the owner's node against a disposable test repository.** microsandbox (or Docker) with the runner, the Git proxy, egress deny, and a real model through the gateway.
 
 1. Start a run. The runner dials the node, clones through the Git proxy, starts `pi --mode rpc -na` in the sandbox, and a turn streams into the thread.
 2. Kill the node in the middle of the run, after at least one checkpoint with a file change.
-3. A second node (or the same app after its restart, with an empty mirror cache) takes the run. Check: the patch and the session come from the store, not the old sandbox; Pi resumes in a new sandbox and finishes.
-4. Check: at most one PR on the test repository, the branch has the change once, the push came through the proxy (`gitcall`), and no sandbox of the run is left in the group.
+3. The node starts again (or a second local node takes the run). Check: the patch and the session come from the store, not the old sandbox; the sweep removes the old sandbox; Pi resumes in a new sandbox and finishes.
+4. Check: at most one PR on the test repository, the branch has the change once, the push came through the proxy (`gitcall`), and no sandbox of the run is left.
 
-**Azure preflight (checklist only).**
+**Milestone 2 (ACA, the work team): the same run with the node in a container app and the ACA group.**
 
-- [ ] The subscription can create a sandbox group in the chosen region.
-- [ ] A role assignment of the sandbox group's data-plane role, scoped to that group, can be made for the node's managed identity.
+- First, a proof on Azure with a throwaway runner image: a sandbox in the sandbox group dials a test listener in the VNet over the private route, with egress denied except that listener, and repeats the corpus, Git included. The keepalive keeps a sandbox awake through a turn longer than the auto-suspend interval, and a sandbox with no keepalive suspends.
+- Then the four steps of milestone 1, with an empty mirror cache after the node's restart, and no sandbox of the run left in the group.
+
+**ACA preflight (a checklist for the work team; run nothing now):**
+
+- [ ] The subscription can create a sandbox group in the chosen region; pricing for the expected sandbox hours and size M.
+- [ ] A role assignment of SandboxGroup Data Owner, scoped to that group, can be made for the node's managed identity. Is there a narrower role, and which API version is GA?
 - [ ] The sandbox group can connect to a subnet of the VNet that the Ether app's environment uses.
-- [ ] The sandbox group can pull the public sandbox image.
+- [ ] The sandbox group can pull the public sandbox image by digest, and the disk image is made from it in CI or at deploy.
+- [ ] Does the image's entrypoint run, or is a command per sandbox needed (and can it carry the runner's settings)?
+- [ ] Deny-mode egress: still HTTP on port 80 to one host or IP only, or do TLS, other ports or a CIDR rule work now?
+- [ ] A Transform egress rule adds a header on a WebSocket upgrade to a private VNet address.
+- [ ] The idle timer: which calls reset it, the auto-suspend range, and the maximum sandbox lifetime.
+- [ ] After a memory resume, is the runner's socket dead (expected) and does it reconnect?
+- [ ] Identity lifecycle `none` blocks the identity endpoint (`IDENTITY_ENDPOINT`) inside the sandbox.
+- [ ] Cold start to the runner's `hello` under 15 s, and 20 creates in parallel (with 429 handling).
+- [ ] The size limit of the file API (for `stage_file`, the fallback staging path).
 - [ ] The Container Apps environment can keep the sandbox listener's port internal (VNet only) while the web port is public; else plan an internal-only environment with the web through a tunnel.
 - [ ] The Ether app can reach the Git host and the model providers outbound from the VNet (no route or firewall in the way).
 - [ ] The node's managed identity can read its key from Key Vault.
 
 No VM sizing and no quota work.
 
-## 11. Server packaging (summary)
+**Local checks for microsandbox (the first build):**
+
+- [ ] One allow rule reaches only the host gateway's listener port, without the `host` profile.
+- [ ] The pids limit is applied.
+- [ ] VMs left after a host reboot are found and removed by label.
+- [ ] `msb` works when the node runs as the Windows service account.
+
+## 12. Server packaging (summary)
 
 - **An Ether server image**: the `ether` binary and the web files, running the node in the foreground. Built by CI and pushed to a public registry, like the sandbox image; never built by a cloud build task.
 - **The node key from a secret store**: Key Vault, read with the node's managed identity at start (decided). The certificate and config come in the same way or as app settings.
@@ -431,20 +721,28 @@ No VM sizing and no quota work.
 
 ## Build steps after the design is agreed
 
-1. The protocol schema, `ether-runner` with the Pi RPC adapter (`-na`), the workspace in the runner, Ether tools through the adapter, and the local proof (part 1) in CI.
-2. The Git proxy (routes, policy, streaming, limits, `gitcall`) and the binding per connection for `/gw` and `/git`; the driver interface; Docker on the runner behind a setting; Ether tools as `tool_call`.
-3. The cloud kind, the sweep, the Azure proof (part 2), then the milestone.
-4. The server image, container mode and the "managed by the image" policy.
-5. The mirror cache (fetch-through, then the read-only reference for local drivers).
-6. Microsandbox and Host on the runner. The node-side clone, the bind mounts, the stdio path and the node's Pi session edits are removed once they pass the same tests.
+Local kinds first (the owner's deployment and local nodes):
+
+1. The protocol schema; `ether-runner` with the Pi RPC adapter (`-na`), the workspace in the runner, the spool, park, supersede, checkpoints with a temporary index and the restore note; Ether tools through the adapter.
+2. The sandbox-group interface, the `EgressPolicy` object, the fake group and the conformance suite; the local group on Docker with its egress proxy (deny, allow, header transform), the runner behind a setting; the local proof in CI.
+3. The Git proxy (routes, policy, streaming, caps, `gitcall`) and the binding per connection for `/gw` and `/git`; Ether tools as `tool_call`.
+4. microsandbox and Host in the local group (egress deny, labels, the sweep for every kind, the slot defaults and limits); dispatch across local nodes (capacity in the node record, the claim rule, the queued reason in the UI); milestone 1.
+5. The mirror cache (fetch-through, then the read-only reference in the local group).
+6. The node-side clone, the bind mounts, the stdio path and the node's Pi session edits are removed once every local kind passes the same tests.
+
+Then the work team:
+
+7. The ACA group against the same interface and conformance suite (dispatch: always the group), with the preflight first; the server image, container mode and the "managed by the image" policy; milestone 2.
 
 Follow-ups:
 
-- Measure a partial clone (`--filter=blob:none`) against a full clone on a large repository, with and without the mirror cache, for run start time, disk per run, and lazy blob fetches during a run.
+- Measure a partial clone (`--filter=blob:none`) against a full clone on a large repository, with and without the mirror cache: start time, disk per sandbox, and lazy blob fetches during a run.
 - The SDK gate test (section 3), then the SDK adapter.
 - Package feed routes (section 6).
+- Snapshot or fork for a faster start, never for correctness.
 
 ## Open questions for the owner
 
-- Where does this go: V1 (as a deployment option) or right after V1?
+- Where does this go: V1 (as a deployment option) or right after V1? The local part (runner, Git proxy, egress deny) could land in V1 on its own.
 - Force push on the run branch: allow it, as designed (the proxy checks the ref but not ancestry, and the Push step shows the rewrite)? Or fast-forward only, which costs one copy of each pushed pack on the node's disk before it is forwarded?
+- Park after every turn locally: this destroys the sandbox between turns, so tools that the agent installed with `bash` outside `/work`, and files that Git ignores (`node_modules`, build output), are gone at the next turn; the checkpoint carries only what Git sees. Is that acceptable for V1, or should a local sandbox live until a short idle timeout (for example 10 min) first?

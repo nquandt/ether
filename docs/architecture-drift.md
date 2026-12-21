@@ -9,7 +9,7 @@ Status:
 - `drift`: the code differs, and no decision covers it. It needs a decision or a fix.
 - `not built yet`: the design has it; the code does not.
 
-Checked against main on 2026-12-21 (after PR #73, with the access checks of PR #72). Rows for the runner in the sandbox, remote sandboxes, gateway reach and container mode added on 2026-12-20 (design only).
+Checked against main on 2026-12-21 (after PR #73, with the access checks of PR #72). Rows for the runner in the sandbox, remote sandboxes, gateway reach, local sandbox egress and container mode added on 2026-12-20 (design only).
 
 ## Summary
 
@@ -18,7 +18,7 @@ Checked against main on 2026-12-21 (after PR #73, with the access checks of PR #
 | on track | 24 |
 | changed on purpose | 6 |
 | drift | 1 |
-| not built yet | 14 |
+| not built yet | 15 |
 
 **Drift to decide:**
 
@@ -51,7 +51,8 @@ Project access, the personal space opt-in and the signed forward are built ([dec
 | Harness | Pi first, through the harness adapter ([build spec](v1-build-spec.md#decisions-owner-2026-12-19)) | Pi 1.5.2 in RPC mode ([harness.rs](../crates/ether/src/harness.rs)) | `on track` |
 | Sandbox drivers | microsandbox by default, a Docker-compatible engine as fallback, 0 slots with no driver, host for tests only ([decisions.md](decisions.md#sandboxes-2026-12-20)) | As designed; the drivers are an enum, not an open interface yet ([harness.rs](../crates/ether/src/harness.rs)) | `on track` |
 | Runner in the sandbox | Each run is owned by `ether-runner` inside the sandbox: Pi as `pi --mode rpc -na` inside the sandbox (the SDK after a gate test), Ether's harness-neutral protocol, the runner clones and pushes the workspace through the node's Git proxy (no clone on the node), a checkpoint (session and diff) out at each step, one outbound connection to the node; one model for every kind, Container Apps first ([decisions.md](decisions.md#runner-in-the-sandbox-2026-12-20), [design/remote-runner.md](design/remote-runner.md)) | The node clones and pushes with the Git credential, starts `pi --mode rpc` as a child (`docker run -i`, `msb run --stream`), bind-mounts the clone and Pi's folder, reads the session and the diff from local files ([harness.rs](../crates/ether/src/harness.rs) `Pi::start`, [runner.rs](../crates/ether/src/runner.rs) `run_inner`) | `not built yet` |
-| Remote sandboxes (Container Apps) | A sandbox kind for a sandbox group, the node's managed identity with the data-plane role on that one group, a sweep of old sandboxes by run and epoch ([design/remote-runner.md](design/remote-runner.md)) | Only local kinds: microsandbox, Docker, host | `not built yet` |
+| Sandbox groups and dispatch | One sandbox-group interface modelled on the ACA sandbox group (idempotent `create` per run and epoch with an egress policy object, `list` by labels, no run state, a conformance suite); a local group per machine with an egress proxy that adds the runner token; dispatch locally by the run lease with advertised capacity, in the cloud always the one group; one disposable sandbox per run attempt, parked between turns; an orphan sweep by label for every kind; the ACA group later by the work team ([design/remote-runner.md](design/remote-runner.md)) | An enum of local kinds; one sandbox per run process, no labels, no sweep, so a node crash can leave sandboxes behind ([harness.rs](../crates/ether/src/harness.rs)); the first node with a free slot takes a run, with no capability match ([runner.rs](../crates/ether/src/runner.rs) `place`) | `not built yet` |
+| Local sandbox egress | Deny by default, one allowed endpoint: the node's sandbox listener, through the local group's egress proxy (microsandbox: deny plus one allow rule to the proxy; Docker: an internal network with the proxy as the only way out) ([design/remote-runner.md](design/remote-runner.md#7-reachability-and-egress)) | microsandbox with `--net public,host`, Docker on the default bridge: open to the internet and the host ([harness.rs](../crates/ether/src/harness.rs) `Pi::start`) | `not built yet` |
 | Gateway and Git reach from a sandbox | The sandbox listener (today's `gateway_http`) on a private VNet address, with `/runner` and the Git proxy `/git/<run token>/...` (the node adds the credential; only the run's repository, push of only the run branch, streamed packs, `gitcall` audit; an optional mirror cache); model and Git calls over the runner connection, the token bound to that connection; egress denied except the listener, the Git host included ([design/remote-runner.md](design/remote-runner.md)) | Loopback and the Docker bridge only; binding by source address on Docker Engine on Linux (open gateway-hardening work); no Git route, Git runs on the node | `not built yet` |
 | Server image and container mode | An Ether server image, one replica, the node key from Key Vault, SQLite on local disk with the store in the bucket (never on a network share), updates by image tag (policy "managed by the image"), no supervisor in a container ([design/remote-runner.md](design/remote-runner.md)) | Release archives and service installs only ([install/](../crates/ether/src/install/mod.rs), [update/](../crates/ether/src/update/mod.rs)) | `not built yet` |
 | Docker for runs | Runs that need Docker get an engine inside the VM; a broker places containers on the run's node ([decisions.md](decisions.md#sandboxes-2026-12-20)) | Not in the code | `not built yet` |
