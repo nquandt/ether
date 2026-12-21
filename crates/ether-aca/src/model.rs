@@ -105,8 +105,9 @@ pub struct IdRef {
     pub id: String,
 }
 
-/// CPU and memory in Kubernetes units (`"1000m"`, `"2048Mi"`); the service
-/// default is 1 core and 2 GiB.
+/// CPU and memory in Kubernetes units (`"1000m"`, `"2048Mi"`). Required on
+/// a create from a disk image: the service has no default there (a 400,
+/// "'resources' is required"). It gives the disk 20 GiB when none is set.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Resources {
@@ -114,6 +115,17 @@ pub struct Resources {
     pub memory: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk: Option<String>,
+}
+
+impl Resources {
+    /// 1 core and 2 GiB, the SDK's default and the documented M size.
+    pub fn standard() -> Self {
+        Resources {
+            cpu: "1000m".into(),
+            memory: "2048Mi".into(),
+            disk: None,
+        }
+    }
 }
 
 /// The body of a create (`CreateSandboxContent`). The service picks the
@@ -148,6 +160,20 @@ pub struct CreateSandbox {
     /// ([`IdentitySetting::blocked`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub identity_settings: Vec<IdentitySetting>,
+}
+
+impl CreateSandbox {
+    /// A create from `source`, with [`Resources::standard`] unless it is a
+    /// snapshot (a snapshot brings its own, and the service takes nothing
+    /// but an egress policy with it).
+    pub fn new(source: SandboxSource) -> Self {
+        let resources = source.snapshot.is_none().then(Resources::standard);
+        CreateSandbox {
+            sources_ref: Some(source),
+            resources,
+            ..Default::default()
+        }
+    }
 }
 
 /// When a sandbox suspends and when it is deleted.
@@ -510,7 +536,8 @@ pub struct Command {
     pub user: Option<String>,
 }
 
-/// The result of a finished command. Exec waits for the command to end.
+/// The result of a finished command. Exec waits for the command to end, for
+/// at most [`EXEC_LIMIT`](crate::EXEC_LIMIT).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ExecResult {
@@ -518,6 +545,16 @@ pub struct ExecResult {
     pub stdout: String,
     pub stderr: String,
     pub execution_time_ms: u64,
+}
+
+impl ExecResult {
+    /// The service killed the command at its time limit: it answers 200 with
+    /// exit code 137 (SIGKILL) after [`EXEC_LIMIT`](crate::EXEC_LIMIT), not
+    /// with an error. A command that takes longer belongs in the background
+    /// (or, later, the streaming exec).
+    pub fn was_cut_off(&self) -> bool {
+        self.exit_code == 137 && self.execution_time_ms >= crate::EXEC_LIMIT.as_millis() as u64
+    }
 }
 
 // ---------------------------------------------------------------- files

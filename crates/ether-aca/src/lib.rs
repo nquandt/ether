@@ -17,10 +17,11 @@
 //! - Every call carries a Microsoft Entra token for [`DATA_PLANE_SCOPE`]. The
 //!   caller needs the role [`DATA_OWNER_ROLE`] on the group.
 //!
-//! The client only retries reads (`GET`): the API documents no idempotency
-//! key and a sandbox's ID is chosen by the service, so a repeated create
-//! could make a second sandbox. A caller that lost the answer to a create
-//! finds the sandbox by its labels ([`AcaClient::list`]).
+//! The client retries only reads (`GET`) and deletes (a delete of a gone
+//! sandbox is a 204): the API has no idempotency key and a sandbox's ID is
+//! chosen by the service, so a repeated create could make a second sandbox.
+//! A caller that lost the answer to a create finds the sandbox by its labels
+//! ([`AcaClient::list`]).
 //!
 //! The client logs nothing. Its errors carry the status, the service's error
 //! code and the first line of its message, never a token or a request body.
@@ -45,20 +46,23 @@ pub const DATA_PLANE_SCOPE: &str = "https://dynamicsessions.io/.default";
 /// scope without `/.default`).
 pub const DATA_PLANE_RESOURCE: &str = "https://dynamicsessions.io";
 
-/// The global data-plane host. The SDKs use a regional host
-/// ([`regional_endpoint`]) and fall back to this one.
-pub const DEFAULT_ENDPOINT: &str = "https://management.azuredevcompute.io";
-
 /// The data-plane API version this client speaks (the default of the
 /// published SDK). The ARM API version of the group (`2026-07-01`) is a
-/// different thing.
+/// different thing: the data plane answers it with a 401 ("The audience
+/// '(null)' is invalid") whatever the token. `2026-02-01-preview` works too.
 pub const API_VERSION: &str = "2026-09-01-preview";
+
+/// The longest a synchronous exec runs: the service kills the command at
+/// 600 s and answers 200 with exit code 137 ([`model::ExecResult::was_cut_off`]).
+pub const EXEC_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// The only data-plane role.
 pub const DATA_OWNER_ROLE: &str = "Container Apps SandboxGroup Data Owner";
 
 /// The regional data-plane host for an Azure region name such as
-/// `centralus`.
+/// `centralus`: the group's `managementEndpoint` in ARM. The global host
+/// (`management.azuredevcompute.io`, the SDK's fallback) answered 404 for a
+/// group's sandboxes, so this crate has no global default.
 pub fn regional_endpoint(region: &str) -> String {
     format!("https://management.{}.azuredevcompute.io", region.trim())
 }
