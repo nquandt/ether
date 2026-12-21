@@ -467,7 +467,9 @@ pub struct Capacity {
 /// The images that the local group of `kind` has.
 fn images_of(kind: SandboxKind) -> Vec<String> {
     match kind {
-        SandboxKind::Host => Vec::new(),
+        // The ACA group's images are named per create (`public:` or
+        // `disk:`); none is advertised.
+        SandboxKind::Host | SandboxKind::Aca => Vec::new(),
         SandboxKind::Docker => vec![crate::harness::IMAGE.to_string()],
         SandboxKind::Microsandbox => vec![crate::harness::IMAGE_REGISTRY.to_string()],
     }
