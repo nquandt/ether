@@ -1,5 +1,7 @@
 # Logo concepts (2026-12-20)
 
+**Decision (round 10):** the name stays Ether; there is no "aether" rename. The mark is the thread e: the e of the thread æ (round 8, entry 3, and round 9), used as the icon and as the first glyph of "ether". Round 10 has the variations to choose the final one from.
+
 Five concepts for the Ether logo. The owner picks one. Nothing here changes the app yet: `web/public` keeps its current icons and manifest until then.
 
 Open [index.html](index.html) in a browser. It needs no build step and makes no network requests. It shows each concept at 16, 32, 64, 180 and 512 px on light and dark, as an app icon with the maskable safe zone, pixel by pixel at 16 px, in a browser tab, on a phone home screen, and as lockups.
@@ -215,6 +217,23 @@ Owner feedback on round 8: variations of number 3, the thread æ. Ten variations
 **œ.** No e touches the stem from the side. "Gap": the e's bar runs back to the stem and its bowl stays 1.5 to 1.75 units clear. "Thread only": the bar stops at the e, and the baseline thread is the only link.
 
 **16 px.** The eight that fill in have a wider `mark-16.svg` master (with dark and one-color versions), shown next to the scaled-down full mark; `favicon.svg` uses it. The heavy one is dark even with its master.
+
+## Round 10
+
+Owner decision on round 9: "the e from that æ we liked, and go with ether." The name stays Ether, and the mark is the thread e, used as the icon and as the first glyph of "ether". Eight variations; the page also shows "Ether" once, with a drawn capital E whose bottom arm runs out like the thread. No node or dot anywhere. Open [round-10/index.html](round-10/index.html). This round makes no picks.
+
+| Entry | What varies | Holds at 16 px without a master |
+| --- | --- | --- |
+| [The terminal as the thread](round-10/terminal/) | the e of the thread æ as it was: the bowl runs round the bottom and straight out; regular | yes |
+| [Short tail, medium](round-10/short/) | the tail just clears the bowl | yes (reads as a plain bold e) |
+| [Long tail](round-10/long/) | the thread runs well past the e; regular | yes (the e is smaller) |
+| [Tail curving up, medium](round-10/up/) | the tail flicks up past the bowl | yes |
+| [Tail under the t, medium](round-10/under-t/) | in the wordmark the tail runs under the t into its foot | yes |
+| [Narrow, tilted bar, medium](round-10/narrow-tilt/) | e at 88% width, bar tilted 8° | yes (the tilt shows from 32 px) |
+| [Open terminal, medium](round-10/open/) | the thread comes in from the left and rises into the bar; the e ends open | no: has a `mark-16.svg` master |
+| [Slanted 9°, medium](round-10/slant/) | the medium e slanted, wordmark and all | yes |
+
+**In the wordmark** the thread e reads as the plain first e of "ether" at text sizes; the thread shows from about 40 px tall, and most clearly in the tail-under-the-t version.
 
 ## Files in each concept folder
 
