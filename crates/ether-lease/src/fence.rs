@@ -88,25 +88,49 @@ impl<S: ObjectStore> Fence<S> {
                 self.version = Some(v);
                 Ok(())
             }
-            Err(StoreError::Conflict) => Err(self.why_refused().await),
+            Err(StoreError::Conflict) => match self.why_refused().await {
+                // The object has this epoch: only this leader writes with
+                // it, so it is an earlier write of this leader that landed
+                // although its answer was lost (a timeout, a dropped
+                // connection). Write over it once, from its version.
+                Refused::Mine(v) => {
+                    let v = self
+                        .store
+                        .put(&self.key, &raw, Cond::IfMatch(v))
+                        .await
+                        .map_err(map_conflict)?;
+                    self.version = Some(v);
+                    Ok(())
+                }
+                Refused::Not(e) => Err(e),
+            },
             Err(e) => Err(e.into()),
         }
     }
 
-    async fn why_refused(&self) -> FenceError {
-        match self.store.get(&self.key).await {
-            Ok(Some((raw, _))) => match serde_json::from_slice::<Fenced>(&raw) {
+    async fn why_refused(&self) -> Refused {
+        let e = match self.store.get(&self.key).await {
+            Ok(Some((raw, v))) => match serde_json::from_slice::<Fenced>(&raw) {
                 Ok(f) if f.epoch > self.epoch => FenceError::Fenced {
                     mine: self.epoch,
                     current: f.epoch,
                 },
+                Ok(f) if f.epoch == self.epoch => return Refused::Mine(v),
                 Ok(_) => FenceError::Conflict,
                 Err(e) => e.into(),
             },
             Ok(None) => FenceError::Conflict,
             Err(e) => e.into(),
-        }
+        };
+        Refused::Not(e)
     }
+}
+
+/// Why a conditional write was refused.
+enum Refused {
+    /// The object holds a write with this fence's epoch, at this version.
+    Mine(Version),
+    Not(FenceError),
 }
 
 fn map_conflict(e: StoreError) -> FenceError {

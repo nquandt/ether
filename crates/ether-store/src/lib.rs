@@ -19,6 +19,7 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use ether_lease::{Cond, Fence, FenceError, ObjectStore, StoreError as ObjError};
+use futures_util::{StreamExt, stream};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -102,6 +103,17 @@ struct Entry {
     req: Option<String>,
 }
 
+/// What an open restored from the bucket (for the log).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Restored {
+    /// The size of the snapshot, if there was one.
+    pub snapshot_bytes: Option<usize>,
+    /// The segments replayed after the snapshot.
+    pub segments: usize,
+    /// The commands in those segments.
+    pub commands: u64,
+}
+
 /// What a ship or a snapshot did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shipped {
@@ -120,6 +132,7 @@ pub struct SpaceStore<M: Machine, S: ObjectStore + Clone> {
     pending: Vec<Entry>,
     fenced: Option<(u64, u64)>,
     req_keep: u64,
+    restored: Restored,
     _m: PhantomData<M>,
 }
 
@@ -135,6 +148,9 @@ CREATE INDEX IF NOT EXISTS _ether_req_seq ON _ether_req (seq);";
 /// while it waits (a lease change, a lost answer): seconds, not thousands of
 /// writes.
 pub const REQ_KEEP: u64 = 10_000;
+
+/// How many segments an open fetches from the bucket at a time.
+const FETCH_AHEAD: usize = 16;
 
 impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
     /// Takes the space for `epoch` and restores it into `path` from the
@@ -170,11 +186,13 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
+        let mut restored = Restored::default();
         if let Some(snap) = &manifest.snapshot {
             let (data, _) = bucket
                 .get(&snap.key)
                 .await?
                 .ok_or_else(|| Error::Bucket(format!("missing snapshot {}", snap.key)))?;
+            restored.snapshot_bytes = Some(data.len());
             fs::write(path, data)?;
         }
         let mut conn = Connection::open(path)?;
@@ -187,12 +205,24 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
         }
         M::migrate(&conn)?;
         let mut seq = read_seq(&conn)?;
-        for key in &manifest.segments {
-            let (data, _) = bucket
-                .get(key)
-                .await?
-                .ok_or_else(|| Error::Bucket(format!("missing segment {key}")))?;
+        // The segments come in parallel (at most FETCH_AHEAD at a time) and
+        // are replayed in order: a new leader waits for one round trip to
+        // the bucket for each FETCH_AHEAD segments, not for each segment.
+        let from = bucket.clone();
+        let mut fetches = stream::iter(manifest.segments.clone().into_iter().map(move |key| {
+            let bucket = from.clone();
+            async move {
+                let got = bucket.get(&key).await?;
+                Ok::<_, Error>((key, got))
+            }
+        }))
+        .buffered(FETCH_AHEAD);
+        while let Some(fetched) = fetches.next().await {
+            let (key, got) = fetched?;
+            let (data, _) = got.ok_or_else(|| Error::Bucket(format!("missing segment {key}")))?;
             let entries: Vec<Entry> = serde_json::from_slice(&data)?;
+            restored.segments += 1;
+            restored.commands += entries.len() as u64;
             for e in entries {
                 if e.seq != seq + 1 {
                     return Err(Error::Bucket(format!(
@@ -230,8 +260,14 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
             pending: Vec::new(),
             fenced: None,
             req_keep,
+            restored,
             _m: PhantomData,
         })
+    }
+
+    /// What the open restored from the bucket.
+    pub fn restored(&self) -> &Restored {
+        &self.restored
     }
 
     pub fn epoch(&self) -> u64 {
@@ -246,6 +282,12 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
     /// The last sequence number in the bucket.
     pub fn shipped_seq(&self) -> u64 {
         self.manifest.last_seq
+    }
+
+    /// The segments in the bucket after the last snapshot: what a new
+    /// leader fetches and replays when it opens the space.
+    pub fn segments(&self) -> usize {
+        self.manifest.segments.len()
     }
 
     /// Whether the fence refused a ship: another node leads the space now.
@@ -320,9 +362,22 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
             });
         }
         let first = self.pending[0].seq;
-        let key = format!("{}/log/{:010}-{first:020}", self.prefix, self.epoch());
+        let key = format!(
+            "{}/log/{:010}-{first:020}-{:020}",
+            self.prefix,
+            self.epoch(),
+            self.seq
+        );
         let data = serde_json::to_vec(&self.pending)?;
-        self.bucket.put(&key, &data, Cond::IfAbsent).await?;
+        // One leader per epoch, and the key names the commands: a key that
+        // is there already holds the same commands (an earlier try whose
+        // answer was lost), so it is used as it is.
+        if let Err(e) = self.bucket.put(&key, &data, Cond::IfAbsent).await {
+            match self.bucket.get(&key).await? {
+                Some((there, _)) if there == data => {}
+                _ => return Err(e.into()),
+            }
+        }
         let mut next = self.manifest.clone();
         next.segments.push(key);
         next.last_seq = self.seq;

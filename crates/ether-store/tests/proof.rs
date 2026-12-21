@@ -357,3 +357,78 @@ async fn old_request_ids_are_forgotten_by_sequence_number() {
         Err(Error::Refused(_))
     ));
 }
+
+/// A bucket whose next `lose` puts land but answer with an error, as a
+/// write does whose answer a timeout or a dropped connection lost.
+#[derive(Clone)]
+struct LostAnswers {
+    inner: MemStore,
+    lose: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+}
+
+impl ObjectStore for LostAnswers {
+    async fn get(
+        &self,
+        key: &str,
+    ) -> Result<Option<(Vec<u8>, ether_lease::Version)>, ether_lease::StoreError> {
+        self.inner.get(key).await
+    }
+
+    async fn put(
+        &self,
+        key: &str,
+        data: &[u8],
+        cond: Cond,
+    ) -> Result<ether_lease::Version, ether_lease::StoreError> {
+        let v = self.inner.put(key, data, cond).await?;
+        let mut lose = self.lose.lock().unwrap();
+        if let Some(i) = lose.iter().position(|part| key.contains(part)) {
+            lose.remove(i);
+            return Err(std::io::Error::other("the answer was lost").into());
+        }
+        Ok(v)
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, ether_lease::StoreError> {
+        self.inner.list(prefix).await
+    }
+}
+
+/// A ship whose segment or manifest landed but whose answer was lost: the
+/// next ship goes through (it used to fail with a conflict at each ship
+/// after that, until the lease moved), and a new leader restores every
+/// write once.
+#[tokio::test]
+async fn a_ship_whose_answer_was_lost_does_not_block_the_next() {
+    for part in ["/log/", "/manifest"] {
+        let tmp = TempDir::new().unwrap();
+        let bucket = LostAnswers {
+            inner: MemStore::new(),
+            lose: Default::default(),
+        };
+        let mut a: Store<_> = SpaceStore::open(bucket.clone(), "s", 1, &tmp.path().join("a.db"))
+            .await
+            .unwrap();
+        a.write(add("1", "one")).unwrap();
+        bucket.lose.lock().unwrap().push(part);
+        // A lost segment answer is found at once (the segment is there,
+        // with these commands); a lost manifest answer fails this ship.
+        let first = a.ship().await;
+        assert_eq!(first.is_ok(), part == "/log/", "{part}");
+        // Ship again, as the shipper does a second later, with and
+        // without a new write between.
+        a.ship().await.unwrap();
+        a.write(add("2", "two")).unwrap();
+        bucket.lose.lock().unwrap().push(part);
+        assert_eq!(a.ship().await.is_ok(), part == "/log/", "{part}");
+        a.write(add("3", "three")).unwrap();
+        a.ship().await.unwrap();
+        assert_eq!(a.shipped_seq(), 3, "{part}");
+
+        let b: Store<_> = SpaceStore::open(bucket.inner.clone(), "s", 2, &tmp.path().join("b.db"))
+            .await
+            .unwrap();
+        assert_eq!(notes(&b), notes(&a), "{part}");
+        assert_eq!(b.seq(), 3, "{part}");
+    }
+}

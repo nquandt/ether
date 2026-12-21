@@ -177,10 +177,7 @@ impl Node {
             leases: Mutex::new(Vec::new()),
             retire: Mutex::new(BTreeMap::new()),
             referee: Mutex::new(referee),
-            elector: ElectorConfig {
-                ttl: Duration::from_millis(cfg.space_lease_ms),
-                grace: Duration::from_millis(cfg.space_lease_ms / 5),
-            },
+            elector: elector_config(cfg),
             stopped: stopped.clone(),
         });
         // The web app and the API. The graceful shutdown waits for every open
@@ -830,6 +827,15 @@ pub fn find_web() -> Option<PathBuf> {
     None
 }
 
+/// The lease of each space, from the node config: `space_lease_ms`, and a
+/// fifth more before a takeover (see `docs/install.md`, "Failover").
+pub(crate) fn elector_config(cfg: &NodeConfig) -> ElectorConfig {
+    ElectorConfig {
+        ttl: Duration::from_millis(cfg.space_lease_ms),
+        grace: Duration::from_millis(cfg.space_lease_ms / 5),
+    }
+}
+
 impl Inner {
     /// Joins the lease of `space`, once. The first turn runs before this
     /// returns.
@@ -839,7 +845,9 @@ impl Inner {
         }
         let store = self.referee.lock().expect("lock").clone();
         let ecfg = self.elector.clone();
-        let every = ecfg.ttl / 3;
+        // After a referee error, the next turn waits at least this long,
+        // so a turn that is due at once does not spin.
+        let after_error = ecfg.ttl / 10;
         let key = format!("spaces/{space}/lease");
         let id = self.mesh.id().to_string();
         let mut elector = Elector::new(store, SystemClock::new(), &key, &id, ecfg);
@@ -856,14 +864,31 @@ impl Inner {
             eprintln!("{space}: {}", moved_note(to));
         }
         let task = tokio::spawn(async move {
-            let mut timer = tokio::time::interval(every);
-            timer.tick().await;
+            let mut failed = false;
             loop {
+                // A leader renews at a third of the lease; a follower reads
+                // the record each second and at the moment it can run out.
+                let mut wait = elector.next_tick();
+                if failed {
+                    wait = wait.max(after_error);
+                }
                 tokio::select! {
-                    _ = timer.tick() => {
+                    _ = tokio::time::sleep(wait) => {
+                        let was = elector.role();
+                        failed = false;
                         match elector.tick().await {
-                            Ok(role) => spaces.set_role(&space, role).await,
-                            Err(e) => eprintln!("{space}: referee error: {e}"),
+                            Ok(role) => {
+                                if let (Role::Leader { epoch }, Role::Follower { .. }, Some(why)) =
+                                    (&role, &was, elector.took())
+                                {
+                                    println!("space {space}: lease taken, epoch {epoch}: {why}");
+                                }
+                                spaces.set_role(&space, role).await
+                            }
+                            Err(e) => {
+                                failed = true;
+                                eprintln!("{space}: referee error: {e}");
+                            }
                         }
                         if let (Some(to), false) = (elector.moved_to(), told) {
                             eprintln!("{space}: {}", moved_note(to));
@@ -1377,6 +1402,121 @@ async fn publish_through_peers(mesh: &Mesh, issuer: &crate::issuer::Issuer) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_lease::{Clock, FOLLOW_POLL, MemStore};
+
+    /// A clock on tokio's time, so that the paused test clock moves it.
+    #[derive(Clone)]
+    struct TokioClock(Instant);
+
+    impl Clock for TokioClock {
+        fn now(&self) -> Duration {
+            self.0.elapsed()
+        }
+    }
+
+    type TestStore = ether_store::SpaceStore<crate::model::Model, MemStore>;
+
+    fn a_write(n: u64) -> crate::model::Cmd {
+        crate::model::Cmd::Lease {
+            id: format!("w{n}"),
+            node: "x".into(),
+            now: n,
+            ttl: 1,
+        }
+    }
+
+    /// A takeover with the default lease, on the paused clock. The leader
+    /// is killed (no release) at ten points of its renewal period, and the
+    /// follower reads the record at ten phases of its read period. From the
+    /// leader's last renewal to the first write that the new leader accepts
+    /// (applied and shipped) takes at least `ttl + grace` (never earlier:
+    /// the old lease may still hold) and at most one read period more,
+    /// under the 15 s target. The old leader's next ship is fenced.
+    #[tokio::test(start_paused = true)]
+    async fn a_takeover_with_the_default_lease_is_under_the_target() {
+        let cfg = NodeConfig::new(Path::new("referee"), vec![], NetworkKind::Direct);
+        let ecfg = elector_config(&cfg);
+        let earliest = ecfg.ttl + ecfg.grace;
+        let target = Duration::from_secs(15);
+        let renew = ecfg.ttl / 3;
+        let dir = tempfile::TempDir::new().unwrap();
+        let key = "spaces/s/lease";
+        let (mut fastest, mut slowest) = (Duration::MAX, Duration::ZERO);
+        for phase in 0..10u32 {
+            for kill in 0..10u32 {
+                let run = phase * 10 + kill;
+                let bucket = MemStore::new();
+                let clock = TokioClock(Instant::now());
+                let mut a = Elector::new(bucket.clone(), clock.clone(), key, "a", ecfg.clone());
+                assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 1 });
+                let renewed = Arc::new(Mutex::new(Instant::now()));
+                let path = dir.path().join(format!("a{run}.db"));
+                let mut old = TestStore::open(bucket.clone(), "s", 1, &path)
+                    .await
+                    .unwrap();
+                old.write(a_write(1)).unwrap();
+                old.ship().await.unwrap();
+
+                // The follower starts at its phase of the read period.
+                tokio::time::sleep(FOLLOW_POLL * phase / 10).await;
+                let mut b = Elector::new(bucket.clone(), clock.clone(), key, "b", ecfg.clone());
+                assert!(matches!(b.tick().await.unwrap(), Role::Follower { .. }));
+
+                // The leader renews as the lease task does, until the kill.
+                let leader = {
+                    let renewed = renewed.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            tokio::time::sleep(a.next_tick()).await;
+                            if a.tick().await.unwrap() == (Role::Leader { epoch: 1 }) {
+                                *renewed.lock().unwrap() = Instant::now();
+                            }
+                        }
+                    })
+                };
+                let kill_at = Instant::now() + Duration::from_secs(20) + renew * kill / 10;
+                tokio::spawn(async move {
+                    tokio::time::sleep_until(kill_at).await;
+                    leader.abort();
+                });
+
+                // The follower runs as the lease task does: at its turn it
+                // takes the lease, opens the space and accepts a write.
+                let accepted = loop {
+                    tokio::time::sleep(b.next_tick()).await;
+                    if let Role::Leader { epoch } = b.tick().await.unwrap() {
+                        assert!(Instant::now() > kill_at, "no takeover from a live leader");
+                        let path = dir.path().join(format!("b{run}.db"));
+                        let mut new = TestStore::open(bucket.clone(), "s", epoch, &path)
+                            .await
+                            .unwrap();
+                        assert_eq!(new.seq(), 1, "the answered write is there");
+                        new.write(a_write(2)).unwrap();
+                        new.ship().await.unwrap();
+                        break Instant::now();
+                    }
+                };
+                let took = accepted - *renewed.lock().unwrap();
+                assert!(took >= earliest, "run {run}: {took:?} is too early");
+                assert!(took <= earliest + FOLLOW_POLL, "run {run}: {took:?}");
+                assert!(took < target, "run {run}: {took:?}");
+                fastest = fastest.min(took);
+                slowest = slowest.max(took);
+
+                // One writer: the old leader cannot ship any more.
+                old.write(a_write(3)).unwrap();
+                assert!(matches!(
+                    old.ship().await,
+                    Err(ether_store::Error::Fenced {
+                        mine: 1,
+                        current: 2
+                    })
+                ));
+            }
+        }
+        // Measured: 12.33 s to 13.0 s with the default 10 s lease.
+        assert!(slowest > fastest, "{fastest:?} to {slowest:?}");
+    }
 
     #[test]
     fn the_phases_of_a_stop_make_one_line() {
