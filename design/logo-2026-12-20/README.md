@@ -148,6 +148,31 @@ Each folder holds `wordmark.svg`, `wordmark-dark.svg`, `wordmark-mono.svg` (the 
 - **16 px:** these icons hold as drawn: groups 1, 2 and 4, and the Orbit, Handover, Counter and Room a. Every æ icon fills in, and so do the loose a marks at 3.25 to 3.5 units; they would need a heavier 16 px master or an a mark as the favicon. Loose a, heavy is the one loose mark that keeps its counter open.
 - **Possible readings:** the Orbit a can read as a Greek alpha. In thread æ, the node before the t can read as a full stop (æ.ther). One repeated node stays quiet when it is smaller than the first; a third would be busy.
 
+## Round 7
+
+Owner feedback on round 6: consider no dot at all, since the dot makes some of it difficult. Every entry here has no node or dot. As in round 6, each entry is a full wordmark whose first glyph is the icon. Open [round-7/index.html](round-7/index.html). This round makes no picks.
+
+Groups: 1 round-6 favourites without the node, re-balanced; 2 a detail from the stroke itself; 3 loose thread without a node; 4 a quiet baseline.
+
+| Entry | Group | The idea |
+| --- | --- | --- |
+| [Joined at the base, regular](round-7/base-regular/) | 1 | The line runs in along the baseline and becomes the bowl |
+| [Joined at the base, heavy](round-7/base-heavy/) | 1 | The same, heavier, with a slightly smaller bowl |
+| [Thread a](round-7/thread-a/) | 1 | The bowl runs on under the stem and trails out |
+| [Counter a](round-7/counter-a/) | 1 | A heavy a; the counter is plain negative space |
+| [Handover a](round-7/handover-a/) | 1 | The bottom of the bowl stops short of the stem |
+| [Room a](round-7/room-a/) | 1 | A square bowl with one opening at the foot of the stem |
+| [Overlap a](round-7/overlap-a/) | 2 | The stem stands inside the bowl; a sliver shows past it |
+| [Cut a](round-7/cut-a/) | 2 | One cut through the bowl at the upper left |
+| [Contrast a](round-7/contrast-a/) | 2 | A light bowl and a heavy stem |
+| [Loose a, heavy](round-7/loose-a/) | 3 | A hand-drawn a trailing into the word, open end |
+| [Loose æ, heavy](round-7/loose-ae/) | 3 | One heavy hand-drawn line for æ, open end |
+| [Clean aether](round-7/clean-aether/) | 4 | A round a with the curved foot of the t; plain letters |
+
+- **16 px:** most entries hold as drawn. The exceptions: the overlap and the cut shrink to about a pixel, so Overlap a and Cut a read as a plain a at 16 px. The e loop of Loose æ, heavy fills in, so it would need a small-size master.
+- **Dropped:** an a whose bowl and stem do not quite meet. With any gap it reads as "ol".
+- **Possible readings:** the joined-at-the-base marks can read as an underlined a.
+
 ## Files in each concept folder
 
 | File | Use |
