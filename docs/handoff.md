@@ -56,9 +56,9 @@ Both images are built in GitHub Actions and pushed to GitHub Container Registry 
 | Image | Built by | Tags |
 | --- | --- | --- |
 | Server: `ghcr.io/<owner>/ether-server` | [server-image.yml](../.github/workflows/server-image.yml) | `<version>` on a `v*` release tag; `test-<short sha>` on a pull request from this repository or a manual run |
-| Sandbox (Pi, Node, Git, `ether-runner`): `ghcr.io/<owner>/ether-sandbox` | [sandbox-image.yml](../.github/workflows/sandbox-image.yml) | `pi-<version>` and `pi-<version>-<commit sha>` on each push to main that changes `sandbox/` or `runner/`; the job summary prints the digest |
+| Sandbox (Pi, Node, Git, `ether-runner`): `ghcr.io/<owner>/ether-sandbox` | [sandbox-image.yml](../.github/workflows/sandbox-image.yml) | `pi-<version>` and `pi-<version>-<commit sha>` on each push to main that changes `sandbox/` or `runner/`; also `<version>` on a `v*` release tag (PR #92); the job summary prints the digest |
 
-Note: on 2026-12-21 no release tag has pushed a server image yet. The latest release, v0.1.5, came before the server image workflow (PR #76). Only `test-<short sha>` server images exist. Ask for a release, or build the image yourself (`docker build -f deploy/server/Dockerfile .` from the repository root) and push it to your own registry. If your registry is private, the template has no pull credential for it yet; that is a change for you to make.
+Note: on 2026-12-21 no release tag has pushed a server image yet. The latest release, v0.1.5, came before the server image workflow (PR #76). Only `test-<short sha>` server images exist. The next release (0.1.6 in [main.example.bicepparam](../deploy/azure/main.example.bicepparam)) is the first to push `ether-server:<version>` and `ether-sandbox:<version>`. Ask for a release, or build the image yourself (`docker build -f deploy/server/Dockerfile .` from the repository root) and push it to your own registry. If your registry is private, the template has no pull credential for it yet; that is a change for you to make.
 
 ### Files
 
@@ -205,7 +205,7 @@ Status:
 | Preflight script | built, not verified | PR #76 (checked with `bash -n` only) |
 | Failover after a node kill (store and leases) | verified live on Azure Blob with two Linux nodes, not on Container Apps | [install.md](install.md) (10.8 to 14.4 s), [architecture-drift.md](architecture-drift.md) "Failover time" |
 | A run survives a node kill (resume on a new epoch, one PR) | built, not verified | PR #86 gaps; [v1-progress.md](v1-progress.md) row 3e |
-| Keepalive while a turn runs | not built in the run path | The driver has `keepalive` (PR #85), but `remote.rs` and `runner.rs` never call it |
+| Keepalive while a turn runs | verified in CI (fake group, paused clock), not live | PR #92: `remote.rs` calls `keepalive` every third of the auto-suspend from the create until park or stop; each ACA create sets the auto-suspend (300 s unless `aca.auto_suspend_secs`) |
 | Self-update policy "managed by the image" | verified in CI | PR #76, `a_node_in_a_container_never_updates_itself` |
 | Backup: the store is the bucket; each start restores from it | verified live | PR #76 (spaces restored at start) |
 | A tested restore into an empty deployment | not built | [roadmap.md](roadmap.md#after-v1), "Before real teams" |
@@ -221,7 +221,7 @@ Design: PR #70 ([design/remote-runner.md](design/remote-runner.md)).
 From [deploy-azure.md, "What is not built"](deploy-azure.md#what-is-not-built), the `not built yet` rows of [architecture-drift.md](architecture-drift.md), and [v1-progress.md](v1-progress.md):
 
 - **No full run on Azure yet.** Everything up to the runner's connection is proven. The node-kill proof (milestone 2 in [design/remote-runner.md](design/remote-runner.md#11-proof-tests-milestones-and-the-preflight)) is not done.
-- **No keepalive during a turn.** The ACA service suspends an idle sandbox. Outbound traffic does not reset the idle timer; an exec does ([research/aca-sandboxes.md](research/aca-sandboxes.md)). The driver sends no lifecycle setting, so the service default applies (300 s per the SDK). A turn with a long model call may suspend its sandbox. Then the node fails the run with "the runner's sandbox stopped". Watch for this in your first long run.
+- **The keepalive is not proven live.** The ACA service suspends an idle sandbox. Outbound traffic does not reset the idle timer; an exec does ([research/aca-sandboxes.md](research/aca-sandboxes.md)). Since PR #92 each create sets the auto-suspend (300 s unless `aca.auto_suspend_secs`), and the run calls `keepalive` every third of it until park or stop. This is tested on the fake group only. If a long turn still fails with "the runner's sandbox stopped", report it.
 - **Sandbox isolation checks** are not done: Blob, the identity endpoint and other VNet addresses from inside a sandbox.
 - **Assistant runs** with the recall tools stay on the stdio path, so they do not run on the group.
 - **Docker inside a run** is not built.
