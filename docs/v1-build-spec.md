@@ -52,7 +52,6 @@ Multi-node support is in V1 from the start (owner, 2026-12-19). It was V3 before
 **Not in V1:**
 
 - Plugins (V2).
-- Quick chat (V2; row 8 is still a proposal).
 - A session network that spreads a Compose stack over nodes. In V1 the Docker broker places all containers of a session on the session's node.
 - Teams, Slack and email channels. The web client is the only channel in V1.
 - Cloud sandbox pools (ACA sessions). In V1 a cloud replica is a node with its own capacity.
@@ -189,4 +188,4 @@ iroh proves the node key: in the TLS 1.3 handshake each side shows its raw publi
 
 ## Still open
 
-- Quick chat (V2) and sidebar shortcuts (polish after V1).
+- Sidebar shortcuts (polish after V1). Quick chat moved into V1 (decisions, 2026-12-20).
