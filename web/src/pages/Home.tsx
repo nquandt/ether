@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router';
 import { api, call } from '../api/client';
 import { isActive, needsYou, useAct, useAgents, useBackends, useGit, useInbox, useProjects, useSetup, useStorage, useThreads } from '../api/hooks';
 import { plural, useIsPhone } from '../lib/format';
+import { gitAuthLabel } from '../lib/settings';
 import { showNudge } from '../lib/storage';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
@@ -167,7 +168,7 @@ function Checklist({ done }: { done: Done }) {
       sub: team ? 'So agents can read repos and open pull requests.' : 'So Ether can read your repos and open PRs as you.',
       ok: done.has_git,
       doneSub: conn
-        ? [conn.login, conn.host === 'github' ? 'GitHub' : 'Azure DevOps', conn.auth === 'app' ? 'GitHub App' : 'token'].join(' · ')
+        ? [conn.login, conn.host === 'github' ? 'GitHub' : 'Azure DevOps', gitAuthLabel(conn.auth)].join(' · ')
         : undefined,
       change: true,
       form: <GitForm onDone={() => setOpen(null)} />,

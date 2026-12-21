@@ -5,7 +5,7 @@ import { useAct, useAgents, useBackends, useDevices, useGit, useNodes, useOidc, 
 import { agoWords, capital, initials, useIsPhone } from '../lib/format';
 import { deviceRow } from '../lib/pairing';
 import { text } from '../lib/changed';
-import { backendRow, joined, removeModelEffect, spaceNodeRows } from '../lib/settings';
+import { backendRow, gitAuthLabel, joined, removeModelEffect, spaceNodeRows } from '../lib/settings';
 import {
   credentialLine,
   emptyForm,
@@ -516,7 +516,7 @@ function LoginRow({ b, onSignInAgain, signInBlocked }: { b: Backend; onSignInAga
 function gitDetail(g: GitConn, me: string): { title: string; detail: string } {
   const parts = [g.host === 'github' ? 'GitHub' : 'Azure DevOps'];
   if (g.org) parts.push(g.org);
-  parts.push(g.auth === 'pat' ? 'Token' : 'GitHub App');
+  parts.push(gitAuthLabel(g.auth));
   if (g.person) parts.push(g.person === me ? 'Personal · you' : 'Personal');
   return { title: g.login, detail: parts.join(' · ') };
 }

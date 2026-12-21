@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { backendRow, defaultGitAuth, joined, looksLikeCode, names, normalizeCode, removeModelEffect, spaceNodeRows } from './settings';
+import { backendRow, defaultGitAuth, gitAuthLabel, gitAuthOptions, joined, looksLikeCode, names, normalizeCode, removeModelEffect, spaceNodeRows } from './settings';
 
 const base = { base_url: null, provider: null, account: null, person: null };
 
@@ -90,6 +90,22 @@ describe('defaultGitAuth', () => {
   });
   it('opens on a token for anyone else, who cannot connect an app', () => {
     expect(defaultGitAuth(false)).toBe('pat');
+  });
+  it('opens on a token on Azure DevOps, which works on every install', () => {
+    expect(defaultGitAuth(true, 'azure_devops')).toBe('pat');
+    expect(defaultGitAuth(false, 'azure_devops')).toBe('pat');
+  });
+});
+
+describe('gitAuthOptions', () => {
+  it('offers the GitHub App on GitHub and the managed identity on Azure DevOps', () => {
+    expect(gitAuthOptions('github').map((o) => o.value)).toEqual(['app', 'pat']);
+    expect(gitAuthOptions('azure_devops').map((o) => o.value)).toEqual(['pat', 'managed']);
+  });
+  it('names each way', () => {
+    expect(gitAuthLabel('app')).toBe('GitHub App');
+    expect(gitAuthLabel('pat')).toBe('Token');
+    expect(gitAuthLabel('managed')).toBe('Managed identity');
   });
 });
 

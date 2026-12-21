@@ -321,10 +321,13 @@ pub enum GitHost {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GitAuth {
-    /// A GitHub App or Entra app connection.
+    /// A GitHub App connection.
     App,
     /// A personal access token.
     Pat,
+    /// Azure DevOps with the node's managed identity: an Entra token, no
+    /// stored secret.
+    Managed,
 }
 
 /// A Git host connection. The token is a separate secret.

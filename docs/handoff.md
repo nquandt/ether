@@ -31,6 +31,8 @@ For the person who deploys, on the resource group (or inherited from the subscri
 - **Owner**, **User Access Administrator** or **Role Based Access Control Administrator**, because the template makes role assignments.
 - **Key Vault Secrets Officer** on the vault, to set the two node secrets. The template gives it to `vaultAdminPrincipalId` if you set that parameter.
 
+For Azure DevOps with the node's managed identity (no token), an Azure DevOps organization admin (Project Collection Administrator) in the organization's tenant. Basic access for the identity is a paid seat: agree it with whoever owns the organization's billing.
+
 The template gives the node's user-assigned identity these roles, each on one resource only ([main.bicep](../deploy/azure/main.bicep), [modules/sandbox-group.bicep](../deploy/azure/modules/sandbox-group.bicep)):
 
 | Role | Scope | Why |
@@ -68,6 +70,7 @@ Note: on 2026-12-21 no release tag has pushed a server image yet. The latest rel
 | [deploy/azure/modules/sandbox-group.bicep](../deploy/azure/modules/sandbox-group.bicep) | The optional sandbox group, its VNet connection and the Data Owner role |
 | [deploy/azure/main.example.bicepparam](../deploy/azure/main.example.bicepparam) | Example parameters, placeholders only |
 | [deploy/azure/preflight.sh](../deploy/azure/preflight.sh) | Read-only `az` checks |
+| [deploy/azure/ado-grant.sh](../deploy/azure/ado-grant.sh) | Gives the node's identity access to Azure DevOps (it changes the organization) |
 | [deploy/server/Dockerfile](../deploy/server/Dockerfile) | The server image |
 
 Tools: the Azure CLI with Bicep (`az bicep install`), and the `ether` CLI on an admin computer ([install.md](install.md)) for the owner key and the node key.
@@ -110,6 +113,7 @@ Copy `main.example.bicepparam` and set:
 | `tags` | Tags for every resource, for cost and cleanup |
 | `baseUrl` | The URL people use, if a proxy or a custom domain is in front |
 | `entraClientId`, `entraTenantId`, `entraAdminGroupId`, `entraUsersGroupId`, `entraCredential` | Sign-in with Microsoft Entra ID (step 3.7). [entra-setup.sh](../deploy/azure/entra-setup.sh) prints them |
+| `adoOrgUrl` | `https://dev.azure.com/<org>` if agents work on Azure DevOps repositories with the node's identity; else empty |
 
 Runs on the group need all four: an internal environment, the listener, the group and the sandbox image. Without one of them the template sets `ETHER_SLOTS=0` and the node runs no agents.
 
@@ -184,11 +188,19 @@ This step is not verified on Azure. `ether node claim` talks to the node through
 Use a throwaway test repository.
 
 1. Settings, Models: add a shared model (an API key). The key is stored in the deployment's store in Blob (see "Decisions" below).
-2. Settings, Git for this Ether: connect a GitHub App ([v1-progress.md, "Connect a GitHub App"](v1-progress.md#connect-a-github-app)). Agents push and open PRs as the app.
-3. New project: pick the test repository.
+2. Settings, Git for this Ether: connect a GitHub App ([v1-progress.md, "Connect a GitHub App"](v1-progress.md#connect-a-github-app)). Agents push and open PRs as the app. For Azure DevOps: run `deploy/azure/ado-grant.sh` once (below), then Settings, Git, Azure DevOps, **Managed identity**; agents push and open PRs as the node's identity, with no token stored. Both hosts can be connected at once.
+3. New project: pick the test repository (GitHub or Azure DevOps).
 4. Start a thread in the project with a small task.
 
 What should happen: the node creates a sandbox named `ether-<deployment>-<run>-e<epoch>` in the group, from the group's disk image. The runner dials `ws://<listener>/runner`. It clones and pushes through the node's Git route. The node opens the PR. The sandbox is deleted at the end.
+
+Azure DevOps with the node's identity, once per organization (as an organization admin, signed in with `az login`):
+
+```bash
+deploy/azure/ado-grant.sh https://dev.azure.com/<org> "<project>" <nodeIdentityPrincipalId> <repo> [<repo> ...]
+```
+
+It adds the identity as a service principal with Basic access (Stakeholder has no Code) and to the project's Readers group (the project, its builds and branch policies, for checks), then gives it Contribute, Create branch and Contribute to pull requests on each repository given. Not Force push: the Git route refuses force pushes to protected branches anyway. `nodeIdentityPrincipalId` is an output of the deployment.
 
 This path is proven in CI with a host group, and on Azure up to the runner's connection. A full run on Azure has not been done (see the table). Please report what you see.
 
@@ -222,6 +234,9 @@ Status:
 | Assistant run (recall tools) through the runner, scoped to the run | verified in CI (host group); not verified on Azure | `the_assistant_recalls_through_the_runner_within_its_scope`, `runner/test/forward.test.ts` |
 | Stop, and a lost runner fails the run | verified in CI | PR #86, `stop_while_the_runner_waits_on_a_question`, `a_lost_runner_fails_the_run_clearly` |
 | Git route: push policy, caps, audit | verified in CI | PR #77, `crates/ether/tests/git_route.rs` |
+| Azure DevOps with the node's managed identity: token from the identity endpoint, kept and renewed 5 min before expiry; REST and Git as a bearer token; no secret stored | verified in CI (fake identity endpoint and Azure DevOps); not verified live | `crates/ether/tests/ado_enterprise.rs` (`the_managed_identity_token_is_kept_and_fetched_again_before_it_expires`) |
+| Azure DevOps repositories on the Git route (`<org host>/<org>/<project>/<repo>`), branch policies as protected branches, full run through the runner with the PR | verified in CI; not verified live | `an_azure_devops_repository_goes_through_the_git_route_with_the_managed_identity`; `a_run_on_azure_devops_pushes_through_the_git_route_with_the_managed_identity` (`tests/runpath.rs`) |
+| Azure DevOps grant script | built, not verified | `deploy/azure/ado-grant.sh` (checked with `bash -n` only) |
 | Dispatch: capacity, claim rule, queued reason, idle park | verified in CI | PR #82, `dispatch.rs` and `runner.rs` unit tests |
 | Sandbox interface, orphan sweep | verified in CI | PR #79, `the_fake_group_conforms`, `the_host_group_conforms` |
 | Claim with `az containerapp exec ... ether node claim` | built, not verified | [deploy-azure.md, section 5](deploy-azure.md#5-claim-ether) |
@@ -254,7 +269,8 @@ From [deploy-azure.md, "What is not built"](deploy-azure.md#what-is-not-built), 
 - **Webhooks** are not built. Ether polls the Git host.
 - **Entra agent identities** and **teams** are not built.
 - **Before real teams** ([roadmap.md](roadmap.md#after-v1)): offboarding in one step, an audit view of `gwcall` and `gitcall`, a tested backup restore.
-- **Git route**: protected branches come from the GitHub API only; on Azure DevOps only the default branch is guarded. The mirror cache has no size cap.
+- **Git route**: on Azure DevOps, protected branches are the branches with an enabled, blocking branch policy (exact or prefix); branch security (deny on a branch) is not read. The mirror cache has no size cap.
+- **Azure DevOps with the managed identity is not proven live.** A live check needs an organization where the identity has Basic access and the grants of `ado-grant.sh`, then one run on a test repository.
 
 ### Decisions you must make
 

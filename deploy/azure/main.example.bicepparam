@@ -35,3 +35,7 @@ param entraTenantId = ''
 param entraAdminGroupId = ''
 param entraUsersGroupId = ''
 param entraCredential = 'managed_identity'
+// Azure DevOps with the node's managed identity (no token), e.g.
+// 'https://dev.azure.com/<org>'. Empty: none. Give the identity access first
+// with deploy/azure/ado-grant.sh (docs/deploy-azure.md, "Azure DevOps").
+param adoOrgUrl = ''

@@ -172,7 +172,7 @@ pub fn check_path(
     query: Option<&str>,
 ) -> Result<Target, String> {
     let shown: String = rest.chars().take(120).collect();
-    if rest.contains('%') || rest.contains('\\') || rest.chars().any(|c| c.is_control()) {
+    if rest.contains('\\') || rest.chars().any(|c| c.is_control()) {
         return Err(format!(
             "the Git route does not take encoded paths ({shown})"
         ));
@@ -180,6 +180,13 @@ pub fn check_path(
     let Some((repo, tail)) = rest.rsplit_once(".git/") else {
         return Err(format!("not a Git path ({shown})"));
     };
+    // An encoded name only as the run's repository names it itself (an
+    // Azure DevOps project with a space is `My%20Project`); never decoded.
+    if tail.contains('%') || (repo.contains('%') && !repo.eq_ignore_ascii_case(name)) {
+        return Err(format!(
+            "the Git route does not take encoded paths ({shown})"
+        ));
+    }
     if repo
         .split('/')
         .any(|s| s.is_empty() || s == "." || s == "..")
@@ -329,7 +336,11 @@ pub fn check_push(head: &PushHead, branch: &str, guard: &Guard) -> Result<(), St
     if branch == guard.default_branch {
         return Err(format!("{branch} is the default branch"));
     }
-    if guard.protected.iter().any(|p| p == branch) {
+    if guard.protected.iter().any(|p| match p.strip_suffix('*') {
+        // A branch policy on a prefix (Azure DevOps): `release/*`.
+        Some(prefix) => branch.starts_with(prefix),
+        None => p == branch,
+    }) {
         return Err(format!("{branch} is a protected branch"));
     }
     Ok(())
@@ -772,13 +783,14 @@ async fn guard(app: &App, st: &GitState) -> Result<Guard, String> {
                                 .await
                                 .map_err(|e| e.to_string())?,
                         },
-                        crate::runner::Host::Ado(a) => Guard {
-                            default_branch: a
-                                .default_branch(repo)
-                                .await
-                                .map_err(|e| e.to_string())?,
-                            protected: Vec::new(),
-                        },
+                        crate::runner::Host::Ado(a) => {
+                            let (default_branch, protected) =
+                                a.branch_policy(repo).await.map_err(|e| e.to_string())?;
+                            Guard {
+                                default_branch,
+                                protected,
+                            }
+                        }
                     }
                 }
                 (None, GitCred::Header(_)) => {
@@ -1418,6 +1430,52 @@ mod tests {
         ] {
             assert!(ok(rest, m.clone(), q).is_err(), "{m} {rest} {q:?}");
         }
+    }
+
+    #[test]
+    fn an_azure_devops_name_may_be_encoded_only_as_the_run_names_it() {
+        let name = "dev.azure.com/acme/Web%20App/app";
+        let m = Method::POST;
+        assert_eq!(
+            check_path(name, &format!("{name}.git/git-upload-pack"), &m, None),
+            Ok(Target::Fetch)
+        );
+        for rest in [
+            // Another encoding of the same name, or of another one.
+            "dev.azure.com/acme/Web%2520App/app.git/git-upload-pack",
+            "dev.azure.com/acme/Web App/app.git/git-upload-pack",
+            "dev.azure.com/acme/Web%20App/other.git/git-upload-pack",
+            "dev.azure.com/acme/Web%20App/app.git/git%2dupload-pack",
+            "dev.azure.com/acme/Web%20App/..%2fapp.git/git-upload-pack",
+        ] {
+            assert!(check_path(name, rest, &m, None).is_err(), "{rest}");
+        }
+        // A plain name still takes no encoding.
+        assert!(
+            check_path(
+                "dev.azure.com/acme/web/app",
+                "dev.azure.com/acme/w%65b/app.git/git-upload-pack",
+                &m,
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_prefix_policy_protects_every_branch_under_it() {
+        let g = Guard {
+            default_branch: "main".into(),
+            protected: vec!["release/*".into()],
+        };
+        let one = |b: &str| {
+            parse_push(&commands(&[&format!("{A} {B} refs/heads/{b}")], ""))
+                .unwrap()
+                .unwrap()
+        };
+        let e = check_push(&one("release/2.0"), "release/2.0", &g).unwrap_err();
+        assert!(e.contains("protected"), "{e}");
+        assert_eq!(check_push(&one("releases"), "releases", &g), Ok(()));
     }
 
     #[test]

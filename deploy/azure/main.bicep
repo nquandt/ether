@@ -82,6 +82,9 @@ param sandboxImage string = ''
 @description('Runs at a time on the sandbox group (the node\'s slots).')
 param sandboxSlots int = 4
 
+@description('OPTIONAL: the Azure DevOps organization URL, https://dev.azure.com/<org>. The node signs in to it with its managed identity (no token): an owner connects it in Settings, Git, Azure DevOps, Managed identity. The identity needs access in the organization first: deploy/azure/ado-grant.sh.')
+param adoOrgUrl string = ''
+
 @description('Tags on every resource.')
 param tags object = {}
 
@@ -305,6 +308,12 @@ var baseEnv = [
   { name: 'ETHER_AZURE_CLIENT_ID', value: nodeId.properties.clientId }
   { name: 'ETHER_KEYVAULT_URL', value: vault.properties.vaultUri }
 ]
+// Azure DevOps with the node's managed identity: the organization, and the
+// identity whose token the node asks for (the Azure DevOps resource).
+var adoEnv = empty(adoOrgUrl) ? [] : [
+  { name: 'ETHER_ADO_ORG', value: adoOrgUrl }
+  { name: 'ETHER_ADO_CLIENT_ID', value: nodeId.properties.clientId }
+]
 var listenerEnv = sandboxListener ? [{ name: 'ETHER_GATEWAY_HTTP', value: '0.0.0.0:${sandboxPort}' }] : []
 // Runs on the sandbox group need the group, the image and the runner's route
 // to the node: the listener at the internal load balancer (VNet only).
@@ -405,7 +414,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
             cpu: json(cpu)
             memory: memory
           }
-          env: concat(baseEnv, slotsEnv, listenerEnv, acaEnv, acaRunEnv, entraEnv)
+          env: concat(baseEnv, adoEnv, slotsEnv, listenerEnv, acaEnv, acaRunEnv, entraEnv)
           probes: [
             // The start reads Key Vault and restores the spaces from the
             // bucket: up to 5 minutes.
@@ -449,6 +458,7 @@ output nodeIdentityClientId string = nodeId.properties.clientId
 // trusts (issuer https://login.microsoftonline.com/<tenant>/v2.0, subject
 // this principal ID, audience api://AzureADTokenExchange).
 output entraRedirectUri string = '${publicUrl}/api/v1/oidc/callback'
+// Also the service principal to add to Azure DevOps (deploy/azure/ado-grant.sh).
 output nodeIdentityPrincipalId string = nodeId.properties.principalId
 output tenantId string = entraTenant
 output entraSignIn bool = !empty(entraClientId)

@@ -886,6 +886,7 @@ async fn pr_loop(kind: Kind) {
                 github_api: Some(api),
                 github_git: Some(file_url(&tmp.path().join("git"))),
                 ado_git: None,
+                ..Default::default()
             };
             let conn = match &key {
                 // The installation is found from the repository.
@@ -909,6 +910,7 @@ async fn pr_loop(kind: Kind) {
                 github_api: None,
                 github_git: None,
                 ado_git: Some(file_url(&tmp.path().join("ado"))),
+                ..Default::default()
             };
             let conn = json!({"host": "azure_devops", "token": "ado-test-token", "org": org});
             let url = format!("{org}/proj/_git/app/pullrequest/1");

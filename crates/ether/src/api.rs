@@ -2329,11 +2329,14 @@ async fn pi_logins(_me: Me) -> Json<Vec<PiLogin>> {
 #[derive(Deserialize, ToSchema)]
 pub struct NewGitConn {
     pub host: GitHost,
-    /// `pat` (the default) or `app` (a GitHub App of the deployment).
+    /// `pat` (the default), `app` (a GitHub App of the deployment) or
+    /// `managed` (Azure DevOps with the node's managed identity: no token).
     pub auth: Option<GitAuth>,
     /// For a token connection: the token.
     #[serde(default)]
     pub token: String,
+    /// For Azure DevOps: the organization URL. With `managed`, the node's
+    /// `ETHER_ADO_ORG` when not given.
     pub org: Option<String>,
     /// A personal connection of the signed-in person; else a shared one.
     #[serde(default)]
@@ -2367,6 +2370,9 @@ async fn git_conns(State(app): S, Me(p): Me) -> R<Vec<GitConn>> {
 async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitConn> {
     if b.auth == Some(GitAuth::App) {
         return add_github_app(&app, &p, b).await.map(Json);
+    }
+    if b.auth == Some(GitAuth::Managed) {
+        return add_ado_managed(&app, &p, b).await.map(Json);
     }
     let token = b.token.trim().to_string();
     if token.is_empty() {
@@ -2409,6 +2415,52 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
     Ok(Json(conn))
 }
 
+/// An Azure DevOps connection of the deployment with the node's managed
+/// identity: no stored secret. Ether checks it first with one token. Agents
+/// push and open PRs as the identity's service principal.
+async fn add_ado_managed(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn, Fail> {
+    if !p.owner {
+        return Err(forbidden(
+            "only an owner can connect Azure DevOps with the managed identity",
+        ));
+    }
+    if b.host != GitHost::AzureDevops {
+        return Err(bad(
+            "a managed identity connection is for Azure DevOps; GitHub takes an app or a token",
+        ));
+    }
+    let org = b
+        .org
+        .map(|o| o.trim().trim_end_matches('/').to_string())
+        .filter(|o| !o.is_empty())
+        .or_else(|| app.git_hosts.ado_org())
+        .ok_or_else(|| bad("enter the organization URL (or set ETHER_ADO_ORG on the node)"))?;
+    let token = crate::ado::managed_token(&app.git_hosts)
+        .await
+        .map_err(|e| bad(format!("no managed identity token: {e}")))?;
+    let login = crate::ado::Ado::bearer(&app.git_hosts, &org, &token)
+        .login()
+        .await
+        .map_err(|e| {
+            bad(format!(
+                "Azure DevOps refused the managed identity (add it to the organization as a service principal): {e}"
+            ))
+        })?;
+    let conn = GitConn {
+        id: new_id("git"),
+        host: GitHost::AzureDevops,
+        auth: GitAuth::Managed,
+        login,
+        org: Some(org),
+        person: None,
+        app_id: None,
+        installation_id: None,
+        created: now_ms(),
+    };
+    app.spaces.put(DEPLOYMENT, &conn).await?;
+    Ok(conn)
+}
+
 /// A GitHub App connection of the deployment: agents push and open PRs as
 /// the app's bot.
 async fn add_github_app(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn, Fail> {
@@ -2417,7 +2469,7 @@ async fn add_github_app(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn,
     }
     if b.host != GitHost::Github {
         return Err(bad(
-            "an app connection is for GitHub; Azure DevOps takes a token",
+            "an app connection is for GitHub; Azure DevOps takes a token or the managed identity",
         ));
     }
     let app_id = b.app_id.unwrap_or_default().trim().to_string();
@@ -2539,12 +2591,10 @@ async fn git_repos(State(app): S, _me: Me, Path(id): Path<String>) -> R<Vec<Repo
             .repos()
             .await
             .map_err(|e| bad(e.to_string()))?,
-        GitHost::AzureDevops => {
-            crate::ado::Ado::new(&app.git_hosts, conn.org.as_deref().unwrap_or(""), &token)
-                .repos()
-                .await
-                .map_err(|e| bad(e.to_string()))?
-        }
+        GitHost::AzureDevops => crate::ado::Ado::for_conn(&app.git_hosts, &conn, &token)
+            .repos()
+            .await
+            .map_err(|e| bad(e.to_string()))?,
     };
     Ok(Json(repos))
 }

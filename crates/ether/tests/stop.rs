@@ -230,6 +230,7 @@ async fn a_stop_leaves_a_run_that_does_not_hand_over() {
             github_api: Some(api),
             github_git: Some(git),
             ado_git: None,
+            ..Default::default()
         };
         c.stop_runs_ms = 200;
         c.stop_drain_ms = LONG.as_millis() as u64;

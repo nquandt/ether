@@ -17,6 +17,9 @@
 //!   its recall tools go to the node's gateway tool route on the runner
 //!   connection, acting as the run. A search finds the person's own history
 //!   and not another person's; reading another person's thread is refused.
+//! - The same run on Azure DevOps with the node's managed identity: a fake
+//!   identity endpoint, the Azure DevOps REST calls and Git at
+//!   `<project>/_git/<repo>`, which take only the bearer token.
 //!
 //! It needs Node 22.18 or newer and Git, so it runs only with
 //! `ETHER_TEST_RUNNER=1` (the `runner` CI job sets it). The waits poll the
@@ -310,6 +313,204 @@ async fn serve(router: Router) -> String {
     format!("http://{addr}")
 }
 
+// ---- The fake Azure DevOps: the managed identity, REST and Git ----
+
+/// The managed identity token that the fake identity endpoint gives.
+const MI_TOKEN: &str = "mi-token-runpath-1";
+
+#[derive(Default)]
+struct Ado {
+    bare: PathBuf,
+    /// (number, head branch, base branch, title)
+    pulls: Vec<(u64, String, String, String)>,
+    /// The authorization header of each REST and Git call.
+    auth: Vec<String>,
+    /// The node's sandboxes folder, and the files in it that held the token
+    /// while the runner pushed.
+    sandboxes: PathBuf,
+    leaked: Option<Vec<PathBuf>>,
+}
+
+type AdoS = Arc<Mutex<Ado>>;
+
+const ADO_PROJECT_ID: &str = "6ce954b1-ce1f-45d1-b94d-e6bf2464ba2c";
+
+fn ado_pull(a: &Ado, p: &(u64, String, String, String)) -> Value {
+    json!({
+        "pullRequestId": p.0,
+        "title": p.3,
+        "status": "active",
+        "sourceRefName": format!("refs/heads/{}", p.1),
+        "targetRefName": format!("refs/heads/{}", p.2),
+        "lastMergeSourceCommit": {"commitId": head_of(&a.bare, &p.1).unwrap_or_default()},
+        "repository": {"name": "app", "project": {"id": ADO_PROJECT_ID, "name": "proj"}},
+    })
+}
+
+/// Takes a call only with the managed identity token, as a bearer token.
+fn ado_bearer(s: &AdoS, headers: &axum::http::HeaderMap) -> Result<(), Response> {
+    let a = headers
+        .get("authorization")
+        .map(|v| v.to_str().unwrap().to_string())
+        .unwrap_or_default();
+    let good = a == format!("Bearer {MI_TOKEN}");
+    s.lock().unwrap().auth.push(a);
+    if good {
+        Ok(())
+    } else {
+        Err((StatusCode::UNAUTHORIZED, "no").into_response())
+    }
+}
+
+/// An identity endpoint in the IMDS form.
+fn fake_imds() -> Router {
+    async fn token(
+        axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
+    ) -> Json<Value> {
+        assert_eq!(q["resource"], ether::ado::ADO_RESOURCE);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        Json(json!({"access_token": MI_TOKEN, "expires_on": (now + 3600).to_string()}))
+    }
+    Router::new().route("/token", get(token))
+}
+
+fn fake_ado(state: AdoS) -> Router {
+    use axum::http::HeaderMap;
+    use axum::routing::post;
+    macro_rules! guard {
+        ($s:expr, $h:expr) => {
+            if let Err(r) = ado_bearer(&$s, &$h) {
+                return r;
+            }
+        };
+    }
+    async fn connection(State(s): State<AdoS>, h: HeaderMap) -> Response {
+        guard!(s, h);
+        Json(json!({"authenticatedUser": {"providerDisplayName": "ether-node"}})).into_response()
+    }
+    async fn repo(State(s): State<AdoS>, h: HeaderMap) -> Response {
+        guard!(s, h);
+        Json(json!({"id": "repo-1", "name": "app", "defaultBranch": "refs/heads/main"}))
+            .into_response()
+    }
+    async fn list_pulls(
+        State(s): State<AdoS>,
+        h: HeaderMap,
+        axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
+    ) -> Response {
+        guard!(s, h);
+        let a = s.lock().unwrap();
+        let source = q
+            .get("searchCriteria.sourceRefName")
+            .cloned()
+            .unwrap_or_default();
+        let list: Vec<Value> = a
+            .pulls
+            .iter()
+            .filter(|p| format!("refs/heads/{}", p.1) == source)
+            .map(|p| ado_pull(&a, p))
+            .collect();
+        Json(json!({"count": list.len(), "value": list})).into_response()
+    }
+    async fn open_pull(State(s): State<AdoS>, h: HeaderMap, Json(b): Json<Value>) -> Response {
+        guard!(s, h);
+        let mut a = s.lock().unwrap();
+        let strip = |v: &Value| {
+            v.as_str()
+                .unwrap()
+                .strip_prefix("refs/heads/")
+                .unwrap()
+                .to_string()
+        };
+        let p = (
+            a.pulls.len() as u64 + 1,
+            strip(&b["sourceRefName"]),
+            strip(&b["targetRefName"]),
+            b["title"].as_str().unwrap().to_string(),
+        );
+        a.pulls.push(p.clone());
+        Json(ado_pull(&a, &p)).into_response()
+    }
+    async fn pull(
+        State(s): State<AdoS>,
+        h: HeaderMap,
+        UrlPath((_, _, n)): UrlPath<(String, String, u64)>,
+    ) -> Response {
+        guard!(s, h);
+        let a = s.lock().unwrap();
+        let p = a.pulls.iter().find(|p| p.0 == n).unwrap();
+        Json(ado_pull(&a, p)).into_response()
+    }
+    async fn empty(State(s): State<AdoS>, h: HeaderMap) -> Response {
+        guard!(s, h);
+        Json(json!({"count": 0, "value": []})).into_response()
+    }
+    const REPO: &str = "/org/{p}/_apis/git/repositories/{r}";
+    const PRS: &str = "/org/{p}/_apis/git/repositories/{r}/pullrequests";
+    Router::new()
+        .route("/org/_apis/connectionData", get(connection))
+        .route(REPO, get(repo))
+        .route(PRS, get(list_pulls).post(open_pull))
+        .route(&format!("{PRS}/{{n}}"), get(pull))
+        .route(&format!("{PRS}/{{n}}/iterations"), get(empty))
+        .route(&format!("{PRS}/{{n}}/statuses"), get(empty))
+        .route(&format!("{PRS}/{{n}}/threads"), get(empty).post(empty))
+        .route(&format!("{PRS}/{{n}}/reviewers"), get(empty))
+        .route(&format!("{REPO}/refs"), get(empty))
+        .route("/org/{p}/_apis/policy/evaluations", get(empty))
+        .route("/org/{p}/_apis/policy/configurations", get(empty))
+        .route("/org/{p}/_apis/wit/wiql", post(empty))
+        .with_state(state)
+}
+
+/// Git over HTTP at `/<project>/_git/<repo>`, with the bearer token only.
+/// At the push, while the runner's sandbox is there, it looks for the token
+/// in every file of the sandboxes.
+fn ado_git_host(s: AdoS, root: PathBuf) -> Router {
+    Router::new().fallback(move |req: Request| {
+        let (s, root) = (s.clone(), root.clone());
+        async move {
+            if let Err(r) = ado_bearer(&s, req.headers()) {
+                return r;
+            }
+            if req.uri().path().ends_with("/git-receive-pack") {
+                let dir = s.lock().unwrap().sandboxes.clone();
+                let found = files_with(&dir, MI_TOKEN);
+                let mut a = s.lock().unwrap();
+                assert!(
+                    std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some()),
+                    "the sandbox is there at the push"
+                );
+                a.leaked.get_or_insert_with(Vec::new).extend(found);
+            }
+            ether::git_route::serve_bare(&root, req, true).await
+        }
+    })
+}
+
+/// Every file under `dir` that holds `needle`.
+fn files_with(dir: &Path, needle: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(files_with(&p, needle));
+        } else if std::fs::read(&p)
+            .map(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes()))
+            .unwrap_or(false)
+        {
+            out.push(p);
+        }
+    }
+    out
+}
+
 // ---- The node ----
 
 struct World {
@@ -318,6 +519,7 @@ struct World {
     c: Client,
     bare: PathBuf,
     gh: GhS,
+    ado: AdoS,
     space: String,
     project: String,
     backend: String,
@@ -353,20 +555,48 @@ impl World {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum On {
+    Github,
+    /// Azure DevOps with the node's managed identity.
+    Ado,
+}
+
 async fn world() -> World {
+    world_on(On::Github).await
+}
+
+async fn world_on(on: On) -> World {
     let tmp = TempDir::new().unwrap();
     let repos = tmp.path().join("git");
-    let bare = repos.join("team").join("app.git");
+    let bare = match on {
+        On::Github => repos.join("team").join("app.git"),
+        On::Ado => repos.join("proj").join("_git").join("app"),
+    };
     bare_repo(tmp.path(), &bare);
     let gh: GhS = Arc::new(Mutex::new(Gh {
         bare: bare.clone(),
         ..Default::default()
     }));
-    let hosts = GitHosts {
-        github_api: Some(serve(fake_github(gh.clone())).await),
-        github_git: Some(serve(git_host(repos)).await),
-        ado_git: None,
+    let ado: AdoS = Arc::new(Mutex::new(Ado {
+        bare: bare.clone(),
+        sandboxes: tmp.path().join("node").join("sandboxes"),
+        ..Default::default()
+    }));
+    let hosts = match on {
+        On::Github => GitHosts {
+            github_api: Some(serve(fake_github(gh.clone())).await),
+            github_git: Some(serve(git_host(repos)).await),
+            ..Default::default()
+        },
+        On::Ado => GitHosts {
+            ado_git: Some(serve(ado_git_host(ado.clone(), repos)).await),
+            ado_identity: Some(format!("{}/token", serve(fake_imds()).await)),
+            ado_client_id: Some("runpath-client-id".into()),
+            ..Default::default()
+        },
     };
+    let ado_rest = serve(fake_ado(ado.clone())).await;
 
     let owner = OwnerKey::generate();
     let trust = TrustRoot {
@@ -411,25 +641,43 @@ async fn world() -> World {
             json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"}),
         )
         .await;
-    c.ok(
-        "POST",
-        "/git",
-        json!({"host": "github", "token": "gh-test-token"}),
-    )
-    .await;
-    let p = c
-        .ok(
-            "POST",
-            "/projects",
-            json!({"name": "App", "host": "github", "repo": "team/app"}),
-        )
-        .await;
+    let p = match on {
+        On::Github => {
+            c.ok(
+                "POST",
+                "/git",
+                json!({"host": "github", "token": "gh-test-token"}),
+            )
+            .await;
+            c.ok(
+                "POST",
+                "/projects",
+                json!({"name": "App", "host": "github", "repo": "team/app"}),
+            )
+            .await
+        }
+        On::Ado => {
+            c.ok(
+                "POST",
+                "/git",
+                json!({"host": "azure_devops", "auth": "managed", "org": format!("{ado_rest}/org")}),
+            )
+            .await;
+            c.ok(
+                "POST",
+                "/projects",
+                json!({"name": "App", "host": "azure_devops", "repo": "proj/app"}),
+            )
+            .await
+        }
+    };
     World {
         _tmp: tmp,
         node,
         c,
         bare,
         gh,
+        ado,
         space: String::new(),
         project: p["id"].as_str().unwrap().to_string(),
         backend: be["id"].as_str().unwrap().to_string(),
@@ -509,6 +757,75 @@ async fn a_run_through_the_runner_pushes_through_the_git_route() {
     assert!(titles.contains(&"Opened PR #1".to_string()), "{titles:?}");
 
     // The sandbox is gone.
+    assert_eq!(w.sandboxes(), Vec::<String>::new());
+    w.node.stop().await;
+}
+
+/// The same run on Azure DevOps with the node's managed identity: the
+/// runner clones and pushes through the Git route as
+/// `<org host>/org/proj/app`, the node adds its bearer token, the PR opens
+/// through the Azure DevOps API, and the sandbox never holds the token.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_on_azure_devops_pushes_through_the_git_route_with_the_managed_identity() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world_on(On::Ado).await;
+    let path = w.thread("Write the notes").await;
+    let v =
+        w.c.wait("the run with a PR", &path, |v| {
+            v["run"]["state"] == "done" && v["thread"]["pr"]["number"] == 1
+        })
+        .await;
+    in_one_go(&v);
+    let run = v["run"]["id"].as_str().unwrap().to_string();
+    let branch = v["thread"]["pr"]["branch"].as_str().unwrap().to_string();
+    assert!(branch.starts_with("ether/write-the-notes-"), "{branch}");
+    assert!(
+        v["thread"]["pr"]["url"]
+            .as_str()
+            .unwrap_or_default()
+            .ends_with("/org/proj/_git/app/pullrequest/1"),
+        "{v:#}"
+    );
+
+    // The branch reached the host with the agent's file; the PR is on the
+    // default branch.
+    let head = head_of(&w.bare, &branch).expect("the branch is pushed");
+    let notes = git(&w.bare, &["show", &format!("{head}:ether-notes.md")]);
+    assert!(notes.contains("Task: Write the notes"), "{notes}");
+    {
+        let a = w.ado.lock().unwrap();
+        assert_eq!(a.pulls.len(), 1);
+        assert_eq!(a.pulls[0].2, "main");
+        // Every call to Azure DevOps had the managed identity token.
+        assert!(!a.auth.is_empty());
+        assert!(
+            a.auth.iter().all(|h| h == &format!("Bearer {MI_TOKEN}")),
+            "{:?}",
+            a.auth
+        );
+        // The sandbox was there at the push, and no file in it held the token.
+        assert_eq!(a.leaked, Some(Vec::new()), "the token was in the sandbox");
+    }
+
+    // Through the Git route, named for the Azure DevOps repository.
+    let calls = w
+        .node
+        .app()
+        .spaces
+        .list::<GitCall>(&w.space, Some(&run))
+        .await
+        .unwrap();
+    assert!(
+        calls.iter().all(|c| c.repo.ends_with("/org/proj/app")),
+        "{calls:?}"
+    );
+    let text = serde_json::to_string(&calls).unwrap();
+    assert!(text.contains("receive-pack"), "{text}");
+    assert!(!text.contains(MI_TOKEN), "{text}");
+    // Nor is the token anywhere in the thread.
+    assert!(!v.to_string().contains(MI_TOKEN));
     assert_eq!(w.sandboxes(), Vec::<String>::new());
     w.node.stop().await;
 }
