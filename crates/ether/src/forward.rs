@@ -230,9 +230,18 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     if head.moved {
         return next.run(Request::from_parts(parts, Body::from(body))).await;
     }
-    let mut resp = Response::new(Body::from_stream(
+    // The answer of a leader that dies while it streams never ends (a dead
+    // peer goes quiet; the mesh connection times out after 30 s or more).
+    // When the lease moves, the answer ends with an error, so the client
+    // sees a broken answer at once and sends the write again.
+    let moved = {
+        let (app, space) = (app.clone(), space.clone());
+        async move { app.spaces.role_moved(&space, role).await }
+    };
+    let mut resp = Response::new(Body::from_stream(until_moved(
         stream.map(|c| c.map(Bytes::from).map_err(std::io::Error::other)),
-    ));
+        moved,
+    )));
     *resp.status_mut() = StatusCode::from_u16(head.status).unwrap_or(StatusCode::BAD_GATEWAY);
     for (n, v) in head.headers {
         if hop(&n) {
@@ -245,6 +254,30 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     resp.headers_mut()
         .insert(FORWARDED_HEADER, HeaderValue::from_static("1"));
     resp
+}
+
+/// The chunks of `stream` until `moved` ends; then one error, and no more.
+fn until_moved<S, M>(
+    stream: S,
+    moved: M,
+) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static
+where
+    S: futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+    M: Future<Output = ()> + Send + 'static,
+{
+    let state = Some((Box::pin(stream), Box::pin(moved)));
+    futures_util::stream::unfold(state, |state| async move {
+        let (mut stream, mut moved) = state?;
+        tokio::select! {
+            item = stream.next() => item.map(|item| (item, Some((stream, moved)))),
+            _ = &mut moved => Some((
+                Err(std::io::Error::other(
+                    "the leader changed while its answer came",
+                )),
+                None,
+            )),
+        }
+    })
 }
 
 /// How many leaders one GET tries when the lease changes hands while it
@@ -360,6 +393,27 @@ impl HttpHandler for Leader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An answer that stops coming (its leader died) ends with an error
+    /// when the lease moves; an answer that ends, ends as it is.
+    #[tokio::test]
+    async fn an_answer_that_stops_coming_ends_when_the_lease_moves() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let chunk = Ok(Bytes::from_static(b"{\"a\":"));
+        let quiet = futures_util::stream::iter([chunk]).chain(futures_util::stream::pending());
+        let mut answer = Box::pin(until_moved(quiet, async move {
+            let _ = rx.await;
+        }));
+        assert_eq!(answer.next().await.unwrap().unwrap(), &b"{\"a\":"[..]);
+        tx.send(()).unwrap();
+        assert!(answer.next().await.unwrap().is_err());
+        assert!(answer.next().await.is_none());
+
+        let whole = futures_util::stream::iter([Ok(Bytes::from_static(b"{}"))]);
+        let answer: Vec<_> = until_moved(whole, std::future::pending()).collect().await;
+        assert_eq!(answer.len(), 1);
+        assert_eq!(answer[0].as_ref().unwrap(), &b"{}"[..]);
+    }
 
     #[test]
     fn only_the_paths_of_shared_data_go_to_the_leader() {
