@@ -595,7 +595,19 @@ impl ObjectStore for Bucket {
 async fn off_worker<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, StoreError> + Send + 'static,
 ) -> Result<T, StoreError> {
-    match tokio::task::spawn_blocking(f).await {
+    let t0 = std::time::Instant::now();
+    let res = tokio::task::spawn_blocking(move || {
+        let q = t0.elapsed();
+        if q.as_millis() >= 100 {
+            eprintln!("DIAG spawn_blocking queue {q:?}");
+        }
+        f()
+    })
+    .await;
+    if t0.elapsed().as_millis() >= 300 {
+        eprintln!("DIAG off_worker total {:?}", t0.elapsed());
+    }
+    match res {
         Ok(res) => res,
         Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
         Err(e) => Err(StoreError::Io(io::Error::other(e))),

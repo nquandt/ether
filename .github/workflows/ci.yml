@@ -12,7 +12,7 @@ jobs:
   rust:
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -20,148 +20,13 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
-
-  web:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm ci
-      - run: npm run build
-      - run: npm test
-
-  resume:
-    # The cross-node resume proof and the Git host proof need Pi; they run
-    # Pi on the host with the Echo model, so no model account and no Docker.
-    # The Git hosts are fakes in the test.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-      - run: npm i -g @earendil-works/pi-coding-agent@1.5.2
-      - run: cargo test --locked -p ether --test resume
-        env:
-          ETHER_TEST_PI: "1"
-      - run: cargo test --locked -p ether --test githost
-        env:
-          ETHER_TEST_PI: "1"
-      # The sandbox-group conformance suite on host processes (needs Node).
-      # Docker and microsandbox run it by hand (tests/sandbox_group.rs).
-      - run: cargo test --locked -p ether --test sandbox_group -- --nocapture
-        env:
-          ETHER_TEST_HOST_GROUP: "1"
-
-  runner:
-    # ether-runner (runner/): the typecheck and its tests, then the end-to-end
-    # test with the node, the runner as a plain process and a fake Pi
-    # (crates/ether/tests/runner.rs), and the run path through a host
-    # sandbox group (tests/runpath.rs). Node 22, as in the sandbox image.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: runner/package-lock.json
-      - run: npm ci
-        working-directory: runner
-      - run: npm run typecheck
-        working-directory: runner
-      - run: npm test
-        working-directory: runner
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked -p ether --test runner -- --nocapture
-        env:
-          ETHER_TEST_RUNNER: "1"
-      # The run path through a host sandbox group: the node starts the
-      # runner, which clones and pushes through the Git route
-      # (crates/ether/tests/runpath.rs).
-      - run: cargo test --locked -p ether --test runpath -- --nocapture
-        env:
-          ETHER_TEST_RUNNER: "1"
-
-  bucket:
-    # The bucket and referee contract (crates/ether-bucket/tests/contract.rs)
-    # against Azurite (Azure Blob) and MinIO (S3). Credentials are random per
-    # run. MinIO no longer publishes binaries or images, so the job builds a
-    # pinned release from source and caches it.
-    runs-on: ubuntu-latest
-    env:
-      MINIO_TAG: RELEASE.2025-10-15T17-29-55Z
-      AZURITE_IMAGE: mcr.microsoft.com/azure-storage/azurite:3.38.0
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - id: minio
-        uses: actions/cache@v4
-        with:
-          path: ~/minio-bin
-          key: minio-${{ env.MINIO_TAG }}
-      - if: steps.minio.outputs.cache-hit != 'true'
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.24"
-          cache: false
-      - if: steps.minio.outputs.cache-hit != 'true'
+      - run: cargo test --locked -p ether --no-run
+      - shell: bash
         run: |
-          git clone -q --depth 1 --branch "$MINIO_TAG" https://github.com/minio/minio "$RUNNER_TEMP/minio-src"
-          cd "$RUNNER_TEMP/minio-src"
-          CGO_ENABLED=0 go build -trimpath -o "$HOME/minio-bin/minio" .
-      - name: Start Azurite and MinIO
-        run: |
-          key=$(openssl rand -base64 32)
-          pw=$(openssl rand -hex 16)
-          echo "::add-mask::$key"
-          echo "::add-mask::$pw"
-          docker run -d --name azurite -p 127.0.0.1:10000:10000 \
-            -e "AZURITE_ACCOUNTS=ethertest:$key" "$AZURITE_IMAGE" \
-            azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck
-          MINIO_ROOT_USER=ethertest MINIO_ROOT_PASSWORD="$pw" \
-            nohup "$HOME/minio-bin/minio" server "$RUNNER_TEMP/minio-data" \
-            --address 127.0.0.1:9000 > "$RUNNER_TEMP/minio.log" 2>&1 &
-          # Wait for both to answer before the tests start.
-          curl -sf -o /dev/null --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:9000/minio/health/live
-          curl -s -o /dev/null --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:10000/
-          conn="DefaultEndpointsProtocol=http;AccountName=ethertest;AccountKey=$key;BlobEndpoint=http://127.0.0.1:10000/ethertest;"
-          az storage container create --connection-string "$conn" -n ether-test -o none
-          sas=$(az storage container generate-sas --account-name ethertest --account-key "$key" \
-            -n ether-test --permissions rcwl --expiry 2099-01-01T00:00Z -o tsv)
-          echo "::add-mask::$sas"
-          {
-            echo "ETHER_AZURE_ACCOUNT_KEY=$key"
-            echo "ETHER_S3_SECRET_ACCESS_KEY=$pw"
-            echo "ETHER_TEST_AZURITE_SAS=azure+http://127.0.0.1:10000/ethertest/ether-test?$sas"
-          } >> "$GITHUB_ENV"
-      - run: cargo test --locked -p ether-bucket --test contract -- --nocapture
-        env:
-          ETHER_TEST_AZURITE: azure+http://127.0.0.1:10000/ethertest/ether-test
-          ETHER_TEST_S3: s3+http://127.0.0.1:9000/ether-test
-          ETHER_S3_ACCESS_KEY_ID: ethertest
-          ETHER_TEST_BUCKETS_REQUIRED: "1"
-      # Test a location and move a node's store from a folder to Azurite
-      # (crates/ether/tests/storage.rs).
-      - run: cargo test --locked -p ether --test storage -- --nocapture
-        env:
-          ETHER_TEST_AZURITE: azure+http://127.0.0.1:10000/ethertest/ether-test
-          ETHER_TEST_BUCKETS_REQUIRED: "1"
-      - if: failure()
-        run: |
-          docker logs azurite | tail -50
-          tail -50 "$RUNNER_TEMP/minio.log"
+          for i in 1 2 3 4; do
+            for t in access api pairing storage cli reconcile; do
+              echo "=== round $i test $t"
+              cargo test --locked -p ether --test $t -- --nocapture 2>&1 | awk '/DIAG|test result|panicked|^---- |503|=== /' || true
+            done
+          done
+

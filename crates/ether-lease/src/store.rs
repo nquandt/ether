@@ -141,11 +141,21 @@ impl FolderStore {
     }
 
     fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+        let t0 = std::time::Instant::now();
         let tmp = path.with_extension("tmp");
         let mut f = File::create(&tmp)?;
+        let c = t0.elapsed();
         f.write_all(data)?;
+        let w = t0.elapsed();
         f.sync_all()?;
-        fs::rename(&tmp, path)
+        let sy = t0.elapsed();
+        drop(f);
+        let r = fs::rename(&tmp, path);
+        let all = t0.elapsed();
+        if all.as_millis() >= 200 {
+            eprintln!("DIAG write_atomic {} create {c:?} write {w:?} sync {sy:?} rename-done {all:?}", path.display());
+        }
+        r
     }
 }
 
@@ -171,7 +181,10 @@ impl FolderStore {
 /// renewals of the leases.
 impl FolderStore {
     pub fn get_blocking(&self, key: &str) -> Result<Option<(Vec<u8>, Version)>, StoreError> {
+        let t0 = std::time::Instant::now();
         let _guard = self.lock(key)?;
+        let lw = t0.elapsed();
+        let _d = Diag(t0, lw, format!("get {key}"));
         let Some(v) = Self::read_version(&self.path(key, "ver"))? else {
             return Ok(None);
         };
@@ -181,7 +194,10 @@ impl FolderStore {
     }
 
     pub fn put_blocking(&self, key: &str, data: &[u8], cond: Cond) -> Result<Version, StoreError> {
+        let t0 = std::time::Instant::now();
         let _guard = self.lock(key)?;
+        let lw = t0.elapsed();
+        let _d = Diag(t0, lw, format!("put {key}"));
         let ver_path = self.path(key, "ver");
         let next = match (Self::read_version(&ver_path)?, &cond) {
             (None, Cond::IfAbsent) => 1,
@@ -227,5 +243,15 @@ impl ObjectStore for FolderStore {
 
     async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
         self.list_blocking(prefix)
+    }
+}
+
+struct Diag(std::time::Instant, std::time::Duration, String);
+impl Drop for Diag {
+    fn drop(&mut self) {
+        let all = self.0.elapsed();
+        if all.as_millis() >= 200 {
+            eprintln!("DIAG folder {} lock-wait {:?} total {all:?}", self.2, self.1);
+        }
     }
 }

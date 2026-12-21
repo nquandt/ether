@@ -170,6 +170,7 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
         req_keep: u64,
     ) -> Result<Self, Error> {
         let prefix = format!("spaces/{space}/store");
+        let t0 = std::time::Instant::now();
         let (fence, raw) =
             Fence::claim(bucket.clone(), &format!("{prefix}/manifest"), epoch).await?;
         let manifest: Manifest = if raw.is_empty() {
@@ -195,15 +196,23 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
             restored.snapshot_bytes = Some(data.len());
             fs::write(path, data)?;
         }
+        let tc = t0.elapsed();
         let mut conn = Connection::open(path)?;
+        let to = t0.elapsed();
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        let tw = t0.elapsed();
         conn.execute(META, [])?;
         conn.execute_batch(REQS)?;
+        let tm = t0.elapsed();
         let fresh = manifest.snapshot.is_none();
         if fresh {
             M::init(&conn)?;
         }
+        let ti = t0.elapsed();
         M::migrate(&conn)?;
+        if t0.elapsed().as_millis() >= 200 {
+            eprintln!("DIAG open {space}: claim+rm {tc:?} conn {to:?} wal {tw:?} meta {tm:?} init {ti:?} migrate {:?}", t0.elapsed());
+        }
         let mut seq = read_seq(&conn)?;
         // The segments come in parallel (at most FETCH_AHEAD at a time) and
         // are replayed in order: a new leader waits for one round trip to
@@ -328,6 +337,7 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
             return Err(Error::Fenced { mine, current });
         }
         let next = self.seq + 1;
+        let _d = Slow(std::time::Instant::now(), "apply");
         let tx = self.conn.transaction()?;
         let out = M::apply(&tx, &cmd).map_err(Error::Refused)?;
         write_seq(&tx, next)?;
@@ -361,6 +371,7 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
                 last_seq: self.manifest.last_seq,
             });
         }
+        let _d = Slow(std::time::Instant::now(), "ship");
         let first = self.pending[0].seq;
         let key = format!(
             "{}/log/{:010}-{first:020}-{:020}",
@@ -492,4 +503,13 @@ fn write_seq(tx: &Transaction<'_>, seq: u64) -> rusqlite::Result<()> {
         [seq as i64],
     )?;
     Ok(())
+}
+
+struct Slow(std::time::Instant, &'static str);
+impl Drop for Slow {
+    fn drop(&mut self) {
+        if self.0.elapsed().as_millis() >= 200 {
+            eprintln!("DIAG store {} {:?}", self.1, self.0.elapsed());
+        }
+    }
 }

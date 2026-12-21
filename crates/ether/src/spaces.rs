@@ -301,6 +301,15 @@ impl Spaces {
 
     /// Ships the led spaces until `stopped`: see [`shipper`].
     pub async fn ship_loop(self: Arc<Self>, group: Duration, stopped: watch::Receiver<bool>) {
+        tokio::spawn(async {
+            loop {
+                let t = Instant::now();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if t.elapsed().as_millis() >= 600 {
+                    eprintln!("DIAG runtime stall: 100 ms sleep took {:?}", t.elapsed());
+                }
+            }
+        });
         shipper(&self.ship_wake, group, stopped, |snapshot| {
             self.ship_all(snapshot)
         })
@@ -459,7 +468,11 @@ impl Spaces {
     /// Ships each led space to the bucket. Call about once a second. A space
     /// whose fence refuses the ship is dropped: another node leads it now.
     pub async fn ship_all(&self, snapshot: bool) {
+        let t0 = std::time::Instant::now();
         let _gate = self.gate.read().await;
+        if t0.elapsed().as_millis() >= 100 {
+            eprintln!("DIAG ship_all gate wait {:?}", t0.elapsed());
+        }
         let mut failed = None;
         let led: Vec<_> = self
             .led
@@ -469,7 +482,11 @@ impl Spaces {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         for (space, store) in led {
+            let tl = std::time::Instant::now();
             let mut s = store.lock().await;
+            if tl.elapsed().as_millis() >= 100 {
+                eprintln!("DIAG ship_all {space} store lock wait {:?}", tl.elapsed());
+            }
             let res = if snapshot || s.segments() >= SNAPSHOT_SEGMENTS {
                 s.snapshot().await
             } else {
@@ -496,6 +513,9 @@ impl Spaces {
             }
         }
         self.shipped.send_modify(|n| *n += 1);
+        if t0.elapsed().as_millis() >= 300 {
+            eprintln!("DIAG ship_all total {:?}", t0.elapsed());
+        }
     }
 
     pub async fn ask(&self, space: &str, ask: Ask) -> Res<Value> {
@@ -684,7 +704,12 @@ impl Spaces {
                 }
             }
         };
-        match tokio::time::timeout(DURABLE_LIMIT, wait).await {
+        let t0 = std::time::Instant::now();
+        let r = tokio::time::timeout(DURABLE_LIMIT, wait).await;
+        if t0.elapsed().as_millis() >= 500 {
+            eprintln!("DIAG durable {space} seq {seq} waited {:?} ok={}", t0.elapsed(), r.is_ok());
+        }
+        match r {
             Ok(r) => r,
             Err(_) => {
                 let why = self.health().error.unwrap_or_default();
@@ -967,8 +992,12 @@ pub(crate) async fn shipper<F, Fut>(
                 return;
             }
         };
+        let tw = Instant::now();
         if let Some(l) = last {
             tokio::time::sleep_until(l + group).await;
+        }
+        if tw.elapsed().as_millis() >= 500 {
+            eprintln!("DIAG shipper group sleep {:?}", tw.elapsed());
         }
         // The writes that woke it while it waited are in this ship.
         let _ = wake.notified().now_or_never();
