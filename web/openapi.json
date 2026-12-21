@@ -6,7 +6,7 @@
     "license": {
       "name": ""
     },
-    "version": "0.1.6"
+    "version": "0.1.7"
   },
   "servers": [
     {
@@ -4877,6 +4877,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "personal": {
+            "type": "boolean",
+            "description": "The person's own model, for their own chats only: with their own\nAnthropic or OpenAI API key. Every person may add one."
           },
           "provider": {
             "type": [

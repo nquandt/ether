@@ -311,6 +311,26 @@ pub struct Backend {
 }
 obj!(Backend, "backend", sort: created);
 
+impl Backend {
+    /// One person's own model (a login, or their own API key): never an
+    /// agent's.
+    pub fn is_personal(&self) -> bool {
+        self.kind.is_personal() || self.person.is_some()
+    }
+
+    /// May a run that acts as `person` use this model? Their own model:
+    /// always. A shared model: only when the deployment is one person's
+    /// (`team` false). In a team the shared models are the agents' spend, so
+    /// a personal chat does not use them; the try-out model costs nothing.
+    pub fn serves_person(&self, person: &str, team: bool) -> bool {
+        if self.is_personal() {
+            self.person.as_deref() == Some(person)
+        } else {
+            !team || self.kind == BackendKind::Echo
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GitHost {

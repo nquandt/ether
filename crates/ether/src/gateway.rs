@@ -543,11 +543,11 @@ pub fn route_for(
     model: &str,
     secret: Option<String>,
 ) -> Result<(&'static str, Route), String> {
-    if backend.kind.is_personal() {
+    if backend.is_personal() {
         let own = matches!(acts_as, ActsAs::Owner { person } if backend.person.as_deref() == Some(person.as_str()));
         if !own {
             return Err(format!(
-                "{} is a personal login: it serves only its own person's runs",
+                "{} is a personal model: it serves only its own person's runs",
                 backend.name
             ));
         }

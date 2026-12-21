@@ -439,7 +439,7 @@ async fn setup_state(State(app): S) -> R<SetupState> {
         .list::<Backend>(DEPLOYMENT, None)
         .await?
         .iter()
-        .any(|b| !team || !b.kind.is_personal());
+        .any(|b| !team || !b.is_personal());
     let has_git = !app
         .spaces
         .list::<GitConn>(DEPLOYMENT, None)
@@ -2146,6 +2146,10 @@ pub struct NewBackend {
     pub provider: Option<String>,
     /// The API key. It is stored as a secret and never returned.
     pub secret: Option<String>,
+    /// The person's own model, for their own chats only: with their own
+    /// Anthropic or OpenAI API key. Every person may add one.
+    #[serde(default)]
+    pub personal: bool,
 }
 
 /// A personal object (a login, a token) belongs to its person: only they see
@@ -2192,10 +2196,18 @@ async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<B
             "sign in with GitHub Copilot instead (POST /copilot/sign-in)",
         ));
     }
-    if b.kind != BackendKind::PiLogin && !p.owner {
+    let needs_key = matches!(b.kind, BackendKind::Anthropic | BackendKind::Openai);
+    let personal = b.personal || b.kind.is_personal();
+    // Not an endpoint of the person's choice: the node calls it from inside
+    // the deployment's network.
+    if personal && !needs_key && !b.kind.is_personal() {
+        return Err(bad(
+            "a model of your own is an Anthropic or OpenAI API key, or a login",
+        ));
+    }
+    if !personal && !p.owner {
         return Err(forbidden("only an owner can add a shared model"));
     }
-    let needs_key = matches!(b.kind, BackendKind::Anthropic | BackendKind::Openai);
     let secret = b.secret.filter(|s| !s.trim().is_empty());
     if needs_key && secret.is_none() {
         return Err(bad("enter the API key"));
@@ -2222,7 +2234,7 @@ async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<B
         id,
         name: b.name,
         kind: b.kind,
-        base_url: b.base_url,
+        base_url: if personal { None } else { b.base_url },
         models: if b.models.is_empty() {
             vec![b.default_model.clone()]
         } else {
@@ -2230,7 +2242,7 @@ async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<B
         },
         default_model: b.default_model,
         provider: b.provider,
-        person: b.kind.is_personal().then(|| p.id.clone()),
+        person: personal.then(|| p.id.clone()),
         account: None,
         has_secret: secret.is_some(),
         created: now_ms(),
@@ -3077,9 +3089,9 @@ async fn add_agent(State(app): S, Me(p): Me, Json(b): Json<NewAgent>) -> R<Agent
         .get::<Backend>(DEPLOYMENT, &b.backend)
         .await?
         .ok_or_else(|| not_found("model"))?;
-    if be.kind.is_personal() {
+    if be.is_personal() {
         return Err(bad(
-            "a personal login is for its person only: give the agent an API key or an endpoint",
+            "a personal model is for its person only: give the agent an API key or an endpoint",
         ));
     }
     let a = Agent {
@@ -3151,9 +3163,9 @@ async fn patch_agent(
             .get::<Backend>(DEPLOYMENT, &x)
             .await?
             .ok_or_else(|| not_found("model"))?;
-        if be.kind.is_personal() {
+        if be.is_personal() {
             return Err(bad(
-                "a personal login is for its person only: give the agent an API key or an endpoint",
+                "a personal model is for its person only: give the agent an API key or an endpoint",
             ));
         }
         a.backend = x;

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Agent, BackendKind, GitConn, Project } from '../api/client';
 import { api, call } from '../api/client';
-import { keys, useAct, useAgents, useBackends, useGit, usePiLogins, useRepos } from '../api/hooks';
+import { keys, useAct, useAgents, useBackends, useGit, usePiLogins, useRepos, useSetup } from '../api/hooks';
 import { addProject } from '../lib/project';
 import { text } from '../lib/changed';
 import { defaultGitAuth, gitAuthOptions, type GitAuth, type GitHostName } from '../lib/settings';
@@ -35,15 +35,18 @@ export function kindName(k: BackendKind): string {
 
 /**
  * Adds a model backend (POST /backends). `scope`: `shared` offers the models
- * for the whole Ether (an owner), `personal` a Pi login only, `all` both (an
- * owner; a member gets the Pi login only).
+ * for the whole Ether (an owner), `personal` the person's own API key or a Pi
+ * login, for their own chats only, `all` both (an owner; a member gets the
+ * personal ones). A company's servers hold no Pi login.
  */
 export function ModelForm({ onDone, scope = 'all' }: { onDone?: () => void; scope?: 'all' | 'shared' | 'personal' }) {
   const { me } = useCtx();
   const owner = me.person.owner;
+  const company = !!useSetup().data?.entra;
+  const own = scope === 'personal' || !owner;
   const offered =
-    scope === 'personal' || !owner
-      ? kinds.filter((k) => k.value === 'pi_login')
+    own
+      ? kinds.filter((k) => k.value === 'anthropic' || k.value === 'openai' || (k.value === 'pi_login' && !company))
       : scope === 'shared'
         ? kinds.filter((k) => k.value !== 'pi_login')
         : kinds;
@@ -70,6 +73,7 @@ export function ModelForm({ onDone, scope = 'all' }: { onDone?: () => void; scop
           provider: kind === 'pi_login' ? provider : null,
           models: echo ? ['echo'] : list,
           default_model: echo ? 'echo' : (list[0] ?? ''),
+          personal: own,
         },
       }),
     );
@@ -126,7 +130,7 @@ export function ModelForm({ onDone, scope = 'all' }: { onDone?: () => void; scop
         </Field>
       )}
       {(kind === 'anthropic' || kind === 'openai' || kind === 'openai_compatible') && (
-        <Field label={kind === 'openai_compatible' ? 'API key (optional)' : 'API key'} hint="Ether keeps it as a secret and never shows it again.">
+        <Field label={kind === 'openai_compatible' ? 'API key (optional)' : 'API key'} hint={`${own ? 'Your own key, for your own chats only. ' : ''}Ether keeps it as a secret and never shows it again.`}>
           <input className="inp" type="password" value={secret} onChange={(e) => setSecret(e.target.value)} autoComplete="off" />
         </Field>
       )}

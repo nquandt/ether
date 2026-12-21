@@ -18,11 +18,12 @@ import {
 } from '../api/hooks';
 import { letter } from '../lib/format';
 import { outbox } from '../lib/outbox';
+import { ownModels } from '../lib/picker';
 import { closedPanel, fabPlace, pageContext, panel, refsOf, type Panel } from '../lib/quick';
 import { isMac, withKeys } from '../lib/shortcuts';
 import { answerRun } from '../pages/Thread';
 import { ErrorLine } from '../ui/bits';
-import { TextBox } from '../ui/Composer';
+import { NoOwnModel, TextBox } from '../ui/Composer';
 import { ArrowUp, AskIc, Check, Close, DockIc, External, FloatIc, MinIc, Plus, SelectionIc } from '../ui/icons';
 import { Markdown } from '../ui/Markdown';
 import { ASK_EVENT, QUICK_EVENT } from './commands';
@@ -282,10 +283,12 @@ function Field({
   );
 }
 
-/** The model of the first backend: what a new quick chat runs on. */
-function useDefaultModel(): string | undefined {
+/** What a new quick chat runs on; `none`: the person has no model for it. */
+function useDefaultModel(): { model?: string; none: boolean } {
+  const { me } = useCtx();
   const backends = useBackends();
-  return backends.data?.[0]?.default_model;
+  const mine = ownModels(backends.data ?? [], me.person.id, me.deployment.mode === 'team');
+  return { model: (mine.find((b) => b.person) ?? mine[0])?.default_model, none: !!backends.data && mine.length === 0 };
 }
 
 function Chip({ text, here }: { text: string; here?: boolean }) {
@@ -304,7 +307,7 @@ function NewChat({
   ...bar
 }: Bar & { onStarted: (t: Thread) => void; takePending: () => string | null }) {
   const context = usePageContext();
-  const model = useDefaultModel();
+  const { model, none } = useDefaultModel();
   const qc = useQueryClient();
   const { phone } = bar;
   const start = useAct((text: string) =>
@@ -333,10 +336,11 @@ function NewChat({
             Ask about this page. The Assistant reads the work, the threads and the runs; it does not change code.
           </p>
         </div>
+        {none && <NoOwnModel />}
         <ErrorLine error={start.error} />
       </div>
       <div className="q-foot">
-        <Field placeholder="Ask about this page" hint={model} busy={start.blocked} onSend={send} />
+        <Field placeholder="Ask about this page" hint={model} busy={start.blocked || none} onSend={send} />
         <div className="q-note">
           {bar.docked ? 'Docked chats stay open when you change pages.' : 'Quick chats close after 24 h.'}
         </div>
@@ -349,7 +353,7 @@ function NewChat({
 function OpenChat({ head, onKept, ...bar }: Bar & { head: Head; onKept: () => void }) {
   const q = useThread(head.space, head.id);
   const v = q.data;
-  const model = useDefaultModel();
+  const { model } = useDefaultModel();
   const navigate = useNavigate();
   const keep = useAct(() =>
     call(api.POST('/quick/{id}/keep', { params: { path: { id: head.id } } })),

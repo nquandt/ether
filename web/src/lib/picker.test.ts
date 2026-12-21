@@ -5,6 +5,7 @@ import {
   groupOptions,
   modelOptions,
   moveActive,
+  ownModels,
   placeMenu,
   shownOrder,
   typeAhead,
@@ -89,6 +90,19 @@ describe('placeMenu', () => {
   it('opens above a trigger near the bottom, and stays inside the edge', () => {
     const p = placeMenu({ top: 700, bottom: 730, left: 900, width: 80 }, vp, { width: 240, height: 300 });
     expect(p).toEqual({ bottom: 106, left: 752, maxHeight: 686 });
+  });
+});
+
+describe('ownModels', () => {
+  const shared = { kind: 'anthropic', person: null };
+  const mine = { kind: 'anthropic', person: 'ana' };
+  const other = { kind: 'github_copilot', person: 'ben' };
+  const echo = { kind: 'echo', person: null };
+  it('in a team leaves out the shared models of the agents', () => {
+    expect(ownModels([shared, mine, other, echo], 'ana', true)).toEqual([mine, echo]);
+  });
+  it('for one person keeps the shared models', () => {
+    expect(ownModels([shared, mine, other, echo], 'ana', false)).toEqual([shared, mine, echo]);
   });
 });
 

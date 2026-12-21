@@ -68,6 +68,9 @@ fn slug(text: &str) -> String {
 
 // ---- Starting and controlling runs (any node, through the store) ----
 
+/// Why a personal chat of a team does not start on a shared model.
+const OWN_MODEL: &str = "a personal chat uses a model of your own, not the shared models of the agents: add one in Settings, You";
+
 /// Who a run acts as, its backend and its worker name.
 async fn actor(
     app: &App,
@@ -77,11 +80,9 @@ async fn actor(
     backend: Option<String>,
     model: Option<String>,
 ) -> Res<(ActsAs, Backend, String, String)> {
-    let team = app
-        .deployment()
-        .await?
-        .map(|d| d.team_space)
-        .unwrap_or_default();
+    let deployment = app.deployment().await?;
+    let is_team = deployment.as_ref().and_then(|d| d.mode) == Some(crate::types::Mode::Team);
+    let team = deployment.map(|d| d.team_space).unwrap_or_default();
     let project = match &thread.project {
         Some(p) => app.spaces.get::<Project>(&team, p).await?,
         None => None,
@@ -96,27 +97,34 @@ async fn actor(
     }
     let backends = app.spaces.list::<Backend>(DEPLOYMENT, None).await?;
     let pick_person_backend = |want: Option<String>, person: &str| -> Res<Backend> {
-        // A personal login serves only its own person; with no choice, the
-        // person's own login comes first.
-        let usable = |b: &&Backend| !b.kind.is_personal() || b.person.as_deref() == Some(person);
+        // A personal model serves only its own person, and in a team the
+        // shared models serve only the agents; with no choice, the person's
+        // own model comes first.
+        let usable = |b: &&Backend| b.serves_person(person, is_team);
         if let Some(id) = &want
-            && backends.iter().any(|b| &b.id == id && !usable(&b))
+            && let Some(b) = backends.iter().find(|b| &b.id == id && !usable(b))
         {
-            return Err(refused(
-                "that model is another person's personal login: choose another model",
-            ));
+            return Err(refused(if b.is_personal() {
+                "that model is another person's: choose another model"
+            } else {
+                OWN_MODEL
+            }));
         }
         let found = match &want {
             Some(id) => backends.iter().filter(usable).find(|b| &b.id == id),
             None => backends
                 .iter()
                 .filter(usable)
-                .find(|b| b.kind.is_personal())
+                .find(|b| b.is_personal())
                 .or_else(|| backends.iter().find(usable)),
         };
-        found
-            .cloned()
-            .ok_or_else(|| refused("add a model first: Settings, Models"))
+        found.cloned().ok_or_else(|| {
+            refused(if is_team {
+                OWN_MODEL
+            } else {
+                "add a model first: Settings, Models"
+            })
+        })
     };
     match project.as_ref().map(|p| p.acts_as.clone()) {
         Some(ActsAs::Agent { agent }) => {
@@ -149,9 +157,9 @@ async fn actor(
                 .find(|b| b.id == a.backend)
                 .cloned()
                 .ok_or_else(|| refused("the agent's model is gone"))?;
-            if be.kind.is_personal() {
+            if be.is_personal() {
                 return Err(refused(
-                    "a personal login is for its person only: give the agent an API key or an endpoint",
+                    "a personal model is for its person only: give the agent an API key or an endpoint",
                 ));
             }
             let model = model.unwrap_or(a.model.clone());
@@ -942,7 +950,11 @@ impl Runner {
             return None;
         }
         let shared = self.app.group_shared.load(Ordering::SeqCst);
-        if !shared && info.label(crate::sandbox::LABEL_NODE) != Some(self.app.node_id.as_str()) {
+        if !shared
+            && !info.label(crate::sandbox::LABEL_NODE).is_some_and(|l| {
+                l == self.app.node_id || l == crate::sandbox::label_value(&self.app.node_id)
+            })
+        {
             return None;
         }
         Some(crate::remote::Adopt {
@@ -1972,6 +1984,15 @@ impl Job {
             .map_err(|e| e.to_string())?;
         let session = st["session"].as_str().map(String::from);
         let fresh_from_prev = st["fresh"].as_bool() == Some(true);
+        // Again at each start: the mode or the model may be other than when
+        // the run was made.
+        if let ActsAs::Owner { person } = &self.run.acts_as {
+            let team = app.deployment().await.map_err(|e| e.to_string())?;
+            let team = team.and_then(|d| d.mode) == Some(crate::types::Mode::Team);
+            if !backend.is_personal() && !backend.serves_person(person, team) {
+                return Err(OWN_MODEL.into());
+            }
+        }
         let secret = app.secret(&backend.id).await.map_err(|e| e.to_string())?;
         let (api, mut route) =
             gateway::route_for(&backend, &self.run.acts_as, &self.run.model, secret)?;

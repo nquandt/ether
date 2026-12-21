@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { api, call } from '../api/client';
 import { useAct, useBackends, useGit, useProjects, useRepos } from '../api/hooks';
 import { letter } from '../lib/format';
-import { modelOptions } from '../lib/picker';
+import { modelOptions, ownModels } from '../lib/picker';
 import { useReach } from '../lib/reach';
 import { spaceName, useCtx } from '../shell/me';
 import { ErrorLine } from './bits';
@@ -96,7 +96,8 @@ export function StartComposer({
   const conn = git.data?.find((c) => c.person === me.person.id) ?? git.data?.[0];
   const repos = useRepos(scope === PERSONAL ? conn?.id : undefined);
   const project = projects.data?.find((p) => p.id === scope);
-  const mine = (backends.data ?? []).filter((b) => !b.person || b.person === me.person.id);
+  const mine = ownModels(backends.data ?? [], me.person.id, me.deployment.mode === 'team');
+  const noModel = scope === PERSONAL && !!backends.data && mine.length === 0;
   const be = mine.find((b) => b.id === backend) ?? mine[0];
 
   const start = useAct(() =>
@@ -206,10 +207,11 @@ export function StartComposer({
             focusOn="ether:compose"
             placeholder={placeholder ?? 'Start a task or ask'}
           />
-          <button className="c-round send" disabled={!text.trim() || start.blocked} onClick={send} aria-label="Start">
+          <button className="c-round send" disabled={!text.trim() || start.blocked || noModel} onClick={send} aria-label="Start">
             <ArrowUp />
           </button>
         </div>
+        {noModel && <NoOwnModel />}
         <ErrorLine error={start.error} />
       </div>
     );
@@ -229,12 +231,22 @@ export function StartComposer({
         <div className="bar">
           {pills}
           <span className="grow" />
-          <button className="send" disabled={!text.trim() || start.blocked} onClick={send} aria-label="Start">
+          <button className="send" disabled={!text.trim() || start.blocked || noModel} onClick={send} aria-label="Start">
             <ArrowUp />
           </button>
         </div>
       </div>
+      {noModel && <NoOwnModel />}
       <ErrorLine error={start.error} />
     </div>
+  );
+}
+
+/** Why your own chat cannot start yet: it has no model of your own. */
+export function NoOwnModel() {
+  return (
+    <p className="s-note">
+      Your own chats use a model of your own, not the agents' shared models. <Link to="/settings">Add one in Settings</Link>.
+    </p>
   );
 }

@@ -404,7 +404,7 @@ async fn a_person_signs_in_to_copilot_and_only_their_runs_use_it() {
         .await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     assert!(
-        v["message"].as_str().unwrap().contains("personal login"),
+        v["message"].as_str().unwrap().contains("another person"),
         "{v}"
     );
     let (s, v) = ana

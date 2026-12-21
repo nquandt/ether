@@ -553,7 +553,7 @@ impl AcaGroup {
     ) -> Result<CreateSandbox, GroupError> {
         let mut req = CreateSandbox::new(source);
         req.resources = Some(resources_of(&spec.size));
-        req.labels = spec.labels.clone();
+        req.labels = short_labels(&spec.labels);
         req.labels.insert(LABEL_NAME.into(), spec.name.clone());
         req.labels
             .insert(LABEL_KIND.into(), kind_name(SandboxKind::Aca).into());
@@ -709,6 +709,7 @@ impl SandboxGroup for AcaGroup {
         &self,
         labels: &BTreeMap<String, String>,
     ) -> Result<Vec<SandboxInfo>, GroupError> {
+        let labels = &short_labels(labels);
         let want: Vec<(&str, &str)> = labels
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
@@ -1142,6 +1143,15 @@ fn mib(v: &str) -> Option<u64> {
         return n.parse::<u64>().ok().map(|g| g * 1024);
     }
     None
+}
+
+/// The labels with values that the service takes: it refuses one over 63
+/// characters [seen live, 2026-12-21].
+fn short_labels(labels: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    labels
+        .iter()
+        .map(|(k, v)| (k.clone(), super::label_value(v)))
+        .collect()
 }
 
 /// The ACA egress policy of an [`EgressPolicy`]: the default action, a
