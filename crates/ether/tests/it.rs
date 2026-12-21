@@ -2,6 +2,10 @@
 //! module of it, so the `ether` crate is linked once and not once per file,
 //! and all tests run in parallel. A new test file needs a `mod` line below.
 //!
+//! A test that sets a value of the whole process (`seed::allow`,
+//! `update::set_supervisor`) would change the other tests here: it is a
+//! program of its own (seed.rs, supervised_update.rs; see Cargo.toml).
+//!
 //! One file: `cargo test -p ether --test it runpath::`.
 
 #[path = "support/fake_entra.rs"]
@@ -32,11 +36,9 @@ mod resume;
 mod runner;
 mod runpath;
 mod sandbox_group;
-mod seed;
 mod settings;
 mod slow_open;
 mod stop;
 mod storage;
-mod supervised_update;
 mod triggers;
 mod updates;
