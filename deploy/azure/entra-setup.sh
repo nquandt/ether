@@ -184,16 +184,25 @@ fi
 
 # Graph: read the groups of an account whose token cannot list them.
 if [ "$grant_graph" = 1 ]; then
-  graph_app=$(az ad sp list --spn https://graph.microsoft.com --query "[0].appId" -o tsv)
-  perms=""
+  graph_app=00000003-0000-0000-c000-000000000000
+  graph_sp=$(az ad sp show --id "$graph_app" --query id -o tsv)
+  granted=$(az rest --method GET \
+    --url "https://graph.microsoft.com/v1.0/servicePrincipals/$sp_id/appRoleAssignments" \
+    --query "value[].appRoleId" -o tsv)
   for p in GroupMember.Read.All User.ReadBasic.All; do
     role=$(az ad sp show --id "$graph_app" --query "appRoles[?value=='$p'].id | [0]" -o tsv)
-    perms="$perms $role=Role"
+    # Listed on the app registration, so the portal shows it as requested.
+    az ad app permission add --id "$app_id" --api "$graph_app" --api-permissions "$role=Role" -o none 2>/dev/null
+    # The admin consent itself: an app role assignment to the service
+    # principal (`az ad app permission admin-consent` does not always make it).
+    if ! printf '%s\n' "$granted" | grep -qxF "$role"; then
+      body=$(printf '{"principalId":"%s","resourceId":"%s","appRoleId":"%s"}' "$sp_id" "$graph_sp" "$role")
+      az rest --method POST \
+        --url "https://graph.microsoft.com/v1.0/servicePrincipals/$sp_id/appRoleAssignments" \
+        --headers "Content-Type=application/json" --body "$body" -o none
+    fi
+    say "Granted $p (application) with admin consent"
   done
-  # shellcheck disable=SC2086
-  az ad app permission add --id "$app_id" --api "$graph_app" --api-permissions $perms -o none
-  az ad app permission admin-consent --id "$app_id"
-  say "Granted GroupMember.Read.All and User.ReadBasic.All (application) with admin consent"
 fi
 
 cat <<EOF
