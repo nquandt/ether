@@ -400,6 +400,16 @@ async fn create_is_idempotent_by_name() {
         json!([{"identity": "system", "lifecycle": "None"}])
     );
     assert_eq!(body["egressPolicy"], json!({"defaultAction": "Deny"}));
+    // The auto-suspend is explicit: the service's default, which the
+    // keepalive period of a run is a third of.
+    assert_eq!(
+        body["lifecycle"],
+        json!({"autoSuspendPolicy": {"enabled": true, "interval": 300, "mode": "Memory"}})
+    );
+    assert_eq!(
+        g.keepalive_every(SandboxKind::Aca),
+        Some(std::time::Duration::from_secs(100))
+    );
 }
 
 #[tokio::test]

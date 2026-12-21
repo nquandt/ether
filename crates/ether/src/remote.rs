@@ -23,6 +23,11 @@
 //! - **Park, stop, cancel.** `park` saves the session in a last checkpoint;
 //!   `cancel` aborts the turn; at the end the node sends `stop` and destroys
 //!   the sandbox.
+//! - **Keepalive.** On a group that suspends an idle sandbox (ACA: only an
+//!   exec resets its idle timer; the runner's outbound traffic does not),
+//!   the node calls `keepalive` every [`SandboxGroup::keepalive_every`] from
+//!   the create until `park` or `stop` ([`Keepalive`]), so a turn longer
+//!   than the idle window keeps its sandbox.
 //! - **A lost connection.** The runner reconnects by itself and replays what
 //!   the node did not ack. If its sandbox stopped, or it does not come back
 //!   within [`RECONNECT_GRACE`], the run ends with an error.
@@ -158,11 +163,55 @@ pub fn image_of(kind: SandboxKind) -> String {
     }
 }
 
+/// The keepalive of a run's sandbox: `keepalive` on a period, from the
+/// create until [`Keepalive::stop`] or the drop of the run. A failed call is
+/// logged; the next one is on time (a call that resumes a suspended sandbox
+/// is the group's own).
+pub struct Keepalive(Option<tokio::task::JoinHandle<()>>);
+
+impl Keepalive {
+    /// Starts the keepalive of `sb`, or none if the group does not suspend
+    /// an idle sandbox.
+    pub fn start(group: Arc<dyn SandboxGroup>, sb: SandboxRef) -> Keepalive {
+        let Some(every) = group.keepalive_every(sb.kind) else {
+            return Keepalive(None);
+        };
+        Keepalive(Some(tokio::spawn(async move {
+            let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                if let Err(e) = group.keepalive(&sb).await {
+                    eprintln!("[{}] keepalive: {e}", sb.name);
+                }
+            }
+        })))
+    }
+
+    /// Whether it calls `keepalive`.
+    pub fn running(&self) -> bool {
+        self.0.as_ref().is_some_and(|h| !h.is_finished())
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(h) = self.0.take() {
+            h.abort();
+        }
+    }
+}
+
+impl Drop for Keepalive {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// A run's runner in its sandbox. See the module documentation.
 pub struct Remote {
     conn: RunnerConn,
     group: Arc<dyn SandboxGroup>,
     sb: SandboxRef,
+    keepalive: Keepalive,
     /// The highest sequence handed to the run and not acked yet.
     ack: Option<u64>,
     /// The newest checkpoint.
@@ -240,10 +289,12 @@ impl Remote {
             .create(&sspec)
             .await
             .map_err(|e| format!("the sandbox did not start: {e}"))?;
+        let keepalive = Keepalive::start(spec.group.clone(), sb.clone());
         Ok(Remote {
             conn,
             group: spec.group,
             sb,
+            keepalive,
             ack: None,
             ckpt: None,
             queue: VecDeque::new(),
@@ -256,6 +307,11 @@ impl Remote {
     /// The sandbox's name.
     pub fn sandbox(&self) -> &str {
         &self.sb.name
+    }
+
+    /// Whether the node keeps the sandbox awake now.
+    pub fn keeps_alive(&self) -> bool {
+        self.keepalive.running()
     }
 
     /// A command in the shape of Pi's RPC mode.
@@ -509,16 +565,122 @@ impl Remote {
     /// harness.
     pub async fn park(&mut self) -> Result<(), String> {
         self.conn.send(&Down::Park);
-        self.until(|u| matches!(u, Up::Parked { .. }).then_some(()))
-            .await
+        let r = self
+            .until(|u| matches!(u, Up::Parked { .. }).then_some(()))
+            .await;
+        // A parked sandbox gets no keepalive: it suspends or is destroyed.
+        self.keepalive.stop();
+        r
     }
 
     /// Stops the runner and destroys its sandbox.
-    pub async fn stop(self) {
+    pub async fn stop(mut self) {
+        self.keepalive.stop();
         self.conn.send(&Down::Stop);
         if let Err(e) = self.group.destroy(&self.sb).await {
             eprintln!("[{}] the sandbox was not removed: {e}", self.sb.name);
         }
         drop(self.conn);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sandbox::fake::FakeGroup;
+
+    const IDLE: Duration = Duration::from_secs(60);
+
+    fn spec(group: Arc<dyn SandboxGroup>, run: &str) -> RemoteSpec {
+        RemoteSpec {
+            group,
+            kind: SandboxKind::Docker,
+            image: "ether-sandbox:fake".into(),
+            command: Vec::new(),
+            deployment: "dep1".into(),
+            node: "node_a".into(),
+            space: "s1".into(),
+            run: run.into(),
+            epoch: 1,
+            listener: Listener::At {
+                host: "10.0.0.4".into(),
+                port: 8090,
+            },
+            token_in_env: false,
+            gateway_token: "gw".into(),
+            stage: Stage::default(),
+        }
+    }
+
+    /// Moves the paused clock on by `d` in one-second steps, letting the
+    /// keepalive task run at each step.
+    async fn pass(d: Duration) {
+        let mut left = d;
+        while !left.is_zero() {
+            let step = left.min(Duration::from_secs(1));
+            tokio::time::advance(step).await;
+            tokio::task::yield_now().await;
+            left -= step;
+        }
+    }
+
+    async fn state(g: &FakeGroup, name: &str) -> Option<SandboxState> {
+        let sb = SandboxRef {
+            name: name.into(),
+            kind: SandboxKind::Docker,
+        };
+        g.inspect(&sb).await.unwrap().map(|i| i.state)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_longer_than_the_idle_window_keeps_its_sandbox() {
+        let g = Arc::new(FakeGroup::new(SandboxKind::Docker, 4).with_idle_suspend(IDLE));
+        // The fake suspends a sandbox that nobody keeps alive.
+        let mut idle = Remote::start(spec(g.clone(), "run_idle")).await.unwrap();
+        idle.keepalive.stop();
+        let idle_name = idle.sandbox().to_string();
+
+        let r = Remote::start(spec(g.clone(), "run_long")).await.unwrap();
+        let name = r.sandbox().to_string();
+        assert!(r.keeps_alive());
+        // A turn of five idle windows and 10 s (off the 20 s beat).
+        pass(IDLE * 5 + Duration::from_secs(10)).await;
+        assert_eq!(state(&g, &idle_name).await, Some(SandboxState::Stopped));
+        assert_eq!(state(&g, &name).await, Some(SandboxState::Running));
+        // Every 20 s: 15 calls in 310 s.
+        assert_eq!(g.keepalives(), 15);
+
+        // The end of the run: no more keepalive, and the sandbox is gone.
+        r.stop().await;
+        pass(IDLE * 2).await;
+        assert_eq!(g.keepalives(), 15);
+        assert_eq!(state(&g, &name).await, None);
+        idle.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_keepalive_stops_when_it_is_stopped() {
+        let g = Arc::new(FakeGroup::new(SandboxKind::Docker, 4).with_idle_suspend(IDLE));
+        let mut r = Remote::start(spec(g.clone(), "run_park")).await.unwrap();
+        let name = r.sandbox().to_string();
+        pass(IDLE * 2).await;
+        assert_eq!(state(&g, &name).await, Some(SandboxState::Running));
+        // What `park` does once the runner parked.
+        r.keepalive.stop();
+        assert!(!r.keeps_alive());
+        let calls = g.keepalives();
+        pass(IDLE).await;
+        assert_eq!(g.keepalives(), calls);
+        assert_eq!(state(&g, &name).await, Some(SandboxState::Stopped));
+        r.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_group_that_does_not_suspend_gets_no_keepalive() {
+        let g = Arc::new(FakeGroup::new(SandboxKind::Docker, 4));
+        let r = Remote::start(spec(g.clone(), "run_local")).await.unwrap();
+        assert!(!r.keeps_alive());
+        r.stop().await;
+        assert_eq!(g.keepalives(), 0);
     }
 }

@@ -7,6 +7,10 @@
 //! the probe ([`conformance::PROBE_JS`]), the environment
 //! ([`conformance::ENV_JS`]) and a file read ([`conformance::READ_JS`]).
 //! Anything else exits with 127.
+//!
+//! With [`FakeGroup::with_idle_suspend`] it suspends a sandbox as the ACA
+//! group does: after the interval with no exec or keepalive (on tokio's
+//! clock, so a test with a paused clock is exact), it reads as `Stopped`.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr};
@@ -24,6 +28,8 @@ struct FakeBox {
     image: String,
     env: BTreeMap<String, String>,
     files: BTreeMap<String, Vec<u8>>,
+    /// The last exec or keepalive (or the create).
+    touched: tokio::time::Instant,
 }
 
 #[derive(Default)]
@@ -32,6 +38,7 @@ struct FakeState {
     create_faults: VecDeque<GroupError>,
     creates: u32,
     destroys: u32,
+    keepalives: u32,
 }
 
 /// See the module documentation.
@@ -40,6 +47,8 @@ pub struct FakeGroup {
     kind: SandboxKind,
     proxy: Arc<EgressProxy>,
     state: Mutex<FakeState>,
+    /// The idle suspend, as on ACA. None: no sandbox suspends by itself.
+    idle: Option<Duration>,
 }
 
 impl FakeGroup {
@@ -69,6 +78,31 @@ impl FakeGroup {
             kind,
             proxy: EgressProxy::new(),
             state: Mutex::new(FakeState::default()),
+            idle: None,
+        }
+    }
+
+    /// A sandbox with no exec or keepalive for `idle` suspends (reads as
+    /// `Stopped`), and a run calls `keepalive` every third of it.
+    pub fn with_idle_suspend(mut self, idle: Duration) -> FakeGroup {
+        self.idle = Some(idle);
+        self.caps.needs_keepalive = true;
+        self
+    }
+
+    /// How many `keepalive` calls the group got.
+    pub fn keepalives(&self) -> u32 {
+        self.state.lock().expect("lock").keepalives
+    }
+
+    /// Suspends each running sandbox that was idle for the interval.
+    fn settle(&self, st: &mut FakeState) {
+        let Some(idle) = self.idle else { return };
+        let now = tokio::time::Instant::now();
+        for b in st.boxes.values_mut() {
+            if b.state == SandboxState::Running && now.duration_since(b.touched) >= idle {
+                b.state = SandboxState::Stopped;
+            }
         }
     }
 
@@ -106,6 +140,7 @@ impl FakeGroup {
                 image: "ether-sandbox:fake".into(),
                 env: BTreeMap::new(),
                 files: BTreeMap::new(),
+                touched: tokio::time::Instant::now(),
             },
         );
     }
@@ -197,6 +232,7 @@ impl SandboxGroup for FakeGroup {
                 image: spec.image.clone(),
                 env,
                 files: BTreeMap::new(),
+                touched: tokio::time::Instant::now(),
             },
         );
         Ok(sb)
@@ -215,7 +251,8 @@ impl SandboxGroup for FakeGroup {
         &self,
         labels: &BTreeMap<String, String>,
     ) -> Result<Vec<SandboxInfo>, GroupError> {
-        let st = self.state.lock().expect("lock");
+        let mut st = self.state.lock().expect("lock");
+        self.settle(&mut st);
         Ok(st
             .boxes
             .iter()
@@ -225,7 +262,8 @@ impl SandboxGroup for FakeGroup {
     }
 
     async fn inspect(&self, sb: &SandboxRef) -> Result<Option<SandboxInfo>, GroupError> {
-        let st = self.state.lock().expect("lock");
+        let mut st = self.state.lock().expect("lock");
+        self.settle(&mut st);
         Ok(st.boxes.get(&sb.name).map(|b| self.info(&sb.name, b)))
     }
 
@@ -246,6 +284,7 @@ impl SandboxGroup for FakeGroup {
         let mut st = self.state.lock().expect("lock");
         let b = st.boxes.get_mut(&sb.name).ok_or(GroupError::Gone)?;
         b.state = SandboxState::Running;
+        b.touched = tokio::time::Instant::now();
         Ok(())
     }
 
@@ -254,11 +293,13 @@ impl SandboxGroup for FakeGroup {
             return Err(GroupError::Unsupported("exec"));
         }
         let (env, files) = {
-            let st = self.state.lock().expect("lock");
-            let b = st.boxes.get(&sb.name).ok_or(GroupError::Gone)?;
+            let mut st = self.state.lock().expect("lock");
+            self.settle(&mut st);
+            let b = st.boxes.get_mut(&sb.name).ok_or(GroupError::Gone)?;
             if b.state != SandboxState::Running {
                 return Err(GroupError::Other("the sandbox is not running".into()));
             }
+            b.touched = tokio::time::Instant::now();
             (b.env.clone(), b.files.clone())
         };
         let ok = |stdout: Vec<u8>| ExecOutput {
@@ -295,6 +336,24 @@ impl SandboxGroup for FakeGroup {
                 stderr: b"not found".to_vec(),
             }),
         }
+    }
+
+    /// Resets the idle timer of a running sandbox. Like the ACA call, it
+    /// does not wake a suspended one.
+    async fn keepalive(&self, sb: &SandboxRef) -> Result<(), GroupError> {
+        let mut st = self.state.lock().expect("lock");
+        st.keepalives += 1;
+        self.settle(&mut st);
+        let b = st.boxes.get_mut(&sb.name).ok_or(GroupError::Gone)?;
+        if b.state != SandboxState::Running {
+            return Err(GroupError::Other("the sandbox is not running".into()));
+        }
+        b.touched = tokio::time::Instant::now();
+        Ok(())
+    }
+
+    fn keepalive_every(&self, _kind: SandboxKind) -> Option<Duration> {
+        self.idle.map(|i| (i / 3).max(Duration::from_millis(1)))
     }
 
     async fn set_egress(&self, sb: &SandboxRef, p: &EgressPolicy) -> Result<(), GroupError> {
