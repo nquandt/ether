@@ -61,10 +61,11 @@ We read the shapes of real agent sessions of one project in another tool, to des
 - S3 with AWS IAM federation (STS AssumeRoleWithWebIdentity) and AWS compute roles; R2 stays key-based.
 - **A channel per sandbox to the gateway** (decision "Gateway limits", 2026-12-20): vsock for microsandbox, a Unix socket for Docker on Linux, with a sandbox network allowlist; the port stays as the fallback for Docker Desktop, where the gateway cannot tell containers apart.
 - **The Git route, what is left** (row 3h in [v1-progress.md](v1-progress.md)): the runner in the sandbox clones and pushes through the route, and the node-side clone goes (the runner slice); the run token bound to the runner's connection, not only to its source; protected branches on Azure DevOps (today only its default branch is guarded); the "rewrote history" check of the Push step; a size cap and eviction for the mirror cache, a fetch into it after a push, and a read-only reference to it for local sandboxes; an API and a Settings form for a project's Git policy (`Project.git`); a test of the open-call limit through real Git; a check against github.com and dev.azure.com.
+- **Egress filters, V2 and V3** (row 3j in [v1-progress.md](v1-progress.md); [decisions.md, Egress layer](decisions.md#egress-layer-2026-12-21)): on the egress gateway's `EgressFilter` hook, secret redaction, HMAC tokenization of values that must not leave, and filters a team adds. With them: feed credentials (Azure DevOps Artifacts, GHCR, ACR) through the `CredentialSource`, REST writes under rules per route, the ACA rewrite with the listener on port 80, and the `egresscall` records in the audit view.
 - The items in "Not in V1 yet" in [v1-progress.md](v1-progress.md).
 - **Before real teams** (from the work team's ACA hand-off, 2026-12-20; project authorization is PR #72):
   - **Offboarding:** remove a person in one step. Their sessions are revoked, their memberships removed and their devices removed.
-  - **An audit view** of run and Git actions (`gwcall`, `gitcall`), by person, project and run.
+  - **An audit view** of run, Git and egress actions (`gwcall`, `gitcall`, `egresscall`), by person, project and run.
   - **A tested backup restore:** a restore of a deployment from its bucket into an empty one, in CI.
   - **Separate deployments for separate trust boundaries:** one deployment per team or company, not shared spaces across them.
 - **The ACA sandbox group** (the work team): see "Work team hand-off" in [design/remote-runner.md](design/remote-runner.md#work-team-hand-off).

@@ -233,6 +233,8 @@ impl World {
             node_id: String::new(),
             listener: ([127, 0, 0, 1], 0).into(),
             aca_runs: None,
+            egress: None,
+            egress_local: false,
         };
         let w = World {
             _tmp: tmp,

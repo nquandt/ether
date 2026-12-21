@@ -386,6 +386,7 @@ fn open(
         epoch: 1,
         name: name.into(),
         upstream: upstream.into(),
+        public: None,
         branch: branch.into(),
         cred: GitCred::Conn {
             host: GitHost::AzureDevops,

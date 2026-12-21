@@ -751,6 +751,10 @@ pub const RUNNER_FILES: &[(&str, &str)] = &[
         include_str!("../../../runner/src/conn.ts"),
     ),
     (
+        "runner/src/egress.ts",
+        include_str!("../../../runner/src/egress.ts"),
+    ),
+    (
         "runner/src/forward.ts",
         include_str!("../../../runner/src/forward.ts"),
     ),

@@ -217,6 +217,7 @@ fn git_route(up: &Upstream, limits: GitLimits, mirror: Option<PathBuf>) -> GitRo
         epoch: 3,
         name: NAME.into(),
         upstream: format!("{}/acme/app.git", up.base),
+        public: None,
         branch: BRANCH.into(),
         cred: GitCred::Header(cred()),
         guard: Some(Guard {

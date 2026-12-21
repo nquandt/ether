@@ -872,6 +872,29 @@ pub struct GitCall {
 }
 obj!(GitCall, "gitcall", parent: run, sort: seq);
 
+/// The audit record of one sandbox connection through the egress layer
+/// (see [`crate::egress_gw`]): the target, how it went and the bytes each
+/// way. Never a header or a body. A call on a ruled host's Git path also
+/// leaves its [`GitCall`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct EgressCall {
+    pub id: String,
+    pub run: String,
+    /// The number of the connection in its run, from 1.
+    pub seq: u64,
+    pub host: String,
+    pub port: u16,
+    /// `ruled` (TLS terminated, the gateway added the credential), `pass`
+    /// (a tunnel, not decrypted) or `http` (plain HTTP).
+    pub mode: String,
+    /// `ok…`, `refused: <why>` or `cut: <why>`.
+    pub result: String,
+    pub bytes_up: u64,
+    pub bytes_down: u64,
+    pub created: u64,
+}
+obj!(EgressCall, "egresscall", parent: run, sort: seq);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemState {

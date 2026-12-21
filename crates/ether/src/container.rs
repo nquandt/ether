@@ -190,6 +190,11 @@ fn aca_from_env(env: &impl Env) -> Result<Option<AcaConfig>, String> {
     aca.vnet_connection = get(env, "ETHER_ACA_VNET_CONNECTION");
     aca.image = get(env, "ETHER_ACA_IMAGE");
     aca.node_url = get(env, "ETHER_ACA_NODE_URL");
+    aca.egress_gateway = get(env, "ETHER_ACA_EGRESS_GATEWAY");
+    if let Some(g) = &aca.egress_gateway {
+        crate::sandbox::aca::gateway_host(g)
+            .map_err(|e| format!("ETHER_ACA_EGRESS_GATEWAY: {e}"))?;
+    }
     // A value that is set is checked now; a missing one only means no runs
     // (the start says so).
     if let Some(image) = &aca.image {

@@ -43,14 +43,16 @@ use tokio::task::JoinHandle;
 use crate::app::App;
 pub use crate::config::GatewayLimits;
 use crate::git_route::{GitRoute, GitState};
-use crate::types::{ActsAs, Backend, BackendKind, GatewayCall, GitCall};
+use crate::types::{ActsAs, Backend, BackendKind, EgressCall, GatewayCall, GitCall};
 
 /// The service of the gateway listener (the sandbox listener):
 /// `/gw/<run token>/...`, `/git/<run token>/...` and the runner's WebSocket
 /// `/runner`, nothing else (no web app, no API). Serve it with
 /// `into_make_service_with_connect_info::<SocketAddr>()`: a token bound to
 /// its sandbox needs the caller's address.
-pub fn service(app: Arc<App>) -> axum::Router {
+/// `egress` takes the calls that the ACA egress proxy rewrote from a ruled
+/// host (see [`crate::egress_gw::middleware`]).
+pub fn service(app: Arc<App>, egress: Option<Arc<crate::egress_gw::NodeEgress>>) -> axum::Router {
     axum::Router::new()
         .route("/gw/{token}/{*rest}", axum::routing::post(handle))
         .route("/runner", axum::routing::get(crate::runner_conn::upgrade))
@@ -59,6 +61,11 @@ pub fn service(app: Arc<App>) -> axum::Router {
             axum::routing::get(crate::git_route::handle).post(crate::git_route::handle),
         )
         .fallback(|| async { StatusCode::NOT_FOUND })
+        // A call that the ACA egress proxy rewrote from a ruled host.
+        .layer(axum::middleware::from_fn_with_state(
+            egress,
+            crate::egress_gw::middleware,
+        ))
         .with_state(app)
 }
 
@@ -144,6 +151,7 @@ pub struct Route {
 pub(crate) enum Record {
     Gw(GatewayCall),
     Git(GitCall),
+    Egress(EgressCall),
 }
 
 /// A live run token.
@@ -161,6 +169,11 @@ struct Entry {
     run: Option<String>,
     /// The Git route of the run, if it has one.
     git: Option<Arc<GitState>>,
+    /// The sandbox's egress key and the sandbox, if its calls to ruled hosts
+    /// come through the egress layer ([`crate::egress_gw`]).
+    egress: Option<(String, String)>,
+    /// The egress connections of the run so far.
+    egress_seq: u64,
 }
 
 static ROUTES: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Default::default);
@@ -196,6 +209,7 @@ pub fn open_run(token: &str, route: Route, limits: GatewayLimits, audit: RunAudi
             let (id, res) = match &rec {
                 Record::Gw(c) => (&c.id, app.spaces.put(&space, c).await),
                 Record::Git(c) => (&c.id, app.spaces.put(&space, c).await),
+                Record::Egress(c) => (&c.id, app.spaces.put(&space, c).await),
             };
             if let Err(e) = res {
                 eprintln!("gateway: the audit record {id} was not saved: {e}");
@@ -228,8 +242,72 @@ fn insert(
             audit,
             run,
             git: None,
+            egress: None,
+            egress_seq: 0,
         },
     );
+}
+
+/// Binds a live run token to its sandbox's egress key: the egress layer
+/// finds the run of a call to a ruled host by the key. False if the token
+/// is not live.
+pub fn bind_egress(token: &str, key: &str, sandbox: &str) -> bool {
+    match ROUTES.lock().expect("lock").get_mut(token) {
+        Some(e) => {
+            e.egress = Some((key.to_string(), sandbox.to_string()));
+            true
+        }
+        None => false,
+    }
+}
+
+/// The run token of a sandbox's egress key (compared in constant time).
+pub(crate) fn token_of_egress(key: &str) -> Option<(String, String)> {
+    let routes = ROUTES.lock().expect("lock");
+    let mut found = None;
+    for (token, e) in routes.iter() {
+        if let Some((k, sandbox)) = &e.egress
+            && k.len() == key.len()
+            && k.bytes()
+                .zip(key.bytes())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                == 0
+        {
+            found = Some((token.clone(), sandbox.clone()));
+        }
+    }
+    found
+}
+
+/// Writes the audit record of one egress connection of `sandbox`, in the
+/// run that its live run token belongs to. False if no live token has it.
+pub(crate) fn audit_egress(sandbox: &str, rec: crate::sandbox::egress::EgressRecord) -> bool {
+    let mut routes = ROUTES.lock().expect("lock");
+    let Some(e) = routes
+        .values_mut()
+        .find(|e| e.egress.as_ref().is_some_and(|(_, s)| s == sandbox))
+    else {
+        return false;
+    };
+    let (Some(tx), Some(run)) = (e.audit.clone(), e.run.clone()) else {
+        return true;
+    };
+    e.egress_seq += 1;
+    let created = crate::app::now_ms();
+    // The time in the id: a later token of the run counts from 1 again.
+    let _ = tx.send(Record::Egress(EgressCall {
+        id: format!("{run}-egress-{created}-{:06}", e.egress_seq),
+        run,
+        seq: e.egress_seq,
+        host: rec.host,
+        port: rec.port,
+        mode: rec.mode.into(),
+        result: rec.result.chars().take(300).collect(),
+        bytes_up: rec.bytes_up,
+        bytes_down: rec.bytes_down,
+        created,
+    }));
+    true
 }
 
 /// Opens the Git route of a live run token (after [`open`] or
@@ -257,6 +335,9 @@ pub(crate) fn git_state(token: &str, caller: Caller) -> Result<Arc<GitState>, Re
     // A token bound to a runner connection carries its Git calls over that
     // connection (the runner's local forward), never as a plain `/git` call.
     match (e.conn, caller) {
+        // The egress layer found the token by the sandbox's egress key, which
+        // is never in the sandbox.
+        (_, Caller::Egress) => {}
         (Some(bound), Caller::Conn(c)) if bound == c => {}
         (Some(_), _) => {
             return Err((
@@ -311,6 +392,9 @@ pub enum Caller {
     Http(Option<IpAddr>),
     /// A model call over a runner connection (its slot).
     Conn(u64),
+    /// A call to a ruled host that the egress layer took (Git only; never a
+    /// model call).
+    Egress,
 }
 
 /// Ends a run token at once. Its last audit records are still written.
@@ -535,6 +619,13 @@ fn admit(token: &str, caller: Caller) -> Result<Admitted, Response> {
         return Err((StatusCode::UNAUTHORIZED, "unknown run token").into_response());
     };
     match (e.conn, caller) {
+        (_, Caller::Egress) => {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "the egress layer does not take model calls",
+            )
+                .into_response());
+        }
         (Some(bound), Caller::Conn(c)) if bound == c => {}
         (None, Caller::Conn(_)) | (Some(_), _) => {
             eprintln!(
@@ -550,7 +641,7 @@ fn admit(token: &str, caller: Caller) -> Result<Admitted, Response> {
     }
     let peer = match caller {
         Caller::Http(p) => p,
-        Caller::Conn(_) => None,
+        Caller::Conn(_) | Caller::Egress => None,
     };
     if e.conn.is_none() && !source_ok(e.source, peer) {
         eprintln!(
@@ -1261,6 +1352,7 @@ mod tests {
             epoch: 1,
             name: "h/o/r".into(),
             upstream: "http://127.0.0.1:9/r.git".into(),
+            public: None,
             branch: "b".into(),
             cred: crate::git_route::GitCred::Header(String::new()),
             guard: None,

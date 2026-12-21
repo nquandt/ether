@@ -82,7 +82,38 @@ pub struct RemoteSpec {
     /// The run's gateway token: model and Git calls on the connection use it.
     pub gateway_token: String,
     pub stage: Stage,
+    /// The egress layer of the sandbox, if its calls to ruled hosts go
+    /// through it.
+    pub egress: Option<SandboxEgress>,
 }
+
+/// The egress layer of one sandbox (see [`crate::egress_gw`]).
+#[derive(Clone, Debug)]
+pub struct SandboxEgress {
+    /// The ruled hosts and the ones that pass through all the same.
+    pub ruled: Vec<String>,
+    pub bypass: Vec<String>,
+    /// The sandbox's egress key (never in the sandbox).
+    pub key: Secret,
+    /// What the sandbox trusts for the ruled hosts: the deployment CA's
+    /// certificate (the node's proxy) or the platform proxy's CA file.
+    pub trust: Trust,
+    /// The platform proxy rewrites the ruled calls to the egress gateway's
+    /// host name (ACA); none: the node's own proxy terminates them.
+    pub rewrite_to: Option<Route>,
+}
+
+/// The certificate that a sandbox adds to its trust for the ruled hosts.
+#[derive(Clone, Debug)]
+pub enum Trust {
+    /// The deployment CA's certificate (PEM): public.
+    Pem(String),
+    /// A CA file that the platform puts in the sandbox.
+    File(String),
+}
+
+/// The ACA egress proxy's CA in a sandbox with traffic inspection.
+pub const ACA_EGRESS_CA_FILE: &str = "/etc/ssl/certs/adc-egress-proxy-ca.crt";
 
 /// Where a sandbox reaches the node's sandbox listener.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -320,8 +351,27 @@ impl Remote {
         if spec.token_in_env {
             env.insert("ETHER_RUNNER_TOKEN".to_string(), runner_token);
         }
+        let name = sandbox::sandbox_name(&spec.deployment, &spec.run, spec.epoch);
+        let mut egress = egress;
+        if let Some(e) = &spec.egress {
+            egress = egress.with_ruled(e.ruled.clone(), e.bypass.clone(), e.key.clone());
+            if let Some(to) = &e.rewrite_to {
+                egress.ruled_to = Some(to.clone());
+            }
+            match &e.trust {
+                Trust::Pem(pem) => {
+                    env.insert("ETHER_EGRESS_CA".to_string(), crate::egress_gw::ca_env(pem));
+                }
+                Trust::File(f) => {
+                    env.insert("ETHER_EGRESS_CA_FILE".to_string(), f.clone());
+                }
+            }
+            if !crate::gateway::bind_egress(&spec.gateway_token, e.key.expose(), &name) {
+                return Err("the run token is not live".into());
+            }
+        }
         let sspec = SandboxSpec {
-            name: sandbox::sandbox_name(&spec.deployment, &spec.run, spec.epoch),
+            name,
             image: spec.image,
             labels: {
                 let mut l = sandbox::labels(
@@ -687,6 +737,7 @@ mod tests {
             token_in_env: false,
             gateway_token: "gw".into(),
             stage: Stage::default(),
+            egress: None,
         }
     }
 

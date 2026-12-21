@@ -23,6 +23,11 @@
 //!   Azure DevOps REST calls and Git at `<project>/_git/<repo>` take only
 //!   that token (or a person's delegated one); the PR is the agent user's.
 //!
+//! The runs clone and push the real URL (`https://github.com/team/app.git`,
+//! `https://dev.azure.com/org/proj/_git/app`) through the egress layer: the
+//! node's egress proxy ends TLS with the deployment's CA, whose certificate
+//! the runner puts in the CA variables, and the node adds the credential.
+//!
 //! It needs Node 22.18 or newer and Git, so it runs only with
 //! `ETHER_TEST_RUNNER=1` (the `runner` CI job sets it). The waits poll the
 //! thread through the API; their time limit is a guard only.
@@ -41,7 +46,7 @@ use axum::extract::{Json, Path as UrlPath, Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use ether::harness::SandboxKind;
-use ether::types::{AuthorKind, GatewayCall, GitCall, Thread, ThreadState};
+use ether::types::{AuthorKind, EgressCall, GatewayCall, GitCall, Thread, ThreadState};
 use ether::{GitHosts, NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -488,6 +493,27 @@ fn ado_git_host(s: AdoS, root: PathBuf) -> Router {
     })
 }
 
+/// The run's Git went to `host` at its real URL through the egress layer:
+/// each connection there was ruled (TLS ended at the proxy) and none was
+/// refused, and no connection passed undecrypted.
+async fn assert_egress(w: &World, run: &str, host: &str) {
+    let recs = w
+        .node
+        .app()
+        .spaces
+        .list::<EgressCall>(&w.space, Some(run))
+        .await
+        .unwrap();
+    let git: Vec<_> = recs.iter().filter(|r| r.host == host).collect();
+    assert!(!git.is_empty(), "{recs:?}");
+    assert!(
+        git.iter()
+            .all(|r| r.mode == "ruled" && r.port == 443 && !r.result.starts_with("refused")),
+        "{recs:?}"
+    );
+    assert!(recs.iter().all(|r| r.mode != "pass"), "{recs:?}");
+}
+
 /// Every file under `dir` that holds `needle`.
 fn files_with(dir: &Path, needle: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -777,6 +803,10 @@ async fn a_run_through_the_runner_pushes_through_the_git_route() {
     let text = serde_json::to_string(&calls).unwrap();
     assert!(text.contains("receive-pack"), "{text}");
     assert!(text.contains("upload-pack"), "{text}");
+    // The runner used the real URL through the egress layer: TLS ended at
+    // the node's egress proxy with the deployment's CA, the credential added
+    // there, one `egresscall` record per connection.
+    assert_egress(&w, &run, "github.com").await;
 
     // The run's changes came from the runner's checkpoints.
     assert_eq!(v["run"]["changes"]["files"][0]["path"], "ether-notes.md");
@@ -898,6 +928,7 @@ async fn a_run_on_azure_devops_pushes_and_opens_its_pr_as_the_agent_user() {
         assert!(!text.contains(t), "{text}");
         assert!(!v.to_string().contains(t));
     }
+    assert_egress(&w, &run, "dev.azure.com").await;
     assert_eq!(w.sandboxes(), Vec::<String>::new());
     w.node.stop().await;
 }

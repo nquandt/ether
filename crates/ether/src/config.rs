@@ -50,6 +50,11 @@ pub struct NodeConfig {
     /// gateway listener). A project can only narrow them.
     #[serde(default)]
     pub git_limits: GitLimits,
+    /// The egress layer of the local sandbox groups: calls to ruled hosts
+    /// (GitHub, Azure DevOps, the package feeds here) go through the node's
+    /// egress gateway, which adds the credential outside the sandbox.
+    #[serde(default)]
+    pub egress: EgressConfig,
     /// Keep a bare mirror of each repository that runs fetch, in
     /// `git-mirror` in the data folder, and serve fetches from it after a
     /// fetch from the host. An optimization: off by default, and everything
@@ -336,6 +341,50 @@ impl GitHosts {
     }
 }
 
+/// The egress layer of the local sandbox groups (see `crate::egress_gw`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EgressConfig {
+    /// Terminate TLS for the ruled hosts with the deployment's egress CA and
+    /// send their calls through the egress gateway. On by default; off, the
+    /// sandbox reaches its Git host only on the `/git/<run token>/` route.
+    #[serde(default = "yes")]
+    pub intercept: bool,
+    /// Ruled hosts that pass through undecrypted all the same (clients that
+    /// pin a certificate or use mTLS), as `host` or `*.suffix`.
+    #[serde(default)]
+    pub bypass: Vec<String>,
+    /// Package feeds: ruled hosts whose calls the gateway forwards (to
+    /// `upstream` if set, else `https://<host>`), with the credential of a
+    /// feed once a credential source has one.
+    #[serde(default)]
+    pub feeds: Vec<FeedHost>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for EgressConfig {
+    fn default() -> Self {
+        EgressConfig {
+            intercept: true,
+            bypass: Vec::new(),
+            feeds: Vec::new(),
+        }
+    }
+}
+
+/// A package feed host of the egress layer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedHost {
+    /// The host the sandbox calls, for example `pkgs.dev.azure.com`.
+    pub host: String,
+    /// Where the gateway sends its calls, in place of `https://<host>` (a
+    /// mirror, a test).
+    #[serde(default)]
+    pub upstream: Option<String>,
+}
+
 /// The team space of a deployment.
 pub const DEFAULT_SPACE: &str = "default";
 
@@ -387,6 +436,7 @@ impl NodeConfig {
             gateway_http: None,
             gateway_limits: GatewayLimits::default(),
             git_limits: GitLimits::default(),
+            egress: EgressConfig::default(),
             git_mirror: false,
             base_url: None,
             slots: default_slots(),

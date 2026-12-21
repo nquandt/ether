@@ -212,6 +212,20 @@ impl Ado {
         format!("{org}/{}/{}", seg(p), seg(r))
     }
 
+    /// The organization URL: the base of the REST API.
+    pub fn org_url(&self) -> &str {
+        &self.org
+    }
+
+    /// The clone URL that a sandbox uses through the egress layer: the
+    /// organization's public URL (`https://dev.azure.com/<org>` or
+    /// `https://<org>.visualstudio.com`), whatever address the node itself
+    /// uses (a configured clone base, a test host).
+    pub fn public_url(&self, repo: &str) -> String {
+        let (p, r) = Self::split(repo);
+        format!("{}/{}/_git/{}", public_org(&self.org), seg(p), seg(r))
+    }
+
     fn api(&self, repo: &str, rest: &str) -> String {
         let (p, r) = Self::split(repo);
         format!("{}/{p}/_apis/git/repositories/{r}/{rest}", self.org)
@@ -809,6 +823,23 @@ fn vote_state(votes: &[i64]) -> ReviewState {
     } else {
         ReviewState::None
     }
+}
+
+/// The public URL of an organization URL: itself on `dev.azure.com` or
+/// `*.visualstudio.com`, else `https://dev.azure.com/<last segment>`.
+pub fn public_org(org: &str) -> String {
+    let rest = org.split_once("://").map(|(_, r)| r).unwrap_or(org);
+    let rest = rest.trim_end_matches('/');
+    let host = rest
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if host == "dev.azure.com" || host.ends_with(".visualstudio.com") {
+        return format!("https://{rest}");
+    }
+    let name = rest.rsplit('/').next().unwrap_or_default();
+    format!("https://dev.azure.com/{name}")
 }
 
 #[cfg(test)]
