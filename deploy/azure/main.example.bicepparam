@@ -27,6 +27,11 @@ param deploySandboxGroup = false
 // the sandbox image workflow prints: ghcr.io/OWNER/ether-sandbox@sha256:<digest>
 param sandboxImage = ''
 param sandboxSlots = 4
+// The public package hosts that run sandboxes may read, so that a run can
+// install a toolchain and packages. Every preset is here: remove what your
+// projects do not need, add your own host names, or '' for none. A read can
+// carry data out in its URL (docs/deploy-azure.md, "Package feeds").
+param egressFeeds = 'npm,nuget,crates,rust,go,dotnet,pypi,node,apt'
 // Enterprise sign-in with Microsoft Entra ID: empty here (the first person
 // claims Ether with a code). deploy/azure/entra-setup.sh prints these values;
 // then the deployment's Entra groups own Ether and claim codes are off.
