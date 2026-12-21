@@ -61,6 +61,7 @@ export interface SettledEv { type: "settled"; seq: number; aborted: boolean }
 export interface ErrorEv { type: "error"; seq: number; reason: string }
 export interface ParkedEv { type: "parked"; seq: number; ckpt: number | null }
 export interface ShippedEv { type: "shipped"; seq: number; head: string | null; pushed: boolean; error: string | null; kept_out?: string[] }
+export interface ReadyEv { type: "ready"; seq: number; run: string; head: string | null; error: string | null }
 export interface ToolCallEv { type: "tool_call"; seq: number; call: string; name: string; args: Json }
 export interface CkptPart { type: "ckpt"; seq: number; part: number; parts: number; sha256: string; data: string }
 export interface ModelCall {
@@ -96,6 +97,7 @@ export type Up =
   | ErrorEv
   | ParkedEv
   | ShippedEv
+  | ReadyEv
   | ToolCallEv
   | CkptPart
   | ModelCall
@@ -109,7 +111,7 @@ export type Up =
   | Unknown;
 
 /// The durable frames: kept in the spool until the node acks them.
-export type Durable = TextEv | MessageEv | ToolStartEv | ToolEndEv | SetupEv | SettledEv | ErrorEv | ParkedEv | ShippedEv | ToolCallEv;
+export type Durable = TextEv | MessageEv | ToolStartEv | ToolEndEv | SetupEv | SettledEv | ErrorEv | ParkedEv | ShippedEv | ReadyEv | ToolCallEv;
 /// A durable frame before the spool gives it its sequence.
 export type DurableNoSeq = Durable extends infer D ? (D extends { seq: number } ? Omit<D, "seq"> : never) : never;
 
@@ -182,6 +184,8 @@ export interface Stage {
 
 export interface Welcome { type: "welcome"; version: number; ops: string[]; ack: number; epoch?: number }
 export interface Refused { type: "refused"; code: "version" | "fenced" | "run" | "hello"; reason: string }
+/** The next run of the thread uses this sandbox: refresh it, start the harness with `stage`, answer `ready`. */
+export interface Next { type: "next"; run: string; stage: Stage }
 export interface Turn { type: "turn"; id: string; text: string }
 export interface Steer { type: "steer"; text: string }
 export interface Park { type: "park" }
@@ -200,6 +204,7 @@ export type Down =
   | Welcome
   | Refused
   | Stage
+  | Next
   | Turn
   | Steer
   | Park
@@ -230,6 +235,7 @@ export const UP_TYPES = [
   "error",
   "parked",
   "shipped",
+  "ready",
   "tool_call",
   "ckpt",
   "model_call",
@@ -247,6 +253,7 @@ export const DOWN_TYPES = [
   "welcome",
   "refused",
   "stage",
+  "next",
   "turn",
   "steer",
   "park",

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -147,4 +147,103 @@ test("a repository inside with no commit is no error of a checkpoint, in the wor
   assert.deepEqual(addErrors(`${blank}error: unable to index file 'a/blank/'\nwarning: adding embedded git repository: lib\n`), { blank: ["a/blank"], other: false });
   assert.equal(addErrors(`${blank}error: unable to index file 'b.txt'\n`).other, true);
   assert.equal(addErrors("fatal: unable to write new index file\n").other, true);
+});
+
+const WHO = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+
+/** A commit of everything in `d`, by a person. */
+async function commit(d: string, m: string): Promise<string> {
+  await git(d, ["add", "-A"]);
+  const r = await git(d, [...WHO, "commit", "-q", "-m", m]);
+  assert.equal(r.code, 0, r.err);
+  return (await git(d, ["rev-parse", "HEAD"])).out.trim();
+}
+
+/** A remote (a plain repository) and the stage of a run that works on it. */
+async function remoteRun(): Promise<{ remote: string; work: string; st: Stage }> {
+  const remote = await repo();
+  writeFileSync(join(remote, ".gitignore"), "node_modules/\n.env\n");
+  await commit(remote, "ignore");
+  const work = mkdtempSync(join(tmpdir(), "run-"));
+  const st = stage(work);
+  st.git = {
+    remote: pathToFileURL(remote).href,
+    base: "main",
+    branch: "ether/x",
+    author: { name: "t", email: "t@example.invalid" },
+  };
+  return { remote, work, st };
+}
+
+test("a kept work folder gets the branch as the remote has it now; ignored files stay", async () => {
+  const { remote, work, st } = await remoteRun();
+  await prepare(work, st);
+  mkdirSync(join(work, "node_modules"));
+  writeFileSync(join(work, "node_modules", "dep.js"), "x");
+  writeFileSync(join(work, "a.txt"), "a\n");
+  assert.equal((await ship(work, "Add a", st.git)).error, null);
+
+  // A person pushed to the run branch, and main moved on.
+  await git(remote, ["checkout", "-q", "ether/x"]);
+  writeFileSync(join(remote, "b.txt"), "by a person\n");
+  const pushed = await commit(remote, "b");
+  await git(remote, ["checkout", "-q", "main"]);
+  writeFileSync(join(remote, "c.txt"), "main\n");
+  const main = await commit(remote, "c");
+
+  const p = await prepare(work, st, null, true);
+  assert.deepEqual(p, { base: main, start: pushed });
+  assert.equal(readFileSync(join(work, "b.txt"), "utf8"), "by a person\n");
+  assert.equal(existsSync(join(work, "node_modules", "dep.js")), true);
+  // The lease is the remote's head: the next ship pushes on top of it.
+  writeFileSync(join(work, "d.txt"), "d\n");
+  const r = await ship(work, "Add d", st.git);
+  assert.equal(r.error, null);
+  assert.equal((await git(remote, ["rev-parse", "ether/x~1"])).out.trim(), pushed);
+});
+
+test("a kept work folder starts from the base when the branch was merged and deleted", async () => {
+  const { remote, work, st } = await remoteRun();
+  await prepare(work, st);
+  writeFileSync(join(work, "a.txt"), "a\n");
+  assert.equal((await ship(work, "Add a", st.git)).error, null);
+  await git(remote, [...WHO, "merge", "-q", "--squash", "ether/x"]);
+  const main = await commit(remote, "Add a (#1)");
+  await git(remote, ["branch", "-q", "-D", "ether/x"]);
+
+  const p = await prepare(work, st, null, true);
+  assert.deepEqual(p, { base: main, start: main });
+  assert.equal((await git(work, ["branch", "--show-current"])).out.trim(), "ether/x");
+  writeFileSync(join(work, "e.txt"), "e\n");
+  assert.equal((await ship(work, "Add e", st.git)).error, null);
+  assert.equal((await git(remote, ["rev-parse", "ether/x~1"])).out.trim(), main);
+});
+
+test("a kept work folder that is not clean is refused", async () => {
+  const { remote, work, st } = await remoteRun();
+  await prepare(work, st);
+  const again = (): Promise<unknown> => prepare(work, st, null, true);
+  // A process that the agent left wrote a file after the ship.
+  writeFileSync(join(work, "late.txt"), "late\n");
+  await assert.rejects(again(), /did not ship/);
+  await git(work, ["clean", "-fdq"]);
+  await again();
+  // A commit after the ship: the refresh would drop it.
+  await git(work, [...WHO, "commit", "-q", "--allow-empty", "-m", "late"]);
+  await assert.rejects(again(), /commits that the run did not ship/);
+  await git(work, ["reset", "-q", "--hard", "HEAD~1"]);
+  // A new secret file, which ship leaves out, is no such change.
+  writeFileSync(join(work, "server.key"), "s3cret\n");
+  await again();
+  assert.equal(readFileSync(join(work, "server.key"), "utf8"), "s3cret\n");
+  // A merge that is under way.
+  writeFileSync(join(work, ".git", "MERGE_HEAD"), "");
+  await assert.rejects(again(), /in the middle of something/);
+  await git(work, ["merge", "--quit"]);
+  await again();
+  // The remote is gone.
+  st.git!.remote = pathToFileURL(join(remote, "missing")).href;
+  await assert.rejects(again(), /fetching main failed/);
+  // No repository at all.
+  await assert.rejects(prepare(mkdtempSync(join(tmpdir(), "none-")), st, null, true), /no repository/);
 });

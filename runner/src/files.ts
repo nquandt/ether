@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { LinkClosed, PIECE, StoreError } from "./filelink.ts";
 import type { FileLink } from "./filelink.ts";
-import { GitTracker, restoreGit } from "./gitstate.ts";
+import { GitTracker, restoreBranches, restoreGit } from "./gitstate.ts";
 import type { Blob, Clone, Entry, GitState, Manifest, Piece, Repo, Why } from "./manifest.ts";
 import { note, plainUrl } from "./manifest.ts";
 import type { StageFiles } from "./protocol.ts";
@@ -86,6 +86,32 @@ export class StepFiles {
     this.now = o.now ?? Date.now;
   }
 
+  /**
+   * In a kept sandbox, before anything else: goes on from the step files of
+   * the run before, whose files are in the work folder, maybe newer than the
+   * store has them. Nothing is read from the store, and an unchanged file is
+   * not sent again. Fails if the newest manifest is not the last one of this
+   * runner: the node may then use a new sandbox. Only pieces that this
+   * manifest names are named again, because the node has deleted every other
+   * one (also those of a step that failed).
+   */
+  async adopt(before: StepFiles | null): Promise<void> {
+    const refs = this.o.files.manifest;
+    if (!refs) return;
+    const last = before?.last;
+    if (!last || last.refs.join() !== refs.join()) throw new Error("the newest saved step is not the one of this sandbox");
+    const live = refsIn(JSON.parse(last.json) as Manifest, refs);
+    this.last = last;
+    this.clones = before.clones;
+    for (const [path, k] of before.known) if (k.pieces.every((p) => live.has(p.ref))) this.known.set(path, k);
+    for (const [from, to] of [[before.plain, this.plain], [before.sealed, this.sealed]]) {
+      for (const [h, p] of from) {
+        const ref = await p.catch(() => null);
+        if (ref !== null && live.has(ref)) to.set(h, p);
+      }
+    }
+  }
+
   /** Reads the saved manifest. A missing one is no error: the saved diff is there. */
   async load(): Promise<void> {
     const refs = this.o.files.manifest;
@@ -104,6 +130,7 @@ export class StepFiles {
       return;
     }
     this.manifest = m;
+    this.last = { json: (b as Buffer).toString("utf8"), refs };
     const { host, name } = this.id;
     for (const r of m.repos) {
       if (r.folder === "" && r.host === host && r.name === name) this.saved = r;
@@ -126,8 +153,11 @@ export class StepFiles {
     return saved;
   }
 
-  /** Brings commits and files back into the prepared work folder, and begins to track it; the note for the agent. */
-  async restore(points: Points): Promise<string> {
+  /**
+   * Brings commits and files back into the prepared work folder, and begins
+   * to track it; the note for the agent. With `kept` they are all there.
+   */
+  async restore(points: Points, kept = false): Promise<string> {
     this.points = points;
     // A folder with no commit is one that the agent has, not a clone.
     this.repo = points.start !== null && (await isRepo(this.o.work));
@@ -140,7 +170,7 @@ export class StepFiles {
         mkdirSync(dirname(exclude), { recursive: true });
         appendFileSync(exclude, `${had && !had.endsWith("\n") ? "\n" : ""}/.ether/\n`);
       }
-      this.tracker = await GitTracker.open(this.o.work, join(this.o.state, "gitstate"), points);
+      this.tracker = await GitTracker.open(this.o.work, join(this.o.state, "gitstate"), points, kept);
       const r = this.saved;
       if (r?.git && this.o.files.change) await this.commits(r.git, r.start);
       if (r?.git_lost && this.o.files.change) this.lost.push(r.git_lost);
@@ -156,7 +186,17 @@ export class StepFiles {
 
   private async commits(g: GitState, start: string | null): Promise<void> {
     if (start === null || start !== this.points.start) {
-      this.lost.push("local commits: the branch has moved on since");
+      // Mostly because the turn was shipped: the branch has its commits.
+      const { work } = this.o;
+      const own = (await git(work, ["symbolic-ref", "-q", "HEAD"])).out.trim();
+      const others = g.refs.filter((r) => r[0] !== own);
+      const there = others.some((r) => r[0] === g.ref) || (await git(work, ["merge-base", "--is-ancestor", g.head, "HEAD"])).code === 0;
+      if (!there) this.lost.push("local commits: the branch has moved on since");
+      if (!others.length) return;
+      const names = others.map((r) => r[0].replace("refs/heads/", "")).join(", ");
+      const pack = g.pack ? await this.fetch(g.pack) : null;
+      const e = pack === "missing" || pack === "sealed" ? this.why(pack) : await restoreBranches(work, others, pack);
+      if (e) this.lost.push(`the local branches ${names} (${e})`);
       return;
     }
     const pack = g.pack ? await this.fetch(g.pack) : null;
@@ -434,11 +474,7 @@ export class StepFiles {
 
   /** Forgets each piece that the manifest does not name: the node may delete it. */
   private only(m: Manifest, own: string[]): void {
-    const refs = new Set(own);
-    for (const l of [m.files, ...m.repos.map((r) => r.files)]) {
-      for (const f of l) if (f.link === undefined) for (const p of f.pieces) refs.add(p.ref);
-    }
-    for (const r of m.repos) for (const b of [r.patch, r.git?.pack]) for (const p of b?.pieces ?? []) refs.add(p.ref);
+    const refs = refsIn(m, own);
     for (const map of [this.plain, this.sealed]) {
       for (const [h, p] of map) {
         void p.then(
@@ -505,6 +541,16 @@ export class StepFiles {
       m.git_lost = `local commits (${why}); their content is there as an uncommitted change`;
     }
   }
+}
+
+/** Every ref that a manifest names, and `own`, those of its own pieces. */
+function refsIn(m: Manifest, own: string[]): Set<string> {
+  const refs = new Set(own);
+  for (const l of [m.files, ...m.repos.map((r) => r.files)]) {
+    for (const f of l) if (f.link === undefined) for (const p of f.pieces) refs.add(p.ref);
+  }
+  for (const r of m.repos) for (const b of [r.patch, r.git?.pack]) for (const p of b?.pieces ?? []) refs.add(p.ref);
+  return refs;
 }
 
 /** A blob as the manifest names it: no hash for sealed pieces. */

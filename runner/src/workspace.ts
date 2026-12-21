@@ -10,7 +10,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Checkpoint, GitBlock, Stage } from "./protocol.ts";
@@ -114,7 +114,13 @@ async function cloneRun(work: string, g: GitBlock, url: string): Promise<string>
   if (r.code !== 0) throw fail("git init", r);
   r = await git(work, ["remote", "add", "origin", url]);
   if (r.code !== 0) throw fail("git remote add", r);
-  r = await fetchBase(work, `+refs/heads/${g.base}:refs/remotes/origin/${g.base}`);
+  return checkoutRun(work, g);
+}
+
+/** Fetches the base and checks out the run branch: the pushed one, else the base. Returns the base's commit. */
+async function checkoutRun(work: string, g: GitBlock): Promise<string> {
+  const fail = (what: string, r: GitOut): Error => new Error(`${what} failed: ${r.err.trim()}`);
+  let r = await fetchBase(work, `+refs/heads/${g.base}:refs/remotes/origin/${g.base}`);
   if (r.code !== 0) throw fail(`fetching ${g.base}`, r);
   const base = (await git(work, ["rev-parse", `refs/remotes/origin/${g.base}`])).out.trim();
   // The run branch if it was pushed before; a missing branch is no error.
@@ -133,21 +139,54 @@ async function cloneRun(work: string, g: GitBlock, url: string): Promise<string>
   return base;
 }
 
+/** What Git leaves in .git while a merge, a rebase or the like is under way. */
+const UNDER_WAY = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "index.lock"];
+
+/**
+ * Brings the repository of a kept sandbox to what a new clone would have:
+ * the run branch as the remote has it now, or the base if the remote has no
+ * such branch. Git-ignored files stay, and so do secret files, which ship
+ * leaves out. A tree that is not clean, a commit that no push had, or a
+ * merge under way is an error: the node then uses a new sandbox.
+ */
+async function refreshRun(work: string, g: GitBlock, url: string): Promise<string> {
+  if (!existsSync(`${work}/.git`)) throw new Error("the work folder has no repository");
+  const clean = async (): Promise<void> => {
+    for (const f of UNDER_WAY) if (existsSync(`${work}/.git/${f}`)) throw new Error(`the repository is in the middle of something (${f})`);
+    const s = await git(work, ["status", "--porcelain", "-z", "--untracked-files=all"]);
+    if (s.code !== 0) throw new Error(`git status failed: ${s.err.trim()}`);
+    if (!split(s.out).every((l) => l.startsWith("?? ") && isSecretFile(work, l.slice(3)))) {
+      throw new Error("the work folder has changes that the run did not ship");
+    }
+  };
+  await clean();
+  const lease = readFileSync(`${work}/.git/${LEASE_FILE}`, "utf8").trim();
+  const more = await git(work, ["rev-list", "--count", "HEAD", ...(lease ? [`^${lease}`] : []), "--not", "--remotes=origin"]);
+  if (more.out.trim() !== "0") throw new Error("the work folder has commits that the run did not ship");
+  const r = await git(work, ["remote", "set-url", "origin", url]);
+  if (r.code !== 0) throw new Error(`git remote set-url failed: ${r.err.trim()}`);
+  const base = await checkoutRun(work, g);
+  await clean();
+  return base;
+}
+
 /**
  * Gets the work folder ready for the harness. With a Git block: clones the
  * run's repository and checks out the run branch. Then applies the saved
  * diff by the start rule: against start if the head is the diff's start,
  * else (with no Git block) against base. Returns the base and start of the
- * run's change.
+ * run's change. With `kept`, the folder is there from the run before
+ * (`next`) and is refreshed in place of a clone.
  */
 export async function prepare(
   work: string,
   stage: Omit<Stage, "diff"> & { diff: SavedChange | null },
   forward: string | null = null,
+  kept = false,
 ): Promise<Points> {
   const d = stage.diff;
   if (stage.git) {
-    const base = await cloneRun(work, stage.git, remoteUrl(stage.git, forward));
+    const base = await (kept ? refreshRun : cloneRun)(work, stage.git, remoteUrl(stage.git, forward));
     const h = await head(work);
     // The saved change goes back only where the run left it: on the same
     // start. Else the branch moved on (it was pushed) and has it already.
@@ -160,7 +199,8 @@ export async function prepare(
   // A run with no repository (the Assistant) still needs its work folder:
   // the harness starts in it.
   mkdirSync(work, { recursive: true });
-  if (!(await isRepo(work))) return { base: null, start: null };
+  // In a kept one a repository is the agent's own, not the run's.
+  if (kept || !(await isRepo(work))) return { base: null, start: null };
   const h = await head(work);
   if (!d) return { base: h, start: h };
   if (d.patch.toString("latin1").trim()) {

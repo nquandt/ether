@@ -18,6 +18,7 @@
         { "$ref": "#/$defs/error" },
         { "$ref": "#/$defs/parked" },
         { "$ref": "#/$defs/shipped" },
+        { "$ref": "#/$defs/ready" },
         { "$ref": "#/$defs/tool_call" },
         { "$ref": "#/$defs/ckpt" },
         { "$ref": "#/$defs/model_call" },
@@ -36,6 +37,7 @@
         { "$ref": "#/$defs/welcome" },
         { "$ref": "#/$defs/refused" },
         { "$ref": "#/$defs/stage" },
+        { "$ref": "#/$defs/next" },
         { "$ref": "#/$defs/turn" },
         { "$ref": "#/$defs/steer" },
         { "$ref": "#/$defs/park" },
@@ -199,6 +201,19 @@
         "pushed": { "type": "boolean" },
         "error": { "type": ["string", "null"] },
         "kept_out": { "description": "New secret files that the commit leaves out.", "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "ready": {
+      "description": "The answer to `next`: the work folder is right for run `run`, at commit `head` (null with no repository). With `error` it could not be made ready, and the node uses a new sandbox.",
+      "type": "object",
+      "required": ["type", "seq", "run", "head", "error"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "ready" },
+        "seq": { "$ref": "#/$defs/seq" },
+        "run": { "type": "string" },
+        "head": { "type": ["string", "null"] },
+        "error": { "type": ["string", "null"] }
       }
     },
     "tool_call": {
@@ -379,6 +394,13 @@
           "type": "string"
         }
       }
+    },
+    "next": {
+      "description": "The sandbox was kept after a run, and the next run of the same thread uses it: the runner stops the harness, brings the repository to what a new clone would have (Git-ignored files stay) and answers `ready`; then it goes on as after `stage`: the project's setup, and the harness. Sent again after a reconnect; the runner does it once per run. Only to a runner whose `ops` name `ready`.",
+      "type": "object",
+      "required": ["type", "run", "stage"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "next" }, "run": { "type": "string" }, "stage": { "$ref": "#/$defs/stage" } }
     },
     "stage": {
       "description": "What the runner needs to start the harness. `git` and `diff` are filled by the Git route; until then the work folder is given as it is.",

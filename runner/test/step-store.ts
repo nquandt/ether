@@ -37,6 +37,7 @@ export async function must(cwd: string, ...args: string[]): Promise<string> {
 export class Store {
   readonly pieces = new Map<string, { data: Buffer; sealed: boolean }>();
   puts = 0;
+  gets = 0;
   bytes = 0;
   /** Refuses the pieces that it is true for. */
   refuse: (data: Buffer) => boolean = () => false;
@@ -52,6 +53,7 @@ export class Store {
       return { type: "file_ref", call: f.call, ref, error: null };
     }
     if (f.type === "file_get") {
+      this.gets++;
       const p = this.pieces.get(f.ref);
       return { type: "file_data", call: f.call, data: p ? p.data.toString("base64") : null, error: p ? null : "missing" };
     }
