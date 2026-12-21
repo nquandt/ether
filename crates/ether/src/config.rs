@@ -147,6 +147,12 @@ pub struct NodeConfig {
     /// frees the slot; the answer resumes it on any node. Default 10 min.
     #[serde(default = "default_sandbox_idle_ms")]
     pub sandbox_idle_ms: u64,
+    /// An Azure Container Apps sandbox group that this node also makes
+    /// sandboxes in (kind `aca` in its sandbox group): the group's resource
+    /// ID, its region or endpoint, and the sign-in (a managed identity, or
+    /// the Azure CLI for development). Default: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aca: Option<crate::sandbox::aca::AcaConfig>,
 }
 
 /// The limits of one run on the model gateway. A run over a limit gets an
@@ -382,6 +388,7 @@ impl NodeConfig {
             update_program: None,
             labels: Vec::new(),
             sandbox_idle_ms: default_sandbox_idle_ms(),
+            aca: None,
         }
     }
 

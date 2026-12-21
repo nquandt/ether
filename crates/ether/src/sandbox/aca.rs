@@ -1,0 +1,1049 @@
+//! The Azure Container Apps (ACA) sandbox group behind [`SandboxGroup`], on
+//! the typed data-plane client of `ether-aca` (design, section 5; the API
+//! facts are in `docs/research/aca-sandboxes.md`).
+//!
+//! - **Names.** The service picks a sandbox's ID and has no client name and
+//!   no idempotency key. The group puts [`SandboxSpec::name`] in the label
+//!   [`LABEL_NAME`] and finds a sandbox by it. `create` lists by that label
+//!   before it creates, and again after an answer that may hide a create
+//!   (no answer, a 5xx, an answer it cannot read). When two sandboxes have
+//!   the name (two nodes raced, or a retry while the first create was in
+//!   flight), it keeps the oldest and deletes the other.
+//! - **Running.** `create` returns when the sandbox is `Running`; one that
+//!   suspended is resumed. `exec` and `keepalive` resume a sandbox that
+//!   auto-suspended first: an exec does not wake it on the service.
+//! - **Egress.** [`EgressPolicy`] becomes the sandbox's ACA egress policy
+//!   ([`aca_egress`]): the default action, a Transform rule per header
+//!   transform and an Allow rule per other route, each with its scheme. A
+//!   rule with no scheme matches https only on the service, and the node's
+//!   sandbox listener is plain HTTP inside the VNet, so an HTTP route gets
+//!   `scheme: http`. The platform matches the host, not the port: a route on
+//!   another port than 80 (http) or 443 (https) is refused.
+//! - **Identity.** Every sandbox gets the configured identities with
+//!   lifecycle `None` (default: the system identity), so the agent gets no
+//!   Azure token from the group's identity.
+//! - **Errors.** A 404 is `Gone`, a 429 `RateLimited` with its wait, an
+//!   error code that names a quota or limit `Quota`, a 405 or 501
+//!   `Unsupported`, and the rest `Other` with the client's message (which
+//!   never holds a token or a body).
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use ether_aca::model::{
+    self as m, ActionKind, CreateSandbox, Decision, EgressRule, HeaderOp, HeaderOperation,
+    IdentitySetting, Resources, RuleAction, RuleMatch, SandboxSource,
+};
+use ether_aca::{AcaClient, AcaError, GroupId};
+use serde::{Deserialize, Serialize};
+
+use super::*;
+
+/// The label that holds a sandbox's name ([`SandboxSpec::name`]).
+pub const LABEL_NAME: &str = "ether.name";
+
+/// The 409 code of a call on a sandbox that another operation holds.
+const RESOURCE_LOCKED: &str = "ResourceLocked";
+
+/// The wait for a sandbox's rate-limited call when the service sends no
+/// `Retry-After`.
+pub const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(10);
+
+/// The image of a public disk image of the service, such as `public:ubuntu`.
+pub const IMAGE_PUBLIC: &str = "public:";
+/// The image of a disk image of the group, by its ID: `disk:<id>`.
+pub const IMAGE_DISK: &str = "disk:";
+
+/// How the node signs in to the group's data plane.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AcaAuth {
+    /// The node's managed identity; `client_id` picks a user-assigned one.
+    Managed {
+        #[serde(default)]
+        client_id: Option<String>,
+    },
+    /// The Azure CLI's signed-in account: development only.
+    Cli,
+}
+
+impl Default for AcaAuth {
+    fn default() -> Self {
+        AcaAuth::Managed { client_id: None }
+    }
+}
+
+/// The node setting of an ACA sandbox group (`aca` in `config.json`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcaConfig {
+    /// The group's ARM resource ID
+    /// (`/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.App/sandboxGroups/<name>`).
+    pub group: String,
+    /// The group's region (such as `centralus`), for the regional data-plane
+    /// host. One of `region` and `endpoint` is needed.
+    #[serde(default)]
+    pub region: Option<String>,
+    /// The data-plane host itself (the group's `managementEndpoint`),
+    /// instead of `region`.
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub auth: AcaAuth,
+    /// The group's VNet connection that each sandbox joins (the route to the
+    /// node's sandbox listener). None: no VNet; a sandbox reaches only what
+    /// its egress policy allows on the public side.
+    #[serde(default)]
+    pub vnet_connection: Option<String>,
+    /// The most sandboxes this node makes in the group at a time.
+    #[serde(default = "default_max_sandboxes")]
+    pub max_sandboxes: u32,
+    /// The group identities that a sandbox gets with lifecycle `None`.
+    #[serde(default = "default_blocked_identities")]
+    pub blocked_identities: Vec<String>,
+    /// Suspend a sandbox after this many seconds with no exec or file call
+    /// (the service's default is 300 s). None: the service's default.
+    #[serde(default)]
+    pub auto_suspend_secs: Option<u64>,
+}
+
+fn default_max_sandboxes() -> u32 {
+    10
+}
+
+fn default_blocked_identities() -> Vec<String> {
+    vec!["system".into()]
+}
+
+impl AcaConfig {
+    /// A setting for `group` in `region`, signed in with the managed
+    /// identity.
+    pub fn new(group: impl Into<String>, region: impl Into<String>) -> Self {
+        AcaConfig {
+            group: group.into(),
+            region: Some(region.into()),
+            endpoint: None,
+            auth: AcaAuth::default(),
+            vnet_connection: None,
+            max_sandboxes: default_max_sandboxes(),
+            blocked_identities: default_blocked_identities(),
+            auto_suspend_secs: None,
+        }
+    }
+
+    /// The data-plane host.
+    pub fn endpoint(&self) -> Result<String, String> {
+        match (&self.endpoint, &self.region) {
+            (Some(e), _) if !e.trim().is_empty() => Ok(e.trim().to_string()),
+            (_, Some(r)) if !r.trim().is_empty() => Ok(ether_aca::regional_endpoint(r)),
+            _ => Err("the ACA group needs a region or an endpoint".into()),
+        }
+    }
+
+    /// The data-plane client of this setting.
+    pub fn client(&self) -> Result<AcaClient, String> {
+        let group = GroupId::parse(&self.group).map_err(|e| e.to_string())?;
+        let clock = ether_bucket::token::system_clock();
+        let token = match &self.auth {
+            AcaAuth::Managed { client_id } => ether_bucket::CachedToken::new(
+                ether_aca::auth::managed(
+                    client_id.clone().filter(|c| !c.trim().is_empty()),
+                    |k| std::env::var(k).ok(),
+                    clock.clone(),
+                ),
+                clock,
+            ),
+            AcaAuth::Cli => ether_bucket::CachedToken::new(
+                ether_aca::auth::AzureCli {
+                    clock: clock.clone(),
+                },
+                clock,
+            ),
+        };
+        AcaClient::new(&self.endpoint()?, &group, token).map_err(|e| e.to_string())
+    }
+}
+
+/// The settings of an [`AcaGroup`] beyond its client.
+#[derive(Clone, Debug)]
+pub struct AcaOpts {
+    pub max_sandboxes: u32,
+    pub vnet_connection: Option<String>,
+    pub blocked_identities: Vec<String>,
+    pub auto_suspend_secs: Option<u64>,
+    /// The longest wait for a sandbox to be running.
+    pub wait: Duration,
+    /// The time between reads while it waits.
+    pub poll: Duration,
+}
+
+impl Default for AcaOpts {
+    fn default() -> Self {
+        AcaOpts {
+            max_sandboxes: default_max_sandboxes(),
+            vnet_connection: None,
+            blocked_identities: default_blocked_identities(),
+            auto_suspend_secs: None,
+            wait: Duration::from_secs(180),
+            poll: Duration::from_secs(2),
+        }
+    }
+}
+
+impl From<&AcaConfig> for AcaOpts {
+    fn from(c: &AcaConfig) -> Self {
+        AcaOpts {
+            max_sandboxes: c.max_sandboxes,
+            vnet_connection: c.vnet_connection.clone().filter(|v| !v.trim().is_empty()),
+            blocked_identities: c.blocked_identities.clone(),
+            auto_suspend_secs: c.auto_suspend_secs,
+            ..AcaOpts::default()
+        }
+    }
+}
+
+/// An ACA sandbox group. See the module documentation.
+pub struct AcaGroup {
+    client: AcaClient,
+    opts: AcaOpts,
+    /// Sandbox IDs by name, from creates and reads. A miss, or an ID that is
+    /// gone, is looked up by [`LABEL_NAME`].
+    ids: Mutex<HashMap<String, String>>,
+}
+
+impl AcaGroup {
+    pub fn new(client: AcaClient, opts: AcaOpts) -> Self {
+        AcaGroup {
+            client,
+            opts,
+            ids: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The group of a node setting.
+    pub fn from_config(c: &AcaConfig) -> Result<Self, String> {
+        Ok(AcaGroup::new(c.client()?, AcaOpts::from(c)))
+    }
+
+    /// Whether the sandboxes join a VNet (and so may reach the node's
+    /// private sandbox listener).
+    pub fn has_vnet(&self) -> bool {
+        self.opts.vnet_connection.is_some()
+    }
+
+    fn remember(&self, name: &str, id: &str) {
+        self.ids
+            .lock()
+            .expect("lock")
+            .insert(name.to_string(), id.to_string());
+    }
+
+    fn forget(&self, name: &str) {
+        self.ids.lock().expect("lock").remove(name);
+    }
+
+    /// The sandboxes with this name, oldest first.
+    async fn by_name(&self, name: &str) -> Result<Vec<m::Sandbox>, GroupError> {
+        let mut l = self
+            .client
+            .list(&[(LABEL_NAME, name)])
+            .await
+            .map_err(group_error)?;
+        l.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
+        Ok(l)
+    }
+
+    /// Keeps the oldest of `found` and deletes the others. Returns the kept
+    /// one.
+    async fn keep_oldest(
+        &self,
+        name: &str,
+        mut found: Vec<m::Sandbox>,
+    ) -> Result<Option<m::Sandbox>, GroupError> {
+        if found.is_empty() {
+            return Ok(None);
+        }
+        let keep = found.remove(0);
+        for extra in found {
+            self.delete_id(&extra.id).await?;
+        }
+        self.remember(name, &keep.id);
+        Ok(Some(keep))
+    }
+
+    /// Deletes the sandbox `id`; a gone one is no error. A 409
+    /// `ResourceLocked` (another operation on it, such as a racing node's
+    /// delete or a create still in flight) is waited out: the sandbox is
+    /// read until it is gone or free, then the delete is sent again, within
+    /// the create timeout.
+    async fn delete_id(&self, id: &str) -> Result<(), GroupError> {
+        let deadline = tokio::time::Instant::now() + self.opts.wait;
+        loop {
+            match self.client.delete(id).await {
+                Ok(()) => return Ok(()),
+                Err(e) if e.is_not_found() => return Ok(()),
+                Err(e) if e.code() == Some(RESOURCE_LOCKED) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(group_error(e));
+                    }
+                    tokio::time::sleep(self.opts.poll).await;
+                    match self.client.get(id).await {
+                        Err(e) if e.is_not_found() => return Ok(()),
+                        Err(e) => return Err(group_error(e)),
+                        Ok(_) => {}
+                    }
+                }
+                Err(e) => return Err(group_error(e)),
+            }
+        }
+    }
+
+    /// The ID of the sandbox named `name`, if there is one.
+    async fn id_of(&self, name: &str) -> Result<Option<String>, GroupError> {
+        if let Some(id) = self.ids.lock().expect("lock").get(name).cloned() {
+            return Ok(Some(id));
+        }
+        let found = self.by_name(name).await?;
+        Ok(found.first().map(|s| {
+            self.remember(name, &s.id);
+            s.id.clone()
+        }))
+    }
+
+    /// Runs `call` on the sandbox of `sb`. If its remembered ID is gone, the
+    /// name is looked up again once (the cache may be stale). `Gone` when
+    /// there is no sandbox of that name.
+    async fn with_id<T, F, Fut>(&self, sb: &SandboxRef, call: F) -> Result<T, GroupError>
+    where
+        F: Fn(String) -> Fut,
+        Fut: std::future::Future<Output = Result<T, AcaError>>,
+    {
+        let cached = self.ids.lock().expect("lock").get(&sb.name).cloned();
+        if let Some(id) = cached {
+            match call(id).await {
+                Err(e) if e.is_not_found() => self.forget(&sb.name),
+                other => return other.map_err(group_error),
+            }
+        }
+        let id = self.id_of(&sb.name).await?.ok_or(GroupError::Gone)?;
+        call(id).await.map_err(group_error)
+    }
+
+    /// Waits until the sandbox runs; resumes it if it suspended.
+    async fn ensure_running(&self, id: &str) -> Result<m::Sandbox, GroupError> {
+        use m::SandboxState as A;
+        let mut s = self.client.get(id).await.map_err(group_error)?;
+        if s.state == A::Stopping {
+            s = self
+                .client
+                .wait_for_state(
+                    id,
+                    &[A::Stopped, A::Idle, A::Running],
+                    self.opts.wait,
+                    self.opts.poll,
+                )
+                .await
+                .map_err(group_error)?;
+        }
+        match s.state {
+            A::Running => return Ok(s),
+            A::Stopped | A::Idle => match self.client.resume(id).await {
+                Ok(()) => {}
+                // Another caller resumed it meanwhile.
+                Err(e) if e.code() == Some(CODE_BAD_STATE) => {}
+                Err(e) => return Err(group_error(e)),
+            },
+            _ => {}
+        }
+        self.client
+            .wait_for_state(
+                id,
+                &[m::SandboxState::Running],
+                self.opts.wait,
+                self.opts.poll,
+            )
+            .await
+            .map_err(group_error)
+    }
+
+    fn request(&self, spec: &SandboxSpec) -> Result<CreateSandbox, GroupError> {
+        let mut req = CreateSandbox::new(source_of(&spec.image)?);
+        req.resources = Some(resources_of(&spec.size));
+        req.labels = spec.labels.clone();
+        req.labels.insert(LABEL_NAME.into(), spec.name.clone());
+        req.labels
+            .insert(LABEL_KIND.into(), kind_name(SandboxKind::Aca).into());
+        req.environment = spec
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), m::Secret::new(v.clone())))
+            .collect();
+        if !spec.command.is_empty() {
+            req.cmd = Some(spec.command.clone());
+        }
+        req.egress_policy = Some(aca_egress(&spec.egress)?);
+        req.vnet_connection_name = self.opts.vnet_connection.clone();
+        req.identity_settings = self
+            .opts
+            .blocked_identities
+            .iter()
+            .map(|i| IdentitySetting::blocked(i.clone()))
+            .collect();
+        if let Some(secs) = self.opts.auto_suspend_secs {
+            req.lifecycle = Some(m::LifecyclePolicy {
+                auto_suspend_policy: Some(m::AutoSuspendPolicy {
+                    enabled: true,
+                    interval: Some(secs),
+                    mode: Some(m::SuspendMode::Memory),
+                }),
+                auto_delete_policy: None,
+            });
+        }
+        Ok(req)
+    }
+
+    fn info(&self, s: &m::Sandbox) -> SandboxInfo {
+        let name = s
+            .labels
+            .get(LABEL_NAME)
+            .cloned()
+            .unwrap_or_else(|| s.id.clone());
+        if s.labels.contains_key(LABEL_NAME) {
+            self.remember(&name, &s.id);
+        }
+        SandboxInfo {
+            sb: SandboxRef {
+                name,
+                kind: SandboxKind::Aca,
+            },
+            labels: s.labels.clone(),
+            state: state_of(s),
+            size: s.resources.as_ref().and_then(size_of),
+            image: s.sources_ref.as_ref().and_then(image_of),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl SandboxGroup for AcaGroup {
+    async fn probe(&self) -> Result<Capabilities, GroupError> {
+        // A list that matches nothing: it checks the host, the token and
+        // the role at the cost of one read.
+        self.client
+            .list(&[(LABEL_NAME, "ether-probe")])
+            .await
+            .map_err(group_error)?;
+        Ok(Capabilities {
+            kinds: vec![SandboxKind::Aca],
+            images: Vec::new(),
+            max_sandboxes: self.opts.max_sandboxes,
+            shared: true,
+            needs_keepalive: true,
+            suspend: true,
+            snapshot: false,
+            exec: true,
+            set_egress: true,
+            stage_file: true,
+            // A Transform header on a WebSocket upgrade is not verified on
+            // the service (docs/research/aca-sandboxes.md).
+            transform_on_upgrade: false,
+        })
+    }
+
+    async fn create(&self, spec: &SandboxSpec) -> Result<SandboxRef, GroupError> {
+        let sb = SandboxRef {
+            name: spec.name.clone(),
+            kind: SandboxKind::Aca,
+        };
+        let req = self.request(spec)?;
+        let existing = self.by_name(&spec.name).await?;
+        let id = match self.keep_oldest(&spec.name, existing).await? {
+            Some(s) => s.id,
+            None => {
+                let made = match self.client.create(&req).await {
+                    Ok(s) => Some(s.id),
+                    // The create may have happened: look before failing.
+                    Err(e) if ambiguous(&e) => None,
+                    Err(e) => return Err(group_error(e)),
+                };
+                let found = self.by_name(&spec.name).await?;
+                match (self.keep_oldest(&spec.name, found).await?, made) {
+                    (Some(kept), _) => kept.id,
+                    (None, Some(id)) => {
+                        self.remember(&spec.name, &id);
+                        id
+                    }
+                    (None, None) => {
+                        return Err(GroupError::Other(
+                            "ACA sandbox group: the create got no clear answer and no sandbox with its name is there"
+                                .into(),
+                        ));
+                    }
+                }
+            }
+        };
+        self.ensure_running(&id).await?;
+        Ok(sb)
+    }
+
+    async fn destroy(&self, sb: &SandboxRef) -> Result<(), GroupError> {
+        let cached = self.ids.lock().expect("lock").remove(&sb.name);
+        let mut ids: Vec<String> = self
+            .by_name(&sb.name)
+            .await?
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        if let Some(id) = cached
+            && !ids.contains(&id)
+        {
+            ids.push(id);
+        }
+        let none = ids.is_empty();
+        for id in ids {
+            self.delete_id(&id).await?;
+        }
+        // A sandbox listed without a name goes by its ID (see `info`). Ether's
+        // own names are never IDs: the service answers 400 for them.
+        if none && !sb.name.starts_with("ether-") && ether_aca_segment_ok(&sb.name) {
+            match self.client.delete(&sb.name).await {
+                Ok(()) => {}
+                Err(e) if e.is_not_found() => {}
+                Err(AcaError::BadRequest { .. }) => {}
+                Err(e) => return Err(group_error(e)),
+            }
+        }
+        Ok(())
+    }
+
+    async fn list(
+        &self,
+        labels: &BTreeMap<String, String>,
+    ) -> Result<Vec<SandboxInfo>, GroupError> {
+        let want: Vec<(&str, &str)> = labels
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let found = self.client.list(&want).await.map_err(group_error)?;
+        Ok(found
+            .iter()
+            // The service filters; this only guards against one that does
+            // not.
+            .filter(|s| has_labels(&s.labels, labels))
+            .map(|s| self.info(s))
+            .collect())
+    }
+
+    async fn inspect(&self, sb: &SandboxRef) -> Result<Option<SandboxInfo>, GroupError> {
+        match self
+            .with_id(sb, |id| async move { self.client.get(&id).await })
+            .await
+        {
+            Ok(s) => Ok(Some(self.info(&s))),
+            Err(GroupError::Gone) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn stop(&self, sb: &SandboxRef) -> Result<(), GroupError> {
+        let id = self.id_of(&sb.name).await?.ok_or(GroupError::Gone)?;
+        match self.client.stop(&id).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.is_not_running() => {
+                // A stop of a stopped sandbox is done already.
+                let s = self.client.get(&id).await.map_err(group_error)?;
+                if is_suspended(&s) {
+                    Ok(())
+                } else {
+                    Err(group_error(e))
+                }
+            }
+            Err(e) => {
+                if e.is_not_found() {
+                    self.forget(&sb.name);
+                }
+                Err(group_error(e))
+            }
+        }
+    }
+
+    async fn resume(&self, sb: &SandboxRef) -> Result<(), GroupError> {
+        let id = self.id_of(&sb.name).await?.ok_or(GroupError::Gone)?;
+        match self.client.resume(&id).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == Some(CODE_BAD_STATE) => {
+                // A resume of a running sandbox is done already; one still
+                // starting or stopping is waited for.
+                self.ensure_running(&id).await.map(drop)
+            }
+            Err(e) => {
+                if e.is_not_found() {
+                    self.forget(&sb.name);
+                }
+                Err(group_error(e))
+            }
+        }
+    }
+
+    async fn exec(&self, sb: &SandboxRef, argv: &[&str]) -> Result<ExecOutput, GroupError> {
+        let (program, args) = argv
+            .split_first()
+            .ok_or_else(|| GroupError::Other("exec: no command".into()))?;
+        let cmd = m::Command {
+            command: program.to_string(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            ..Default::default()
+        };
+        let id = self.id_of(&sb.name).await?.ok_or(GroupError::Gone)?;
+        let r = match self.client.exec(&id, &cmd).await {
+            Err(e) if e.is_not_running() => {
+                self.ensure_running(&id).await?;
+                self.client.exec(&id, &cmd).await
+            }
+            other => other,
+        }
+        .map_err(|e| {
+            if e.is_not_found() {
+                self.forget(&sb.name);
+            }
+            group_error(e)
+        })?;
+        if r.was_cut_off() {
+            return Err(GroupError::Other(format!(
+                "exec: the command ran past the service's limit of {} s and was killed",
+                ether_aca::EXEC_LIMIT.as_secs()
+            )));
+        }
+        Ok(ExecOutput {
+            code: i32::try_from(r.exit_code).unwrap_or(-1),
+            stdout: r.stdout.into_bytes(),
+            stderr: r.stderr.into_bytes(),
+        })
+    }
+
+    async fn keepalive(&self, sb: &SandboxRef) -> Result<(), GroupError> {
+        let id = self.id_of(&sb.name).await?.ok_or(GroupError::Gone)?;
+        match self.client.keepalive(&id).await {
+            Err(e) if e.is_not_running() => {
+                self.ensure_running(&id).await?;
+                self.client.keepalive(&id).await
+            }
+            other => other,
+        }
+        .map_err(|e| {
+            if e.is_not_found() {
+                self.forget(&sb.name);
+            }
+            group_error(e)
+        })
+    }
+
+    async fn set_egress(&self, sb: &SandboxRef, p: &EgressPolicy) -> Result<(), GroupError> {
+        let policy = aca_egress(p)?;
+        let policy = &policy;
+        self.with_id(sb, |id| async move {
+            self.client.set_egress_policy(&id, policy).await.map(drop)
+        })
+        .await
+    }
+
+    async fn stage_file(
+        &self,
+        sb: &SandboxRef,
+        path: &str,
+        bytes: &[u8],
+    ) -> Result<(), GroupError> {
+        self.with_id(sb, |id| async move {
+            // The service reads the mode as a decimal number (420 is 0644).
+            self.client
+                .write_file(&id, path, bytes.to_vec(), Some(0o644))
+                .await
+                .map(drop)
+        })
+        .await
+    }
+}
+
+/// The 409 code of a resume of a sandbox that is not stopped.
+const CODE_BAD_STATE: &str = "InvalidSandboxState";
+
+/// A sandbox ID the client would take as a path segment.
+fn ether_aca_segment_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '(' | ')'))
+}
+
+/// An error after which a create may or may not have happened.
+fn ambiguous(e: &AcaError) -> bool {
+    match e {
+        AcaError::Transport { .. } | AcaError::Decode { .. } => true,
+        AcaError::Status { status, .. } => *status >= 500,
+        _ => false,
+    }
+}
+
+/// The trait's error for a client error.
+pub fn group_error(e: AcaError) -> GroupError {
+    let quota = |code: Option<&str>| {
+        code.is_some_and(|c| {
+            let c = c.to_ascii_lowercase();
+            c.contains("quota") || c.contains("limitexceeded") || c.contains("limitreached")
+        })
+    };
+    match &e {
+        AcaError::NotFound { .. } => GroupError::Gone,
+        AcaError::RateLimited { retry_after, .. } => GroupError::RateLimited {
+            retry_after: retry_after.unwrap_or(DEFAULT_RETRY_AFTER),
+        },
+        AcaError::Status {
+            status: 405 | 501, ..
+        } => GroupError::Unsupported("this call on the ACA sandbox group's API version"),
+        _ if quota(e.code()) => GroupError::Quota(e.to_string()),
+        AcaError::Status { status: 507, .. } => GroupError::Quota(e.to_string()),
+        _ => GroupError::Other(e.to_string()),
+    }
+}
+
+/// Stopped on the service, by a stop or an idle suspend.
+fn is_suspended(s: &m::Sandbox) -> bool {
+    matches!(
+        s.state,
+        m::SandboxState::Stopped | m::SandboxState::Idle | m::SandboxState::Stopping
+    )
+}
+
+fn state_of(s: &m::Sandbox) -> SandboxState {
+    use m::SandboxState as A;
+    match s.state {
+        A::Creating => SandboxState::Starting,
+        A::Running => SandboxState::Running,
+        A::Idle | A::Stopping | A::Stopped => SandboxState::Suspended,
+        A::Disabled | A::Failed | A::Deleting => SandboxState::Stopped,
+        A::StopFailed | A::Other => SandboxState::Unknown,
+    }
+}
+
+/// The source of an image: `public:<name>` or `disk:<id>`.
+pub fn source_of(image: &str) -> Result<SandboxSource, GroupError> {
+    let image = image.trim();
+    if let Some(n) = image.strip_prefix(IMAGE_PUBLIC).filter(|n| !n.is_empty()) {
+        return Ok(SandboxSource::public_image(n));
+    }
+    if let Some(id) = image.strip_prefix(IMAGE_DISK).filter(|n| !n.is_empty()) {
+        return Ok(SandboxSource::disk_image(id));
+    }
+    Err(GroupError::Other(format!(
+        "an ACA image is {IMAGE_PUBLIC}<name> (a public disk image) or {IMAGE_DISK}<id> (a disk image of the group), not {image:?}"
+    )))
+}
+
+/// The image of a sandbox's `sourcesRef`, in the form of [`source_of`].
+fn image_of(v: &serde_json::Value) -> Option<String> {
+    let d = &v["diskImage"];
+    if let Some(id) = d["id"].as_str().filter(|s| !s.is_empty()) {
+        return Some(format!("{IMAGE_DISK}{id}"));
+    }
+    d["name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|n| format!("{IMAGE_PUBLIC}{n}"))
+}
+
+fn resources_of(s: &Size) -> Resources {
+    Resources {
+        cpu: format!("{}m", s.cpu_milli),
+        memory: format!("{}Mi", s.memory_mib),
+        disk: s.disk_mib.map(|d| format!("{d}Mi")),
+    }
+}
+
+/// The size of the service's resources (`"1000m"` or `"1"`, `"2048Mi"` or
+/// `"2Gi"`); none if a value has another form.
+fn size_of(r: &Resources) -> Option<Size> {
+    let cpu = r.cpu.trim();
+    let cpu_milli = match cpu.strip_suffix('m') {
+        Some(n) => n.parse().ok()?,
+        None => {
+            let c: f64 = cpu.parse().ok()?;
+            (c * 1000.0).round() as u32
+        }
+    };
+    Some(Size {
+        cpu_milli,
+        memory_mib: mib(&r.memory)?,
+        disk_mib: r.disk.as_deref().and_then(mib),
+        pids: None,
+    })
+}
+
+fn mib(v: &str) -> Option<u64> {
+    let v = v.trim();
+    if let Some(n) = v.strip_suffix("Mi") {
+        return n.parse().ok();
+    }
+    if let Some(n) = v.strip_suffix("Gi") {
+        return n.parse::<u64>().ok().map(|g| g * 1024);
+    }
+    None
+}
+
+/// The ACA egress policy of an [`EgressPolicy`]: the default action, a
+/// Transform rule per header transform, then an Allow rule per route that
+/// no transform covers. Each rule names its scheme: with none the service
+/// matches https only, and the node's listener is plain HTTP.
+pub fn aca_egress(p: &EgressPolicy) -> Result<m::EgressPolicy, GroupError> {
+    p.validate().map_err(GroupError::Other)?;
+    let matcher = |r: &Route| -> Result<RuleMatch, GroupError> {
+        let (scheme, port) = match r.scheme {
+            Scheme::Http => (m::Scheme::Http, 80),
+            Scheme::Https => (m::Scheme::Https, 443),
+        };
+        if r.port != port {
+            return Err(GroupError::Unsupported(
+                "an ACA egress route on another port than 80 (http) or 443 (https)",
+            ));
+        }
+        Ok(RuleMatch {
+            host: r.host.trim_matches(['[', ']']).to_ascii_lowercase(),
+            scheme: Some(scheme),
+            ..Default::default()
+        })
+    };
+    // One Transform rule per route, with all its headers: the first rule
+    // that matches wins on the service.
+    let mut transforms: Vec<(&Route, Vec<HeaderOp>)> = Vec::new();
+    for t in &p.transform {
+        let op = HeaderOp {
+            operation: HeaderOperation::Set,
+            name: t.header.clone(),
+            value: Some(m::Secret::new(t.value.expose())),
+            value_ref: None,
+        };
+        match transforms.iter_mut().find(|(r, _)| **r == t.route) {
+            Some((_, ops)) => ops.push(op),
+            None => transforms.push((&t.route, vec![op])),
+        }
+    }
+    let mut rules = Vec::new();
+    for (i, (route, headers)) in transforms.iter().enumerate() {
+        rules.push(EgressRule {
+            name: format!("ether-transform-{i}"),
+            matches: matcher(route)?,
+            action: RuleAction {
+                kind: ActionKind::Transform,
+                headers: headers.clone(),
+            },
+        });
+    }
+    let mut n = 0;
+    for route in &p.allow {
+        if transforms.iter().any(|(r, _)| *r == route) {
+            continue;
+        }
+        rules.push(EgressRule {
+            name: format!("ether-allow-{n}"),
+            matches: matcher(route)?,
+            action: RuleAction {
+                kind: ActionKind::Allow,
+                headers: Vec::new(),
+            },
+        });
+        n += 1;
+    }
+    Ok(m::EgressPolicy {
+        default_action: Some(match p.default {
+            Action::Allow => Decision::Allow,
+            Action::Deny => Decision::Deny,
+        }),
+        rules,
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_policy_names_the_scheme_of_every_rule() {
+        let node = Route::http("10.0.0.4", 80);
+        let p = EgressPolicy::only(node.clone()).with_header(
+            node,
+            "X-Ether-Runner",
+            Secret::new("tok"),
+        );
+        let mut p = p;
+        p.allow.push(Route::https("feed.example", 443));
+        let v = serde_json::to_value(aca_egress(&p).unwrap()).unwrap();
+        assert_eq!(
+            v,
+            json!({
+                "defaultAction": "Deny",
+                "rules": [
+                    {"name": "ether-transform-0",
+                     "match": {"host": "10.0.0.4", "scheme": "http"},
+                     "action": {"type": "Transform", "headers": [
+                        {"operation": "Set", "name": "X-Ether-Runner", "value": "tok"}]}},
+                    {"name": "ether-allow-0",
+                     "match": {"host": "feed.example", "scheme": "https"},
+                     "action": {"type": "Allow"}}
+                ]
+            })
+        );
+        // The value never shows in Debug output.
+        assert!(!format!("{:?}", aca_egress(&p).unwrap()).contains("tok"));
+        let deny = serde_json::to_value(aca_egress(&EgressPolicy::deny_all()).unwrap()).unwrap();
+        assert_eq!(deny, json!({"defaultAction": "Deny"}));
+    }
+
+    #[test]
+    fn a_route_on_another_port_is_refused() {
+        let p = EgressPolicy::only(Route::http("10.0.0.4", 4748));
+        assert!(matches!(aca_egress(&p), Err(GroupError::Unsupported(_))));
+        let p = EgressPolicy::only(Route::https("x.example", 80));
+        assert!(matches!(aca_egress(&p), Err(GroupError::Unsupported(_))));
+    }
+
+    #[test]
+    fn images_sizes_and_states_map_both_ways() {
+        let s = source_of("public:ubuntu").unwrap();
+        assert_eq!(
+            image_of(&serde_json::to_value(&s).unwrap()).as_deref(),
+            Some("public:ubuntu")
+        );
+        let s = source_of("disk:img-1").unwrap();
+        assert_eq!(
+            image_of(&serde_json::to_value(&s).unwrap()).as_deref(),
+            Some("disk:img-1")
+        );
+        assert!(source_of("ghcr.io/x/y:1").is_err());
+        assert!(source_of("public:").is_err());
+
+        let size = Size {
+            cpu_milli: 1000,
+            memory_mib: 2048,
+            disk_mib: Some(20480),
+            pids: Some(512),
+        };
+        let r = resources_of(&size);
+        assert_eq!((r.cpu.as_str(), r.memory.as_str()), ("1000m", "2048Mi"));
+        assert_eq!(size_of(&r), Some(Size { pids: None, ..size }));
+        let r = Resources {
+            cpu: "0.5".into(),
+            memory: "1Gi".into(),
+            disk: None,
+        };
+        assert_eq!(
+            size_of(&r).map(|s| (s.cpu_milli, s.memory_mib)),
+            Some((500, 1024))
+        );
+        assert_eq!(
+            size_of(&Resources {
+                cpu: "x".into(),
+                memory: "1Gi".into(),
+                disk: None
+            }),
+            None
+        );
+
+        let sb = |state: &str| -> m::Sandbox {
+            serde_json::from_value(json!({"id": "a", "state": state})).unwrap()
+        };
+        assert_eq!(state_of(&sb("Running")), SandboxState::Running);
+        assert_eq!(state_of(&sb("Creating")), SandboxState::Starting);
+        assert_eq!(state_of(&sb("Stopped")), SandboxState::Suspended);
+        assert_eq!(state_of(&sb("Failed")), SandboxState::Stopped);
+        assert_eq!(state_of(&sb("Hibernating")), SandboxState::Unknown);
+    }
+
+    #[test]
+    fn client_errors_map_to_the_trait() {
+        let (what, detail) = (String::from("x"), String::new());
+        let code = |c: &str| c.to_string();
+        assert_eq!(
+            group_error(AcaError::NotFound {
+                what: what.clone(),
+                code: code("SandboxNotFound"),
+                detail: detail.clone()
+            }),
+            GroupError::Gone
+        );
+        assert!(matches!(
+            group_error(AcaError::BadRequest {
+                what: what.clone(),
+                code: code("QuotaExceeded"),
+                detail: detail.clone()
+            }),
+            GroupError::Quota(_)
+        ));
+        assert!(matches!(
+            group_error(AcaError::Conflict {
+                what: what.clone(),
+                code: code("SandboxNotRunning"),
+                detail: detail.clone()
+            }),
+            GroupError::Other(_)
+        ));
+        assert!(matches!(
+            group_error(AcaError::Status {
+                what: what.clone(),
+                status: 501,
+                detail: detail.clone()
+            }),
+            GroupError::Unsupported(_)
+        ));
+        assert_eq!(
+            group_error(AcaError::RateLimited {
+                what: "x".into(),
+                retry_after: Some(Duration::from_secs(7)),
+                detail: String::new()
+            }),
+            GroupError::RateLimited {
+                retry_after: Duration::from_secs(7)
+            }
+        );
+        assert_eq!(
+            group_error(AcaError::RateLimited {
+                what: "x".into(),
+                retry_after: None,
+                detail: String::new()
+            }),
+            GroupError::RateLimited {
+                retry_after: DEFAULT_RETRY_AFTER
+            }
+        );
+    }
+
+    #[test]
+    fn the_setting_reads_with_defaults() {
+        let c: AcaConfig = serde_json::from_value(json!({
+            "group": "/subscriptions/s/resourceGroups/r/providers/Microsoft.App/sandboxGroups/g",
+            "region": "centralus"
+        }))
+        .unwrap();
+        assert_eq!(c.auth, AcaAuth::Managed { client_id: None });
+        assert_eq!(c.max_sandboxes, 10);
+        assert_eq!(c.blocked_identities, vec!["system".to_string()]);
+        assert_eq!(
+            c.endpoint().unwrap(),
+            "https://management.centralus.azuredevcompute.io"
+        );
+        let c: AcaConfig = serde_json::from_value(json!({
+            "group": "/subscriptions/s/resourceGroups/r/providers/Microsoft.App/sandboxGroups/g",
+            "endpoint": "https://example.test",
+            "auth": {"kind": "managed", "client_id": "cid"}
+        }))
+        .unwrap();
+        assert_eq!(c.endpoint().unwrap(), "https://example.test");
+        assert!(c.client().is_ok());
+        let c: AcaConfig =
+            serde_json::from_value(json!({"group": "g", "auth": {"kind": "cli"}})).unwrap();
+        assert_eq!(c.auth, AcaAuth::Cli);
+        assert!(c.endpoint().is_err());
+        assert!(c.client().is_err());
+    }
+}

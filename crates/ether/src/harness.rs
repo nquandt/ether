@@ -54,6 +54,10 @@ pub enum SandboxKind {
     /// Pi as a plain process on the node, with no sandbox. Only for tests;
     /// the agent can read the node's files. Ether never picks it by itself.
     Host,
+    /// A sandbox in an Azure Container Apps sandbox group: only through the
+    /// sandbox group (`sandbox::aca`) and the runner. The stdio path of
+    /// [`Pi`] does not run on it, so a node with this kind takes no runs yet.
+    Aca,
 }
 
 pub struct Spec {
@@ -115,7 +119,7 @@ pub fn gateway_base(kind: SandboxKind, port: u16) -> String {
     match kind {
         SandboxKind::Docker => format!("http://host.docker.internal:{port}"),
         SandboxKind::Microsandbox => format!("http://host.microsandbox.internal:{port}"),
-        SandboxKind::Host => format!("http://127.0.0.1:{port}"),
+        SandboxKind::Host | SandboxKind::Aca => format!("http://127.0.0.1:{port}"),
     }
 }
 
@@ -200,6 +204,9 @@ fn parse_ips(s: &str) -> Option<std::net::IpAddr> {
 
 impl Pi {
     pub async fn start(spec: &Spec) -> std::io::Result<Pi> {
+        if spec.kind == SandboxKind::Aca {
+            return Err(std::io::Error::other(ACA_NO_STDIO));
+        }
         std::fs::create_dir_all(spec.home.join("sessions"))?;
         std::fs::create_dir_all(&spec.workspace)?;
         std::fs::write(
@@ -224,7 +231,7 @@ impl Pi {
             SandboxKind::Docker | SandboxKind::Microsandbox => {
                 ("/root/.pi/agent".to_string(), "/work".to_string())
             }
-            SandboxKind::Host => (
+            SandboxKind::Host | SandboxKind::Aca => (
                 spec.home.to_string_lossy().into_owned(),
                 spec.workspace.to_string_lossy().into_owned(),
             ),
@@ -286,6 +293,7 @@ impl Pi {
                     .args(&pi_args);
                 (c, Some(name))
             }
+            SandboxKind::Aca => return Err(std::io::Error::other(ACA_NO_STDIO)),
             SandboxKind::Host => {
                 let mut c = Command::new(pi_bin());
                 c.args(&pi_args)
@@ -400,9 +408,12 @@ impl Pi {
 fn work_dir_of(spec: &Spec) -> String {
     match spec.kind {
         SandboxKind::Docker | SandboxKind::Microsandbox => "/work".into(),
-        SandboxKind::Host => spec.workspace.to_string_lossy().into_owned(),
+        SandboxKind::Host | SandboxKind::Aca => spec.workspace.to_string_lossy().into_owned(),
     }
 }
+
+/// Why a run does not start on the ACA kind.
+pub const ACA_NO_STDIO: &str = "runs do not run on the ACA sandbox group yet: the run path still starts Pi over stdio; set \"sandbox\" to microsandbox, docker or host, and the ACA group in \"aca\"";
 
 /// A saved session with its header moved to `cwd`: a resumed run works in a
 /// new folder (another run, or another node).
@@ -592,6 +603,7 @@ pub async fn check_slots(cfg: &mut crate::NodeConfig) -> Option<String> {
         SandboxKind::Microsandbox => msb_state(cfg.msb_home.as_deref()).await,
         SandboxKind::Docker => docker_state().await,
         SandboxKind::Host => Ok(true),
+        SandboxKind::Aca => Err(ACA_NO_STDIO.to_string()),
     };
     let (slots, note) = start_slots(cfg.sandbox, cfg.slots, probe);
     cfg.slots = slots;

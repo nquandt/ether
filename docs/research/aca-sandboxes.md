@@ -64,7 +64,7 @@ Each fact is marked:
 | Create | `POST /sandboxes` | 201, a Sandbox. From the public `ubuntu` image the answer already said `Running`, about 2 s after the call (the SDK's wait allows `Creating`) | SDK; seen (live) |
 | List | `GET /sandboxes?labels=k=v,k2=v2&states=..&skipToken=..` | 200, `{"value": [...], "nextLink"}` | SDK; seen (live) |
 | Get | `GET /sandboxes/{id}` | 200, a Sandbox; 404 `SandboxNotFound` when gone | SDK; seen (live) |
-| Delete | `DELETE /sandboxes/{id}` | 204, also for an ID that does not exist; GET gave 404 within a second | SDK; seen (live) |
+| Delete | `DELETE /sandboxes/{id}` | 204, also for an ID that does not exist; GET gave 404 within a second. A string that is not in the form of the service's IDs (such as an Ether sandbox name) gets 400 `InvalidRequest`. Two deletes of one sandbox at the same time: one gets 409 `ResourceLocked` ("Resource is locked by another operation") | SDK; seen (live) |
 | Stop (suspend) | `POST /sandboxes/{id}/stop` | 200, a Snapshot (`sandboxId`, `sizeInMB`, ...). The state is already `Stopped` (`stateDetails.stoppedReason: UserStopped`) when it answers. A stop of a sandbox that is not running: 409 `SandboxNotRunning` | SDK; seen (live) |
 | Resume | `POST /sandboxes/{id}/resume` | 200, a Sandbox, `Running` when it answers; memory and files kept. A resume of a sandbox that is not stopped: 409 `InvalidSandboxState`. `stateDetails` keeps the last stop reason after a resume | SDK; seen (live) |
 | Lifecycle | `POST /sandboxes/{id}/lifecycle` with the `lifecycle` object | 200 | SDK; seen (live) |
@@ -176,13 +176,14 @@ Labels: a list with several labels returns sandboxes that have all of them (docu
 
 The [remote runner design](../design/remote-runner.md#5-the-sandbox-group-dispatch-the-call-sites-the-workspace-and-recovery) asks for a few things the API does not give directly:
 
-- **"Create is idempotent by name."** The ACA data plane has no client name and no idempotency key. The driver can get close: put the name in a label (`ether.name`), list by that label before a create and after an ambiguous one, and delete extras. Two creates that race (two nodes, or a retry while the first create is still in flight) can still both succeed; the orphan sweep by label removes the loser. A list right after a create showed the new sandbox (seen (live); one try, not a guarantee).
+- **"Create is idempotent by name."** The ACA data plane has no client name and no idempotency key. The driver can get close: put the name in a label (`ether.name`), list by that label before a create and after an ambiguous one, and delete extras. Two creates that race (two nodes, or a retry while the first create is still in flight) can still both succeed; the orphan sweep by label removes the loser. A list right after a create showed the new sandbox (seen (live); one try, not a guarantee). The driver (`AcaGroup`) does this: after its create it lists by `ether.name` again and keeps the oldest (`createdAt`, then ID). Two creates of one name at the same time from one process ended on one sandbox in each of three live runs; their deletes of the younger one met, and one got 409 `ResourceLocked`, which the driver waits out (seen (live)).
 - **"Returns when the sandbox is running."** From `ubuntu` the create answered `Running` already; the SDK allows `Creating`, so the driver still waits with `wait_for_state` (a GET every few seconds), which returns at once when it is running.
 - **"No error if the sandbox is gone."** The service answers 204 to a delete of a gone sandbox, so this holds as is.
 - **Labels.** The design's label keys have dots (`ether.run`); the service takes them in a create and in a list filter (seen (live)).
 - **Keepalive.** A turn that only calls out (the model, the gateway) does not keep the sandbox awake; the driver execs a keepalive more often than the auto-suspend interval while a turn runs (seen (live)). An exec does not wake a stopped sandbox, so the driver resumes first.
 - **Long commands.** A synchronous exec ends at 600 s with exit code 137; anything longer runs in the background or through the runner.
-- **Egress to the node.** The design's plain HTTP on port 80 to a private address needs `match.scheme: http` (or `any`) on the Allow and Transform rules, or they match only https.
+- **Egress to the node.** The design's plain HTTP on port 80 to a private address needs `match.scheme: http` (or `any`) on the Allow and Transform rules, or they match only https. A rule matches no port, so the driver writes the scheme of every rule and refuses a route on another port than 80 (http) or 443 (https).
+- **The public `ubuntu` image with no `cmd`** reaches `Running` and stays up for exec, files, stop and resume; it has `bash`, `cat`, `env` and `timeout`, but no Node. The whole conformance suite and the driver's own checks took 10 to 12 s (seen (live)).
 
 ## What the client does with these facts
 
@@ -203,7 +204,7 @@ The open questions of the first version of this page, answered on the service wh
 | 3 | Managed identity resource string | `https://dynamicsessions.io` works as a resource (through the CLI). From a managed identity endpoint: not tried. |
 | 4 | `identitySettings` casing; identities left out | Any casing for `lifecycle`; `identity` stored as sent. Effect on a real identity: not tried (the test group has none). |
 | 5 | Time from create to `Running` | From `ubuntu`, the create answers `Running`, about 2 s. From a group image: not tried. |
-| 6 | Delete of an unknown ID; stop and resume twice | Delete: 204. Stop of a stopped sandbox: 409 `SandboxNotRunning`. Resume of a running one: 409 `InvalidSandboxState`. |
+| 6 | Delete of an unknown ID; stop and resume twice | Delete: 204 (a string not in the ID form: 400 `InvalidRequest`; two deletes at once: one 409 `ResourceLocked`). Stop of a stopped sandbox: 409 `SandboxNotRunning`. Resume of a running one: 409 `InvalidSandboxState`. |
 | 7 | `Retry-After` on 429 | No 429 was seen. Open. |
 | 8 | Longest synchronous exec | 600 s; then exit code 137 in a 200. |
 | 9 | Exec as keepalive; exec on a stopped sandbox | An exec resets the idle timer; outbound traffic does not. An exec on a stopped sandbox gets 409 and does not wake it. |
