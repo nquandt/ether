@@ -105,6 +105,39 @@ pub struct AcaConfig {
     /// (the service's default is 300 s). None: the service's default.
     #[serde(default)]
     pub auto_suspend_secs: Option<u64>,
+    /// The sandbox image of runs: an OCI image with `ether-runner` and Node
+    /// in it, best pinned by digest
+    /// (`ghcr.io/<owner>/ether-sandbox@sha256:<digest>`; the group makes a
+    /// disk image of it, see [`AcaGroup`]), or `disk:<id>` or
+    /// `public:<name>`. None: no runs on the group.
+    #[serde(default)]
+    pub image: Option<String>,
+    /// The node's sandbox listener as a sandbox of the group reaches it:
+    /// `http://<address>:<port>` (on Azure the environment's internal load
+    /// balancer, through the group's VNet connection). None: no runs on the
+    /// group.
+    #[serde(default)]
+    pub node_url: Option<String>,
+}
+
+/// What runs on the group need from the setting ([`AcaConfig::runs`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcaRuns {
+    pub image: String,
+    /// The listener's host and port as a sandbox reaches them.
+    pub host: String,
+    pub port: u16,
+}
+
+impl AcaRuns {
+    /// The runner's URL of the node.
+    pub fn runner_url(&self) -> String {
+        if self.host.contains(':') {
+            format!("ws://[{}]:{}/runner", self.host, self.port)
+        } else {
+            format!("ws://{}:{}/runner", self.host, self.port)
+        }
+    }
 }
 
 fn default_max_sandboxes() -> u32 {
@@ -128,7 +161,32 @@ impl AcaConfig {
             max_sandboxes: default_max_sandboxes(),
             blocked_identities: default_blocked_identities(),
             auto_suspend_secs: None,
+            image: None,
+            node_url: None,
         }
+    }
+
+    /// The image and the node's address for runs on the group, or why the
+    /// group runs none: a setting is missing or wrong.
+    pub fn runs(&self) -> Result<AcaRuns, String> {
+        let set = |v: &Option<String>| {
+            v.as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        let image = set(&self.image).ok_or(
+            "the ACA group has no sandbox image for runs (aca.image, ETHER_ACA_IMAGE: an OCI image with ether-runner, such as ghcr.io/<owner>/ether-sandbox@sha256:<digest>)",
+        )?;
+        check_image(&image).map_err(|e| e.to_string())?;
+        let url = set(&self.node_url).ok_or(
+            "the ACA group has no address of the node for its sandboxes (aca.node_url, ETHER_ACA_NODE_URL: http://<address>:<port> of the sandbox listener, as a sandbox in the group's VNet reaches it)",
+        )?;
+        if set(&self.vnet_connection).is_none() {
+            return Err("the ACA group has no VNet connection (aca.vnet_connection, ETHER_ACA_VNET_CONNECTION): a sandbox reaches the node's private listener only through it".into());
+        }
+        let (host, port) = node_address(&url)?;
+        Ok(AcaRuns { image, host, port })
     }
 
     /// The data-plane host.
@@ -171,8 +229,13 @@ pub struct AcaOpts {
     pub vnet_connection: Option<String>,
     pub blocked_identities: Vec<String>,
     pub auto_suspend_secs: Option<u64>,
+    /// The sandbox image of runs, which the probe makes ready (see
+    /// [`AcaConfig::image`]).
+    pub image: Option<String>,
     /// The longest wait for a sandbox to be running.
     pub wait: Duration,
+    /// The longest wait for a disk image to be ready.
+    pub image_wait: Duration,
     /// The time between reads while it waits.
     pub poll: Duration,
 }
@@ -184,7 +247,9 @@ impl Default for AcaOpts {
             vnet_connection: None,
             blocked_identities: default_blocked_identities(),
             auto_suspend_secs: None,
+            image: None,
             wait: Duration::from_secs(180),
+            image_wait: Duration::from_secs(900),
             poll: Duration::from_secs(2),
         }
     }
@@ -197,6 +262,7 @@ impl From<&AcaConfig> for AcaOpts {
             vnet_connection: c.vnet_connection.clone().filter(|v| !v.trim().is_empty()),
             blocked_identities: c.blocked_identities.clone(),
             auto_suspend_secs: c.auto_suspend_secs,
+            image: c.image.clone().filter(|v| !v.trim().is_empty()),
             ..AcaOpts::default()
         }
     }
@@ -366,8 +432,78 @@ impl AcaGroup {
             .map_err(group_error)
     }
 
-    fn request(&self, spec: &SandboxSpec) -> Result<CreateSandbox, GroupError> {
-        let mut req = CreateSandbox::new(source_of(&spec.image)?);
+    /// The create source of `image`: an OCI image becomes a disk image of
+    /// the group, made once and found again by its name.
+    async fn source(&self, image: &str) -> Result<SandboxSource, GroupError> {
+        let image = image.trim();
+        if image.starts_with(IMAGE_PUBLIC) || image.starts_with(IMAGE_DISK) {
+            return source_of(image);
+        }
+        Ok(SandboxSource::disk_image(self.disk_image(image).await?))
+    }
+
+    /// The ID of the group's disk image of the OCI image `oci`, ready. One
+    /// that is missing (never made, or deleted by the service's auto-delete)
+    /// is made from the registry; the service pulls the image itself, so it
+    /// must be public.
+    pub async fn disk_image(&self, oci: &str) -> Result<String, GroupError> {
+        let name = disk_image_name(oci)?;
+        let found = self.client.list_disk_images().await.map_err(group_error)?;
+        let usable = found
+            .into_iter()
+            .filter(|d| d.name.as_deref() == Some(name.as_str()))
+            .find(|d| disk_state(d) != DiskState::Failed);
+        let img = match usable {
+            Some(d) => d,
+            None => {
+                let mut req = m::CreateDiskImage::from_registry(oci);
+                req.name = Some(name.clone());
+                req.labels
+                    .insert(LABEL_KIND.into(), kind_name(SandboxKind::Aca).into());
+                self.client
+                    .create_disk_image(&req)
+                    .await
+                    .map_err(group_error)?
+            }
+        };
+        let deadline = tokio::time::Instant::now() + self.opts.image_wait;
+        let mut img = img;
+        loop {
+            match disk_state(&img) {
+                DiskState::Ready => return Ok(img.id),
+                DiskState::Failed => {
+                    let why = img
+                        .status
+                        .as_ref()
+                        .and_then(|s| s.message.clone())
+                        .unwrap_or_default();
+                    return Err(GroupError::Other(format!(
+                        "the disk image {name} of {oci} failed: {why}"
+                    )));
+                }
+                DiskState::Building => {}
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(GroupError::Other(format!(
+                    "the disk image {name} of {oci} is not ready after {} s",
+                    self.opts.image_wait.as_secs()
+                )));
+            }
+            tokio::time::sleep(self.opts.poll).await;
+            img = self
+                .client
+                .get_disk_image(&img.id)
+                .await
+                .map_err(group_error)?;
+        }
+    }
+
+    fn request(
+        &self,
+        spec: &SandboxSpec,
+        source: SandboxSource,
+    ) -> Result<CreateSandbox, GroupError> {
+        let mut req = CreateSandbox::new(source);
         req.resources = Some(resources_of(&spec.size));
         req.labels = spec.labels.clone();
         req.labels.insert(LABEL_NAME.into(), spec.name.clone());
@@ -433,9 +569,14 @@ impl SandboxGroup for AcaGroup {
             .list(&[(LABEL_NAME, "ether-probe")])
             .await
             .map_err(group_error)?;
+        // The image of runs is made ready now, so a node that cannot get it
+        // says so at start, not at its first run.
+        if let Some(image) = &self.opts.image {
+            self.source(image).await?;
+        }
         Ok(Capabilities {
             kinds: vec![SandboxKind::Aca],
-            images: Vec::new(),
+            images: self.opts.image.iter().cloned().collect(),
             max_sandboxes: self.opts.max_sandboxes,
             shared: true,
             needs_keepalive: true,
@@ -444,8 +585,8 @@ impl SandboxGroup for AcaGroup {
             exec: true,
             set_egress: true,
             stage_file: true,
-            // A Transform header on a WebSocket upgrade is not verified on
-            // the service (docs/research/aca-sandboxes.md).
+            // The runner token goes in the runner's environment instead
+            // (docs/research/aca-sandboxes.md).
             transform_on_upgrade: false,
         })
     }
@@ -455,7 +596,7 @@ impl SandboxGroup for AcaGroup {
             name: spec.name.clone(),
             kind: SandboxKind::Aca,
         };
-        let req = self.request(spec)?;
+        let req = self.request(spec, self.source(&spec.image).await?)?;
         let existing = self.by_name(&spec.name).await?;
         let id = match self.keep_oldest(&spec.name, existing).await? {
             Some(s) => s.id,
@@ -740,6 +881,111 @@ pub fn source_of(image: &str) -> Result<SandboxSource, GroupError> {
     )))
 }
 
+/// Whether `image` is an image the group takes: `public:<name>`,
+/// `disk:<id>`, or an OCI image (`<registry>/<path>:<tag>` or
+/// `<registry>/<path>@sha256:<digest>`).
+pub fn check_image(image: &str) -> Result<(), GroupError> {
+    let image = image.trim();
+    if image.starts_with(IMAGE_PUBLIC) || image.starts_with(IMAGE_DISK) {
+        return source_of(image).map(|_| ());
+    }
+    disk_image_name(image).map(|_| ())
+}
+
+/// The name of the group's disk image of an OCI image: its repository's
+/// last part and the first 12 hex digits of its digest, or its tag
+/// (`ghcr.io/o/ether-sandbox@sha256:3712c565...` gives
+/// `ether-sandbox-3712c56507ea`). A tag can move to another image: pin the
+/// image by digest so that a new image gets a new disk image.
+pub fn disk_image_name(oci: &str) -> Result<String, GroupError> {
+    let bad = || {
+        GroupError::Other(format!(
+            "an ACA image is an OCI image (<registry>/<path>@sha256:<digest> or <registry>/<path>:<tag>), {IMAGE_DISK}<id> or {IMAGE_PUBLIC}<name>, not {oci:?}"
+        ))
+    };
+    if oci.is_empty() || oci.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(bad());
+    }
+    let (repo, version) = match oci.split_once('@') {
+        Some((repo, digest)) => {
+            let hex = digest.strip_prefix("sha256:").ok_or_else(bad)?;
+            if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(bad());
+            }
+            (repo, hex[..12].to_ascii_lowercase())
+        }
+        None => {
+            let (repo, tag) = oci.rsplit_once(':').ok_or_else(bad)?;
+            if repo.contains('@') || tag.contains('/') || tag.is_empty() {
+                return Err(bad());
+            }
+            (repo, tag.to_ascii_lowercase())
+        }
+    };
+    // The registry and a path: `host/name` at least.
+    let last = match repo.rsplit_once('/') {
+        Some((host, last)) if !host.is_empty() && !last.is_empty() => last,
+        _ => return Err(bad()),
+    };
+    let clean: String = format!("{}-{version}", last.to_ascii_lowercase())
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let mut name: String = clean.chars().take(63).collect();
+    while name.ends_with(['-', '.']) {
+        name.pop();
+    }
+    Ok(name)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiskState {
+    Ready,
+    Building,
+    Failed,
+}
+
+fn disk_state(d: &m::DiskImage) -> DiskState {
+    match d.status.as_ref().map(|s| s.state.to_ascii_lowercase()) {
+        Some(s) if s == "ready" || s == "succeeded" => DiskState::Ready,
+        Some(s) if s == "failed" => DiskState::Failed,
+        _ => DiskState::Building,
+    }
+}
+
+/// The host and port of the node's address for sandboxes,
+/// `http://<host>:<port>` (no path).
+pub fn node_address(url: &str) -> Result<(String, u16), String> {
+    let bad =
+        || format!("the node's address for sandboxes is http://<address>:<port>, not {url:?}");
+    let rest = url.trim().strip_prefix("http://").ok_or_else(bad)?;
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    if rest.contains(['/', '?', '#', '@']) {
+        return Err(bad());
+    }
+    let (host, port) = match rest.strip_prefix('[') {
+        Some(v6) => {
+            let (h, p) = v6.split_once("]:").ok_or_else(bad)?;
+            (h.to_string(), p)
+        }
+        None => {
+            let (h, p) = rest.rsplit_once(':').ok_or_else(bad)?;
+            (h.to_string(), p)
+        }
+    };
+    let port: u16 = port.parse().map_err(|_| bad())?;
+    if host.is_empty() || port == 0 {
+        return Err(bad());
+    }
+    Ok((host.to_ascii_lowercase(), port))
+}
+
 /// The image of a sandbox's `sourcesRef`, in the form of [`source_of`].
 fn image_of(v: &serde_json::Value) -> Option<String> {
     let d = &v["diskImage"];
@@ -867,6 +1113,87 @@ pub fn aca_egress(p: &EgressPolicy) -> Result<m::EgressPolicy, GroupError> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_disk_image_is_named_for_its_oci_image() {
+        let d = format!("sha256:{}", "3712c56507eab1fb".repeat(4));
+        assert_eq!(
+            disk_image_name(&format!("ghcr.io/o/ether-sandbox@{d}")).unwrap(),
+            "ether-sandbox-3712c56507ea"
+        );
+        assert_eq!(
+            disk_image_name("ghcr.io/o/ether-sandbox:pi-1.5.2").unwrap(),
+            "ether-sandbox-pi-1.5.2"
+        );
+        assert_eq!(
+            disk_image_name("registry.example:5000/a/b/Ether_Box:V1").unwrap(),
+            "ether-box-v1"
+        );
+        for bad in [
+            "",
+            "ether-sandbox",
+            "ether-sandbox:1",
+            "ghcr.io/o/ether-sandbox",
+            "ghcr.io/o/ether-sandbox@sha256:12",
+            "ghcr.io/o/ether sandbox:1",
+            "registry.example:5000/a/b",
+        ] {
+            assert!(disk_image_name(bad).is_err(), "{bad}");
+        }
+        assert!(check_image("public:ubuntu").is_ok());
+        assert!(check_image("disk:img-1").is_ok());
+        assert!(check_image("disk:").is_err());
+    }
+
+    #[test]
+    fn the_node_address_is_http_with_a_port() {
+        assert_eq!(
+            node_address("http://10.0.0.9:4748").unwrap(),
+            ("10.0.0.9".to_string(), 4748)
+        );
+        assert_eq!(
+            node_address("http://Node.Internal:80/").unwrap(),
+            ("node.internal".to_string(), 80)
+        );
+        assert_eq!(
+            node_address("http://[fd00::9]:4748").unwrap(),
+            ("fd00::9".to_string(), 4748)
+        );
+        for bad in [
+            "10.0.0.9:4748",
+            "https://10.0.0.9:4748",
+            "http://10.0.0.9",
+            "http://10.0.0.9:0",
+            "http://10.0.0.9:4748/runner",
+            "http://u@10.0.0.9:4748",
+        ] {
+            assert!(node_address(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn runs_need_the_image_the_address_and_the_vnet() {
+        let mut c = AcaConfig::new(
+            "/subscriptions/s/resourceGroups/r/providers/Microsoft.App/sandboxGroups/g",
+            "centralus",
+        );
+        assert!(c.runs().unwrap_err().contains("aca.image"));
+        c.image = Some(format!(
+            "ghcr.io/o/ether-sandbox@sha256:{}",
+            "ab".repeat(32)
+        ));
+        assert!(c.runs().unwrap_err().contains("aca.node_url"));
+        c.node_url = Some("http://10.0.0.9:4748".into());
+        assert!(c.runs().unwrap_err().contains("aca.vnet_connection"));
+        c.vnet_connection = Some("default".into());
+        let r = c.runs().unwrap();
+        assert_eq!(r.runner_url(), "ws://10.0.0.9:4748/runner");
+        // The setting reads from config.json with the new fields left out.
+        let old: AcaConfig =
+            serde_json::from_value(json!({"group": c.group, "region": "centralus"})).unwrap();
+        assert_eq!(old.image, None);
+        assert_eq!(old.node_url, None);
+    }
 
     #[test]
     fn the_policy_names_the_scheme_of_every_rule() {

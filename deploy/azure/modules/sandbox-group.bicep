@@ -1,10 +1,10 @@
 // OPTIONAL: an Azure Container Apps sandbox group for Ether runs, in the
 // sandbox subnet of the VNet.
 //
-// The ACA sandbox driver is built, and main.bicep passes this group to the
-// server (ETHER_ACA_*), but no run uses it yet: the server image runs with
-// ETHER_SLOTS=0 and makes no sandboxes here (docs/deploy-azure.md, "What is
-// not built").
+// main.bicep passes this group to the server (ETHER_ACA_*). The server runs
+// on it when the environment is internal, the sandbox listener is on and the
+// run image is set (sandboxImage): then ETHER_SLOTS is sandboxSlots, else 0
+// (docs/deploy-azure.md, "The sandbox listener and the sandbox group").
 //
 // Verified by a test deployment on 2026-12-21:
 // - Microsoft.App/sandboxGroups@2026-07-01 (GA) deploys; its properties

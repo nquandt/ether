@@ -16,6 +16,17 @@
 //!   The caller needs "Container Apps SandboxGroup Data Owner" on the group.
 //!   It makes sandboxes labelled with a deployment of its own and deletes
 //!   them all; the last step lists by that label and fails if any is left.
+//! - The runner's path on the ACA group: with `ETHER_TEST_ACA_RUNNER=1`, the
+//!   group as above with its VNet connection in `ETHER_ACA_TEST_VNET`, the
+//!   run image in `ETHER_ACA_TEST_RUNNER_IMAGE` (an OCI image with
+//!   `ether-runner`, made into a disk image of the group) and the node's
+//!   sandbox listener in `ETHER_ACA_TEST_NODE_URL` (`http://<address>:<port>`
+//!   as a sandbox in the VNet reaches it; a running Ether node, which needs
+//!   no owner). A sandbox from that image, with the run's egress (only the
+//!   node), reaches the node's `/runner` and gets the node's own 401 for an
+//!   unknown runner token, `ether-runner` itself gives up on that token,
+//!   and a public host is refused. It deletes its sandbox and checks that
+//!   none is left.
 //!
 //! Without its variable a test passes at once and says it skipped: CI never
 //! depends on Docker or microsandbox.
@@ -288,5 +299,137 @@ async fn aca_checks(g: &AcaGroup, e: &Env<'_>) -> Result<(), String> {
     eprintln!(
         "aca: passed egress on the public side (an allowed http host with scheme http, another host refused, the header value not in the sandbox, set_egress to deny)"
     );
+    Ok(())
+}
+
+/// The runner's path on the ACA sandbox group, as far as it goes without a
+/// run: see the module documentation.
+#[tokio::test]
+async fn the_runner_in_an_aca_sandbox_reaches_the_node() {
+    if !on("ETHER_TEST_ACA_RUNNER") {
+        eprintln!(
+            "skipped: set ETHER_TEST_ACA_RUNNER=1, ETHER_ACA_TEST_GROUP, ETHER_ACA_TEST_REGION (or _ENDPOINT), ETHER_ACA_TEST_VNET, ETHER_ACA_TEST_RUNNER_IMAGE and ETHER_ACA_TEST_NODE_URL to run"
+        );
+        return;
+    }
+    let need = |k: &str| var(k).unwrap_or_else(|| panic!("set {k}"));
+    let mut cfg = AcaConfig::new(
+        need("ETHER_ACA_TEST_GROUP"),
+        var("ETHER_ACA_TEST_REGION").unwrap_or_default(),
+    );
+    cfg.endpoint = var("ETHER_ACA_TEST_ENDPOINT");
+    cfg.auth = match var("ETHER_ACA_TEST_AUTH").as_deref() {
+        Some("managed") => AcaAuth::Managed {
+            client_id: var("ETHER_AZURE_CLIENT_ID"),
+        },
+        _ => AcaAuth::Cli,
+    };
+    cfg.vnet_connection = Some(need("ETHER_ACA_TEST_VNET"));
+    cfg.image = Some(need("ETHER_ACA_TEST_RUNNER_IMAGE"));
+    cfg.node_url = Some(need("ETHER_ACA_TEST_NODE_URL"));
+    let runs = cfg.runs().expect("the settings for runs");
+    let g = AcaGroup::from_config(&cfg).expect("the ACA group");
+    // The probe makes the disk image of the run image ready.
+    let caps = g.probe().await.expect("probe");
+    assert_eq!(caps.images, vec![runs.image.clone()]);
+
+    let deployment = format!("acarun{}", ether::app::random_hex(6));
+    let run = "run_runner";
+    let route = Route::http(runs.host.clone(), runs.port);
+    let spec = SandboxSpec {
+        name: sandbox_name(&deployment, run, 1),
+        image: runs.image.clone(),
+        labels: labels(
+            &deployment,
+            "space_test",
+            run,
+            1,
+            "node_test",
+            SandboxKind::Aca,
+        ),
+        size: Size::default(),
+        // The run's egress: only the node's listener.
+        egress: EgressPolicy::only(route),
+        env: BTreeMap::from([("ETHER_TEST".to_string(), "1".to_string())]),
+        command: Vec::new(),
+        reference: None,
+    };
+    let result = runner_checks(&g, &spec, &runs.runner_url()).await;
+    let mine = BTreeMap::from([(LABEL_DEPLOYMENT.to_string(), deployment)]);
+    for sb in g.list(&mine).await.expect("list") {
+        let _ = g.destroy(&sb.sb).await;
+    }
+    let left = g.list(&mine).await.expect("list");
+    result.expect("the runner's path");
+    assert!(left.is_empty(), "sandboxes left: {left:?}");
+    eprintln!("aca runner: no sandbox with the test's label is left");
+}
+
+async fn runner_checks(g: &AcaGroup, spec: &SandboxSpec, runner_url: &str) -> Result<(), String> {
+    let sb = g.create(spec).await.map_err(|e| e.to_string())?;
+    let sh = |script: String| {
+        let sb = sb.clone();
+        async move {
+            let out = g
+                .exec(&sb, &["bash", "-c", &script])
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok::<String, String>(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        }
+    };
+    // A WebSocket upgrade to the node's `/runner` with a token it does not
+    // know: the node itself answers 401 with its own text.
+    let upgrade = r#"
+const http = require("http");
+const u = new URL(process.argv[1].replace(/^ws/, "http"));
+const req = http.get({ host: u.hostname, port: u.port, path: u.pathname, timeout: 20000, headers: {
+  Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Version": "13",
+  "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", Authorization: "Bearer not-a-runner-token" } }, (r) => {
+  let b = ""; r.on("data", (d) => (b += d)); r.on("end", () => console.log(`${r.statusCode} ${b}`));
+});
+req.on("upgrade", (r) => { console.log(`upgraded ${r.statusCode}`); process.exit(0); });
+req.on("timeout", () => { console.log("timeout"); req.destroy(); });
+req.on("error", (e) => console.log(`error ${e.message}`));
+"#;
+    let got = sh(format!("node -e '{upgrade}' '{runner_url}'")).await?;
+    if got != "401 unknown runner token" {
+        return Err(format!(
+            "the node's /runner through the run's egress: {got:?}"
+        ));
+    }
+    eprintln!(
+        "aca runner: passed the node's /runner answers through the VNet and the egress ({got})"
+    );
+
+    // ether-runner itself, with that token: no connection, so it gives up
+    // (exit 4) after its break time.
+    let runner = format!(
+        "ETHER_RUNNER_URL='{runner_url}' ETHER_RUNNER_TOKEN=not-a-runner-token ETHER_RUNNER_RUN=run_x \
+         ETHER_RUNNER_EPOCH=1 ETHER_RUNNER_STATE=/tmp/ether-runner ETHER_RUNNER_BREAK_MS=3000 \
+         ETHER_RUNNER_BACKOFF_MS=500 timeout 60 ether-runner >/dev/null 2>&1; echo $?"
+    );
+    let code = sh(runner).await?;
+    if code != "4" {
+        return Err(format!(
+            "ether-runner with an unknown token exited with {code}, not 4"
+        ));
+    }
+    eprintln!(
+        "aca runner: passed ether-runner starts in the image and gives up on a token the node does not know"
+    );
+
+    // Any other host is refused by the egress.
+    let public = r#"
+const https = require("https");
+const req = https.get({ host: "example.com", path: "/", timeout: 20000 }, (r) => console.log(`${r.statusCode}`));
+req.on("timeout", () => { console.log("timeout"); req.destroy(); });
+req.on("error", (e) => console.log(`error ${e.code || e.message}`));
+"#;
+    let other = sh(format!("node -e '{public}'")).await?;
+    if other == "200" {
+        return Err("a public host passed the run's egress".into());
+    }
+    eprintln!("aca runner: passed a public host is refused ({other})");
+    g.destroy(&sb).await.map_err(|e| e.to_string())?;
     Ok(())
 }

@@ -471,6 +471,7 @@ impl Node {
                 deployment: mesh.cert().deployment.clone(),
                 node_id: mesh.id().to_string(),
                 listener: gateway,
+                aca_runs: cfg.aca.as_ref().and_then(|a| a.runs().ok()),
             });
             let (tx, rx) = watch::channel(false);
             (tx, runner.spawn(rx))

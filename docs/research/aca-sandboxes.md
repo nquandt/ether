@@ -152,6 +152,10 @@ Labels: a list with several labels returns sandboxes that have all of them (docu
 | A sandbox boots from a public image (by name), a group image (by ID, built from an OCI image or committed from a sandbox), or a snapshot. | documented (Disk images) |
 | Build: `POST /diskimages` with `{source: {kind: "registry", imageUrl, authentication?}, name?, labels?}`; read `GET /diskimages/{id}` until `status.state` is `Ready` or `Succeeded` (`Failed` ends it). | SDK |
 | A private registry may use a username and token or a managed identity. | documented |
+| There is no create from an OCI image reference: a sandbox's source is a disk image (public by name, or the group's by ID), a snapshot, a pod or an artifact version. So the run image goes through a group disk image. | SDK; seen (live) |
+| A disk image from a public GHCR image pinned by digest (`ghcr.io/<owner>/ether-sandbox@sha256:<digest>`, multi-arch index, about 900 MB) answered 201 with `status.state` `Ready` at once; `GET /diskimages` lists them as `{"value": [...]}` with `name` and `status`. | seen (live, 2026-12-21) |
+| A new disk image gets a default lifecycle: auto-delete after 30 days. The driver therefore looks the image up by name before each create from it and makes it again when it is gone. | seen (live) |
+| A sandbox from that group image was `Running` about 7 s after the create; it runs as root with Node 22, `ether-runner`, `pi` and `git` on the path, and has `NODE_EXTRA_CA_CERTS` set to the egress proxy's CA (the proxy inspects TLS). | seen (live) |
 
 ## Limits
 

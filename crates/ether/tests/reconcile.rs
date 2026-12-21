@@ -231,6 +231,7 @@ impl World {
             deployment: String::new(),
             node_id: String::new(),
             listener: ([127, 0, 0, 1], 0).into(),
+            aca_runs: None,
         };
         let w = World {
             _tmp: tmp,
