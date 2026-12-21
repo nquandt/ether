@@ -3,17 +3,22 @@
 //! and streams the answer back: one round trip, in place of one for each
 //! read and write that the handler makes.
 //!
-//! - The caller's identity comes from this node's check of the session
-//!   cookie, and goes in the mesh message as a person ID. The leader takes
-//!   it only from there (a request extension, which no client can set),
-//!   never from a header. The mesh checked the calling node's certificate.
+//! - The caller's identity: the person's own session credential (the
+//!   proof) goes in the mesh message, and the leader checks it against the
+//!   session store, as it checks a cookie. The leader never takes a person ID
+//!   from the forwarding node, and never takes the proof from a header (a
+//!   request extension carries it, which no client can set). So a node can
+//!   act as a person only with that person's own session. The mesh checked
+//!   the calling node's certificate.
 //! - Only the paths that serve shared data go (see [`target`]). What is
 //!   about this node (its version, its updates, its storage, the Nodes
 //!   page), the event stream, the sign-in steps that set cookies or build
 //!   links from this node's base URL, and the Copilot sign-in (kept in this
 //!   node's memory) stay here.
-//! - A leader of an earlier version (no `http/1` in its hello) gets the
-//!   calls of each read and write, as before.
+//! - A leader of an earlier version (no `http/1` and [`CAP_PROOF`] in its
+//!   hello) gets the calls of each read and write, as before. A request from
+//!   a follower of an earlier version (no proof) does not run on the leader:
+//!   the answer says `moved`, and that follower serves the request itself.
 //! - A request that the leader may have run is never sent twice: a GET goes
 //!   again on a new connection if the kept one is dead; anything else gets a
 //!   503 with `Retry-After`.
@@ -34,12 +39,16 @@ use crate::app::App;
 use crate::model::DEPLOYMENT;
 use crate::spaces::FORWARD_LIMIT;
 
-/// The person that the forwarding node signed in, on a request that came
-/// from another node. Set only by [`Leader`]; the `Me` extractor takes the
-/// person from it.
+/// The capability of a node that takes whole requests with the person's
+/// proof (see [`Envelope::proof`]).
+pub const CAP_PROOF: &str = "proof/1";
+
+/// The proof of the person, on a request that came from another node: the
+/// person's own session credential. Set only by [`Leader`]; the `Me`
+/// extractor checks it against the session store.
 #[derive(Clone, Debug)]
 pub struct ForwardedFor {
-    pub person: Option<String>,
+    pub proof: String,
 }
 
 /// A forwarded request, as it goes in the mesh message.
@@ -52,8 +61,12 @@ struct Envelope {
     uri: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
-    /// The person of the session that the forwarding node checked.
-    person: Option<String>,
+    /// The person's own session credential, as the client sent it (empty
+    /// with no session). The leader checks it. None from a node of an
+    /// earlier version, which sent a person ID that the leader no longer
+    /// takes.
+    #[serde(default)]
+    proof: Option<String>,
 }
 
 /// The head of the answer.
@@ -75,7 +88,7 @@ pub const FORWARDED_HEADER: &str = "ether-forwarded";
 const MAX_BODY: usize = 8 * 1024 * 1024;
 
 /// The headers that do not go to the leader: the connection's own, and the
-/// cookie (the leader takes the person from the message).
+/// cookie (the proof goes in the message, not as a header).
 fn hop(name: &str) -> bool {
     matches!(
         name,
@@ -90,6 +103,7 @@ pub fn target(method: &Method, path: &str) -> Option<String> {
     match seg.as_slice() {
         ["s", space, ..] if !space.is_empty() => Some((*space).to_string()),
         ["me"] if method == Method::GET || method == Method::PATCH => Some(DEPLOYMENT.into()),
+        ["me", "space-nodes", _] => Some(DEPLOYMENT.into()),
         // The deletion of a model also forgets this node's Copilot tokens.
         ["backends", _] if method == Method::DELETE => None,
         [
@@ -140,12 +154,10 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
         Ok(id) => id,
         Err(fail) => return fail,
     };
-    // The identity: this node checks the session.
+    // The identity: the person's own session credential, which the leader
+    // checks.
     let jar = axum_extra::extract::CookieJar::from_headers(req.headers());
-    let person = match crate::api::signed_in_id(&app, &jar).await {
-        Ok(p) => p,
-        Err(fail) => return fail.into_response(),
-    };
+    let proof = crate::api::session_token(&jar).unwrap_or_default();
     let (parts, body) = req.into_parts();
     let body = match axum::body::to_bytes(body, MAX_BODY).await {
         Ok(b) => b,
@@ -168,7 +180,7 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
             .filter_map(|(n, v)| Some((n.to_string(), v.to_str().ok()?.to_string())))
             .collect(),
         body: body.to_vec(),
-        person,
+        proof: Some(proof),
     };
     let again = parts.method == Method::GET || parts.method == Method::HEAD;
     let raw = serde_json::to_vec(&env).expect("envelopes serialize");
@@ -292,7 +304,7 @@ async fn whole_leader(app: &App, space: &str) -> Option<Result<EndpointId, Respo
     if app.spaces.leads(space) {
         return None;
     }
-    let leader = app.spaces.leader_of(space)?;
+    let leader = app.spaces.leader_or_observed(space).await?;
     let id = leader.parse::<EndpointId>().ok()?;
     if app.spaces.silent(&leader) {
         return Some(Err(unavailable(format!(
@@ -308,7 +320,7 @@ async fn whole_leader(app: &App, space: &str) -> Option<Result<EndpointId, Respo
     }
     if !mesh
         .caps(&id)
-        .is_some_and(|c| c.iter().any(|c| c == CAP_HTTP))
+        .is_some_and(|c| c.iter().any(|c| c == CAP_HTTP) && c.iter().any(|c| c == CAP_PROOF))
     {
         return None;
     }
@@ -316,7 +328,7 @@ async fn whole_leader(app: &App, space: &str) -> Option<Result<EndpointId, Respo
 }
 
 /// The leader's side: runs a forwarded request through the API, as the
-/// person that the forwarding node signed in.
+/// person whose session credential (the proof) it carries.
 pub struct Leader {
     app: Arc<App>,
     router: OnceLock<axum::Router>,
@@ -340,14 +352,13 @@ impl Leader {
                 caller.name, env.space
             ));
         }
+        // No proof: a follower of an earlier version, which sends a person
+        // ID. Nothing runs here; it serves the request itself.
+        let Some(proof) = env.proof else {
+            return Ok(moved());
+        };
         if !self.app.spaces.leads(&env.space) {
-            let head = Head {
-                status: 503,
-                headers: Vec::new(),
-                moved: true,
-            };
-            let none: BodyStream = Box::pin(futures_util::stream::empty());
-            return Ok((serde_json::to_vec(&head).expect("heads serialize"), none));
+            return Ok(moved());
         }
         let mut req = Request::builder()
             .method(env.method.as_str())
@@ -358,8 +369,7 @@ impl Leader {
             }
         }
         let mut req = req.body(Body::from(env.body)).map_err(|e| e.to_string())?;
-        req.extensions_mut()
-            .insert(ForwardedFor { person: env.person });
+        req.extensions_mut().insert(ForwardedFor { proof });
         let router = self
             .router
             .get_or_init(|| crate::api::service(self.app.clone()))
@@ -382,6 +392,18 @@ impl Leader {
         );
         Ok((serde_json::to_vec(&head).expect("heads serialize"), stream))
     }
+}
+
+/// The answer "this node does not run it": the follower serves the request
+/// itself.
+fn moved() -> (Vec<u8>, BodyStream) {
+    let head = Head {
+        status: 503,
+        headers: Vec::new(),
+        moved: true,
+    };
+    let none: BodyStream = Box::pin(futures_util::stream::empty());
+    (serde_json::to_vec(&head).expect("heads serialize"), none)
 }
 
 impl HttpHandler for Leader {

@@ -36,6 +36,10 @@ struct Inner {
     leases: Mutex<Vec<JoinHandle<()>>>,
     /// Ends the lease task of a space for good, for a move of the store.
     retire: Mutex<BTreeMap<String, mpsc::UnboundedSender<Retire>>>,
+    /// Ends the lease task of a space that this node may no longer hold (a
+    /// personal space whose person did not opt this node in): it releases
+    /// the lease, and the answer comes when it is done.
+    leave: Mutex<BTreeMap<String, mpsc::UnboundedSender<oneshot::Sender<()>>>>,
     referee: Mutex<Bucket>,
     elector: ElectorConfig,
     stopped: watch::Receiver<bool>,
@@ -143,7 +147,10 @@ impl Node {
         let bucket = crate::storage::open(dir, cfg.bucket(), &open_ctx)?;
         let referee = crate::storage::open(dir, &cfg.referee, &open_ctx)?;
         let spaces = Spaces::new(mesh.clone(), bucket, dir.join("spaces"));
-        mesh.set_caps(vec![CAP_REQ.to_string()]);
+        mesh.set_caps(vec![
+            CAP_REQ.to_string(),
+            crate::forward::CAP_PROOF.to_string(),
+        ]);
         mesh.set_app(Arc::new(Forwarded(spaces.clone())));
         let web_dir = cfg
             .web
@@ -186,6 +193,7 @@ impl Node {
             leased: Mutex::new(BTreeSet::new()),
             leases: Mutex::new(Vec::new()),
             retire: Mutex::new(BTreeMap::new()),
+            leave: Mutex::new(BTreeMap::new()),
             referee: Mutex::new(referee),
             elector: elector_config(cfg),
             stopped: stopped.clone(),
@@ -254,6 +262,17 @@ impl Node {
                     find(&referee, &inner.mesh, id).await
                 })
             }));
+            // The leader of a space that this node does not hold, from its
+            // lease record.
+            let weak = Arc::downgrade(&inner);
+            spaces.on_observe(Arc::new(move |space| {
+                let weak = weak.clone();
+                Box::pin(async move {
+                    let inner = weak.upgrade()?;
+                    let referee = inner.referee.lock().expect("lock").clone();
+                    observe_leader(&referee, &space).await
+                })
+            }));
         }
         phases.mark("node record");
         // Every member serves the deployment space.
@@ -297,8 +316,10 @@ impl Node {
                 }),
             ));
         }
-        // Take part in the lease of each personal space that the certificate
-        // allows: at once when a request wants one, and from the people list.
+        // Take part in the lease of each personal space that this node may
+        // hold (the certificate allows it, and its person opted this node
+        // in): at once when a request wants one, and from the people list.
+        // Leave the ones that it may no longer hold.
         {
             let (tx, mut wanted) = tokio::sync::mpsc::unbounded_channel();
             spaces.on_want(tx);
@@ -308,16 +329,16 @@ impl Node {
                 loop {
                     tokio::select! {
                         Some(space) = wanted.recv() => {
+                            if inner.spaces.may_hold(&space) == Some(false) {
+                                continue;
+                            }
                             if let Err(e) = inner.lease(space.clone()).await {
                                 eprintln!("{space}: lease failed: {e}");
                             }
                         }
                         _ = timer.tick() => {
-                            let Ok(people) = inner.spaces.list::<Person>(DEPLOYMENT, None).await else { continue };
-                            for p in people {
-                                if inner.mesh.allows(&p.space) {
-                                    let _ = inner.lease(p.space).await;
-                                }
+                            if let Err(e) = inner.sync_people().await {
+                                eprintln!("the personal spaces: {e}");
                             }
                         }
                         _ = stopped.changed() => return,
@@ -453,6 +474,13 @@ impl Node {
     pub async fn restart_requested(&self) {
         let mut rx = self.inner.app.updater.restart_requested();
         let _ = rx.wait_for(|r| r.is_some()).await;
+    }
+
+    /// Takes part in the lease of each personal space that this node may
+    /// hold now, and leaves the others, at once (the node does it every few
+    /// seconds too). For tests and after a change of an opt-in.
+    pub async fn sync_people(&self) -> Result<(), Error> {
+        self.inner.sync_people().await
     }
 
     /// The address of the web app and the API.
@@ -850,6 +878,62 @@ pub(crate) fn elector_config(cfg: &NodeConfig) -> ElectorConfig {
 }
 
 impl Inner {
+    /// For each person: whether this node may hold their personal space (the
+    /// certificate allows it, and the person opted this node in); joins the
+    /// lease of those, and leaves the others.
+    ///
+    /// The upgrade from before the opt-in: a person with no list yet keeps
+    /// their space where it is. The node that leads it records itself as
+    /// the opted-in node, once; until then any node that the certificate
+    /// allows may hold it, as before.
+    async fn sync_people(self: &Arc<Self>) -> Result<(), Error> {
+        let people = self.spaces.list::<Person>(DEPLOYMENT, None).await?;
+        let me = self.mesh.id().to_string();
+        for p in people {
+            let allowed = self.mesh.allows(&p.space);
+            let may = allowed && p.opted_in(&me);
+            if p.space_nodes.is_none() && allowed && self.spaces.leads(&p.space) {
+                self.spaces
+                    .patch::<Person>(
+                        DEPLOYMENT,
+                        &p.id,
+                        serde_json::json!({ "space_nodes": [me] }),
+                    )
+                    .await?;
+                println!(
+                    "space {}: recorded this node as opted in (upgrade)",
+                    p.space
+                );
+            }
+            self.spaces.set_personal(&p.space, may);
+            if may {
+                if let Err(e) = self.lease(p.space.clone()).await {
+                    eprintln!("{}: lease failed: {e}", p.space);
+                }
+            } else {
+                self.leave(&p.space).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Leaves the lease of `space`, if this node takes part in it: ships the
+    /// last writes, releases the lease if it leads, and stops serving the
+    /// space here.
+    async fn leave(&self, space: &str) {
+        let tx = self.leave.lock().expect("lock").remove(space);
+        let Some(tx) = tx else {
+            return;
+        };
+        let (done, wait) = oneshot::channel();
+        if tx.send(done).is_ok() {
+            let _ = wait.await;
+        }
+        self.retire.lock().expect("lock").remove(space);
+        self.leased.lock().expect("lock").remove(space);
+        self.spaces.forget(space);
+    }
+
     /// Joins the lease of `space`, once. The first turn runs before this
     /// returns.
     async fn lease(self: &Arc<Self>, space: String) -> Result<(), Error> {
@@ -872,6 +956,11 @@ impl Inner {
             .lock()
             .expect("lock")
             .insert(space.clone(), retire_tx);
+        let (leave_tx, mut leave) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
+        self.leave
+            .lock()
+            .expect("lock")
+            .insert(space.clone(), leave_tx);
         let mut told = elector.moved_to().is_some();
         if let Some(to) = elector.moved_to() {
             eprintln!("{space}: {}", moved_note(to));
@@ -912,6 +1001,20 @@ impl Inner {
                         // The store moved: end this lease for good. The
                         // move has shipped everything already.
                         let _ = reply.send(elector.retire(&to).await.map_err(|e| e.to_string()));
+                        return;
+                    }
+                    Some(done) = leave.recv() => {
+                        // This node may no longer hold the space: ship the
+                        // last writes and give the lease up, so a node that
+                        // may hold it takes it.
+                        if spaces.leads(&space) {
+                            spaces.ship_all(false).await;
+                        }
+                        spaces.forget(&space);
+                        if let Err(e) = elector.release().await {
+                            eprintln!("{space}: release failed: {e}");
+                        }
+                        let _ = done.send(());
                         return;
                     }
                     _ = stopped.changed() => {
@@ -1235,6 +1338,14 @@ async fn lease_keys(referee: &Bucket) -> Result<Vec<(String, LeaseRecord)>, Stri
         }
     }
     Ok(out)
+}
+
+/// The leader of `space` by its lease record: its holder, unless the lease
+/// was released or moved. For a node that does not take part in the lease.
+async fn observe_leader(referee: &Bucket, space: &str) -> Option<String> {
+    let (raw, _) = referee.get(&format!("spaces/{space}/lease")).await.ok()??;
+    let rec: LeaseRecord = serde_json::from_slice(&raw).ok()?;
+    (!rec.released && rec.moved.is_none()).then_some(rec.holder)
 }
 
 /// Marks a lease record moved, if it is not yet, with a conditional write.

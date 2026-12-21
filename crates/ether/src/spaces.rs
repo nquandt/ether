@@ -93,6 +93,30 @@ pub struct Spaces {
     shipped: watch::Sender<u64>,
     /// Learns about a leader that is not a peer yet (auto-join).
     finder: std::sync::OnceLock<Finder>,
+    /// For each personal space that this node knows: whether it may hold it
+    /// (lead or follow), by its person's opt-in and the certificate. The
+    /// node keeps it current (see `Node::sync_people`).
+    personal: Mutex<HashMap<String, bool>>,
+    /// Reads the leader of a space that this node does not hold from its
+    /// lease record, without taking part in the lease.
+    observer: std::sync::OnceLock<Observer>,
+    /// The leaders that [`Spaces::observe`] read, and when.
+    observed: Mutex<HashMap<String, (String, Instant)>>,
+}
+
+/// Reads the leader of a space from its lease record: see
+/// [`Spaces::on_observe`].
+pub type Observer = Arc<
+    dyn Fn(String) -> std::pin::Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync,
+>;
+
+/// How long a leader read by [`Spaces::observe`] is used before it is read
+/// again.
+pub const OBSERVE_FOR: Duration = Duration::from_secs(2);
+
+/// Whether `space` is the personal space of a person (`me-…`).
+pub fn is_personal(space: &str) -> bool {
+    space.starts_with("me-")
 }
 
 /// Looks up a node that is not a peer yet, by its record in the referee,
@@ -118,7 +142,86 @@ impl Spaces {
             ship_wake: Notify::new(),
             shipped: watch::Sender::new(0),
             finder: std::sync::OnceLock::new(),
+            personal: Mutex::new(HashMap::new()),
+            observer: std::sync::OnceLock::new(),
+            observed: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// The node gives the reader of lease records.
+    pub fn on_observe(&self, f: Observer) {
+        let _ = self.observer.set(f);
+    }
+
+    /// Records whether this node may hold the personal space `space`.
+    pub fn set_personal(&self, space: &str, may: bool) {
+        self.personal
+            .lock()
+            .expect("lock")
+            .insert(space.to_string(), may);
+    }
+
+    /// Whether this node may hold `space` (lead or follow it): always for a
+    /// space that is not personal (the certificate is checked apart); for a
+    /// personal space, by its person's opt-in, or None if the node does not
+    /// know yet.
+    pub fn may_hold(&self, space: &str) -> Option<bool> {
+        if !is_personal(space) {
+            return Some(true);
+        }
+        self.personal.lock().expect("lock").get(space).copied()
+    }
+
+    /// The leader of `space`: as the lease shows it if this node takes part
+    /// in it, else read from its lease record (for a personal space that the
+    /// person did not opt this node in to). None if no node leads it now.
+    pub async fn leader_or_observed(&self, space: &str) -> Option<String> {
+        if self.roles.lock().expect("lock").contains_key(space) {
+            return self.leader_of(space);
+        }
+        self.observe(space).await
+    }
+
+    /// The leader of a space that this node does not take part in, from its
+    /// lease record; kept for [`OBSERVE_FOR`].
+    pub async fn observe(&self, space: &str) -> Option<String> {
+        if let Some((l, at)) = self.observed.lock().expect("lock").get(space)
+            && at.elapsed() < OBSERVE_FOR
+            && !self.forwarding.silent(l)
+        {
+            return Some(l.clone());
+        }
+        let f = self.observer.get()?.clone();
+        let leader = f(space.to_string()).await;
+        let mut seen = self.observed.lock().expect("lock");
+        match &leader {
+            Some(l) => {
+                seen.insert(space.to_string(), (l.clone(), Instant::now()));
+            }
+            None => {
+                seen.remove(space);
+            }
+        }
+        leader
+    }
+
+    /// Asks the node to look at `space` again: to join its lease if it may
+    /// hold it (see [`Spaces::on_want`]).
+    pub fn want(&self, space: &str) {
+        if let Some(tx) = self.want.get() {
+            let _ = tx.send(space.to_string());
+        }
+    }
+
+    /// Stops serving `space` here: this node left its lease.
+    pub(crate) fn forget(&self, space: &str) {
+        if self.led.lock().expect("lock").remove(space).is_some() {
+            self.shipped.send_modify(|n| *n += 1);
+        }
+        if self.roles.lock().expect("lock").remove(space).is_some() {
+            self.forwarding.role_changed();
+            println!("space {space}: left (this node does not hold it)");
+        }
     }
 
     /// The node gives the lookup of nodes that are not peers yet.
@@ -402,9 +505,9 @@ impl Spaces {
             return self.local(space, store, ask, gate).await;
         }
         let mut role = self.roles.lock().expect("lock").get(space).cloned();
-        if role.is_none() && self.mesh.allows(space) {
-            // A new space (a new person's own space): join its lease and wait
-            // for the first turn.
+        if role.is_none() && self.mesh.allows(space) && self.may_hold(space) != Some(false) {
+            // A new space (a new person's own space): join its lease if this
+            // node may hold it, and wait for the first turn.
             if let Some(tx) = self.want.get() {
                 let _ = tx.send(space.to_string());
                 for _ in 0..50 {
@@ -414,15 +517,37 @@ impl Spaces {
                         return self.local(space, store, ask, gate).await;
                     }
                     role = self.roles.lock().expect("lock").get(space).cloned();
-                    if matches!(role, Some(Role::Follower { leader: Some(_) })) {
+                    if matches!(role, Some(Role::Follower { leader: Some(_) }))
+                        || self.may_hold(space) == Some(false)
+                    {
                         break;
                     }
                 }
             }
         }
+        // A space that this node does not hold (a personal space whose
+        // person did not opt this node in): its leader, from the lease
+        // record, serves the request.
+        let observed;
+        let roles = if role.is_none() {
+            let Some(leader) = self.observe(space).await else {
+                return Err(SpaceError::Unavailable(format!(
+                    "no node holds space {space} now"
+                )));
+            };
+            observed = Mutex::new(BTreeMap::from([(
+                space.to_string(),
+                Role::Follower {
+                    leader: Some(leader),
+                },
+            )]));
+            &observed
+        } else {
+            &self.roles
+        };
         let route = route(
             space,
-            &self.roles,
+            roles,
             &self.forwarding,
             || self.leads(space),
             |leader| {
