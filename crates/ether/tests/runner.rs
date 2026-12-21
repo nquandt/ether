@@ -164,6 +164,7 @@ async fn a_run_over_the_runner_connection() {
             harness: Some("1.5.2".into()),
             image: None,
         },
+        ..Default::default()
     });
 
     // The work folder: a Git repository with one commit.
@@ -475,6 +476,7 @@ async fn a_run_over_the_runner_connection() {
         runner_token: "runner-e2e-runner-token-2".into(),
         gateway_token: None,
         pins: Pins::default(),
+        ..Default::default()
     });
     let f = recv(&mut ws).await.expect("refused");
     assert_eq!(f["type"], "refused");

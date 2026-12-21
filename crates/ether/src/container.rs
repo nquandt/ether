@@ -86,7 +86,8 @@ pub fn data_dir(env: &impl Env) -> Option<PathBuf> {
 /// | `ETHER_ACA_CLIENT_ID` | `ETHER_AZURE_CLIENT_ID`, else the system identity |
 /// | `ETHER_ACA_VNET_CONNECTION` | none: the group's VNet connection for each sandbox |
 /// | `ETHER_ACA_IMAGE` | none: the sandbox image of runs (an OCI image with `ether-runner`, pinned by digest) |
-/// | `ETHER_ACA_NODE_URL` | none: `http://<address>:<port>` of the sandbox listener as a sandbox reaches it |
+/// | `ETHER_ACA_NODE_URL` | none: the gateway's stable name as a sandbox reaches it: `https://<gateway app FQDN>` (or `http://<address>:<port>`) |
+/// | `ETHER_ROLES` | `control,gateway`: `control` (web and API), `gateway` (owns runs), or both |
 /// | `ETHER_ENTRA_*` | none: enterprise sign-in with Microsoft Entra ID (see [`crate::entra_sign_in::EntraConfig::from_env`]) |
 ///
 /// With an ACA group the node's sandbox kind is `aca`: its runs go to the
@@ -142,6 +143,9 @@ pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
     cfg.web = get(env, "ETHER_WEB").map(PathBuf::from);
     cfg.aca = aca_from_env(env)?;
     cfg.entra = crate::entra_sign_in::EntraConfig::from_env(env)?;
+    if let Some(r) = get(env, "ETHER_ROLES") {
+        cfg.roles = crate::config::Roles::parse(&r).map_err(|e| format!("ETHER_ROLES: {e}"))?;
+    }
     if cfg.aca.is_some() {
         cfg.sandbox = crate::harness::SandboxKind::Aca;
     }
@@ -574,6 +578,30 @@ mod tests {
         assert_eq!(runs.image, image);
         assert_eq!((runs.host.as_str(), runs.port), ("10.0.0.9", 4748));
         assert_eq!(runs.runner_url(), "ws://10.0.0.9:4748/runner");
+        // The gateway app's FQDN over HTTPS (two apps, design section 14).
+        let c = config_from_env(&env_of(&[
+            ("ETHER_REFEREE", REFEREE),
+            ("ETHER_ACA_GROUP", GROUP),
+            ("ETHER_ACA_REGION", "centralus"),
+            ("ETHER_ACA_VNET_CONNECTION", "default"),
+            ("ETHER_ACA_IMAGE", image.as_str()),
+            (
+                "ETHER_ACA_NODE_URL",
+                "https://ether-gateway.example.internal",
+            ),
+            ("ETHER_ROLES", "gateway"),
+        ]))
+        .unwrap();
+        assert_eq!(c.roles, crate::config::Roles::GATEWAY);
+        let runs = c.aca.unwrap().runs().unwrap();
+        assert_eq!(
+            (runs.host.as_str(), runs.port, runs.tls),
+            ("ether-gateway.example.internal", 443, true)
+        );
+        assert_eq!(
+            runs.runner_url(),
+            "wss://ether-gateway.example.internal/runner"
+        );
 
         // A region instead of the endpoint; the group's own client ID wins.
         let c = config_from_env(&env_of(&[
@@ -638,7 +666,7 @@ mod tests {
         for (var, value) in [
             ("ETHER_ACA_IMAGE", "ether-sandbox"),
             ("ETHER_ACA_IMAGE", "ghcr.io/o/ether-sandbox@sha256:12"),
-            ("ETHER_ACA_NODE_URL", "https://10.0.0.9:4748"),
+            ("ETHER_ACA_NODE_URL", "ftp://10.0.0.9:4748"),
             ("ETHER_ACA_NODE_URL", "http://10.0.0.9"),
             ("ETHER_ACA_NODE_URL", "http://10.0.0.9:4748/runner"),
         ] {

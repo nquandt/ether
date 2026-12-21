@@ -772,6 +772,18 @@ pub struct Run {
     /// node.
     #[serde(default)]
     pub parked: bool,
+    /// The name of the run's current sandbox, when it runs through the
+    /// runner. A gateway that takes the run while this sandbox still runs
+    /// adopts it (design/remote-runner.md, section 14). Internal: not in the
+    /// API.
+    #[serde(default)]
+    #[schema(ignore)]
+    pub runner_sandbox: String,
+    /// The highest runner sequence that the run's commits hold: the node
+    /// acks the runner only up to it, and a new owner starts from it.
+    #[serde(default)]
+    #[schema(ignore)]
+    pub runner_ack: u64,
 }
 obj!(Run, "run", opt_parent: project, sort: started);
 

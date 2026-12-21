@@ -819,7 +819,7 @@ Status: built (2026-12-21). A run must live through a gateway restart, and the c
 - **Control** serves the web app and the API. It keeps no run state: it reads the space store and writes run commands (a message, an answer, Stop) into the run record.
 - **Gateway** owns runs. It takes the run lease and serves `/runner`, `/gw` and `/git`: the credentials, the repository and branch rules, and the `gwcall` and `gitcall` audit.
 - **Both** is the default, so a computer or a single-node deploy works as before.
-- A control-only node takes no run and answers 404 on the sandbox routes. A gateway-only node serves no web app or API on its HTTP listener (the issuer documents stay).
+- A control-only node takes no run and answers 404 on the sandbox routes. A gateway-only node serves no web app or API on its HTTP listener (the issuer documents and `/api/v1/version`, the health probe, stay).
 
 **The owner rule.** The owner of a run is the gateway node on the same machine as the run's sandbox group. For ACA, the gateway app owns the runs of the ACA group. Only gateway nodes place runs (`RunTake`), so the lease is always on a gateway node that serves the run's group.
 

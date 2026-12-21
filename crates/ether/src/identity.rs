@@ -78,13 +78,19 @@ pub fn label(acts_as: &ActsAs) -> String {
 /// The Git host connection of the identity that `sandbox` acts as, its
 /// token (cached until five minutes before it expires), and the adapter.
 /// The one lookup for every call that leaves for a host on a sandbox's
-/// behalf: the Git route and the egress layer ([`crate::egress_gw`]).
+/// behalf: the Git route and the egress layer ([`crate::egress_gw`]). Only
+/// a node with the gateway role hands out a sandbox's credential.
 pub async fn token_for_sandbox(
     app: &App,
     sandbox: &str,
     host: GitHost,
     repo: Option<&str>,
 ) -> Res<(GitConn, String, Host)> {
+    if !app.roles.gateway {
+        return Err(refused(
+            "this node has no gateway role: it serves no sandbox",
+        ));
+    }
     let acts_as = acting(app, sandbox).await?;
     crate::runner::git_conn(app, host, &acts_as, repo).await
 }

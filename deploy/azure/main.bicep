@@ -1,6 +1,7 @@
-// Ether on Azure Container Apps: one server node in a VNet, its bucket in
-// Blob storage (managed identity, no keys), its node key in Key Vault (RBAC),
-// logs in Log Analytics. See docs/deploy-azure.md.
+// Ether on Azure Container Apps in a VNet: the web app (one server node), and
+// with runs on the ACA sandbox group a second app, the gateway, that owns the
+// runs; their bucket in Blob storage (managed identity, no keys), their node
+// keys in Key Vault (RBAC), logs in Log Analytics. See docs/deploy-azure.md.
 //
 // Deploy into an existing resource group:
 //   az deployment group create -g <resource-group> -f deploy/azure/main.bicep \
@@ -33,9 +34,6 @@ param ingressAllowedCidrs array = []
 
 @description('An internal-only environment: the web app is reachable only inside the VNet (put a tunnel or a proxy in front). [docs]')
 param internalEnvironment bool = false
-
-@description('Open the sandbox listener (ETHER_GATEWAY_HTTP) on a second TCP port of the app, for runs on the ACA sandbox group. Only useful with internalEnvironment=true: then the port is published at the environment\'s internal load balancer, for the VNet only, and the runner in a sandbox reaches it through the group\'s VNet connection. See docs/deploy-azure.md.')
-param sandboxListener bool = false
 
 @description('Spaces that this node takes part in the lease of.')
 param spaces string = 'default'
@@ -73,7 +71,7 @@ param vaultAdminPrincipalId string = ''
 @allowed(['User', 'Group', 'ServicePrincipal'])
 param vaultAdminPrincipalType string = 'User'
 
-@description('OPTIONAL: the ACA sandbox group for runs. The server gets it as its node setting aca (ETHER_ACA_*). Runs use it when internalEnvironment and sandboxListener are true too (the runner\'s route to the node). See modules/sandbox-group.bicep.')
+@description('OPTIONAL: the ACA sandbox group for runs. With internalEnvironment=true too, a second app, the gateway, owns the runs and gets the group as its node setting aca (ETHER_ACA_*); runs need sandboxImage as well. See modules/sandbox-group.bicep.')
 param deploySandboxGroup bool = false
 
 @description('The sandbox image of runs on the sandbox group, pinned by digest: ghcr.io/<owner>/ether-sandbox@sha256:<digest> (the node makes a disk image of the group from it), or disk:<id> / public:<name>. It holds ether-runner and Node.')
@@ -128,6 +126,7 @@ var roleKeyVaultSecretsOfficer = 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
 
 var suffix = uniqueString(resourceGroup().id, namePrefix)
 var appName = '${namePrefix}-server'
+var gatewayName = '${namePrefix}-gateway'
 var webPort = 4747
 var sandboxPort = 4748
 
@@ -320,22 +319,19 @@ var baseEnv = [
 var adoEnv = empty(adoOrgUrl) ? [] : [
   { name: 'ETHER_ADO_ORG', value: adoOrgUrl }
 ]
-var listenerEnv = sandboxListener ? [{ name: 'ETHER_GATEWAY_HTTP', value: '0.0.0.0:${sandboxPort}' }] : []
-// Runs on the sandbox group need the group, the image and the runner's route
-// to the node: the listener at the internal load balancer (VNet only).
-// The sandbox subnet reaches the listener at the internal load balancer.
-var sandboxReach = deploySandboxGroup && sandboxListener && internalEnvironment
-var acaRuns = sandboxReach && !empty(sandboxImage)
-// The ingress allowlist covers the additional TCP port too: with an allowlist,
-// a sandbox's connection to the listener is closed unless the sandbox subnet
-// is on it [verified 2026-12-21: 403 "RBAC: access denied" on the web port and
-// a closed connection on the listener port from a sandbox, before the rule].
-// The subnet is private to the VNet; the web app still asks for a sign-in.
+// Runs on the sandbox group go to a second app, the gateway (ETHER_ROLES
+// gateway): it owns the runs, and the runner in a sandbox dials its FQDN
+// over HTTPS. The web app is then control only: the web app and the API, no
+// runs (design/remote-runner.md, section 14). The gateway's ingress is for
+// the VNet only, so the environment is internal.
+var twoApps = deploySandboxGroup && internalEnvironment
+var acaRuns = twoApps && !empty(sandboxImage)
+var gatewayFqdn = '${gatewayName}.${env.properties.defaultDomain}'
 var allowedRules = [for (cidr, i) in ingressAllowedCidrs: { name: 'allow-${i}', action: 'Allow', ipAddressRange: cidr }]
-var ingressRules = concat(
-  allowedRules,
-  sandboxReach && !empty(ingressAllowedCidrs) ? [{ name: 'allow-sandboxes', action: 'Allow', ipAddressRange: sandboxSubnetPrefix }] : []
-)
+// The gateway's ingress takes the sandbox subnet only [verified 2026-12-21
+// on the web app's ingress: with an allowlist, a sandbox's call is refused
+// until its subnet is on it].
+var gatewayRules = [{ name: 'allow-sandboxes', action: 'Allow', ipAddressRange: sandboxSubnetPrefix }]
 // Entra sign-in (ETHER_ENTRA_*): the deployment's identity
 // (ETHER_AZURE_CLIENT_ID, the shared user-assigned identity of every node) is
 // the subject of the federated credential, or reads the client secret from
@@ -351,10 +347,24 @@ var entraEnv = empty(entraClientId) ? [] : concat([
 ], entraCredential == 'key_vault_secret' ? [{ name: 'ETHER_ENTRA_SECRET_NAME', value: entraSecretName }] : [],
   empty(entraTokenKeySecretName) ? [] : [{ name: 'ETHER_ENTRA_TOKEN_KEY_SECRET', value: entraTokenKeySecretName }],
   empty(agentIdBlueprint) ? [] : [{ name: 'ETHER_AGENT_ID_BLUEPRINT', value: agentIdBlueprint }])
-var slotsEnv = [{ name: 'ETHER_SLOTS', value: acaRuns ? string(sandboxSlots) : '0' }]
+var webRoles = [{ name: 'ETHER_ROLES', value: twoApps ? 'control' : 'control,gateway' }]
+var gatewayEnv = [
+  { name: 'ETHER_ROLES', value: 'gateway' }
+  { name: 'ETHER_GATEWAY_HTTP', value: '0.0.0.0:${sandboxPort}' }
+  { name: 'ETHER_SLOTS', value: acaRuns ? string(sandboxSlots) : '0' }
+  // A node of its own: its own key and membership in the same vault.
+  { name: 'ETHER_KEYVAULT_NODE_KEY', value: 'ether-gateway-node-key' }
+  { name: 'ETHER_KEYVAULT_MEMBERSHIP', value: 'ether-gateway-membership' }
+]
+// The runner's stable name, and the target of the egress layer's Rewrite
+// rules (one per ruled Git host; see docs/deploy-azure.md, "The egress layer
+// on ACA"). Both are the gateway's FQDN: an HTTPS rule each in a deny
+// policy, and no TCP transport rule (with one, the platform drops the HTTP
+// rules [seen live, 2026-12-21]).
 var acaRunEnv = acaRuns ? [
   { name: 'ETHER_ACA_IMAGE', value: sandboxImage }
-  { name: 'ETHER_ACA_NODE_URL', value: 'http://${env.properties.staticIp}:${sandboxPort}' }
+  { name: 'ETHER_ACA_NODE_URL', value: 'https://${gatewayFqdn}' }
+  { name: 'ETHER_ACA_EGRESS_GATEWAY', value: gatewayFqdn }
 ] : []
 // The node setting `aca`: the sandbox group, its data-plane endpoint, the
 // node identity that has the data-plane role on it, and its VNet connection.
@@ -390,29 +400,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
         targetPort: webPort
         transport: 'http'
         allowInsecure: false
-        ipSecurityRestrictions: ingressRules
-        // The sandbox listener as an additional TCP port (docs/deploy-azure.md,
-        // "The sandbox listener").
-        // - [verified 2026-12-21] exposedPort 80 on an HTTP ingress: the
-        //   revision is never provisioned. [docs] exposedPort may not be 80
-        //   or 443.
-        // - [docs] external=false is reachable only from apps in the same
-        //   environment, not from another subnet: so a sandbox group cannot
-        //   reach it. external=true in an internal environment publishes it
-        //   at the internal load balancer, for the VNet only; in an external
-        //   environment it would be public, so it stays false there.
-        // - [verified 2026-12-21] a sandbox of the group, through its VNet
-        //   connection, reaches the internal load balancer on this port
-        //   (the node answers /runner), once the sandbox subnet is on the
-        //   ingress allowlist (ingressRules) and the sandbox's egress has a
-        //   TCP transport rule to this address and port.
-        additionalPortMappings: sandboxListener ? [
-          {
-            external: internalEnvironment
-            targetPort: sandboxPort
-            exposedPort: sandboxPort
-          }
-        ] : []
+        ipSecurityRestrictions: allowedRules
       }
     }
     template: {
@@ -424,7 +412,9 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
             cpu: json(cpu)
             memory: memory
           }
-          env: concat(baseEnv, adoEnv, slotsEnv, listenerEnv, acaEnv, acaRunEnv, entraEnv)
+          // The web app runs no runs when the gateway app does; with no
+          // gateway app it has both roles and 0 slots (no runs).
+          env: concat(baseEnv, adoEnv, webRoles, [{ name: 'ETHER_SLOTS', value: '0' }], entraEnv)
           probes: [
             // The start reads Key Vault and restores the spaces from the
             // bucket: up to 5 minutes.
@@ -445,6 +435,82 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
     bucketRole
     vaultReader
   ]
+}
+
+// ---- Optional: the gateway app, which owns the runs ----
+
+// The second app of the split: ETHER_ROLES gateway, the same image and
+// identity, its own node key. Its HTTP ingress targets the sandbox listener
+// (4748) on its own FQDN; in the internal environment that is the VNet only
+// [docs], and its IP rules take only the sandbox subnet. A sandbox finds the
+// FQDN by the private DNS zone (below). The web app reaches it over the mesh,
+// not over this ingress.
+resource gateway 'Microsoft.App/containerApps@2024-03-01' = if (twoApps) {
+  name: gatewayName
+  location: location
+  tags: tags
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: { '${nodeId.id}': {} }
+  }
+  properties: {
+    environmentId: env.id
+    workloadProfileName: 'Consumption'
+    configuration: {
+      activeRevisionsMode: 'Single'
+      ingress: {
+        // In an internal environment "external" means: the whole VNet.
+        external: true
+        targetPort: sandboxPort
+        transport: 'http'
+        allowInsecure: false
+        ipSecurityRestrictions: gatewayRules
+      }
+    }
+    template: {
+      containers: [
+        {
+          name: 'ether'
+          image: serverImage
+          resources: {
+            cpu: json(cpu)
+            memory: memory
+          }
+          env: concat(baseEnv, adoEnv, gatewayEnv, acaEnv, acaRunEnv, entraEnv)
+          // A gateway-only node's web port answers the version (and the
+          // issuer's discovery), nothing else.
+          probes: [
+            union(probe, { type: 'Startup', periodSeconds: 5, failureThreshold: 60, timeoutSeconds: 3 })
+            union(probe, { type: 'Readiness', periodSeconds: 10, failureThreshold: 3, timeoutSeconds: 3 })
+            union(probe, { type: 'Liveness', periodSeconds: 30, failureThreshold: 3, timeoutSeconds: 5 })
+          ]
+        }
+      ]
+      // One replica: one copy holds the node key. On a new revision the old
+      // copy drains (the runner gets `moved`) and the new one adopts the live
+      // sandboxes.
+      scale: {
+        minReplicas: 1
+        maxReplicas: 1
+      }
+    }
+  }
+  dependsOn: [
+    bucketRole
+    vaultReader
+  ]
+}
+
+// The environment's default domain in the VNet's DNS: `*` and `@` to the
+// internal load balancer, so a sandbox resolves the gateway's FQDN.
+module dns 'modules/private-dns.bicep' = if (twoApps) {
+  name: 'private-dns'
+  params: {
+    zoneName: env.properties.defaultDomain
+    staticIp: env.properties.staticIp
+    vnetId: vnet.id
+    tags: tags
+  }
 }
 
 // ---- Optional: the ACA sandbox group for runs ----
@@ -478,4 +544,6 @@ output keyVaultUrl string = vault.properties.vaultUri
 output storageAccountName string = storage.name
 output storeLocation string = location_
 output sandboxGroupEndpoint string = deploySandboxGroup ? sandboxes!.outputs.managementEndpoint : ''
-output sandboxListenerUrl string = sandboxReach ? 'http://${env.properties.staticIp}:${sandboxPort}' : ''
+output gatewayName string = twoApps ? gatewayName : ''
+output gatewayUrl string = twoApps ? 'https://${gateway!.properties.configuration.ingress.fqdn}' : ''
+output runnerUrl string = acaRuns ? 'https://${gatewayFqdn}' : ''

@@ -165,6 +165,63 @@ pub struct NodeConfig {
     /// code). See [`crate::entra_sign_in`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entra: Option<crate::entra_sign_in::EntraConfig>,
+    /// What this node does: `control` (the web app and the API), `gateway`
+    /// (owns runs: the run leases, `/runner`, `/gw`, `/git`), or both (the
+    /// default). See docs/design/remote-runner.md, section 14.
+    #[serde(default, skip_serializing_if = "Roles::is_both")]
+    pub roles: Roles,
+}
+
+/// The roles of a node. A node with neither is refused at start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Roles {
+    pub control: bool,
+    pub gateway: bool,
+}
+
+impl Default for Roles {
+    fn default() -> Self {
+        Roles::BOTH
+    }
+}
+
+impl Roles {
+    pub const BOTH: Roles = Roles {
+        control: true,
+        gateway: true,
+    };
+    pub const CONTROL: Roles = Roles {
+        control: true,
+        gateway: false,
+    };
+    pub const GATEWAY: Roles = Roles {
+        control: false,
+        gateway: true,
+    };
+
+    pub fn is_both(&self) -> bool {
+        *self == Roles::BOTH
+    }
+
+    /// `control`, `gateway` or `control,gateway` (any order, spaces
+    /// allowed).
+    pub fn parse(s: &str) -> Result<Roles, String> {
+        let mut r = Roles {
+            control: false,
+            gateway: false,
+        };
+        for p in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            match p {
+                "control" => r.control = true,
+                "gateway" => r.gateway = true,
+                _ => return Err(format!("unknown role {p:?}: use control, gateway or both")),
+            }
+        }
+        if !r.control && !r.gateway {
+            return Err("a node needs the control role, the gateway role or both".into());
+        }
+        Ok(r)
+    }
 }
 
 /// The limits of one run on the model gateway. A run over a limit gets an
@@ -460,6 +517,7 @@ impl NodeConfig {
             sandbox_idle_ms: default_sandbox_idle_ms(),
             aca: None,
             entra: None,
+            roles: Roles::BOTH,
         }
     }
 

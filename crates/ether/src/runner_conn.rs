@@ -7,9 +7,18 @@
 //!   one sandbox, and the run's gateway token. The gateway token is then
 //!   bound to the connection: it works only for model calls that arrive on
 //!   it ([`crate::gateway::bind_conn`]).
-//! - **Refusals.** A wrong runner token gets 401 at the upgrade. A hello
-//!   with no common protocol version, another run or epoch than the token's,
-//!   or an epoch older than the run's newest one gets `refused` and a close.
+//! - **Refusals.** A forged, expired or unknown runner token gets 401 at the
+//!   upgrade. A hello with no common protocol version, another run than the
+//!   token's, an epoch outside the sandbox's (from its create to the lease's
+//!   now), or a slot older than the run's newest epoch gets `refused` and a
+//!   close.
+//! - **No slot here.** A signed token ([`crate::runner_token`]) whose
+//!   sandbox has no slot on this node is looked up in the store: a run that
+//!   is not running, or that has another current sandbox, is refused
+//!   (`fenced`); a run that another live node holds gets `moved` (dial
+//!   again later); a free or expired lease (or this node's own) wakes the
+//!   run placement, which adopts the sandbox, and the connection goes on
+//!   once its slot is there (design/remote-runner.md, section 14).
 //! - **Supersede.** A second connection with the same token, run and epoch
 //!   replaces the first: the old one gets `superseded` and is closed. So a
 //!   runner that reconnects always wins over its own dead socket, and a
@@ -50,8 +59,9 @@ use tokio::sync::{mpsc, watch};
 use crate::app::App;
 use crate::gateway::{self, Caller};
 use crate::runner_protocol::{
-    Checkpoint, DOWN_TYPES, Down, Hello, Parsed, RefuseCode, Up, VERSION, parse_up,
+    Checkpoint, DOWN_TYPES, Down, Hello, Parsed, RefuseCode, Up, VERSIONS, parse_up,
 };
+use crate::types::{Run, RunState};
 
 /// The largest frame the node takes: a stage with a big session.
 pub const MAX_FRAME: usize = 80 << 20;
@@ -59,6 +69,12 @@ pub const MAX_FRAME: usize = 80 << 20;
 const HELLO_WAIT: Duration = Duration::from_secs(15);
 /// The largest part of a model answer in one frame.
 const BODY_PART: usize = 256 << 10;
+/// The longest wait that `moved` asks of a runner while another node holds
+/// the run.
+const MOVED_MAX_MS: u64 = 5_000;
+/// The wait that `moved` asks when this node could not adopt the sandbox in
+/// time.
+const MOVED_RETRY_MS: u64 = 1_000;
 
 /// What a run expects of the runner in its sandbox.
 #[derive(Clone, Debug, Default)]
@@ -73,6 +89,35 @@ pub struct Expect {
     /// The versions the node pins; an older runner is updated at a safe
     /// point ([`RunnerConn::outdated`]).
     pub pins: Pins,
+    /// The node that holds the slot; empty for any node in this process.
+    pub node: String,
+    /// The sandbox, for a signed runner token: the slot is found by it, and
+    /// any node can check the token. None for a plain token (found by the
+    /// token itself).
+    pub sandbox: Option<String>,
+    /// The lease epoch that created the sandbox; 0 for `epoch`. A hello may
+    /// name any epoch from it to `epoch`: a reattached runner knows the
+    /// epoch of its last welcome.
+    pub since: u64,
+    /// What the run has committed already (the store's `runner_ack`): the
+    /// runner replays only what comes after.
+    pub acked: u64,
+}
+
+impl Expect {
+    fn key(&self) -> String {
+        match &self.sandbox {
+            Some(s) => format!("sandbox:{s}"),
+            None => format!("token:{}", self.runner_token),
+        }
+    }
+
+    fn since(&self) -> u64 {
+        match self.since {
+            0 => self.epoch,
+            s => s.min(self.epoch),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -127,6 +172,8 @@ struct Inner {
     pending: Vec<String>,
     replayed: u64,
     hello: Option<Hello>,
+    /// The protocol version of the current (or last) connection.
+    version: u64,
     /// The request bodies of the Git calls in flight on this connection.
     git: HashMap<String, mpsc::UnboundedSender<Result<Vec<u8>, std::io::Error>>>,
 }
@@ -138,8 +185,10 @@ struct Slot {
     inner: Mutex<Inner>,
 }
 
-/// The slots by runner token.
+/// The slots by sandbox (signed tokens) or by runner token (plain ones).
 static SLOTS: LazyLock<Mutex<HashMap<String, Arc<Slot>>>> = LazyLock::new(Default::default);
+/// Woken at each new slot.
+static REGISTERED: LazyLock<tokio::sync::Notify> = LazyLock::new(Default::default);
 /// The newest epoch of each run that has a slot.
 static EPOCHS: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -153,7 +202,11 @@ pub fn expect(e: Expect) -> RunnerConn {
         id,
         expect: e.clone(),
         to_run: tx,
-        inner: Mutex::new(Inner::default()),
+        inner: Mutex::new(Inner {
+            delivered: e.acked,
+            acked: e.acked,
+            ..Default::default()
+        }),
     });
     {
         let mut epochs = EPOCHS.lock().expect("lock");
@@ -162,7 +215,7 @@ pub fn expect(e: Expect) -> RunnerConn {
     }
     let older: Vec<Arc<Slot>> = {
         let mut slots = SLOTS.lock().expect("lock");
-        slots.insert(e.runner_token.clone(), slot.clone());
+        slots.insert(e.key(), slot.clone());
         slots
             .values()
             .filter(|s| s.expect.run == e.run && s.expect.epoch < e.epoch)
@@ -182,6 +235,7 @@ pub fn expect(e: Expect) -> RunnerConn {
     if let Some(t) = &e.gateway_token {
         gateway::bind_conn(t, id);
     }
+    REGISTERED.notify_waiters();
     RunnerConn { slot, rx }
 }
 
@@ -274,6 +328,20 @@ impl RunnerConn {
         }
     }
 
+    /// Asks the runner to dial the stable name again after `after_ms`: its
+    /// run moves to another gateway node. A runner of protocol 1 has no
+    /// `moved`; its connection only closes, and it reconnects as after a
+    /// break. Then the handle is dropped.
+    pub fn moved(self, after_ms: u64) {
+        let mut inner = self.slot.inner.lock().expect("lock");
+        if let Some(live) = inner.conn.take() {
+            if inner.version >= 2 {
+                let _ = live.tx.send(Out::Frame(frame(&Down::Moved { after_ms })));
+            }
+            let _ = live.tx.send(Out::Close);
+        }
+    }
+
     /// Unregisters the runner and closes its connection.
     pub fn stop(self) {}
 }
@@ -281,11 +349,9 @@ impl RunnerConn {
 impl Drop for RunnerConn {
     fn drop(&mut self) {
         let mut slots = SLOTS.lock().expect("lock");
-        if slots
-            .get(&self.slot.expect.runner_token)
-            .is_some_and(|s| s.id == self.slot.id)
-        {
-            slots.remove(&self.slot.expect.runner_token);
+        let key = self.slot.expect.key();
+        if slots.get(&key).is_some_and(|s| s.id == self.slot.id) {
+            slots.remove(&key);
         }
         drop(slots);
         let mut inner = self.slot.inner.lock().expect("lock");
@@ -307,19 +373,114 @@ fn bearer(h: &HeaderMap) -> Option<&str> {
         .map(str::trim)
 }
 
+/// The slot under `key` that node `node` may serve.
+fn find(key: &str, node: &str) -> Option<Arc<Slot>> {
+    SLOTS
+        .lock()
+        .expect("lock")
+        .get(key)
+        .filter(|s| s.expect.node.is_empty() || s.expect.node == node)
+        .cloned()
+}
+
+/// Who a connection is for, from its runner token.
+enum For {
+    Slot(Arc<Slot>),
+    /// A good signed token with no slot on this node (yet).
+    Claims(crate::runner_token::Claims),
+}
+
 /// `GET /runner` on the sandbox listener: the upgrade, with the runner token.
 pub async fn upgrade(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let slot = bearer(&headers).and_then(|t| SLOTS.lock().expect("lock").get(t).cloned());
-    let Some(slot) = slot else {
-        return (StatusCode::UNAUTHORIZED, "unknown runner token").into_response();
+    let Some(token) = bearer(&headers).map(String::from) else {
+        return (StatusCode::UNAUTHORIZED, "no runner token").into_response();
+    };
+    let target = if crate::runner_token::looks_signed(&token) {
+        match crate::runner_token::check(&app, &app.deployment_id, &token).await {
+            Ok(c) => match find(&format!("sandbox:{}", c.b), &app.node_id) {
+                Some(s) if s.expect.run == c.r => For::Slot(s),
+                Some(_) => {
+                    return (StatusCode::UNAUTHORIZED, "unknown runner token").into_response();
+                }
+                None => For::Claims(c),
+            },
+            // The key cannot be read now: the runner dials again.
+            Err(crate::runner_token::Bad::Unavailable) => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "the runner key cannot be read now",
+                )
+                    .into_response();
+            }
+            Err(e) => {
+                eprintln!("runner: a token refused: {e:?}");
+                return (StatusCode::UNAUTHORIZED, "unknown runner token").into_response();
+            }
+        }
+    } else {
+        match find(&format!("token:{token}"), &app.node_id) {
+            Some(s) => For::Slot(s),
+            None => return (StatusCode::UNAUTHORIZED, "unknown runner token").into_response(),
+        }
     };
     ws.max_message_size(MAX_FRAME)
         .max_frame_size(MAX_FRAME)
-        .on_upgrade(move |socket| serve(app, slot, socket))
+        .on_upgrade(move |socket| serve(app, target, socket))
+}
+
+/// What to do with a good token that has no slot here.
+enum NoSlot {
+    Refuse(RefuseCode, String),
+    /// Dial again after this many ms.
+    Moved(u64),
+}
+
+/// The slot for a good token with no slot on this node: look the run up in
+/// the store, and wait for the placement to adopt the sandbox if the run is
+/// free here.
+async fn adopt_slot(app: &App, c: &crate::runner_token::Claims) -> Result<Arc<Slot>, NoSlot> {
+    let key = format!("sandbox:{}", c.b);
+    let run = match app.spaces.get::<Run>(&c.s, &c.r).await {
+        Ok(Some(r)) => r,
+        Ok(None) => return Err(NoSlot::Refuse(RefuseCode::Run, "the run is gone".into())),
+        Err(_) => return Err(NoSlot::Moved(MOVED_RETRY_MS)),
+    };
+    if !matches!(run.state, RunState::Running | RunState::NeedsInput) {
+        return Err(NoSlot::Refuse(
+            RefuseCode::Fenced,
+            "the run is not running".into(),
+        ));
+    }
+    if run.runner_sandbox != c.b {
+        return Err(NoSlot::Refuse(
+            RefuseCode::Fenced,
+            "the run has another sandbox now".into(),
+        ));
+    }
+    let now = app.now();
+    if run.holder != app.node_id && run.lease_until >= now {
+        // Another live gateway node holds the run.
+        return Err(NoSlot::Moved((run.lease_until - now).min(MOVED_MAX_MS)));
+    }
+    // Free, expired, or this node's own: the placement adopts the sandbox.
+    app.wake_runs.notify_one();
+    let deadline = tokio::time::Instant::now() + HELLO_WAIT;
+    loop {
+        let registered = REGISTERED.notified();
+        tokio::pin!(registered);
+        registered.as_mut().enable();
+        if let Some(s) = find(&key, &app.node_id).filter(|s| s.expect.run == c.r) {
+            return Ok(s);
+        }
+        tokio::select! {
+            _ = registered => {}
+            _ = tokio::time::sleep_until(deadline) => return Err(NoSlot::Moved(MOVED_RETRY_MS)),
+        }
+    }
 }
 
 async fn refuse(socket: &mut WebSocket, code: RefuseCode, reason: String) {
@@ -330,24 +491,31 @@ async fn refuse(socket: &mut WebSocket, code: RefuseCode, reason: String) {
     let _ = socket.send(Message::Close(None)).await;
 }
 
-/// Checks a hello against the slot: `Err` with the refusal.
-fn admit(slot: &Slot, h: &Hello) -> Result<(), (RefuseCode, String)> {
-    if !h.versions.contains(&VERSION) {
+/// Checks a hello against the slot: the protocol version to speak, or
+/// `Err` with the refusal.
+fn admit(slot: &Slot, h: &Hello) -> Result<u64, (RefuseCode, String)> {
+    let Some(version) = VERSIONS
+        .iter()
+        .copied()
+        .filter(|v| h.versions.contains(v))
+        .max()
+    else {
         return Err((
             RefuseCode::Version,
             format!(
-                "the node speaks protocol version {VERSION}, the runner {:?}",
+                "the node speaks protocol versions {VERSIONS:?}, the runner {:?}",
                 h.versions
             ),
         ));
-    }
+    };
     let newest = EPOCHS
         .lock()
         .expect("lock")
         .get(&slot.expect.run)
         .copied()
         .unwrap_or(0);
-    if h.run == slot.expect.run && (h.epoch < newest || slot.expect.epoch < newest) {
+    let since = slot.expect.since();
+    if h.run == slot.expect.run && (h.epoch < since || slot.expect.epoch < newest) {
         return Err((
             RefuseCode::Fenced,
             format!(
@@ -356,16 +524,16 @@ fn admit(slot: &Slot, h: &Hello) -> Result<(), (RefuseCode, String)> {
             ),
         ));
     }
-    if h.run != slot.expect.run || h.epoch != slot.expect.epoch {
+    if h.run != slot.expect.run || h.epoch > slot.expect.epoch {
         return Err((
             RefuseCode::Run,
             "the hello's run or epoch is not the one of the runner token".into(),
         ));
     }
-    Ok(())
+    Ok(version)
 }
 
-async fn serve(app: Arc<App>, slot: Arc<Slot>, mut socket: WebSocket) {
+async fn serve(app: Arc<App>, target: For, mut socket: WebSocket) {
     let first = match tokio::time::timeout(HELLO_WAIT, socket.recv()).await {
         Ok(Some(Ok(Message::Text(t)))) => parse_up(t.as_str()),
         _ => return,
@@ -391,9 +559,39 @@ async fn serve(app: Arc<App>, slot: Arc<Slot>, mut socket: WebSocket) {
             .await;
         }
     };
-    if let Err((code, reason)) = admit(&slot, &hello) {
-        return refuse(&mut socket, code, reason).await;
-    }
+    let slot = match target {
+        For::Slot(s) => s,
+        For::Claims(c) => {
+            if hello.run != c.r {
+                return refuse(
+                    &mut socket,
+                    RefuseCode::Run,
+                    "the hello's run is not the one of the runner token".into(),
+                )
+                .await;
+            }
+            match adopt_slot(&app, &c).await {
+                Ok(s) => s,
+                Err(NoSlot::Refuse(code, reason)) => {
+                    return refuse(&mut socket, code, reason).await;
+                }
+                Err(NoSlot::Moved(after_ms)) => {
+                    eprintln!("runner {}: moved, dial again in {after_ms} ms", c.r);
+                    if hello.versions.contains(&2) {
+                        let _ = socket
+                            .send(Message::Text(frame(&Down::Moved { after_ms }).into()))
+                            .await;
+                    }
+                    let _ = socket.send(Message::Close(None)).await;
+                    return;
+                }
+            }
+        }
+    };
+    let version = match admit(&slot, &hello) {
+        Ok(v) => v,
+        Err((code, reason)) => return refuse(&mut socket, code, reason).await,
+    };
 
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
@@ -404,16 +602,24 @@ async fn serve(app: Arc<App>, slot: Arc<Slot>, mut socket: WebSocket) {
             let _ = old.tx.send(Out::Frame(frame(&Down::Superseded)));
             let _ = old.tx.send(Out::Close);
         }
+        // Protocol 1 has no `moved`, and no epoch in the welcome.
+        let ops = DOWN_TYPES
+            .iter()
+            .filter(|t| version >= 2 || **t != "moved")
+            .map(|s| s.to_string())
+            .collect();
         let _ = tx.send(Out::Frame(frame(&Down::Welcome {
-            version: VERSION,
-            ops: DOWN_TYPES.iter().map(|s| s.to_string()).collect(),
+            version,
+            ops,
             ack: inner.acked,
+            epoch: (version >= 2).then_some(slot.expect.epoch),
         })));
         for f in inner.pending.drain(..) {
             let _ = tx.send(Out::Frame(f));
         }
         inner.partial = None;
         inner.hello = Some(hello.clone());
+        inner.version = version;
         inner.conn = Some(Live {
             id,
             tx: tx.clone(),
@@ -866,7 +1072,7 @@ mod tests {
 
     fn hello(run: &str, epoch: u64) -> Hello {
         Hello {
-            versions: vec![VERSION],
+            versions: vec![crate::runner_protocol::VERSION],
             run: run.into(),
             epoch,
             runner: crate::runner_protocol::RunnerInfo {
@@ -922,9 +1128,40 @@ mod tests {
         assert!(admit(&new.slot, &hello(run, 2)).is_ok());
         drop(old);
         // The old handle's drop leaves the new slot in place.
-        assert!(SLOTS.lock().unwrap().contains_key("unit-admit-new"));
+        assert!(SLOTS.lock().unwrap().contains_key("token:unit-admit-new"));
         drop(new);
-        assert!(!SLOTS.lock().unwrap().contains_key("unit-admit-new"));
+        assert!(!SLOTS.lock().unwrap().contains_key("token:unit-admit-new"));
+    }
+
+    /// A reattached sandbox: its runner may say hello with any epoch from
+    /// its create to the lease's now, and speaks the newest common version.
+    #[test]
+    fn a_reattached_runner_may_name_an_older_epoch_of_its_sandbox() {
+        let run = "unit-adopt-run";
+        let c = expect(Expect {
+            run: run.into(),
+            epoch: 3,
+            since: 2,
+            runner_token: "unused".into(),
+            sandbox: Some("unit-adopt-sandbox".into()),
+            ..Default::default()
+        });
+        assert_eq!(admit(&c.slot, &hello(run, 2)), Ok(2));
+        assert_eq!(admit(&c.slot, &hello(run, 3)), Ok(2));
+        assert_eq!(
+            admit(&c.slot, &hello(run, 1)).unwrap_err().0,
+            RefuseCode::Fenced
+        );
+        assert_eq!(
+            admit(&c.slot, &hello(run, 4)).unwrap_err().0,
+            RefuseCode::Run
+        );
+        let mut v1 = hello(run, 2);
+        v1.versions = vec![1];
+        assert_eq!(admit(&c.slot, &v1), Ok(1));
+        assert!(find("sandbox:unit-adopt-sandbox", "any-node").is_some());
+        // A plain token never finds a sandbox's slot.
+        assert!(find("token:unit-adopt-sandbox", "any-node").is_none());
     }
 
     #[test]

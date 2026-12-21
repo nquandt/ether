@@ -4700,6 +4700,21 @@ pub fn openapi_json() -> String {
         .expect("the document serializes")
 }
 
+/// The HTTP service of a gateway-only node: the deployment's issuer
+/// documents (Entra reads them from any node), nothing else.
+pub fn gateway_only_service(app: Arc<App>) -> axum::Router {
+    axum::Router::new()
+        .route(
+            crate::issuer::DISCOVERY_PATH,
+            axum::routing::get(openid_configuration),
+        )
+        .route(crate::issuer::JWKS_PATH, axum::routing::get(jwks))
+        // The health probe of the gateway app.
+        .route("/api/v1/version", axum::routing::get(version))
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .with_state(app)
+}
+
 /// The whole HTTP service: `/api/v1`, `/api/openapi.json`, and the web
 /// client. The model gateway is not part of it (see [`crate::gateway::service`]).
 pub fn service(app: Arc<App>) -> axum::Router {

@@ -122,6 +122,9 @@ impl Node {
         group: Option<Arc<dyn crate::sandbox::SandboxGroup>>,
     ) -> Result<Self, Error> {
         let mut phases = Phases::new("start");
+        if !cfg.roles.control && !cfg.roles.gateway {
+            return Err("a node needs the control role, the gateway role or both".into());
+        }
         let lock = lock_data_dir(dir)?;
         let network = match cfg.network {
             NetworkKind::Public => Network::Public,
@@ -237,10 +240,16 @@ impl Node {
             wake_prs: Default::default(),
             board: Default::default(),
             entra,
+            deployment_id: mesh.cert().deployment.clone(),
+            roles: cfg.roles,
+            wake_runs: Default::default(),
+            group_shared: Default::default(),
+            runner_key: Default::default(),
         });
         // What this node offers runs, from its config; the group's probe
         // fills in the kinds and images it really has.
-        if let Some(c) = crate::sandbox::configured_capacity(cfg) {
+        // A node with no gateway role offers runs nothing.
+        if let Some(c) = crate::sandbox::configured_capacity(cfg).filter(|_| cfg.roles.gateway) {
             app.board.set_mine(c);
         }
         mesh.set_http(Arc::new(crate::forward::Leader::new(app.clone())));
@@ -274,7 +283,12 @@ impl Node {
         // documents while the node takes its first lease. A start that fails
         // drops `stop`, which ends the server.
         let http_task = {
-            let router = crate::api::service(app.clone());
+            // A gateway-only node serves no web app or API here (calls that
+            // other nodes forward to it come over the mesh).
+            let router = match cfg.roles.control {
+                true => crate::api::service(app.clone()),
+                false => crate::api::gateway_only_service(app.clone()),
+            };
             let mut stopped = stopped.clone();
             tokio::spawn(async move {
                 let res = axum::serve(listener, router)
@@ -467,7 +481,8 @@ impl Node {
             Some(g) => Some(g),
             None => {
                 let proxy = crate::sandbox::egress::EgressProxy::new();
-                if cfg.egress.intercept {
+                // Only a gateway node serves a sandbox (see `crate::egress_gw`).
+                if cfg.egress.intercept && cfg.roles.gateway {
                     egress_local = proxy.set_hooks(egress.clone());
                 }
                 crate::sandbox::local_group(
@@ -640,6 +655,9 @@ impl Node {
     /// Each phase goes into one log line with its time.
     pub async fn stop(self) {
         let mut phases = Phases::new("stop");
+        // The runs hand over now: their next holders take them through the
+        // next leader of each space, not through this node.
+        self.inner.spaces.close_takes();
         let _ = self.runner_stop.send(true);
         finish(
             "the hand-over of the runs",
@@ -911,7 +929,24 @@ async fn sandbox_group_loop(
     stopped: &mut watch::Receiver<bool>,
 ) {
     use crate::sandbox::sweep;
-    match sweep::sweep_own(&*group, &deployment, &node).await {
+    let lookup = {
+        let spaces = inner.spaces.clone();
+        move |space: String, run: String| {
+            let spaces = spaces.clone();
+            async move {
+                match spaces.get::<crate::types::Run>(&space, &run).await {
+                    Ok(Some(r)) => sweep::RunView::Found {
+                        state: r.state,
+                        epoch: r.lease_epoch,
+                        sandbox: r.runner_sandbox,
+                    },
+                    Ok(None) => sweep::RunView::Missing,
+                    Err(_) => sweep::RunView::Unreadable,
+                }
+            }
+        }
+    };
+    match sweep::sweep_own(&*group, &deployment, &node, lookup.clone()).await {
         Ok(gone) if !gone.is_empty() => crate::log_line(&format!(
             "sandboxes of an earlier start removed: {}",
             gone.len()
@@ -934,6 +969,10 @@ async fn sandbox_group_loop(
             false
         }
     };
+    inner
+        .app
+        .group_shared
+        .store(shared, std::sync::atomic::Ordering::SeqCst);
     let mut timer = tokio::time::interval(sweep::SWEEP_EVERY);
     timer.tick().await;
     loop {
@@ -941,26 +980,18 @@ async fn sandbox_group_loop(
             _ = timer.tick() => {}
             _ = stopped.changed() => return,
         }
-        // A shared group is the leader's to sweep; a local one, each node's.
-        let holds = || !shared || inner.spaces.leads(DEPLOYMENT);
+        // A local group is each node's to sweep. A shared group is the
+        // deployment leader's, or, when the leader may be a control-only
+        // node (the web app, which has no group), each gateway-only node's:
+        // a destroy is idempotent, and the verdict keeps each run's current
+        // sandbox. A control-only node sweeps nothing.
+        let roles = inner.app.roles;
+        let holds =
+            || roles.gateway && (!shared || !roles.control || inner.spaces.leads(DEPLOYMENT));
         if !holds() {
             continue;
         }
-        let spaces = inner.spaces.clone();
-        let lookup = move |space: String, run: String| {
-            let spaces = spaces.clone();
-            async move {
-                match spaces.get::<crate::types::Run>(&space, &run).await {
-                    Ok(Some(r)) => sweep::RunView::Found {
-                        state: r.state,
-                        epoch: r.lease_epoch,
-                    },
-                    Ok(None) => sweep::RunView::Missing,
-                    Err(_) => sweep::RunView::Unreadable,
-                }
-            }
-        };
-        if let Err(e) = sweep::sweep(&*group, &deployment, lookup, holds).await {
+        if let Err(e) = sweep::sweep(&*group, &deployment, lookup.clone(), holds).await {
             eprintln!("the sandbox sweep: {e}");
         }
     }
