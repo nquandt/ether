@@ -133,7 +133,7 @@ ether install --scope system
 ether doctor --scope system
 ```
 
-The steps: stop the service if it runs, copy `ether.exe` and `web\dist` to `%ProgramFiles%\Ether`, create the service with `sc.exe` (delayed automatic start; restart after 5 s, 10 s, then 60 s, also when the node exits with an error), set the access list of `%ProgramData%\ether` (no inherited entries; Administrators and SYSTEM full control; the service account change), make or move the node, install microsandbox, pull the image, reset the access lists of the files inside to inherit from the folder, start the service.
+The steps: stop the service if it runs, copy `ether.exe` and `web\dist` to `%ProgramFiles%\Ether`, create the service with `sc.exe` (delayed automatic start; restart at once, then after 10 s, then each 60 s, also when the node exits with an error; the count resets after 10 minutes), set the access list of `%ProgramData%\ether` (no inherited entries; Administrators and SYSTEM full control; the service account change), make or move the node, install microsandbox, pull the image, reset the access lists of the files inside to inherit from the folder, start the service.
 
 The account: `--account virtual` (default) is `NT SERVICE\ether`; it needs no password and has fewer rights than LocalSystem. **Not confirmed yet:** whether microsandbox and Windows Hypervisor Platform work under the virtual account. The first real install confirms it. If runs fail to start, reinstall with `--account system` (LocalSystem). The service writes start errors to `%ProgramData%\ether\ether.log`.
 

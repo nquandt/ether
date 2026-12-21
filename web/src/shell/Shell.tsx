@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { needsYou, useAgents, useInbox, useNodes, useProjects, useThreads } from '../api/hooks';
 import { initials, letter, useTheme } from '../lib/format';
-import { banner, copyTime, useReach } from '../lib/reach';
+import { banner, copyTime, useReach, useUpdating } from '../lib/reach';
 import { PairBanners } from '../ui/pairing';
 import { AgentIc, AskIc, Gear, InboxIc, NodeIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
 import { splitArchived } from '../lib/search';
@@ -247,9 +247,10 @@ function AccountMenu() {
 /** The read-only copy: what the browser kept, from when, and that changes are off. */
 function OfflineBanner() {
   const reach = useReach();
+  const updating = useUpdating();
   const qc = useQueryClient();
   const copyAt = copyTime(qc.getQueryCache().getAll().map((q) => q.state.dataUpdatedAt));
-  const b = banner(reach, copyAt, Date.now());
+  const b = banner(reach, copyAt, Date.now(), updating);
   if (!b) return null;
   return (
     <div className="banner warn" role="status">

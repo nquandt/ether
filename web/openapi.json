@@ -692,11 +692,11 @@
         "tags": [
           "events"
         ],
-        "summary": "Server-sent events: one `change` event when a space that the person sees\nchanges. The client then fetches again. A `pairing` event says that the\npairing requests changed (see `GET /pairings`).",
+        "summary": "Server-sent events: one `change` event when a space that the person sees\nchanges. The client then fetches again. A `pairing` event says that the\npairing requests changed (see `GET /pairings`). A `restart` event\n([`RestartNotice`]) says that this node is about to stop for an update to\n`version`; the stream then ends, and the node is back in a few seconds.",
         "operationId": "events",
         "responses": {
           "200": {
-            "description": "text/event-stream of `change` and `pairing` events",
+            "description": "text/event-stream of `change`, `pairing` and `restart` events",
             "content": {
               "application/json": {
                 "schema": {
@@ -4676,6 +4676,13 @@
               "string",
               "null"
             ]
+          },
+          "restart_settings": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when the service manager waits before it starts the node again\nafter an update (the settings of an older install), with the fix."
           },
           "state": {
             "$ref": "#/components/schemas/UpdateState"

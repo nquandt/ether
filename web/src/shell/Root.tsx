@@ -5,7 +5,7 @@ import { ApiError } from '../api/client';
 import { keys, useMe } from '../api/hooks';
 import { useIsPhone, useTheme } from '../lib/format';
 import { outbox } from '../lib/outbox';
-import { useReach } from '../lib/reach';
+import { reach as reachStore, useReach } from '../lib/reach';
 import { asChoice, setThemeChoice } from '../lib/theme';
 import { Prompts } from '../pwa/Prompts';
 import { Claim, SignIn } from '../pages/SignIn';
@@ -39,7 +39,9 @@ function Gate() {
   const theme = useTheme();
   const [menu, setMenu] = useState(false);
   const signedIn = !!me.data && !(me.error instanceof ApiError && me.error.status === 401);
-  useEvents(signedIn);
+  // The stream opens again when a node answers again (a browser gives up on
+  // a stream whose reconnect got an error).
+  useEvents(signedIn && reach === 'live');
   useShortcuts(signedIn);
   // The messages that wait in this browser belong to a person in a deployment.
   const dep = me.data?.deployment.id;
@@ -97,7 +99,26 @@ function useEvents(on: boolean) {
     });
     // A new device waits for approval, or a request ended.
     es.addEventListener('pairing', () => void qc.invalidateQueries({ queryKey: keys.pairings }));
-    es.addEventListener('open', () => qc.invalidateQueries());
+    // The node restarts for an update: the app shows that, not a failure.
+    es.addEventListener('restart', (e) => {
+      try {
+        const v = (JSON.parse((e as MessageEvent<string>).data) as { version?: unknown }).version;
+        if (typeof v === 'string') reachStore.restarting(v);
+      } catch {
+        // Not a notice of this version of the app.
+      }
+    });
+    // A browser gives up on a stream whose reconnect got an error answer (a
+    // proxy in front of a node that is away). During an update, that counts
+    // as no node: the app then asks every 2 s until the node is back.
+    es.addEventListener('error', () => {
+      if (es.readyState === EventSource.CLOSED && reachStore.updatingTo()) reachStore.send({ type: 'failed' });
+    });
+    es.addEventListener('open', () => {
+      // Open again after a restart: the node is back.
+      reachStore.back();
+      void qc.invalidateQueries();
+    });
     return () => {
       window.clearTimeout(timer);
       es.close();

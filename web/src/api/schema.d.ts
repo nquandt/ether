@@ -306,7 +306,9 @@ export interface paths {
         /**
          * Server-sent events: one `change` event when a space that the person sees
          *     changes. The client then fetches again. A `pairing` event says that the
-         *     pairing requests changed (see `GET /pairings`).
+         *     pairing requests changed (see `GET /pairings`). A `restart` event
+         *     ([`RestartNotice`]) says that this node is about to stop for an update to
+         *     `version`; the stream then ends, and the node is back in a few seconds.
          */
         get: operations["events"];
         put?: never;
@@ -1798,6 +1800,11 @@ export interface components {
             id: string;
             name: string;
             notes_url?: string | null;
+            /**
+             * @description Set when the service manager waits before it starts the node again
+             *     after an update (the settings of an older install), with the fix.
+             */
+            restart_settings?: string | null;
             state: components["schemas"]["UpdateState"];
             /** @description Whether a service manager runs the node, so it can restart itself. */
             supervised: boolean;
@@ -2890,7 +2897,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description text/event-stream of `change` and `pairing` events */
+            /** @description text/event-stream of `change`, `pairing` and `restart` events */
             200: {
                 headers: {
                     [name: string]: unknown;

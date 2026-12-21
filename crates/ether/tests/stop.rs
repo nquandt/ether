@@ -136,6 +136,56 @@ async fn a_stop_ends_while_browsers_hold_connections() {
     drop(http);
 }
 
+/// Before the node stops for an update, the open event streams get a
+/// `restart` event with the new version, so the browser shows an update and
+/// not a failure. The stop then ends by itself: the update loop does not
+/// hold it for the drain bound.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_for_an_update_is_told_to_the_browsers_first() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp, |c| c.stop_drain_ms = LONG.as_millis() as u64).await;
+    let http = reqwest::Client::new();
+    let cookie = claim(&node, &http).await;
+    let mut events = http
+        .get(format!("http://{}/api/v1/events", node.http()))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(events.status(), StatusCode::OK);
+    let first = timeout(GUARD, events.chunk())
+        .await
+        .expect("an event within the guard")
+        .unwrap()
+        .expect("the stream runs");
+    assert!(!String::from_utf8_lossy(&first).contains("restart"));
+
+    node.app().updater.request_restart("9.9.9");
+    let told = timeout(GUARD, async {
+        let mut seen = String::new();
+        while let Ok(Some(c)) = events.chunk().await {
+            seen.push_str(&String::from_utf8_lossy(&c));
+            if seen.contains("event: restart") && seen.contains('}') {
+                break;
+            }
+        }
+        seen
+    })
+    .await
+    .expect("the restart event within the guard");
+    let line = told
+        .lines()
+        .skip_while(|l| *l != "event: restart")
+        .find_map(|l| l.strip_prefix("data: "))
+        .expect("the data of the restart event");
+    let notice: Value = serde_json::from_str(line).unwrap();
+    assert_eq!(notice, json!({"version": "9.9.9"}));
+
+    timeout(GUARD, node.stop())
+        .await
+        .expect("the node stops without its drain bound");
+}
+
 /// A Git host that takes connections and never answers. It says when the
 /// first one comes, so the test knows that the run is in its clone.
 async fn silent_host() -> (String, tokio::sync::oneshot::Receiver<()>) {

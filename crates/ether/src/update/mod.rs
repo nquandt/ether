@@ -243,6 +243,10 @@ pub struct NodeUpdate {
     pub supervised: bool,
     /// When the node last asked the source (ms).
     pub checked: u64,
+    /// Set when the service manager waits before it starts the node again
+    /// after an update (the settings of an older install), with the fix.
+    #[serde(default)]
+    pub restart_settings: Option<String>,
 }
 
 impl Obj for NodeUpdate {
@@ -479,13 +483,85 @@ pub fn startup(cfg: &crate::NodeConfig, sup: Supervisor) -> bool {
     }
 }
 
-/// Ends the process so that its service manager starts the program again:
-/// exit code [`RESTART_EXIT_CODE`] for systemd and launchd; for the
-/// Windows scheduled task, the new program starts detached first. The
-/// Windows service returns an error status instead (see `service.rs`).
-pub fn exit_for_restart(cfg: &crate::NodeConfig, sup: Supervisor) -> ! {
+/// The note that the process which exits for an update leaves in the
+/// program folder, so the new version logs how long the node was away.
+pub const RESTART_NOTE: &str = "restart-timing.json";
+
+/// When the old process began its stop and when it exited (Unix ms).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestartTiming {
+    pub stop_began: u64,
+    pub exited: u64,
+}
+
+static PROCESS_START: OnceLock<u64> = OnceLock::new();
+
+/// Called first thing in the process that runs a node: the start of the
+/// time to "serving" in the log.
+pub fn mark_process_start() {
+    let _ = PROCESS_START.set(crate::app::now_ms());
+}
+
+pub fn process_start() -> Option<u64> {
+    PROCESS_START.get().copied()
+}
+
+/// The log line of a restart into a new version: the whole time away, and
+/// where it went (the stop of the old process, the service manager, the
+/// start of the new one up to serving).
+pub fn away_line(t: &RestartTiming, process_start: Option<u64>, serving: u64) -> String {
+    let ms = |a: u64, b: u64| b.saturating_sub(a);
+    match process_start {
+        Some(p) => format!(
+            "update: the node was away {} ms: stop {} ms, service manager {} ms, start to serving {} ms",
+            ms(t.stop_began, serving),
+            ms(t.stop_began, t.exited),
+            ms(t.exited, p),
+            ms(p, serving)
+        ),
+        None => format!(
+            "update: the node was away {} ms (stop {} ms)",
+            ms(t.stop_began, serving),
+            ms(t.stop_began, t.exited)
+        ),
+    }
+}
+
+/// Ends the process so that the new program runs. `stop_began` (Unix ms)
+/// is when the node began to stop for the update; it goes into the
+/// [`RESTART_NOTE`].
+///
+/// - systemd and launchd (Unix): the process replaces itself with the new
+///   program (`exec`), with the same arguments and the same process ID.
+///   The service manager sees no exit, so neither `RestartSec=` (systemd)
+///   nor `ThrottleInterval` (launchd) delays a planned update, and both
+///   keep their delay for real crash loops. The node has stopped already:
+///   the files, the port and the lock of the data folder are closed on
+///   `exec` (Rust opens them close-on-exec). If `exec` fails, the process
+///   exits with [`RESTART_EXIT_CODE`] and the service manager starts it.
+/// - The Windows scheduled task of the user scope: the new program starts
+///   detached first.
+/// - The Windows service returns an error status instead (see
+///   `service.rs`); its first recovery action restarts it at once.
+pub fn exit_for_restart(cfg: &crate::NodeConfig, sup: Supervisor, stop_began: Option<u64>) -> ! {
+    if let Some(stop_began) = stop_began {
+        write_restart_note(cfg, stop_began);
+    }
+    let program = cfg.update_program.clone().or_else(program_dir);
+    #[cfg(unix)]
+    if matches!(sup, Supervisor::Systemd | Supervisor::Launchd)
+        && let Some(program) = &program
+    {
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new(program.join(exe_name()))
+            .args(std::env::args_os().skip(1))
+            .exec();
+        eprintln!(
+            "update: could not run the new program in place ({err}); exiting for the service manager"
+        );
+    }
     if sup == Supervisor::Task
-        && let Some(program) = cfg.update_program.clone().or_else(program_dir)
+        && let Some(program) = program
     {
         let mut c = std::process::Command::new(program.join(exe_name()));
         c.args(std::env::args_os().skip(1));
@@ -517,6 +593,28 @@ pub fn exit_for_restart(cfg: &crate::NodeConfig, sup: Supervisor) -> ! {
     std::process::exit(RESTART_EXIT_CODE)
 }
 
+/// Leaves the [`RESTART_NOTE`] in the program folder, just before the exit.
+pub fn write_restart_note(cfg: &crate::NodeConfig, stop_began: u64) {
+    let Some(program) = cfg.update_program.clone().or_else(program_dir) else {
+        return;
+    };
+    let note = RestartTiming {
+        stop_began,
+        exited: crate::app::now_ms(),
+    };
+    if let Ok(raw) = serde_json::to_vec(&note) {
+        let _ = std::fs::write(program.join(RESTART_NOTE), raw);
+    }
+}
+
+/// Reads and deletes the [`RESTART_NOTE`] in `program`.
+pub fn take_restart_note(program: &std::path::Path) -> Option<RestartTiming> {
+    let path = program.join(RESTART_NOTE);
+    let raw = std::fs::read(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    serde_json::from_slice(&raw).ok()
+}
+
 #[derive(Default)]
 struct Local {
     next_check: u64,
@@ -525,6 +623,15 @@ struct Local {
     wait_since: Option<u64>,
     last_error: Option<String>,
     reported: Option<NodeUpdate>,
+}
+
+/// The note on the Updates page for a node whose service manager waits
+/// before it starts the node again: `current` is whether the settings are
+/// those of this version (`None`: not known). The node cannot change them
+/// itself: that needs an admin.
+pub fn restart_settings(supervisor: Supervisor, current: Option<bool>) -> Option<String> {
+    (supervisor == Supervisor::Scm && current == Some(false))
+        .then(|| crate::install::doctor::OLD_RESTART.to_string())
 }
 
 /// The updater of one node.
@@ -539,7 +646,10 @@ pub struct Updater {
     client: reqwest::Client,
     local: Mutex<Local>,
     draining: AtomicBool,
-    restart: watch::Sender<bool>,
+    /// The version that the node restarts into, once it is in place.
+    restart: watch::Sender<Option<String>>,
+    /// See [`NodeUpdate::restart_settings`].
+    restart_settings: Option<String>,
     /// Wakes the node's update loop.
     pub wake: Notify,
 }
@@ -551,7 +661,15 @@ impl Updater {
         seed: Option<UpdateSeed>,
         started_ms: u64,
     ) -> Updater {
-        let (restart, _) = watch::channel(false);
+        let (restart, _) = watch::channel(None);
+        // Only the Windows service has restart settings that an older
+        // install left behind (see `install::windows::service_commands`).
+        let restart_settings = restart_settings(
+            supervisor,
+            (supervisor == Supervisor::Scm)
+                .then(crate::install::windows::recovery_current)
+                .flatten(),
+        );
         Updater {
             program,
             exe: exe_name(),
@@ -569,6 +687,7 @@ impl Updater {
             }),
             draining: AtomicBool::new(false),
             restart,
+            restart_settings,
             wake: Notify::new(),
         }
     }
@@ -578,9 +697,22 @@ impl Updater {
         self.draining.load(Ordering::SeqCst)
     }
 
-    /// Resolves when the node should exit for a restart into a new version.
-    pub fn restart_requested(&self) -> watch::Receiver<bool> {
+    /// Holds the new version once the node should exit for a restart into
+    /// it. The event stream tells the browsers (`restart`), so they show an
+    /// update, not a failure.
+    pub fn restart_requested(&self) -> watch::Receiver<Option<String>> {
         self.restart.subscribe()
+    }
+
+    /// The version that the node restarts into, if it is about to.
+    pub fn restarting(&self) -> Option<String> {
+        self.restart.borrow().clone()
+    }
+
+    /// Asks the node to stop and exit so that its service manager starts
+    /// `version`, which is in place already.
+    pub fn request_restart(&self, version: &str) {
+        self.restart.send_replace(Some(version.to_string()));
     }
 
     pub async fn settings(&self, app: &App) -> Result<UpdateSettings, SpaceError> {
@@ -596,9 +728,12 @@ impl Updater {
     pub async fn healthy(&self, app: &App) {
         if let Some(program) = &self.program {
             match swap::on_healthy(program, app.version, self.exe) {
-                Ok(Some(p)) => eprintln!("updated from {} to {}", p.from, p.to),
+                Ok(Some(p)) => crate::log_line(&format!("updated from {} to {}", p.from, p.to)),
                 Ok(None) => {}
                 Err(e) => eprintln!("update: clean-up after the start: {e}"),
+            }
+            if let Some(t) = take_restart_note(program) {
+                crate::log_line(&away_line(&t, process_start(), crate::app::now_ms()));
             }
         }
         let _ = app
@@ -641,6 +776,7 @@ impl Updater {
             version: app.version.into(),
             target: self.target.map(String::from),
             supervised: self.supervisor != Supervisor::None && self.program.is_some(),
+            restart_settings: self.restart_settings.clone(),
             ..NodeUpdate::default()
         };
         let res = self.turn(app, now, &mut l, &mut report).await;
@@ -805,7 +941,12 @@ impl Updater {
             return Err(format!("could not put {version} in place: {e}"));
         }
         report.detail = Some(format!("restarting into {version}"));
-        self.restart.send_replace(true);
+        // Publish "applying" while the node is whole: once the stop begins,
+        // a write would wait for a ship that no longer comes.
+        if app.spaces.put(DEPLOYMENT, &*report).await.is_ok() {
+            l.reported = Some(report.clone());
+        }
+        self.request_restart(&version);
         Ok(())
     }
 }
@@ -1054,5 +1195,60 @@ mod tests {
         assert_eq!(s.source, UpdateSource::Upstream);
         assert_eq!(s.policy, UpdatePolicy::Auto { window: None });
         assert_eq!(UpdateSettings::default().policy, UpdatePolicy::Notify);
+    }
+
+    #[test]
+    fn the_away_line_splits_the_time_of_a_restart() {
+        let t = RestartTiming {
+            stop_began: 1_000,
+            exited: 1_150,
+        };
+        assert_eq!(
+            away_line(&t, Some(1_160), 1_400),
+            "update: the node was away 400 ms: stop 150 ms, service manager 10 ms, start to serving 240 ms"
+        );
+        assert_eq!(
+            away_line(&t, None, 1_400),
+            "update: the node was away 400 ms (stop 150 ms)"
+        );
+    }
+
+    #[test]
+    fn the_restart_note_is_read_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = RestartTiming {
+            stop_began: 5,
+            exited: 7,
+        };
+        std::fs::write(
+            tmp.path().join(RESTART_NOTE),
+            serde_json::to_vec(&t).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(take_restart_note(tmp.path()), Some(t));
+        assert_eq!(take_restart_note(tmp.path()), None);
+    }
+
+    #[test]
+    fn only_a_service_with_old_settings_gets_the_note() {
+        assert!(
+            restart_settings(Supervisor::Scm, Some(false))
+                .unwrap()
+                .contains("install --scope system")
+        );
+        assert_eq!(restart_settings(Supervisor::Scm, Some(true)), None);
+        assert_eq!(restart_settings(Supervisor::Scm, None), None);
+        assert_eq!(restart_settings(Supervisor::Systemd, Some(false)), None);
+    }
+
+    #[test]
+    fn a_restart_request_carries_the_version() {
+        let u = Updater::new(None, Supervisor::None, None, 0);
+        let mut rx = u.restart_requested();
+        assert_eq!(u.restarting(), None);
+        u.request_restart("9.9.9");
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(rx.borrow_and_update().as_deref(), Some("9.9.9"));
+        assert_eq!(u.restarting().as_deref(), Some("9.9.9"));
     }
 }

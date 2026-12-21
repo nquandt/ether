@@ -3623,22 +3623,55 @@ pub struct Change {
     pub seq: u64,
 }
 
+/// The `restart` event: this node is about to stop for an update and come
+/// back as `version` in a few seconds.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct RestartNotice {
+    pub version: String,
+}
+
+/// The `restart` event of the stream, when the node is about to restart.
+pub fn restart_event(version: Option<&str>) -> Option<Event> {
+    let version = version?.to_string();
+    Some(
+        Event::default()
+            .event("restart")
+            .json_data(RestartNotice { version })
+            .expect("json"),
+    )
+}
+
 /// Server-sent events: one `change` event when a space that the person sees
 /// changes. The client then fetches again. A `pairing` event says that the
-/// pairing requests changed (see `GET /pairings`).
+/// pairing requests changed (see `GET /pairings`). A `restart` event
+/// ([`RestartNotice`]) says that this node is about to stop for an update to
+/// `version`; the stream then ends, and the node is back in a few seconds.
 #[utoipa::path(get, path = "/events", tag = "events",
-    responses((status = 200, description = "text/event-stream of `change` and `pairing` events", body = Change)))]
+    responses((status = 200, description = "text/event-stream of `change`, `pairing` and `restart` events", body = Change)))]
 async fn events(State(app): S, Me(p): Me) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let spaces = app.spaces_of(&p).await.unwrap_or_default();
     let mut rx = app.spaces.subscribe();
+    let mut restart = app.updater.restart_requested();
     let mut stopped = app.stopped.clone();
     let stream = async_stream(move |tx| async move {
         let changes = async move {
             let mut seen: std::collections::HashMap<String, u64> = Default::default();
             let mut dep_seq = None;
             let mut open_pairs: Option<Vec<String>> = None;
+            let mut told_restart = false;
             let mut tick = tokio::time::interval(Duration::from_secs(1));
             loop {
+                // A planned restart goes first: the browser then shows an
+                // update, not a failure, while the node is away.
+                if !told_restart {
+                    let next = restart_event(restart.borrow_and_update().as_deref());
+                    if let Some(ev) = next {
+                        told_restart = true;
+                        if tx.send(Ok(ev)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
                 for s in &spaces {
                     if let Ok(seq) = app.spaces.seq(s).await
                         && seen.get(s) != Some(&seq)
@@ -3684,6 +3717,7 @@ async fn events(State(app): S, Me(p): Me) -> Sse<impl Stream<Item = Result<Event
                 tokio::select! {
                     _ = tick.tick() => {}
                     _ = rx.recv() => {}
+                    _ = restart.changed(), if !told_restart => {}
                 }
             }
         };
