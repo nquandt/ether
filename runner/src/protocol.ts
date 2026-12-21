@@ -60,6 +60,16 @@ export interface ModelCall {
   headers: Record<string, string>;
   body: string;
 }
+export interface GitCall {
+  type: "git_call";
+  call: string;
+  method: "GET" | "POST";
+  path: string;
+  query: string | null;
+  headers: Record<string, string>;
+}
+export interface GitBody { type: "git_body"; call: string; data: string }
+export interface GitEnd { type: "git_end"; call: string }
 export interface Ping { type: "ping" }
 export interface Pong { type: "pong" }
 export interface Unknown { type: "unknown"; op: string }
@@ -77,6 +87,9 @@ export type Up =
   | ToolCallEv
   | CkptPart
   | ModelCall
+  | GitCall
+  | GitBody
+  | GitEnd
   | Ping
   | Pong
   | Unknown;
@@ -174,6 +187,9 @@ export const UP_TYPES = [
   "tool_call",
   "ckpt",
   "model_call",
+  "git_call",
+  "git_body",
+  "git_end",
   "ping",
   "pong",
   "unknown",

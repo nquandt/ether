@@ -15,6 +15,9 @@
 //   ETHER_RUNNER_SPOOL_MAX, ETHER_RUNNER_BACKOFF_MS, ETHER_RUNNER_BREAK_MS,
 //   ETHER_RUNNER_PING_MS  limits (bytes, ms)
 //   ETHER_IMAGE_DIGEST   the sandbox image digest, for hello
+//   ETHER_EGRESS_PROXY   the sandbox's egress proxy (`http://host:port`), set
+//                        by the sandbox group: the connection goes through
+//                        it (see relay.ts), and the proxy adds the token
 //
 // Exit codes: 0 stopped by the node, 1 a failure, 2 refused, 3 superseded,
 // 4 no connection to the node for too long.
@@ -22,11 +25,12 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { Conn } from "./conn.ts";
 import { Forward } from "./forward.ts";
+import { Relay } from "./relay.ts";
 import { HARNESS, newestJsonl, Pi } from "./pi.ts";
 import type { PiEvent } from "./pi.ts";
 import { isDownType, UP_TYPES } from "./protocol.ts";
@@ -55,6 +59,8 @@ export interface Settings {
   backoffMs: number;
   breakMs: number;
   pingMs: number;
+  /** The egress proxy, if the sandbox has one. */
+  egress: string | null;
 }
 
 /** The start settings from the environment. The token leaves the environment, so no child inherits it. */
@@ -72,13 +78,15 @@ export function settingsFromEnv(env: NodeJS.ProcessEnv = process.env): Settings 
     token,
     run: need("ETHER_RUNNER_RUN"),
     epoch: Number(need("ETHER_RUNNER_EPOCH")),
-    state: env.ETHER_RUNNER_STATE ?? join(tmpdir(), "ether-runner"),
+    // A relative folder is from the runner's working folder.
+    state: resolve(env.ETHER_RUNNER_STATE ?? join(tmpdir(), "ether-runner")),
     pi: env.ETHER_RUNNER_PI ? (JSON.parse(env.ETHER_RUNNER_PI) as string[]) : ["pi"],
     image: env.ETHER_IMAGE_DIGEST ?? null,
     spoolMax: num("ETHER_RUNNER_SPOOL_MAX", DEFAULT_CAP),
     backoffMs: num("ETHER_RUNNER_BACKOFF_MS", 1000),
     breakMs: num("ETHER_RUNNER_BREAK_MS", 60000),
     pingMs: num("ETHER_RUNNER_PING_MS", 15000),
+    egress: env.ETHER_EGRESS_PROXY || null,
   };
 }
 
@@ -132,6 +140,7 @@ export async function run(s: Settings): Promise<number> {
     ended = true;
     conn.close();
     forward.close();
+    relay?.close();
     await pi?.stop();
     finish(code);
   };
@@ -166,12 +175,15 @@ export async function run(s: Settings): Promise<number> {
       case "stage":
         serial(async () => {
           if (stage) return;
-          stage = d;
-          points = await prepare(d.work, d);
+          // A relative work folder is from the runner's working folder (a
+          // host sandbox's own folder).
+          const st: Stage = { ...d, work: resolve(d.work) };
+          stage = st;
+          points = await prepare(st.work, st, forward.url);
           pi = new Pi({
             argv: s.pi,
             agentDir,
-            stage: d,
+            stage: st,
             forward: forward.url,
             onEvent: onPi,
             onExit: (reason, expected) => {
@@ -211,7 +223,7 @@ export async function run(s: Settings): Promise<number> {
       case "ship":
         serial(async () => {
           const r = stage
-            ? await ship(stage.work, d.message, stage.git)
+            ? await ship(stage.work, d.message, stage.git, forward.url)
             : { head: null, pushed: false, error: "nothing staged" };
           conn.sendDurable({ type: "shipped", ...r });
         });
@@ -233,8 +245,19 @@ export async function run(s: Settings): Promise<number> {
     }
   };
 
+  // Through the egress proxy where the sandbox has one: the relay sets the
+  // Host line that Node's WebSocket cannot.
+  let relay: Relay | null = null;
+  let url = s.url;
+  if (s.egress && url.startsWith("ws://")) {
+    const u = new URL(url);
+    relay = new Relay(s.egress, u.host);
+    await relay.listen();
+    url = `ws://127.0.0.1:${relay.port}${u.pathname}${u.search}`;
+  }
+
   const conn: Conn = new Conn({
-    url: s.url,
+    url,
     token: s.token,
     spool,
     hello: () => ({

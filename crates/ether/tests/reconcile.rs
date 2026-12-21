@@ -227,6 +227,10 @@ impl World {
             git_mirror: None,
             idle: Duration::from_secs(600),
             idle_runs: Default::default(),
+            group: None,
+            deployment: String::new(),
+            node_id: String::new(),
+            listener: ([127, 0, 0, 1], 0).into(),
         };
         let w = World {
             _tmp: tmp,

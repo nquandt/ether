@@ -428,12 +428,12 @@ impl Node {
         }
         // The sandbox group of this machine: at start, delete the sandboxes
         // that an earlier process of this node left; then the probe for the
-        // capacity (dispatch and the node record), and the orphan sweep. The
-        // run path does not create sandboxes through the group yet, so none
-        // of this holds up the start.
-        if let Some(group) =
-            crate::sandbox::local_group(cfg, dir, &mesh.cert().deployment, &mesh.id().to_string())
-        {
+        // capacity (dispatch and the node record), and the orphan sweep. A
+        // run whose kind can run `ether-runner` creates its sandbox through
+        // the same group (see `crate::remote`).
+        let local_group =
+            crate::sandbox::local_group(cfg, dir, &mesh.cert().deployment, &mesh.id().to_string());
+        if let Some(group) = local_group.clone() {
             let (inner, mut stopped) = (inner.clone(), stopped.clone());
             let deployment = mesh.cert().deployment.clone();
             let node = mesh.id().to_string();
@@ -467,6 +467,10 @@ impl Node {
                 bind_docker_source,
                 idle: Duration::from_millis(cfg.sandbox_idle_ms),
                 idle_runs: Default::default(),
+                group: local_group.map(|g| g as Arc<dyn crate::sandbox::SandboxGroup>),
+                deployment: mesh.cert().deployment.clone(),
+                node_id: mesh.id().to_string(),
+                listener: gateway,
             });
             let (tx, rx) = watch::channel(false);
             (tx, runner.spawn(rx))

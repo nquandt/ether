@@ -20,6 +20,9 @@
         { "$ref": "#/$defs/tool_call" },
         { "$ref": "#/$defs/ckpt" },
         { "$ref": "#/$defs/model_call" },
+        { "$ref": "#/$defs/git_call" },
+        { "$ref": "#/$defs/git_body" },
+        { "$ref": "#/$defs/git_end" },
         { "$ref": "#/$defs/ping" },
         { "$ref": "#/$defs/pong" },
         { "$ref": "#/$defs/unknown" }
@@ -239,6 +242,41 @@
         "body": { "description": "Base64.", "type": "string" }
       }
     },
+    "git_call": {
+      "description": "A Git smart HTTP call (clone, fetch or push) from the runner's loopback forward, sent to the node's Git route. The node uses the run token bound to this connection; the sandbox has no Git credential. The request body follows in git_body frames, then git_end. The answer comes back as model_head, model_body and model_end with the same call. Not durable: a call in flight when the connection drops fails.",
+      "type": "object",
+      "required": ["type", "call", "method", "path", "query", "headers"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "git_call" },
+        "call": { "type": "string" },
+        "method": { "enum": ["GET", "POST"] },
+        "path": { "description": "The path after `/git/<run token>/`, as sent: `<host>/<owner>/<repo>.git/...`.", "type": "string" },
+        "query": { "type": ["string", "null"] },
+        "headers": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
+    "git_body": {
+      "description": "A part of a Git call's request body.",
+      "type": "object",
+      "required": ["type", "call", "data"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "git_body" },
+        "call": { "type": "string" },
+        "data": { "description": "Base64.", "type": "string" }
+      }
+    },
+    "git_end": {
+      "description": "The end of a Git call's request body.",
+      "type": "object",
+      "required": ["type", "call"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "git_end" },
+        "call": { "type": "string" }
+      }
+    },
     "ping": {
       "type": "object",
       "required": ["type"],
@@ -323,9 +361,9 @@
               "type": "object",
               "required": ["remote", "base", "branch", "author"],
               "properties": {
-                "remote": { "type": "string" },
-                "base": { "type": "string" },
-                "branch": { "type": "string" },
+                "remote": { "description": "The run's repository on the node's Git route, `<host>/<owner>/<repo>`: the runner clones, fetches and pushes through its loopback forward (`/git/run/<remote>.git`), so no Git credential is in the sandbox. A full URL is used as it is.", "type": "string" },
+                "base": { "description": "The branch the run starts from and its PR goes to.", "type": "string" },
+                "branch": { "description": "The run branch: the only branch the Git route lets the run push.", "type": "string" },
                 "author": {
                   "type": "object",
                   "required": ["name", "email"],
@@ -416,6 +454,7 @@
       }
     },
     "model_head": {
+      "description": "The head of the answer to a model_call or a git_call (same call); model_body parts and model_end follow.",
       "type": "object",
       "required": ["type", "call", "status", "content_type"],
       "additionalProperties": false,

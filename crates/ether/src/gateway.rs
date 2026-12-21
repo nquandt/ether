@@ -249,26 +249,38 @@ pub fn open_git(token: &str, route: GitRoute, calls: u64) -> bool {
 /// The Git route of a token for a caller at `peer`. An unknown token, or one
 /// with no Git route, is a 404 (never a 401, so no credential prompt in the
 /// sandbox).
-pub(crate) fn git_state(token: &str, peer: Option<IpAddr>) -> Result<Arc<GitState>, Response> {
+pub(crate) fn git_state(token: &str, caller: Caller) -> Result<Arc<GitState>, Response> {
     let routes = ROUTES.lock().expect("lock");
     let Some(e) = routes.get(token) else {
         return Err((StatusCode::NOT_FOUND, "unknown run token").into_response());
     };
     // A token bound to a runner connection carries its Git calls over that
     // connection (the runner's local forward), never as a plain `/git` call.
-    if e.conn.is_some() {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "this run token works only over its own runner connection",
-        )
-            .into_response());
-    }
-    if !source_ok(e.source, peer) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "this run token works only from its own sandbox",
-        )
-            .into_response());
+    match (e.conn, caller) {
+        (Some(bound), Caller::Conn(c)) if bound == c => {}
+        (Some(_), _) => {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "this run token works only over its own runner connection",
+            )
+                .into_response());
+        }
+        (None, Caller::Conn(_)) => {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "this run token is not bound to a runner connection",
+            )
+                .into_response());
+        }
+        (None, Caller::Http(peer)) => {
+            if !source_ok(e.source, peer) {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    "this run token works only from its own sandbox",
+                )
+                    .into_response());
+            }
+        }
     }
     e.git
         .clone()
@@ -1221,9 +1233,15 @@ mod tests {
             mirror: None,
         };
         assert!(open_git(token, route, 0));
-        assert!(git_state(token, Some([127, 0, 0, 1].into())).is_ok());
+        let lo = Caller::Http(Some([127, 0, 0, 1].into()));
+        assert!(git_state(token, lo).is_ok());
+        let r = git_state(token, Caller::Conn(11)).err().unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
         bind_conn(token, 11);
-        let r = git_state(token, Some([127, 0, 0, 1].into())).err().unwrap();
+        let r = git_state(token, lo).err().unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        assert!(git_state(token, Caller::Conn(11)).is_ok());
+        let r = git_state(token, Caller::Conn(12)).err().unwrap();
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
         close(token);
     }

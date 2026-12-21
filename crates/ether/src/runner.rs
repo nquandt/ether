@@ -15,6 +15,7 @@ use tokio::process::Command;
 use crate::app::*;
 use crate::gateway;
 use crate::harness::{Pi, SandboxKind, Spec};
+use crate::remote::Remote;
 use crate::model::{Cmd, DEPLOYMENT, Query};
 use crate::spaces::{Res, SpaceError};
 use crate::types::*;
@@ -507,6 +508,106 @@ pub struct Runner {
     /// The runs of this node that wait on a question, with the time since
     /// when, and the one that `place` asked to park now for a queued run.
     pub idle_runs: Idle,
+    /// The sandbox group of this machine. A run whose kind can run
+    /// `ether-runner` goes through it (see [`runner_command`]); none: every
+    /// run takes the stdio path.
+    pub group: Option<Arc<dyn crate::sandbox::SandboxGroup>>,
+    /// The deployment and this node, for sandbox names and labels.
+    pub deployment: String,
+    pub node_id: String,
+    /// The node's sandbox listener (the gateway listener).
+    pub listener: std::net::SocketAddr,
+}
+
+/// The harness of a run: Pi over stdio on this node, or `ether-runner` in a
+/// sandbox of the node's group. Both take Pi's RPC commands and give Pi's
+/// events, so the run's lifecycle code is the same for both.
+pub enum Harness {
+    Local(Pi),
+    Remote(Box<Remote>),
+}
+
+impl Harness {
+    pub async fn send(&mut self, v: Value) -> std::io::Result<()> {
+        match self {
+            Harness::Local(p) => p.send(v).await,
+            Harness::Remote(r) => {
+                r.send(&v);
+                Ok(())
+            }
+        }
+    }
+
+    pub async fn next(&mut self) -> Option<Value> {
+        match self {
+            Harness::Local(p) => p.next().await,
+            Harness::Remote(r) => r.next().await,
+        }
+    }
+
+    pub fn exit_reason(&self) -> String {
+        match self {
+            Harness::Local(p) => p.exit_reason(),
+            Harness::Remote(r) => r.exit_reason(),
+        }
+    }
+
+    pub fn session(&self) -> Option<String> {
+        match self {
+            Harness::Local(p) => p.session(),
+            Harness::Remote(r) => r.session(),
+        }
+    }
+
+    pub async fn stop(self) {
+        match self {
+            Harness::Local(p) => p.stop().await,
+            Harness::Remote(r) => r.stop().await,
+        }
+    }
+}
+
+/// The command that starts `ether-runner` in a sandbox of `kind`, or none
+/// where the kind does not run it on this node yet:
+///
+/// - host (tests only): the command in `ETHER_HOST_RUNNER`, else in the
+///   file `host-runner.json` of the data folder, a JSON array such as
+///   `["node", "<checkout>/runner/src/main.ts"]`; the host kind has no image
+///   to take the runner from.
+/// - docker and microsandbox: the image's `ether-runner`, once the node
+///   turns the runner path on with `ETHER_SANDBOX_RUNNER=1`. Off by default
+///   until the path is proven end to end on these kinds.
+pub fn runner_command(kind: SandboxKind, data_dir: &Path) -> Option<Vec<String>> {
+    match kind {
+        SandboxKind::Host => std::env::var("ETHER_HOST_RUNNER")
+            .ok()
+            .or_else(|| std::fs::read_to_string(data_dir.join("host-runner.json")).ok())
+            .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+            .filter(|c| !c.is_empty()),
+        SandboxKind::Docker | SandboxKind::Microsandbox => (std::env::var("ETHER_SANDBOX_RUNNER")
+            .as_deref()
+            == Ok("1"))
+        .then(|| vec!["ether-runner".to_string()]),
+    }
+}
+
+/// The changes of a `git diff --numstat`.
+fn changes_of(stat: &str) -> Changes {
+    let mut ch = Changes::default();
+    for l in stat.lines().filter(|l| !l.trim().is_empty()) {
+        let mut p = l.split('\t');
+        let a = p.next().unwrap_or("0").parse().unwrap_or(0);
+        let d = p.next().unwrap_or("0").parse().unwrap_or(0);
+        let path = p.next().unwrap_or_default().to_string();
+        ch.additions += a;
+        ch.deletions += d;
+        ch.files.push(FileChange {
+            path,
+            additions: a,
+            deletions: d,
+        });
+    }
+    ch
 }
 
 /// The runs of a node that wait on a question (see [`Runner::idle_runs`]).
@@ -1537,18 +1638,24 @@ impl Job {
                 .map_err(|e| e.to_string())?;
         }
 
-        // The workspace: a fresh full clone; the saved diff comes back on top.
+        // The harness: Pi over stdio on this node, or ether-runner in a
+        // sandbox of the node's group (see `crate::remote`). The recall tools
+        // of the Assistant are on the stdio path only for now.
+        let recall_person = self.recall_person().await;
+        let remote = self.remote_kind(recall_person.is_some());
+
+        // The workspace. On the stdio path: a fresh full clone here, with
+        // the saved diff on top. Through the runner: the runner clones in
+        // its sandbox through the Git route, and the node keeps no clone.
         let _ = std::fs::remove_dir_all(&self.work);
         std::fs::create_dir_all(&self.work).map_err(|e| e.to_string())?;
         let ws = self.work.join("repo");
         let mut git_ctx = None;
+        let mut saved_diff = None;
         if let Some(repo) = self.run.repo.clone() {
             let g = GitCtx::for_run(&app, &self.run)
                 .await
                 .map_err(|e| e.to_string())?;
-            let (url, header) = g.auth(&repo);
-            let parent = self.work.clone();
-            git(&parent, &clone_args(&header, &url)).await?;
             let base = match &self.run.base {
                 Some(b) => b.clone(),
                 None => match &g.host {
@@ -1570,22 +1677,6 @@ impl Job {
                     )
                 }
             };
-            git(&ws, &["checkout", "-q", &base]).await?;
-            git(&ws, &["checkout", "-q", "-B", &branch]).await?;
-            // A pushed branch: start from it.
-            if git(&ws, &["-c", &header, "fetch", "-q", "origin", &branch])
-                .await
-                .is_ok()
-            {
-                git(&ws, &["reset", "-q", "--hard", "FETCH_HEAD"]).await?;
-            }
-            let base_sha = git(&ws, &["rev-parse", &format!("origin/{base}")])
-                .await?
-                .trim()
-                .to_string();
-            std::fs::write(self.work.join("base"), &base_sha).map_err(|e| e.to_string())?;
-            let start = git(&ws, &["rev-parse", "HEAD"]).await?.trim().to_string();
-            std::fs::write(self.work.join("start"), &start).map_err(|e| e.to_string())?;
             let diff = app
                 .spaces
                 .query(
@@ -1597,14 +1688,38 @@ impl Job {
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-            // The saved change goes back on top only when the branch is
-            // where the run started; else it is pushed already.
-            if let Some(text) = diff["restore"].as_str().filter(|t| !t.is_empty())
-                && diff["start"].as_str() == Some(start.as_str())
-            {
-                std::fs::write(self.work.join("saved.diff"), text).map_err(|e| e.to_string())?;
-                let p = self.work.join("saved.diff").to_string_lossy().into_owned();
-                git(&ws, &["apply", "--index", "--whitespace=nowarn", &p]).await?;
+            if remote.is_some() {
+                saved_diff = crate::remote::saved_diff(diff["restore"].as_str(), diff["start"].as_str());
+            } else {
+                let (url, header) = g.auth(&repo);
+                let parent = self.work.clone();
+                git(&parent, &clone_args(&header, &url)).await?;
+                git(&ws, &["checkout", "-q", &base]).await?;
+                git(&ws, &["checkout", "-q", "-B", &branch]).await?;
+                // A pushed branch: start from it.
+                if git(&ws, &["-c", &header, "fetch", "-q", "origin", &branch])
+                    .await
+                    .is_ok()
+                {
+                    git(&ws, &["reset", "-q", "--hard", "FETCH_HEAD"]).await?;
+                }
+                let base_sha = git(&ws, &["rev-parse", &format!("origin/{base}")])
+                    .await?
+                    .trim()
+                    .to_string();
+                std::fs::write(self.work.join("base"), &base_sha).map_err(|e| e.to_string())?;
+                let start = git(&ws, &["rev-parse", "HEAD"]).await?.trim().to_string();
+                std::fs::write(self.work.join("start"), &start).map_err(|e| e.to_string())?;
+                // The saved change goes back on top only when the branch is
+                // where the run started; else it is pushed already.
+                if let Some(text) = diff["restore"].as_str().filter(|t| !t.is_empty())
+                    && diff["start"].as_str() == Some(start.as_str())
+                {
+                    std::fs::write(self.work.join("saved.diff"), text)
+                        .map_err(|e| e.to_string())?;
+                    let p = self.work.join("saved.diff").to_string_lossy().into_owned();
+                    git(&ws, &["apply", "--index", "--whitespace=nowarn", &p]).await?;
+                }
             }
             self.run.base = Some(base);
             self.run.branch = Some(branch.clone());
@@ -1637,7 +1752,7 @@ impl Job {
         let secret = app.secret(&backend.id).await.map_err(|e| e.to_string())?;
         let (api, mut route) =
             gateway::route_for(&backend, &self.run.acts_as, &self.run.model, secret)?;
-        route.recall = self.recall_person().await;
+        route.recall = recall_person;
         let recall = route.recall.is_some();
         let quick = self.quick_rules().await;
         // The calls of the run so far (a resumed run keeps its count): the
@@ -1669,8 +1784,9 @@ impl Job {
                 calls,
             },
         );
-        // The Git route of the run on the same token (not used by the node's
-        // own clone yet).
+        // The Git route of the run on the same token: the runner's clone,
+        // fetch and push go through it (the stdio path still clones here).
+        let mut git_block = None;
         if let (Some(g), Some(repo), Some(branch)) = (
             &git_ctx,
             self.run.repo.as_deref(),
@@ -1704,47 +1820,123 @@ impl Job {
                 self.r.git_limits,
                 self.r.git_mirror.clone(),
             );
+            git_block = Some(json!({
+                "remote": route.name,
+                "base": self.run.base,
+                "branch": branch,
+                "author": {"name": g.author.0, "email": g.author.1},
+            }));
             gateway::open_git(&self.token, route, git_calls);
         }
-        let spec = Spec {
-            run: self.run.id.clone(),
-            kind: self.r.sandbox,
-            workspace: ws.clone(),
-            home: self.work.join("pi"),
-            gateway: self.r.gateway.clone(),
-            token: self.token.clone(),
-            api: api.into(),
-            model: self.run.model.clone(),
-            instructions: self.instructions(recall, quick.as_deref()),
-            recall,
-            session,
-            msb_home: self.r.msb_home.clone(),
-        };
-        let has_session = spec.session.is_some();
-        let mut pi = match Pi::start(&spec).await {
-            Ok(p) => p,
-            Err(e) => {
-                gateway::finish(&self.token).await;
-                return Err(format!("the sandbox did not start: {e}"));
+        let instructions = self.instructions(recall, quick.as_deref());
+        let has_session = session.is_some();
+        let mut pi = match remote {
+            Some((group, kind, command)) => {
+                let (work, _) = crate::remote::folders(kind);
+                let spec = crate::remote::RemoteSpec {
+                    group,
+                    kind,
+                    image: crate::remote::image_of(kind),
+                    command,
+                    deployment: self.r.deployment.clone(),
+                    node: self.r.node_id.clone(),
+                    space: self.space.clone(),
+                    run: self.run.id.clone(),
+                    epoch: self.epoch,
+                    listener: self.r.listener,
+                    gateway_token: self.token.clone(),
+                    stage: crate::runner_protocol::Stage {
+                        work: work.into(),
+                        instructions,
+                        model: self.run.model.clone(),
+                        api: api.into(),
+                        tools: vec![crate::remote::ask_person_tool()],
+                        session: crate::remote::saved_session(session),
+                        answer: None,
+                        restore: None,
+                        git: git_block,
+                        diff: saved_diff,
+                    },
+                };
+                match Remote::start(spec).await {
+                    Ok(r) => Harness::Remote(Box::new(r)),
+                    Err(e) => {
+                        gateway::finish(&self.token).await;
+                        return Err(e);
+                    }
+                }
+            }
+            None => {
+                let spec = Spec {
+                    run: self.run.id.clone(),
+                    kind: self.r.sandbox,
+                    workspace: ws.clone(),
+                    home: self.work.join("pi"),
+                    gateway: self.r.gateway.clone(),
+                    token: self.token.clone(),
+                    api: api.into(),
+                    model: self.run.model.clone(),
+                    instructions,
+                    recall,
+                    session,
+                    msb_home: self.r.msb_home.clone(),
+                };
+                let pi = match Pi::start(&spec).await {
+                    Ok(p) => p,
+                    Err(e) => {
+                        gateway::finish(&self.token).await;
+                        return Err(format!("the sandbox did not start: {e}"));
+                    }
+                };
+                // Docker on Linux: the token works only from the container.
+                // Pi calls the model only after the prompt, which `drive`
+                // sends next.
+                if self.r.bind_docker_source
+                    && spec.kind == SandboxKind::Docker
+                    && let Some(name) = pi.container()
+                {
+                    match crate::harness::container_ip(name).await {
+                        Some(ip) => gateway::bind_source(&self.token, ip),
+                        None => eprintln!(
+                            "[{}] the container's address is not known: its run token is not bound to it",
+                            self.run.id
+                        ),
+                    }
+                }
+                Harness::Local(pi)
             }
         };
-        // Docker on Linux: the token works only from the container. Pi calls
-        // the model only after the prompt, which `drive` sends next.
-        if self.r.bind_docker_source
-            && spec.kind == SandboxKind::Docker
-            && let Some(name) = pi.container()
-        {
-            match crate::harness::container_ip(name).await {
-                Some(ip) => gateway::bind_source(&self.token, ip),
-                None => eprintln!(
-                    "[{}] the container's address is not known: its run token is not bound to it",
-                    self.run.id
-                ),
-            }
-        }
         let res = self
             .drive(&mut pi, &ws, resumed && !fresh_from_prev, has_session, lost)
             .await;
+        // Through the runner, the end of a run happens while the sandbox is
+        // still there: park saves the session, ship pushes through the Git
+        // route (which needs the run token).
+        let mut res = res;
+        if let Harness::Remote(r) = &mut pi {
+            match &res {
+                Ok(End::Parked) => {
+                    if let Err(e) = r.park().await {
+                        res = Err(e);
+                    }
+                }
+                Ok(End::Done) => {
+                    if let Some(g) = &git_ctx {
+                        let session = r.session();
+                        if let Some(s) = session {
+                            let _ = self
+                                .commit(None, json!({}), Some(json!({"session": s})))
+                                .await;
+                        }
+                        if let Err(e) = self.ship_remote(g, r).await {
+                            res = Err(e);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let shipped = matches!(pi, Harness::Remote(_));
         let session = pi.session();
         pi.stop().await;
         gateway::finish(&self.token).await;
@@ -1760,10 +1952,27 @@ impl Job {
         if matches!(end, End::Stopped | End::Handover | End::Parked) {
             return Ok(end);
         }
-        if let Some(g) = git_ctx {
+        if !shipped && let Some(g) = git_ctx {
             self.ship(&g, &ws).await?;
         }
         Ok(End::Done)
+    }
+
+    /// The sandbox group, kind and runner command for a run through the
+    /// runner, or none for the stdio path: the node has no group, or its
+    /// kind does not run the runner yet (see [`runner_command`]), or the run
+    /// needs the Assistant's recall tools (not on the runner yet).
+    #[allow(clippy::type_complexity)]
+    fn remote_kind(
+        &self,
+        recall: bool,
+    ) -> Option<(Arc<dyn crate::sandbox::SandboxGroup>, SandboxKind, Vec<String>)> {
+        if recall {
+            return None;
+        }
+        let group = self.r.group.clone()?;
+        let command = runner_command(self.r.sandbox, &self.r.app.data_dir)?;
+        Some((group, self.r.sandbox, command))
     }
 
     /// The person whose history this run may search: only the Assistant in
@@ -1867,7 +2076,7 @@ impl Job {
 
     async fn drive(
         &mut self,
-        pi: &mut Pi,
+        pi: &mut Harness,
         ws: &Path,
         resumed: bool,
         has_session: bool,
@@ -1945,7 +2154,7 @@ impl Job {
     }
 
     /// Each second: a stop, an answer, a steer message, the kill switch.
-    async fn check(&mut self, pi: &mut Pi) -> Result<Option<End>, String> {
+    async fn check(&mut self, pi: &mut Harness) -> Result<Option<End>, String> {
         let app = self.r.app.clone();
         let Some(cur) = app
             .spaces
@@ -2039,7 +2248,7 @@ impl Job {
         Ok(None)
     }
 
-    async fn on_assistant(&mut self, msg: &Value, pi: &Pi) -> Result<(), String> {
+    async fn on_assistant(&mut self, msg: &Value, pi: &Harness) -> Result<(), String> {
         let text: String = msg["content"]
             .as_array()
             .map(|a| {
@@ -2162,7 +2371,7 @@ impl Job {
         Ok(())
     }
 
-    async fn on_tool(&mut self, ev: &Value, pi: &Pi, ws: &Path) -> Result<(), String> {
+    async fn on_tool(&mut self, ev: &Value, pi: &Harness, ws: &Path) -> Result<(), String> {
         let name = ev["toolName"].as_str().unwrap_or("tool");
         if name == "ask_person" {
             return Ok(());
@@ -2185,7 +2394,10 @@ impl Job {
         let mut patch = json!({"activity": "Thinking"});
         if matches!(name, "write" | "edit" | "bash")
             && self.run.repo.is_some()
-            && let Ok((diff, changes)) = self.diff(ws).await
+            && let Some((diff, changes)) = match pi {
+                Harness::Local(_) => self.diff(ws).await.ok(),
+                Harness::Remote(r) => r.change().map(|(d, stat)| (d, changes_of(&stat))),
+            }
         {
             put_diff(self.app(), &self.space, &self.run.id, diff)
                 .await
@@ -2280,23 +2492,9 @@ impl Job {
         let text = git(ws, &["diff", "--cached", "--binary", base]).await?;
         let restore = git(ws, &["diff", "--cached", "--binary", start]).await?;
         let stat = git(ws, &["diff", "--cached", "--numstat", base]).await?;
-        let mut ch = Changes::default();
-        for l in stat.lines() {
-            let mut p = l.split('\t');
-            let a = p.next().unwrap_or("0").parse().unwrap_or(0);
-            let d = p.next().unwrap_or("0").parse().unwrap_or(0);
-            let path = p.next().unwrap_or_default().to_string();
-            ch.additions += a;
-            ch.deletions += d;
-            ch.files.push(FileChange {
-                path,
-                additions: a,
-                deletions: d,
-            });
-        }
         Ok((
             json!({"text": text, "restore": restore, "start": start}),
-            ch,
+            changes_of(&stat),
         ))
     }
 
@@ -2305,28 +2503,14 @@ impl Job {
     async fn ship(&mut self, g: &GitCtx, ws: &Path) -> Result<(), String> {
         let repo = self.run.repo.clone().unwrap_or_default();
         let branch = self.run.branch.clone().unwrap_or_default();
-        let base = self.run.base.clone().unwrap_or_else(|| "main".into());
         let (diff, changes) = self.diff(ws).await?;
         if diff["text"].as_str().unwrap_or_default().trim().is_empty() && self.run.pr.is_none() {
             return Ok(());
         }
         let (url, header) = g.auth(&repo);
-        let thread = self
-            .app()
-            .spaces
-            .get::<Thread>(&self.space, &self.run.thread)
-            .await
-            .map_err(|e| e.to_string())?;
-        let title = thread
-            .as_ref()
-            .map(|t| t.title.clone())
-            .unwrap_or_else(|| "Changes from Ether".into());
+        let msg = self.commit_message().await?;
         let status = git(ws, &["status", "--porcelain"]).await?;
         if !status.trim().is_empty() {
-            let msg = format!(
-                "{title}\n\nRun {} by {} in Ether.",
-                self.run.id, self.run.worker
-            );
             git(
                 ws,
                 &[
@@ -2370,6 +2554,66 @@ impl Job {
             )
             .await?;
         }
+        self.shipped(g, head, pushed, changes).await
+    }
+
+    /// The commit message of the run's changes: the thread's title.
+    async fn commit_message(&self) -> Result<String, String> {
+        let thread = self
+            .app()
+            .spaces
+            .get::<Thread>(&self.space, &self.run.thread)
+            .await
+            .map_err(|e| e.to_string())?;
+        let title = thread
+            .map(|t| t.title)
+            .unwrap_or_else(|| "Changes from Ether".into());
+        Ok(format!(
+            "{title}\n\nRun {} by {} in Ether.",
+            self.run.id, self.run.worker
+        ))
+    }
+
+    /// Ship through the runner: it commits and pushes the run branch through
+    /// the Git route; then the same PR effects as a node-side push.
+    async fn ship_remote(&mut self, g: &GitCtx, r: &mut Remote) -> Result<(), String> {
+        let (diff, changes) = match r.change() {
+            Some((d, stat)) => (d, changes_of(&stat)),
+            None => (json!({}), Changes::default()),
+        };
+        if diff["text"].as_str().unwrap_or_default().trim().is_empty() && self.run.pr.is_none() {
+            return Ok(());
+        }
+        let msg = self.commit_message().await?;
+        let (head, pushed) = r.ship(&msg).await?;
+        if head.is_empty() {
+            return Err("the runner shipped no commit".into());
+        }
+        self.shipped(g, head, pushed, changes).await
+    }
+
+    /// After a push: the push step, and the PR (opened or commented on)
+    /// through the outbox.
+    async fn shipped(
+        &mut self,
+        g: &GitCtx,
+        head: String,
+        pushed: bool,
+        changes: Changes,
+    ) -> Result<(), String> {
+        let repo = self.run.repo.clone().unwrap_or_default();
+        let branch = self.run.branch.clone().unwrap_or_default();
+        let base = self.run.base.clone().unwrap_or_else(|| "main".into());
+        let thread = self
+            .app()
+            .spaces
+            .get::<Thread>(&self.space, &self.run.thread)
+            .await
+            .map_err(|e| e.to_string())?;
+        let title = thread
+            .as_ref()
+            .map(|t| t.title.clone())
+            .unwrap_or_else(|| "Changes from Ether".into());
         let now = now_ms();
         let space = self.space.clone();
         let host = match &g.host {

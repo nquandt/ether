@@ -25,6 +25,10 @@
 //! - **Model calls** on the connection go through the same gateway code as a
 //!   `/gw` call ([`crate::gateway::serve`]): the path allowlist, the limits
 //!   and the `gwcall` audit. The answer streams back in parts.
+//! - **Git calls** on the connection go through the same Git route code as a
+//!   `/git` call ([`crate::git_route::serve_as`]): only the run's repository,
+//!   the push policy, the caps and the `gitcall` audit. The request body
+//!   streams up in parts, the answer streams back as a model call's does.
 //!
 //! The frames are in [`crate::runner_protocol`]. The design is
 //! `docs/design/remote-runner.md`.
@@ -123,6 +127,8 @@ struct Inner {
     pending: Vec<String>,
     replayed: u64,
     hello: Option<Hello>,
+    /// The request bodies of the Git calls in flight on this connection.
+    git: HashMap<String, mpsc::UnboundedSender<Result<Vec<u8>, std::io::Error>>>,
 }
 
 struct Slot {
@@ -460,6 +466,11 @@ async fn serve(app: Arc<App>, slot: Arc<Slot>, mut socket: WebSocket) {
     if inner.conn.as_ref().is_some_and(|l| l.id == id) {
         inner.conn = None;
         inner.partial = None;
+        // A Git call in flight fails: its body ends with an error, so no
+        // cut-off pack reaches the host.
+        for (_, body) in inner.git.drain() {
+            let _ = body.send(Err(std::io::Error::other("the runner connection broke")));
+        }
         let _ = slot.to_run.send(Incoming::Disconnected { reason });
     }
 }
@@ -504,6 +515,40 @@ fn on_text(
             tokio::spawn(async move {
                 model_call(&app, &slot, &tx, call, path, query, headers, body).await;
             });
+            Ok(())
+        }
+        Up::GitCall {
+            call,
+            method,
+            path,
+            query,
+            headers,
+        } => {
+            let (body_tx, body_rx) = mpsc::unbounded_channel();
+            {
+                let mut inner = slot.inner.lock().expect("lock");
+                if inner.conn.as_ref().is_none_or(|l| l.id != conn) {
+                    return Ok(());
+                }
+                inner.git.insert(call.clone(), body_tx);
+            }
+            let (app, slot, tx) = (app.clone(), slot.clone(), tx.clone());
+            tokio::spawn(async move {
+                git_call(&app, &slot, &tx, call, method, path, query, headers, body_rx).await;
+            });
+            Ok(())
+        }
+        Up::GitBody { call, data } => {
+            let bytes = data_encoding::BASE64
+                .decode(data.as_bytes())
+                .map_err(|e| format!("git call {call}: {e}"))?;
+            if let Some(b) = slot.inner.lock().expect("lock").git.get(&call) {
+                let _ = b.send(Ok(bytes));
+            }
+            Ok(())
+        }
+        Up::GitEnd { call } => {
+            slot.inner.lock().expect("lock").git.remove(&call);
             Ok(())
         }
         Up::Ckpt {
@@ -684,6 +729,15 @@ async fn model_call(
         Err(_) => return fail(403, "the model gateway does not take this path".into()),
     };
     let resp = gateway::serve(app, Caller::Conn(slot.id), req).await;
+    answer(tx, call, resp).await;
+}
+
+/// Streams an answer back to the runner: `model_head`, `model_body` parts
+/// and `model_end`.
+async fn answer(tx: &mpsc::UnboundedSender<Out>, call: String, resp: Response) {
+    let send = |d: Down| {
+        let _ = tx.send(Out::Frame(frame(&d)));
+    };
     send(Down::ModelHead {
         call: call.clone(),
         status: resp.status().as_u16(),
@@ -714,6 +768,59 @@ async fn model_call(
         }
     }
     send(Down::ModelEnd { call, error: None });
+}
+
+/// One Git call over the connection, through the Git route with the run
+/// token bound to it. The request body streams in from `git_body` frames.
+#[allow(clippy::too_many_arguments)]
+async fn git_call(
+    app: &App,
+    slot: &Slot,
+    tx: &mpsc::UnboundedSender<Out>,
+    call: String,
+    method: String,
+    path: String,
+    query: Option<String>,
+    headers: std::collections::BTreeMap<String, String>,
+    body: mpsc::UnboundedReceiver<Result<Vec<u8>, std::io::Error>>,
+) {
+    let fail = |status: StatusCode, e: &str| {
+        (status, e.to_string()).into_response()
+    };
+    let resp = match build_git_request(slot, &method, &path, query.as_deref(), &headers, body) {
+        Ok(req) => crate::git_route::serve_as(app, Caller::Conn(slot.id), req).await,
+        Err(e) => fail(StatusCode::FORBIDDEN, &e),
+    };
+    answer(tx, call, resp).await;
+}
+
+fn build_git_request(
+    slot: &Slot,
+    method: &str,
+    path: &str,
+    query: Option<&str>,
+    headers: &std::collections::BTreeMap<String, String>,
+    body: mpsc::UnboundedReceiver<Result<Vec<u8>, std::io::Error>>,
+) -> Result<Request<Body>, String> {
+    let token = slot
+        .expect
+        .gateway_token
+        .as_deref()
+        .ok_or("this run has no Git route")?;
+    if !matches!(method, "GET" | "POST") {
+        return Err(format!("the Git route does not take {method}"));
+    }
+    let uri = match query.filter(|q| !q.is_empty()) {
+        Some(q) => format!("/git/{token}/{path}?{q}"),
+        None => format!("/git/{token}/{path}"),
+    };
+    let mut req = Request::builder().method(method).uri(uri.as_str());
+    for (k, v) in headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    let stream = tokio_stream::wrappers::UnboundedReceiverStream::new(body);
+    req.body(Body::from_stream(stream))
+        .map_err(|_| "the Git route does not take this path".to_string())
 }
 
 #[cfg(test)]
