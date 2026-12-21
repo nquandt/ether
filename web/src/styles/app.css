@@ -1350,3 +1350,39 @@ body {
 .o.f-desk .f-col:has(~ .side-pane, ~ .peek) {
   min-width: 360px;
 }
+/* An inbox item, as on the Inbox board */
+.o .ib-item {
+  max-width: 680px;
+  padding: 48px 56px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.o .ib-when {
+  font-size: 13px;
+  color: var(--faint);
+}
+.o .ib-title {
+  font-size: 26px;
+  line-height: 32px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.o .ib-body {
+  font-size: 16px;
+  line-height: 25px;
+  color: var(--muted-foreground);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.o .f-btn.lg {
+  height: 38px;
+  padding: 0 16px;
+  font-size: 14px;
+}
+.ph-app .ib-title {
+  font-size: 22px;
+  line-height: 28px;
+}
