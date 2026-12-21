@@ -55,7 +55,7 @@ use crate::harness::SandboxKind;
 use crate::runner_conn::{self, Expect, Incoming, Pins, RunnerConn};
 use crate::runner_protocol::{Checkpoint, Down, SavedDiff, SavedSession, Stage, Tool, Up};
 use crate::sandbox::egress::{EgressPolicy, Route, Secret};
-use crate::sandbox::{self, SandboxGroup, SandboxRef, SandboxSpec, SandboxState, Size};
+use crate::sandbox::{self, GroupError, SandboxGroup, SandboxRef, SandboxSpec, SandboxState, Size};
 
 /// How long the node waits for a runner to come back after its connection
 /// broke. The runner itself gives up after 60 s.
@@ -309,6 +309,35 @@ pub fn image_of(kind: SandboxKind) -> String {
     }
 }
 
+/// How often a create that the group refuses as too many calls is tried.
+const CREATE_TRIES: u32 = 4;
+/// The longest wait between two of them, also when the group asks for more.
+const CREATE_MAX_WAIT: Duration = Duration::from_secs(30);
+
+/// Creates the sandbox. A group that is busy (429) made nothing, so the same
+/// create goes again after the wait that the group asks for.
+async fn create_patiently(
+    group: &dyn SandboxGroup,
+    spec: &SandboxSpec,
+) -> Result<SandboxRef, GroupError> {
+    let mut tries = 1;
+    loop {
+        match group.create(spec).await {
+            Err(GroupError::RateLimited { retry_after }) if tries < CREATE_TRIES => {
+                let wait = retry_after.min(CREATE_MAX_WAIT);
+                crate::log_line(&format!(
+                    "[{}] the sandbox group is busy; the create goes again in {} s",
+                    spec.name,
+                    wait.as_secs()
+                ));
+                tokio::time::sleep(wait).await;
+                tries += 1;
+            }
+            r => return r,
+        }
+    }
+}
+
 /// The keepalive of a run's sandbox: `keepalive` on a period, from the
 /// create until [`Keepalive::stop`] or the drop of the run. A failed call is
 /// logged; the next one is on time (a call that resumes a suspended sandbox
@@ -514,9 +543,7 @@ impl Remote {
                 sspec.name
             ),
         }
-        let sb = spec
-            .group
-            .create(&sspec)
+        let sb = create_patiently(spec.group.as_ref(), &sspec)
             .await
             .map_err(|e| format!("the sandbox did not start: {e}"))?;
         let keepalive = Keepalive::start(spec.group.clone(), sb.clone());
@@ -935,6 +962,27 @@ mod tests {
         assert_eq!(g.keepalives(), 15);
         assert_eq!(state(&g, &name).await, None);
         idle.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_group_gets_the_create_again_after_its_wait() {
+        use crate::sandbox::conformance::Faults;
+        let busy = || GroupError::RateLimited {
+            retry_after: Duration::from_secs(7),
+        };
+        let g = Arc::new(FakeGroup::new(SandboxKind::Docker, 4));
+        g.fail_next_create(busy());
+        g.fail_next_create(busy());
+        let t = tokio::time::Instant::now();
+        let r = Remote::start(spec(g.clone(), "run_busy")).await.unwrap();
+        assert_eq!(t.elapsed().as_secs(), 14);
+        r.stop().await;
+
+        // A group that stays busy: the run hears it after four tries.
+        for _ in 0..CREATE_TRIES {
+            g.fail_next_create(busy());
+        }
+        assert!(Remote::start(spec(g.clone(), "run_full")).await.is_err());
     }
 
     #[tokio::test(start_paused = true)]
