@@ -92,6 +92,11 @@ struct World {
 }
 
 async fn start() -> World {
+    start_with(None).await
+}
+
+/// A node with `base_url` as its public base URL (`--base-url`).
+async fn start_with(base_url: Option<&str>) -> World {
     let tmp = TempDir::new().unwrap();
     let owner = OwnerKey::generate();
     let trust = TrustRoot {
@@ -112,6 +117,7 @@ async fn start() -> World {
     );
     cfg.http = "127.0.0.1:0".into();
     cfg.slots = 0;
+    cfg.base_url = base_url.map(String::from);
     cfg.save(&dir).unwrap();
     let node = Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
         .await
@@ -242,6 +248,37 @@ async fn login_by_pairing_keeps_the_rights_of_the_person() {
     }
     // Ben sees the nodes (any signed-in person does).
     assert_eq!(ben_api.nodes().await.unwrap().deployment_id, "dep-1");
+}
+
+/// `ether login` against the node's local address, on a deployment with a
+/// public base URL: the approval link uses the base URL, where the browser
+/// is signed in, not the local address.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_approval_link_uses_the_public_base_url() {
+    let w = start_with(Some("https://ether.example.test/")).await;
+    let (mut ana_web, _) = ana_and_ben(&w).await;
+    let api = Api::new(&w.base, HOST, None).unwrap();
+    let p = api.start_pairing().await.unwrap();
+    assert_eq!(
+        p.link(&w.base),
+        format!("https://ether.example.test/pair/{}", p.start.id)
+    );
+    // The request is the same one: the browser approves it and the CLI,
+    // still on the local address, is signed in.
+    let id = p.start.id.clone();
+    let code = p.start.code.clone();
+    let wait = async { p.wait(&api).await };
+    let approve = async {
+        ana_web
+            .ok(
+                "POST",
+                &format!("/pairings/{id}"),
+                Some(json!({"approve": true, "code": code})),
+            )
+            .await
+    };
+    let (login, _) = tokio::join!(wait, approve);
+    assert_eq!(login.expect("the CLI is signed in").person, "Ana");
 }
 
 #[tokio::test(flavor = "multi_thread")]

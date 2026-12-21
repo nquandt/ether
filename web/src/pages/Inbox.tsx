@@ -2,21 +2,19 @@ import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import type { InboxItem } from '../api/client';
 import { api, call } from '../api/client';
-import { needsYou, useAct, useInbox, useProjects } from '../api/hooks';
+import { useAct, useInbox, useProjects, useThreads } from '../api/hooks';
 import { ago, agoWords, capital, useIsPhone } from '../lib/format';
+import { itemLine, needLine, openItems, updates, updatesSummary, UPDATES_SHOWN, type Update } from '../lib/inbox';
 import { spaceName, useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
-import { Dot, Empty, ErrorLine, QueryState, Seg, type Tone } from '../ui/bits';
+import { Dot, ErrorLine, QueryState, type Tone } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
-import { Alarm, Back, Close } from '../ui/icons';
+import { Alarm, Back, ChevRight, Close } from '../ui/icons';
 
-type View = 'needs' | 'problems' | 'all';
-
-const problemKinds: InboxItem['kind'][] = ['failed', 'budget', 'paused', 'certificate'];
-
+// The calm rules of the boards: amber needs you, red failed.
 const tone: Record<InboxItem['kind'], Tone> = {
   question: 'warn',
-  review: 'violet',
+  review: 'warn',
   failed: 'danger',
   budget: 'warn',
   paused: 'warn',
@@ -32,102 +30,68 @@ const kindName: Record<InboxItem['kind'], string> = {
   certificate: 'Certificate',
 };
 
+/**
+ * The Inbox, as on the Inbox boards: a large title, "N need you", the items
+ * that need the person (questions, reviews and problems), then Updates:
+ * finished runs, opened PRs, and the items already answered, dismissed or
+ * snoozed. The desktop shows the selected item next to the list; the phone
+ * answers a question in its row and opens an item over the list.
+ */
 export function InboxPage() {
   const phone = useIsPhone();
   const inbox = useInbox();
+  const threads = useThreads();
   const projects = useProjects();
   const { me } = useCtx();
-  const [view, setView] = useState<View>('needs');
   const [sel, setSel] = useState<string | null>(null);
-  const open = needsYou(inbox.data);
-  const items =
-    view === 'needs'
-      ? open
-      : view === 'problems'
-        ? open.filter((i) => problemKinds.includes(i.kind))
-        : [...(inbox.data ?? [])].sort((a, b) => b.created - a.created);
-  const current = (inbox.data ?? []).find((i) => i.id === sel) ?? (phone ? undefined : items[0]);
-  const where = (i: InboxItem) =>
-    i.project ? (projects.data?.find((p) => p.id === i.project)?.name ?? 'Project') : spaceName(me.person.name);
-
-  const seg = (
-    <Seg
-      value={view}
-      options={[
-        { value: 'needs', label: `Needs you${open.length ? ` · ${open.length}` : ''}` },
-        { value: 'problems', label: 'Problems' },
-        { value: 'all', label: 'All' },
-      ]}
-      onChange={(v) => {
-        setView(v);
-        setSel(null);
-      }}
-    />
-  );
-
-  const failed = (
-    <div style={{ padding: '8px 24px' }}>
+  const [allUpdates, setAllUpdates] = useState(false);
+  const now = Date.now();
+  const open = openItems(inbox.data, now);
+  const projectName = (id: string | null | undefined) =>
+    id ? (projects.data?.find((p) => p.id === id)?.name ?? 'Project') : spaceName(me.person.name);
+  const where = (i: InboxItem) => projectName(i.project);
+  const who = (i: InboxItem) => (i.thread ? threads.data?.find((t) => t.id === i.thread)?.worker : undefined);
+  const line = (i: InboxItem) => itemLine(i, who(i), where(i), kindName[i.kind]);
+  const ups = updates(inbox.data, threads.data, projectName, now);
+  const current = (inbox.data ?? []).find((i) => i.id === sel) ?? (phone ? undefined : open[0]);
+  const loading = (
+    <div style={{ padding: phone ? '8px 20px' : '8px 24px' }}>
       <QueryState q={inbox} what="the inbox" />
     </div>
   );
-  const empty = inbox.data && items.length === 0 && (
-    <Empty title={view === 'all' ? 'The inbox is empty' : 'Nothing needs you'}>
-      Questions, reviews and problems from runs show up here.
-    </Empty>
-  );
-
-  if (view === 'problems' && !phone) {
-    return (
-      <div className="f-col">
-        <div className="f-head">
-          <b role="heading" aria-level={1}>Inbox</b>
-          <span className="grow" />
-          {seg}
-        </div>
-        <div className="cards scroll">
-          {items.map((i) => (
-            <ProblemCard key={i.id} i={i} where={where(i)} />
-          ))}
-        </div>
-        {failed}
-        {empty}
-      </div>
-    );
-  }
-
-  const list = (
-    <div className={phone ? 'scroll' : 'f-list scroll'} style={{ padding: '6px 0' }}>
-      {items.map((i) => (
-        <button
-          key={i.id}
-          className={phone ? 'c-row' : 'f-row' + (current?.id === i.id ? ' on' : '')}
-          style={phone ? undefined : { margin: '0 8px', width: 'calc(100% - 16px)' }}
-          onClick={() => setSel(i.id)}
-        >
-          <span className="tx">
-            <span className="t">{i.title}</span>
-            <span className="d" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-              <Dot tone={i.resolved != null ? 'faint' : tone[i.kind]} />
-              {kindName[i.kind]} · {where(i)}
-            </span>
-          </span>
-          <span className="w">{ago(i.created)}</span>
-        </button>
-      ))}
-      {failed}
-      {empty}
-    </div>
-  );
+  const sub = inbox.data ? needLine(open.length) : '';
 
   if (phone) {
+    const sum = updatesSummary(ups);
     return (
       <>
         <PhoneTop />
-        <h1 className="c-title" style={{ padding: '4px 16px 10px' }}>
-          Inbox
-        </h1>
-        <div style={{ padding: '0 16px 8px' }}>{seg}</div>
-        {list}
+        <div className="scroll">
+          <h1 className="c-title">Inbox</h1>
+          <p className="c-sub">{sub}</p>
+          {loading}
+          {open.map((i) => (
+            <PhoneItem key={i.id} i={i} line={line(i)} onOpen={() => setSel(i.id)} />
+          ))}
+          {ups.length > 0 && (
+            <>
+              <p className="c-h">Updates</p>
+              {allUpdates ? (
+                ups.map((u) => <UpdateRow key={u.key} u={u} phone onOpen={setSel} />)
+              ) : (
+                <button className="c-row" onClick={() => setAllUpdates(true)} aria-expanded={false}>
+                  <span className="tx">
+                    <span className="t">{sum.title}</span>
+                    <span className="d">{sum.line}</span>
+                  </span>
+                  <span className="faint" style={{ display: 'inline-flex' }}>
+                    <ChevRight size={18} />
+                  </span>
+                </button>
+              )}
+            </>
+          )}
+        </div>
         {current && (
           <div className="side-pane">
             <div className="c-nav">
@@ -143,16 +107,37 @@ export function InboxPage() {
     );
   }
 
+  const shown = allUpdates ? ups : ups.slice(0, UPDATES_SHOWN);
   return (
     <>
-      <div className="f-list" style={{ display: 'flex', flexDirection: 'column' }}>
-        <div className="f-head" style={{ paddingLeft: 20 }}>
-          <b role="heading" aria-level={1}>Inbox</b>
-          <span className="grow" />
-          {seg}
-        </div>
-        {list}
-      </div>
+      <section className="f-list scroll ib-list" aria-label="Inbox">
+        <h1 className="f-ptitle">Inbox</h1>
+        <p className="f-psub">{sub}</p>
+        {loading}
+        {open.map((i) => (
+          <button key={i.id} className={'f-row' + (current?.id === i.id ? ' on' : '')} onClick={() => setSel(i.id)}>
+            <span className="dot" style={{ background: `var(--${tone[i.kind]})` }} />
+            <span className="tx">
+              <span className="t b">{i.title}</span>
+              <span className="d">{line(i)}</span>
+            </span>
+            <span className="w">{ago(i.created)}</span>
+          </button>
+        ))}
+        {ups.length > 0 && (
+          <>
+            <p className="f-h">Updates</p>
+            {shown.map((u) => (
+              <UpdateRow key={u.key} u={u} on={current?.id === ('item' in u ? u.item : '')} onOpen={setSel} />
+            ))}
+            {!allUpdates && ups.length > UPDATES_SHOWN && (
+              <button className="f-more ib-more" onClick={() => setAllUpdates(true)}>
+                {ups.length - UPDATES_SHOWN} more updates
+              </button>
+            )}
+          </>
+        )}
+      </section>
       <div className="f-col">
         {current ? (
           <ItemView key={current.id} i={current} where={where(current)} onDone={() => setSel(null)} />
@@ -161,6 +146,81 @@ export function InboxPage() {
         )}
       </div>
     </>
+  );
+}
+
+/** A row of Updates: an item opens in place, a run opens its thread. */
+function UpdateRow({ u, on, phone, onOpen }: { u: Update; on?: boolean; phone?: boolean; onOpen: (id: string) => void }) {
+  const cls = phone ? 'c-row' : 'f-row' + (on ? ' on' : '');
+  const body = (
+    <>
+      <span className="tx">
+        <span className="t">{u.title}</span>
+        <span className="d">{u.line}</span>
+      </span>
+      <span className="w">{ago(u.at)}</span>
+    </>
+  );
+  if ('thread' in u) {
+    return (
+      <Link className={cls} to="/threads/$space/$id" params={u.thread}>
+        {body}
+      </Link>
+    );
+  }
+  return (
+    <button className={cls} onClick={() => onOpen(u.item)}>
+      {body}
+    </button>
+  );
+}
+
+/**
+ * An item that needs you on the phone, as on the InboxPhone board: a
+ * question shows its text and its choices in the row, and Reply opens it.
+ */
+function PhoneItem({ i, line, onOpen }: { i: InboxItem; line: string; onOpen: () => void }) {
+  const act = useAnswer(i);
+  const inline = i.kind === 'question' && i.options.length > 0;
+  if (!inline) {
+    return (
+      <button className="c-row" onClick={onOpen}>
+        <span className="c-dot" style={{ background: `var(--${tone[i.kind]})` }} />
+        <span className="tx">
+          <span className="t" style={{ fontWeight: 600 }}>
+            {i.title}
+          </span>
+          <span className="d">{line}</span>
+        </span>
+        <span className="w">{ago(i.created)}</span>
+      </button>
+    );
+  }
+  return (
+    <div className="c-row ib-q">
+      <span className="c-dot" style={{ background: `var(--${tone[i.kind]})` }} />
+      <span className="tx">
+        <button className="ib-open" onClick={onOpen}>
+          <span className="t" style={{ fontWeight: 600 }}>
+            {i.title}
+          </span>
+          <span className="d">{line}</span>
+          {i.body && <span className="ib-snip">{i.body}</span>}
+        </button>
+        <span className="ib-acts">
+          {i.options.map((o) => (
+            <button key={o} className="c-tb" disabled={act.blocked} onClick={() => act.mutate({ answer: o })}>
+              {o}
+            </button>
+          ))}
+          <button className="c-tb q" onClick={onOpen}>
+            Reply
+          </button>
+        </span>
+        <ErrorLine error={act.error} />
+      </span>
+      <span className="w">{ago(i.created)}</span>
+    </div>
   );
 }
 
@@ -315,41 +375,5 @@ function ItemView({ i, where, onDone }: { i: InboxItem; where: string; onDone: (
         </div>
       </div>
     </>
-  );
-}
-
-function ProblemCard({ i, where }: { i: InboxItem; where: string }) {
-  const act = useAnswer(i);
-  const cls = tone[i.kind] === 'danger' ? 'pcard danger' : 'pcard warn';
-  return (
-    <div className={cls}>
-      <div className="pt">
-        <Dot tone={tone[i.kind]} />
-        <span className="grow">{i.title}</span>
-        <span className="where">{where}</span>
-      </div>
-      {i.body && <div className="pb">{i.body}</div>}
-      <div className="acts" style={{ paddingTop: 4 }}>
-        {i.options.map((o, n) => (
-          <button key={o} className={'f-btn' + (n === 0 ? ' pri' : '')} disabled={act.blocked} onClick={() => act.mutate({ answer: o })}>
-            {o}
-          </button>
-        ))}
-        {i.thread && (
-          <Link className="f-btn" to="/threads/$space/$id" params={{ space: i.space, id: i.thread }}>
-            Open
-          </Link>
-        )}
-        {i.kind === 'budget' && i.agent && (
-          <Link className="f-btn" to="/agents/$id" params={{ id: i.agent }}>
-            Agent page
-          </Link>
-        )}
-        <button className="f-btn" disabled={act.blocked} onClick={() => act.mutate({})}>
-          Dismiss
-        </button>
-      </div>
-      <ErrorLine error={act.error} />
-    </div>
   );
 }

@@ -40,6 +40,19 @@ export function workLine(i: Item, t: Th | undefined): string {
   return '';
 }
 
+/**
+ * The line under a phone row of the Work list, as on the ProjectPhone
+ * board: the key, then what goes on, or who works on it
+ * ("BIL-220 · Rook asks you", "BIL-217 · Sam").
+ */
+export function phoneWorkLine(i: Item & { key: string }, t: Th | undefined): string {
+  const what = workLine(i, t) || t?.worker || '';
+  return what ? `${i.key} · ${what}` : i.key;
+}
+
+/** Groups that the phone list folds into one link ("Todo · 4"). */
+export const foldedOnPhone = ['todo', 'done'];
+
 /** A thread state in words, for the peek. */
 export function threadStateText(state: string): string {
   switch (state) {

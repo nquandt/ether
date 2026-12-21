@@ -774,6 +774,13 @@ pub struct PairStart {
     /// This device, as approvers see it.
     pub label: String,
     pub expires: u64,
+    /// The approval link with the deployment's public base URL
+    /// (`--base-url`), `<base>/pair/<id>`. None when the node has no base URL
+    /// set: the client then uses the address it reached the node at. A
+    /// browser is signed in at the public address, not at the node's local
+    /// one.
+    #[serde(default)]
+    pub link: Option<String>,
 }
 
 /// A pairing request as signed-in people see it: never its secret.
@@ -888,9 +895,13 @@ async fn pair_start(
         .secure(app.base_url.starts_with("https://"))
         .same_site(SameSite::Strict)
         .max_age(time::Duration::milliseconds(PAIR_LIFE_MS as i64));
+    let link = app
+        .base_url_set
+        .then(|| format!("{}/pair/{}", app.base_url.trim_end_matches('/'), p.id));
     Ok((
         jar.add(c),
         Json(PairStart {
+            link,
             id: p.id,
             code: p.code,
             label: p.label,

@@ -451,9 +451,15 @@ pub struct Pairing {
 }
 
 impl Pairing {
-    /// The link that opens the request on a signed-in device.
+    /// The link that opens the request on a signed-in device: the one with
+    /// the deployment's public base URL when the node has one (a browser
+    /// has its session there, not at the node's local address), else the
+    /// address `base` that this CLI reached the node at.
     pub fn link(&self, base: &str) -> String {
-        format!("{}/pair/{}", normalize_url(base), self.start.id)
+        match &self.start.link {
+            Some(link) => link.clone(),
+            None => format!("{}/pair/{}", normalize_url(base), self.start.id),
+        }
     }
 
     /// Waits until someone answers. An approval gives the login of the
