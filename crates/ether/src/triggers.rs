@@ -19,7 +19,7 @@ use serde_json::json;
 
 use crate::app::*;
 use crate::model::DEPLOYMENT;
-use crate::runner::{Host, git_conn, start_run, title_of};
+use crate::runner::{Host, git_conn, start_run_once, title_of};
 use crate::spaces::{Res, SpaceError};
 use crate::types::*;
 
@@ -284,8 +284,9 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
     }
 
     if !out.paused.is_empty() {
+        let body = out.paused.join("\n");
         app.inbox(InboxItem {
-            id: new_id("ib"),
+            id: key_id("ib", &[&team, "paused", &body]),
             space: team.clone(),
             kind: InboxKind::Paused,
             project: None,
@@ -294,7 +295,7 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
             agent: None,
             person: None,
             title: "While Ether was paused".into(),
-            body: out.paused.join("\n"),
+            body,
             options: Vec::new(),
             answer: None,
             resolved: None,
@@ -372,12 +373,21 @@ async fn fire(
     };
     match app.spaces.insert(team, &thread).await {
         Ok(()) => {}
-        Err(SpaceError::Refused(_)) => return Ok(None),
+        Err(SpaceError::Refused(why)) => {
+            // Fired before. If that stopped before its run started (a
+            // restart, a new leader), it goes on: the message and the run
+            // have IDs from the thread, so neither is made twice.
+            match app.spaces.get::<Thread>(team, &id).await? {
+                Some(t) if t.run.is_none() && t.state == ThreadState::Idle => {}
+                Some(_) => return Ok(None),
+                None => return Err(SpaceError::Refused(why)),
+            }
+        }
         Err(e) => return Err(e),
     }
-    app.add_message(team, &id, AuthorKind::System, "ether", "Ether", &text, None)
+    app.system_message_once(team, &id, &key_id("msg", &[&id, "fired"]), &text)
         .await?;
-    if let Err(e) = start_run(app, &starter, team, &id, None, None).await {
+    if let Err(e) = start_run_once(app, &starter, team, &id, key_id("run", &[&id, "fired"])).await {
         let SpaceError::Refused(why) = e else {
             return Err(e);
         };

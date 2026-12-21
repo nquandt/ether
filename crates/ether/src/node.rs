@@ -25,7 +25,7 @@ use crate::local::{
 };
 use crate::model::DEPLOYMENT;
 use crate::runner::Runner;
-use crate::spaces::{Forwarded, SHIP_EVERY, SNAPSHOT_EVERY, Spaces};
+use crate::spaces::{CAP_REQ, Forwarded, Spaces};
 use crate::types::Person;
 
 struct Inner {
@@ -92,6 +92,7 @@ impl Node {
         let bucket = crate::storage::open(dir, cfg.bucket())?;
         let referee = crate::storage::open(dir, &cfg.referee)?;
         let spaces = Spaces::new(mesh.clone(), bucket, dir.join("spaces"));
+        mesh.set_caps(vec![CAP_REQ.to_string()]);
         mesh.set_app(Arc::new(Forwarded(spaces.clone())));
 
         let listener = tokio::net::TcpListener::bind(&cfg.http).await?;
@@ -131,6 +132,7 @@ impl Node {
             ),
             storage: crate::storage::Ctl::new(cfg.referee.clone(), cfg.bucket().clone()),
         });
+        mesh.set_http(Arc::new(crate::forward::Leader::new(app.clone())));
 
         let inner = Arc::new(Inner {
             mesh: mesh.clone(),
@@ -146,6 +148,25 @@ impl Node {
             },
             stopped: stopped.clone(),
         });
+        // Auto-join: this node's record in the referee, and the lookup of a
+        // node that is not a peer yet by its record.
+        {
+            let referee = inner.referee.lock().expect("lock").clone();
+            if let Err(e) = publish(&referee, &mesh).await {
+                eprintln!("the node record: {e}");
+            }
+            let weak = Arc::downgrade(&inner);
+            spaces.on_unknown(Arc::new(move |id| {
+                let weak = weak.clone();
+                Box::pin(async move {
+                    let Some(inner) = weak.upgrade() else {
+                        return false;
+                    };
+                    let referee = inner.referee.lock().expect("lock").clone();
+                    find(&referee, &inner.mesh, id).await
+                })
+            }));
+        }
         // Every member serves the deployment space.
         inner.lease(DEPLOYMENT.to_string()).await?;
         for space in &cfg.spaces {
@@ -153,22 +174,28 @@ impl Node {
         }
 
         let mut tasks = Vec::new();
-        // Ship the led spaces to the bucket.
+        // Ship the led spaces to the bucket: a write is answered once it is
+        // there.
+        tasks.push(tokio::spawn(spaces.clone().ship_loop(
+            Duration::from_millis(cfg.ship_group_ms),
+            stopped.clone(),
+        )));
+        // Auto-join: keep this node's record current, and take in the nodes
+        // of the other records, so each node lists the others.
         {
-            let (spaces, mut stopped) = (spaces.clone(), stopped.clone());
+            let (inner, mut stopped) = (inner.clone(), stopped.clone());
             tasks.push(tokio::spawn(async move {
-                let mut timer = tokio::time::interval(SHIP_EVERY);
-                let mut n: u32 = 0;
+                let mut timer = tokio::time::interval(NODE_RECORD_EVERY);
                 loop {
                     tokio::select! {
                         _ = timer.tick() => {
-                            n = n.wrapping_add(1);
-                            spaces.ship_all(n.is_multiple_of(SNAPSHOT_EVERY)).await;
+                            let referee = inner.referee.lock().expect("lock").clone();
+                            if let Err(e) = publish(&referee, &inner.mesh).await {
+                                eprintln!("the node record: {e}");
+                            }
+                            learn_all(&referee, &inner.mesh).await;
                         }
-                        _ = stopped.changed() => {
-                            spaces.ship_all(false).await;
-                            return;
-                        }
+                        _ = stopped.changed() => return,
                     }
                 }
             }));
@@ -470,6 +497,89 @@ impl Node {
         }
         let _ = fs::remove_file(self.dir.join("local.json"));
         self.inner.mesh.shutdown().await;
+    }
+}
+
+/// How often a node checks its record in the referee and reads the others.
+pub const NODE_RECORD_EVERY: Duration = Duration::from_secs(30);
+
+/// What another node of the deployment needs to call this one, in the
+/// referee at `nodes/<node id>.json`: the certificate that the owner signed,
+/// and the address. A node whose certificate checks becomes a peer with no
+/// `ether join`; a removed or expired certificate is refused.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+struct NodeRecord {
+    cert: ether_mesh::Cert,
+    addr: ether_mesh::EndpointAddr,
+}
+
+fn record_key(id: &str) -> String {
+    format!("nodes/{id}.json")
+}
+
+/// Writes this node's record, if it changed.
+async fn publish(referee: &Bucket, mesh: &Mesh) -> Result<(), String> {
+    let rec = NodeRecord {
+        cert: mesh.signed_cert().clone(),
+        addr: mesh.addr(),
+    };
+    let raw = serde_json::to_vec(&rec).map_err(|e| e.to_string())?;
+    let key = record_key(&mesh.id().to_string());
+    let cond = match referee.get(&key).await.map_err(|e| e.to_string())? {
+        Some((old, _))
+            if serde_json::from_slice::<NodeRecord>(&old).ok().as_ref() == Some(&rec) =>
+        {
+            return Ok(());
+        }
+        Some((_, v)) => Cond::IfMatch(v),
+        None => Cond::IfAbsent,
+    };
+    referee
+        .put(&key, &raw, cond)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Makes node `id` a peer from its record, if its certificate checks.
+async fn find(referee: &Bucket, mesh: &Mesh, id: ether_mesh::EndpointId) -> bool {
+    let raw = match referee.get(&record_key(&id.to_string())).await {
+        Ok(Some((raw, _))) => raw,
+        Ok(None) => return false,
+        Err(e) => {
+            eprintln!("node {}: no record: {e}", id.fmt_short());
+            return false;
+        }
+    };
+    let Ok(rec) = serde_json::from_slice::<NodeRecord>(&raw) else {
+        return false;
+    };
+    match mesh.learn(id, &rec.cert, &rec.addr) {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("node {}: not taken in: {e}", id.fmt_short());
+            false
+        }
+    }
+}
+
+/// Takes in every node of the records whose certificate checks.
+async fn learn_all(referee: &Bucket, mesh: &Mesh) {
+    let Ok(keys) = referee.list("nodes/").await else {
+        return;
+    };
+    let me = mesh.id();
+    for key in keys {
+        let Some(id) = key
+            .strip_prefix("nodes/")
+            .and_then(|k| k.strip_suffix(".json"))
+            .and_then(|k| k.parse::<ether_mesh::EndpointId>().ok())
+        else {
+            continue;
+        };
+        if id != me {
+            find(referee, mesh, id).await;
+        }
     }
 }
 

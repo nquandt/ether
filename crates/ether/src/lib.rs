@@ -7,6 +7,7 @@ pub mod app;
 pub mod client;
 pub mod config;
 pub mod copilot;
+pub mod forward;
 pub mod gateway;
 pub mod github;
 pub mod github_app;

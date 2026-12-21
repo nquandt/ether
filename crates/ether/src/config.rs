@@ -85,6 +85,11 @@ pub struct NodeConfig {
     /// aborted. Default 3 s.
     #[serde(default = "default_stop_drain_ms")]
     pub stop_drain_ms: u64,
+    /// The leader answers a write only once it is in the bucket. A ship
+    /// starts at once for a write that waits, but at most one ship starts
+    /// in this many ms, so the writes of a burst share one ship. Default 200.
+    #[serde(default = "default_ship_group_ms")]
+    pub ship_group_ms: u64,
     /// The update settings that `ether install --update-source` and
     /// `--update-policy` give. The node writes them into the deployment
     /// only if it has no update settings yet.
@@ -202,6 +207,9 @@ fn default_stop_runs_ms() -> u64 {
 fn default_stop_drain_ms() -> u64 {
     crate::node::STOP_DRAIN.as_millis() as u64
 }
+fn default_ship_group_ms() -> u64 {
+    crate::spaces::SHIP_GROUP.as_millis() as u64
+}
 fn default_sandbox() -> crate::harness::SandboxKind {
     crate::harness::SandboxKind::Microsandbox
 }
@@ -227,6 +235,7 @@ impl NodeConfig {
             msb_home: None,
             stop_runs_ms: default_stop_runs_ms(),
             stop_drain_ms: default_stop_drain_ms(),
+            ship_group_ms: default_ship_group_ms(),
             update_seed: None,
             update_program: None,
         }

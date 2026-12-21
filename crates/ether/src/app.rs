@@ -73,6 +73,13 @@ pub fn new_id(prefix: &str) -> String {
     format!("{prefix}_{:011x}{}", now_ms(), random_hex(5))
 }
 
+/// The ID of an object that one step makes once: the same `parts` give the
+/// same ID, so a step that runs again (after a restart, a retry or a new
+/// leader) finds the object of its first run instead of making a second.
+pub fn key_id(prefix: &str, parts: &[&str]) -> String {
+    format!("{prefix}_k{}", &sha256_hex(&parts.join("\u{1f}"))[..20])
+}
+
 pub fn sha256_hex(s: &str) -> String {
     let d = Sha256::digest(s.as_bytes());
     d.iter().map(|x| format!("{x:02x}")).collect()
@@ -183,11 +190,65 @@ impl App {
         space == team || space == person.space
     }
 
-    /// Adds an Inbox item and returns its ID.
+    /// Adds an Inbox item and returns its ID. An item whose ID exists (see
+    /// [`key_id`]) is there from an earlier run of the same step: it stays
+    /// as it is.
     pub async fn inbox(&self, item: InboxItem) -> Res<String> {
         let id = item.id.clone();
-        self.spaces.put(&item.space.clone(), &item).await?;
-        Ok(id)
+        match self.spaces.insert(&item.space.clone(), &item).await {
+            Ok(()) => Ok(id),
+            Err(SpaceError::Refused(why)) => {
+                if self
+                    .spaces
+                    .get::<InboxItem>(&item.space, &id)
+                    .await?
+                    .is_some()
+                {
+                    Ok(id)
+                } else {
+                    Err(SpaceError::Refused(why))
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Adds a message from Ether with the ID `id` (see [`key_id`]), once: if
+    /// it exists, nothing changes.
+    pub async fn system_message_once(
+        &self,
+        space: &str,
+        thread: &str,
+        id: &str,
+        body: &str,
+    ) -> Res<()> {
+        if self.spaces.get::<Message>(space, id).await?.is_some() {
+            return Ok(());
+        }
+        let m = Message {
+            id: id.into(),
+            thread: thread.into(),
+            author: AuthorKind::System,
+            author_id: "ether".into(),
+            author_name: "Ether".into(),
+            body: body.into(),
+            from: None,
+            client_id: None,
+            created: now_ms(),
+        };
+        match self.spaces.insert(space, &m).await {
+            Ok(()) => {}
+            // Made by a run of the same step on another node just now.
+            Err(SpaceError::Refused(_))
+                if self.spaces.get::<Message>(space, id).await?.is_some() =>
+            {
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        }
+        self.spaces
+            .patch::<Thread>(space, thread, json!({"updated": m.created}))
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]

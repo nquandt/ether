@@ -470,3 +470,118 @@ async fn a_call_given_up_on_does_not_keep_its_connection() {
     leader.shutdown().await;
     b.shutdown().await;
 }
+
+/// Auto-join: a node that shows a certificate that the owner signed becomes
+/// a peer with no `ether join`. The other node takes in its address and
+/// certificate (as a node record in the referee gives them), and the first
+/// call makes the caller a peer of the callee too. A removed node stays out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_with_a_signed_certificate_joins_with_no_ticket() {
+    let dir = TempDir::new().unwrap();
+    let wall = ManualWall::new(T0);
+    let owner = Owner::new();
+    let leader = node(&dir, &owner, "leader", &wall).await;
+    leader.set_app(std::sync::Arc::new(Echo));
+    let new = node(&dir, &owner, "new", &wall).await;
+
+    refused(new.app_call(leader.id(), "team", b"hi".to_vec()).await);
+    new.learn(leader.id(), leader.signed_cert(), &leader.addr())
+        .unwrap();
+    let out = new
+        .app_call(leader.id(), "team", b"hi".to_vec())
+        .await
+        .unwrap();
+    assert_eq!(out, b"new/team/hi");
+    assert!(
+        leader.peers().iter().any(|p| p.id == new.id()),
+        "the leader lists the caller"
+    );
+    assert_eq!(leader.ping(new.id()).await.unwrap(), "new");
+
+    // A certificate of another node, or a removed node: refused.
+    refused(new.learn(leader.id(), new.signed_cert(), &leader.addr()));
+    let lost = node(&dir, &owner, "lost", &wall).await;
+    let entry = owner.key.remove(DEP, &lost.id().to_string(), T0);
+    leader.apply_removals(&[entry]).unwrap();
+    refused(leader.learn(lost.id(), lost.signed_cert(), &lost.addr()));
+    assert!(leader.peers().iter().all(|p| p.id != lost.id()));
+    // It cannot call in either.
+    lost.learn(leader.id(), leader.signed_cert(), &leader.addr())
+        .unwrap();
+    refused(lost.ping(leader.id()).await);
+    assert!(leader.peers().iter().all(|p| p.id != lost.id()));
+
+    for n in [leader, new, lost] {
+        n.shutdown().await;
+    }
+}
+
+/// The leader's side of a forwarded HTTP request: the head names the caller
+/// and the request; the body comes in three pieces.
+struct Pages;
+
+impl ether_mesh::HttpHandler for Pages {
+    fn handle(&self, caller: CertBody, req: Vec<u8>) -> ether_mesh::HttpAnswer<'_> {
+        Box::pin(async move {
+            let head = format!("{} asked {}", caller.name, String::from_utf8_lossy(&req));
+            let parts: Vec<Result<Vec<u8>, String>> = vec![
+                Ok(b"one ".to_vec()),
+                Ok(b"two ".to_vec()),
+                Ok(b"three".to_vec()),
+            ];
+            let body: ether_mesh::BodyStream = Box::pin(futures_util::stream::iter(parts));
+            Ok((head.into_bytes(), body))
+        })
+    }
+}
+
+/// A whole request goes to the leader in one call, and its answer streams
+/// back. Each side says what it can do, so a caller knows the leader takes
+/// HTTP requests before it sends one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_whole_request_goes_to_the_leader_and_its_answer_streams_back() {
+    use futures_util::StreamExt;
+    let dir = TempDir::new().unwrap();
+    let wall = ManualWall::new(T0);
+    let owner = Owner::new();
+    let leader = node(&dir, &owner, "leader", &wall).await;
+    leader.set_http(std::sync::Arc::new(Pages));
+    let follower = node(&dir, &owner, "follower", &wall).await;
+    follower.set_caps(vec!["req/1".into()]);
+    follower.join(&leader.ticket()).await.unwrap();
+
+    assert!(
+        leader
+            .caps(&follower.id())
+            .unwrap()
+            .contains(&"req/1".to_string()),
+        "the callee knows what the caller can do"
+    );
+    assert!(
+        follower
+            .caps(&leader.id())
+            .unwrap()
+            .contains(&ether_mesh::CAP_HTTP.to_string())
+    );
+    let (head, mut body) = follower
+        .http_call(leader.id(), b"GET /threads".to_vec(), true)
+        .await
+        .unwrap();
+    assert_eq!(head, b"follower asked GET /threads");
+    let mut all = Vec::new();
+    while let Some(part) = body.next().await {
+        all.extend(part.unwrap());
+    }
+    assert_eq!(all, b"one two three");
+    // The connection is kept for the next call.
+    let (head, _) = follower
+        .http_call(leader.id(), b"GET /me".to_vec(), true)
+        .await
+        .unwrap();
+    assert_eq!(head, b"follower asked GET /me");
+    assert_eq!(follower.connects(), 1);
+
+    for n in [leader, follower] {
+        n.shutdown().await;
+    }
+}

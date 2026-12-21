@@ -1,0 +1,351 @@
+//! Whole requests to the leader. A node that does not lead the space of an
+//! API request sends the whole HTTP request to the leader in one mesh call,
+//! and streams the answer back: one round trip, in place of one for each
+//! read and write that the handler makes.
+//!
+//! - The caller's identity comes from this node's check of the session
+//!   cookie, and goes in the mesh message as a person ID. The leader takes
+//!   it only from there (a request extension, which no client can set),
+//!   never from a header. The mesh checked the calling node's certificate.
+//! - Only the paths that serve shared data go (see [`target`]). What is
+//!   about this node (its version, its updates, its storage, the Nodes
+//!   page), the event stream, the sign-in steps that set cookies or build
+//!   links from this node's base URL, and the Copilot sign-in (kept in this
+//!   node's memory) stay here.
+//! - A leader of an earlier version (no `http/1` in its hello) gets the
+//!   calls of each read and write, as before.
+//! - A request that the leader may have run is never sent twice: a GET goes
+//!   again on a new connection if the kept one is dead; anything else gets a
+//!   503 with `Retry-After`.
+
+use std::sync::{Arc, OnceLock};
+
+use axum::body::{Body, Bytes};
+use axum::extract::{Request, State};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use ether_mesh::{BodyStream, CAP_HTTP, CertBody, EndpointId, HttpAnswer, HttpHandler, MeshError};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use tower::ServiceExt;
+
+use crate::app::App;
+use crate::model::DEPLOYMENT;
+use crate::spaces::FORWARD_LIMIT;
+
+/// The person that the forwarding node signed in, on a request that came
+/// from another node. Set only by [`Leader`]; the `Me` extractor takes the
+/// person from it.
+#[derive(Clone, Debug)]
+pub struct ForwardedFor {
+    pub person: Option<String>,
+}
+
+/// A forwarded request, as it goes in the mesh message.
+#[derive(Serialize, Deserialize)]
+struct Envelope {
+    /// The space that the leader must lead.
+    space: String,
+    method: String,
+    /// The path and query under `/api/v1`.
+    uri: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    /// The person of the session that the forwarding node checked.
+    person: Option<String>,
+}
+
+/// The head of the answer.
+#[derive(Serialize, Deserialize)]
+struct Head {
+    status: u16,
+    headers: Vec<(String, String)>,
+    /// The node does not lead the space (any more): nothing ran, and the
+    /// forwarding node serves the request itself.
+    #[serde(default)]
+    moved: bool,
+}
+
+/// The header on an answer that the leader gave to a whole forwarded
+/// request (for checks and measurements).
+pub const FORWARDED_HEADER: &str = "ether-forwarded";
+
+/// The largest request body that is forwarded.
+const MAX_BODY: usize = 8 * 1024 * 1024;
+
+/// The headers that do not go to the leader: the connection's own, and the
+/// cookie (the leader takes the person from the message).
+fn hop(name: &str) -> bool {
+    matches!(
+        name,
+        "connection" | "keep-alive" | "transfer-encoding" | "upgrade" | "te" | "trailer" | "cookie"
+    )
+}
+
+/// The space whose leader serves the request at `path` (under `/api/v1`),
+/// or None if it is served on this node.
+pub fn target(method: &Method, path: &str) -> Option<String> {
+    let seg: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    match seg.as_slice() {
+        ["s", space, ..] if !space.is_empty() => Some((*space).to_string()),
+        ["me"] if method == Method::GET || method == Method::PATCH => Some(DEPLOYMENT.into()),
+        // The deletion of a model also forgets this node's Copilot tokens.
+        ["backends", _] if method == Method::DELETE => None,
+        [
+            "people" | "backends" | "git" | "projects" | "agents" | "threads" | "work" | "inbox",
+            ..,
+        ] => Some(DEPLOYMENT.into()),
+        _ => None,
+    }
+}
+
+fn unavailable(msg: impl Into<String>) -> Response {
+    let body = crate::api::ApiError {
+        code: "unavailable".into(),
+        message: msg.into(),
+    };
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(
+            axum::http::header::RETRY_AFTER,
+            crate::api::RETRY_AFTER_SECS.to_string(),
+        )],
+        axum::Json(body),
+    )
+        .into_response()
+}
+
+/// The layer on `/api/v1`: sends the request to the leader of its space if
+/// that is another node that takes whole requests; else serves it here.
+pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
+    if req.extensions().get::<ForwardedFor>().is_some() {
+        return next.run(req).await;
+    }
+    let Some(space) = target(req.method(), req.uri().path()) else {
+        return next.run(req).await;
+    };
+    if app.spaces.leads(&space) {
+        return next.run(req).await;
+    }
+    let Some(leader) = app.spaces.leader_of(&space) else {
+        return next.run(req).await;
+    };
+    let Ok(id) = leader.parse::<EndpointId>() else {
+        return next.run(req).await;
+    };
+    if app.spaces.silent(&leader) {
+        return unavailable(format!(
+            "the leader of space {space} did not answer just now; if it is gone, another node takes over when its lease ends"
+        ));
+    }
+    if !app.spaces.know(id).await {
+        return next.run(req).await;
+    }
+    let mesh = app.spaces.mesh();
+    if mesh.caps(&id).is_none() {
+        let _ = tokio::time::timeout(FORWARD_LIMIT, mesh.ping(id)).await;
+    }
+    if !mesh
+        .caps(&id)
+        .is_some_and(|c| c.iter().any(|c| c == CAP_HTTP))
+    {
+        return next.run(req).await;
+    }
+    // The identity: this node checks the session.
+    let jar = axum_extra::extract::CookieJar::from_headers(req.headers());
+    let person = match crate::api::signed_in_id(&app, &jar).await {
+        Ok(p) => p,
+        Err(fail) => return fail.into_response(),
+    };
+    let (parts, body) = req.into_parts();
+    let body = match axum::body::to_bytes(body, MAX_BODY).await {
+        Ok(b) => b,
+        Err(e) => {
+            return (StatusCode::PAYLOAD_TOO_LARGE, e.to_string()).into_response();
+        }
+    };
+    let env = Envelope {
+        space: space.clone(),
+        method: parts.method.to_string(),
+        uri: parts
+            .uri
+            .path_and_query()
+            .map(|p| p.as_str().to_string())
+            .unwrap_or_else(|| parts.uri.path().to_string()),
+        headers: parts
+            .headers
+            .iter()
+            .filter(|(n, _)| !hop(n.as_str()))
+            .filter_map(|(n, v)| Some((n.to_string(), v.to_str().ok()?.to_string())))
+            .collect(),
+        body: body.to_vec(),
+        person,
+    };
+    let again = parts.method == Method::GET || parts.method == Method::HEAD;
+    let raw = serde_json::to_vec(&env).expect("envelopes serialize");
+    let res = tokio::time::timeout(FORWARD_LIMIT, mesh.http_call(id, raw, again)).await;
+    let (head, stream) = match res {
+        Ok(Ok(answer)) => answer,
+        // Refused before the request ran (a certificate, a bad message):
+        // serve it here, with the calls of each read and write.
+        Ok(Err(MeshError::Refused(_))) => {
+            return next.run(Request::from_parts(parts, Body::from(body))).await;
+        }
+        Ok(Err(e)) => {
+            app.spaces.went_silent(&leader);
+            return unavailable(format!("the leader of space {space} does not answer: {e}"));
+        }
+        Err(_) => {
+            app.spaces.went_silent(&leader);
+            return unavailable(format!(
+                "the leader of space {space} does not answer: no answer within {} s",
+                FORWARD_LIMIT.as_secs()
+            ));
+        }
+    };
+    let head: Head = match serde_json::from_slice(&head) {
+        Ok(h) => h,
+        Err(e) => return unavailable(format!("bad answer from the leader: {e}")),
+    };
+    if head.moved {
+        return next.run(Request::from_parts(parts, Body::from(body))).await;
+    }
+    let mut resp = Response::new(Body::from_stream(
+        stream.map(|c| c.map(Bytes::from).map_err(std::io::Error::other)),
+    ));
+    *resp.status_mut() = StatusCode::from_u16(head.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    for (n, v) in head.headers {
+        if hop(&n) {
+            continue;
+        }
+        if let (Ok(n), Ok(v)) = (HeaderName::try_from(n), HeaderValue::try_from(v)) {
+            resp.headers_mut().append(n, v);
+        }
+    }
+    resp.headers_mut()
+        .insert(FORWARDED_HEADER, HeaderValue::from_static("1"));
+    resp
+}
+
+/// The leader's side: runs a forwarded request through the API, as the
+/// person that the forwarding node signed in.
+pub struct Leader {
+    app: Arc<App>,
+    router: OnceLock<axum::Router>,
+}
+
+impl Leader {
+    pub fn new(app: Arc<App>) -> Self {
+        Leader {
+            app,
+            router: OnceLock::new(),
+        }
+    }
+
+    async fn run(&self, caller: CertBody, raw: Vec<u8>) -> Result<(Vec<u8>, BodyStream), String> {
+        let env: Envelope = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        // Every member serves the deployment space; a node that may not
+        // does not speak for its people.
+        if !caller.allows(DEPLOYMENT) || !caller.allows(&env.space) {
+            return Err(format!(
+                "the certificate of {} does not allow space {}",
+                caller.name, env.space
+            ));
+        }
+        if !self.app.spaces.leads(&env.space) {
+            let head = Head {
+                status: 503,
+                headers: Vec::new(),
+                moved: true,
+            };
+            let none: BodyStream = Box::pin(futures_util::stream::empty());
+            return Ok((serde_json::to_vec(&head).expect("heads serialize"), none));
+        }
+        let mut req = Request::builder()
+            .method(env.method.as_str())
+            .uri(format!("/api/v1{}", env.uri));
+        for (n, v) in &env.headers {
+            if !hop(&n.to_ascii_lowercase()) {
+                req = req.header(n.as_str(), v.as_str());
+            }
+        }
+        let mut req = req.body(Body::from(env.body)).map_err(|e| e.to_string())?;
+        req.extensions_mut()
+            .insert(ForwardedFor { person: env.person });
+        let router = self
+            .router
+            .get_or_init(|| crate::api::service(self.app.clone()))
+            .clone();
+        // A router never fails: its error type is `Infallible`.
+        let resp = router.oneshot(req).await.unwrap_or_else(|e| match e {});
+        let (parts, body) = resp.into_parts();
+        let head = Head {
+            status: parts.status.as_u16(),
+            headers: parts
+                .headers
+                .iter()
+                .filter_map(|(n, v)| Some((n.to_string(), v.to_str().ok()?.to_string())))
+                .collect(),
+            moved: false,
+        };
+        let stream: BodyStream = Box::pin(
+            body.into_data_stream()
+                .map(|c| c.map(|b| b.to_vec()).map_err(|e| e.to_string())),
+        );
+        Ok((serde_json::to_vec(&head).expect("heads serialize"), stream))
+    }
+}
+
+impl HttpHandler for Leader {
+    fn handle(&self, caller: CertBody, req: Vec<u8>) -> HttpAnswer<'_> {
+        Box::pin(self.run(caller, req))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_paths_of_shared_data_go_to_the_leader() {
+        let get = Method::GET;
+        assert_eq!(target(&get, "/s/sam/threads/th_1").as_deref(), Some("sam"));
+        assert_eq!(target(&get, "/threads").as_deref(), Some(DEPLOYMENT));
+        assert_eq!(target(&get, "/me").as_deref(), Some(DEPLOYMENT));
+        assert_eq!(target(&Method::PATCH, "/me").as_deref(), Some(DEPLOYMENT));
+        assert_eq!(
+            target(&Method::POST, "/projects/p1/schedules").as_deref(),
+            Some(DEPLOYMENT)
+        );
+        assert_eq!(target(&Method::DELETE, "/backends/be_1"), None);
+        for local in [
+            "/version",
+            "/nodes",
+            "/events",
+            "/me/devices",
+            "/sign-out",
+            "/claim",
+            "/pair",
+            "/pair/status",
+            "/pairings/x",
+            "/oidc/start",
+            "/oidc/callback",
+            "/updates",
+            "/deployment/storage",
+            "/deployment/updates",
+            "/copilot/sign-in",
+            "/search",
+            "/setup",
+        ] {
+            assert_eq!(target(&get, local), None, "{local}");
+        }
+    }
+
+    #[test]
+    fn the_cookie_does_not_go_to_the_leader() {
+        assert!(hop("cookie"));
+        assert!(hop("connection"));
+        assert!(!hop("content-type"));
+    }
+}

@@ -265,3 +265,95 @@ async fn the_proof_holds_on_a_folder_bucket() {
         .unwrap();
     assert_eq!(notes(&b), notes(&a));
 }
+
+/// The PR #51 gap: the old leader applied and shipped a write but its answer
+/// never came, so the follower sends it again to the new leader. The request
+/// ID is in the log, so the new leader answers it without a second apply.
+#[tokio::test]
+async fn a_request_sent_again_to_the_new_leader_is_applied_once() {
+    let tmp = TempDir::new().unwrap();
+    let bucket = MemStore::new();
+    let mut a: Store<_> = SpaceStore::open(bucket.clone(), "s", 1, &tmp.path().join("a.db"))
+        .await
+        .unwrap();
+    let ((), seq) = a.write_once("rq-1", add("1", "once")).unwrap();
+    assert_eq!(seq, 1);
+    // The same request on the same leader: no second apply (an insert of an
+    // existing ID would be refused), the same sequence number.
+    assert_eq!(a.write_once("rq-1", add("1", "once")).unwrap().1, 1);
+    a.ship().await.unwrap();
+
+    let mut b: Store<_> = SpaceStore::open(bucket.clone(), "s", 2, &tmp.path().join("b.db"))
+        .await
+        .unwrap();
+    assert_eq!(b.write_once("rq-1", add("1", "once")).unwrap().1, 1);
+    assert_eq!(b.seq(), 1, "nothing applied twice");
+    // A new request is applied.
+    assert_eq!(b.write_once("rq-2", add("2", "two")).unwrap().1, 2);
+
+    // Through a snapshot too.
+    b.snapshot().await.unwrap();
+    let mut c: Store<_> = SpaceStore::open(bucket, "s", 3, &tmp.path().join("c.db"))
+        .await
+        .unwrap();
+    assert_eq!(c.write_once("rq-2", add("2", "two")).unwrap().1, 2);
+    assert_eq!(c.seq(), 2);
+    assert_eq!(notes(&c).len(), 2);
+}
+
+/// A refused write keeps no request ID: it was never applied, so a second
+/// try is decided again.
+#[tokio::test]
+async fn a_refused_request_is_not_kept() {
+    let tmp = TempDir::new().unwrap();
+    let mut a: Store<_> = SpaceStore::open(MemStore::new(), "s", 1, &tmp.path().join("a.db"))
+        .await
+        .unwrap();
+    let edit = Cmd::Edit {
+        id: "1".into(),
+        text: "x".into(),
+    };
+    assert!(matches!(
+        a.write_once("rq-1", edit.clone()),
+        Err(Error::Refused(_))
+    ));
+    a.write(add("1", "now it exists")).unwrap();
+    assert_eq!(a.write_once("rq-1", edit).unwrap().1, 2);
+}
+
+/// The table of request IDs keeps the last writes (REQ_KEEP; 5 here), on
+/// the leader and in a replay alike.
+#[tokio::test]
+async fn old_request_ids_are_forgotten_by_sequence_number() {
+    const KEEP: u64 = 5;
+    let tmp = TempDir::new().unwrap();
+    let bucket = MemStore::new();
+    let mut a: Store<_> =
+        SpaceStore::open_keeping(bucket.clone(), "s", 1, &tmp.path().join("a.db"), KEEP)
+            .await
+            .unwrap();
+    for i in 0..KEEP + 2 {
+        a.write_once(&format!("rq-{i}"), add(&i.to_string(), "x"))
+            .unwrap();
+    }
+    a.ship().await.unwrap();
+    let count = |s: &Store<MemStore>| {
+        s.read(|c| {
+            c.query_row("SELECT count(*) FROM _ether_req", [], |r| {
+                r.get::<_, i64>(0)
+            })
+        })
+        .unwrap()
+    };
+    assert_eq!(count(&a), KEEP as i64);
+    let mut b: Store<_> = SpaceStore::open_keeping(bucket, "s", 2, &tmp.path().join("b.db"), KEEP)
+        .await
+        .unwrap();
+    assert_eq!(count(&b), count(&a));
+    // The oldest request is forgotten; the newest is kept.
+    assert_eq!(b.write_once("rq-6", add("6", "x")).unwrap().1, 7);
+    assert!(matches!(
+        b.write_once("rq-0", add("0", "x")),
+        Err(Error::Refused(_))
+    ));
+}

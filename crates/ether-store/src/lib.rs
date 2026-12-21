@@ -26,7 +26,9 @@ use serde::{Deserialize, Serialize};
 /// The data model of a space: its tables and its commands.
 pub trait Machine {
     type Cmd: Serialize + DeserializeOwned + Clone;
-    type Out;
+    /// The answer to a command. A write with a request ID keeps it, so a
+    /// second try of the same request gets the same answer.
+    type Out: Serialize + DeserializeOwned;
 
     /// Makes the tables. It runs on an empty database.
     fn init(conn: &Connection) -> rusqlite::Result<()>;
@@ -94,6 +96,10 @@ struct Snap {
 struct Entry {
     seq: u64,
     cmd: serde_json::Value,
+    /// The request ID of a write that may be sent twice (see
+    /// [`SpaceStore::write_once`]). A node of an earlier version ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    req: Option<String>,
 }
 
 /// What a ship or a snapshot did.
@@ -113,16 +119,40 @@ pub struct SpaceStore<M: Machine, S: ObjectStore + Clone> {
     seq: u64,
     pending: Vec<Entry>,
     fenced: Option<(u64, u64)>,
+    req_keep: u64,
     _m: PhantomData<M>,
 }
 
 const META: &str =
     "CREATE TABLE IF NOT EXISTS _ether_meta (k TEXT PRIMARY KEY, v INTEGER NOT NULL)";
 
+/// The request IDs of the last writes, with their sequence numbers and
+/// answers. The log carries the IDs, so a new leader has the same table.
+const REQS: &str = "CREATE TABLE IF NOT EXISTS _ether_req (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, out TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS _ether_req_seq ON _ether_req (seq);";
+
+/// How many writes a request ID is kept for. A request is sent again only
+/// while it waits (a lease change, a lost answer): seconds, not thousands of
+/// writes.
+pub const REQ_KEEP: u64 = 10_000;
+
 impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
     /// Takes the space for `epoch` and restores it into `path` from the
     /// bucket. A file at `path` is replaced.
     pub async fn open(bucket: S, space: &str, epoch: u64, path: &Path) -> Result<Self, Error> {
+        Self::open_keeping(bucket, space, epoch, path, REQ_KEEP).await
+    }
+
+    /// [`SpaceStore::open`], keeping the request IDs of the last `req_keep`
+    /// writes in place of [`REQ_KEEP`]. Every node of a space must use the
+    /// same number; tests use a small one.
+    pub async fn open_keeping(
+        bucket: S,
+        space: &str,
+        epoch: u64,
+        path: &Path,
+        req_keep: u64,
+    ) -> Result<Self, Error> {
         let prefix = format!("spaces/{space}/store");
         let (fence, raw) =
             Fence::claim(bucket.clone(), &format!("{prefix}/manifest"), epoch).await?;
@@ -150,6 +180,7 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
         let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute(META, [])?;
+        conn.execute_batch(REQS)?;
         let fresh = manifest.snapshot.is_none();
         if fresh {
             M::init(&conn)?;
@@ -171,10 +202,13 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
                 }
                 let cmd: M::Cmd = serde_json::from_value(e.cmd)?;
                 let tx = conn.transaction()?;
-                M::apply(&tx, &cmd).map_err(|why| {
+                let out = M::apply(&tx, &cmd).map_err(|why| {
                     Error::Bucket(format!("replay of seq {} failed: {why}", e.seq))
                 })?;
                 write_seq(&tx, e.seq)?;
+                if let Some(req) = &e.req {
+                    record_req(&tx, req, e.seq, &out, req_keep)?;
+                }
                 tx.commit()?;
                 seq = e.seq;
             }
@@ -195,6 +229,7 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
             seq,
             pending: Vec::new(),
             fenced: None,
+            req_keep,
             _m: PhantomData,
         })
     }
@@ -213,8 +248,40 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
         self.manifest.last_seq
     }
 
+    /// Whether the fence refused a ship: another node leads the space now.
+    pub fn fenced(&self) -> bool {
+        self.fenced.is_some()
+    }
+
     /// Applies one command at once. The bucket gets it at the next ship.
     pub fn write(&mut self, cmd: M::Cmd) -> Result<M::Out, Error> {
+        self.apply(None, cmd).map(|(out, _)| out)
+    }
+
+    /// Applies one command once per request ID `req`, and returns its answer
+    /// and its sequence number. A request ID that this store (or the leader
+    /// before it) applied in the last [`REQ_KEEP`] writes is not applied
+    /// again: the answer is the one of the first time, with its sequence
+    /// number, so the caller can wait until that write is in the bucket.
+    pub fn write_once(&mut self, req: &str, cmd: M::Cmd) -> Result<(M::Out, u64), Error> {
+        if let Some((mine, current)) = self.fenced {
+            return Err(Error::Fenced { mine, current });
+        }
+        let seen: Option<(i64, String)> = self
+            .conn
+            .query_row(
+                "SELECT seq, out FROM _ether_req WHERE id = ?1",
+                [req],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((seq, out)) = seen {
+            return Ok((serde_json::from_str(&out)?, seq as u64));
+        }
+        self.apply(Some(req), cmd)
+    }
+
+    fn apply(&mut self, req: Option<&str>, cmd: M::Cmd) -> Result<(M::Out, u64), Error> {
         if let Some((mine, current)) = self.fenced {
             return Err(Error::Fenced { mine, current });
         }
@@ -222,13 +289,17 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
         let tx = self.conn.transaction()?;
         let out = M::apply(&tx, &cmd).map_err(Error::Refused)?;
         write_seq(&tx, next)?;
+        if let Some(req) = req {
+            record_req(&tx, req, next, &out, self.req_keep)?;
+        }
         tx.commit()?;
         self.seq = next;
         self.pending.push(Entry {
             seq: next,
             cmd: serde_json::to_value(&cmd)?,
+            req: req.map(str::to_string),
         });
-        Ok(out)
+        Ok((out, next))
     }
 
     /// Runs a read on the current data.
@@ -337,6 +408,27 @@ fn read_seq(conn: &Connection) -> rusqlite::Result<u64> {
         })
         .optional()?;
     Ok(v.unwrap_or(0) as u64)
+}
+
+/// Keeps the answer of request `req`, applied as write `seq`, and forgets the
+/// requests older than `keep` writes. Only the sequence number decides
+/// what goes, so the leader and a replay keep the same rows.
+fn record_req<O: Serialize>(
+    tx: &Transaction<'_>,
+    req: &str,
+    seq: u64,
+    out: &O,
+    keep: u64,
+) -> Result<(), Error> {
+    tx.execute(
+        "INSERT OR REPLACE INTO _ether_req (id, seq, out) VALUES (?1, ?2, ?3)",
+        rusqlite::params![req, seq as i64, serde_json::to_string(out)?],
+    )?;
+    tx.execute(
+        "DELETE FROM _ether_req WHERE seq <= ?1",
+        [seq.saturating_sub(keep) as i64],
+    )?;
+    Ok(())
 }
 
 fn write_seq(tx: &Transaction<'_>, seq: u64) -> rusqlite::Result<()> {
