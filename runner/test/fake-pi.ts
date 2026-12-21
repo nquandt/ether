@@ -1,0 +1,164 @@
+// A fake Pi for tests: it speaks the part of Pi's RPC mode that the runner
+// uses (`pi --mode rpc`): prompt, steer, abort and the events of a turn. It
+// calls the model through models.json (the runner's loopback forward), runs
+// the Ether tools through ether-tools.json (the runner's /tool route), runs
+// `write` itself in its folder, and keeps a session file.
+
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+
+const args = process.argv.slice(2);
+const arg = (k: string): string | null => {
+  const i = args.indexOf(k);
+  return i >= 0 ? args[i + 1] : null;
+};
+
+if (args.includes("--version")) {
+  process.stdout.write("1.5.2\n");
+  process.exit(0);
+}
+
+const agentDir = process.env.PI_CODING_AGENT_DIR ?? ".";
+const models = JSON.parse(readFileSync(join(agentDir, "models.json"), "utf8"));
+const provider = models.providers.ether as { baseUrl: string; apiKey: string };
+const tools = JSON.parse(readFileSync(join(agentDir, "ether-tools.json"), "utf8")) as {
+  url: string;
+  tools: { name: string }[];
+};
+const model = arg("--model") ?? "echo";
+const sessionDir = arg("--session-dir") ?? join(agentDir, "sessions");
+mkdirSync(sessionDir, { recursive: true });
+const sessionFile = arg("--session") ?? join(sessionDir, "fake.jsonl");
+
+type Msg = { role: string; content?: unknown; tool_calls?: unknown[]; tool_call_id?: string };
+const messages: Msg[] = [];
+let last: string | null = null;
+let n = 0;
+if (!existsSync(sessionFile)) {
+  writeFileSync(sessionFile, JSON.stringify({ type: "session", version: 3, id: "fake", cwd: process.cwd() }) + "\n");
+}
+
+function record(message: unknown): void {
+  const id = `e${++n}`;
+  appendFileSync(sessionFile, JSON.stringify({ type: "message", id, parentId: last, message }) + "\n");
+  last = id;
+}
+
+function out(v: unknown): void {
+  process.stdout.write(JSON.stringify(v) + "\n");
+}
+
+let aborted = false;
+
+/** One model call through the forward, streamed. */
+async function call(): Promise<{ text: string; calls: { id: string; name: string; args: string }[]; tokens: number }> {
+  const r = await fetch(`${provider.baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${provider.apiKey}` },
+    body: JSON.stringify({ model, stream: true, messages }),
+  });
+  if (r.status !== 200) throw new Error(`model call: ${r.status} ${await r.text()}`);
+  const body = await r.text();
+  let text = "";
+  let tokens = 0;
+  const calls: { id: string; name: string; args: string }[] = [];
+  for (const line of body.split("\n")) {
+    if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
+    const c = JSON.parse(line.slice(6));
+    const d = c.choices?.[0]?.delta ?? {};
+    if (d.content) {
+      text += d.content;
+      out({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: d.content } });
+    }
+    for (const t of d.tool_calls ?? []) calls.push({ id: t.id, name: t.function.name, args: t.function.arguments });
+    if (c.usage) tokens = c.usage.total_tokens;
+  }
+  return { text, calls, tokens };
+}
+
+async function runTool(name: string, a: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
+  if (name === "write") {
+    const p = resolve(process.cwd(), String(a.path));
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, String(a.content));
+    return { text: `Wrote ${a.path}`, isError: false };
+  }
+  if (tools.tools.some((t) => t.name === name)) {
+    const r = await fetch(`${tools.url}/tool/${encodeURIComponent(name)}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: name, args: a }),
+    });
+    const v = JSON.parse(await r.text()) as { text: string; is_error: boolean };
+    return { text: v.text, isError: v.is_error };
+  }
+  return { text: `no tool ${name}`, isError: true };
+}
+
+async function turn(id: string, text: string): Promise<void> {
+  out({ id, type: "response", command: "prompt", success: true });
+  aborted = false;
+  messages.push({ role: "user", content: text });
+  record({ role: "user", content: [{ type: "text", text }] });
+  for (let round = 0; round < 8 && !aborted; round++) {
+    const m = await call();
+    const content: unknown[] = [];
+    if (m.text) content.push({ type: "text", text: m.text });
+    for (const c of m.calls) content.push({ type: "toolCall", id: c.id, name: c.name, arguments: JSON.parse(c.args) });
+    const message = {
+      role: "assistant",
+      content,
+      usage: { totalTokens: m.tokens, cost: { total: 0 } },
+      stopReason: m.calls.length ? "toolUse" : "stop",
+    };
+    record(message);
+    out({ type: "message_end", message });
+    messages.push({
+      role: "assistant",
+      content: m.text || null,
+      tool_calls: m.calls.length
+        ? m.calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.args } }))
+        : undefined,
+    });
+    if (!m.calls.length) break;
+    for (const c of m.calls) {
+      const a = JSON.parse(c.args) as Record<string, unknown>;
+      out({ type: "tool_execution_start", toolCallId: c.id, toolName: c.name, args: a });
+      const r = await runTool(c.name, a);
+      const result = { content: [{ type: "text", text: r.text }] };
+      record({ role: "toolResult", toolCallId: c.id, toolName: c.name, content: result.content, isError: r.isError });
+      out({ type: "tool_execution_end", toolCallId: c.id, toolName: c.name, result, isError: r.isError });
+      messages.push({ role: "tool", tool_call_id: c.id, content: r.text });
+    }
+  }
+  out({ type: "agent_settled", aborted });
+}
+
+let busy: Promise<void> = Promise.resolve();
+const rl = createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const cmd = JSON.parse(line) as { id?: string; type: string; message?: string };
+  switch (cmd.type) {
+    case "prompt":
+      busy = busy.then(() =>
+        turn(cmd.id ?? "", cmd.message ?? "").catch((e: Error) => {
+          out({ type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: e.message } });
+          out({ type: "agent_settled", aborted: false });
+        }),
+      );
+      return;
+    case "abort":
+      aborted = true;
+      out({ id: cmd.id, type: "response", command: "abort", success: true });
+      return;
+    case "steer":
+      messages.push({ role: "user", content: cmd.message ?? "" });
+      out({ id: cmd.id, type: "response", command: "steer", success: true });
+      return;
+    default:
+      out({ id: cmd.id, type: "response", command: cmd.type, success: false, error: "unknown command" });
+  }
+});
+rl.on("close", () => process.exit(0));

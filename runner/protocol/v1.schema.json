@@ -1,0 +1,442 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/nquandt/ether/runner/protocol/v1.schema.json",
+  "title": "Ether runner protocol, version 1",
+  "description": "The frames between the node and ether-runner on one WebSocket (`/runner` on the sandbox listener). One JSON object per text frame. `up` is runner to node, `down` is node to runner. Changes are additive only: a new frame type or a new optional field. A side that gets a type it does not know answers `unknown`. The Rust types (crates/ether/src/runner_protocol.rs) and the TypeScript types (runner/src/protocol.ts) are checked against this file in tests on both sides.",
+  "x-ether-protocol": 1,
+  "oneOf": [{ "$ref": "#/$defs/up" }, { "$ref": "#/$defs/down" }],
+  "$defs": {
+    "up": {
+      "oneOf": [
+        { "$ref": "#/$defs/hello" },
+        { "$ref": "#/$defs/text" },
+        { "$ref": "#/$defs/message" },
+        { "$ref": "#/$defs/tool_start" },
+        { "$ref": "#/$defs/tool_end" },
+        { "$ref": "#/$defs/settled" },
+        { "$ref": "#/$defs/error" },
+        { "$ref": "#/$defs/parked" },
+        { "$ref": "#/$defs/shipped" },
+        { "$ref": "#/$defs/tool_call" },
+        { "$ref": "#/$defs/ckpt" },
+        { "$ref": "#/$defs/model_call" },
+        { "$ref": "#/$defs/ping" },
+        { "$ref": "#/$defs/pong" },
+        { "$ref": "#/$defs/unknown" }
+      ]
+    },
+    "down": {
+      "oneOf": [
+        { "$ref": "#/$defs/welcome" },
+        { "$ref": "#/$defs/refused" },
+        { "$ref": "#/$defs/stage" },
+        { "$ref": "#/$defs/turn" },
+        { "$ref": "#/$defs/steer" },
+        { "$ref": "#/$defs/park" },
+        { "$ref": "#/$defs/ship" },
+        { "$ref": "#/$defs/cancel" },
+        { "$ref": "#/$defs/stop" },
+        { "$ref": "#/$defs/superseded" },
+        { "$ref": "#/$defs/ack" },
+        { "$ref": "#/$defs/tool_result" },
+        { "$ref": "#/$defs/model_head" },
+        { "$ref": "#/$defs/model_body" },
+        { "$ref": "#/$defs/model_end" },
+        { "$ref": "#/$defs/ping" },
+        { "$ref": "#/$defs/pong" },
+        { "$ref": "#/$defs/unknown" }
+      ]
+    },
+
+    "seq": {
+      "description": "The runner's sequence number of a durable up frame (events, tool calls, checkpoints). It starts at 1 and grows by 1. The runner keeps the frame in its spool until the node acks it, and replays the unacked ones after a reconnect; the node ignores a sequence it has seen.",
+      "type": "integer",
+      "minimum": 1
+    },
+
+    "hello": {
+      "description": "The first frame on a connection. The runner token is not here: it is a header on the upgrade (`authorization: Bearer <token>`), added by the sandbox group's egress or, as the fallback, by the runner from its start settings.",
+      "type": "object",
+      "required": ["type", "versions", "run", "epoch", "runner", "harness", "image", "ack", "ops", "state"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "hello" },
+        "versions": { "description": "Protocol versions the runner speaks.", "type": "array", "items": { "type": "integer", "minimum": 1 } },
+        "run": { "type": "string" },
+        "epoch": { "type": "integer", "minimum": 0 },
+        "runner": {
+          "type": "object",
+          "required": ["version"],
+          "additionalProperties": false,
+          "properties": { "version": { "type": "string" } }
+        },
+        "harness": {
+          "type": "object",
+          "required": ["name", "version", "session_formats"],
+          "additionalProperties": false,
+          "properties": {
+            "name": { "type": "string" },
+            "version": { "type": "string" },
+            "session_formats": { "type": "array", "items": { "type": "integer" } }
+          }
+        },
+        "image": { "description": "The sandbox image digest, if the runner knows it.", "type": ["string", "null"] },
+        "ack": { "description": "The last ack the runner holds (0: none).", "type": "integer", "minimum": 0 },
+        "ops": { "description": "The frame types the runner knows.", "type": "array", "items": { "type": "string" } },
+        "state": {
+          "type": "object",
+          "required": ["staged", "turn", "pending_tools", "parked"],
+          "additionalProperties": false,
+          "properties": {
+            "staged": { "description": "The runner has taken a stage and its harness runs.", "type": "boolean" },
+            "turn": { "description": "The ID of the running turn, if one runs.", "type": ["string", "null"] },
+            "pending_tools": { "description": "Tool calls that wait for a tool_result.", "type": "array", "items": { "type": "string" } },
+            "parked": { "type": "boolean" }
+          }
+        }
+      }
+    },
+
+    "text": {
+      "description": "A text delta of the running model message.",
+      "type": "object",
+      "required": ["type", "seq", "delta"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "text" }, "seq": { "$ref": "#/$defs/seq" }, "delta": { "type": "string" } }
+    },
+    "message": {
+      "description": "A finished model message.",
+      "type": "object",
+      "required": ["type", "seq", "text", "tokens", "cost", "stop_reason", "error"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "message" },
+        "seq": { "$ref": "#/$defs/seq" },
+        "text": { "type": "string" },
+        "tokens": { "type": "integer", "minimum": 0 },
+        "cost": { "description": "In US dollars.", "type": "number", "minimum": 0 },
+        "stop_reason": { "type": "string" },
+        "error": { "type": ["string", "null"] }
+      }
+    },
+    "tool_start": {
+      "type": "object",
+      "required": ["type", "seq", "id", "name", "args"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "tool_start" },
+        "seq": { "$ref": "#/$defs/seq" },
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "args": {}
+      }
+    },
+    "tool_end": {
+      "type": "object",
+      "required": ["type", "seq", "id", "name", "args", "result", "is_error"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "tool_end" },
+        "seq": { "$ref": "#/$defs/seq" },
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "args": {},
+        "result": { "type": "string" },
+        "is_error": { "type": "boolean" }
+      }
+    },
+    "settled": {
+      "description": "The harness will not continue by itself.",
+      "type": "object",
+      "required": ["type", "seq", "aborted"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "settled" }, "seq": { "$ref": "#/$defs/seq" }, "aborted": { "type": "boolean" } }
+    },
+    "error": {
+      "description": "A harness or runner failure.",
+      "type": "object",
+      "required": ["type", "seq", "reason"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "error" }, "seq": { "$ref": "#/$defs/seq" }, "reason": { "type": "string" } }
+    },
+    "parked": {
+      "description": "Parking is done: the last checkpoint was sent (its sequence) and the harness stopped.",
+      "type": "object",
+      "required": ["type", "seq", "ckpt"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "parked" }, "seq": { "$ref": "#/$defs/seq" }, "ckpt": { "type": ["integer", "null"] } }
+    },
+    "shipped": {
+      "type": "object",
+      "required": ["type", "seq", "head", "pushed", "error"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "shipped" },
+        "seq": { "$ref": "#/$defs/seq" },
+        "head": { "type": ["string", "null"] },
+        "pushed": { "type": "boolean" },
+        "error": { "type": ["string", "null"] }
+      }
+    },
+    "tool_call": {
+      "description": "A call of an Ether tool (from the adapter's generic Pi extension). The node answers with tool_result.",
+      "type": "object",
+      "required": ["type", "seq", "call", "name", "args"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "tool_call" },
+        "seq": { "$ref": "#/$defs/seq" },
+        "call": { "type": "string" },
+        "name": { "type": "string" },
+        "args": {}
+      }
+    },
+    "ckpt": {
+      "description": "One part of a checkpoint. `data` is base64 of a slice of the UTF-8 JSON of a `checkpoint`; all parts share the sequence, and `sha256` (hex) is over the whole JSON. The node commits and acks a checkpoint only when every part has arrived and the hashes match.",
+      "type": "object",
+      "required": ["type", "seq", "part", "parts", "sha256", "data"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "ckpt" },
+        "seq": { "$ref": "#/$defs/seq" },
+        "part": { "type": "integer", "minimum": 0 },
+        "parts": { "type": "integer", "minimum": 1 },
+        "sha256": { "type": "string" },
+        "data": { "type": "string" }
+      }
+    },
+    "checkpoint": {
+      "description": "The body of a checkpoint (inside the ckpt parts). The session is opaque to the node. Each diff is made with a temporary index, so the repository's index and refs stay as they are.",
+      "type": "object",
+      "required": ["harness", "format", "reason", "session", "base", "start", "diff_base", "diff_start", "numstat", "sha_session", "sha_diff_base", "sha_diff_start"],
+      "additionalProperties": false,
+      "properties": {
+        "harness": { "type": "string" },
+        "format": { "description": "The harness's session format version.", "type": "integer" },
+        "reason": { "enum": ["message", "tool", "park"] },
+        "session": { "type": ["string", "null"] },
+        "base": { "type": ["string", "null"] },
+        "start": { "type": ["string", "null"] },
+        "diff_base": { "type": "string" },
+        "diff_start": { "type": "string" },
+        "numstat": { "type": "string" },
+        "sha_session": { "type": "string" },
+        "sha_diff_base": { "type": "string" },
+        "sha_diff_start": { "type": "string" }
+      }
+    },
+    "model_call": {
+      "description": "A model call from the harness to the runner's loopback forward, sent to the node's gateway. The node uses the run token bound to this connection. Not durable: a call in flight when the connection drops fails, and the harness retries it.",
+      "type": "object",
+      "required": ["type", "call", "path", "query", "headers", "body"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "model_call" },
+        "call": { "type": "string" },
+        "path": { "description": "The path after `/gw/<run token>/`, as sent.", "type": "string" },
+        "query": { "type": ["string", "null"] },
+        "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+        "body": { "description": "Base64.", "type": "string" }
+      }
+    },
+    "ping": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "ping" } }
+    },
+    "pong": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "pong" } }
+    },
+    "unknown": {
+      "description": "The answer to a frame type that this side does not know.",
+      "type": "object",
+      "required": ["type", "op"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "unknown" }, "op": { "type": "string" } }
+    },
+
+    "welcome": {
+      "type": "object",
+      "required": ["type", "version", "ops", "ack"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "welcome" },
+        "version": { "description": "The protocol version for this connection.", "type": "integer", "minimum": 1 },
+        "ops": { "type": "array", "items": { "type": "string" } },
+        "ack": { "description": "The last sequence the node has acked for this run and epoch.", "type": "integer", "minimum": 0 }
+      }
+    },
+    "refused": {
+      "description": "The node refuses the connection and closes it.",
+      "type": "object",
+      "required": ["type", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "refused" },
+        "code": { "enum": ["version", "fenced", "run", "hello"] },
+        "reason": { "type": "string" }
+      }
+    },
+    "tool": {
+      "type": "object",
+      "required": ["name", "description", "parameters"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "parameters": { "description": "A JSON Schema of the arguments.", "type": "object" }
+      }
+    },
+    "stage": {
+      "description": "What the runner needs to start the harness. `git` and `diff` are filled by the Git route; until then the work folder is given as it is.",
+      "type": "object",
+      "required": ["type", "work", "instructions", "model", "api", "tools", "session", "answer", "restore", "git", "diff"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "stage" },
+        "work": { "description": "The work folder in the sandbox.", "type": "string" },
+        "instructions": { "type": "string" },
+        "model": { "type": "string" },
+        "api": { "description": "The harness's API shape for the gateway (Pi's `api`, for example openai-completions).", "type": "string" },
+        "tools": { "type": "array", "items": { "$ref": "#/$defs/tool" } },
+        "session": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["harness", "format", "data"],
+              "additionalProperties": false,
+              "properties": { "harness": { "type": "string" }, "format": { "type": "integer" }, "data": { "type": "string" } }
+            }
+          ]
+        },
+        "answer": { "description": "The answer to the open ask_person of the saved session.", "type": ["string", "null"] },
+        "restore": { "description": "The restore note: tool calls that started after the checkpoint, with an unknown outcome.", "type": ["string", "null"] },
+        "git": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["remote", "base", "branch", "author"],
+              "properties": {
+                "remote": { "type": "string" },
+                "base": { "type": "string" },
+                "branch": { "type": "string" },
+                "author": {
+                  "type": "object",
+                  "required": ["name", "email"],
+                  "additionalProperties": false,
+                  "properties": { "name": { "type": "string" }, "email": { "type": "string" } }
+                },
+                "partial": { "type": "boolean" },
+                "reference": { "type": ["string", "null"] }
+              }
+            }
+          ]
+        },
+        "diff": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["base", "start", "patch"],
+              "additionalProperties": false,
+              "properties": { "base": { "type": "string" }, "start": { "type": "string" }, "patch": { "type": "string" } }
+            }
+          ]
+        }
+      }
+    },
+    "turn": {
+      "type": "object",
+      "required": ["type", "id", "text"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "turn" }, "id": { "type": "string" }, "text": { "type": "string" } }
+    },
+    "steer": {
+      "type": "object",
+      "required": ["type", "text"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "steer" }, "text": { "type": "string" } }
+    },
+    "park": {
+      "description": "Checkpoint now, stop the harness cleanly, answer parked.",
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "park" } }
+    },
+    "ship": {
+      "type": "object",
+      "required": ["type", "message"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "ship" }, "message": { "type": "string" } }
+    },
+    "cancel": {
+      "description": "Abort the running turn.",
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "cancel" } }
+    },
+    "stop": {
+      "description": "End the harness and the runner.",
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "stop" } }
+    },
+    "superseded": {
+      "description": "A newer connection of the same run and epoch replaced this one. The runner closes it and exits.",
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "superseded" } }
+    },
+    "ack": {
+      "description": "The node handled or committed every durable frame up to `seq`.",
+      "type": "object",
+      "required": ["type", "seq"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "ack" }, "seq": { "type": "integer", "minimum": 0 } }
+    },
+    "tool_result": {
+      "type": "object",
+      "required": ["type", "call", "text", "is_error"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "tool_result" },
+        "call": { "type": "string" },
+        "text": { "type": "string" },
+        "is_error": { "type": "boolean" }
+      }
+    },
+    "model_head": {
+      "type": "object",
+      "required": ["type", "call", "status", "content_type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "model_head" },
+        "call": { "type": "string" },
+        "status": { "type": "integer" },
+        "content_type": { "type": ["string", "null"] }
+      }
+    },
+    "model_body": {
+      "type": "object",
+      "required": ["type", "call", "data"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "model_body" }, "call": { "type": "string" }, "data": { "description": "Base64.", "type": "string" } }
+    },
+    "model_end": {
+      "type": "object",
+      "required": ["type", "call", "error"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "model_end" }, "call": { "type": "string" }, "error": { "type": ["string", "null"] } }
+    }
+  }
+}

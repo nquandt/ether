@@ -5,9 +5,9 @@ name: sandbox image
 on:
   push:
     branches: [main]
-    paths: ["sandbox/**", ".github/workflows/sandbox-image.yml"]
+    paths: ["sandbox/**", "runner/**", ".github/workflows/sandbox-image.yml"]
   pull_request:
-    paths: ["sandbox/**", ".github/workflows/sandbox-image.yml"]
+    paths: ["sandbox/**", "runner/**", ".github/workflows/sandbox-image.yml"]
   workflow_dispatch:
 
 permissions:
@@ -32,7 +32,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v6
         with:
-          context: sandbox
+          context: .
+          file: sandbox/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           tags: ghcr.io/${{ github.repository_owner }}/ether-sandbox:pi-${{ steps.pi.outputs.version }}

@@ -15,7 +15,8 @@ Checked against main on 2026-12-21 (after PR #58; section 3a with the sandbox-gr
 5. [A write](#5-a-write)
 6. [Failover](#6-failover)
 7. [Self-update](#7-self-update)
-8. [The code map](#8-the-code-map)
+8. [The runner protocol](#8-the-runner-protocol)
+9. [The code map](#9-the-code-map)
 
 ## 1. Deployment, nodes and storage
 
@@ -294,7 +295,50 @@ flowchart LR
 - The web app checks `/version.json` and reloads into a new build when nothing would be lost ([web/src/pwa/updater.ts](../web/src/pwa/updater.ts)).
 - **Planned:** two processes. A small `ether-supervisor` (run by the service manager) verifies and installs versions side by side, holds the listening sockets, starts the new app next to the old one, hands the listeners and the leases over, and rolls back. The app loses the right to write its program folder. Today one process swaps its own program and exits for its service manager. See "Supervisor and app" in [decisions.md](decisions.md#supervisor-and-app-2026-12-20).
 
-## 8. The code map
+## 8. The runner protocol
+
+Built, but no run uses it yet: runs still start Pi in the sandbox over stdio (section 3). This is build step 1 of the remote runner design ([design/remote-runner.md](design/remote-runner.md)). The sandbox groups, the Git route and the switch of `run_inner` come later.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant N as Node (run)
+  participant S as /runner on the sandbox listener
+  participant RN as ether-runner (in the sandbox)
+  participant PI as pi --mode rpc -na
+  N->>S: expect(run, epoch, runner token, gateway token)
+  RN->>S: WebSocket upgrade, Bearer runner token
+  RN->>S: hello (versions, run, epoch, ack, state)
+  S-->>RN: welcome (version, ack)
+  N->>RN: stage (work folder, session, instructions, model, tools)
+  RN->>PI: start (models.json at the runner's loopback port)
+  N->>RN: turn
+  loop the turn
+    PI->>RN: model call on 127.0.0.1
+    RN->>S: model_call
+    S->>S: gateway code: allowlist, limits, gwcall audit
+    S-->>RN: model_head, model_body, model_end
+    PI->>RN: events
+    RN->>N: ckpt (before a message and a file-changing tool end), text, message, tool_start, tool_call, tool_end, settled (each with a sequence)
+    N-->>RN: ack (the runner drops it from its spool)
+  end
+  N->>RN: park
+  RN->>N: ckpt (park), parked
+```
+
+- **Frames.** One JSON object per WebSocket text frame. The schema is written once, [runner/protocol/v1.schema.json](../runner/protocol/v1.schema.json) (version 1, additive changes only). The Rust types ([runner_protocol.rs](../crates/ether/src/runner_protocol.rs)) and the TypeScript types ([runner/src/protocol.ts](../runner/src/protocol.ts)) are checked against it in tests on both sides. A type a side does not know gets `unknown`.
+- **The endpoint.** `GET /runner` (WebSocket) on the gateway listener only; the main listener answers 404 ([runner_conn.rs](../crates/ether/src/runner_conn.rs), [api.rs](../crates/ether/src/api.rs)). Before a sandbox starts, the run registers what it expects (`runner_conn::expect`): the run, the lease epoch, a runner token for this one sandbox, and the run's gateway token.
+- **Checks.** A wrong runner token is 401 at the upgrade. The hello must come within 15 s and name the token's run and epoch, with a common version; an epoch older than the run's newest one is refused (`fenced`), and a newer `expect` closes the older epoch's connection. A second connection with the same token, run and epoch supersedes the first (`superseded`, then close), so a sandbox has one connection.
+- **Model calls.** Pi's `models.json` points at the runner's loopback port, with no token. The runner sends each call as `model_call`; the node runs it through the same gateway code as `/gw` (`gateway::serve`) with the gateway token bound to the connection: path allowlist, limits and the `gwcall` record. A bound token is refused over plain HTTP (403), so it works only on its connection.
+- **Durable frames.** Events, Ether tool calls, parked, shipped and checkpoints carry the runner's sequence. The runner keeps each in a spool file until the node acks it, and replays the rest after a reconnect; the node hands each sequence to the run once. At 64 MiB of unacked frames the runner stops reading Pi's output until acks free room. The runner reconnects with backoff (1 s doubling to 15 s) and exits after 60 s with no connection.
+- **Checkpoints.** Before each model message and before the end of `write`, `edit` and `bash`, and at park: Pi's session file and the change against the run's base and start commits, made with a temporary `GIT_INDEX_FILE`, so the repository's index and refs stay as they are. Sent in 256 KiB parts with SHA-256 hashes; the node takes a checkpoint only when every part arrived and the hashes match.
+- **Ether tools.** A generic Pi extension ([runner/assets/ether-tools.ts](../runner/assets/ether-tools.ts)) registers the tools that stage lists. A call goes up as `tool_call`; the node answers `tool_result`. `ask_person` is such a tool: no UI dialog.
+- **The runner.** TypeScript with no runtime dependencies; Node 22.18 or newer runs it as is ([runner/](../runner/)). The sandbox image has it at `/opt/ether-runner` with an `ether-runner` command; nothing starts it yet. Exit codes: 0 stopped, 2 refused, 3 superseded, 4 no connection for too long.
+- **Tests.** `runner/test/*.test.ts` (schema, spool, session edits, the temporary index) and [tests/runner.rs](../crates/ether/tests/runner.rs): a node, the runner as a plain process and a fake Pi ([runner/test/fake-pi.ts](../runner/test/fake-pi.ts)) with the Echo model: hello, stage, a turn with a question and a file write, checkpoints, a dropped connection in the middle of the turn and the replay, park, supersede, the epoch fence, 401 and 404 (CI job `runner`). With `ETHER_TEST_RUNNER_PI` the same test runs against the real Pi.
+
+**Planned:** the sandbox groups that start the runner, the Git route (clone and push through the node), `stage` and `ship` filled by it, and runs that use the runner instead of stdio (design build steps 2 to 6).
+
+## 9. The code map
 
 | Part | Code |
 | --- | --- |
@@ -307,6 +351,8 @@ flowchart LR
 | Sandboxes and Pi | [crates/ether/src/harness.rs](../crates/ether/src/harness.rs), [sandbox/](../sandbox/) |
 | Sandbox groups, egress proxy, sweep | [crates/ether/src/sandbox/](../crates/ether/src/sandbox/mod.rs) |
 | Inference gateway and Ether tools | [crates/ether/src/gateway.rs](../crates/ether/src/gateway.rs) |
+| Runner protocol and the `/runner` endpoint | [runner/protocol/](../runner/protocol/), [crates/ether/src/runner_protocol.rs](../crates/ether/src/runner_protocol.rs), [crates/ether/src/runner_conn.rs](../crates/ether/src/runner_conn.rs) |
+| ether-runner (in the sandbox) | [runner/](../runner/) |
 | Recall and search | [crates/ether/src/recall.rs](../crates/ether/src/recall.rs) |
 | Schedules and triggers | [crates/ether/src/triggers.rs](../crates/ether/src/triggers.rs) |
 | Storage location and moves | [crates/ether/src/storage.rs](../crates/ether/src/storage.rs) |

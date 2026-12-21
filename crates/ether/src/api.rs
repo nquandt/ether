@@ -4063,6 +4063,12 @@ pub fn service(app: Arc<App>) -> axum::Router {
         // app's page.
         .route("/gw", axum::routing::any(crate::gateway::not_here))
         .route("/gw/{*rest}", axum::routing::any(crate::gateway::not_here))
+        // The runner's WebSocket is on the sandbox listener only.
+        .route("/runner", axum::routing::any(crate::gateway::not_here))
+        .route(
+            "/runner/{*rest}",
+            axum::routing::any(crate::gateway::not_here),
+        )
         // The deployment's OpenID Connect issuer, for workload identity
         // federation. No session: Entra reads them.
         .route(

@@ -1,0 +1,844 @@
+//! The node's side of the runner connection: `/runner`, a WebSocket on the
+//! sandbox listener (the gateway listener, never the public one), and
+//! [`RunnerConn`], the handle that a run holds.
+//!
+//! - **Expect.** Before a sandbox starts, the node registers what it expects
+//!   with [`expect`]: the run, the lease epoch, a runner token made for this
+//!   one sandbox, and the run's gateway token. The gateway token is then
+//!   bound to the connection: it works only for model calls that arrive on
+//!   it ([`crate::gateway::bind_conn`]).
+//! - **Refusals.** A wrong runner token gets 401 at the upgrade. A hello
+//!   with no common protocol version, another run or epoch than the token's,
+//!   or an epoch older than the run's newest one gets `refused` and a close.
+//! - **Supersede.** A second connection with the same token, run and epoch
+//!   replaces the first: the old one gets `superseded` and is closed. So a
+//!   runner that reconnects always wins over its own dead socket, and a
+//!   sandbox has one connection at a time.
+//! - **Acks and replay.** Events, tool calls and checkpoints carry the
+//!   runner's sequence. The node hands each one to the run once, in order;
+//!   the run acks it after it has handled or committed it ([`RunnerConn::ack`]).
+//!   After a reconnect the runner replays what was not acked, and the node
+//!   drops what it has already handed on.
+//! - **Checkpoints** come in parts; one is handed on only when every part has
+//!   arrived and its hashes match. A bad one closes the connection, so the
+//!   runner sends it again.
+//! - **Model calls** on the connection go through the same gateway code as a
+//!   `/gw` call ([`crate::gateway::serve`]): the path allowlist, the limits
+//!   and the `gwcall` audit. The answer streams back in parts.
+//!
+//! The frames are in [`crate::runner_protocol`]. The design is
+//! `docs/design/remote-runner.md`.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::State;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::http::{HeaderMap, Request, StatusCode};
+use axum::response::{IntoResponse, Response};
+use futures_util::{SinkExt, StreamExt};
+use sha2::{Digest, Sha256};
+use tokio::sync::{mpsc, watch};
+
+use crate::app::App;
+use crate::gateway::{self, Caller};
+use crate::runner_protocol::{
+    Checkpoint, DOWN_TYPES, Down, Hello, Parsed, RefuseCode, Up, VERSION, parse_up,
+};
+
+/// The largest frame the node takes: a stage with a big session.
+pub const MAX_FRAME: usize = 80 << 20;
+/// How long the node waits for the hello after the upgrade.
+const HELLO_WAIT: Duration = Duration::from_secs(15);
+/// The largest part of a model answer in one frame.
+const BODY_PART: usize = 256 << 10;
+
+/// What a run expects of the runner in its sandbox.
+#[derive(Clone, Debug, Default)]
+pub struct Expect {
+    pub run: String,
+    pub epoch: u64,
+    /// Made for this one sandbox; the runner sends it as a bearer token on
+    /// the upgrade.
+    pub runner_token: String,
+    /// The run's gateway token, bound to this connection.
+    pub gateway_token: Option<String>,
+    /// The versions the node pins; an older runner is updated at a safe
+    /// point ([`RunnerConn::outdated`]).
+    pub pins: Pins,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Pins {
+    pub runner: Option<String>,
+    pub harness: Option<String>,
+    pub image: Option<String>,
+}
+
+/// What the run gets from its runner.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Incoming {
+    /// A connection was accepted (the first one, or one after a break).
+    Connected(Box<Hello>),
+    /// A durable frame: an event, a tool call, parked, shipped. Ack it.
+    Event { seq: u64, up: Box<Up> },
+    /// A whole checkpoint, its hashes checked. Commit it, then ack it.
+    Checkpoint { seq: u64, ckpt: Box<Checkpoint> },
+    /// The connection is gone; the runner reconnects if it can.
+    Disconnected { reason: String },
+}
+
+enum Out {
+    Frame(String),
+    /// Send a close frame and end.
+    Close,
+}
+
+struct Live {
+    id: u64,
+    tx: mpsc::UnboundedSender<Out>,
+    /// Ends the connection at once, with no close frame.
+    kill: watch::Sender<bool>,
+}
+
+struct Partial {
+    seq: u64,
+    parts: u64,
+    sha256: String,
+    got: Vec<Option<Vec<u8>>>,
+}
+
+#[derive(Default)]
+struct Inner {
+    conn: Option<Live>,
+    /// The highest sequence handed to the run.
+    delivered: u64,
+    /// The highest sequence the run acked.
+    acked: u64,
+    partial: Option<Partial>,
+    /// Frames for the runner while no connection is up.
+    pending: Vec<String>,
+    replayed: u64,
+    hello: Option<Hello>,
+}
+
+struct Slot {
+    id: u64,
+    expect: Expect,
+    to_run: mpsc::UnboundedSender<Incoming>,
+    inner: Mutex<Inner>,
+}
+
+/// The slots by runner token.
+static SLOTS: LazyLock<Mutex<HashMap<String, Arc<Slot>>>> = LazyLock::new(Default::default);
+/// The newest epoch of each run that has a slot.
+static EPOCHS: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+/// Registers a sandbox's runner before it starts. A newer epoch of the same
+/// run fences the older ones: their connections are refused and closed.
+pub fn expect(e: Expect) -> RunnerConn {
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = mpsc::unbounded_channel();
+    let slot = Arc::new(Slot {
+        id,
+        expect: e.clone(),
+        to_run: tx,
+        inner: Mutex::new(Inner::default()),
+    });
+    {
+        let mut epochs = EPOCHS.lock().expect("lock");
+        let newest = epochs.entry(e.run.clone()).or_insert(e.epoch);
+        *newest = (*newest).max(e.epoch);
+    }
+    let older: Vec<Arc<Slot>> = {
+        let mut slots = SLOTS.lock().expect("lock");
+        slots.insert(e.runner_token.clone(), slot.clone());
+        slots
+            .values()
+            .filter(|s| s.expect.run == e.run && s.expect.epoch < e.epoch)
+            .cloned()
+            .collect()
+    };
+    for s in older {
+        let mut inner = s.inner.lock().expect("lock");
+        if let Some(live) = inner.conn.take() {
+            let _ = live.tx.send(Out::Frame(frame(&Down::Refused {
+                code: RefuseCode::Fenced,
+                reason: "the run was taken with a newer epoch".into(),
+            })));
+            let _ = live.tx.send(Out::Close);
+        }
+    }
+    if let Some(t) = &e.gateway_token {
+        gateway::bind_conn(t, id);
+    }
+    RunnerConn { slot, rx }
+}
+
+/// The handle of one sandbox's runner, for its run.
+pub struct RunnerConn {
+    slot: Arc<Slot>,
+    rx: mpsc::UnboundedReceiver<Incoming>,
+}
+
+impl RunnerConn {
+    /// The next thing from the runner; none when the handle is closed.
+    pub async fn next(&mut self) -> Option<Incoming> {
+        self.rx.recv().await
+    }
+
+    /// Sends a frame down. With no connection up, it waits for the next one.
+    /// A frame sent on a connection that then breaks may be lost: after a
+    /// reconnect the hello's state says what the runner has.
+    pub fn send(&self, d: &Down) {
+        let text = frame(d);
+        let mut inner = self.slot.inner.lock().expect("lock");
+        match &inner.conn {
+            Some(live) => {
+                let _ = live.tx.send(Out::Frame(text));
+            }
+            None => inner.pending.push(text),
+        }
+    }
+
+    /// The run has handled or committed everything up to `seq`.
+    pub fn ack(&self, seq: u64) {
+        let mut inner = self.slot.inner.lock().expect("lock");
+        if seq <= inner.acked {
+            return;
+        }
+        inner.acked = seq;
+        if let Some(live) = &inner.conn {
+            let _ = live.tx.send(Out::Frame(frame(&Down::Ack { seq })));
+        }
+    }
+
+    /// The highest sequence acked so far.
+    pub fn acked(&self) -> u64 {
+        self.slot.inner.lock().expect("lock").acked
+    }
+
+    /// Frames that arrived again after a reconnect and were dropped.
+    pub fn replayed(&self) -> u64 {
+        self.slot.inner.lock().expect("lock").replayed
+    }
+
+    /// The hello of the current (or last) connection.
+    pub fn hello(&self) -> Option<Hello> {
+        self.slot.inner.lock().expect("lock").hello.clone()
+    }
+
+    /// Why the runner should be moved to a new sandbox at the next safe
+    /// point (a turn end), if its versions are not the pinned ones.
+    pub fn outdated(&self, h: &Hello) -> Option<String> {
+        let p = &self.slot.expect.pins;
+        let checks = [
+            (
+                "runner",
+                p.runner.as_deref(),
+                Some(h.runner.version.as_str()),
+            ),
+            (
+                "harness",
+                p.harness.as_deref(),
+                Some(h.harness.version.as_str()),
+            ),
+            ("image", p.image.as_deref(), h.image.as_deref()),
+        ];
+        checks.iter().find_map(|(what, pin, has)| match pin {
+            Some(pin) if Some(*pin) != *has => Some(format!(
+                "the {what} is {}, the node pins {pin}",
+                has.unwrap_or("unknown")
+            )),
+            _ => None,
+        })
+    }
+
+    /// Ends the current connection at once, with no close frame, as a
+    /// network break would. For tests and for a connection the node no
+    /// longer trusts.
+    pub fn drop_connection(&self) {
+        let inner = self.slot.inner.lock().expect("lock");
+        if let Some(live) = &inner.conn {
+            let _ = live.kill.send(true);
+        }
+    }
+
+    /// Unregisters the runner and closes its connection.
+    pub fn stop(self) {}
+}
+
+impl Drop for RunnerConn {
+    fn drop(&mut self) {
+        let mut slots = SLOTS.lock().expect("lock");
+        if slots
+            .get(&self.slot.expect.runner_token)
+            .is_some_and(|s| s.id == self.slot.id)
+        {
+            slots.remove(&self.slot.expect.runner_token);
+        }
+        drop(slots);
+        let mut inner = self.slot.inner.lock().expect("lock");
+        if let Some(live) = inner.conn.take() {
+            let _ = live.tx.send(Out::Close);
+        }
+    }
+}
+
+fn frame(d: &Down) -> String {
+    serde_json::to_string(d).expect("a frame serializes")
+}
+
+fn bearer(h: &HeaderMap) -> Option<&str> {
+    h.get("authorization")?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
+        .map(str::trim)
+}
+
+/// `GET /runner` on the sandbox listener: the upgrade, with the runner token.
+pub async fn upgrade(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let slot = bearer(&headers).and_then(|t| SLOTS.lock().expect("lock").get(t).cloned());
+    let Some(slot) = slot else {
+        return (StatusCode::UNAUTHORIZED, "unknown runner token").into_response();
+    };
+    ws.max_message_size(MAX_FRAME)
+        .max_frame_size(MAX_FRAME)
+        .on_upgrade(move |socket| serve(app, slot, socket))
+}
+
+async fn refuse(socket: &mut WebSocket, code: RefuseCode, reason: String) {
+    eprintln!("runner: a connection refused ({code:?}): {reason}");
+    let _ = socket
+        .send(Message::Text(frame(&Down::Refused { code, reason }).into()))
+        .await;
+    let _ = socket.send(Message::Close(None)).await;
+}
+
+/// Checks a hello against the slot: `Err` with the refusal.
+fn admit(slot: &Slot, h: &Hello) -> Result<(), (RefuseCode, String)> {
+    if !h.versions.contains(&VERSION) {
+        return Err((
+            RefuseCode::Version,
+            format!(
+                "the node speaks protocol version {VERSION}, the runner {:?}",
+                h.versions
+            ),
+        ));
+    }
+    let newest = EPOCHS
+        .lock()
+        .expect("lock")
+        .get(&slot.expect.run)
+        .copied()
+        .unwrap_or(0);
+    if h.run == slot.expect.run && (h.epoch < newest || slot.expect.epoch < newest) {
+        return Err((
+            RefuseCode::Fenced,
+            format!(
+                "epoch {} of run {} is fenced: the run is at epoch {newest}",
+                h.epoch, h.run
+            ),
+        ));
+    }
+    if h.run != slot.expect.run || h.epoch != slot.expect.epoch {
+        return Err((
+            RefuseCode::Run,
+            "the hello's run or epoch is not the one of the runner token".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn serve(app: Arc<App>, slot: Arc<Slot>, mut socket: WebSocket) {
+    let first = match tokio::time::timeout(HELLO_WAIT, socket.recv()).await {
+        Ok(Some(Ok(Message::Text(t)))) => parse_up(t.as_str()),
+        _ => return,
+    };
+    let hello = match first {
+        Parsed::Frame(f) => match *f {
+            Up::Hello(h) => h,
+            _ => {
+                return refuse(
+                    &mut socket,
+                    RefuseCode::Hello,
+                    "the first frame must be hello".into(),
+                )
+                .await;
+            }
+        },
+        _ => {
+            return refuse(
+                &mut socket,
+                RefuseCode::Hello,
+                "the first frame must be hello".into(),
+            )
+            .await;
+        }
+    };
+    if let Err((code, reason)) = admit(&slot, &hello) {
+        return refuse(&mut socket, code, reason).await;
+    }
+
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
+    let (kill, mut killed) = watch::channel(false);
+    {
+        let mut inner = slot.inner.lock().expect("lock");
+        if let Some(old) = inner.conn.take() {
+            let _ = old.tx.send(Out::Frame(frame(&Down::Superseded)));
+            let _ = old.tx.send(Out::Close);
+        }
+        let _ = tx.send(Out::Frame(frame(&Down::Welcome {
+            version: VERSION,
+            ops: DOWN_TYPES.iter().map(|s| s.to_string()).collect(),
+            ack: inner.acked,
+        })));
+        for f in inner.pending.drain(..) {
+            let _ = tx.send(Out::Frame(f));
+        }
+        inner.partial = None;
+        inner.hello = Some(hello.clone());
+        inner.conn = Some(Live {
+            id,
+            tx: tx.clone(),
+            kill,
+        });
+        let _ = slot.to_run.send(Incoming::Connected(Box::new(hello)));
+    }
+
+    let (mut sink, mut stream) = socket.split();
+    let mut writer_killed = killed.clone();
+    let writer = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                // A dropped sender (the connection was replaced or fenced)
+                // is no kill: the writer still sends the last frames.
+                Ok(()) = writer_killed.changed() => return,
+                out = rx.recv() => match out {
+                    Some(Out::Frame(t)) => {
+                        if sink.send(Message::Text(t.into())).await.is_err() {
+                            return;
+                        }
+                    }
+                    Some(Out::Close) | None => {
+                        let _ = sink.send(Message::Close(None)).await;
+                        return;
+                    }
+                },
+            }
+        }
+    });
+
+    let reason = loop {
+        tokio::select! {
+            Ok(()) = killed.changed() => break "the connection was dropped".to_string(),
+            m = stream.next() => match m {
+                Some(Ok(Message::Text(t))) => {
+                    if let Err(e) = on_text(&app, &slot, id, &tx, t.as_str()) {
+                        eprintln!("runner {}: {e}; closing the connection", slot.expect.run);
+                        break e;
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None => break "the runner closed the connection".into(),
+                Some(Err(e)) => break e.to_string(),
+                Some(Ok(_)) => {}
+            },
+        }
+    };
+    writer.abort();
+    let mut inner = slot.inner.lock().expect("lock");
+    if inner.conn.as_ref().is_some_and(|l| l.id == id) {
+        inner.conn = None;
+        inner.partial = None;
+        let _ = slot.to_run.send(Incoming::Disconnected { reason });
+    }
+}
+
+/// One text frame from the runner. `Err` closes the connection.
+fn on_text(
+    app: &Arc<App>,
+    slot: &Arc<Slot>,
+    conn: u64,
+    tx: &mpsc::UnboundedSender<Out>,
+    text: &str,
+) -> Result<(), String> {
+    let send = |d: &Down| {
+        let _ = tx.send(Out::Frame(frame(d)));
+    };
+    let up = match parse_up(text) {
+        Parsed::Frame(f) => *f,
+        Parsed::Unknown(op) => {
+            send(&Down::Unknown { op });
+            return Ok(());
+        }
+        Parsed::Bad(e) => return Err(format!("a bad frame: {e}")),
+    };
+    match up {
+        Up::Hello(_) | Up::Pong => Ok(()),
+        Up::Ping => {
+            send(&Down::Pong);
+            Ok(())
+        }
+        Up::Unknown { op } => {
+            eprintln!("runner {}: it does not know `{op}`", slot.expect.run);
+            Ok(())
+        }
+        Up::ModelCall {
+            call,
+            path,
+            query,
+            headers,
+            body,
+        } => {
+            let (app, slot, tx) = (app.clone(), slot.clone(), tx.clone());
+            tokio::spawn(async move {
+                model_call(&app, &slot, &tx, call, path, query, headers, body).await;
+            });
+            Ok(())
+        }
+        Up::Ckpt {
+            seq,
+            part,
+            parts,
+            sha256,
+            data,
+        } => on_part(slot, conn, seq, part, parts, sha256, &data),
+        other => {
+            let seq = other.seq().expect("a durable frame");
+            deliver(slot, conn, seq, |_| {
+                Some(Incoming::Event {
+                    seq,
+                    up: Box::new(other),
+                })
+            });
+            Ok(())
+        }
+    }
+}
+
+/// Hands a durable frame to the run once. A frame the run already has is
+/// dropped (and acked again if the run acked it).
+fn deliver(slot: &Slot, conn: u64, seq: u64, make: impl FnOnce(&mut Inner) -> Option<Incoming>) {
+    let mut inner = slot.inner.lock().expect("lock");
+    let Some(live) = inner.conn.as_ref().filter(|l| l.id == conn) else {
+        return;
+    };
+    if seq <= inner.delivered {
+        if seq <= inner.acked {
+            let _ = live
+                .tx
+                .send(Out::Frame(frame(&Down::Ack { seq: inner.acked })));
+        }
+        inner.replayed += 1;
+        return;
+    }
+    if seq != inner.delivered + 1 {
+        eprintln!(
+            "runner {}: sequence {seq} after {}: a gap",
+            slot.expect.run, inner.delivered
+        );
+    }
+    if let Some(i) = make(&mut inner) {
+        inner.delivered = seq;
+        let _ = slot.to_run.send(i);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn on_part(
+    slot: &Slot,
+    conn: u64,
+    seq: u64,
+    part: u64,
+    parts: u64,
+    sha256: String,
+    data: &str,
+) -> Result<(), String> {
+    if parts == 0 || part >= parts || parts > (1 << 20) {
+        return Err(format!("checkpoint {seq}: part {part} of {parts}"));
+    }
+    let bytes = data_encoding::BASE64
+        .decode(data.as_bytes())
+        .map_err(|e| format!("checkpoint {seq}: {e}"))?;
+    let whole = {
+        let mut inner = slot.inner.lock().expect("lock");
+        if inner.conn.as_ref().is_none_or(|l| l.id != conn) {
+            return Ok(());
+        }
+        let fresh = inner
+            .partial
+            .as_ref()
+            .is_none_or(|p| p.seq != seq || p.parts != parts || p.sha256 != sha256);
+        if fresh {
+            inner.partial = Some(Partial {
+                seq,
+                parts,
+                sha256: sha256.clone(),
+                got: vec![None; parts as usize],
+            });
+        }
+        let p = inner.partial.as_mut().expect("set above");
+        p.got[part as usize] = Some(bytes);
+        if p.got.iter().any(Option::is_none) {
+            return Ok(());
+        }
+        let p = inner.partial.take().expect("set above");
+        p.got.into_iter().flatten().flatten().collect::<Vec<u8>>()
+    };
+    let ckpt = assemble(&whole, &sha256).map_err(|e| format!("checkpoint {seq}: {e}"))?;
+    deliver(slot, conn, seq, |_| {
+        Some(Incoming::Checkpoint {
+            seq,
+            ckpt: Box::new(ckpt),
+        })
+    });
+    Ok(())
+}
+
+fn hex_sha(b: &[u8]) -> String {
+    data_encoding::HEXLOWER.encode(&Sha256::digest(b))
+}
+
+/// A checkpoint from its whole bytes, with every hash checked.
+pub fn assemble(whole: &[u8], sha256: &str) -> Result<Checkpoint, String> {
+    if hex_sha(whole) != sha256 {
+        return Err("the hash of the parts does not match".into());
+    }
+    let c: Checkpoint = serde_json::from_slice(whole).map_err(|e| e.to_string())?;
+    let session = c.session.as_deref().unwrap_or_default();
+    for (what, got, want) in [
+        ("session", hex_sha(session.as_bytes()), &c.sha_session),
+        (
+            "diff against base",
+            hex_sha(c.diff_base.as_bytes()),
+            &c.sha_diff_base,
+        ),
+        (
+            "diff against start",
+            hex_sha(c.diff_start.as_bytes()),
+            &c.sha_diff_start,
+        ),
+    ] {
+        if &got != want {
+            return Err(format!("the hash of the {what} does not match"));
+        }
+    }
+    Ok(c)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn model_call(
+    app: &App,
+    slot: &Slot,
+    tx: &mpsc::UnboundedSender<Out>,
+    call: String,
+    path: String,
+    query: Option<String>,
+    headers: std::collections::BTreeMap<String, String>,
+    body: String,
+) {
+    let send = |d: Down| {
+        let _ = tx.send(Out::Frame(frame(&d)));
+    };
+    let fail = |status: u16, e: String| {
+        send(Down::ModelHead {
+            call: call.clone(),
+            status,
+            content_type: Some("text/plain".into()),
+        });
+        send(Down::ModelBody {
+            call: call.clone(),
+            data: data_encoding::BASE64.encode(e.as_bytes()),
+        });
+        send(Down::ModelEnd {
+            call: call.clone(),
+            error: None,
+        });
+    };
+    let Some(token) = slot.expect.gateway_token.as_deref() else {
+        return fail(403, "this run has no model gateway".into());
+    };
+    let Ok(body) = data_encoding::BASE64.decode(body.as_bytes()) else {
+        return fail(400, "the body is not base64".into());
+    };
+    let uri = match query.as_deref().filter(|q| !q.is_empty()) {
+        Some(q) => format!("/gw/{token}/{path}?{q}"),
+        None => format!("/gw/{token}/{path}"),
+    };
+    let mut req = Request::builder().method("POST").uri(uri.as_str());
+    for (k, v) in &headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    let req = match req.body(Body::from(body)) {
+        Ok(r) => r,
+        Err(_) => return fail(403, "the model gateway does not take this path".into()),
+    };
+    let resp = gateway::serve(app, Caller::Conn(slot.id), req).await;
+    send(Down::ModelHead {
+        call: call.clone(),
+        status: resp.status().as_u16(),
+        content_type: resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .map(String::from),
+    });
+    let mut stream = resp.into_body().into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        match chunk {
+            Ok(b) => {
+                for piece in b.chunks(BODY_PART) {
+                    send(Down::ModelBody {
+                        call: call.clone(),
+                        data: data_encoding::BASE64.encode(piece),
+                    });
+                }
+            }
+            Err(e) => {
+                send(Down::ModelEnd {
+                    call: call.clone(),
+                    error: Some(e.to_string()),
+                });
+                return;
+            }
+        }
+    }
+    send(Down::ModelEnd { call, error: None });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runner_protocol::CkptReason;
+
+    fn ckpt_bytes(session: &str) -> Vec<u8> {
+        let c = Checkpoint {
+            harness: "pi".into(),
+            format: 3,
+            reason: CkptReason::Tool,
+            session: Some(session.into()),
+            base: None,
+            start: None,
+            diff_base: "d".into(),
+            diff_start: String::new(),
+            numstat: String::new(),
+            sha_session: hex_sha(session.as_bytes()),
+            sha_diff_base: hex_sha(b"d"),
+            sha_diff_start: hex_sha(b""),
+        };
+        serde_json::to_vec(&c).unwrap()
+    }
+
+    #[test]
+    fn a_checkpoint_is_taken_only_whole_with_its_hashes() {
+        let b = ckpt_bytes("{\"type\":\"session\"}\n");
+        let sha = hex_sha(&b);
+        assert!(assemble(&b, &sha).is_ok());
+        // Cut short.
+        let short = &b[..b.len() - 3];
+        assert!(assemble(short, &sha).is_err());
+        assert!(assemble(short, &hex_sha(short)).is_err());
+        // A body whose inner hash does not match its session.
+        let mut v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        v["session"] = "changed".into();
+        let bad = serde_json::to_vec(&v).unwrap();
+        let e = assemble(&bad, &hex_sha(&bad)).unwrap_err();
+        assert!(e.contains("session"), "{e}");
+    }
+
+    fn hello(run: &str, epoch: u64) -> Hello {
+        Hello {
+            versions: vec![VERSION],
+            run: run.into(),
+            epoch,
+            runner: crate::runner_protocol::RunnerInfo {
+                version: "0.1.0".into(),
+            },
+            harness: crate::runner_protocol::HarnessInfo {
+                name: "pi".into(),
+                version: "1.5.2".into(),
+                session_formats: vec![3],
+            },
+            image: None,
+            ack: 0,
+            ops: vec![],
+            state: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_hello_is_admitted_only_for_its_token_and_the_newest_epoch() {
+        let run = "unit-admit-run";
+        let old = expect(Expect {
+            run: run.into(),
+            epoch: 1,
+            runner_token: "unit-admit-old".into(),
+            ..Default::default()
+        });
+        assert!(admit(&old.slot, &hello(run, 1)).is_ok());
+        let mut v = hello(run, 1);
+        v.versions = vec![99];
+        assert_eq!(admit(&old.slot, &v).unwrap_err().0, RefuseCode::Version);
+        assert_eq!(
+            admit(&old.slot, &hello("another", 1)).unwrap_err().0,
+            RefuseCode::Run
+        );
+        assert_eq!(
+            admit(&old.slot, &hello(run, 2)).unwrap_err().0,
+            RefuseCode::Run
+        );
+        let new = expect(Expect {
+            run: run.into(),
+            epoch: 2,
+            runner_token: "unit-admit-new".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            admit(&old.slot, &hello(run, 1)).unwrap_err().0,
+            RefuseCode::Fenced
+        );
+        assert_eq!(
+            admit(&new.slot, &hello(run, 1)).unwrap_err().0,
+            RefuseCode::Fenced
+        );
+        assert!(admit(&new.slot, &hello(run, 2)).is_ok());
+        drop(old);
+        // The old handle's drop leaves the new slot in place.
+        assert!(SLOTS.lock().unwrap().contains_key("unit-admit-new"));
+        drop(new);
+        assert!(!SLOTS.lock().unwrap().contains_key("unit-admit-new"));
+    }
+
+    #[test]
+    fn an_older_runner_is_outdated() {
+        let c = expect(Expect {
+            run: "unit-pins".into(),
+            epoch: 1,
+            runner_token: "unit-pins-token".into(),
+            pins: Pins {
+                runner: Some("0.1.0".into()),
+                harness: Some("1.5.2".into()),
+                image: Some("sha256:aa".into()),
+            },
+            ..Default::default()
+        });
+        let mut h = hello("unit-pins", 1);
+        h.image = Some("sha256:aa".into());
+        assert_eq!(c.outdated(&h), None);
+        h.harness.version = "1.5.1".into();
+        assert!(c.outdated(&h).unwrap().contains("harness is 1.5.1"));
+        h.harness.version = "1.5.2".into();
+        h.image = None;
+        assert!(c.outdated(&h).unwrap().contains("image is unknown"));
+    }
+}

@@ -22,6 +22,8 @@ pub mod quick;
 pub mod recall;
 pub mod release;
 pub mod runner;
+pub mod runner_conn;
+pub mod runner_protocol;
 pub mod sandbox;
 pub mod seed;
 pub mod service;
