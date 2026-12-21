@@ -534,7 +534,10 @@ fn on_text(
             }
             let (app, slot, tx) = (app.clone(), slot.clone(), tx.clone());
             tokio::spawn(async move {
-                git_call(&app, &slot, &tx, call, method, path, query, headers, body_rx).await;
+                git_call(
+                    &app, &slot, &tx, call, method, path, query, headers, body_rx,
+                )
+                .await;
             });
             Ok(())
         }
@@ -784,9 +787,7 @@ async fn git_call(
     headers: std::collections::BTreeMap<String, String>,
     body: mpsc::UnboundedReceiver<Result<Vec<u8>, std::io::Error>>,
 ) {
-    let fail = |status: StatusCode, e: &str| {
-        (status, e.to_string()).into_response()
-    };
+    let fail = |status: StatusCode, e: &str| (status, e.to_string()).into_response();
     let resp = match build_git_request(slot, &method, &path, query.as_deref(), &headers, body) {
         Ok(req) => crate::git_route::serve_as(app, Caller::Conn(slot.id), req).await,
         Err(e) => fail(StatusCode::FORBIDDEN, &e),

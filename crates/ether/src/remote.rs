@@ -116,14 +116,17 @@ pub fn folders(kind: SandboxKind) -> (&'static str, &'static str) {
     match kind {
         // A host sandbox's working folder is its own folder on the node.
         SandboxKind::Host => ("work", "state"),
-        SandboxKind::Docker | SandboxKind::Microsandbox => ("/work", "/tmp/ether-runner"),
+        SandboxKind::Docker | SandboxKind::Microsandbox | SandboxKind::Aca => {
+            ("/work", "/tmp/ether-runner")
+        }
     }
 }
 
-/// The sandbox image of `kind` (the host kind has none).
+/// The sandbox image of `kind` (the host kind has none; the ACA kind does
+/// not run the runner yet, see [`crate::runner::runner_command`]).
 pub fn image_of(kind: SandboxKind) -> String {
     match kind {
-        SandboxKind::Host => String::new(),
+        SandboxKind::Host | SandboxKind::Aca => String::new(),
         SandboxKind::Docker => crate::harness::IMAGE.to_string(),
         SandboxKind::Microsandbox => crate::harness::IMAGE_REGISTRY.to_string(),
     }
@@ -181,7 +184,10 @@ impl Remote {
             _ => format!("{host}:{port}"),
         };
         let env = BTreeMap::from([
-            ("ETHER_RUNNER_URL".to_string(), format!("ws://{authority}/runner")),
+            (
+                "ETHER_RUNNER_URL".to_string(),
+                format!("ws://{authority}/runner"),
+            ),
             ("ETHER_RUNNER_RUN".to_string(), spec.run.clone()),
             ("ETHER_RUNNER_EPOCH".to_string(), spec.epoch.to_string()),
             ("ETHER_RUNNER_STATE".to_string(), state.to_string()),
@@ -278,7 +284,9 @@ impl Remote {
             };
             // A deadline kept across calls: `drive` drops this future at
             // each of its ticks, and a fresh sleep would never end.
-            let look = *self.next_look.get_or_insert_with(|| tokio::time::Instant::now() + LOOK_EVERY);
+            let look = *self
+                .next_look
+                .get_or_insert_with(|| tokio::time::Instant::now() + LOOK_EVERY);
             tokio::select! {
                 i = self.conn.next() => return i,
                 _ = tokio::time::sleep_until(look) => {

@@ -293,7 +293,11 @@ async fn a_run_over_the_runner_connection() {
     // connection, so the runner's hello may be behind the node's ack. It
     // then replays from its own ack, and the node drops what it had (the
     // replay check below).
-    assert!(h.ack <= acked, "hello ack {} after the node's {acked}", h.ack);
+    assert!(
+        h.ack <= acked,
+        "hello ack {} after the node's {acked}",
+        h.ack
+    );
     assert!(h.state.staged);
     assert_eq!(h.state.turn.as_deref(), Some("t1"));
     assert_eq!(h.state.pending_tools, vec![call.clone()]);

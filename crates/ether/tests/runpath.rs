@@ -418,9 +418,8 @@ async fn a_run_through_the_runner_pushes_through_the_git_route() {
     }
     let mut w = world().await;
     let path = w.thread("Write the notes").await;
-    let v = w
-        .c
-        .wait("the run with a PR", &path, |v| {
+    let v =
+        w.c.wait("the run with a PR", &path, |v| {
             v["run"]["state"] == "done" && v["thread"]["pr"]["number"] == 1
         })
         .await;
@@ -473,9 +472,10 @@ async fn stop_while_the_runner_waits_on_a_question() {
     }
     let mut w = world().await;
     let path = w.thread("Move the route, ask me first").await;
-    let v = w
-        .c
-        .wait("the question", &path, |v| v["run"]["state"] == "needs_input")
+    let v =
+        w.c.wait("the question", &path, |v| {
+            v["run"]["state"] == "needs_input"
+        })
         .await;
     assert_eq!(
         v["run"]["question"]["text"], "Keep the old route as a redirect?",
@@ -501,10 +501,9 @@ async fn a_lost_runner_fails_the_run_clearly() {
     }
     let mut w = world().await;
     let path = w.thread("Please lose the runner").await;
-    let v = w
-        .c
-        .wait("the failed run", &path, |v| v["run"]["state"] == "failed")
-        .await;
+    let v =
+        w.c.wait("the failed run", &path, |v| v["run"]["state"] == "failed")
+            .await;
     let error = v["run"]["error"].as_str().unwrap_or_default();
     assert!(
         error.contains("the runner's sandbox stopped"),

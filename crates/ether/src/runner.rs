@@ -15,8 +15,8 @@ use tokio::process::Command;
 use crate::app::*;
 use crate::gateway;
 use crate::harness::{Pi, SandboxKind, Spec};
-use crate::remote::Remote;
 use crate::model::{Cmd, DEPLOYMENT, Query};
+use crate::remote::Remote;
 use crate::spaces::{Res, SpaceError};
 use crate::types::*;
 
@@ -523,7 +523,7 @@ pub struct Runner {
 /// sandbox of the node's group. Both take Pi's RPC commands and give Pi's
 /// events, so the run's lifecycle code is the same for both.
 pub enum Harness {
-    Local(Pi),
+    Local(Box<Pi>),
     Remote(Box<Remote>),
 }
 
@@ -561,7 +561,7 @@ impl Harness {
 
     pub async fn stop(self) {
         match self {
-            Harness::Local(p) => p.stop().await,
+            Harness::Local(p) => (*p).stop().await,
             Harness::Remote(r) => r.stop().await,
         }
     }
@@ -577,6 +577,7 @@ impl Harness {
 /// - docker and microsandbox: the image's `ether-runner`, once the node
 ///   turns the runner path on with `ETHER_SANDBOX_RUNNER=1`. Off by default
 ///   until the path is proven end to end on these kinds.
+/// - aca: none yet (see [`crate::harness::ACA_NO_STDIO`]).
 pub fn runner_command(kind: SandboxKind, data_dir: &Path) -> Option<Vec<String>> {
     match kind {
         SandboxKind::Host => std::env::var("ETHER_HOST_RUNNER")
@@ -584,10 +585,11 @@ pub fn runner_command(kind: SandboxKind, data_dir: &Path) -> Option<Vec<String>>
             .or_else(|| std::fs::read_to_string(data_dir.join("host-runner.json")).ok())
             .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
             .filter(|c| !c.is_empty()),
-        SandboxKind::Docker | SandboxKind::Microsandbox => (std::env::var("ETHER_SANDBOX_RUNNER")
-            .as_deref()
-            == Ok("1"))
-        .then(|| vec!["ether-runner".to_string()]),
+        SandboxKind::Docker | SandboxKind::Microsandbox => {
+            (std::env::var("ETHER_SANDBOX_RUNNER").as_deref() == Ok("1"))
+                .then(|| vec!["ether-runner".to_string()])
+        }
+        SandboxKind::Aca => None,
     }
 }
 
@@ -1689,7 +1691,8 @@ impl Job {
                 .await
                 .map_err(|e| e.to_string())?;
             if remote.is_some() {
-                saved_diff = crate::remote::saved_diff(diff["restore"].as_str(), diff["start"].as_str());
+                saved_diff =
+                    crate::remote::saved_diff(diff["restore"].as_str(), diff["start"].as_str());
             } else {
                 let (url, header) = g.auth(&repo);
                 let parent = self.work.clone();
@@ -1903,7 +1906,7 @@ impl Job {
                         ),
                     }
                 }
-                Harness::Local(pi)
+                Harness::Local(Box::new(pi))
             }
         };
         let res = self
@@ -1966,7 +1969,11 @@ impl Job {
     fn remote_kind(
         &self,
         recall: bool,
-    ) -> Option<(Arc<dyn crate::sandbox::SandboxGroup>, SandboxKind, Vec<String>)> {
+    ) -> Option<(
+        Arc<dyn crate::sandbox::SandboxGroup>,
+        SandboxKind,
+        Vec<String>,
+    )> {
         if recall {
             return None;
         }
