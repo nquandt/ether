@@ -2,7 +2,7 @@ import { useId, useState, type ReactNode } from 'react';
 import type { Backend, Device, GitConn, Mode } from '../api/client';
 import { api, call } from '../api/client';
 import { useAct, useAgents, useBackends, useDevices, useGit, useOidc, usePairings, usePeople, useStorage, useVersion } from '../api/hooks';
-import { ago, initials, useIsPhone } from '../lib/format';
+import { agoWords, capital, initials, useIsPhone } from '../lib/format';
 import { deviceRow } from '../lib/pairing';
 import { backendRow, joined, removeModelEffect } from '../lib/settings';
 import { emptyForm, formKey, moveEffect, moveLine, providerName, showNudge, toCandidate, type CheckReport, type Provider, type StorageForm } from '../lib/storage';
@@ -97,7 +97,7 @@ export function SettingsPage() {
   return (
     <div className="f-col">
       <div className="f-head">
-        <b>Settings</b>
+        <b role="heading" aria-level={1}>Settings</b>
       </div>
       <div className="scroll" style={{ display: 'flex', justifyContent: 'center' }}>
         {body}
@@ -825,7 +825,7 @@ function StorageGroup() {
               {d.location}
             </span>
             <span>Last saved</span>
-            <span>{d.in_sync ? 'Up to date' : d.last_ship ? ago(d.last_ship) : 'Not yet'}</span>
+            <span>{d.in_sync ? 'Up to date' : d.last_ship ? capital(agoWords(d.last_ship)) : 'Not yet'}</span>
           </div>
         )}
       </Group>

@@ -1,4 +1,4 @@
-import { ago, plural } from './format';
+import { agoWords, plural } from './format';
 
 /** The parts of a backend that its row shows. */
 export type BackendLike = {
@@ -42,12 +42,8 @@ export function backendRow(b: BackendLike, kindName: string, me?: string): { tit
 
 /** "Joined 2h ago", "Joined yesterday", "Joined just now". */
 export function joined(created: number, now = Date.now()): string {
-  const a = ago(created, now);
-  if (!a) return '';
-  if (a === 'now') return 'Joined just now';
-  if (/^\d+[mh]$/.test(a)) return `Joined ${a} ago`;
-  if (a === 'Yesterday') return 'Joined yesterday';
-  return `Joined ${a}`;
+  const a = agoWords(created, now);
+  return a ? `Joined ${a}` : '';
 }
 
 /** Names in a sentence: "Rook", "Rook and Kit", "Rook, Kit and Moss". */
@@ -78,4 +74,14 @@ export function normalizeCode(raw: string): string {
 /** A code with the shape of a claim code, worth asking the node about. */
 export function looksLikeCode(code: string): boolean {
   return /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code);
+}
+
+export type GitAuth = 'app' | 'pat';
+
+/**
+ * The way the Git form opens on. The GitHub App is the main path (row 9,
+ * FirstRunSetup); only an owner can connect one, so anyone else gets a token.
+ */
+export function defaultGitAuth(owner: boolean): GitAuth {
+  return owner ? 'app' : 'pat';
 }

@@ -91,7 +91,7 @@ export function AgentsPage() {
     <>
       <div className="f-list" style={{ display: 'flex', flexDirection: 'column' }}>
         <div className="f-head" style={{ paddingLeft: 20 }}>
-          <b>Agents</b>
+          <b role="heading" aria-level={1}>Agents</b>
           <span className="grow" />
           {addBtn}
         </div>

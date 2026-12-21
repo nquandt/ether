@@ -1,4 +1,5 @@
 import type { components } from '../api/schema';
+import { agoWords } from './format';
 
 type S = components['schemas'];
 export type Candidate = S['Candidate'];
@@ -146,4 +147,22 @@ export function moveLine(m: MoveState): string | null {
 /** Show the nudge: the data is only here, and this person did not dismiss it. */
 export function showNudge(info: Pick<StorageInfo, 'only_here'> | undefined, dismissed: boolean | undefined): boolean {
   return !!info?.only_here && !dismissed;
+}
+
+/**
+ * The Store row of the first-run page (row 9, FirstRunWho): where the data
+ * is and how fresh the copy is. "azure+https://…/ether · last copy 2m ago";
+ * a folder says the data is on this computer only.
+ */
+export function storeLine(
+  info: Pick<StorageInfo, 'location' | 'only_here' | 'in_sync' | 'last_ship'>,
+  now = Date.now(),
+): string {
+  if (info.only_here) return `${info.location} · on this computer only`;
+  const fresh = info.last_ship
+    ? `last copy ${agoWords(info.last_ship, now)}`
+    : info.in_sync
+      ? 'up to date'
+      : 'no copy yet';
+  return `${info.location} · ${fresh}`;
 }

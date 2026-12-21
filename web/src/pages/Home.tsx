@@ -6,7 +6,7 @@ import { plural, useIsPhone } from '../lib/format';
 import { showNudge } from '../lib/storage';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
-import { Dot, ErrorLine } from '../ui/bits';
+import { Dot, ErrorLine, QueryState } from '../ui/bits';
 import { StartComposer } from '../ui/Composer';
 import { AgentForm, CopilotSignInButton, GitForm, kindName, ModelForm, ProjectForm } from '../ui/forms';
 import { Check, ChevRight } from '../ui/icons';
@@ -36,6 +36,9 @@ export function Home() {
 
   const lists = (
     <>
+      <div style={{ padding: phone ? '0' : '0 16px' }}>
+        <QueryState q={threads} what="your threads" />
+      </div>
       {waiting.length > 0 && (
         // The Inbox in one line, as on the Start boards: the count, then the first question.
         <Link to="/inbox" className="banner warn need-line" style={{ margin: phone ? '0 0 8px' : '0 0 12px' }}>

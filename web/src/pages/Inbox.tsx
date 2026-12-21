@@ -3,10 +3,10 @@ import { Link } from '@tanstack/react-router';
 import type { InboxItem } from '../api/client';
 import { api, call } from '../api/client';
 import { needsYou, useAct, useInbox, useProjects } from '../api/hooks';
-import { ago, useIsPhone } from '../lib/format';
+import { ago, agoWords, capital, useIsPhone } from '../lib/format';
 import { spaceName, useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
-import { Dot, Empty, ErrorLine, Seg, type Tone } from '../ui/bits';
+import { Dot, Empty, ErrorLine, QueryState, Seg, type Tone } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
 import { Alarm, Back, Close } from '../ui/icons';
 
@@ -65,6 +65,11 @@ export function InboxPage() {
     />
   );
 
+  const failed = (
+    <div style={{ padding: '8px 24px' }}>
+      <QueryState q={inbox} what="the inbox" />
+    </div>
+  );
   const empty = inbox.data && items.length === 0 && (
     <Empty title={view === 'all' ? 'The inbox is empty' : 'Nothing needs you'}>
       Questions, reviews and problems from runs show up here.
@@ -75,7 +80,7 @@ export function InboxPage() {
     return (
       <div className="f-col">
         <div className="f-head">
-          <b>Inbox</b>
+          <b role="heading" aria-level={1}>Inbox</b>
           <span className="grow" />
           {seg}
         </div>
@@ -84,6 +89,7 @@ export function InboxPage() {
             <ProblemCard key={i.id} i={i} where={where(i)} />
           ))}
         </div>
+        {failed}
         {empty}
       </div>
     );
@@ -108,6 +114,7 @@ export function InboxPage() {
           <span className="w">{ago(i.created)}</span>
         </button>
       ))}
+      {failed}
       {empty}
     </div>
   );
@@ -140,7 +147,7 @@ export function InboxPage() {
     <>
       <div className="f-list" style={{ display: 'flex', flexDirection: 'column' }}>
         <div className="f-head" style={{ paddingLeft: 20 }}>
-          <b>Inbox</b>
+          <b role="heading" aria-level={1}>Inbox</b>
           <span className="grow" />
           {seg}
         </div>
@@ -248,7 +255,7 @@ function ItemView({ i, where, onDone }: { i: InboxItem; where: string; onDone: (
         <div className="ib-item" style={phone ? { padding: '8px 16px 24px' } : undefined}>
           <p className="ib-when">
             {phone ? `${headText(i, where)} · ` : ''}
-            {ago(i.created) === 'now' ? 'Just now' : `${ago(i.created)} ago`}
+            {phone ? agoWords(i.created) : capital(agoWords(i.created))}
           </p>
           <h2 className="ib-title">{i.title}</h2>
           {i.body && <p className="ib-body">{i.body}</p>}

@@ -3,6 +3,7 @@ import { errorText } from '../api/client';
 import type { PlanItem } from './types';
 import { Check } from './icons';
 import { planMarks } from '../lib/plan';
+import { loadState } from '../lib/query';
 
 export type Tone = 'warn' | 'danger' | 'info' | 'ok' | 'violet' | 'faint';
 
@@ -58,15 +59,16 @@ export function ErrorLine({ error }: { error: unknown }) {
 }
 
 /** A query's loading state and error, shown above its data. */
-export function QueryState({ q, what }: { q: { isPending: boolean; error: unknown }; what: string }) {
-  if (q.isPending) {
+export function QueryState({ q, what }: { q: { data?: unknown; isPending: boolean; error: unknown }; what: string }) {
+  const state = loadState(q);
+  if (state === 'loading') {
     return (
       <p className="faint" role="status" style={{ fontSize: 13 }}>
         Loading {what}…
       </p>
     );
   }
-  if (!q.error) return null;
+  if (state !== 'error') return null;
   return (
     <p className="err" role="alert">
       Could not load {what}: {errorText(q.error)}

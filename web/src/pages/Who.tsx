@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import type { MeInfo, Mode } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, useNodes, useVersion } from '../api/hooks';
+import { useAct, useNodes, useStorage, useVersion } from '../api/hooks';
 import { ErrorLine } from '../ui/bits';
 import { BranchIc, CubeIc, FolderIc, UserIc, UsersIc } from '../ui/icons';
 import { Bare, } from './SignIn';
 import { initials, plural } from '../lib/format';
+import { storeLine } from '../lib/storage';
 
 /** First run, step 1: "Just me" or "My team" (row 9, FirstRunWho). */
 export function Who({ me }: { me: MeInfo }) {
@@ -153,9 +154,23 @@ export function Who({ me }: { me: MeInfo }) {
           {here?.slots != null && ` · ${plural(here.slots, 'sandbox', 'sandboxes')}`}
           {here && here.leads.length > 0 && ' · leads everything for now'}
         </span>
+        <StoreRow />
         <span className="faint">Address</span>
         <span className="muted">{window.location.origin}</span>
       </div>
     </Bare>
+  );
+}
+
+/** The Store row: where the data is kept (only the owner may read it). */
+function StoreRow() {
+  const info = useStorage();
+  return (
+    <>
+      <span className="faint">Store</span>
+      <span className="muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+        {info.data ? storeLine(info.data) : info.isError ? 'Unknown' : '…'}
+      </span>
+    </>
   );
 }

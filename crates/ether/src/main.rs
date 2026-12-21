@@ -175,9 +175,10 @@ enum Cmd {
     /// One node on this computer for a try-out: set up, sign and run, with
     /// the owner key and the referee in the data folder.
     Up {
-        /// The address of the web app.
-        #[arg(long, default_value = "127.0.0.1:4747")]
-        http: String,
+        /// The address of the web app. Default for a new data folder:
+        /// 127.0.0.1:4747. Without this flag the node keeps its setting.
+        #[arg(long)]
+        http: Option<String>,
         /// Where runs run. Without this flag the node keeps its setting; a
         /// new data folder uses microsandbox if it runs here, else Docker.
         #[arg(long, value_enum)]
@@ -879,9 +880,61 @@ async fn run(data: &Path, member: Option<String>, sup: Supervisor) -> Res {
     Ok(())
 }
 
+/// The flags of `ether up` that belong in `config.json`. A flag that is
+/// given replaces the saved value, also for a data folder that has one; a
+/// flag that is left out keeps it.
+#[derive(Default)]
+struct UpFlags {
+    http: Option<String>,
+    sandbox: Option<ether::harness::SandboxKind>,
+    referee: Option<Location>,
+    bucket: Option<Location>,
+    base_url: Option<String>,
+}
+
+/// Puts the given flags into the config. Returns one line per value that
+/// changed, for the log; a flag equal to the saved value changes nothing.
+/// The lines never hold a storage secret.
+fn apply_up_flags(cfg: &mut NodeConfig, f: UpFlags) -> Vec<String> {
+    let mut changed = Vec::new();
+    if let Some(h) = f.http
+        && h != cfg.http
+    {
+        changed.push(format!("http: {} -> {h}", cfg.http));
+        cfg.http = h;
+    }
+    if let Some(s) = f.sandbox
+        && s != cfg.sandbox
+    {
+        changed.push(format!("sandbox: {:?} -> {s:?}", cfg.sandbox).to_lowercase());
+        cfg.sandbox = s;
+    }
+    if let Some(r) = f.referee
+        && r != cfg.referee
+    {
+        changed.push(format!("referee: {:?} -> {r:?}", cfg.referee));
+        cfg.referee = r;
+    }
+    if let Some(b) = f.bucket
+        && Some(&b) != cfg.bucket.as_ref()
+    {
+        changed.push(format!("bucket: {:?} -> {b:?}", cfg.bucket()));
+        cfg.bucket = Some(b);
+    }
+    if let Some(u) = f.base_url {
+        let u = u.trim_end_matches('/').to_string();
+        if Some(&u) != cfg.base_url.as_ref() {
+            let old = cfg.base_url.as_deref().unwrap_or("(none)");
+            changed.push(format!("base_url: {old} -> {u}"));
+            cfg.base_url = Some(u);
+        }
+    }
+    changed
+}
+
 async fn up(
     data: &Path,
-    http: String,
+    http: Option<String>,
     sandbox: Option<Sandbox>,
     referee: Option<Location>,
     bucket: Option<Location>,
@@ -891,40 +944,45 @@ async fn up(
         eprintln!("warning: {warning}");
     }
     let owner_dir = data.join("owner");
-    if NodeConfig::load(data).is_err() {
-        let mut cfg = NodeConfig::new(
-            data.join("referee"),
-            vec!["default".into()],
-            NetworkKind::Public,
-        );
-        cfg.http = http;
-        if sandbox.is_none() && ether::harness::msb_state(None).await.is_err() {
-            cfg.sandbox = ether::harness::SandboxKind::Docker;
+    let sandbox = sandbox.map(|s| match s {
+        Sandbox::Microsandbox => ether::harness::SandboxKind::Microsandbox,
+        Sandbox::Docker => ether::harness::SandboxKind::Docker,
+        Sandbox::Host => ether::harness::SandboxKind::Host,
+    });
+    let referee = referee.map(|r| keep_credential(data, r)).transpose()?;
+    let flags = UpFlags {
+        http,
+        sandbox,
+        referee,
+        bucket,
+        base_url,
+    };
+    let mut cfg = match NodeConfig::load(data) {
+        Ok(mut cfg) => {
+            // An existing data folder: a flag given now updates the saved config.
+            let changed = apply_up_flags(&mut cfg, flags);
+            if !changed.is_empty() {
+                cfg.save(data)?;
+                for line in &changed {
+                    println!("Saved to config.json: {line}");
+                }
+            }
+            cfg
         }
-        cfg.save(data)?;
-    }
-    let mut cfg = NodeConfig::load(data)?;
-    if let Some(s) = sandbox {
-        cfg.sandbox = match s {
-            Sandbox::Microsandbox => ether::harness::SandboxKind::Microsandbox,
-            Sandbox::Docker => ether::harness::SandboxKind::Docker,
-            Sandbox::Host => ether::harness::SandboxKind::Host,
-        };
-        cfg.save(data)?;
-    }
-    if referee.is_some() || bucket.is_some() {
-        if let Some(r) = referee {
-            cfg.referee = keep_credential(data, r)?;
+        Err(_) => {
+            let mut cfg = NodeConfig::new(
+                data.join("referee"),
+                vec!["default".into()],
+                NetworkKind::Public,
+            );
+            if sandbox.is_none() && ether::harness::msb_state(None).await.is_err() {
+                cfg.sandbox = ether::harness::SandboxKind::Docker;
+            }
+            apply_up_flags(&mut cfg, flags);
+            cfg.save(data)?;
+            cfg
         }
-        if bucket.is_some() {
-            cfg.bucket = bucket;
-        }
-        cfg.save(data)?;
-    }
-    if let Some(u) = base_url {
-        cfg.base_url = Some(u.trim_end_matches('/').to_string());
-        cfg.save(data)?;
-    }
+    };
     for loc in [&cfg.referee, cfg.bucket()] {
         match loc {
             Location::Folder(dir) => fs::create_dir_all(dir)?,
@@ -1256,4 +1314,81 @@ fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
         opts.mode(0o600);
     }
     opts.open(path)?.write_all(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ether::harness::SandboxKind;
+
+    fn saved() -> NodeConfig {
+        let mut cfg = NodeConfig::new(
+            PathBuf::from("referee"),
+            vec!["default".into()],
+            NetworkKind::Public,
+        );
+        cfg.sandbox = SandboxKind::Docker;
+        cfg
+    }
+
+    #[test]
+    fn up_flags_given_for_an_existing_config_replace_the_saved_values() {
+        let mut cfg = saved();
+        let changed = apply_up_flags(
+            &mut cfg,
+            UpFlags {
+                http: Some("127.0.0.1:4850".into()),
+                sandbox: Some(SandboxKind::Host),
+                base_url: Some("https://ether.example.com/".into()),
+                bucket: Some(Location::Folder(PathBuf::from("bucket"))),
+                ..UpFlags::default()
+            },
+        );
+        assert_eq!(cfg.http, "127.0.0.1:4850");
+        assert_eq!(cfg.sandbox, SandboxKind::Host);
+        assert_eq!(cfg.base_url.as_deref(), Some("https://ether.example.com"));
+        assert_eq!(cfg.bucket, Some(Location::Folder(PathBuf::from("bucket"))));
+        assert_eq!(
+            changed,
+            [
+                "http: 127.0.0.1:4747 -> 127.0.0.1:4850",
+                "sandbox: docker -> host",
+                "bucket: referee -> bucket",
+                "base_url: (none) -> https://ether.example.com",
+            ]
+        );
+    }
+
+    #[test]
+    fn up_flags_left_out_or_equal_keep_the_saved_config() {
+        let mut cfg = saved();
+        cfg.http = "127.0.0.1:4850".into();
+        assert!(apply_up_flags(&mut cfg, UpFlags::default()).is_empty());
+        let same = UpFlags {
+            http: Some("127.0.0.1:4850".into()),
+            sandbox: Some(SandboxKind::Docker),
+            referee: Some(Location::Folder(PathBuf::from("referee"))),
+            ..UpFlags::default()
+        };
+        assert!(apply_up_flags(&mut cfg, same).is_empty());
+        assert_eq!(cfg.http, "127.0.0.1:4850");
+        assert_eq!(cfg.sandbox, SandboxKind::Docker);
+    }
+
+    #[test]
+    fn up_flag_lines_hold_no_storage_secret() {
+        let mut cfg = saved();
+        let referee: Location = "azure+https://acct.blob.core.windows.net/c?sv=1&sig=secret"
+            .parse()
+            .unwrap();
+        let changed = apply_up_flags(
+            &mut cfg,
+            UpFlags {
+                referee: Some(referee),
+                ..UpFlags::default()
+            },
+        );
+        assert_eq!(changed.len(), 1);
+        assert!(!changed[0].contains("secret"), "{}", changed[0]);
+    }
 }

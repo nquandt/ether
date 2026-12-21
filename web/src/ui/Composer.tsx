@@ -53,6 +53,7 @@ export function TextBox({
       value={value}
       autoFocus={autoFocus}
       disabled={off}
+      aria-label={placeholder}
       placeholder={off ? 'Changes are off while no node answers' : placeholder}
       onChange={(e) => onChange(e.target.value)}
       onKeyDown={(e) => {

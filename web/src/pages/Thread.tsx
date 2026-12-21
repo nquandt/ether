@@ -3,11 +3,11 @@ import { Link, useParams } from '@tanstack/react-router';
 import type { InboxItem, Message, PrRef, Run, Step, ThreadView } from '../api/client';
 import { api, call } from '../api/client';
 import { useAct, useDiff, useInbox, useThread } from '../api/hooks';
-import { ago, clock, money, plural, since, useIsPhone } from '../lib/format';
+import { agoWords, capital, clock, money, plural, since, useIsPhone } from '../lib/format';
 import { outbox, useQueued, type QueuedView } from '../lib/outbox';
 import { useReach } from '../lib/reach';
 import { spaceName, useCtx } from '../shell/me';
-import { Dot, ErrorLine, PlanList, Seg, useEscape } from '../ui/bits';
+import { Dot, ErrorLine, PlanList, QueryState, Seg, useEscape } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
 import { Markdown } from '../ui/Markdown';
 import { answeredQuestions } from '../lib/answers';
@@ -28,9 +28,21 @@ export function ThreadPage() {
   useEscape(pane != null, closePane);
 
   if (!q.data) {
+    // The phone hides the tab bar on a thread: the back link is the way out,
+    // also when the thread does not load.
+    const state = q.error ? <QueryState q={q} what="the thread" /> : <span className="muted">Loading…</span>;
     return (
       <div className="f-col">
-        <div className="f-head">{q.error ? <ErrorLine error={q.error} /> : <span className="muted">Loading…</span>}</div>
+        {phone ? (
+          <div className="c-nav">
+            <Link to="/" className="c-back" aria-label="Threads">
+              <Back />
+            </Link>
+            <div className="mid">{state}</div>
+          </div>
+        ) : (
+          <div className="f-head">{state}</div>
+        )}
       </div>
     );
   }
@@ -45,11 +57,11 @@ export function ThreadPage() {
       <div className="f-col">
         {phone ? (
           <div className="c-nav">
-            <Link to="/" className="c-back">
+            <Link to="/" className="c-back" aria-label="Threads">
               <Back />
             </Link>
             <div className="mid">
-              <b>{v.thread.title}</b>
+              <b role="heading" aria-level={1}>{v.thread.title}</b>
               <span>{stateText(v)}</span>
             </div>
             <span className="grow" />
@@ -79,7 +91,7 @@ export function ThreadPage() {
               )}
               <span className="sep">/</span>
             </span>
-            <b title={v.thread.title}>{v.thread.title}</b>
+            <b title={v.thread.title} role="heading" aria-level={1}>{v.thread.title}</b>
             <span className="st" title={stateText(v)}>
               <StateDot v={v} />
               <span className="tx">{stateText(v)}</span>
@@ -709,7 +721,7 @@ function DetailsPane({ v, close, phone }: { v: ThreadView; close: () => void; ph
     rows.push(['Spent', money(run.spent_cents)]);
     rows.push(['Tokens', run.tokens.toLocaleString()]);
     rows.push(['Step', String(run.step)]);
-    rows.push(['Started', ago(run.started)]);
+    rows.push(['Started', capital(agoWords(run.started))]);
   }
   if (v.work_item) rows.push(['Work item', `${v.work_item.key} · ${v.work_item.title}`]);
   const kv = (

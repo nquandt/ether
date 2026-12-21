@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Agent, BackendKind, GitConn, Project } from '../api/client';
 import { api, call } from '../api/client';
 import { keys, useAct, useAgents, useBackends, useGit, usePiLogins, useRepos } from '../api/hooks';
+import { defaultGitAuth, type GitAuth } from '../lib/settings';
 import { useCtx } from '../shell/me';
 import { ErrorLine, Field, Seg } from './bits';
 import { Copy } from './icons';
@@ -252,7 +253,8 @@ export function GitForm({ onDone, personal: mine }: { onDone?: () => void; perso
   const { me } = useCtx();
   const owner = me.person.owner && !mine;
   const [host, setHost] = useState<'github' | 'azure_devops'>('github');
-  const [auth, setAuth] = useState<'pat' | 'app'>('pat');
+  // The GitHub App is the main path (row 9, FirstRunSetup); a token is the other way.
+  const [auth, setAuth] = useState<GitAuth>(defaultGitAuth(owner));
   const [token, setToken] = useState('');
   const [org, setOrg] = useState('');
   const personal = !!mine || !me.person.owner;
@@ -304,8 +306,8 @@ export function GitForm({ onDone, personal: mine }: { onDone?: () => void; perso
           <Seg
             value={auth}
             options={[
-              { value: 'pat', label: 'Token' },
               { value: 'app', label: 'GitHub App' },
+              { value: 'pat', label: 'Token' },
             ]}
             onChange={setAuth}
             label="How Ether signs in"
