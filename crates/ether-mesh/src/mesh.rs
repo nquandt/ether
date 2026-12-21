@@ -197,7 +197,9 @@ impl Mesh {
         membership: Option<Membership>,
         wall: impl Wall,
     ) -> Result<Self, MeshError> {
-        Self::start_with(cfg, membership, wall, &[NODE_ALPN, NODE_ALPN_2]).await
+        // The server picks the first of its protocols that the client
+        // offers: the newest goes first.
+        Self::start_with(cfg, membership, wall, &[NODE_ALPN_2, NODE_ALPN]).await
     }
 
     /// [`Mesh::start`], answering only the protocols in `alpns` (a test makes
