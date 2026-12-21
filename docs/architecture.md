@@ -74,7 +74,7 @@ flowchart LR
   A -->|managed identity, at start| KV[(Key Vault:<br/>node key, membership)]
   A -->|managed identity| BL[(Blob: bucket and referee)]
   A -->|stdout, stderr| LA[(Log Analytics)]
-  SB["Sandbox group<br/>(no driver)"] -.->|:4748, internal environment only| A
+  SB["Sandbox group<br/>(driver built, no runs yet)"] -.->|:4748, internal environment only| A
 ```
 
 - **The image** ([deploy/server/Dockerfile](../deploy/server/Dockerfile)) holds the binary and the web app, runs as a non-root user, and keeps the data folder on the container's own disk (`ETHER_DATA=/var/lib/ether`); SQLite is never on a network share. CI builds it on a release tag and pushes it to GHCR ([server-image.yml](../.github/workflows/server-image.yml)).

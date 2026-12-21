@@ -15,7 +15,7 @@ What is in the repository:
 | The server image | [deploy/server/Dockerfile](../deploy/server/Dockerfile), built by [.github/workflows/server-image.yml](../.github/workflows/server-image.yml) |
 | Container mode | `ether node run --container` ([container.rs](../crates/ether/src/container.rs)) |
 | The template | [deploy/azure/main.bicep](../deploy/azure/main.bicep), example values in [main.example.bicepparam](../deploy/azure/main.example.bicepparam) |
-| The sandbox group (optional, no driver) | [deploy/azure/modules/sandbox-group.bicep](../deploy/azure/modules/sandbox-group.bicep) |
+| The sandbox group (optional; no run uses it yet) | [deploy/azure/modules/sandbox-group.bicep](../deploy/azure/modules/sandbox-group.bicep) |
 | The preflight (read-only) | [deploy/azure/preflight.sh](../deploy/azure/preflight.sh) |
 
 ## What you get
@@ -132,7 +132,7 @@ Parameters that matter:
 | `sandboxListener` | Off by default. Opens the sandbox listener on a second TCP port; only useful with `internalEnvironment=true` (below). |
 | `vaultAdminPrincipalId` | Optional: your object ID, to get Key Vault Secrets Officer on the vault so you can set the secrets. |
 | `dataPublicNetworkAccess` | `Disabled` needs private endpoints, which the template does not make. |
-| `deploySandboxGroup` | Optional, no Ether driver yet (below). |
+| `deploySandboxGroup` | Optional; the driver exists, but runs do not use it yet (below). |
 
 The outputs name the app's URL, the vault and the identity's client ID.
 
@@ -207,7 +207,7 @@ The template builds none of the proxies.
 - **No self-update.** The image tag is the version. The node never downloads or swaps itself; Settings, Updates shows each node's version and "updated by redeploy", or "<version> is available: redeploy with its image tag", and has no "Update now" for it. To update, deploy the template with the new tag. A rollback is the previous tag.
 - **No service install.** `ether node install`, `uninstall` and `service` refuse in a container: the platform starts and restarts the node.
 - **Logs** go to stdout and stderr, which Container Apps sends to Log Analytics. There is no `ether.log`.
-- **No runs yet.** `ETHER_SLOTS=0`: there is no sandbox driver in the container (the image has no Docker). Runs need another node with a sandbox, or the ACA sandbox driver when it is built.
+- **No runs yet.** `ETHER_SLOTS=0`: there is no sandbox driver in the container (the image has no Docker). Runs need another node with a sandbox. The ACA sandbox driver is built, but no run uses a sandbox group yet (below).
 
 ## One revision, one node identity
 
@@ -245,7 +245,7 @@ Sources (read on 2026-12-21): the [sandbox quickstart with Bicep](https://sandbo
 
 ## What is not built
 
-- **The ACA sandbox driver.** Ether cannot make sandboxes in a sandbox group yet. The design is the [remote runner design](https://github.com/nquandt/ether/pull/70) (the runner in the sandbox, the Git route, egress deny); the work team builds the driver against its sandbox-group interface. Until then the server node has 0 slots.
+- **Runs on the ACA sandbox group.** The driver is built: the node setting `aca` in `config.json` (the group's ARM ID, the region or the template's `sandboxGroupEndpoint`, `auth` `{"kind": "managed", "client_id": "<the identity's client ID>"}`, `vnet_connection`) gives the node's sandbox group the kind `aca` ([architecture.md](architecture.md), section 3a). Runs do not use a sandbox group yet: the run path still starts Pi over stdio, which a sandbox in the group cannot do. That waits for the runner in the sandbox ([remote runner design](https://github.com/nquandt/ether/pull/70)). Until then the server node has 0 slots. In container mode `config.json` is written from the environment, which has no variable for the `aca` setting yet.
 - **Private endpoints** for Blob and Key Vault, and a NAT gateway or firewall for outbound traffic.
 - **The access proxy**, DNS and certificates.
 - **Certificate renewal**: a node certificate from `ether owner sign` expires; renew it with `ether owner sign` and a new `ether-node-membership` secret.
