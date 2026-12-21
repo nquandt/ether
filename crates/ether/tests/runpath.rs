@@ -97,7 +97,9 @@ impl Client {
         v
     }
 
-    /// Polls `path` until `ok` holds. The time limit is only a guard.
+    /// Polls `path` until `ok` holds. A failed run that `ok` does not take
+    /// ends the wait at once: it would not change any more. The time limit
+    /// is only a guard.
     async fn wait(&mut self, what: &str, path: &str, ok: impl Fn(&Value) -> bool) -> Value {
         let end = Instant::now() + GUARD;
         loop {
@@ -105,10 +107,26 @@ impl Client {
             if s == StatusCode::OK && ok(&v) {
                 return v;
             }
+            assert!(
+                v["run"]["state"] != "failed",
+                "no {what}, the run failed: {v:#}"
+            );
             assert!(Instant::now() < end, "no {what}: {s} {v:#}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
+}
+
+/// The run got where it is in one go: no failed step (such as a runner
+/// that died) and so no retry, which would hide the failure.
+fn in_one_go(v: &Value) {
+    let errors: Vec<&Value> = v["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["kind"] == "error")
+        .collect();
+    assert!(errors.is_empty(), "failed steps: {errors:#?}");
 }
 
 // ---- Git ----
@@ -423,6 +441,7 @@ async fn a_run_through_the_runner_pushes_through_the_git_route() {
             v["run"]["state"] == "done" && v["thread"]["pr"]["number"] == 1
         })
         .await;
+    in_one_go(&v);
     let run = v["run"]["id"].as_str().unwrap().to_string();
     let branch = v["thread"]["pr"]["branch"].as_str().unwrap().to_string();
     assert!(branch.starts_with("ether/write-the-notes-"), "{branch}");
@@ -481,6 +500,7 @@ async fn stop_while_the_runner_waits_on_a_question() {
         v["run"]["question"]["text"], "Keep the old route as a redirect?",
         "{v:#}"
     );
+    in_one_go(&v);
     assert_eq!(w.sandboxes().len(), 1, "the sandbox runs");
     w.c.ok("POST", &format!("{path}/stop"), json!({})).await;
     w.c.wait("the stop", &path, |v| v["run"]["state"] == "stopped")

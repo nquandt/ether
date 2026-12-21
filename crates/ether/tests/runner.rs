@@ -290,9 +290,9 @@ async fn a_run_over_the_runner_connection() {
         panic!("connected again")
     };
     // An ack is a live frame: the last one can be lost with the dropped
-    // connection, so the runner's hello may be behind the node's ack. It
-    // then replays from its own ack, and the node drops what it had (the
-    // replay check below).
+    // connection, so the runner's hello may be behind the node's ack. The
+    // welcome then brings the runner's ack up to the node's (the replay
+    // check below).
     assert!(
         h.ack <= acked,
         "hello ack {} after the node's {acked}",
@@ -325,12 +325,14 @@ async fn a_run_over_the_runner_connection() {
         };
         if !replay_checked {
             // The replayed frames came on this connection before any new
-            // one: the two held ones, and those whose ack the drop lost.
-            let lost = acked - h.ack;
-            assert!(
-                conn.replayed() >= 2 + lost,
-                "replayed {}, lost acks {lost}",
-                conn.replayed()
+            // one: the two held ones. Not those whose ack the drop lost:
+            // the welcome carries the node's ack, and the runner replays
+            // only what is after it.
+            assert_eq!(
+                conn.replayed(),
+                2,
+                "hello ack {}, the node's {acked}",
+                h.ack
             );
             replay_checked = true;
         }

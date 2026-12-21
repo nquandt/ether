@@ -20,22 +20,30 @@ export interface GitOut {
   err: string;
 }
 
+/**
+ * Runs git. Its input is `input`, or nothing (stdin is closed). Git may exit
+ * before it has read all of `input` (a failed `apply`): the write then fails
+ * with EPIPE, which must not end the runner; the exit code tells.
+ */
 export function git(cwd: string, args: string[], env: Record<string, string> = {}, input?: string): Promise<GitOut> {
   return new Promise((resolve) => {
     const p = spawn("git", args, {
       cwd,
       env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: "0" },
-      stdio: ["pipe", "pipe", "pipe"],
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
-    p.stdout.on("data", (b: Buffer) => out.push(b));
-    p.stderr.on("data", (b: Buffer) => err.push(b));
+    p.stdout!.on("data", (b: Buffer) => out.push(b));
+    p.stderr!.on("data", (b: Buffer) => err.push(b));
     p.on("error", (e) => resolve({ code: -1, out: "", err: e.message }));
     p.on("close", (code) =>
       resolve({ code: code ?? -1, out: Buffer.concat(out).toString("utf8"), err: Buffer.concat(err).toString("utf8") }),
     );
-    p.stdin.end(input ?? "");
+    if (input !== undefined) {
+      p.stdin!.on("error", () => {});
+      p.stdin!.end(input);
+    }
   });
 }
 
