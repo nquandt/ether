@@ -5,10 +5,16 @@ edition.workspace = true
 license-file.workspace = true
 repository.workspace = true
 version.workspace = true
+# One integration test program (tests/it.rs), not one per file.
+autotests = false
 
 [[bin]]
 name = "ether"
 path = "src/main.rs"
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
