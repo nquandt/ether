@@ -264,8 +264,20 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
     }
 
     /// Ships, then uploads the whole file and starts a new segment list.
+    /// A snapshot of a state that already has one changes nothing, so a
+    /// second call with no write between (a move right after the periodic
+    /// snapshot) succeeds.
     pub async fn snapshot(&mut self) -> Result<Shipped, Error> {
         let shipped = self.ship().await?;
+        if self.manifest.segments.is_empty()
+            && self
+                .manifest
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.seq == self.seq)
+        {
+            return Ok(shipped);
+        }
         let tmp = self.path.with_extension("snapshot");
         let _ = fs::remove_file(&tmp);
         self.conn
@@ -278,7 +290,14 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
             self.epoch(),
             self.seq
         );
-        self.bucket.put(&key, &data, Cond::IfAbsent).await?;
+        // One leader per epoch, and a sequence number names one state: a key
+        // that is there already (an earlier try that did not reach the
+        // manifest) holds the same data, so it is used as it is.
+        if let Err(e) = self.bucket.put(&key, &data, Cond::IfAbsent).await {
+            if self.bucket.get(&key).await?.is_none() {
+                return Err(e.into());
+            }
+        }
         let next = Manifest {
             last_seq: self.seq,
             snapshot: Some(Snap { key, seq: self.seq }),
