@@ -111,6 +111,43 @@ The wordmark folders also hold `wordmark.svg`, `wordmark-dark.svg` and `wordmark
 - **Small sizes:** the a marks at 3.75 units or more hold at 16 px as drawn. a·, middle dot and the æ marks close up at 16 px; any of them would need a heavier 16 px master, or an a. mark as the favicon.
 - **Possible readings:** a round a and an e that touch read as "œ". That is why æ, geometric and æ, thread keep a small gap between the stem and the e, and why the æther wordmark uses the two-storey a. Also: • a, joined at the base can read as an underlined a, and a·, middle dot as a list bullet.
 
+## Round 6
+
+Owner feedback on round 5: if the logo keeps dots, marks or ligatures, the full name should contain those shapes. So each entry here is one full wordmark ("aether" or "æther") whose first glyph is the mark. The icon is that glyph cut out of the word; no icon is placed beside a plain word. A second note from the owner asked for fresh a and æ ideas, and for a loose thread again, so groups 5 and 6 cover those. This round explores the aether spelling only; nothing in the repo or the app is renamed. Open [round-6/index.html](round-6/index.html). This round makes no picks; the owner chooses.
+
+Groups: 1 the joined-at-the-base a in three weights; 2 other round-5 marks as the first a; 3 æther with the æ as the mark; 4 the node repeated once inside the word; 5 fresh a and æ constructions; 6 loose thread.
+
+| Entry | Group | The idea |
+| --- | --- | --- |
+| [aether, joined at the base, regular](round-6/base-regular/) | 1 | The screenshot mark as the first a; letters at its weight |
+| [aether, joined at the base, light and open](round-6/base-light/) | 1 | Lighter stroke, wider spacing |
+| [aether, joined at the base, heavy and tight](round-6/base-heavy/) | 1 | Heavier stroke, larger node, tighter spacing |
+| [a.ether](round-6/a-dot/) | 2 | Round a and its node, then ether |
+| [aether, thread a](round-6/thread-a/) | 2 | The bowl runs under the stem to the node before the e |
+| [•aether](round-6/dot-a/) | 2 | A free node in front of the round a |
+| [aether, ball terminal a](round-6/ball-a/) | 2 | Two-storey a whose top stroke starts at the node |
+| [æther, thread æ](round-6/ae-thread/) | 3 | The æ is the mark; its e runs out to the node |
+| [æther, geometric æ](round-6/ae-geo/) | 3 | Round a and an e on its bar; the e ends in the node |
+| [aether, the e ends in a node](round-6/base-e-node/) | 4 | A small second node at the end of the first e |
+| [aether, the word ends in a node](round-6/base-r-node/) | 4 | A small second node at the end of the r |
+| [Orbit a](round-6/fresh-alpha/) | 5 | The a as one loop that crosses itself and lands on the node |
+| [Handover a](round-6/fresh-handover/) | 5 | Top and bottom halves meet at a node on the stem |
+| [Counter a](round-6/fresh-counter/) | 5 | A heavy a whose counter holds the node |
+| [Room a](round-6/fresh-room/) | 5 | A square bowl open at the lower left; the node steps out |
+| [Meeting æ](round-6/fresh-ae-meet/) | 5 | The a and the e meet at the stem; the node is the meeting point |
+| [Orbit æ](round-6/fresh-ae-orbit/) | 5 | One line from a node: a loop for the a, then the bar of the e |
+| [Loose a, to a node](round-6/loose-a-node/) | 6 | Relaxed hand-drawn a trailing to the node; the word ends at a node |
+| [Loose a, lead-in, open](round-6/loose-a-lead/) | 6 | An entry stroke, the a, an open trail; no node |
+| [Loose a, slanted](round-6/loose-a-slant/) | 6 | The loose a slanted 12° |
+| [Loose a, heavy](round-6/loose-a-heavy/) | 6 | The loose a at a heavy weight for small sizes |
+| [Loose æ, to a node](round-6/loose-ae-node/) | 6 | One line: a, stem, the loop of the e, out to the node |
+| [Loose æ, lead-in, slanted, open](round-6/loose-ae-lead/) | 6 | An entry stroke, a slanted æ, an open trail |
+
+Each folder holds `wordmark.svg`, `wordmark-dark.svg`, `wordmark-mono.svg` (the full name) and the icon files (`mark*.svg`, `favicon.svg`, `app-icon.svg`). In the print entries, the letters after the mark are the earlier wordmark letters, drawn at the mark's own stroke weight and x-height. The loose entries write the whole word in one line, starting from the mark.
+
+- **16 px:** these icons hold as drawn: groups 1, 2 and 4, and the Orbit, Handover, Counter and Room a. Every æ icon fills in, and so do the loose a marks at 3.25 to 3.5 units; they would need a heavier 16 px master or an a mark as the favicon. Loose a, heavy is the one loose mark that keeps its counter open.
+- **Possible readings:** the Orbit a can read as a Greek alpha. In thread æ, the node before the t can read as a full stop (æ.ther). One repeated node stays quiet when it is smaller than the first; a third would be busy.
+
 ## Files in each concept folder
 
 | File | Use |
