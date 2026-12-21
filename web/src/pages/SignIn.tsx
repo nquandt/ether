@@ -169,14 +169,14 @@ export function oidcStart(params: { code?: string; link?: boolean } = {}): strin
   return `/api/v1/oidc/start${s ? `?${s}` : ''}`;
 }
 
-/** "Sign in with <provider>" when the deployment has one, and the reason
- * when a sign-in there came back refused. */
 /** This browser signs in another way: its request to be approved goes, so
  * nobody is asked about it. `keepalive`: the page is left at the same time. */
 function dropPairing() {
   void api.DELETE('/pair', { keepalive: true }).catch(() => undefined);
 }
 
+/** "Sign in with <provider>" when the deployment has one, and the reason
+ * when a sign-in there came back refused. */
 function OidcSignIn({ code, noError }: { code?: string; noError?: boolean }) {
   const oidc = useOidc();
   return (
