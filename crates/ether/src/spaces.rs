@@ -540,7 +540,9 @@ where
             .lock()
             .expect("lock")
             .insert(leader.clone(), Instant::now());
-        return unavailable(format!("the leader of space {space} does not answer: {why}"));
+        return unavailable(format!(
+            "the leader of space {space} does not answer: {why}"
+        ));
     }
 }
 
@@ -607,10 +609,9 @@ mod tests {
 
     /// A leader that never answers ("gone"), or one that answers with its
     /// name. Each call is logged on `log`.
-    fn leaders(
-        log: mpsc::UnboundedSender<String>,
-    ) -> impl Fn(String) -> std::pin::Pin<Box<dyn Future<Output = Result<Vec<u8>, MeshError>> + Send>>
-    {
+    type Call = std::pin::Pin<Box<dyn Future<Output = Result<Vec<u8>, MeshError>> + Send>>;
+
+    fn leaders(log: mpsc::UnboundedSender<String>) -> impl Fn(String) -> Call {
         move |leader: String| {
             let _ = log.send(leader.clone());
             Box::pin(async move {
@@ -642,13 +643,22 @@ mod tests {
         let (tx, mut log) = mpsc::unbounded_channel();
         let start = Instant::now();
         let (route, ()) = tokio::join!(
-            route("s", &roles, &fwd, || leads.load(Ordering::SeqCst), leaders(tx)),
+            route(
+                "s",
+                &roles,
+                &fwd,
+                || leads.load(Ordering::SeqCst),
+                leaders(tx)
+            ),
             async {
                 assert_eq!(log.recv().await.unwrap(), "gone");
                 // What the lease task does when this node takes the lease:
                 // the space opens, then the role changes.
                 leads.store(true, Ordering::SeqCst);
-                roles.lock().unwrap().insert("s".into(), Role::Leader { epoch: 2 });
+                roles
+                    .lock()
+                    .unwrap()
+                    .insert("s".into(), Role::Leader { epoch: 2 });
                 fwd.role_changed();
             }
         );
@@ -664,14 +674,11 @@ mod tests {
         let roles = roles("s", follower("gone"));
         let fwd = Forwarding::new(FORWARD_LIMIT);
         let (tx, mut log) = mpsc::unbounded_channel();
-        let (route, ()) = tokio::join!(
-            route("s", &roles, &fwd, || false, leaders(tx)),
-            async {
-                assert_eq!(log.recv().await.unwrap(), "gone");
-                roles.lock().unwrap().insert("s".into(), follower("node-b"));
-                fwd.role_changed();
-            }
-        );
+        let (route, ()) = tokio::join!(route("s", &roles, &fwd, || false, leaders(tx)), async {
+            assert_eq!(log.recv().await.unwrap(), "gone");
+            roles.lock().unwrap().insert("s".into(), follower("node-b"));
+            fwd.role_changed();
+        });
         assert!(matches!(route, Route::Answer(a) if a == b"node-b"));
         assert_eq!(log.try_recv().unwrap(), "node-b");
     }
@@ -683,14 +690,11 @@ mod tests {
         let fwd = Forwarding::new(FORWARD_LIMIT);
         let (tx, mut log) = mpsc::unbounded_channel();
         let start = Instant::now();
-        let (route, ()) = tokio::join!(
-            route("s", &roles, &fwd, || false, leaders(tx)),
-            async {
-                assert_eq!(log.recv().await.unwrap(), "gone");
-                roles.lock().unwrap().insert("t".into(), follower("node-b"));
-                fwd.role_changed();
-            }
-        );
+        let (route, ()) = tokio::join!(route("s", &roles, &fwd, || false, leaders(tx)), async {
+            assert_eq!(log.recv().await.unwrap(), "gone");
+            roles.lock().unwrap().insert("t".into(), follower("node-b"));
+            fwd.role_changed();
+        });
         let why = unavailable(route);
         assert!(why.contains("no answer within 10 s"), "{why}");
         assert_eq!(start.elapsed(), FORWARD_LIMIT);

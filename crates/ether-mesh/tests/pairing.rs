@@ -367,7 +367,10 @@ async fn calls_to_a_peer_share_one_connection() {
         .into_iter()
         .enumerate()
     {
-        assert_eq!(out.unwrap(), [b"b/team/".as_slice(), &[b'a' + i as u8]].concat());
+        assert_eq!(
+            out.unwrap(),
+            [b"b/team/".as_slice(), &[b'a' + i as u8]].concat()
+        );
     }
     assert_eq!(b.connects(), 1, "the join's connection serves every call");
 

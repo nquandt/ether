@@ -41,13 +41,14 @@ async fn start(fake: Fake) -> (Location, Arc<Mutex<Vec<String>>>) {
                         break String::from_utf8_lossy(&buf[..end]).to_string();
                     }
                 };
-                let (what, (status, code)) = if head.starts_with("GET ") && head.contains("comp=list") {
-                    ("GET list", fake.list)
-                } else if head.starts_with("PUT ") && head.contains("restype=container") {
-                    ("PUT make", fake.make)
-                } else {
-                    ("other", (400, "BadRequest"))
-                };
+                let (what, (status, code)) =
+                    if head.starts_with("GET ") && head.contains("comp=list") {
+                        ("GET list", fake.list)
+                    } else if head.starts_with("PUT ") && head.contains("restype=container") {
+                        ("PUT make", fake.make)
+                    } else {
+                        ("other", (400, "BadRequest"))
+                    };
                 seen.lock().unwrap().push(what.to_string());
                 let body = if status == 200 {
                     "<EnumerationResults><Blobs/></EnumerationResults>".to_string()

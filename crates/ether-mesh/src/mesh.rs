@@ -15,9 +15,9 @@ use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use serde::{Deserialize, Serialize};
 
-use crate::{NODE_ALPN, NODE_ALPN_2};
 use crate::peers::{Peer, Peers, save_json};
 use crate::ticket::Ticket;
+use crate::{NODE_ALPN, NODE_ALPN_2};
 
 /// The largest message that a node reads from one stream.
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
@@ -446,7 +446,8 @@ impl Mesh {
             .cloned();
         if let Some(slot) = slot
             && let Ok(mut s) = slot.try_lock()
-            && s.as_ref().is_some_and(|c| c.stable_id() == conn.stable_id())
+            && s.as_ref()
+                .is_some_and(|c| c.stable_id() == conn.stable_id())
         {
             *s = None;
         }
@@ -455,7 +456,11 @@ impl Mesh {
 
     /// Sends one call on a new stream of `conn` and reads the answer. On a
     /// connection of the first form (one call each), closes it after.
-    async fn exchange(&self, conn: &Connection, call: &[u8]) -> Result<(Peer, Response), MeshError> {
+    async fn exchange(
+        &self,
+        conn: &Connection,
+        call: &[u8],
+    ) -> Result<(Peer, Response), MeshError> {
         let remote = conn.remote_id();
         let res = async {
             let (mut send, mut recv) = conn.open_bi().await.map_err(net)?;
@@ -682,9 +687,14 @@ mod tests {
             data_dir: dir,
             network: Network::Direct,
         };
-        Mesh::start_with(cfg, Some(Membership { trust, cert }), ManualWall::new(T0), alpns)
-            .await
-            .unwrap()
+        Mesh::start_with(
+            cfg,
+            Some(Membership { trust, cert }),
+            ManualWall::new(T0),
+            alpns,
+        )
+        .await
+        .unwrap()
     }
 
     /// A node of an earlier version answers one call per connection: a new
@@ -698,10 +708,17 @@ mod tests {
         let new = node(dir.path(), &owner, "new", &[NODE_ALPN, NODE_ALPN_2]).await;
         new.join(&old.ticket()).await.unwrap();
         for i in 0..3u8 {
-            let out = new.app_call(old.id(), "team", vec![b'0' + i]).await.unwrap();
+            let out = new
+                .app_call(old.id(), "team", vec![b'0' + i])
+                .await
+                .unwrap();
             assert_eq!(out, [b"team/".as_slice(), &[b'0' + i]].concat());
         }
-        assert_eq!(new.connects(), 4, "the join and three calls, one connection each");
+        assert_eq!(
+            new.connects(),
+            4,
+            "the join and three calls, one connection each"
+        );
         old.shutdown().await;
         new.shutdown().await;
     }

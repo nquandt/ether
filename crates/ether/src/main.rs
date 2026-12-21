@@ -1164,7 +1164,7 @@ fn setup(
     if let Some(warning) = secure_dir(data)? {
         eprintln!("warning: {warning}");
     }
-    let name = node_name(name, |k| std::env::var(k).ok());
+    let name = ether::node::node_name(name, |k| std::env::var(k).ok());
     let network = match network {
         Net::Public => NetworkKind::Public,
         Net::Direct => NetworkKind::Direct,
@@ -1364,7 +1364,7 @@ async fn up(data: &Path, o: UpOptions) -> Res {
                 owner_dir.display()
             );
         }
-        let name = node_name(name, |k| std::env::var(k).ok());
+        let name = ether::node::node_name(name, |k| std::env::var(k).ok());
         Some(self_sign(&owner_dir, data, &name, Spaces::All)?)
     } else if let Some(name) = name {
         let current: Membership = serde_json::from_slice(&fs::read(&member_path)?)?;
@@ -1664,35 +1664,11 @@ fn owner_init(dir: &Path, keep: &Path, terminal: bool) -> Res {
     fs::write(dir.join("trust.json"), serde_json::to_vec_pretty(&trust)?)?;
     println!("deployment {}", trust.deployment);
     let text = Recovery::new(trust.clone(), &recovery).to_string();
-    print!("{}", show_recovery(&text, &trust.deployment, keep, terminal)?);
+    print!(
+        "{}",
+        ether::node::show_recovery(&text, &trust.deployment, keep, terminal)?
+    );
     Ok(())
-}
-
-/// What to print about a new recovery key `text`: the key itself on a
-/// terminal; else the path of the private file in `keep` that now holds it.
-fn show_recovery(text: &str, deployment: &str, keep: &Path, terminal: bool) -> io::Result<String> {
-    if terminal {
-        return Ok(format!(
-            "Save this recovery key now. Ether shows it one time only:\n{text}\n"
-        ));
-    }
-    fs::create_dir_all(keep)?;
-    let path = keep.join(format!("recovery-key-{deployment}.txt"));
-    write_private(&path, format!("{text}\n").as_bytes())?;
-    Ok(format!(
-        "The recovery key is in {} (only this user can read it), not in this output, which a log may keep.\nMove it somewhere safe now (a password manager, or a copy offline), then delete the file.\n",
-        path.display()
-    ))
-}
-
-/// The node name to sign: `--name`, else this computer's name. In a
-/// container the host name is the container ID: give `--name` there.
-fn node_name(flag: Option<String>, env: impl Fn(&str) -> Option<String>) -> String {
-    flag.map(|n| n.trim().to_string())
-        .filter(|n| !n.is_empty())
-        .or_else(|| env("COMPUTERNAME").filter(|n| !n.is_empty()))
-        .or_else(|| env("HOSTNAME").filter(|n| !n.is_empty()))
-        .unwrap_or_else(|| "this computer".into())
 }
 
 /// A membership for the node in `data`, signed with the owner key in

@@ -82,8 +82,12 @@ pub const RETRY_AFTER_SECS: u64 = 2;
 
 impl IntoResponse for Fail {
     fn into_response(self) -> Response {
-        let retry = (self.0 == StatusCode::SERVICE_UNAVAILABLE)
-            .then(|| [(axum::http::header::RETRY_AFTER, RETRY_AFTER_SECS.to_string())]);
+        let retry = (self.0 == StatusCode::SERVICE_UNAVAILABLE).then(|| {
+            [(
+                axum::http::header::RETRY_AFTER,
+                RETRY_AFTER_SECS.to_string(),
+            )]
+        });
         (
             self.0,
             retry,
