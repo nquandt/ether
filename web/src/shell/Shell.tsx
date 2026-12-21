@@ -8,7 +8,7 @@ import { banner, copyTime, useReach } from '../lib/reach';
 import { PairBanners } from '../ui/pairing';
 import { AgentIc, Gear, InboxIc, NodeIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
 import { splitArchived } from '../lib/search';
-import { openNewProject, openPalette } from './Palette';
+import { openNewProject, openPalette, paletteKeyName } from './Palette';
 import { spaceName, useCtx } from './me';
 
 function useCounts() {
@@ -61,7 +61,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
             type="button"
             onClick={openPalette}
             aria-label="Search"
-            title="Search (Ctrl+K)"
+            title={`Search (${paletteKeyName()})`}
             style={{
               color: path === '/search' ? 'var(--foreground)' : 'var(--faint)',
               display: 'inline-flex',

@@ -35,6 +35,8 @@ const NEW_PROJECT = 'ether:new-project';
 export const openPalette = () => window.dispatchEvent(new Event(PALETTE));
 /** Opens the New project dialog (the sidebar +, the phone menu, the palette). */
 export const openNewProject = () => window.dispatchEvent(new Event(NEW_PROJECT));
+/** The palette key as this device names it. */
+export const paletteKeyName = () => (isMac(navigator.platform) ? '⌘K' : 'Ctrl+K');
 
 /**
  * The palette and the New project dialog, once in the shell: Ctrl+K (Cmd+K
@@ -80,7 +82,9 @@ export function PaletteHost() {
 
 /**
  * A modal over the whole window (a `<dialog>`: focus stays in it), with a
- * scrim that closes it. Focus goes back where it was when it closes.
+ * scrim that closes it. Focus goes back where it was when it closes. It has
+ * the class `o`, so a Picker in it puts its menu in it (Picker portals into
+ * the nearest `.o`): outside, the open dialog would make the menu inert.
  */
 function Modal({ label, onClose, scrim = true, children }: { label: string; onClose: () => void; scrim?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -93,7 +97,7 @@ function Modal({ label, onClose, scrim = true, children }: { label: string; onCl
   return (
     <dialog
       ref={ref}
-      className="o-modal"
+      className="o o-modal"
       aria-label={label}
       onCancel={(e) => {
         e.preventDefault();

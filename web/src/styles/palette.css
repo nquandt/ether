@@ -15,7 +15,13 @@
   border: 0;
   background: transparent;
   color: var(--foreground);
+  font-size: inherit;
+  line-height: inherit;
   overflow: hidden;
+}
+/* `.o` would show a closed dialog (display: flex). */
+.o .o-modal:not([open]) {
+  display: none;
 }
 .o .o-modal::backdrop {
   background: transparent;
