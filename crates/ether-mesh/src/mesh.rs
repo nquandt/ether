@@ -313,10 +313,13 @@ impl Mesh {
     /// network (about 30 s), once per peer.
     pub async fn ping_peers(&self, limit: Duration) -> Vec<(Peer, Result<String, MeshError>)> {
         let peers = self.peers();
+        let deadline = tokio::time::Instant::now() + limit;
         let calls = peers.iter().map(|p| async move {
-            match tokio::time::timeout(limit, self.ping(p.id)).await {
-                Ok(r) => r,
-                Err(_) => Err(MeshError::Net(format!(
+            // An answer that comes at the limit or after it does not count,
+            // also when it was quick enough to beat the timer.
+            match tokio::time::timeout_at(deadline, self.ping(p.id)).await {
+                Ok(r) if tokio::time::Instant::now() < deadline => r,
+                _ => Err(MeshError::Net(format!(
                     "no answer within {} ms",
                     limit.as_millis()
                 ))),
