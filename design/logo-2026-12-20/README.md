@@ -235,6 +235,19 @@ Owner decision on round 9: "the e from that æ we liked, and go with ether." The
 
 **In the wordmark** the thread e reads as the plain first e of "ether" at text sizes; the thread shows from about 40 px tall, and most clearly in the tail-under-the-t version.
 
+## Round 10b
+
+Owner request: show "ether" with the thread-type e of the first rounds, with only the first letter as the logo e. Open [round-10b/index.html](round-10b/index.html). It is a compact page: each mark beside its wordmark at 120 px and 48 px tall, light and dark; the second e of "ether" is a plain e in the same weight. The marks are as drawn in rounds 1 to 4, without their node, so each ends in its plain line; slanted marks get letters slanted by the same angle. This round makes no picks.
+
+| Round | Thread-type e marks |
+| --- | --- |
+| 1 | [Thread](round-10b/r1-thread/) |
+| 2 | [Thread bold](round-10b/r2-thread-bold/), [Thread spiral](round-10b/r2-thread-spiral/), [Thread ball](round-10b/r2-thread-ball/), [Through-line](round-10b/r2-hybrid-through/), [Sweep](round-10b/r2-hybrid-sweep/) |
+| 3 | [Cursive upright](round-10b/r3-cursive-upright/), [Cursive 12°](round-10b/r3-cursive-12/), [Cursive 20°](round-10b/r3-cursive-20/), [Cursive italic](round-10b/r3-cursive-italic/), [Cursive rising](round-10b/r3-cursive-rising/) |
+| 4 | [Thread e, round](round-10b/r4-thread-e-round/), [slanted](round-10b/r4-thread-e-slant/), [geometric](round-10b/r4-thread-e-geo/), [lead-in](round-10b/r4-thread-e-lead/), [light](round-10b/r4-thread-e-light/) |
+
+The round-3 dot-first marks are left out: without their node they are a lead-in e, which round 4's Thread e, lead-in already covers.
+
 ## Files in each concept folder
 
 | File | Use |
