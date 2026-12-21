@@ -6,6 +6,7 @@ This audit compares every design board with the web app as it is on `main`. The 
 
 - A scratch node (`ether up --allow-seed` in a new data folder) was filled with `scripts/seed-demo.mjs` (see [v1-progress.md](v1-progress.md), "Demo data"). That gives every board state data: work items in each column, a question waiting, a plan, a diff, a failed run, PR cards in each state, Inbox items of each kind, a schedule and a trigger, two agents, two members and personal threads.
 - Each board's page was captured with Playwright at 1440 x 900 (desktop) and 402 x 874 (phone), in the light and the dark theme. The pages without a node (Paused, Offline) were captured with the node stopped, from the app's cached copy. The first-run pages were captured before the deployment was claimed and before the checklist was hidden. The screenshots are not in the repo.
+- The screenshots predate the command palette and New project dialog (PR #60); the rows were checked against the code after it.
 - Before an element is called missing, the web code (`web/src`) and the server were searched for it. "present (not in screenshot)" means the code has it, but the seeded state did not show it.
 
 Columns: **Status** is present, partial or missing. **Size** is the web and server work together: S (hours), M (a day or two), L (more). **Server** says whether the node needs new data or an endpoint. **Split** is the proposal: V1 or after V1. Items that `v1-progress.md` lists under "Not in V1 yet" are marked so.
@@ -432,7 +433,7 @@ The Reference board collects patterns from other products (screens of their apps
 | Pattern | Status | Note | Size | Server | Split |
 |---|---|---|---|---|---|
 | N starts a new thread | present | `Root.tsx` | S | no | V1 |
-| "/" focuses search | missing | Search opens from its icon only | S | no | V1 |
+| "/" focuses search | partial | No "/" key; Ctrl+K or Cmd+K opens the command palette (search, pages, New project), as do the search icons | S | no | V1 |
 | Inbox keys (E done, H snooze, J/K move) | missing | No Inbox keys | S | no | after V1 |
 | Snooze with presets | present | In an hour, Tomorrow | S | no | V1 |
 | Updates kept apart from what needs you | present | The Inbox Updates section | S | no | V1 |
