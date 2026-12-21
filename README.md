@@ -20,6 +20,7 @@ Ether is a distributed environment for agentic project and product work. People 
 | [docs/research/](docs/research/) | Research notes (UI patterns, the node daemon, mesh and peer computing) and the independent design review |
 | [design/ui-v1-2026-12-19/](design/ui-v1-2026-12-19/) | UI v1, locked on 2026-12-19: 21 desktop and phone boards with PNG renders |
 | [design/first-run-failures-2026-12-19/](design/first-run-failures-2026-12-19/) | First run and failure screens, locked on 2026-12-19: 12 boards with PNG renders |
+| [design/logo-2026-12-20/](design/logo-2026-12-20/) | Logo concepts, not chosen yet: five marks, the wordmark and a preview page |
 | [design/tools/](design/tools/) | The scripts that generate and render the boards |
 
 Open the HTML pages in a browser. They need no build step.
