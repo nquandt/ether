@@ -556,7 +556,10 @@ impl Bucket {
 impl ObjectStore for Bucket {
     async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Version)>, StoreError> {
         match self {
-            Bucket::Folder(f) => f.get(key).await,
+            Bucket::Folder(f) => {
+                let (f, key) = (f.clone(), key.to_string());
+                off_worker(move || f.get_blocking(&key)).await
+            }
             Bucket::Azure(a) => a.get(key).await,
             Bucket::S3(s) => s.get(key).await,
         }
@@ -564,7 +567,10 @@ impl ObjectStore for Bucket {
 
     async fn put(&self, key: &str, data: &[u8], cond: Cond) -> Result<Version, StoreError> {
         match self {
-            Bucket::Folder(f) => f.put(key, data, cond).await,
+            Bucket::Folder(f) => {
+                let (f, key, data) = (f.clone(), key.to_string(), data.to_vec());
+                off_worker(move || f.put_blocking(&key, &data, cond)).await
+            }
             Bucket::Azure(a) => a.put(key, data, cond).await,
             Bucket::S3(s) => s.put(key, data, cond).await,
         }
@@ -572,10 +578,27 @@ impl ObjectStore for Bucket {
 
     async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
         match self {
-            Bucket::Folder(f) => f.list(prefix).await,
+            Bucket::Folder(f) => {
+                let (f, prefix) = (f.clone(), prefix.to_string());
+                off_worker(move || f.list_blocking(&prefix)).await
+            }
             Bucket::Azure(a) => a.list(prefix).await,
             Bucket::S3(s) => s.list(prefix).await,
         }
+    }
+}
+
+/// Runs a call of a folder store on a thread of the blocking pool: it locks,
+/// writes and syncs files, which on a slow disk blocks for a second or more,
+/// and on a runtime worker it would hold up the other tasks of the worker
+/// (the renewals of the leases among them).
+async fn off_worker<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, StoreError> {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(res) => res,
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(e) => Err(StoreError::Io(io::Error::other(e))),
     }
 }
 

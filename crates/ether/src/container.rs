@@ -25,6 +25,7 @@ use ether_bucket::token::{BoxFut, Clock, TokenSource, system_clock};
 use ether_bucket::{CachedToken, Location};
 
 use crate::config::{NetworkKind, NodeConfig};
+use crate::sandbox::aca::{AcaAuth, AcaConfig};
 
 /// Turns container mode on (`1`, `true`, `yes`).
 pub const ENV_CONTAINER: &str = "ETHER_CONTAINER";
@@ -79,6 +80,11 @@ pub fn data_dir(env: &impl Env) -> Option<PathBuf> {
 /// | `ETHER_GATEWAY_HTTP` | loopback (comma-separated addresses) |
 /// | `ETHER_SLOTS` | `0`: no sandbox driver in the container yet |
 /// | `ETHER_WEB` | `web/dist` next to the program |
+/// | `ETHER_ACA_GROUP` | none: the ACA sandbox group's ARM resource ID (the node setting `aca`) |
+/// | `ETHER_ACA_REGION` | none: the group's region; this or `ETHER_ACA_ENDPOINT` with a group |
+/// | `ETHER_ACA_ENDPOINT` | none: the group's data-plane endpoint (`managementEndpoint`) |
+/// | `ETHER_ACA_CLIENT_ID` | `ETHER_AZURE_CLIENT_ID`, else the system identity |
+/// | `ETHER_ACA_VNET_CONNECTION` | none: the group's VNet connection for each sandbox |
 pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
     let referee: Location = get(env, "ETHER_REFEREE")
         .ok_or("container mode needs ETHER_REFEREE: the location of the referee (azure+https://… or s3+https://…)")?
@@ -128,7 +134,49 @@ pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
             .map_err(|_| format!("ETHER_SLOTS is {n}: give a number"))?,
     };
     cfg.web = get(env, "ETHER_WEB").map(PathBuf::from);
+    cfg.aca = aca_from_env(env)?;
     Ok(cfg)
+}
+
+/// The `aca` node setting from the `ETHER_ACA_*` variables: none without
+/// `ETHER_ACA_GROUP`. A container signs in to the group with its managed
+/// identity (never the Azure CLI).
+fn aca_from_env(env: &impl Env) -> Result<Option<AcaConfig>, String> {
+    const OTHERS: [&str; 4] = [
+        "ETHER_ACA_REGION",
+        "ETHER_ACA_ENDPOINT",
+        "ETHER_ACA_CLIENT_ID",
+        "ETHER_ACA_VNET_CONNECTION",
+    ];
+    let Some(group) = get(env, "ETHER_ACA_GROUP") else {
+        if let Some(var) = OTHERS.iter().find(|v| get(env, v).is_some()) {
+            return Err(format!(
+                "{var} is set but ETHER_ACA_GROUP is not: give the sandbox group's resource ID"
+            ));
+        }
+        return Ok(None);
+    };
+    if !group.starts_with("/subscriptions/") || !group.contains("/sandboxGroups/") {
+        return Err(format!(
+            "ETHER_ACA_GROUP is {group}: give the group's resource ID (/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.App/sandboxGroups/<name>)"
+        ));
+    }
+    let region = get(env, "ETHER_ACA_REGION");
+    let endpoint = get(env, "ETHER_ACA_ENDPOINT");
+    if region.is_none() && endpoint.is_none() {
+        return Err(
+            "ETHER_ACA_GROUP needs ETHER_ACA_REGION or ETHER_ACA_ENDPOINT (the template's sandboxGroupEndpoint)"
+                .into(),
+        );
+    }
+    let mut aca = AcaConfig::new(group, region.clone().unwrap_or_default());
+    aca.region = region;
+    aca.endpoint = endpoint;
+    aca.auth = AcaAuth::Managed {
+        client_id: get(env, "ETHER_ACA_CLIENT_ID").or_else(|| get(env, "ETHER_AZURE_CLIENT_ID")),
+    };
+    aca.vnet_connection = get(env, "ETHER_ACA_VNET_CONNECTION");
+    Ok(Some(aca))
 }
 
 /// Where the node's secrets are in Key Vault.
@@ -440,6 +488,84 @@ mod tests {
         assert_eq!(c.gateway_http, Some(vec!["0.0.0.0:4748".to_string()]));
         assert_eq!(c.slots, 4);
         assert_eq!(c.web, Some(PathBuf::from("/opt/ether/web/dist")));
+        assert_eq!(c.aca, None);
+    }
+
+    const GROUP: &str =
+        "/subscriptions/sub-1/resourceGroups/rg-1/providers/Microsoft.App/sandboxGroups/sbx-1";
+
+    #[test]
+    fn the_aca_sandbox_group_comes_from_the_environment() {
+        let c = config_from_env(&env_of(&[
+            ("ETHER_REFEREE", REFEREE),
+            ("ETHER_ACA_GROUP", GROUP),
+            (
+                "ETHER_ACA_ENDPOINT",
+                "https://management.centralus.example.test",
+            ),
+            ("ETHER_AZURE_CLIENT_ID", "client-1"),
+            ("ETHER_ACA_VNET_CONNECTION", "default"),
+        ]))
+        .unwrap();
+        let aca = c.aca.expect("an aca setting");
+        assert_eq!(aca.group, GROUP);
+        assert_eq!(aca.region, None);
+        assert_eq!(
+            aca.endpoint().unwrap(),
+            "https://management.centralus.example.test"
+        );
+        assert_eq!(
+            aca.auth,
+            AcaAuth::Managed {
+                client_id: Some("client-1".into())
+            }
+        );
+        assert_eq!(aca.vnet_connection.as_deref(), Some("default"));
+        // The rest keeps the defaults of the node setting.
+        let defaults = AcaConfig::new(GROUP, "centralus");
+        assert_eq!(aca.max_sandboxes, defaults.max_sandboxes);
+        assert_eq!(aca.blocked_identities, defaults.blocked_identities);
+        assert_eq!(aca.auto_suspend_secs, None);
+
+        // A region instead of the endpoint; the group's own client ID wins.
+        let c = config_from_env(&env_of(&[
+            ("ETHER_REFEREE", REFEREE),
+            ("ETHER_ACA_GROUP", GROUP),
+            ("ETHER_ACA_REGION", "centralus"),
+            ("ETHER_AZURE_CLIENT_ID", "client-1"),
+            ("ETHER_ACA_CLIENT_ID", "client-2"),
+        ]))
+        .unwrap();
+        let aca = c.aca.clone().unwrap();
+        assert_eq!(aca.region.as_deref(), Some("centralus"));
+        assert_eq!(aca.endpoint, None);
+        assert_eq!(
+            aca.auth,
+            AcaAuth::Managed {
+                client_id: Some("client-2".into())
+            }
+        );
+        assert_eq!(aca.vnet_connection, None);
+
+        // The written config.json carries it, and reads back the same.
+        let json = serde_json::to_string(&c).unwrap();
+        let back: NodeConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.aca, Some(aca));
+    }
+
+    #[test]
+    fn a_bad_aca_setting_says_what_is_wrong() {
+        let with = |pairs: &[(&str, &str)]| {
+            let mut all = vec![("ETHER_REFEREE", REFEREE)];
+            all.extend_from_slice(pairs);
+            config_from_env(&env_of(&all)).unwrap_err()
+        };
+        let err = with(&[("ETHER_ACA_GROUP", GROUP)]);
+        assert!(err.contains("ETHER_ACA_REGION"), "{err}");
+        let err = with(&[("ETHER_ACA_GROUP", "sbx-1"), ("ETHER_ACA_REGION", "x")]);
+        assert!(err.contains("resource ID"), "{err}");
+        let err = with(&[("ETHER_ACA_REGION", "centralus")]);
+        assert!(err.contains("ETHER_ACA_GROUP"), "{err}");
     }
 
     #[test]
