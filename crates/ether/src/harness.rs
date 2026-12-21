@@ -763,6 +763,30 @@ pub const RUNNER_FILES: &[(&str, &str)] = &[
         include_str!("../../../runner/src/relay.ts"),
     ),
     (
+        "runner/src/filelink.ts",
+        include_str!("../../../runner/src/filelink.ts"),
+    ),
+    (
+        "runner/src/files.ts",
+        include_str!("../../../runner/src/files.ts"),
+    ),
+    (
+        "runner/src/gitstate.ts",
+        include_str!("../../../runner/src/gitstate.ts"),
+    ),
+    (
+        "runner/src/manifest.ts",
+        include_str!("../../../runner/src/manifest.ts"),
+    ),
+    (
+        "runner/src/scan.ts",
+        include_str!("../../../runner/src/scan.ts"),
+    ),
+    (
+        "runner/src/secrets.ts",
+        include_str!("../../../runner/src/secrets.ts"),
+    ),
+    (
         "runner/src/main.ts",
         include_str!("../../../runner/src/main.ts"),
     ),
