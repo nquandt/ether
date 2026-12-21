@@ -15,7 +15,7 @@ Checked against main on 2026-12-21 (after PR #73, with the access checks of PR #
 
 | Status | Rows |
 | --- | --- |
-| on track | 26 |
+| on track | 27 |
 | changed on purpose | 6 |
 | drift | 1 |
 | not built yet | 14 |
