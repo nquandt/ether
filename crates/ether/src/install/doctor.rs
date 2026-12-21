@@ -43,6 +43,9 @@ pub struct Facts {
     pub store: Option<String>,
     /// The store is a folder: the data is only on this computer.
     pub store_only_here: bool,
+    /// Windows system scope: whether the service restarts at once after a
+    /// self-update (`Some(false)`: the settings of an older install).
+    pub restart_current: Option<bool>,
 }
 
 fn quiet(cmd: &mut Command) -> Option<std::process::Output> {
@@ -131,6 +134,9 @@ pub async fn gather(env: &Env, scope: Option<Scope>, data: Option<PathBuf>) -> F
                 .any(|g| g == "kvm")
         }),
     });
+    let restart_current = (os == Os::Windows && system_installed && scope == Scope::System)
+        .then(super::windows::recovery_current)
+        .flatten();
     Facts {
         os: Some(os),
         user: env.user.clone(),
@@ -149,8 +155,12 @@ pub async fn gather(env: &Env, scope: Option<Scope>, data: Option<PathBuf>) -> F
         docker: Some(crate::harness::docker_state().await.is_ok()),
         store,
         store_only_here,
+        restart_current,
     }
 }
+
+/// The advice for a service with the restart settings of an older install.
+pub const OLD_RESTART: &str = "the service has the restart settings of an older install: each update waits 5 s or more before the node starts again. Run the installed program again as an admin: & \"$env:ProgramFiles\\Ether\\ether.exe\" install --scope system (in an elevated terminal; the data folder stays)";
 
 /// The official microsandbox installer for one person (user scope).
 pub fn msb_user_install(os: Os) -> String {
@@ -254,6 +264,9 @@ pub fn advice(f: &Facts) -> Vec<String> {
             Scope::System => "the ether user is not in the group kvm: sudo usermod -aG kvm ether, then sudo systemctl restart ether.service".into(),
         });
     }
+    if f.restart_current == Some(false) {
+        out.push(OLD_RESTART.into());
+    }
     if f.msb_ready != Some(true) && f.docker != Some(true) {
         out.push("no sandbox driver works: the node serves and leads, and runs no agents. Fix microsandbox (above), or start Docker as the fallback".into());
     }
@@ -324,6 +337,15 @@ pub fn report(f: &Facts) -> String {
         line("kvm access", opt(f.kvm));
     }
     line("docker", opt(f.docker));
+    if f.restart_current.is_some() {
+        line(
+            "restart after update",
+            match f.restart_current {
+                Some(true) => "at once".into(),
+                _ => "after 5 s or more (old settings)".into(),
+            },
+        );
+    }
     let fixes = advice(f);
     if fixes.is_empty() {
         s.push_str("\nNothing is missing.\n");
@@ -359,6 +381,7 @@ mod tests {
             docker: Some(false),
             store: Some("/var/lib/ether/referee".into()),
             store_only_here: true,
+            restart_current: (os == Os::Windows && scope == Scope::System).then_some(true),
         }
     }
 
@@ -413,6 +436,23 @@ mod tests {
         assert!(advice(&f).join("\n").contains(
             "sudo -u ether env MSB_HOME=/var/lib/ether/microsandbox /var/lib/ether/microsandbox/bin/msb pull ghcr.io/nquandt/ether-sandbox"
         ));
+    }
+
+    #[test]
+    fn a_service_with_old_restart_settings_gets_the_install_command() {
+        let mut f = ready(Os::Windows, Scope::System);
+        assert!(report(&f).contains("restart after update  at once"));
+        f.restart_current = Some(false);
+        let a = advice(&f).join("\n");
+        assert!(a.contains("restart settings of an older install"));
+        assert!(
+            a.contains("install --scope system (in an elevated terminal; the data folder stays)")
+        );
+        assert!(report(&f).contains("after 5 s or more (old settings)"));
+        // Not known (no service, or not Windows): no advice, no line.
+        f.restart_current = None;
+        assert!(advice(&f).is_empty());
+        assert!(!report(&f).contains("restart after update"));
     }
 
     #[test]

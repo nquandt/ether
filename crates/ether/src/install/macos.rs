@@ -49,6 +49,11 @@ pub fn plist(layout: &Layout) -> String {
         Scope::User => "<dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>",
         Scope::System => "<true/>",
     };
+    // `ThrottleInterval` is only the back-off of a crash loop: launchd waits
+    // that long only for a job that ended within it after its start. A
+    // self-update does not exit at all: the process replaces itself with
+    // the new program (`exec`, same process ID), so launchd sees no restart.
+    //
     // Above the node's own stop bound, so a stop ends by itself first
     // (launchd's default is 20 s).
     let exit_timeout = crate::node::SERVICE_STOP_TIMEOUT.as_secs();
@@ -223,6 +228,7 @@ mod tests {
         assert!(p.contains("<key>KeepAlive</key>\n  <true/>"));
         assert!(p.contains("<key>RunAtLoad</key>\n  <true/>"));
         assert!(p.contains("<key>ExitTimeOut</key>\n  <integer>30</integer>"));
+        assert!(p.contains("<key>ThrottleInterval</key>\n  <integer>5</integer>"));
         let cmds = plan.commands();
         assert!(cmds.contains(
             &"launchctl bootstrap system /Library/LaunchDaemons/ether.node.plist".to_string()

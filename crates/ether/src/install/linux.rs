@@ -46,6 +46,12 @@ pub fn unit(layout: &Layout) -> String {
     .join(" ");
     // Above the node's own stop bound, so a stop ends by itself first.
     let stop_timeout = crate::node::SERVICE_STOP_TIMEOUT.as_secs();
+    // `RestartSec=5` is only the back-off of a crash loop. A self-update
+    // does not exit: the process replaces itself with the new program
+    // (`exec`, same process ID), so systemd sees no restart and the update
+    // waits for no delay. Not `RestartSteps=`: systemd counts its restarts
+    // until a manual start, so each update would wait longer than the one
+    // before.
     let (account, restart, wanted) = match layout.scope {
         Scope::User => ("", "on-failure", "default.target"),
         Scope::System => (
@@ -222,6 +228,10 @@ mod tests {
         let unit = plan.file(Path::new(SYSTEM_UNIT)).unwrap();
         assert!(unit.contains("User=ether\nGroup=ether\n"));
         assert!(unit.contains("Restart=always"));
+        // The back-off of a crash loop; a self-update replaces the process
+        // in place and does not wait for it.
+        assert!(unit.contains("RestartSec=5\n"));
+        assert!(!unit.contains("RestartSteps"));
         assert!(unit.contains("TimeoutStopSec=30\n"));
         assert!(unit.contains("WantedBy=multi-user.target"));
         assert!(unit.contains(r#"ExecStart="/opt/ether/ether" "--data" "/var/lib/ether" "run" "--supervisor" "systemd""#));
