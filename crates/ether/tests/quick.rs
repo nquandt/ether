@@ -177,6 +177,11 @@ async fn ana_and_ben(w: &World) -> (Browser, Browser) {
         Some(json!({"code": inv["code"], "name": "Ben"})),
     )
     .await;
+    // Ben opts this node in to hold his personal space.
+    let here = w.node.app().node_id.clone();
+    ben.ok("PUT", &format!("/me/space-nodes/{here}"), None)
+        .await;
+    w.node.sync_people().await.unwrap();
     (ana, ben)
 }
 
