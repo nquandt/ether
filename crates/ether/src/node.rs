@@ -1055,9 +1055,9 @@ mod tests {
             }
         };
         let container = env(&[("HOSTNAME", "3f2a9c1d7e44")]);
-        assert_eq!(node_name(Some("node-a".into()), &container), "node-a");
-        assert_eq!(node_name(None, &container), "3f2a9c1d7e44");
-        assert_eq!(node_name(Some("  ".into()), &container), "3f2a9c1d7e44");
+        assert_eq!(node_name(Some("node-a".into()), container), "node-a");
+        assert_eq!(node_name(None, container), "3f2a9c1d7e44");
+        assert_eq!(node_name(Some("  ".into()), container), "3f2a9c1d7e44");
         let windows = env(&[("COMPUTERNAME", "DESK"), ("HOSTNAME", "x")]);
         assert_eq!(node_name(None, windows), "DESK");
         assert_eq!(node_name(None, env(&[])), "this computer");
