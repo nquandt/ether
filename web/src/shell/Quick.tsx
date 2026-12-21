@@ -18,24 +18,18 @@ import {
 } from '../api/hooks';
 import { letter } from '../lib/format';
 import { outbox } from '../lib/outbox';
-import { closedPanel, pageContext, panel, quickKeyName, refsOf, type Panel } from '../lib/quick';
+import { closedPanel, fabPlace, pageContext, panel, refsOf, type Panel } from '../lib/quick';
+import { isMac, withKeys } from '../lib/shortcuts';
 import { answerRun } from '../pages/Thread';
 import { ErrorLine } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
 import { ArrowUp, AskIc, Check, Close, DockIc, External, FloatIc, MinIc, Plus, SelectionIc } from '../ui/icons';
 import { Markdown } from '../ui/Markdown';
+import { ASK_EVENT, QUICK_EVENT } from './commands';
 import { spaceName, useCtx } from './me';
 
-/** The event that opens and closes the panel: the shortcut and the entry points send it. */
-export const QUICK_EVENT = 'ether:quick';
-export const openQuick = () => window.dispatchEvent(new Event(QUICK_EVENT));
-
-const ASK_EVENT = 'ether:quick-ask';
-/** Opens a new quick chat about this page with `text` sent (the palette's "Ask the Assistant"). */
-export const askQuick = (text: string) => window.dispatchEvent(new CustomEvent<string>(ASK_EVENT, { detail: text }));
-
-/** Ctrl+J, or ⌘J on a Mac. */
-export const quickKeys = () => quickKeyName(navigator.platform);
+/** "Quick chat (Ctrl+J)", or ⌘J on a Mac: the tooltip of the button and the minimized panel. */
+const quickTitle = () => withKeys('Quick chat', 'quick-chat', isMac(navigator.platform));
 
 const MODE_KEY = 'ether-quick-mode';
 
@@ -80,6 +74,7 @@ function usePageContext(): string {
  * the person something.
  */
 export function QuickChat({ phone }: { phone: boolean }) {
+  const path = useLocation().pathname;
   const [p, act] = useReducer(panel, undefined, () => closedPanel(savedMode()));
   useEffect(() => {
     try {
@@ -119,11 +114,27 @@ export function QuickChat({ phone }: { phone: boolean }) {
     ...asks.map((t) => ({ key: keyOf(t), space: t.space, id: t.id, label: `${t.worker} asks`, ask: true })),
   ];
 
-  if (!p.open) return null;
+  if (!p.open) {
+    // The floating (+) button: opens the panel, never over a composer.
+    const place = fabPlace(path, phone);
+    if (place === 'hidden') return null;
+    return (
+      <button
+        type="button"
+        className={'q-launch q-fab' + (place === 'above-tabs' ? ' ph' : '')}
+        aria-label="Quick chat"
+        title={quickTitle()}
+        onClick={() => act({ type: 'open' })}
+      >
+        <Plus size={22} />
+        {asks.length > 0 && <span className="b">{asks.length}</span>}
+      </button>
+    );
+  }
   if (p.minimized) {
     if (phone) return null;
     return (
-      <button className="q-launch" aria-label="Quick chat" title={`Quick chat (${quickKeys()})`} onClick={() => act({ type: 'open' })}>
+      <button type="button" className="q-launch" aria-label="Quick chat" title={quickTitle()} onClick={() => act({ type: 'open' })}>
         <AskIc size={20} />
         {asks.length > 0 && <span className="b">{asks.length}</span>}
       </button>

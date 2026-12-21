@@ -8,6 +8,7 @@ import { agoWords, capital, clock, money, plural, since, useIsPhone } from '../l
 import { outbox, useQueued, type QueuedView } from '../lib/outbox';
 import { useReach } from '../lib/reach';
 import { spaceName, useCtx } from '../shell/me';
+import { COMPOSE_EVENT } from '../shell/commands';
 import { Dot, ErrorLine, PlanList, QueryState, Seg, useEscape } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
 import { Markdown } from '../ui/Markdown';
@@ -597,7 +598,7 @@ function ThreadComposer({ v }: { v: ThreadView }) {
     return (
       <div className="c-comp" style={{ paddingBottom: 12 }}>
         <div className="c-field">
-          <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} queues />
+          <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} queues focusOn={COMPOSE_EVENT} />
           <button className="c-round send" disabled={!text.trim()} onClick={go} aria-label="Send">
             <ArrowUp />
           </button>
@@ -609,7 +610,7 @@ function ThreadComposer({ v }: { v: ThreadView }) {
     <div style={{ display: 'flex', justifyContent: 'center', padding: '0 24px 18px', flex: 'none' }}>
       <div style={{ width: '100%', maxWidth: 720 }}>
         <div className="f-composer">
-          <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} queues />
+          <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} queues focusOn={COMPOSE_EVENT} />
           <div className="bar">
             <span className="grow" />
             <button className="send" disabled={!text.trim()} onClick={go} aria-label="Send">

@@ -201,6 +201,16 @@
 .o .pal-o .f-kbd {
   margin-left: auto;
 }
+/* An action's shortcut at the right of its row: one cap, or two for "G then I". */
+.o .pal-o .pal-keys {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 4px;
+  flex: none;
+}
+.o .pal-o .pal-keys .f-kbd {
+  margin-left: 0;
+}
 .o .pal-none {
   padding: 16px 10px;
   color: var(--muted-foreground);
@@ -246,4 +256,38 @@
   .o .f-label .f-add {
     opacity: 1;
   }
+}
+
+/* The Keyboard shortcuts sheet: a title and its keys on each row, by group. */
+.o .keys-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.o .keys-list .pal-g {
+  padding: 8px 0 4px;
+}
+.o .keys-list dl {
+  margin: 0;
+}
+.o .keys-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 30px;
+  border-bottom: 1px solid var(--border);
+}
+.o .keys-row dt {
+  flex: 1;
+  min-width: 0;
+}
+.o .keys-row dd {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+}
+.o .m-sheet .keys-list {
+  max-height: 60vh;
+  overflow-y: auto;
 }
