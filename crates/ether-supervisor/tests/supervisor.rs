@@ -397,9 +397,25 @@ fn a_process_that_is_not_the_app_is_refused() {
         serde_json::from_str(std::fs::read_to_string(&probe).unwrap().trim()).unwrap();
     assert_eq!(a["error"], "unknown");
     assert_eq!(a["op"], "fly");
-    // This process is not the app.
+    // This process is not the app. The supervisor answers and closes
+    // without reading, so the client sees its refusal, or a closed channel
+    // when the OS reports the close first; either way it gets no status,
+    // and the supervisor says whom it refused.
     let e = Client::new(sup.channel.clone()).status().unwrap_err();
-    assert!(e.to_string().contains("refused"), "{e}");
+    assert!(
+        e.to_string().contains("refused")
+            || matches!(
+                e.kind(),
+                std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::UnexpectedEof
+            ),
+        "{e}"
+    );
+    sup.wait_for(&format!(
+        "refused process {}: it is not the app",
+        std::process::id()
+    ));
 }
 
 fn a_cold_switch_runs_the_offered_version_on_the_same_listener() {

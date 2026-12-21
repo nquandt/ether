@@ -476,7 +476,12 @@ impl<L: Launcher> Supervisor<L> {
                 false
             }
             Event::Who { pid, reply } => {
-                let _ = reply.send(self.app.as_ref().is_some_and(|a| a.pid == pid));
+                let ok = self.app.as_ref().is_some_and(|a| a.pid == pid);
+                if !ok {
+                    self.log
+                        .line(format!("refused process {pid}: it is not the app"));
+                }
+                let _ = reply.send(ok);
                 false
             }
             Event::Session { pid, mut conn } => {

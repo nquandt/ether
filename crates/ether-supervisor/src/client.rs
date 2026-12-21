@@ -62,7 +62,15 @@ impl Client {
 
     fn send(&self, r: &Request) -> io::Result<Conn> {
         let mut c = channel::connect(&self.channel)?;
-        c.write_all(format!("{}\n", proto::line(r)).as_bytes())?;
+        if let Err(e) = c.write_all(format!("{}\n", proto::line(r)).as_bytes()) {
+            // The supervisor answers a refused client at once and closes,
+            // without reading: the write may then fail (a broken pipe) while
+            // the answer waits to be read. Its answer says why.
+            return Err(match answer(&mut c) {
+                Err(a) if a.to_string().starts_with("the supervisor: ") => a,
+                _ => e,
+            });
+        }
         Ok(c)
     }
 
