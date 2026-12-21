@@ -19,6 +19,20 @@ body,
   overscroll-behavior: none;
   background: #18191c;
 }
+/* The app follows the light or dark setting of the system (useTheme). */
+@media (prefers-color-scheme: light) {
+  html,
+  body,
+  #root {
+    background: #f4f4f6;
+  }
+}
+.o.t-dark {
+  color-scheme: dark;
+}
+.o.t-light {
+  color-scheme: light;
+}
 html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
