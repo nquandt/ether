@@ -266,6 +266,10 @@ enum NodeCmd {
     Remove { entry: String },
     /// Print the node ID (makes the key if needed).
     Id,
+    /// Print this node's issuer key, for a store with Entra federation: a
+    /// new node publishes it itself through a peer, else give the text to
+    /// `ether storage trust-key` as the owner. Needs the membership.
+    IssuerKey,
     /// Print a one-time owner code and link. On a new deployment the first
     /// person to use it claims Ether and becomes its owner; after that it is
     /// a sign-in code for the owner, the recovery path when no signed-in
@@ -329,6 +333,10 @@ enum StorageCmd {
         #[arg(long)]
         no_wait: bool,
     },
+    /// Publish the issuer key of a new node (from `ether issuer-key` on that
+    /// node), when it could not publish it itself. For a store with Entra
+    /// federation.
+    TrustKey { key: String },
 }
 
 #[derive(Subcommand)]
@@ -671,6 +679,10 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             println!("{}", node_id(&data)?);
             Ok(())
         }
+        NodeCmd::IssuerKey => {
+            println!("{}", ether::issuer::offer(&data)?);
+            Ok(())
+        }
         NodeCmd::Claim => answer(call(&data, LocalRequest::Claim).await?),
         NodeCmd::Up {
             http,
@@ -746,6 +758,7 @@ fn answer(resp: LocalResponse) -> Res {
         LocalResponse::StorageMove(m) => {
             println!("moving to {}: {}", m.to.unwrap_or_default(), m.step)
         }
+        LocalResponse::Trusted { node } => println!("published the issuer key of {node}"),
         LocalResponse::Error(e) => return Err(e.into()),
     }
     Ok(())
@@ -770,6 +783,26 @@ fn print_test(r: ether::storage::CheckReport) -> Res {
 
 fn print_storage(s: &ether::storage::StorageInfo) {
     println!("store: {} ({})", s.location, s.kind);
+    if let Some(c) = &s.credential {
+        println!("credential: {c}");
+    }
+    if let Some(e) = &s.entra {
+        println!(
+            "entra: {}{}{}",
+            e.mode,
+            e.tenant_id
+                .as_ref()
+                .map(|t| format!(", tenant {t}"))
+                .unwrap_or_default(),
+            e.client_id
+                .as_ref()
+                .map(|c| format!(", client {c}"))
+                .unwrap_or_default()
+        );
+        if let (Some(i), Some(sub), Some(aud)) = (&e.issuer, &e.subject, &e.audience) {
+            println!("  federated credential: issuer {i}, subject {sub}, audience {aud}");
+        }
+    }
     if s.referee != s.location {
         println!("referee: {} ({})", s.referee, s.referee_kind);
     }
@@ -807,15 +840,34 @@ fn print_storage(s: &ether::storage::StorageInfo) {
 /// A location from the command line, with its credential from the
 /// environment.
 fn candidate(location: String) -> Res<ether::storage::Candidate> {
-    use ether::storage::{Candidate, Credential};
+    use ether::storage::{AzureAuthMode, Candidate, Credential};
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let loc: Location = location.parse()?;
     let credential = match loc {
         Location::Folder(_) => None,
-        Location::Azure(_) => match (env("ETHER_AZURE_SAS"), env("ETHER_AZURE_ACCOUNT_KEY")) {
-            (Some(sas), _) => Some(Credential::AzureSas { sas }),
-            (None, Some(account_key)) => Some(Credential::AzureKey { account_key }),
-            (None, None) => None,
+        Location::Azure(_) => match (
+            env("ETHER_AZURE_SAS"),
+            env("ETHER_AZURE_ACCOUNT_KEY"),
+            env("ETHER_AZURE_AUTH"),
+        ) {
+            (Some(sas), _, _) => Some(Credential::AzureSas { sas }),
+            (None, Some(account_key), _) => Some(Credential::AzureKey { account_key }),
+            // Entra, unless the URL already says how (`?auth=`).
+            (None, None, Some(mode)) if loc.azure_entra().is_none() => Some(Credential::Entra {
+                mode: match mode.as_str() {
+                    "managed" => AzureAuthMode::Managed,
+                    "federated" => AzureAuthMode::Federated,
+                    other => {
+                        return Err(format!(
+                            "ETHER_AZURE_AUTH is {other}: give managed or federated"
+                        )
+                        .into());
+                    }
+                },
+                tenant_id: env("ETHER_AZURE_TENANT_ID"),
+                client_id: env("ETHER_AZURE_CLIENT_ID"),
+            }),
+            _ => None,
         },
         Location::S3(_) => match (
             env("ETHER_S3_ACCESS_KEY_ID"),
@@ -1049,6 +1101,13 @@ async fn storage(way: Target, cmd: StorageCmd) -> Res {
     };
     match cmd {
         StorageCmd::Show => print_storage(&way.show().await?),
+        StorageCmd::TrustKey { key } => match &way {
+            StorageWay::Http(api) => {
+                let node = api.storage_trust_key(&key).await?;
+                println!("published the issuer key of {node}");
+            }
+            StorageWay::Local(dir) => answer(call(dir, LocalRequest::StorageTrustKey(key)).await?)?,
+        },
         StorageCmd::Test { location } => {
             let c = candidate(location)?;
             match &way {

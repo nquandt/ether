@@ -34,6 +34,9 @@ pub enum LocalRequest {
     StorageTest(crate::storage::Candidate),
     /// Start moving the store to a location.
     StorageMove(crate::storage::Candidate),
+    /// Publish the issuer key of a new node (`ether issuer-key` on
+    /// that node gives the text).
+    StorageTrustKey(String),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -59,6 +62,10 @@ pub enum LocalResponse {
     Storage(Box<crate::storage::StorageInfo>),
     StorageTest(crate::storage::CheckReport),
     StorageMove(crate::storage::MoveState),
+    /// The issuer key of this node is published.
+    Trusted {
+        node: String,
+    },
     Error(String),
 }
 

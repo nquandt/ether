@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { azureAccount, emptyForm, formKey, moveEffect, moveLine, showNudge, storeLine, toCandidate, type StorageForm } from './storage';
+import { azureAccount, credentialLine, emptyForm, formKey, moveEffect, moveLine, showNudge, storeLine, toCandidate, type StorageForm } from './storage';
 
-const form = (p: Partial<StorageForm>): StorageForm => ({ ...emptyForm, ...p });
+const form = (p: Partial<StorageForm>): StorageForm => ({ ...emptyForm, azureAuth: 'sas', ...p });
 const idle = { state: 'idle', step: '', copied: 0, total: 0, warnings: [] };
 
 describe('toCandidate', () => {
@@ -110,6 +110,37 @@ describe('toCandidate', () => {
     ).toEqual({
       missing: 'the secret access key',
     });
+  });
+
+  it('builds an Entra location with no secret: the IDs go in the URL on the node', () => {
+    const f = { ...emptyForm, account: 'acct1', container: 'ether' };
+    expect(emptyForm.azureAuth).toBe('entra');
+    expect(toCandidate(f)).toEqual({ missing: 'the tenant ID' });
+    expect(toCandidate({ ...f, tenantId: 't-1' })).toEqual({ missing: 'the client ID' });
+    expect(toCandidate({ ...f, tenantId: ' t-1 ', clientId: 'c-1' })).toEqual({
+      candidate: {
+        location: 'azure+https://acct1.blob.core.windows.net/ether',
+        credential: { kind: 'entra', mode: 'federated', tenant_id: 't-1', client_id: 'c-1' },
+      },
+    });
+    expect(toCandidate({ ...f, entraMode: 'managed' })).toEqual({
+      candidate: {
+        location: 'azure+https://acct1.blob.core.windows.net/ether',
+        credential: { kind: 'entra', mode: 'managed', tenant_id: null, client_id: null },
+      },
+    });
+    expect(toCandidate({ ...f, tenantId: 't&x=1', clientId: 'c' })).toEqual({ missing: 'IDs of letters, digits and dashes' });
+  });
+
+  it('names how the store signs in', () => {
+    expect(
+      credentialLine({
+        credential: 'entra',
+        entra: { mode: 'federated', tenant_id: 't-1', client_id: 'c-1' },
+      }),
+    ).toBe('Entra · federated · tenant t-1 · client c-1');
+    expect(credentialLine({ credential: 'sas', entra: null })).toBe('SAS token');
+    expect(credentialLine({ credential: null, entra: null })).toBeNull();
   });
 
   it('never puts a secret in the location', () => {

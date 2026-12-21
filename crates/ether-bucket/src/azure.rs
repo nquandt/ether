@@ -4,15 +4,19 @@
 //! <ETag>`. Azure checks the condition and writes in one step, so it is a
 //! compare-and-swap; the referee needs no blob lease.
 //!
-//! Auth: a SAS token (recommended: scope it to one container with read,
-//! create, write and list), or the account key (Shared Key), which Azurite
-//! also takes.
+//! Auth: a Microsoft Entra token (a managed identity or workload identity
+//! federation, no secret on the node; see [`crate::entra`]), a SAS token
+//! (scope it to one container with read, create, write and list), or the
+//! account key (Shared Key), which Azurite also takes.
+
+use std::sync::Arc;
 
 use ether_lease::{Cond, StoreError, Version};
 use reqwest::{Method, StatusCode, Url};
 use time::OffsetDateTime;
 
 use crate::sign::{enc, hmac, rfc1123, tags};
+use crate::token::CachedToken;
 use crate::{check_key, err, http_client, http_err};
 
 const API_VERSION: &str = "2021-12-02";
@@ -23,6 +27,8 @@ pub enum AzureAuth {
     Sas(String),
     /// The storage account name and its key (Shared Key).
     SharedKey { account: String, key: Vec<u8> },
+    /// A Microsoft Entra token, sent as `Authorization: Bearer`.
+    Bearer(Arc<CachedToken>),
 }
 
 /// One container (and an optional key prefix in it) on Azure Blob.
@@ -215,10 +221,17 @@ impl AzureBlob {
         }
         headers.push(("x-ms-date", rfc1123(OffsetDateTime::now_utc())));
         headers.push(("x-ms-version", API_VERSION.into()));
-        if let AzureAuth::SharedKey { account, key } = &self.auth {
-            let path = Url::parse(&url).map_err(err)?.path().to_string();
-            let sig = shared_key(&method, &path, query, &headers, body.len(), account, key);
-            headers.push(("authorization", format!("SharedKey {account}:{sig}")));
+        match &self.auth {
+            AzureAuth::SharedKey { account, key } => {
+                let path = Url::parse(&url).map_err(err)?.path().to_string();
+                let sig = shared_key(&method, &path, query, &headers, body.len(), account, key);
+                headers.push(("authorization", format!("SharedKey {account}:{sig}")));
+            }
+            AzureAuth::Bearer(t) => {
+                let token = t.get().await.map_err(err)?;
+                headers.push(("authorization", format!("Bearer {token}")));
+            }
+            AzureAuth::Sas(_) => {}
         }
         let mut req = self.http.request(method.clone(), &url);
         if method == Method::PUT {

@@ -69,7 +69,7 @@ impl Node {
         dir: &Path,
         cfg: &NodeConfig,
         member: Option<Membership>,
-        wall: impl Wall,
+        wall: impl Wall + Clone,
     ) -> Result<Self, Error> {
         let lock = lock_data_dir(dir)?;
         let network = match cfg.network {
@@ -80,6 +80,7 @@ impl Node {
             data_dir: dir.to_path_buf(),
             network,
         };
+        let wall_now: Arc<dyn Wall> = Arc::new(wall.clone());
         let mesh = Arc::new(Mesh::start(mesh_cfg, member, wall).await?);
         if let Some(s) = cfg.spaces.iter().find(|s| !mesh.allows(s)) {
             mesh.shutdown().await;
@@ -89,18 +90,29 @@ impl Node {
             )
             .into());
         }
-        let bucket = crate::storage::open(dir, cfg.bucket())?;
-        let referee = crate::storage::open(dir, &cfg.referee)?;
-        let spaces = Spaces::new(mesh.clone(), bucket, dir.join("spaces"));
-        mesh.set_caps(vec![CAP_REQ.to_string()]);
-        mesh.set_app(Arc::new(Forwarded(spaces.clone())));
-
         let listener = tokio::net::TcpListener::bind(&cfg.http).await?;
         let http = listener.local_addr()?;
         let base_url = match &cfg.base_url {
             Some(u) => u.clone(),
             None => local_base_url(http),
         };
+        // The node's issuer, for a store with Entra federation: its key
+        // signs the node's client assertions.
+        let issuer = Arc::new(crate::issuer::Issuer::load(
+            dir,
+            &base_url,
+            &mesh.cert().deployment,
+            &mesh.id().to_string(),
+        )?);
+        let open_ctx = ether_bucket::OpenCtx {
+            signer: Some(issuer.clone() as Arc<dyn ether_bucket::AssertionSigner>),
+            clock: None,
+        };
+        let bucket = crate::storage::open(dir, cfg.bucket(), &open_ctx)?;
+        let referee = crate::storage::open(dir, &cfg.referee, &open_ctx)?;
+        let spaces = Spaces::new(mesh.clone(), bucket, dir.join("spaces"));
+        mesh.set_caps(vec![CAP_REQ.to_string()]);
+        mesh.set_app(Arc::new(Forwarded(spaces.clone())));
         let web_dir = cfg
             .web
             .clone()
@@ -133,6 +145,7 @@ impl Node {
             storage: crate::storage::Ctl::new(cfg.referee.clone(), cfg.bucket().clone()),
         });
         mesh.set_http(Arc::new(crate::forward::Leader::new(app.clone())));
+        app.storage.set_issuer(issuer.clone(), wall_now);
 
         let inner = Arc::new(Inner {
             mesh: mesh.clone(),
@@ -148,6 +161,32 @@ impl Node {
             },
             stopped: stopped.clone(),
         });
+        // The web app and the API. The graceful shutdown waits for every open
+        // connection; the event stream ends on `stopped`, and the stop aborts
+        // what is still open after its drain bound. It starts before the
+        // leases: with Entra federation, Entra reads this node's issuer
+        // documents while the node takes its first lease. A start that fails
+        // drops `stop`, which ends the server.
+        let http_task = {
+            let router = crate::api::service(app.clone());
+            let mut stopped = stopped.clone();
+            tokio::spawn(async move {
+                let res = axum::serve(listener, router)
+                    .with_graceful_shutdown(async move {
+                        let _ = stopped.wait_for(|s| *s).await;
+                    })
+                    .await;
+                if let Err(e) = res {
+                    eprintln!("http: {e}");
+                }
+            })
+        };
+        // A new node on a store with Entra federation: its key must be in the
+        // JWKS before it can reach the store. Send it to the leader of the
+        // deployment space through a peer, if it knows one.
+        if uses_federation(cfg) && !issuer.own_is_known() {
+            publish_through_peers(&mesh, &issuer).await;
+        }
         // Auto-join: this node's record in the referee, and the lookup of a
         // node that is not a peer yet by its record.
         {
@@ -228,6 +267,20 @@ impl Node {
                 }
             }));
         }
+        // Keep this node's issuer key in the deployment space, and the list of
+        // published keys up to date, for the JWKS.
+        {
+            let (spaces, issuer, mut stopped) = (spaces.clone(), issuer.clone(), stopped.clone());
+            tasks.push(tokio::spawn(async move {
+                let mut timer = tokio::time::interval(ISSUER_SYNC_EVERY);
+                loop {
+                    tokio::select! {
+                        _ = timer.tick() => sync_issuer(&spaces, &issuer).await,
+                        _ = stopped.changed() => return,
+                    }
+                }
+            }));
+        }
         // Moves of the store, one at a time.
         {
             let (tx, mut jobs) = mpsc::unbounded_channel();
@@ -262,23 +315,6 @@ impl Node {
             });
             let (tx, rx) = watch::channel(false);
             (tx, runner.spawn(rx))
-        };
-        // The web app and the API. The graceful shutdown waits for every open
-        // connection; the event stream ends on `stopped`, and the stop aborts
-        // what is still open after its drain bound.
-        let http_task = {
-            let router = crate::api::service(app.clone());
-            let mut stopped = stopped.clone();
-            tokio::spawn(async move {
-                let res = axum::serve(listener, router)
-                    .with_graceful_shutdown(async move {
-                        let _ = stopped.wait_for(|s| *s).await;
-                    })
-                    .await;
-                if let Err(e) = res {
-                    eprintln!("http: {e}");
-                }
-            })
         };
 
         // Self-update: a turn each minute, at once on "Check now" or
@@ -739,11 +775,14 @@ impl Inner {
         {
             return Err("the store is there already".into());
         }
-        let new = job.keys.open(&job.to).map_err(|e| e.to_string())?;
+        let new = job
+            .keys
+            .open(&job.to, &self.app.storage.ctx())
+            .map_err(|e| e.to_string())?;
         let mut passed = Vec::new();
         let mut notes = Vec::new();
-        let sas = job.keys.env.contains_key("ETHER_AZURE_SAS");
-        storage::check(&new, sas, &mut passed, &mut notes)
+        let cred = storage::CredKind::of(&job.to, &job.keys);
+        storage::check(&new, cred, &mut passed, &mut notes)
             .await
             .map_err(|e| format!("the new location failed the test: {e}"))?;
         if !new
@@ -909,14 +948,22 @@ impl Inner {
             LocalRequest::StorageShow => {
                 LocalResponse::Storage(Box::new(crate::storage::info(&self.app).await))
             }
-            LocalRequest::StorageTest(c) => match crate::storage::test(&c).await {
-                Ok(r) => LocalResponse::StorageTest(r),
-                Err(e) => LocalResponse::Error(e),
-            },
+            LocalRequest::StorageTest(c) => {
+                match crate::storage::test(&c, &self.app.storage.ctx()).await {
+                    Ok(r) => LocalResponse::StorageTest(r),
+                    Err(e) => LocalResponse::Error(e),
+                }
+            }
             LocalRequest::StorageMove(c) => match self.app.storage.start(&c) {
                 Ok(s) => LocalResponse::StorageMove(s),
                 Err(e) => LocalResponse::Error(e),
             },
+            LocalRequest::StorageTrustKey(text) => {
+                match crate::issuer::trust(&self.app, &text).await {
+                    Ok(k) => LocalResponse::Trusted { node: k.node },
+                    Err(e) => LocalResponse::Error(e),
+                }
+            }
             LocalRequest::Remove(text) => match text.parse::<Removal>() {
                 Err(e) => LocalResponse::Error(e.to_string()),
                 Ok(r) => match self.mesh.apply_removals(&[r]) {
@@ -1099,6 +1146,70 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
         opts.mode(0o600);
     }
     opts.open(path)?.write_all(data)
+}
+
+/// How often a node checks that its issuer key is published, and reads the
+/// list of published keys.
+const ISSUER_SYNC_EVERY: Duration = Duration::from_secs(60);
+
+/// Whether the store of `cfg` uses Entra workload identity federation.
+fn uses_federation(cfg: &NodeConfig) -> bool {
+    let env_federated = || {
+        std::env::var("ETHER_AZURE_AUTH")
+            .ok()
+            .and_then(|v| ether_bucket::EntraMode::parse(&v))
+            == Some(ether_bucket::EntraMode::Federated)
+    };
+    [&cfg.referee, cfg.bucket()]
+        .iter()
+        .any(|l| match l.azure_entra() {
+            Some(e) => e.mode == ether_bucket::EntraMode::Federated,
+            None => matches!(l, ether_bucket::Location::Azure(_)) && env_federated(),
+        })
+}
+
+/// Reads the published issuer keys into the issuer, and publishes this
+/// node's key when it is missing or changed.
+async fn sync_issuer(spaces: &Spaces, issuer: &crate::issuer::Issuer) {
+    use crate::issuer::NodeKey;
+    let Ok(keys) = spaces.list::<NodeKey>(DEPLOYMENT, None).await else {
+        return;
+    };
+    let own = issuer.own().clone();
+    let published = keys.contains(&own);
+    issuer.set_known(keys);
+    if !published {
+        match spaces.put(DEPLOYMENT, &own).await {
+            Ok(()) => issuer.add_known(own),
+            Err(e) => eprintln!("issuer: could not publish this node's key: {e}"),
+        }
+    }
+}
+
+/// Sends this node's issuer key to the leader of the deployment space
+/// through each known peer (only the leader applies it), until one takes it.
+async fn publish_through_peers(mesh: &Mesh, issuer: &crate::issuer::Issuer) {
+    let own = issuer.own().clone();
+    let ask = crate::spaces::Ask::Write(crate::model::put_cmd(&own));
+    let body = serde_json::to_vec(&ask).expect("asks serialize");
+    for p in mesh.peers() {
+        let call = mesh.app_call(p.id, DEPLOYMENT, body.clone());
+        let Ok(Ok(raw)) = tokio::time::timeout(Duration::from_secs(5), call).await else {
+            continue;
+        };
+        let answer: serde_json::Value = serde_json::from_slice(&raw).unwrap_or_default();
+        if answer.get("Ok").is_some() {
+            eprintln!(
+                "issuer: published this node's key through {}; Entra may take some minutes to see it",
+                p.name
+            );
+            issuer.add_known(own);
+            return;
+        }
+    }
+    eprintln!(
+        "issuer: this node's key is not published yet; no peer took it. If the store cannot be reached, run `ether issuer-key` here and `ether storage trust-key <key>` as the owner"
+    );
 }
 
 #[cfg(test)]

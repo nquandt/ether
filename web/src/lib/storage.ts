@@ -9,7 +9,8 @@ export type StorageInfo = S['StorageInfo'];
 export type CheckReport = S['CheckReport'];
 
 export type Provider = 'azure' | 'r2' | 's3';
-export type AzureAuth = 'sas' | 'key';
+export type AzureAuth = 'entra' | 'sas' | 'key';
+export type EntraMode = 'managed' | 'federated';
 
 /** The storage form: one set of fields, the provider picks which count. */
 export type StorageForm = {
@@ -19,6 +20,12 @@ export type StorageForm = {
   /** Azure: the container. R2 and S3: the bucket. */
   container: string;
   azureAuth: AzureAuth;
+  /** Entra: a managed identity of the Azure resource, or federation with this Ether's issuer. */
+  entraMode: EntraMode;
+  /** Entra: the directory (tenant) ID. */
+  tenantId: string;
+  /** Entra: the app registration's client ID, or a user-assigned identity's. */
+  clientId: string;
   sas: string;
   accountKey: string;
   /** R2: the Cloudflare account ID. */
@@ -34,7 +41,10 @@ export const emptyForm: StorageForm = {
   provider: 'azure',
   account: '',
   container: '',
-  azureAuth: 'sas',
+  azureAuth: 'entra',
+  entraMode: 'federated',
+  tenantId: '',
+  clientId: '',
   sas: '',
   accountKey: '',
   r2Account: '',
@@ -57,6 +67,34 @@ export function azureAccount(v: string): string {
   return (m?.[1] ?? t).toLowerCase();
 }
 
+export const entraModeName: Record<EntraMode, string> = {
+  federated: 'Federated (this Ether is the issuer)',
+  managed: 'Managed identity (the node runs on Azure)',
+};
+
+const idOk = (v: string) => /^[A-Za-z0-9._-]+$/.test(v);
+
+/**
+ * How the store signs in, for the Storage group: "Entra · federated ·
+ * tenant …", "SAS token", or null for a folder.
+ */
+export function credentialLine(info: Pick<StorageInfo, 'credential' | 'entra'>): string | null {
+  const e = info.entra;
+  if (e) {
+    const parts = ['Entra', e.mode];
+    if (e.tenant_id) parts.push(`tenant ${e.tenant_id}`);
+    if (e.client_id) parts.push(`client ${e.client_id}`);
+    return parts.join(' · ');
+  }
+  const words: Record<string, string> = {
+    sas: 'SAS token',
+    account_key: 'Account key',
+    access_key: 'Access key',
+    environment: "From the node's environment",
+  };
+  return info.credential ? (words[info.credential] ?? info.credential) : null;
+}
+
 const bucketPart = (v: string) => v.trim().replace(/^\/+|\/+$/g, '');
 
 /**
@@ -74,6 +112,26 @@ export function toCandidate(f: StorageForm): { candidate: Candidate } | { missin
       };
     if (!bucket) return { missing: 'the container' };
     const location = `azure+https://${account}.blob.core.windows.net/${bucket}`;
+    if (f.azureAuth === 'entra') {
+      const tenant = f.tenantId.trim();
+      const client = f.clientId.trim();
+      const federated = f.entraMode === 'federated';
+      if (federated && !tenant) return { missing: 'the tenant ID' };
+      if (federated && !client) return { missing: 'the client ID' };
+      if ((tenant && !idOk(tenant)) || (client && !idOk(client)))
+        return { missing: 'IDs of letters, digits and dashes' };
+      return {
+        candidate: {
+          location,
+          credential: {
+            kind: 'entra',
+            mode: f.entraMode,
+            tenant_id: tenant || null,
+            client_id: client || null,
+          },
+        },
+      };
+    }
     if (f.azureAuth === 'sas') {
       const sas = f.sas.trim().replace(/^.*\?/, '');
       if (!sas) return { missing: 'the SAS token' };

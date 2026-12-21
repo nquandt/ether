@@ -5,28 +5,73 @@
 //! A [`Location`] is the config form, one string:
 //!
 //! - a folder path: `C:\ether\referee` or `/srv/ether/referee`
-//! - `azure+https://<account>.blob.core.windows.net/<container>[/<prefix>][?<SAS>]`
+//! - `azure+https://<account>.blob.core.windows.net/<container>[/<prefix>][?<SAS>]`,
+//!   or with Microsoft Entra and no secret: `?auth=managed[&client=<client-id>]`
+//!   or `?auth=federated&tenant=<tenant-id>&client=<client-id>`
 //! - `s3+https://<endpoint>/<bucket>[/<prefix>][?region=<region>]`
 //!
 //! Credentials come from the environment of the node (see [`Location::open`]),
-//! or for Azure from a SAS in the URL. They are never logged: the `Debug`
-//! form of a location hides its query.
+//! or for Azure from a SAS in the URL, or from Entra (no secret). They are
+//! never logged: the `Debug` form of a location hides its query.
 
 mod azure;
+pub mod entra;
 mod s3;
 mod sign;
+pub mod token;
 
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ether_lease::{Cond, FolderStore, ObjectStore, StoreError, Version};
 use reqwest::Url;
 
 pub use azure::{AzureAuth, AzureBlob};
+pub use entra::EntraMode;
 pub use s3::{S3, S3Credentials};
+pub use token::{AssertionSigner, CachedToken, Clock, Token, TokenSource};
+
+/// The query parameters of an Azure location that are not secret: how the
+/// node signs in with Entra. Every other parameter (a SAS) is a secret.
+const AZURE_PUBLIC_PARAMS: &[&str] = &[
+    "auth",
+    "tenant",
+    "client",
+    "subject",
+    "audience",
+    "authority",
+];
+
+/// The Entra settings of an Azure location, for display. No secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntraInfo {
+    pub mode: EntraMode,
+    pub tenant: Option<String>,
+    pub client: Option<String>,
+    pub subject: Option<String>,
+    pub audience: Option<String>,
+}
+
+/// What [`Location::open_ctx`] needs besides the environment.
+#[derive(Clone, Default)]
+pub struct OpenCtx {
+    /// The node's issuer, for Entra workload identity federation.
+    pub signer: Option<Arc<dyn AssertionSigner>>,
+    /// Unix seconds. Default: the system clock.
+    pub clock: Option<Clock>,
+}
+
+/// The query of an Azure URL in two parts: the Entra settings (not secret)
+/// and the rest (a SAS), each as raw `k=v` pairs.
+fn split_azure_query(q: &str) -> (Vec<&str>, Vec<&str>) {
+    q.split('&')
+        .filter(|p| !p.is_empty())
+        .partition(|p| AZURE_PUBLIC_PARAMS.contains(&p.split('=').next().unwrap_or_default()))
+}
 
 /// Where a bucket or a referee is, as `config.json` and the CLI give it.
 #[derive(Clone, PartialEq, Eq)]
@@ -58,7 +103,15 @@ impl Location {
     pub fn public(&self) -> String {
         match self {
             Location::Folder(p) => p.display().to_string(),
-            Location::Azure(u) => format!("azure+{}", u.split('?').next().unwrap_or_default()),
+            Location::Azure(u) => {
+                let (base, q) = u.split_once('?').unwrap_or((u, ""));
+                let (public, _) = split_azure_query(q);
+                if public.is_empty() {
+                    format!("azure+{base}")
+                } else {
+                    format!("azure+{base}?{}", public.join("&"))
+                }
+            }
             Location::S3(u) => {
                 let (base, q) = u.split_once('?').unwrap_or((u, ""));
                 let region: Vec<&str> = q.split('&').filter(|p| p.starts_with("region=")).collect();
@@ -72,18 +125,45 @@ impl Location {
     }
 
     /// The location without a secret, and the secret that was in it: a SAS
-    /// in an Azure URL. The config keeps the first; the second goes with the
-    /// node's other secrets.
+    /// in an Azure URL. The config keeps the first (with the Entra settings,
+    /// which are not secret); the second goes with the node's other secrets.
     pub fn split_secret(&self) -> (Location, Option<String>) {
         match self {
             Location::Azure(u) => match u.split_once('?') {
                 Some((base, q)) if q.contains("sig=") => {
-                    (Location::Azure(base.to_string()), Some(q.to_string()))
+                    let (public, secret) = split_azure_query(q);
+                    let bare = if public.is_empty() {
+                        base.to_string()
+                    } else {
+                        format!("{base}?{}", public.join("&"))
+                    };
+                    (Location::Azure(bare), Some(secret.join("&")))
                 }
                 _ => (self.clone(), None),
             },
             _ => (self.clone(), None),
         }
+    }
+
+    /// The Entra settings in an Azure URL (`auth=managed|federated`), if any.
+    pub fn azure_entra(&self) -> Option<EntraInfo> {
+        let Location::Azure(u) = self else {
+            return None;
+        };
+        let url = Url::parse(u).ok()?;
+        let get = |k: &str| {
+            url.query_pairs()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.to_string())
+                .filter(|v| !v.is_empty())
+        };
+        Some(EntraInfo {
+            mode: EntraMode::parse(&get("auth")?)?,
+            tenant: get("tenant"),
+            client: get("client"),
+            subject: get("subject"),
+            audience: get("audience"),
+        })
     }
 
     /// The same store with `sub` added to the key prefix (a subfolder for a
@@ -103,9 +183,13 @@ impl Location {
 
     /// Opens the store. Credentials come from the environment:
     ///
-    /// - Azure: a SAS in the URL, else `ETHER_AZURE_SAS`, else the account key
-    ///   in `ETHER_AZURE_ACCOUNT_KEY` (the account name comes from the host, or
-    ///   from the first path segment for Azurite).
+    /// - Azure: a SAS in the URL; else Entra when the URL has `auth=`; else
+    ///   `ETHER_AZURE_SAS`; else the account key in `ETHER_AZURE_ACCOUNT_KEY`
+    ///   (the account name comes from the host, or from the first path
+    ///   segment for Azurite); else Entra when `ETHER_AZURE_AUTH` is
+    ///   `managed` or `federated`. Entra takes `tenant=` and `client=` from
+    ///   the URL, else `ETHER_AZURE_TENANT_ID` and `ETHER_AZURE_CLIENT_ID`.
+    ///   Federation needs the node's issuer ([`Location::open_ctx`]).
     /// - S3: `ETHER_S3_ACCESS_KEY_ID` and `ETHER_S3_SECRET_ACCESS_KEY` (or the
     ///   `AWS_` names). The region is `?region=` in the URL, else
     ///   `ETHER_S3_REGION` or `AWS_REGION`, else `us-east-1` (R2 takes `auto`).
@@ -115,6 +199,15 @@ impl Location {
 
     /// [`Location::open`] with another source of the environment.
     pub fn open_with(&self, env: impl Fn(&str) -> Option<String>) -> io::Result<Bucket> {
+        self.open_ctx(env, &OpenCtx::default())
+    }
+
+    /// [`Location::open_with`], with the node's issuer for Entra federation.
+    pub fn open_ctx(
+        &self,
+        env: impl Fn(&str) -> Option<String>,
+        ctx: &OpenCtx,
+    ) -> io::Result<Bucket> {
         match self {
             Location::Folder(p) => Ok(Bucket::Folder(FolderStore::new(p)?)),
             Location::Azure(u) => {
@@ -139,25 +232,38 @@ impl Location {
                 }
                 base.push(segs.remove(0));
                 let container_url = format!("{}/{}", p.origin, base.join("/"));
-                let sas = p
+                let url_sas = p
                     .query
-                    .clone()
+                    .as_deref()
                     .filter(|q| q.contains("sig="))
-                    .or_else(|| env("ETHER_AZURE_SAS"))
-                    .map(|s| s.trim_start_matches('?').to_string());
-                let auth = match (sas, env("ETHER_AZURE_ACCOUNT_KEY")) {
-                    (Some(s), _) => AzureAuth::Sas(s),
-                    (None, Some(k)) => AzureAuth::SharedKey {
+                    .map(|q| split_azure_query(q).1.join("&"));
+                let param = |k: &str| {
+                    p.url
+                        .query_pairs()
+                        .find(|(n, _)| n == k)
+                        .map(|(_, v)| v.trim().to_string())
+                        .filter(|v| !v.is_empty())
+                };
+                let url_auth = param("auth");
+                let auth = if let Some(s) = url_sas {
+                    AzureAuth::Sas(s)
+                } else if let Some(mode) = url_auth {
+                    entra_auth(&mode, &param, &env, ctx)?
+                } else if let Some(s) = env("ETHER_AZURE_SAS") {
+                    AzureAuth::Sas(s.trim_start_matches('?').to_string())
+                } else if let Some(k) = env("ETHER_AZURE_ACCOUNT_KEY") {
+                    AzureAuth::SharedKey {
                         account,
                         key: data_encoding::BASE64
                             .decode(k.trim().as_bytes())
                             .map_err(|_| bad("ETHER_AZURE_ACCOUNT_KEY is not base64"))?,
-                    },
-                    (None, None) => {
-                        return Err(bad(
-                            "azure: no credential (a SAS in the URL, ETHER_AZURE_SAS or ETHER_AZURE_ACCOUNT_KEY)",
-                        ));
                     }
+                } else if let Some(mode) = env("ETHER_AZURE_AUTH") {
+                    entra_auth(&mode, &param, &env, ctx)?
+                } else {
+                    return Err(bad(
+                        "azure: no credential (auth=managed or auth=federated in the URL, a SAS in the URL, ETHER_AZURE_SAS, ETHER_AZURE_ACCOUNT_KEY or ETHER_AZURE_AUTH)",
+                    ));
                 };
                 Ok(Bucket::Azure(AzureBlob::new(
                     &container_url,
@@ -195,6 +301,81 @@ impl Location {
                     .map_err(|e| bad(&e.to_string()))
             }
         }
+    }
+}
+
+/// The Entra sign-in of an Azure location: a managed identity, or
+/// federation with the node's issuer. Settings come from the URL, else from
+/// the environment.
+fn entra_auth(
+    mode: &str,
+    param: &impl Fn(&str) -> Option<String>,
+    env: &impl Fn(&str) -> Option<String>,
+    ctx: &OpenCtx,
+) -> io::Result<AzureAuth> {
+    let mode =
+        EntraMode::parse(mode).ok_or_else(|| bad("azure: auth must be managed or federated"))?;
+    let get = |k: &str, var: &str| param(k).or_else(|| env(var).map(|v| v.trim().to_string()));
+    let clock = ctx.clock.clone().unwrap_or_else(token::system_clock);
+    let client = get("client", "ETHER_AZURE_CLIENT_ID").filter(|c| !c.is_empty());
+    let source: CachedToken = match mode {
+        EntraMode::Managed => {
+            let endpoint = match (env("IDENTITY_ENDPOINT"), env("IDENTITY_HEADER")) {
+                (Some(url), Some(header)) => entra::ManagedEndpoint::AppService { url, header },
+                _ => entra::ManagedEndpoint::Imds(
+                    env("ETHER_AZURE_IMDS").unwrap_or_else(|| entra::IMDS.to_string()),
+                ),
+            };
+            CachedToken::new(
+                entra::Managed {
+                    http: http_client(),
+                    endpoint,
+                    client_id: client,
+                    clock: clock.clone(),
+                },
+                clock,
+            )
+        }
+        EntraMode::Federated => {
+            let tenant = get("tenant", "ETHER_AZURE_TENANT_ID")
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| bad("azure: federated sign-in needs the tenant ID (tenant= or ETHER_AZURE_TENANT_ID)"))?;
+            let client_id = client.ok_or_else(|| {
+                bad("azure: federated sign-in needs the client ID of the app registration (client= or ETHER_AZURE_CLIENT_ID)")
+            })?;
+            let signer = ctx.signer.clone().ok_or_else(|| {
+                bad("azure: federated sign-in needs the node's issuer; test or move the store through a running node")
+            })?;
+            let authority = get("authority", "ETHER_AZURE_AUTHORITY")
+                .unwrap_or_else(|| entra::DEFAULT_AUTHORITY.to_string());
+            check_authority(&authority)?;
+            CachedToken::new(
+                entra::Federated {
+                    http: http_client(),
+                    authority,
+                    tenant,
+                    client_id,
+                    subject: param("subject"),
+                    audience: param("audience"),
+                    signer,
+                    clock: clock.clone(),
+                },
+                clock,
+            )
+        }
+    };
+    Ok(AzureAuth::Bearer(Arc::new(source)))
+}
+
+/// The sign-in host gets the node's assertions: HTTPS only, except a
+/// loopback address (a test).
+fn check_authority(a: &str) -> io::Result<()> {
+    let u = Url::parse(a).map_err(|_| bad("azure: the authority is not a URL"))?;
+    let local = matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if u.scheme() == "https" || (u.scheme() == "http" && local) {
+        Ok(())
+    } else {
+        Err(bad("azure: the authority must be an https URL"))
     }
 }
 
@@ -552,5 +733,61 @@ mod tests {
             .parse()
             .unwrap();
         assert!(matches!(sas.open_with(none), Ok(Bucket::Azure(_))));
+    }
+
+    #[test]
+    fn entra_settings_are_public_and_need_no_secret() {
+        let f: Location =
+            "azure+https://acct.blob.core.windows.net/c/p?auth=federated&tenant=t-1&client=c-1"
+                .parse()
+                .unwrap();
+        assert_eq!(
+            f.public(),
+            "azure+https://acct.blob.core.windows.net/c/p?auth=federated&tenant=t-1&client=c-1"
+        );
+        assert_eq!(f.split_secret(), (f.clone(), None));
+        let e = f.azure_entra().unwrap();
+        assert_eq!(e.mode, EntraMode::Federated);
+        assert_eq!(e.tenant.as_deref(), Some("t-1"));
+        assert_eq!(e.client.as_deref(), Some("c-1"));
+        // Federation needs the node's issuer.
+        let none = |_: &str| None;
+        let err = f.open_with(none).err().unwrap().to_string();
+        assert!(err.contains("issuer"), "{err}");
+        // A managed identity needs nothing more.
+        let m: Location = "azure+https://acct.blob.core.windows.net/c?auth=managed"
+            .parse()
+            .unwrap();
+        assert!(matches!(m.open_with(none), Ok(Bucket::Azure(_))));
+        assert_eq!(m.azure_entra().unwrap().mode, EntraMode::Managed);
+        // Or from the environment.
+        let plain: Location = "azure+https://acct.blob.core.windows.net/c"
+            .parse()
+            .unwrap();
+        assert!(plain.azure_entra().is_none());
+        let env = |k: &str| (k == "ETHER_AZURE_AUTH").then(|| "managed".to_string());
+        assert!(matches!(plain.open_with(env), Ok(Bucket::Azure(_))));
+        let env = |k: &str| (k == "ETHER_AZURE_AUTH").then(|| "other".to_string());
+        assert!(plain.open_with(env).is_err());
+        // A federated location with no tenant says so.
+        let nt: Location = "azure+https://acct.blob.core.windows.net/c?auth=federated&client=c"
+            .parse()
+            .unwrap();
+        let err = nt.open_with(none).err().unwrap().to_string();
+        assert!(err.contains("tenant"), "{err}");
+        // A SAS next to Entra settings: the SAS is the secret.
+        let mixed: Location =
+            "azure+https://acct.blob.core.windows.net/c?auth=managed&sv=1&sig=secret"
+                .parse()
+                .unwrap();
+        let (bare, sas) = mixed.split_secret();
+        assert_eq!(
+            bare.to_string(),
+            "azure+https://acct.blob.core.windows.net/c?auth=managed"
+        );
+        assert_eq!(sas.as_deref(), Some("sv=1&sig=secret"));
+        assert!(!mixed.public().contains("secret"));
+        assert!(check_authority("http://login.example.com").is_err());
+        assert!(check_authority("http://127.0.0.1:9").is_ok());
     }
 }

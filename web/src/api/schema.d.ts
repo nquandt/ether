@@ -215,6 +215,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/deployment/storage/issuer-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publishes the issuer key of a node that could not publish it itself (a
+         *     new node that knew no peer). The key must be signed by a member of this
+         *     deployment. Needed only for a store with Entra federation.
+         */
+        post: operations["storage_trust_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/deployment/storage/move": {
         parameters: {
             query?: never;
@@ -1153,6 +1174,11 @@ export interface components {
         };
         /** @enum {string} */
         AuthorKind: "person" | "agent" | "system";
+        /**
+         * @description How a node signs in to Azure with Entra.
+         * @enum {string}
+         */
+        AzureAuthMode: "managed" | "federated";
         /** @description A model backend of the inference layer. */
         Backend: {
             /** @description For `github_copilot`: the GitHub login that signed in. */
@@ -1278,6 +1304,17 @@ export interface components {
             /** @enum {string} */
             kind: "s3";
             secret_access_key: string;
+        } | {
+            /**
+             * @description The application (client) ID of the app registration
+             *     (`federated`), or of a user-assigned managed identity.
+             */
+            client_id?: string | null;
+            /** @enum {string} */
+            kind: "entra";
+            mode: components["schemas"]["AzureAuthMode"];
+            /** @description The directory (tenant) ID. Needed for `federated`. */
+            tenant_id?: string | null;
         };
         /** @description The settings of the deployment (one object, ID `deployment`). */
         Deployment: {
@@ -1344,6 +1381,20 @@ export interface components {
         };
         Diff: {
             text: string;
+        };
+        /** @description The Entra sign-in of the store, for the view. */
+        EntraView: {
+            audience?: string | null;
+            client_id?: string | null;
+            /**
+             * @description For `federated`: the issuer, subject and audience that the federated
+             *     credential in Entra must name.
+             */
+            issuer?: string | null;
+            /** @description `managed` or `federated`. */
+            mode: string;
+            subject?: string | null;
+            tenant_id?: string | null;
         };
         /**
          * @description The events that a trigger can start a run for.
@@ -2013,6 +2064,13 @@ export interface components {
         StepKind: "setup" | "model" | "tool" | "question" | "answer" | "steer" | "push" | "pr" | "checks" | "review" | "note" | "error";
         /** @description Where the data of the deployment lives. Never with a secret. */
         StorageInfo: {
+            /**
+             * @description How the node signs in to the bucket: `entra`, `sas`, `account_key`,
+             *     `access_key`, `environment` (a credential from the node's
+             *     environment), or none for a folder.
+             */
+            credential?: string | null;
+            entra?: components["schemas"]["EntraView"] | null;
             /** @description Every write of the spaces that this node leads is in the bucket. */
             in_sync: boolean;
             /** @description `folder`, `azure` or `s3`: the bucket of the space stores. */
@@ -2086,6 +2144,14 @@ export interface components {
             project: string;
             space: string;
             task: string;
+        };
+        /** @description The issuer key of a node, as `ether issuer-key` prints it. */
+        TrustKey: {
+            key: string;
+        };
+        /** @description The node whose issuer key is now published. */
+        TrustedKey: {
+            node: string;
         };
         /** @description What people asked for: "Check now" and "Update now". */
         UpdateAsk: {
@@ -2563,6 +2629,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StorageInfo"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    storage_trust_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrustKey"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrustedKey"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             403: {

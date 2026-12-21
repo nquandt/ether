@@ -3233,13 +3233,73 @@ async fn storage_info(State(app): S, Me(p): Me) -> R<crate::storage::StorageInfo
     request_body = crate::storage::Candidate,
     responses((status = 200, body = crate::storage::CheckReport), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
 async fn storage_test(
+    State(app): S,
     Me(p): Me,
     Json(c): Json<crate::storage::Candidate>,
 ) -> R<crate::storage::CheckReport> {
     if !p.owner {
         return Err(forbidden("only an owner can test storage"));
     }
-    Ok(Json(crate::storage::test(&c).await.map_err(bad)?))
+    Ok(Json(
+        crate::storage::test(&c, &app.storage.ctx())
+            .await
+            .map_err(bad)?,
+    ))
+}
+
+/// The issuer key of a node, as `ether issuer-key` prints it.
+#[derive(Deserialize, ToSchema)]
+struct TrustKey {
+    key: String,
+}
+
+/// The node whose issuer key is now published.
+#[derive(Serialize, ToSchema)]
+struct TrustedKey {
+    node: String,
+}
+
+/// Publishes the issuer key of a node that could not publish it itself (a
+/// new node that knew no peer). The key must be signed by a member of this
+/// deployment. Needed only for a store with Entra federation.
+#[utoipa::path(post, path = "/deployment/storage/issuer-keys", tag = "setup",
+    request_body = TrustKey,
+    responses((status = 200, body = TrustedKey), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
+async fn storage_trust_key(State(app): S, Me(p): Me, Json(t): Json<TrustKey>) -> R<TrustedKey> {
+    if !p.owner {
+        return Err(forbidden("only an owner can publish an issuer key"));
+    }
+    let k = crate::issuer::trust(&app, &t.key).await.map_err(bad)?;
+    Ok(Json(TrustedKey { node: k.node }))
+}
+
+/// An issuer document, public by design, with a short cache life.
+fn issuer_doc(v: Value) -> Response {
+    (
+        [
+            ("content-type", "application/json".to_string()),
+            (
+                "cache-control",
+                format!("public, max-age={}", crate::issuer::CACHE_SECONDS),
+            ),
+        ],
+        v.to_string(),
+    )
+        .into_response()
+}
+
+async fn openid_configuration(State(app): S) -> Response {
+    match app.storage.issuer() {
+        Some(i) => issuer_doc(i.discovery()),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn jwks(State(app): S) -> Response {
+    match app.storage.issuer() {
+        Some(i) => issuer_doc(i.jwks(&app.spaces.mesh().removals())),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// Starts moving the store (the bucket and the referee) to a new location.
@@ -3621,6 +3681,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(storage_info))
         .routes(routes!(storage_test))
         .routes(routes!(storage_move))
+        .routes(routes!(storage_trust_key))
         .routes(routes!(events))
         .split_for_parts()
 }
@@ -3648,6 +3709,13 @@ pub fn service(app: Arc<App>) -> axum::Router {
             "/gw/{token}/{*rest}",
             axum::routing::post(crate::gateway::handle),
         )
+        // The deployment's OpenID Connect issuer, for workload identity
+        // federation. No session: Entra reads them.
+        .route(
+            crate::issuer::DISCOVERY_PATH,
+            axum::routing::get(openid_configuration),
+        )
+        .route(crate::issuer::JWKS_PATH, axum::routing::get(jwks))
         .route(
             "/api/openapi.json",
             axum::routing::get(move || {
