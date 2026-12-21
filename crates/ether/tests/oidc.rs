@@ -776,8 +776,16 @@ async fn entra_groups_make_owners_and_members_and_claims_are_off() {
     assert_eq!(me["person"]["owner"], false);
     assert_eq!(me["person"]["name"], "Ben");
     let ben_id = me["person"]["id"].clone();
-    // The company's servers hold his personal space: his own thread starts,
-    // and there is no node to choose.
+    let (s, v) = ana
+        .api(
+            "POST",
+            "/backends",
+            Some(json!({ "name": "Try-out", "kind": "echo", "models": ["echo"], "default_model": "echo" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // The company's servers hold each person's space: a member's own thread
+    // starts, and there is no node to choose.
     let (s, v) = ben
         .api("POST", "/threads", Some(json!({ "text": "hello" })))
         .await;
