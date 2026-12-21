@@ -117,6 +117,27 @@ describe('groups', () => {
     expect(groups(many, 'payout', 'threads')[0]!.entries).toHaveLength(12);
   });
 
+  it('offers "Ask the Assistant" first in All and in Actions when text is typed', () => {
+    const all = groups(entries, ' why stuck? ', 'all', { ask: true });
+    expect(all.map((g) => g.label)).toEqual(['Assistant', '']);
+    expect(all[0]!.entries[0]).toMatchObject({
+      key: 'ask',
+      title: 'Ask the Assistant: why stuck?',
+      target: { kind: 'ask', text: 'why stuck?' },
+    });
+    expect(flat(groups(entries, 'docs', 'all', { ask: true }))[0]!.key).toBe('ask');
+    // In Actions it leads the matching actions, and stays when none match.
+    expect(titles(groups(entries, 'theme', 'actions', { ask: true })[0]!.entries)).toEqual([
+      'Ask the Assistant: theme',
+      'Switch to the light theme',
+    ]);
+    expect(flat(groups(entries, 'zzz', 'actions', { ask: true })).map((e) => e.key)).toEqual(['ask']);
+    // Not in the other tabs, not with nothing typed, not while no node answers.
+    expect(flat(groups(entries, 'docs', 'threads', { ask: true })).some((e) => e.key === 'ask')).toBe(false);
+    expect(flat(groups(entries, '  ', 'all', { ask: true })).some((e) => e.key === 'ask')).toBe(false);
+    expect(flat(groups(entries, 'docs', 'all')).some((e) => e.key === 'ask')).toBe(false);
+  });
+
   it('lists the entries flat in screen order', () => {
     const gs = groups(entries, 'docs', 'all');
     expect(flat(gs).map((e) => e.key)).toEqual(['thread:sp-1:t3', 'project:p2', 'item:prj-1:2', 'search']);
