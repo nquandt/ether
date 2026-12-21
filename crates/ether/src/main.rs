@@ -1,14 +1,17 @@
-//! The Ether CLI.
+//! The Ether CLI: one program with two roles.
 //!
-//! - `ether setup` writes the node config and makes the node key.
-//! - `ether run` runs the node: the mesh, the leases and the local socket.
-//! - `ether install`, `ether uninstall` and `ether doctor` install the node
-//!   to start by itself, in the user scope or the system scope.
-//! - `ether status`, `ether ticket`, `ether join` and `ether remove` talk to
-//!   the running node over its local socket.
-//! - `ether owner` stands in for the owner's device until the web client
-//!   exists (build step 8). Run it on the owner's computer, never on a shared
-//!   node: it holds the owner key.
+//! - The client: `ether login` signs a person in (device pairing, as a new
+//!   browser does), and `ether status`, `ether storage` and `ether ticket`
+//!   go over the HTTP API with that person's rights. Without a login they
+//!   use the local socket of the node when this user can read its token (a
+//!   user-scope install, or an admin). See [`ether::client`].
+//! - The node (the daemon): `ether node setup|run|install|uninstall|doctor|
+//!   claim|join|remove|id|up|sandbox-image|status` works on the node of this
+//!   computer through its data folder and local socket. The earlier names
+//!   (`ether run`, `ether install`, ...) still work: installed services call
+//!   `ether --data <dir> run ...`.
+//! - Tools: `ether owner` holds the owner key on the owner's computer (never
+//!   on a shared node); `ether release` and `ether openapi` are for builds.
 
 use std::fs;
 use std::io::{self, Write};
@@ -16,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use ether::install::{self as inst, Account, Env, Options, Scope};
+use ether::client::{self, Api, ClientError, ClientFile, Login, Target};
 use ether::local::call;
 use ether::update::Supervisor;
 use ether::{
@@ -28,17 +32,118 @@ use ether_trust::{CertBody, Membership, OwnerKey, Recovery, Spaces, SystemWall, 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[derive(Parser)]
-#[command(name = "ether", version, about = "The Ether node")]
+#[command(
+    name = "ether",
+    version,
+    about = "Ether: the client (sign in, status, storage) and the node (ether node ...)",
+    after_help = "Node commands: `ether node --help`. The earlier names (`ether run`, `ether install`, `ether claim`, ...) still work."
+)]
 struct Cli {
     /// The data folder of the node. Default: a folder in the user's profile.
+    /// With a client command, it uses that node's local socket.
     #[arg(long, global = true)]
     data: Option<PathBuf>,
+    /// The Ether that client commands talk to (also `ETHER_URL`). Default:
+    /// the URL of your last `ether login`.
+    #[arg(long, global = true)]
+    url: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
 
+/// The node commands that also work without `node` in front, as before.
+const NODE_NAMES: &[&str] = &[
+    "setup",
+    "run",
+    "install",
+    "uninstall",
+    "doctor",
+    "service",
+    "join",
+    "remove",
+    "id",
+    "claim",
+    "up",
+    "sandbox-image",
+];
+
+/// Puts `node` in front of an earlier node command: `ether --data D run`
+/// becomes `ether --data D node run`.
+fn with_node_group(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let mut i = 1;
+    while i < args.len() {
+        let a = args[i].to_string_lossy();
+        if a == "--data" || a == "--url" {
+            i += 2;
+            continue;
+        }
+        if a.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        if NODE_NAMES.contains(&a.as_ref()) {
+            let mut out = args;
+            out.insert(i, "node".into());
+            return out;
+        }
+        break;
+    }
+    args
+}
+
 #[derive(Subcommand)]
 enum Cmd {
+    /// Sign in to an Ether as yourself: this computer shows a code, and a
+    /// browser where you are signed in approves it. The CLI is then a
+    /// device of yours ("CLI on <host>" in Your devices).
+    Login {
+        /// The address of Ether. Default: `--url`, `ETHER_URL`, the address
+        /// of the node on this computer, or http://127.0.0.1:4747.
+        url: Option<String>,
+    },
+    /// Sign the CLI out: the device leaves Your devices.
+    Logout,
+    /// Who the CLI is signed in as, and where.
+    Whoami,
+    /// Show the state of the node.
+    Status,
+    /// Where the data lives: show it, test a cloud location, move the store
+    /// there (owner only). The credential comes from the environment, never
+    /// from the arguments: `ETHER_AZURE_SAS` or `ETHER_AZURE_ACCOUNT_KEY` for
+    /// Azure Blob, `ETHER_S3_ACCESS_KEY_ID` and `ETHER_S3_SECRET_ACCESS_KEY`
+    /// for R2 and S3.
+    Storage {
+        #[command(subcommand)]
+        cmd: StorageCmd,
+    },
+    /// Print a join ticket of the node, for `ether node join` on a new one.
+    Ticket,
+    /// The node on this computer (the daemon): set up, run, install, claim,
+    /// join. Uses the node's data folder (admins only on a system install).
+    Node {
+        #[command(subcommand)]
+        cmd: NodeCmd,
+    },
+    /// Print the OpenAPI document of the HTTP API.
+    Openapi,
+    /// Releases: make the key, list and sign the archives, check a
+    /// signature. CI and mirrors use the same commands (docs/updates.md).
+    Release {
+        #[command(subcommand)]
+        cmd: ReleaseCmd,
+    },
+    /// The owner's device: the owner key, certificates and removals.
+    Owner {
+        /// The folder of the owner key. Keep it on the owner's computer.
+        #[arg(long)]
+        dir: PathBuf,
+        #[command(subcommand)]
+        cmd: OwnerCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum NodeCmd {
     /// Set up this computer as a node: write the config and make the node key.
     Setup {
         /// The referee: a folder (a local disk or a NAS share), or
@@ -148,19 +253,8 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ServiceCmd,
     },
-    /// Show the state of the running node.
+    /// Show the state of the running node, over its local socket.
     Status,
-    /// Where the data lives: show it, test a cloud location, move the store
-    /// there. The credential comes from the environment, never from the
-    /// arguments: `ETHER_AZURE_SAS` or `ETHER_AZURE_ACCOUNT_KEY` for Azure
-    /// Blob, `ETHER_S3_ACCESS_KEY_ID` and `ETHER_S3_SECRET_ACCESS_KEY` for R2
-    /// and S3.
-    Storage {
-        #[command(subcommand)]
-        cmd: StorageCmd,
-    },
-    /// Print a join ticket for the running node.
-    Ticket,
     /// Join the mesh through the member node at a ticket's address.
     Join { ticket: String },
     /// Give a removal entry from `ether owner remove` to the running node.
@@ -200,22 +294,6 @@ enum Cmd {
     },
     /// Build the sandbox image with Docker, and load it into microsandbox.
     SandboxImage,
-    /// Print the OpenAPI document of the HTTP API.
-    Openapi,
-    /// Releases: make the key, list and sign the archives, check a
-    /// signature. CI and mirrors use the same commands (docs/updates.md).
-    Release {
-        #[command(subcommand)]
-        cmd: ReleaseCmd,
-    },
-    /// The owner's device: the owner key, certificates and removals.
-    Owner {
-        /// The folder of the owner key. Keep it on the owner's computer.
-        #[arg(long)]
-        dir: PathBuf,
-        #[command(subcommand)]
-        cmd: OwnerCmd,
-    },
 }
 
 #[derive(Subcommand)]
@@ -406,7 +484,8 @@ enum Net {
 
 #[tokio::main]
 async fn main() {
-    if let Err(e) = run_cli(Cli::parse()).await {
+    let cli = Cli::parse_from(with_node_group(std::env::args_os().collect()));
+    if let Err(e) = run_cli(cli).await {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
@@ -415,8 +494,45 @@ async fn main() {
 async fn run_cli(cli: Cli) -> Res {
     let data_flag = cli.data.as_deref().map(std::path::absolute).transpose()?;
     let data = std::path::absolute(cli.data.unwrap_or_else(default_data_dir))?;
+    let url = cli
+        .url
+        .or_else(|| std::env::var("ETHER_URL").ok())
+        .filter(|u| !u.trim().is_empty());
+    let way = |file: &ClientFile| {
+        client::choose(file, url.as_deref(), &data, data_flag.is_some())
+    };
     match cli.cmd {
-        Cmd::Setup {
+        Cmd::Node { cmd } => run_node(cmd, data, data_flag).await,
+        Cmd::Login { url: arg } => {
+            let target = arg
+                .or(url.clone())
+                .map(|u| client::normalize_url(&u))
+                .unwrap_or_else(|| default_url(&data));
+            login(&target).await
+        }
+        Cmd::Logout => logout(url.as_deref()).await,
+        Cmd::Whoami => whoami(way(&client_file()?)).await,
+        Cmd::Status => status(way(&client_file()?)?).await,
+        Cmd::Storage { cmd } => storage(way(&client_file()?)?, cmd).await,
+        Cmd::Ticket => ticket(way(&client_file()?)?).await,
+        Cmd::Release {
+            cmd:
+                ReleaseCmd::Mirror {
+                    version,
+                    to,
+                    from,
+                    sign_key,
+                    key,
+                },
+        } => release_mirror(version, to, from, sign_key, key).await,
+        Cmd::Release { cmd } => release(cmd),
+    }
+}
+
+async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Res {
+    match cmd {
+        NodeCmd::Status => local_status(&data).await,
+        NodeCmd::Setup {
             referee,
             bucket,
             space,
@@ -424,7 +540,7 @@ async fn run_cli(cli: Cli) -> Res {
             http,
             base_url,
         } => setup(&data, referee, bucket, space, network, http, base_url),
-        Cmd::Run {
+        NodeCmd::Run {
             member,
             service,
             supervisor,
@@ -440,7 +556,7 @@ async fn run_cli(cli: Cli) -> Res {
             ether::update::set_supervisor(sup);
             run(&data, member, sup).await
         }
-        Cmd::Install {
+        NodeCmd::Install {
             scope,
             base_url,
             http,
@@ -483,7 +599,7 @@ async fn run_cli(cli: Cli) -> Res {
             o.member = member;
             install(o, print).await
         }
-        Cmd::Uninstall {
+        NodeCmd::Uninstall {
             scope,
             purge,
             print,
@@ -500,13 +616,13 @@ async fn run_cli(cli: Cli) -> Res {
             println!("the node no longer starts in the {} scope", o.scope);
             Ok(())
         }
-        Cmd::Doctor { scope } => {
+        NodeCmd::Doctor { scope } => {
             let facts =
                 inst::doctor::gather(&Env::current()?, scope.map(Into::into), data_flag).await;
             print!("{}", inst::doctor::report(&facts));
             Ok(())
         }
-        Cmd::Service { cmd } => {
+        NodeCmd::Service { cmd } => {
             let scope = if cfg!(windows) {
                 Scope::System
             } else {
@@ -533,54 +649,24 @@ async fn run_cli(cli: Cli) -> Res {
                 }
             }
         }
-        Cmd::Status => match call(&data, LocalRequest::Status).await? {
-            LocalResponse::Status(s) => {
-                println!("{} ({})", s.name, s.id);
-                println!("deployment {}, spaces allowed: {}", s.deployment, s.allowed);
-                println!("certificate expires at unix time {}", s.cert_expires);
-                for l in s.leases {
-                    println!("space {}: {}", l.space, l.role);
-                }
-                for p in s.peers {
-                    match p.problem {
-                        None => println!("peer {}: online", p.name),
-                        Some(why) => println!("peer {}: not reachable: {why}", p.name),
-                    }
-                }
-                println!("{} removal entries", s.removals);
-                Ok(())
-            }
-            other => answer(other),
-        },
-        Cmd::Storage { cmd } => storage(&data, cmd).await,
-        Cmd::Ticket => answer(call(&data, LocalRequest::Ticket).await?),
-        Cmd::Join { ticket } => answer(call(&data, LocalRequest::Join(ticket)).await?),
-        Cmd::Remove { entry } => answer(call(&data, LocalRequest::Remove(entry)).await?),
-        Cmd::Id => {
+        NodeCmd::Storage { cmd } => storage(&data, cmd).await,
+        NodeCmd::Ticket => answer(call(&data, LocalRequest::Ticket).await?),
+        NodeCmd::Join { ticket } => answer(call(&data, LocalRequest::Join(ticket)).await?),
+        NodeCmd::Remove { entry } => answer(call(&data, LocalRequest::Remove(entry)).await?),
+        NodeCmd::Id => {
             println!("{}", node_id(&data)?);
             Ok(())
         }
-        Cmd::Owner { dir, cmd } => owner(&dir, cmd),
-        Cmd::Release {
-            cmd:
-                ReleaseCmd::Mirror {
-                    version,
-                    to,
-                    from,
-                    sign_key,
-                    key,
-                },
-        } => release_mirror(version, to, from, sign_key, key).await,
-        Cmd::Release { cmd } => release(cmd),
-        Cmd::Claim => answer(call(&data, LocalRequest::Claim).await?),
-        Cmd::Up {
+        NodeCmd::Owner { dir, cmd } => owner(&dir, cmd),
+        NodeCmd::Claim => answer(call(&data, LocalRequest::Claim).await?),
+        NodeCmd::Up {
             http,
             sandbox,
             referee,
             bucket,
             base_url,
         } => up(&data, http, sandbox, referee, bucket, base_url).await,
-        Cmd::SandboxImage => {
+        NodeCmd::SandboxImage => {
             let msb_home = NodeConfig::load(&data).ok().and_then(|c| c.msb_home);
             let msb_home = msb_home.as_deref();
             ether::harness::build_image(&data.join("sandbox-build")).await?;
@@ -591,7 +677,7 @@ async fn run_cli(cli: Cli) -> Res {
             }
             Ok(())
         }
-        Cmd::Openapi => {
+        NodeCmd::Openapi => {
             println!("{}", ether::api::openapi_json());
             Ok(())
         }
@@ -628,25 +714,30 @@ fn answer(resp: LocalResponse) -> Res {
             );
         }
         LocalResponse::Storage(s) => print_storage(&s),
-        LocalResponse::StorageTest(r) => {
-            println!("{} ({})", r.location, r.kind);
-            for p in &r.passed {
-                println!("  ok: {p}");
-            }
-            for n in &r.notes {
-                println!("  note: {n}");
-            }
-            match r.error {
-                None => println!("The location works for Ether."),
-                Some(e) => return Err(e.into()),
-            }
-        }
+        LocalResponse::StorageTest(r) => print_test(r)?,
         LocalResponse::StorageMove(m) => {
             println!("moving to {}: {}", m.to.unwrap_or_default(), m.step)
         }
         LocalResponse::Error(e) => return Err(e.into()),
     }
     Ok(())
+}
+
+fn print_test(r: ether::storage::CheckReport) -> Res {
+    println!("{} ({})", r.location, r.kind);
+    for p in &r.passed {
+        println!("  ok: {p}");
+    }
+    for n in &r.notes {
+        println!("  note: {n}");
+    }
+    match r.error {
+        None => {
+            println!("The location works for Ether.");
+            Ok(())
+        }
+        Some(e) => Err(e.into()),
+    }
 }
 
 fn print_storage(s: &ether::storage::StorageInfo) {
@@ -719,23 +810,231 @@ fn candidate(location: String) -> Res<ether::storage::Candidate> {
     })
 }
 
-async fn storage(data: &Path, cmd: StorageCmd) -> Res {
+/// The logins of this OS user.
+fn client_file() -> Res<ClientFile> {
+    Ok(ClientFile::load(&client_path()?)?)
+}
+
+fn client_path() -> Res<PathBuf> {
+    ClientFile::default_path()
+        .ok_or_else(|| "no folder for the login file: set APPDATA (Windows) or HOME".into())
+}
+
+/// The client of a login, with the Cloudflare Access token of the
+/// environment.
+fn api_of(login: &Login) -> Res<Api> {
+    Ok(Api::of(login, &client::host_name())?.with_access(client::access_from_env()))
+}
+
+/// The address of the node on this computer: from its config (the user
+/// one, then the system one) when this user can read it, else the default.
+fn default_url(data: &Path) -> String {
+    let system = Env::current()
+        .ok()
+        .map(|env| inst::layout(&env, &Options::new(Scope::System)).data);
+    for dir in std::iter::once(data.to_path_buf()).chain(system) {
+        if let Ok(cfg) = NodeConfig::load(&dir) {
+            return client::url_of_config(&cfg);
+        }
+    }
+    client::DEFAULT_URL.to_string()
+}
+
+async fn login(url: &str) -> Res {
+    let api = Api::new(url, &client::host_name(), None)?.with_access(client::access_from_env());
+    let p = api.start_pairing().await?;
+    let mins = p.start.expires.saturating_sub(ether::app::now_ms()) / 60_000;
+    println!("Sign in to {url} as {}.", p.start.label);
+    println!("Approve it in a browser where you are signed in to Ether:");
+    println!("  open {}", p.link(url));
+    println!("  or answer the prompt \"A new device wants to sign in as you\".");
+    println!("Code: {} (check that the browser shows the same code)", p.start.code);
+    println!("The request expires in about {} min. Waiting... (Ctrl+C stops)", mins.max(1));
+    let login = tokio::select! {
+        r = p.wait(&api) => r?,
+        _ = tokio::signal::ctrl_c() => {
+            let _ = p.cancel(&api).await;
+            return Err("stopped: the sign-in request is cancelled".into());
+        }
+    };
+    let path = client_path()?;
+    let mut file = ClientFile::load(&path)?;
+    file.put(login.clone());
+    file.save(&path)?;
+    println!(
+        "Signed in as {}{} to {}.",
+        login.person,
+        if login.owner { " (owner)" } else { "" },
+        login.url
+    );
+    println!(
+        "This computer is \"{}\" in Your devices; sign it out there or with `ether logout`.",
+        login.label
+    );
+    Ok(())
+}
+
+async fn logout(url: Option<&str>) -> Res {
+    let path = client_path()?;
+    let mut file = ClientFile::load(&path)?;
+    let Some(login) = file.remove(url) else {
+        return Err(match url {
+            Some(u) => format!("not signed in to {}", client::normalize_url(u)).into(),
+            None => "not signed in".into(),
+        });
+    };
+    // The login goes from this computer in any case; the node ends the
+    // session when it can be reached.
+    file.save(&path)?;
+    match api_of(&login)?.sign_out().await {
+        Ok(()) | Err(ClientError::SignedOut(_)) => {
+            println!("Signed out of {}.", login.url);
+            Ok(())
+        }
+        Err(e) => Err(format!(
+            "the login is gone from this computer, but {} did not end the session ({e}): sign \"{}\" out in Your devices",
+            login.url, login.label
+        )
+        .into()),
+    }
+}
+
+async fn whoami(way: Result<Target, ClientError>) -> Res {
+    match way? {
+        Target::Http(login) => {
+            let me = api_of(&login)?.me().await?;
+            println!(
+                "{}{} at {} ({})",
+                me.person.name,
+                if me.person.owner { " (owner)" } else { "" },
+                login.url,
+                me.deployment.name
+            );
+            println!("device: {}", login.label);
+        }
+        Target::Local(dir) => {
+            println!(
+                "not signed in; client commands use the node in {} with its local token",
+                dir.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `ether node status`: the state of the node, over its local socket.
+async fn local_status(data: &Path) -> Res {
+    match call(data, LocalRequest::Status).await? {
+        LocalResponse::Status(s) => {
+            println!("{} ({})", s.name, s.id);
+            println!("deployment {}, spaces allowed: {}", s.deployment, s.allowed);
+            println!("certificate expires at unix time {}", s.cert_expires);
+            for l in s.leases {
+                println!("space {}: {}", l.space, l.role);
+            }
+            for p in s.peers {
+                match p.problem {
+                    None => println!("peer {}: online", p.name),
+                    Some(why) => println!("peer {}: not reachable: {why}", p.name),
+                }
+            }
+            println!("{} removal entries", s.removals);
+            Ok(())
+        }
+        other => answer(other),
+    }
+}
+
+async fn status(way: Target) -> Res {
+    let login = match way {
+        Target::Local(dir) => return local_status(&dir).await,
+        Target::Http(l) => l,
+    };
+    let api = api_of(&login)?;
+    let v = api.version().await?;
+    let n = api.nodes().await?;
+    println!("Ether {} at {} (signed in as {})", v.version, login.url, login.person);
+    println!("deployment {}", n.deployment_id);
+    for node in &n.nodes {
+        let mut line = format!("node {}", node.name);
+        if node.this_node {
+            line.push_str(" (answers this URL)");
+        }
+        match &node.problem {
+            None if node.online => line.push_str(": online"),
+            None => line.push_str(": offline"),
+            Some(why) => line.push_str(&format!(": not reachable: {why}")),
+        }
+        if !node.leads.is_empty() {
+            line.push_str(&format!("; leads {}", node.leads.join(", ")));
+        }
+        if let (Some(r), Some(s)) = (node.running, node.slots) {
+            line.push_str(&format!("; runs {r} of {s}"));
+        }
+        println!("{line}");
+    }
+    Ok(())
+}
+
+async fn ticket(way: Target) -> Res {
+    match way {
+        Target::Local(dir) => answer(call(&dir, LocalRequest::Ticket).await?),
+        Target::Http(login) => {
+            println!("{}", api_of(&login)?.nodes().await?.ticket);
+            Ok(())
+        }
+    }
+}
+
+/// The storage of the deployment, over the API or the local socket.
+enum StorageWay {
+    Http(Api),
+    Local(PathBuf),
+}
+
+impl StorageWay {
+    async fn show(&self) -> Res<ether::storage::StorageInfo> {
+        match self {
+            StorageWay::Http(api) => Ok(api.storage_show().await?),
+            StorageWay::Local(dir) => match call(dir, LocalRequest::StorageShow).await? {
+                LocalResponse::Storage(s) => Ok(*s),
+                LocalResponse::Error(e) => Err(e.into()),
+                _ => Err("unexpected answer".into()),
+            },
+        }
+    }
+}
+
+async fn storage(way: Target, cmd: StorageCmd) -> Res {
+    let way = match way {
+        Target::Http(l) => StorageWay::Http(api_of(&l)?),
+        Target::Local(d) => StorageWay::Local(d),
+    };
     match cmd {
-        StorageCmd::Show => answer(call(data, LocalRequest::StorageShow).await?),
+        StorageCmd::Show => print_storage(&way.show().await?),
         StorageCmd::Test { location } => {
-            answer(call(data, LocalRequest::StorageTest(candidate(location)?)).await?)
+            let c = candidate(location)?;
+            match &way {
+                StorageWay::Http(api) => print_test(api.storage_test(&c).await?)?,
+                StorageWay::Local(dir) => answer(call(dir, LocalRequest::StorageTest(c)).await?)?,
+            }
         }
         StorageCmd::Move { location, no_wait } => {
-            answer(call(data, LocalRequest::StorageMove(candidate(location)?)).await?)?;
+            let c = candidate(location)?;
+            match &way {
+                StorageWay::Http(api) => {
+                    let m = api.storage_move(&c).await?;
+                    println!("moving to {}: {}", m.to.unwrap_or_default(), m.step);
+                }
+                StorageWay::Local(dir) => answer(call(dir, LocalRequest::StorageMove(c)).await?)?,
+            }
             if no_wait {
                 return Ok(());
             }
             let mut last = String::new();
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                let LocalResponse::Storage(s) = call(data, LocalRequest::StorageShow).await? else {
-                    return Err("unexpected answer".into());
-                };
+                let s = way.show().await?;
                 let m = &s.moving;
                 if m.step != last {
                     println!("{} ({} of {} objects)", m.step, m.copied, m.total);
@@ -756,6 +1055,7 @@ async fn storage(data: &Path, cmd: StorageCmd) -> Res {
             }
         }
     }
+    Ok(())
 }
 
 /// Keeps the credential of a cloud referee (from its URL or the environment)

@@ -230,6 +230,23 @@ pub fn refused(why: impl Into<String>) -> SpaceError {
 /// "Safari on iPhone". Unknown parts fall back to "A browser" and "a
 /// device"; a client that is not a browser keeps its first word.
 pub fn device_label(ua: &str) -> String {
+    // The Ether CLI says `ether-cli/<version> (<host>)`: "CLI on <host>".
+    if let Some(rest) = ua.strip_prefix(crate::client::CLI_AGENT) {
+        let host: String = rest
+            .split_once('(')
+            .and_then(|(_, h)| h.split_once(')'))
+            .map(|(h, _)| h)
+            .unwrap_or("")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
+            .take(40)
+            .collect();
+        return if host.is_empty() {
+            "CLI".into()
+        } else {
+            format!("CLI on {host}")
+        };
+    }
     let has = |s: &str| ua.contains(s);
     let os = if has("iPhone") {
         "iPhone"
@@ -316,6 +333,9 @@ mod tests {
                 "Chrome on Android",
             ),
             ("curl/8.9.1", "curl"),
+            ("ether-cli/0.9.0 (build-box)", "CLI on build-box"),
+            ("ether-cli/0.9.0 (Windows-PC <x>)", "CLI on Windows-PCx"),
+            ("ether-cli/0.9.0", "CLI"),
             ("", "A browser"),
         ];
         for (ua, want) in cases {
