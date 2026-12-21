@@ -548,7 +548,7 @@ Measured on one group, in one region:
 - A public gateway would save the wait, but its ingress could not be limited to our sandboxes: their outbound addresses are shared with other tenants.
 - A relay (iroh) in the VNet waits for the same path; a sandbox takes no inbound connection, so a direct path is not possible. A public relay would need Git, model and package traffic to move to it too.
 
-What shortens the wait instead: keep the sandbox running for a short time between messages (in progress). Later: start the sandbox when a person begins to type a first message; save a disk image after a project's setup; ready-made empty sandboxes, which cost money while they wait.
+What shortens the wait instead: keep the sandbox running for a short time between messages (in progress). Later: start the sandbox when a person begins to type a first message; ready-made empty sandboxes, which cost money while they wait. There is one base image for every project: tools come from mise or other install commands, run by the bootstrap or by the agent, so no saved image per project for now.
 
 ## Egress layer (2026-12-21)
 
