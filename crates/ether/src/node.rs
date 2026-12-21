@@ -33,6 +33,9 @@ struct Inner {
     spaces: Arc<Spaces>,
     app: Arc<App>,
     leased: Mutex<BTreeSet<String>>,
+    /// One join of a lease at a time per space: a second `lease` call waits
+    /// until the first turn of the first one is done.
+    joining: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     leases: Mutex<Vec<JoinHandle<()>>>,
     /// Ends the lease task of a space for good, for a move of the store.
     retire: Mutex<BTreeMap<String, mpsc::UnboundedSender<Retire>>>,
@@ -191,6 +194,7 @@ impl Node {
             spaces: spaces.clone(),
             app: app.clone(),
             leased: Mutex::new(BTreeSet::new()),
+            joining: Mutex::new(BTreeMap::new()),
             leases: Mutex::new(Vec::new()),
             retire: Mutex::new(BTreeMap::new()),
             leave: Mutex::new(BTreeMap::new()),
@@ -983,11 +987,29 @@ impl Inner {
     }
 
     /// Joins the lease of `space`, once. The first turn runs before this
-    /// returns.
+    /// returns, for every caller: a call that comes while another one joins
+    /// waits for that first turn. If the first turn fails, the space is not
+    /// joined, and the next call tries again.
     async fn lease(self: &Arc<Self>, space: String) -> Result<(), Error> {
+        let gate = self
+            .joining
+            .lock()
+            .expect("lock")
+            .entry(space.clone())
+            .or_default()
+            .clone();
+        let _joining = gate.lock().await;
         if !self.leased.lock().expect("lock").insert(space.clone()) {
             return Ok(());
         }
+        let joined = self.join_lease(space.clone()).await;
+        if joined.is_err() {
+            self.leased.lock().expect("lock").remove(&space);
+        }
+        joined
+    }
+
+    async fn join_lease(self: &Arc<Self>, space: String) -> Result<(), Error> {
         let store = self.referee.lock().expect("lock").clone();
         let ecfg = self.elector.clone();
         // After a referee error, the next turn waits at least this long,
