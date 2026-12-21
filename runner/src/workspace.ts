@@ -13,11 +13,14 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 
 import type { Checkpoint, GitBlock, Stage } from "./protocol.ts";
+import { holdsSecret, isSecretFile, isSecretName } from "./secrets.ts";
 
 export interface GitOut {
   code: number;
   out: string;
   err: string;
+  /** The output as bytes: a diff of a file that is not UTF-8 needs them. */
+  raw: Buffer;
 }
 
 /**
@@ -25,7 +28,7 @@ export interface GitOut {
  * before it has read all of `input` (a failed `apply`): the write then fails
  * with EPIPE, which must not end the runner; the exit code tells.
  */
-export function git(cwd: string, args: string[], env: Record<string, string> = {}, input?: string): Promise<GitOut> {
+export function git(cwd: string, args: string[], env: Record<string, string> = {}, input?: string | Buffer): Promise<GitOut> {
   return new Promise((resolve) => {
     const p = spawn("git", args, {
       cwd,
@@ -36,10 +39,11 @@ export function git(cwd: string, args: string[], env: Record<string, string> = {
     const err: Buffer[] = [];
     p.stdout!.on("data", (b: Buffer) => out.push(b));
     p.stderr!.on("data", (b: Buffer) => err.push(b));
-    p.on("error", (e) => resolve({ code: -1, out: "", err: e.message }));
-    p.on("close", (code) =>
-      resolve({ code: code ?? -1, out: Buffer.concat(out).toString("utf8"), err: Buffer.concat(err).toString("utf8") }),
-    );
+    p.on("error", (e) => resolve({ code: -1, out: "", err: e.message, raw: Buffer.alloc(0) }));
+    p.on("close", (code) => {
+      const raw = Buffer.concat(out);
+      resolve({ code: code ?? -1, out: raw.toString("utf8"), err: Buffer.concat(err).toString("utf8"), raw });
+    });
     if (input !== undefined) {
       p.stdin!.on("error", () => {});
       p.stdin!.end(input);
@@ -54,6 +58,13 @@ export async function isRepo(work: string): Promise<boolean> {
 export async function head(work: string): Promise<string | null> {
   const r = await git(work, ["rev-parse", "--verify", "-q", "HEAD"]);
   return r.code === 0 ? r.out.trim() : null;
+}
+
+/** The change to put back; the step files have it as bytes. */
+export interface SavedChange {
+  base: string;
+  start: string;
+  patch: string | Buffer;
 }
 
 export interface Points {
@@ -128,14 +139,18 @@ async function cloneRun(work: string, g: GitBlock, url: string): Promise<string>
  * else (with no Git block) against base. Returns the base and start of the
  * run's change.
  */
-export async function prepare(work: string, stage: Stage, forward: string | null = null): Promise<Points> {
+export async function prepare(
+  work: string,
+  stage: Omit<Stage, "diff"> & { diff: SavedChange | null },
+  forward: string | null = null,
+): Promise<Points> {
   const d = stage.diff;
   if (stage.git) {
     const base = await cloneRun(work, stage.git, remoteUrl(stage.git, forward));
     const h = await head(work);
     // The saved change goes back only where the run left it: on the same
     // start. Else the branch moved on (it was pushed) and has it already.
-    if (d && d.patch.trim() && h === d.start) {
+    if (d && d.patch.toString("latin1").trim() && h === d.start) {
       const r = await git(work, ["apply", "--binary", "--whitespace=nowarn", "-"], {}, d.patch);
       if (r.code !== 0) throw new Error(`the saved change does not apply: ${r.err.trim()}`);
     }
@@ -147,7 +162,7 @@ export async function prepare(work: string, stage: Stage, forward: string | null
   if (!(await isRepo(work))) return { base: null, start: null };
   const h = await head(work);
   if (!d) return { base: h, start: h };
-  if (d.patch.trim()) {
+  if (d.patch.toString("latin1").trim()) {
     const r = await git(work, ["apply", "--binary", "--whitespace=nowarn", "-"], {}, d.patch);
     if (r.code !== 0) throw new Error(`the saved change does not apply: ${r.err.trim()}`);
   }
@@ -158,13 +173,36 @@ function sha(s: string): string {
   return createHash("sha256").update(Buffer.from(s, "utf8")).digest("hex");
 }
 
+export interface Change {
+  diff_base: string;
+  diff_start: string;
+  numstat: string;
+  /** The change against the start, as Git wrote it. */
+  patch: Buffer;
+  /** The new secret files, which the diffs leave out. */
+  hidden: string[];
+}
+
+/** The paths in a `-z` output. */
+export function split(s: string): string[] {
+  return s.split("\0").filter(Boolean);
+}
+
+/** The secret files that an index has and `against` does not; they leave the index. */
+async function hideSecrets(work: string, against: string, env: Record<string, string>): Promise<string[]> {
+  const r = await git(work, ["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=A", "-z", against], env);
+  if (r.code !== 0) throw new Error(`git diff for the secret files failed: ${r.err.trim()}`);
+  const hidden = split(r.out).filter((p) => isSecretFile(work, p));
+  if (hidden.length) {
+    const u = await git(work, ["update-index", "--force-remove", "-z", "--stdin"], env, hidden.join("\0") + "\0");
+    if (u.code !== 0) throw new Error(`git update-index failed: ${u.err.trim()}`);
+  }
+  return hidden;
+}
+
 /** The change in the work folder, made with a temporary index. */
-export async function change(
-  work: string,
-  index: string,
-  p: Points,
-): Promise<{ diff_base: string; diff_start: string; numstat: string }> {
-  const none = { diff_base: "", diff_start: "", numstat: "" };
+export async function change(work: string, index: string, p: Points): Promise<Change> {
+  const none = { diff_base: "", diff_start: "", numstat: "", patch: Buffer.alloc(0), hidden: [] };
   if (!(await isRepo(work))) return none;
   rmSync(index, { force: true });
   const env = { GIT_INDEX_FILE: index };
@@ -173,14 +211,48 @@ export async function change(
   if (add.code !== 0) throw new Error(`git add for a checkpoint failed: ${add.err.trim()}`);
   // With no commit yet: the change against the empty tree.
   const empty = (await git(work, ["hash-object", "-t", "tree", "--stdin"], {}, "")).out.trim();
-  const diff = async (args: string[], against: string | null): Promise<string> =>
-    (await git(work, ["diff", "--cached", ...args, against ?? empty], env)).out;
-  const diff_base = await diff(["--binary"], p.base);
-  const diff_start = p.start === p.base ? diff_base : await diff(["--binary"], p.start);
+  const hidden = await hideSecrets(work, p.start ?? p.base ?? empty, env);
+  const diff = (args: string[], against: string | null): Promise<GitOut> =>
+    git(work, ["diff", "--cached", ...args, against ?? empty], env);
+  const base = await diff(["--binary"], p.base);
+  const start = p.start === p.base ? base : await diff(["--binary"], p.start);
   // The numbers against the base, as the run's changes show them.
-  const numstat = await diff(["--numstat"], p.base);
+  const numstat = (await diff(["--numstat"], p.base)).out;
   rmSync(index, { force: true });
-  return { diff_base, diff_start, numstat };
+  return { diff_base: base.out, diff_start: start.out, numstat, patch: start.raw, hidden };
+}
+
+/**
+ * The secret files that local commits brought in, also ones that a later
+ * commit removed: the history that no remote has would carry them. `tips`
+ * and `not` say which commits; `env` where their objects are.
+ */
+export async function committedSecrets(
+  work: string,
+  start: string | null,
+  tips: string[] = ["HEAD"],
+  not: string[] = [...(start ? [`^${start}`] : []), "--not", "--remotes"],
+  env: Record<string, string> = {},
+): Promise<string[]> {
+  const r = await git(work, [
+    "log", "-m", "--raw", "--no-abbrev", "--no-renames", "-z", "--format=", ...tips, ...not,
+  ], env);
+  if (r.code !== 0) throw new Error(`git log for the secret files failed: ${r.err.trim()}`);
+  const t = r.out.split("\0");
+  const found = new Set<string>();
+  for (let i = 0; i + 1 < t.length; i++) {
+    const m = /^\s*:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]/.exec(t[i]);
+    if (!m) continue;
+    const path = t[++i];
+    if (/^0+$/.test(m[1]) || found.has(path) || !isSecretName(path)) continue;
+    const blob = (await git(work, ["cat-file", "blob", m[1]], env)).raw;
+    if (holdsSecret(path, () => blob)) found.add(path);
+  }
+  if (!found.size || !start) return [...found];
+  // A file that the start has is the repository's own.
+  const own = split((await git(work, ["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", start, "--", ...found])).out);
+  for (const p of own) found.delete(p);
+  return [...found];
 }
 
 export function checkpoint(
@@ -189,7 +261,7 @@ export function checkpoint(
   reason: Checkpoint["reason"],
   session: string | null,
   p: Points,
-  c: { diff_base: string; diff_start: string; numstat: string },
+  c: Pick<Change, "diff_base" | "diff_start" | "numstat">,
 ): Checkpoint {
   return {
     harness,
@@ -198,39 +270,60 @@ export function checkpoint(
     session,
     base: p.base,
     start: p.start,
-    ...c,
+    diff_base: c.diff_base,
+    diff_start: c.diff_start,
+    numstat: c.numstat,
     sha_session: sha(session ?? ""),
     sha_diff_base: sha(c.diff_base),
     sha_diff_start: sha(c.diff_start),
   };
 }
 
+/** The checkpoint with its session, which is read last. */
+export function withSession(c: Checkpoint, session: string | null): Checkpoint {
+  return { ...c, session, sha_session: sha(session ?? "") };
+}
+
 /**
  * Ship: commit what changed with the run's author, and push the run branch
  * when stage gave a Git block: through the node's Git route, with a lease on
  * the branch's head as the clone saw it (or on its absence), so a push by
- * someone else in the meantime is not overwritten.
+ * someone else in the meantime is not overwritten. New secret files stay out
+ * of the commit; if local commits since `start` hold one, one commit without
+ * it takes their place.
  */
 export async function ship(
   work: string,
   message: string,
   g: GitBlock | null,
   forward: string | null = null,
-): Promise<{ head: string | null; pushed: boolean; error: string | null }> {
+  start: string | null = null,
+): Promise<{ head: string | null; pushed: boolean; error: string | null; kept_out?: string[] }> {
   if (!(await isRepo(work))) return { head: null, pushed: false, error: "the work folder is not a Git repository" };
   const author = g?.author ?? { name: "Ether agent", email: "agent@ether.invalid" };
   const who = ["-c", `user.name=${author.name}`, "-c", `user.email=${author.email}`];
+  const out = new Set<string>();
+  if (start && (await head(work)) !== start) {
+    for (const p of await committedSecrets(work, start)) out.add(p);
+    if (out.size) {
+      const r = await git(work, ["reset", "-q", "--soft", start]);
+      if (r.code !== 0) return { head: await head(work), pushed: false, error: `git reset failed: ${r.err.trim()}` };
+    }
+  }
   await git(work, ["add", "-A"]);
+  const against = (await head(work)) ?? (await git(work, ["hash-object", "-t", "tree", "--stdin"], {}, "")).out.trim();
+  for (const p of await hideSecrets(work, against, {})) out.add(p);
+  const kept = out.size ? { kept_out: [...out].sort() } : {};
   const staged = await git(work, ["diff", "--cached", "--quiet"]);
   if (staged.code === 1) {
     const msgFile = `${work}/.git/ETHER_SHIP_MSG`;
     writeFileSync(msgFile, message);
     const c = await git(work, [...who, "commit", "-q", "-F", msgFile]);
     rmSync(msgFile, { force: true });
-    if (c.code !== 0) return { head: await head(work), pushed: false, error: `commit failed: ${c.err.trim()}` };
+    if (c.code !== 0) return { head: await head(work), pushed: false, error: `commit failed: ${c.err.trim()}`, ...kept };
   }
   const h = await head(work);
-  if (!g) return { head: h, pushed: false, error: null };
+  if (!g) return { head: h, pushed: false, error: null, ...kept };
   const ref = `refs/heads/${g.branch}`;
   const lease = await git(work, ["cat-file", "-e", "HEAD"]).then(() =>
     import("node:fs").then((fs) => {
@@ -245,7 +338,7 @@ export async function ship(
   if (lease !== null) args.push(`--force-with-lease=${ref}:${lease}`);
   args.push(remoteUrl(g, forward), `HEAD:${ref}`);
   const p = await git(work, args);
-  if (p.code !== 0) return { head: h, pushed: false, error: `push failed: ${(p.err || p.out).trim()}` };
+  if (p.code !== 0) return { head: h, pushed: false, error: `push failed: ${(p.err || p.out).trim()}`, ...kept };
   if (h) writeFileSync(`${work}/.git/${LEASE_FILE}`, h);
-  return { head: h, pushed: !p.out.includes("[up to date]"), error: null };
+  return { head: h, pushed: !p.out.includes("[up to date]"), error: null, ...kept };
 }

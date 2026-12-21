@@ -44,12 +44,14 @@ import { HARNESS, newestJsonl, Pi } from "./pi.ts";
 import type { PiEvent } from "./pi.ts";
 import { isDownType, UP_TYPES } from "./protocol.ts";
 import type { Down, Stage } from "./protocol.ts";
-import { SESSION_FORMAT, SESSION_FORMATS } from "./session.ts";
+import { fitting, SESSION_FORMAT, SESSION_FORMATS } from "./session.ts";
 import { DEFAULT_CAP, Spool } from "./spool.ts";
 import { egressEnv, githubNote, installSystemCa } from "./egress.ts";
+import { FileLink, StoreError } from "./filelink.ts";
+import { StepFiles } from "./files.ts";
 import { DEFAULT_SETUP_MS, Setup } from "./setup.ts";
 import { IMAGE_MISE, INSTALL_HINT, installTools, miseEnv } from "./tools.ts";
-import { change, checkpoint, prepare, ship } from "./workspace.ts";
+import { change, checkpoint, prepare, ship, withSession } from "./workspace.ts";
 import type { Step } from "./setup.ts";
 import type { Points } from "./workspace.ts";
 
@@ -144,6 +146,10 @@ export async function run(s: Settings): Promise<number> {
   let stage: Stage | null = null;
   let pi: Pi | null = null;
   let points: Points = { base: null, start: null };
+  /** The step files, if the node keeps them. */
+  let files: StepFiles | null = null;
+  /** Pieces of a step go up now. */
+  let saving = false;
   let turn: string | null = null;
   const turns = new Set<string>();
   let parked = false;
@@ -166,6 +172,7 @@ export async function run(s: Settings): Promise<number> {
   const end = async (code: number): Promise<void> => {
     if (ended) return;
     ended = true;
+    link.close();
     conn.close();
     forward.close();
     relay?.close();
@@ -175,10 +182,32 @@ export async function run(s: Settings): Promise<number> {
 
   const sendCkpt = async (reason: "message" | "tool" | "park"): Promise<number | null> => {
     if (!stage) return null;
+    const session = (): string | null => {
+      const p = newestJsonl(join(agentDir, "sessions"));
+      return p ? readFileSync(p, "utf8") : null;
+    };
+    const before = session();
+    const done = new Set(pi?.ended);
     const c = await change(stage.work, join(s.state, "ckpt-index"), points);
-    const p = newestJsonl(join(agentDir, "sessions"));
-    const session = p ? readFileSync(p, "utf8") : null;
-    return conn.sendCkpt(JSON.stringify(checkpoint(HARNESS, SESSION_FORMAT, reason, session, points, c)));
+    const body = checkpoint(HARNESS, SESSION_FORMAT, reason, null, points, c);
+    if (files && link.on) {
+      // The harness waits, and the connection stays free for the other
+      // frames. The checkpoint goes up only when the store has its files.
+      saving = true;
+      pi?.pause();
+      try {
+        body.files = { manifest: await files.step(c) };
+      } catch (e) {
+        if (!(e instanceof StoreError)) throw e;
+        // The checkpoint before this one stays, with its own files.
+        log(`no checkpoint for this step: the store did not take its files (${e.message})`);
+        return null;
+      } finally {
+        saving = false;
+        if (!spool.full) pi?.resume();
+      }
+    }
+    return conn.sendCkpt(JSON.stringify(withSession(body, fitting(before, session(), done))));
   };
 
   /** Sets the project up in the sandbox: what the agent must know of it, or "". */
@@ -227,7 +256,12 @@ export async function run(s: Settings): Promise<number> {
           const st: Stage = { ...d, work: resolve(d.work) };
           stage = st;
           forward.setTools(st.tools);
-          points = await prepare(st.work, st, forward.url);
+          if (st.files && link.on) files = new StepFiles({ work: st.work, state: s.state, link, files: st.files });
+          await files?.load();
+          const diff = files ? await files.change(st.diff) : st.diff;
+          points = await prepare(st.work, { ...st, diff }, forward.url);
+          const note = await files?.restore(points);
+          if (note) st.restore = st.restore ? `${st.restore}\n\n${note}` : note;
           st.instructions += await setUp(st.work);
           pi = new Pi({
             argv: s.pi,
@@ -258,6 +292,8 @@ export async function run(s: Settings): Promise<number> {
         return;
       case "cancel":
         stopSetup.abort();
+        // A step with much to save must not hold a cancel back.
+        if (saving) pi?.abort();
         serial(() => pi?.abort());
         return;
       case "park":
@@ -274,13 +310,14 @@ export async function run(s: Settings): Promise<number> {
       case "ship":
         serial(async () => {
           const r = stage
-            ? await ship(stage.work, d.message, stage.git, forward.url)
+            ? await ship(stage.work, d.message, stage.git, forward.url, points.start)
             : { head: null, pushed: false, error: "nothing staged" };
           conn.sendDurable({ type: "shipped", ...r });
         });
         return;
       case "stop":
         stopSetup.abort();
+        link.close();
         serial(() => end(0));
         return;
       case "tool_result":
@@ -288,6 +325,10 @@ export async function run(s: Settings): Promise<number> {
       case "model_body":
       case "model_end":
         forward.onDown(d);
+        return;
+      case "file_ref":
+      case "file_data":
+        link.onDown(d);
         return;
       case "unknown":
         log(`the node does not know \`${d.op}\``);
@@ -327,7 +368,10 @@ export async function run(s: Settings): Promise<number> {
       parked,
     }),
     onDown,
-    onLost: () => forward.lost(),
+    onLost: () => {
+      forward.lost();
+      link.lost();
+    },
     onEnd: (code, reason) => {
       log(reason);
       void end(code);
@@ -337,6 +381,7 @@ export async function run(s: Settings): Promise<number> {
     pingMs: s.pingMs,
     log,
   });
+  const link = new FileLink(conn);
   // An Ether tool call goes up after the harness's events before it.
   const forward = new Forward(conn, (f) => serial(() => void conn.sendDurable(f)));
   await forward.listen();

@@ -24,6 +24,8 @@
         { "$ref": "#/$defs/git_call" },
         { "$ref": "#/$defs/git_body" },
         { "$ref": "#/$defs/git_end" },
+        { "$ref": "#/$defs/file_put" },
+        { "$ref": "#/$defs/file_get" },
         { "$ref": "#/$defs/ping" },
         { "$ref": "#/$defs/pong" },
         { "$ref": "#/$defs/unknown" }
@@ -47,6 +49,8 @@
         { "$ref": "#/$defs/model_head" },
         { "$ref": "#/$defs/model_body" },
         { "$ref": "#/$defs/model_end" },
+        { "$ref": "#/$defs/file_ref" },
+        { "$ref": "#/$defs/file_data" },
         { "$ref": "#/$defs/ping" },
         { "$ref": "#/$defs/pong" },
         { "$ref": "#/$defs/unknown" }
@@ -193,7 +197,8 @@
         "seq": { "$ref": "#/$defs/seq" },
         "head": { "type": ["string", "null"] },
         "pushed": { "type": "boolean" },
-        "error": { "type": ["string", "null"] }
+        "error": { "type": ["string", "null"] },
+        "kept_out": { "description": "New secret files that the commit leaves out.", "type": "array", "items": { "type": "string" } }
       }
     },
     "tool_call": {
@@ -240,7 +245,14 @@
         "numstat": { "type": "string" },
         "sha_session": { "type": "string" },
         "sha_diff_base": { "type": "string" },
-        "sha_diff_start": { "type": "string" }
+        "sha_diff_start": { "type": "string" },
+        "files": {
+          "description": "The step's files: the refs of the manifest's pieces. Every piece that the manifest names is stored before the checkpoint goes up.",
+          "type": "object",
+          "required": ["manifest"],
+          "additionalProperties": false,
+          "properties": { "manifest": { "type": "array", "items": { "type": "string" } } }
+        }
       }
     },
     "model_call": {
@@ -291,6 +303,25 @@
         "type": { "const": "git_end" },
         "call": { "type": "string" }
       }
+    },
+    "file_put": {
+      "description": "A piece of the step files (at most 1 MiB) for the store. The node answers with file_ref. Not durable: after a break the runner sends an unanswered one again. With `sealed` the node encrypts it, or refuses it when it has no key.",
+      "type": "object",
+      "required": ["type", "call", "sealed", "data"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "file_put" },
+        "call": { "type": "string" },
+        "sealed": { "type": "boolean" },
+        "data": { "description": "Base64.", "type": "string" }
+      }
+    },
+    "file_get": {
+      "description": "Asks for a piece of the run's own thread. The node answers with file_data.",
+      "type": "object",
+      "required": ["type", "call", "ref"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "file_get" }, "call": { "type": "string" }, "ref": { "type": "string" } }
     },
     "ping": {
       "type": "object",
@@ -406,6 +437,22 @@
               "properties": { "base": { "type": "string" }, "start": { "type": "string" }, "patch": { "type": "string" } }
             }
           ]
+        },
+        "files": {
+          "description": "The node keeps step files: the refs of the newest manifest (null: none yet), whether its change and its commits belong to this run's branch, whether secret files can be sealed, and the limits (bytes; `max_count` files).",
+          "type": "object",
+          "required": ["manifest", "change", "secrets", "max_file", "max_total", "max_secret", "max_count", "max_pack"],
+          "additionalProperties": false,
+          "properties": {
+            "manifest": { "oneOf": [{ "type": "null" }, { "type": "array", "items": { "type": "string" } }] },
+            "change": { "type": "boolean" },
+            "secrets": { "type": "boolean" },
+            "max_file": { "type": "integer" },
+            "max_total": { "type": "integer" },
+            "max_secret": { "type": "integer" },
+            "max_count": { "type": "integer" },
+            "max_pack": { "type": "integer" }
+          }
         }
       }
     },
@@ -503,6 +550,30 @@
       "required": ["type", "call", "error"],
       "additionalProperties": false,
       "properties": { "type": { "const": "model_end" }, "call": { "type": "string" }, "error": { "type": ["string", "null"] } }
+    },
+    "file_ref": {
+      "description": "The answer to file_put: the new ref of the stored piece, or why there is none.",
+      "type": "object",
+      "required": ["type", "call", "ref", "error"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "file_ref" },
+        "call": { "type": "string" },
+        "ref": { "type": ["string", "null"] },
+        "error": { "enum": ["no_key", "size", "store", null] }
+      }
+    },
+    "file_data": {
+      "description": "The answer to file_get. `missing`: the store has no such piece; `sealed`: it does not open for this run; `store`: the store did not answer.",
+      "type": "object",
+      "required": ["type", "call", "data", "error"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "file_data" },
+        "call": { "type": "string" },
+        "data": { "description": "Base64.", "type": ["string", "null"] },
+        "error": { "enum": ["missing", "sealed", "store", null] }
+      }
     }
   }
 }

@@ -71,6 +71,8 @@ export class Conn {
   private epoch: number | null = null;
   /** The protocol version of this connection, from `welcome`. */
   private version: number | null = null;
+  /** The frame types that the node of this connection knows. */
+  private nodeOps: string[] = [];
   private readonly o: Required<Omit<ConnOptions, "token">> & { token: string | null };
 
   constructor(o: ConnOptions) {
@@ -99,6 +101,11 @@ export class Conn {
   /** The protocol version of the connection, once welcomed. */
   get protocol(): number | null {
     return this.version;
+  }
+
+  /** Whether the node of this connection knows a frame type. */
+  knows(op: Down["type"]): boolean {
+    return this.nodeOps.includes(op);
   }
 
   start(): void {
@@ -240,6 +247,7 @@ export class Conn {
           return;
         }
         this.version = d.version;
+        this.nodeOps = d.ops;
         if (d.epoch !== undefined && d.epoch > this.currentEpoch) {
           this.o.log(`the run moved to epoch ${d.epoch}`);
           this.epoch = d.epoch;

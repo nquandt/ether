@@ -10,10 +10,10 @@ At each step the runner builds a **manifest**: a small JSON document that names 
 | --- | --- |
 | `files` | path, mode, size and pieces of each saved file; or the target of a symlink |
 | `patch` | the change against the start commit, as bytes (the same as the checkpoint's `diff_start`) |
-| `git` | HEAD, its branch, the local branches, the staged tree, and a Git bundle with the commits that no remote has; none if there is nothing beyond the start |
+| `git` | HEAD, its branch, the local branches, the staged state, and a Git pack with the commits that the start and the base do not have; none if there is nothing beyond the start |
 | `skipped`, `caches` | what was not saved and why; the cache and build folders left out |
 
-Content is cut in **pieces** of 1 MiB. The runner sends a piece in `file_put`; the node writes it and answers `file_ref` with a new, random **ref**. The manifest names pieces by ref and SHA-256. The manifest is itself stored as pieces, and the checkpoint carries only their refs (`files.manifest`).
+Content is cut in **pieces** of 1 MiB. The runner sends a piece in `file_put`; the node writes it and answers `file_ref` with a new, random **ref**. The manifest names pieces by ref and SHA-256; a sealed piece has no hash there, because the hash of a short secret can be guessed. The manifest is itself stored as pieces, and the checkpoint carries only their refs (`files.manifest`).
 
 **Atomic.** The runner sends the checkpoint only after the node confirmed every piece it names. The node writes `files` into the run's `runstate` in the same `RunCommit` as the session, so session and files count together or not at all. If the manifest cannot be stored, the runner sends no checkpoint for that step: the older one, with its older session, stays the newest. A single piece that the store refuses makes that file "not saved" for this step, and the next step tries again.
 
@@ -34,7 +34,7 @@ The newest state stays until the thread is deleted. The next run of the thread s
 - **Ignored files**: what `git ls-files --others --ignored` lists. In a work folder with no repository: every file.
 - **Left out**: folders named `node_modules`, `.venv`, `target`, `dist`, `build`, `.next`, `.cache` and so on ([files.ts](../../runner/src/files.ts), `CACHES` and `BUILD`). `BUILD` names count only where Git ignores them. A repository inside the work folder is listed as not saved.
 - **Keep folder**: `.ether/keep/` in the work folder, hidden through `.git/info/exclude`. The instructions tell the agent about it. Neither the size per file nor the cache names count there; the total does.
-- **Limits**: 20 MiB per file, 500 MiB and 20,000 files in total, 1 MiB per secret file, 100 MiB for the bundle. Constants in [step_files.rs](../../crates/ether/src/step_files.rs), sent in the stage.
+- **Limits**: 20 MiB per file, 500 MiB and 20,000 files in total, 1 MiB per secret file, 100 MiB for the pack. Constants in [step_files.rs](../../crates/ether/src/step_files.rs), sent in the stage.
 - **Never**: the runner's state folder, `.git`, sockets and devices, symlinks that lead out of the work folder. Ether's tokens are in none of the saved places: the runner token leaves the environment at the start, and Git and models go through the node.
 
 ## Secret files
@@ -46,7 +46,7 @@ The newest state stays until the thread is deleted. The next run of the thread s
 **Now** a secret file that the start commit does not have is kept out of the diff, the numstat, the staged tree and the shipped commit, and is saved sealed. Two names need a look at the content, so that a normal repository file stays one: `.npmrc` is secret only with a literal token or password, and `.pem` only with a private key.
 
 - A secret-named file that the repository **tracks** at the start stays an ordinary file, changes included. The people of the repository chose that.
-- If the agent **committed** a secret file, the bundle is stored sealed, and ship replaces the local commits with one commit without the file, because the history would carry it.
+- If the agent **committed** a secret file, the pack is stored sealed, and ship replaces the local commits with one commit without the file, because the history would carry it.
 - The answer to ship names the files that were kept out, and the run shows them as a step. Paths only.
 
 **Encryption.** AES-256-GCM in the node, before the bytes go to the bucket. The key is derived (HMAC-SHA-256 with a label of its own) from a key that is not in the store:
@@ -63,11 +63,11 @@ The additional data binds each piece to its deployment, space, thread, owner (th
 The runner clones as before, then:
 
 1. applies the patch, if the branch is still at the start of the manifest;
-2. brings the local commits back: it unpacks the bundle, sets the branches and HEAD, and reads the staged tree into the index. The work tree is not touched, so if this step fails, the content is there as an uncommitted change, as before;
+2. brings the local commits back: it unpacks the pack, sets the branches and HEAD, and reads the staged tree into the index. The work tree is not touched, so if this step fails, the content is there as an uncommitted change, as before;
 3. writes the files. An existing file is never overwritten: the branch may have it by now;
 4. puts a note in the agent's instructions: what was not saved, what could not be restored, which cache folders are gone.
 
-A path must be relative, without `..`, `.git`, a drive, a backslash or a reserved name on Windows. No parent may be a symlink. A file is written next to its place under a new name and renamed. Modes come back without setuid, setgid and sticky. A symlink comes back last, and only if it stays in the work folder. Each piece is checked against its hash.
+A path must be relative, without `..`, `.git`, a drive, a backslash or a reserved name on Windows. No parent may be a symlink. A file is written next to its place under a new name and renamed. Modes come back without setuid, setgid and sticky. A symlink comes back last, and only if it stays in the work folder. Each piece is checked against its hash, a sealed one by its encryption.
 
 A manifest that is missing falls back to the saved diff, with a note. A store that does not answer fails the start, and the run can be retried: it must not go on with half its files.
 

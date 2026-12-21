@@ -90,6 +90,8 @@ export class Pi {
   private paused = false;
   private errors: string[] = [];
   private args = new Map<string, Json>();
+  /** The tool calls whose end Pi has told. */
+  readonly ended = new Set<string>();
   private readonly o: PiOptions;
 
   constructor(o: PiOptions) {
@@ -263,6 +265,7 @@ export class Pi {
         const name = String(v.toolName ?? "tool");
         const args = (v.args ?? this.args.get(id) ?? null) as Json;
         this.args.delete(id);
+        this.ended.add(id);
         const result = v.result as { content?: unknown } | undefined;
         emit(
           { type: "tool_end", id, name, args, result: textOf(result?.content), is_error: v.isError === true },
