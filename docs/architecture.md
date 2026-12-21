@@ -1,0 +1,280 @@
+# Architecture as built
+
+This page shows how Ether works **on main today**. Each section has one diagram, a few sentences and links to the code. A fact marked "today" was checked in the code. A part marked **Planned** is not in the code yet; the link goes to the decision or the design.
+
+The design is in [decisions.md](decisions.md), [v1-build-spec.md](v1-build-spec.md) and [architecture/exploration.html](architecture/exploration.html). Where the code and the design differ, see [architecture-drift.md](architecture-drift.md).
+
+Checked against main on 2026-12-21 (after PR #58).
+
+## Contents
+
+1. [Deployment, nodes and storage](#1-deployment-nodes-and-storage)
+2. [Spaces, projects, people and agents](#2-spaces-projects-people-and-agents)
+3. [An agent run](#3-an-agent-run)
+4. [The Assistant and a project agent](#4-the-assistant-and-a-project-agent)
+5. [A write](#5-a-write)
+6. [Failover](#6-failover)
+7. [Self-update](#7-self-update)
+8. [The code map](#8-the-code-map)
+
+## 1. Deployment, nodes and storage
+
+```mermaid
+flowchart LR
+  subgraph People
+    B[Browser or phone<br/>PWA]
+    C[ether CLI client]
+  end
+  subgraph Nodes["Nodes (one program: ether)"]
+    N1["Node A<br/>leads: deployment, default"]
+    N2["Node B<br/>leads: me-1234"]
+    N3["Node C<br/>0 slots"]
+  end
+  subgraph Store["Bucket and referee (one object store)"]
+    L["spaces/&lt;space&gt;/lease<br/>leader + epoch"]
+    S["spaces/&lt;space&gt;/store/<br/>manifest, log segments, snapshots"]
+    R["nodes/&lt;node&gt;.json<br/>certificate + address"]
+  end
+  B -- HTTPS --> N1
+  B -- HTTPS --> N2
+  C -- HTTPS --> N3
+  N1 <-- iroh --> N2
+  N2 <-- iroh --> N3
+  N1 <-- iroh --> N3
+  N1 -- conditional writes --> L
+  N1 -- ship --> S
+  N2 -- ship --> S
+  N1 & N2 & N3 -- publish --> R
+```
+
+- **One node type.** Every node runs the same program. It serves the web app and the API, takes part in leases, and runs sandboxes if it has slots (`slots`, 2 by default; 0 when no sandbox driver works). See [node.rs](../crates/ether/src/node.rs), [config.rs](../crates/ether/src/config.rs).
+- **The mesh.** Nodes call each other over iroh. A node key is the address. Each call shows a node certificate that the owner key signed; the other node checks it and the removal list. See [ether-mesh](../crates/ether-mesh/src/mesh.rs), [ether-trust](../crates/ether-trust/src/lib.rs).
+- **Auto-join.** Each node writes its certificate and address to `nodes/<node ID>.json` in the referee every 30 s. A node with a valid certificate becomes a peer with no `ether join`. See `publish` and `learn_all` in [node.rs](../crates/ether/src/node.rs).
+- **The bucket and the referee** are one interface: an object store with conditional writes and a list by prefix ([ether-lease store.rs](../crates/ether-lease/src/store.rs)). The adapters are a local folder (the default), Azure Blob and S3-compatible stores ([ether-bucket](../crates/ether-bucket/src/lib.rs)). The referee holds the leases; the bucket holds the space stores. By default both are the same place.
+- **A leader per space.** Each space has a lease record with an epoch (`spaces/<space>/lease`). The leader is the only writer of that space's SQLite file. See [ether-lease elector.rs](../crates/ether-lease/src/elector.rs).
+- **The store of a space** is a SQLite file on its leader. Every write is a typed command. The leader ships new commands as a log segment, then writes the manifest through the fence. About every 600 ships it uploads a snapshot (`VACUUM INTO`). A new leader claims the manifest with its higher epoch and restores the snapshot, then the listed segments. See [ether-store](../crates/ether-store/src/lib.rs) and "Store format" in [v1-progress.md](v1-progress.md#store-format-2a).
+- **Storage credentials.** A folder needs none. Azure Blob uses a SAS, the account key, or Microsoft Entra with no secret (managed identity, or workload identity federation with the deployment as its own OpenID Connect issuer). S3 uses an access key. A secret stays in `storage.key` in the node's data folder and never goes to another node. See [storage.rs](../crates/ether/src/storage.rs), [issuer.rs](../crates/ether/src/issuer.rs), [ether-bucket entra.rs](../crates/ether-bucket/src/entra.rs).
+
+The three kinds of space:
+
+| Space | ID today | Holds | Who leads it |
+| --- | --- | --- | --- |
+| Deployment space | `deployment` | People, sessions, pairings, model backends, Git connections, secrets, update settings, issuer keys | Every member node takes part in its lease |
+| Team space | `default` (the deployment's `team_space`) | **All** projects, agents, project threads, runs, steps, work items, Inbox items, schedules, triggers | Nodes with the space in `config.json` `spaces` |
+| Personal space | `me-<id>`, one per person | The person's own threads, runs, steps and Inbox items | Any node whose certificate allows the space |
+
+**Planned:** a space file per project ([roadmap.md](roadmap.md), "After V1"). A space key that encrypts each space in the bucket ([v1-build-spec.md](v1-build-spec.md#node-trust-owner-2026-12-19)); not in the code today.
+
+## 2. Spaces, projects, people and agents
+
+```mermaid
+flowchart TB
+  subgraph DEP["Deployment space (every node)"]
+    P1[Person: Ana<br/>owner]
+    P2[Person: Ben]
+    BK[Model backends<br/>shared or personal]
+    GC[Git connections<br/>GitHub App, PAT, Azure DevOps]
+    SEC[Secrets]
+  end
+  subgraph TEAM["Team space 'default' (one file for all projects)"]
+    PR1["Project A<br/>acts as: agent Ada<br/>members: Ana, Ben"]
+    PR2["Project B<br/>acts as: owner Ana<br/>members: Ana"]
+    AG["Agent Ada<br/>persona, model, budget, kill switch"]
+    T1[Threads, runs, work items,<br/>Inbox, schedules, triggers]
+  end
+  subgraph MEA["Personal space me-ana"]
+    TA[Ana's threads with the Assistant]
+  end
+  subgraph MEB["Personal space me-ben"]
+    TB[Ben's threads with the Assistant]
+  end
+  P1 -. own space .-> MEA
+  P2 -. own space .-> MEB
+  PR1 --> AG
+  PR1 & PR2 --> T1
+```
+
+What lives where is in the table of section 1. Who can read what, **today**:
+
+- **Personal space.** Only its person. The API refuses another person's space (`can_see` in [app.rs](../crates/ether/src/app.rs)); a run in a personal space must be started by that person (`actor` in [runner.rs](../crates/ether/src/runner.rs)).
+- **Which nodes can lead a personal space.** A node takes part in the lease of every personal space that its certificate allows ([node.rs](../crates/ether/src/node.rs), the people loop). The owner sets the allowed spaces when signing the certificate (`ether owner sign --space`); with no list, the certificate allows every space ([main.rs](../crates/ether/src/main.rs), [ether-trust](../crates/ether-trust/src/lib.rs)). The person has no opt-in step of their own yet.
+- **The team space.** Every signed-in person can list and read every project, its threads and its work items. Project membership is checked today only for schedules, triggers, archive, member removal and recall search ([api.rs](../crates/ether/src/api.rs) `member_project`, `admin_of`; [recall.rs](../crates/ether/src/recall.rs)). The design says reading a project's threads needs membership; see [architecture-drift.md](architecture-drift.md).
+- **Scope checked by the node.** A forwarded call names its space; the mesh checks that the calling node's certificate allows that space before the leader answers ([ether-mesh mesh.rs](../crates/ether-mesh/src/mesh.rs)). A whole forwarded HTTP request carries the person ID that the follower checked from the session cookie; the leader never takes it from a header ([forward.rs](../crates/ether/src/forward.rs)).
+- **Who acts.** A project has an `acts_as` setting: an agent, or its owner. A project with more than one member must act as an agent ([api.rs](../crates/ether/src/api.rs) `patch_project`). The personal space always acts as its person.
+- **Personal logins** (GitHub Copilot, a Pi login) serve only their own person's runs, never an agent ([gateway.rs](../crates/ether/src/gateway.rs) `route_for`, [runner.rs](../crates/ether/src/runner.rs) `actor`).
+
+**Planned:** teams as Entra groups, caller lists for agents, personas per session, Entra Agent ID for agents ([decisions.md](decisions.md#vocabulary-and-identity), build step 9 in [v1-build-spec.md](v1-build-spec.md#build-order-inside-v1)).
+
+## 3. An agent run
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor P as Person
+  participant API as Any node (API)
+  participant L as Space leader (store)
+  participant R as Runner on a node with a free slot
+  participant SB as Sandbox (microsandbox or Docker)
+  participant GW as Gateway /gw/run-token on the same node
+  participant M as Model backend
+  participant G as Git host
+  P->>API: new thread or message
+  API->>L: thread, message, run (queued)
+  R->>L: RunTake: session lease + epoch
+  R->>G: full clone with the token (outside the sandbox)
+  R->>SB: start Pi in RPC mode, /work mounted
+  loop each model call and tool call
+    SB->>GW: model request with the run token
+    GW->>M: same request + real credential
+    M-->>SB: answer (streamed)
+    R->>L: commit step (with epoch)
+  end
+  opt ask_person
+    SB-->>R: UI request
+    R->>L: run needs_input + Inbox item (Question)
+    P->>API: answer in Inbox or thread
+    R-->>SB: answer
+  end
+  R->>G: check branch and PR, push, open PR
+  R->>L: run done, Inbox item (Review)
+  loop PR loop on the leader, every 30 s
+    L->>G: poll checks and review comments
+    L->>L: failed check or comment: fix run in the same thread
+  end
+```
+
+- **Start.** `POST /threads` or a message adds a queued run ([api.rs](../crates/ether/src/api.rs) `new_thread`, `post_message`; [runner.rs](../crates/ether/src/runner.rs) `start_run`). Any node with a free slot takes it with `RunTake`, a session lease with an epoch. Each later commit carries the epoch, so a node that lost the run is refused.
+- **Workspace.** The node makes a full clone outside the sandbox, with the token in a `-c` header only for that command. The sandbox gets `/work` and Pi's folder; no Git token and no model key.
+- **Sandbox.** microsandbox by default (`msb run`, one microVM per run, network `public,host`), Docker as the fallback, host mode for tests only ([harness.rs](../crates/ether/src/harness.rs)). The image is Pi 1.5.2 on Node 22 ([sandbox/Dockerfile](../sandbox/Dockerfile)).
+- **Gateway.** Pi's only provider is `ether`, at `<node>/gw/<run token>`. The node looks up the run token in memory, adds the real credential (API key, Copilot token, Pi login) and forwards the call ([gateway.rs](../crates/ether/src/gateway.rs)). Front shapes today: Anthropic messages and OpenAI chat; Copilot also uses its messages and responses APIs.
+- **Ether tools.** Every run has `ask_person` ([sandbox/ask.ts](../sandbox/ask.ts)). Only the Assistant has `recall_search` and `recall_read_thread` ([sandbox/recall.ts](../sandbox/recall.ts)), which call `/gw/<run token>/ether/...`.
+- **ask_person → Inbox.** Pi's UI request becomes a `needs_input` run, a Question step and an Inbox item for the person who made the thread ([runner.rs](../crates/ether/src/runner.rs) `on_ui`).
+- **Outside effects.** Before a push or a PR, the node checks the Git host for the branch and an open PR, so a replayed step makes nothing twice. Inbox items, fix runs and trigger threads get IDs made from what they answer (`key_id`), so a retry finds the first one ([runner.rs](../crates/ether/src/runner.rs) `ship`, [triggers.rs](../crates/ether/src/triggers.rs)).
+- **PR loop.** The leader of a space polls open PRs every 30 s (`pr_poll_ms`). A failed check or a new review comment starts a fix run in the same thread, at most 3 times ([runner.rs](../crates/ether/src/runner.rs) `pr_loop`, `watch_pr`). GitHub and Azure DevOps sit behind one host type ([github.rs](../crates/ether/src/github.rs), [github_app.rs](../crates/ether/src/github_app.rs), [ado.rs](../crates/ether/src/ado.rs)).
+- **Failure.** A failed run is retried once by itself, then an Inbox item (Failed) asks the person.
+
+**Known gap:** the gateway route `/gw/{token}/...` is on the same HTTP listener as the API and the web app ([api.rs](../crates/ether/src/api.rs) `service`). Anyone who reaches the node's address and holds a live run token can call it. A fix moves `/gw` to a sandbox-only listener (designed in PR #59, open).
+
+**Planned:** a tool registry with a generic Pi extension and an MCP endpoint per run token (PR #59, open); an egress layer in front of the sandbox ([v1-build-spec.md](v1-build-spec.md#v1-scope)); Docker inside the VM for runs that need it ([decisions.md](decisions.md#sandboxes-2026-12-20)).
+
+## 4. The Assistant and a project agent
+
+```mermaid
+flowchart LR
+  subgraph A["The Assistant"]
+    A1[Runs in the person's own space]
+    A2[Acts as the person]
+    A3[Model: the person's login first,<br/>else a shared model]
+    A4[Git: the person's own connection,<br/>else the shared one]
+    A5[Tools: ask_person,<br/>recall_search, recall_read_thread]
+  end
+  subgraph G["A project agent"]
+    G1[Runs in the team space]
+    G2[Acts as the agent]
+    G3[Model: the agent's shared backend,<br/>never a personal login]
+    G4[Git: the deployment's shared<br/>connection, e.g. the GitHub App]
+    G5[Tools: ask_person]
+    G6[Budget and kill switch]
+  end
+```
+
+| | The Assistant | A project agent |
+| --- | --- | --- |
+| Where it runs | A thread in the person's space, no project ([runner.rs](../crates/ether/src/runner.rs) `actor`) | A thread of a project that acts as an agent |
+| Who it acts as | The person (`ActsAs::Owner`) | The agent (`ActsAs::Agent`) |
+| Model | A personal login of the person first, else a shared backend | The agent's backend; a personal login is refused |
+| Git | The person's own connection, else the shared connection (`git_conn` in [runner.rs](../crates/ether/src/runner.rs)); a personal thread may name a repository | A shared connection with no person; a GitHub App token narrowed to the run's repository ([github_app.rs](../crates/ether/src/github_app.rs)) |
+| What it can read | Recall over the person's space and the team-space projects the person is a member of, archived ones too ([recall.rs](../crates/ether/src/recall.rs)) | Only its workspace and the thread's messages; no recall tools |
+| Limits | None of its own | Monthly budget (warn at 80%, stop at 100%), kill switch checked at each step |
+
+A project that acts as its owner (single-member projects) runs like the Assistant but in the team space, with no recall tools. Its worker name is also "Assistant".
+
+**Planned:** one "Ether assistant" identity for all users and Entra Agent ID for agents ([decisions.md](decisions.md#vocabulary-and-identity)); quick chat in V2.
+
+## 5. A write
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant C as Client (web, CLI)
+  participant F as Any node (follower)
+  participant L as Leader of the space
+  participant B as Bucket
+  C->>F: POST /api/v1/s/{space}/... with session cookie
+  F->>F: check the session, find the space of the path
+  alt this node leads the space
+    F->>F: serve here
+  else another node leads
+    F->>L: whole request over iroh (http/1), person ID in the message
+  end
+  L->>L: apply command in one transaction (request ID kept)
+  L->>B: ship segment + manifest through the fence (grouped within 200 ms)
+  B-->>L: stored
+  L-->>F: answer (streamed)
+  F-->>C: answer
+```
+
+- **Which leader.** `forward::target` maps a path to a space: `/s/{space}/...` goes to that space's leader; `/me`, `/people`, `/projects`, `/threads`, `/inbox` and the other shared lists go to the deployment space leader, which reads the other spaces through their leaders. Node-local paths (version, updates, storage, Nodes, the event stream, sign-in steps) stay on the node that got the request ([forward.rs](../crates/ether/src/forward.rs)).
+- **Ship before answer.** The leader answers a write only once it is in the bucket. Writes within `ship_group_ms` (200 ms) share one ship. A write not shipped within 10 s, or whose leader lost the lease first, ends with 503 and `Retry-After` ([spaces.rs](../crates/ether/src/spaces.rs) `local`, `durable`).
+- **Request IDs.** Each write gets a request ID where it starts. The space file keeps the last 10,000 (`_ether_req`), so a write sent again, also to a new leader, applies once ([ether-store](../crates/ether-store/src/lib.rs) `write_once`).
+- **Version checks.** A node says what it can do in its hello (`http/1`, `req/1`). A follower sends a leader of an older version one call per read and write, as before.
+- **Offline outbox.** With no node on, the web app keeps new thread messages in a local queue and sends them later with a `client_id`; a repeat adds nothing ([web/src/lib/outbox.ts](../web/src/lib/outbox.ts)).
+
+## 6. Failover
+
+```mermaid
+stateDiagram-v2
+  [*] --> Follower
+  Follower --> Leader: lease free, or unchanged for ttl + grace (15 s + 3 s)
+  Leader --> Leader: renew about 3 times per ttl
+  Leader --> Released: clean stop, runs hand over, last ship, release
+  Released --> [*]
+  Leader --> Fenced: a newer epoch on the fence
+  Fenced --> Follower: drop unshipped writes and stop its sandboxes
+```
+
+- **Clean stop.** The runner stops first: each run saves its Pi session and frees its run lease. Then the node ships and releases its leases. Another node takes over in about 3 s ([node.rs](../crates/ether/src/node.rs) `stop`).
+- **Crash.** A follower takes the lease when the record has not changed for `ttl + grace` (15 s + 3 s by default, `space_lease_ms`). Measured on two computers with Azure Blob: writes work again 24 to 30 s after a kill ([install.md](install.md#two-nodes-on-a-shared-store)).
+- **Runs.** A run whose run lease ran out (30 s, `run_lease_ms`) is free; a node with a slot takes it and resumes from the last committed step and the saved diff. The old node's next commit is refused.
+- **Catch-up.** Only the leader of the team space fires schedules and triggers. It catches up Git host events from a watermark per project; a gap longer than 5 min is a pause and adds a "While Ether was paused" Inbox item ([triggers.rs](../crates/ether/src/triggers.rs)).
+
+## 7. Self-update
+
+```mermaid
+flowchart LR
+  S[Release source<br/>upstream GitHub or a mirror] --> V[Each node: check every 6 h<br/>verify signature, SHA-256, size]
+  V --> ST[Stage the archive]
+  ST --> W{Policy:<br/>auto, notify, pinned}
+  W -- go --> D[Drain: no new runs,<br/>wait for runs, max 1 h]
+  D --> UL[Take the update lease:<br/>one node at a time]
+  UL --> SW[Swap program and web/, exit]
+  SW --> SM[Service manager starts<br/>the new version]
+  SM -- healthy --> OK[Clear the marker]
+  SM -- 3 failed starts --> RB[Put the old version back]
+```
+
+- Settings are in the deployment space (source, policy, channel, extra keys; owner only). Releases are signed with Ed25519 and the trusted key is pinned in the binary. See [update/mod.rs](../crates/ether/src/update/mod.rs), [release.rs](../crates/ether/src/release.rs), [updates.md](updates.md).
+- The web app checks `/version.json` and reloads into a new build when nothing would be lost ([web/src/pwa/updater.ts](../web/src/pwa/updater.ts)).
+
+## 8. The code map
+
+| Part | Code |
+| --- | --- |
+| Node start, leases, auto-join, stop | [crates/ether/src/node.rs](../crates/ether/src/node.rs) |
+| Spaces: local store, routing to the leader, ship before answer | [crates/ether/src/spaces.rs](../crates/ether/src/spaces.rs) |
+| Whole-request forwarding | [crates/ether/src/forward.rs](../crates/ether/src/forward.rs) |
+| HTTP API and router | [crates/ether/src/api.rs](../crates/ether/src/api.rs) |
+| Data objects and commands | [crates/ether/src/types.rs](../crates/ether/src/types.rs), [crates/ether/src/model.rs](../crates/ether/src/model.rs) |
+| Runs, placement, PR loop | [crates/ether/src/runner.rs](../crates/ether/src/runner.rs) |
+| Sandboxes and Pi | [crates/ether/src/harness.rs](../crates/ether/src/harness.rs), [sandbox/](../sandbox/) |
+| Inference gateway and Ether tools | [crates/ether/src/gateway.rs](../crates/ether/src/gateway.rs) |
+| Recall and search | [crates/ether/src/recall.rs](../crates/ether/src/recall.rs) |
+| Schedules and triggers | [crates/ether/src/triggers.rs](../crates/ether/src/triggers.rs) |
+| Storage location and moves | [crates/ether/src/storage.rs](../crates/ether/src/storage.rs) |
+| Self-update | [crates/ether/src/update/](../crates/ether/src/update/) |
+| Store, leases, bucket, trust, mesh | [ether-store](../crates/ether-store/src/lib.rs), [ether-lease](../crates/ether-lease/src/lib.rs), [ether-bucket](../crates/ether-bucket/src/lib.rs), [ether-trust](../crates/ether-trust/src/lib.rs), [ether-mesh](../crates/ether-mesh/src/lib.rs) |
+| Web app routes | [web/src/router.tsx](../web/src/router.tsx) |
+
+## Keep this page current
+
+A pull request that changes how a part works updates this page and [architecture-drift.md](architecture-drift.md) in the same pull request. See [CONTRIBUTING.md](../CONTRIBUTING.md#architecture-changes).
