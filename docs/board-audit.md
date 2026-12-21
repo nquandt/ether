@@ -6,7 +6,7 @@ This audit compares every design board with the web app as it is on `main`. The 
 
 - A scratch node (`ether up --allow-seed` in a new data folder) was filled with `scripts/seed-demo.mjs` (see [v1-progress.md](v1-progress.md), "Demo data"). That gives every board state data: work items in each column, a question waiting, a plan, a diff, a failed run, PR cards in each state, Inbox items of each kind, a schedule and a trigger, two agents, two members and personal threads.
 - Each board's page was captured with Playwright at 1440 x 900 (desktop) and 402 x 874 (phone), in the light and the dark theme. The pages without a node (Paused, Offline) were captured with the node stopped, from the app's cached copy. The first-run pages were captured before the deployment was claimed and before the checklist was hidden. The screenshots are not in the repo.
-- The screenshots predate the command palette and New project dialog (PR #60); the rows were checked against the code after it.
+- The screenshots predate the command palette and New project dialog (PR #60) and Quick chat (PR #66); those rows were checked against the code after them, not in a browser.
 - Before an element is called missing, the web code (`web/src`) and the server were searched for it. "present (not in screenshot)" means the code has it, but the seeded state did not show it.
 
 Columns: **Status** is present, partial or missing. **Size** is the web and server work together: S (hours), M (a day or two), L (more). **Server** says whether the node needs new data or an endpoint. **Split** is the proposal: V1 or after V1. Items that `v1-progress.md` lists under "Not in V1 yet" are marked so.
@@ -21,9 +21,9 @@ Columns: **Status** is present, partial or missing. **Size** is the web and serv
 | MenuPhone | 2 | 3 | 2 |
 | Inbox | 7 | 6 | 1 |
 | InboxPhone | 4 | 2 | 1 |
-| QuickChat | 1 | 0 | 9 |
-| QuickChatAsk | 0 | 0 | 4 |
-| QuickChatDock | 0 | 1 | 5 |
+| QuickChat | 8 | 0 | 1 |
+| QuickChatAsk | 3 | 1 | 0 |
+| QuickChatDock | 4 | 2 | 0 |
 | Thread | 10 | 4 | 3 |
 | ThreadDiff | 4 | 4 | 3 |
 | ThreadPhone | 3 | 4 | 1 |
@@ -70,9 +70,10 @@ Ranked by value to a person who uses Ether every day. V1 unless noted.
 15. **Offline strip**: a countdown, "Now", the "agent keeps working" note, one line tall (OfflinePhone). S.
 16. **Nodes**: mesh name, "This browser" box, "Pair a node" as the main button, readable Leads (Nodes). S.
 17. **Composer details**: model and effort chip, "Enter steers now", a red Stop (Thread). S.
-18. **Work item full page** and a phone page with "< Work" (WorkItem, WorkItemPhone). M.
+18. **Quick chat hand-off**: the "Start a thread with <agent>" box and the actions an answer proposes (QuickChat, QuickChatDock; in "Not in V1 yet"). M.
+19. **Work item full page** and a phone page with "< Work" (WorkItem, WorkItemPhone). M.
 
-After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 yet", L), the activity timeline on work items (L), issue sync "Synced with GitHub" (L), Terminal and Preview tabs (L), comment on a line (L), Quick chat (all three boards, L), voice input (M), node pairing by `ether pair` with QR and short code (L), standby and node events (L), the bench score (L), the agent Access block and Pause (M), blue Inbox info kinds (M), the guided `ether setup` terminal (L), phone swipe and select in the Inbox (M), the Spend page and the account switcher (M, L).
+After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 yet", L), the activity timeline on work items (L), issue sync "Synced with GitHub" (L), Terminal and Preview tabs (L), comment on a line (L), read-only sandbox runs in a quick chat (L), voice input (M), node pairing by `ether pair` with QR and short code (L), standby and node events (L), the bench score (L), the agent Access block and Pause (M), blue Inbox info kinds (M), the guided `ether setup` terminal (L), phone swipe and select in the Inbox (M), the Spend page and the account switcher (M, L).
 
 ## Bugs seen
 
@@ -161,26 +162,26 @@ After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 y
 | InboxPhone | Review "· CI passed" and budget "$32 of $40" | partial | As on desktop. | S | no | V1 |
 | InboxPhone | One Updates summary row | present | Matches. | S | no | V1 |
 | InboxPhone | Tab bar with Inbox active and pip | present | Matches. | S | no | V1 |
-| QuickChat | Backdrop: project tabs, "Ask the project", "New item" | present | They exist on the project page. "Ask the project" opens the Threads tab composer, not a quick chat. | S | no | after V1 |
-| QuickChat | Floating quick-chat popover | missing | No quick chat (in "Not in V1 yet"). | L | yes: short-lived read-only chats | after V1 |
-| QuickChat | Chat heads (Assistant, Flaky test, Rook asks, +) | missing | Not built. | M | yes: a list of open quick chats | after V1 |
-| QuickChat | Header controls: Dock, Minimize, Close | missing | Not built. | M | no | after V1 |
-| QuickChat | Page context chip ("On this page: ...") | missing | Not built. | M | yes: page context passed to the chat | after V1 |
-| QuickChat | Tool line ("Read the board and 2 runs · 0.9 s") | missing | Not built. | M | yes: read-only tools over Ether data | after V1 |
-| QuickChat | Item reference cards | missing | Not built. | M | yes: structured refs in replies | after V1 |
-| QuickChat | Suggested actions ("Ask Rook to fix ...", "Answer Rook") | missing | Not built. | M | yes: action hints | after V1 |
-| QuickChat | Field "Ask about this page", add selection, "Fast" model | missing | Not built. | M | yes: a fast model per deployment | after V1 |
-| QuickChat | Note "Quick chats close after 24 h", "Keep as thread" | missing | Not built. | M | yes: expiry and promote to a thread | after V1 |
-| QuickChatAsk | Waiting question as a chat head ("Rook asks") | missing | Not built; the Inbox and the thread cover the need. | M | no (reuses Inbox items) | after V1 |
-| QuickChatAsk | Header with open-in-full, run status line | missing | Not built. | S | no | after V1 |
-| QuickChatAsk | Question, choices, "Or write an answer" in a popover | missing | The same pieces exist in the Inbox pane and can be reused. | M | no | after V1 |
-| QuickChatAsk | Note "This is the thread itself. Your answer goes to Rook." | missing | Not built. | S | no | after V1 |
-| QuickChatDock | Docked right pane that stays across pages | missing | Not built. | L | no | after V1 |
-| QuickChatDock | Context chip (page and selection) | missing | Not built. | M | yes: page and selection context | after V1 |
-| QuickChatDock | Tool lines ("Opened a read-only sandbox", "ran the test 20 times") | missing | Not built. | L | yes: read-only sandbox runs for quick chats | after V1 |
-| QuickChatDock | Code block in the answer | partial | Markdown code blocks exist for threads. | S | no | after V1 |
-| QuickChatDock | Decision box "Start a thread with Rook", "Keep as thread" | missing | Not built. | M | yes: hand-off from a chat to a thread | after V1 |
-| QuickChatDock | Field "Ask a follow-up", "Fast", note "Docked chats stay open" | missing | Not built. | M | no | after V1 |
+| QuickChat | Backdrop: project tabs, "Ask the project", "New item" | present | They exist on the project page. | S | no | V1 |
+| QuickChat | Floating quick-chat panel | present (not in screenshot) | Built in PR #66 after the screenshots (`web/src/shell/Quick.tsx`): it floats at the bottom right, fills the screen on a phone. Not checked live. | S | no | V1 |
+| QuickChat | Chat heads (Assistant, a chat, "Rook asks", +) | present (not in screenshot) | Heads for the open quick chats and the threads whose agent asks. | S | no | V1 |
+| QuickChat | Header controls: Dock, Minimize, Close | present (not in screenshot) | Dock or Float, Minimize, Close. | S | no | V1 |
+| QuickChat | Page context chip ("On this page: ...") | present (not in screenshot) | From the route. | S | no | V1 |
+| QuickChat | Tool line ("Read the board and 2 runs · 0.9 s") | present (not in screenshot) | Tool lines of the run. | S | no | V1 |
+| QuickChat | Item reference cards | present (not in screenshot) | Cards for the work items an answer names. | S | no | V1 |
+| QuickChat | Suggested actions ("Ask Rook to fix ...", "Answer Rook") | missing | In "Not in V1 yet". | M | yes: action hints in the answer | V1 |
+| QuickChat | Field "Ask about this page", add selection, "Fast" model | present (not in screenshot) | The model label is the Assistant's model, not a "Fast" choice. | S | no | V1 |
+| QuickChat | Note "Quick chats close after 24 h", "Keep as thread" | present (not in screenshot) | Both. | S | no | V1 |
+| QuickChatAsk | Waiting question as a chat head ("Rook asks") | present (not in screenshot) | A head per thread whose agent asks. | S | no | V1 |
+| QuickChatAsk | Header with open-in-full, run status line | partial | Open-in-full is there; no run status line found in the code. | S | no | V1 |
+| QuickChatAsk | Question, choices, "Or write an answer" in the panel | present (not in screenshot) | Options as buttons. | S | no | V1 |
+| QuickChatAsk | Note "This is the thread itself. Your answer goes to Rook." | present (not in screenshot) | Exact text. | S | no | V1 |
+| QuickChatDock | Docked right pane that stays across pages | present (not in screenshot) | Docks at the right and pushes the main column. | S | no | V1 |
+| QuickChatDock | Context chip (page and selection) | present (not in screenshot) | The page chip and "Add the selection". | S | no | V1 |
+| QuickChatDock | Tool lines ("Opened a read-only sandbox", "ran the test 20 times") | partial | Tool lines show, but a quick chat runs the Assistant with read-only rules; no read-only sandbox that runs tests. | L | yes: read-only sandbox runs for quick chats | after V1 |
+| QuickChatDock | Code block in the answer | present | Markdown code blocks. | S | no | V1 |
+| QuickChatDock | Decision box "Start a thread with Rook", "Keep as thread" | partial | "Keep as thread" is built; "Start a thread with <agent>" is in "Not in V1 yet". | M | yes: hand a chat to an agent | V1 |
+| QuickChatDock | Field "Ask a follow-up", model, note "Docked chats stay open" | present (not in screenshot) | Exact text; the model is the Assistant's. | S | no | V1 |
 | Thread | Breadcrumb header (project / Threads / title) | present | Matches at full width. With the Details pane open the breadcrumb goes and the status is cut. | S | no | V1 |
 | Thread | Status in header (blue dot, "Rook is working · 13m") | present | Matches. | S | no | V1 |
 | Thread | Compact / Detailed switch | present | Matches; on a narrow header it becomes one "Compact" button. | S | no | V1 |
