@@ -688,6 +688,28 @@ export interface paths {
         patch: operations["patch_project"];
         trace?: never;
     };
+    "/projects/{id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Archives a project: it becomes read-only and leaves the main project
+         *     list. Nothing is deleted; its threads, work items and search stay. Only
+         *     the owner of the deployment or the person who made the project archives
+         *     it, and only while none of its threads works.
+         */
+        post: operations["archive_project"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{id}/schedules": {
         parameters: {
             query?: never;
@@ -752,6 +774,23 @@ export interface paths {
         put?: never;
         post?: never;
         delete: operations["delete_trigger"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{id}/unarchive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Unarchives a project: it is writable again and back in the main list. */
+        post: operations["unarchive_project"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -851,6 +890,27 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["stop_thread"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Searches every space that you can read now: your own space and the
+         *     projects that you are a member of, archived ones included. Each hit links
+         *     to its thread.
+         */
+        get: operations["search"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1076,8 +1136,8 @@ export interface components {
         };
         ApiError: {
             /**
-             * @description `refused`, `unavailable`, `not_found`, `unauthorized`, `forbidden` or
-             *     `too_many`.
+             * @description `refused`, `unavailable`, `not_found`, `unauthorized`, `forbidden`,
+             *     `too_many` or `archived` (a write in an archived project).
              */
             code: string;
             message: string;
@@ -1325,6 +1385,31 @@ export interface components {
         };
         /** @enum {string} */
         GitHost: "github" | "azure_devops";
+        Hit: {
+            /** @description The project is archived (read-only). */
+            archived: boolean;
+            /**
+             * Format: int64
+             * @description When it was written (ms).
+             */
+            at: number;
+            /** @description The ID of what matched: a message, thread, run, step or work item. */
+            id: string;
+            kind: components["schemas"]["Kind"];
+            /** @description The web app's path of the thread (or the work item's project). */
+            link?: string | null;
+            parts: components["schemas"]["Part"][];
+            project?: string | null;
+            project_name?: string | null;
+            /** @description The snippet as text, with `**` around the matched words. */
+            snippet: string;
+            /** @description The space of the thread: open it at `/s/{space}/threads/{thread}`. */
+            space: string;
+            thread?: string | null;
+            thread_title?: string | null;
+            /** @description Who wrote it, for a message or a plan. */
+            who?: string | null;
+        };
         InboxAnswer: {
             /** @description An answer to a question, or an option of the item. None dismisses it. */
             answer?: string | null;
@@ -1369,6 +1454,11 @@ export interface components {
         };
         /** @enum {string} */
         ItemState: "todo" | "doing" | "review" | "done";
+        /**
+         * @description What a search finds: one kind of record.
+         * @enum {string}
+         */
+        Kind: "message" | "thread" | "decision" | "plan" | "work_item" | "pr";
         /**
          * @description What an event trigger does with an event that Ether sees late (it came
          *     in while Ether was paused).
@@ -1677,6 +1767,11 @@ export interface components {
             outcome: components["schemas"]["PairOutcome"];
             person?: components["schemas"]["Person"] | null;
         };
+        /** @description A piece of a snippet: matched words are `hit`. */
+        Part: {
+            hit: boolean;
+            text: string;
+        };
         Person: {
             /** Format: int64 */
             created: number;
@@ -1721,6 +1816,12 @@ export interface components {
         };
         Project: {
             acts_as: components["schemas"]["ActsAs"];
+            /**
+             * Format: int64
+             * @description When the project was archived (ms): it is read-only until it is
+             *     unarchived. Archived projects are never deleted.
+             */
+            archived?: number | null;
             /** Format: int64 */
             created: number;
             default_branch: string;
@@ -1743,6 +1844,12 @@ export interface components {
             agent?: string | null;
             default_branch?: string | null;
             name?: string | null;
+            /**
+             * @description Removes a member. The owner of the deployment and the person who made
+             *     the project remove anyone; a member removes themselves. The last
+             *     member stays.
+             */
+            remove_member?: string | null;
         };
         Question: {
             options: string[];
@@ -1858,6 +1965,11 @@ export interface components {
             space: string;
             /** @description The first message of each run's thread. */
             task: string;
+        };
+        SearchResult: {
+            hits: components["schemas"]["Hit"][];
+            /** @description Spaces that no node could answer for now: their results are missing. */
+            missing: string[];
         };
         SetupState: {
             checklist_done: boolean;
@@ -3307,6 +3419,43 @@ export interface operations {
             };
         };
     };
+    archive_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     schedules: {
         parameters: {
             query?: never;
@@ -3455,6 +3604,35 @@ export interface operations {
             };
         };
     };
+    unarchive_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     answer_inbox: {
         parameters: {
             query?: never;
@@ -3595,6 +3773,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ThreadView"];
+                };
+            };
+        };
+    };
+    search: {
+        parameters: {
+            query: {
+                /** @description The words to find: every word must match (a word or its start). */
+                q: string;
+                /** @description From this day (`YYYY-MM-DD`, UTC) or time (ms), included. */
+                from?: string;
+                /** @description Up to this day (`YYYY-MM-DD`, the whole day included) or time (ms). */
+                to?: string;
+                /** @description One space: your own space, the team space, or a project ID. */
+                space?: string;
+                /**
+                 * @description Kinds, split by commas: `message`, `thread`, `decision`, `plan`,
+                 *     `work_item`, `pr`.
+                 */
+                kind?: string;
+                /** @description At most this many hits (default 20, at most 50). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

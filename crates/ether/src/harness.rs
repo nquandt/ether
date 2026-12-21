@@ -22,6 +22,9 @@ pub const IMAGE_REGISTRY: &str = "ghcr.io/nquandt/ether-sandbox:pi-1.5.2";
 
 /// The `ask_person` tool for Pi (`sandbox/ask.ts`).
 pub const ASK_EXTENSION: &str = include_str!("../../../sandbox/ask.ts");
+/// The recall tools for the Assistant (`sandbox/recall.ts`): loaded only for
+/// a run with [`Spec::recall`].
+pub const RECALL_EXTENSION: &str = include_str!("../../../sandbox/recall.ts");
 
 /// The sandbox image recipe (`sandbox/Dockerfile`). CI builds it and pushes
 /// it to [`IMAGE_REGISTRY`].
@@ -54,6 +57,8 @@ pub struct Spec {
     pub model: String,
     /// The system prompt addition (the persona and the rules of the run).
     pub instructions: String,
+    /// Load the recall tools: the Assistant in the person's own space.
+    pub recall: bool,
     /// A saved session to resume.
     pub session: Option<String>,
     /// The microsandbox home (`MSB_HOME`) of the node, if set in the config.
@@ -107,6 +112,9 @@ impl Pi {
             serde_json::to_vec_pretty(&models)?,
         )?;
         std::fs::write(spec.home.join("ask.ts"), ASK_EXTENSION)?;
+        if spec.recall {
+            std::fs::write(spec.home.join("recall.ts"), RECALL_EXTENSION)?;
+        }
         std::fs::write(spec.home.join("ETHER.md"), &spec.instructions)?;
         let resume = match &spec.session {
             Some(s) => {
@@ -141,6 +149,10 @@ impl Pi {
             "--session-dir".into(),
             format!("{agent_dir}/sessions"),
         ];
+        if spec.recall {
+            pi_args.push("-e".into());
+            pi_args.push(format!("{agent_dir}/recall.ts"));
+        }
         if resume {
             pi_args.push("--session".into());
             pi_args.push(format!("{agent_dir}/sessions/resume.jsonl"));

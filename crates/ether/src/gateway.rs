@@ -29,6 +29,10 @@ pub struct Route {
     pub backend: String,
     /// For a personal login: the person who owns it.
     pub person: Option<String>,
+    /// For the Assistant in a person's own space: the person whose history
+    /// the run may search (`ether/recall`, `ether/thread`). None for every
+    /// other run.
+    pub recall: Option<String>,
 }
 
 static ROUTES: LazyLock<Mutex<HashMap<String, Route>>> = LazyLock::new(Default::default);
@@ -104,6 +108,7 @@ pub fn route_for(
             provider: backend.provider.clone(),
             backend: backend.id.clone(),
             person: backend.person.clone(),
+            recall: None,
         },
     ))
 }
@@ -155,6 +160,9 @@ pub async fn handle(
         Ok(b) => b,
         Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
+    if let Some(op) = rest.strip_prefix("ether/") {
+        return ether_tool(&app, &route, op, &body).await;
+    }
     if route.kind == BackendKind::Echo {
         return echo(&body);
     }
@@ -282,12 +290,26 @@ fn echo(body: &[u8]) -> Response {
             .as_array()
             .is_some_and(|c| c.iter().any(|t| t["function"]["name"] == "write"))
     });
+    let recalled = msgs.iter().any(|m| {
+        m["tool_calls"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|t| t["function"]["name"] == "recall_search"))
+    });
     let stream = req["stream"].as_bool().unwrap_or(false);
+    let recall_words = recall_words(&task);
 
     let first_line = task.lines().next().unwrap_or("the task").trim().to_string();
-    let (tool, text): (Option<(&str, Value)>, String) = if task.to_lowercase().contains("ask me")
-        && !asked
+    let (tool, text): (Option<(&str, Value)>, String) = if let Some(q) = &recall_words
+        && !recalled
     {
+        (Some(("recall_search", json!({"q": q}))), String::new())
+    } else if recall_words.is_some() && last["role"] == "tool" {
+        let found = tool_results
+            .last()
+            .map(|m| text_of(&m["content"]))
+            .unwrap_or_default();
+        (None, format!("From your history:\n\n{found}"))
+    } else if task.to_lowercase().contains("ask me") && !asked {
         (
             Some((
                 "ask_person",
@@ -355,6 +377,75 @@ fn echo(body: &[u8]) -> Response {
     (StatusCode::OK, [("content-type", "text/event-stream")], sse).into_response()
 }
 
+/// The Assistant's recall tools (`sandbox/recall.ts`): a search of the
+/// person's history, and the text of one thread. They answer only for the
+/// person of the run, and only for what that person can read now.
+async fn ether_tool(app: &App, route: &Route, op: &str, body: &[u8]) -> Response {
+    let Some(person) = &route.recall else {
+        return (
+            StatusCode::FORBIDDEN,
+            "recall is only for the Assistant, in the person's own space",
+        )
+            .into_response();
+    };
+    let person = match app
+        .spaces
+        .get::<crate::types::Person>(crate::model::DEPLOYMENT, person)
+        .await
+    {
+        Ok(Some(p)) => p,
+        Ok(None) => return (StatusCode::FORBIDDEN, "the person is gone").into_response(),
+        Err(e) => return (StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response(),
+    };
+    let args: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let text = |k: &str| {
+        args[k]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+    let out = match op {
+        "recall" => {
+            let filter = (|| -> Result<crate::recall::Filter, String> {
+                Ok(crate::recall::Filter {
+                    q: text("q").unwrap_or_default(),
+                    from: text("from")
+                        .map(|v| crate::recall::parse_time(&v, false))
+                        .transpose()?,
+                    to: text("to")
+                        .map(|v| crate::recall::parse_time(&v, true))
+                        .transpose()?,
+                    space: text("space"),
+                    kinds: crate::recall::parse_kinds(&text("kind").unwrap_or_default())?,
+                    limit: args["limit"].as_u64().map(|n| n as usize),
+                })
+            })();
+            match filter {
+                Ok(f) => crate::recall::search(app, &person, &f)
+                    .await
+                    .map(|r| crate::recall::as_text(&r))
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e),
+            }
+        }
+        "thread" => {
+            crate::recall::read_thread(
+                app,
+                &person,
+                &text("space").unwrap_or_default(),
+                &text("thread").unwrap_or_default(),
+            )
+            .await
+        }
+        _ => return (StatusCode::NOT_FOUND, "no such tool").into_response(),
+    };
+    match out {
+        Ok(t) => (StatusCode::OK, t).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
 /// The tasks that said "fail me", with the calls that failed for each.
 static ECHO_FAILS: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(Default::default);
 
@@ -396,6 +487,14 @@ fn echo_markdown(first_line: &str) -> String {
     )
 }
 
+/// The words after "recall" in a task (for Echo): "recall roof cost" calls
+/// the recall_search tool with "roof cost".
+fn recall_words(task: &str) -> Option<String> {
+    let at = task.to_ascii_lowercase().find("recall ")?;
+    let words = task[at + "recall ".len()..].lines().next()?.trim();
+    (!words.is_empty()).then(|| words.to_string())
+}
+
 fn text_of(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -431,5 +530,34 @@ mod tests {
         assert!(md.contains("- [x] Read the payouts worker"));
         assert!(md.contains("```ts\nexport const retries = 3;"));
         assert!(md.contains("| File | Change |\n| :--- | ---: |"));
+    }
+
+    async fn echo_json(req: Value) -> Value {
+        let r = echo(req.to_string().as_bytes());
+        let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        serde_json::from_slice(&b).unwrap()
+    }
+
+    #[tokio::test]
+    async fn echo_recalls_then_answers_with_what_it_found() {
+        assert_eq!(
+            recall_words("Recall roof cost\nmore").as_deref(),
+            Some("roof cost")
+        );
+        assert_eq!(recall_words("Tidy the README"), None);
+        let first = echo_json(call("recall roof cost")).await;
+        let tc = &first["choices"][0]["message"]["tool_calls"][0]["function"];
+        assert_eq!(tc["name"], "recall_search");
+        assert_eq!(tc["arguments"], json!({"q": "roof cost"}).to_string());
+        let second = echo_json(json!({"messages": [
+            {"role": "user", "content": "recall roof cost"},
+            {"role": "assistant", "tool_calls": [{"id": "c1", "type": "function",
+                "function": {"name": "recall_search", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "1. [message] 2026-01-02 roof 12400"},
+        ]}))
+        .await;
+        let text = second["choices"][0]["message"]["content"].as_str().unwrap();
+        assert!(text.starts_with("From your history:"), "{text}");
+        assert!(text.contains("roof 12400"), "{text}");
     }
 }

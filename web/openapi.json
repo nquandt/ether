@@ -6,7 +6,7 @@
     "license": {
       "name": ""
     },
-    "version": "0.1.0"
+    "version": "0.1.1"
   },
   "servers": [
     {
@@ -1510,6 +1510,54 @@
         }
       }
     },
+    "/projects/{id}/archive": {
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Archives a project: it becomes read-only and leaves the main project\nlist. Nothing is deleted; its threads, work items and search stay. Only\nthe owner of the deployment or the person who made the project archives\nit, and only while none of its threads works.",
+        "operationId": "archive_project",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/projects/{id}/schedules": {
       "get": {
         "tags": [
@@ -1723,6 +1771,45 @@
         ],
         "responses": {
           "204": {}
+        }
+      }
+    },
+    "/projects/{id}/unarchive": {
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Unarchives a project: it is writable again and back in the main list.",
+        "operationId": "unarchive_project",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -1972,6 +2059,101 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ThreadView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/search": {
+      "get": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Searches every space that you can read now: your own space and the\nprojects that you are a member of, archived ones included. Each hit links\nto its thread.",
+        "operationId": "search",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "The words to find: every word must match (a word or its start).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "From this day (`YYYY-MM-DD`, UTC) or time (ms), included.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Up to this day (`YYYY-MM-DD`, the whole day included) or time (ms).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "space",
+            "in": "query",
+            "description": "One space: your own space, the team space, or a project ID.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Kinds, split by commas: `message`, `thread`, `decision`, `plan`,\n`work_item`, `pr`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many hits (default 20, at most 50).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -2482,7 +2664,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "`refused`, `unavailable`, `not_found`, `unauthorized`, `forbidden` or\n`too_many`."
+            "description": "`refused`, `unavailable`, `not_found`, `unauthorized`, `forbidden`,\n`too_many` or `archived` (a write in an archived project)."
           },
           "message": {
             "type": "string"
@@ -3201,6 +3383,89 @@
           "azure_devops"
         ]
       },
+      "Hit": {
+        "type": "object",
+        "required": [
+          "kind",
+          "space",
+          "id",
+          "archived",
+          "at",
+          "snippet",
+          "parts"
+        ],
+        "properties": {
+          "archived": {
+            "type": "boolean",
+            "description": "The project is archived (read-only)."
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was written (ms).",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "The ID of what matched: a message, thread, run, step or work item."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/Kind"
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The web app's path of the thread (or the work item's project)."
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Part"
+            }
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snippet": {
+            "type": "string",
+            "description": "The snippet as text, with `**` around the matched words."
+          },
+          "space": {
+            "type": "string",
+            "description": "The space of the thread: open it at `/s/{space}/threads/{thread}`."
+          },
+          "thread": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thread_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "who": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who wrote it, for a message or a plan."
+          }
+        }
+      },
       "InboxAnswer": {
         "type": "object",
         "properties": {
@@ -3355,6 +3620,18 @@
           "doing",
           "review",
           "done"
+        ]
+      },
+      "Kind": {
+        "type": "string",
+        "description": "What a search finds: one kind of record.",
+        "enum": [
+          "message",
+          "thread",
+          "decision",
+          "plan",
+          "work_item",
+          "pr"
         ]
       },
       "LateEvent": {
@@ -4380,6 +4657,22 @@
           }
         }
       },
+      "Part": {
+        "type": "object",
+        "description": "A piece of a snippet: matched words are `hit`.",
+        "required": [
+          "text",
+          "hit"
+        ],
+        "properties": {
+          "hit": {
+            "type": "boolean"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
       "Person": {
         "type": "object",
         "required": [
@@ -4540,6 +4833,15 @@
           "acts_as": {
             "$ref": "#/components/schemas/ActsAs"
           },
+          "archived": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the project was archived (ms): it is read-only until it is\nunarchived. Archived projects are never deleted.",
+            "minimum": 0
+          },
           "created": {
             "type": "integer",
             "format": "int64",
@@ -4614,6 +4916,13 @@
               "string",
               "null"
             ]
+          },
+          "remove_member": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Removes a member. The owner of the deployment and the person who made\nthe project remove anyone; a member removes themselves. The last\nmember stays."
           }
         }
       },
@@ -4952,6 +5261,28 @@
           "task": {
             "type": "string",
             "description": "The first message of each run's thread."
+          }
+        }
+      },
+      "SearchResult": {
+        "type": "object",
+        "required": [
+          "hits",
+          "missing"
+        ],
+        "properties": {
+          "hits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Hit"
+            }
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Spaces that no node could answer for now: their results are missing."
           }
         }
       },

@@ -28,6 +28,7 @@ export const keys = {
   schedules: (id: string) => ['schedules', id] as const,
   triggers: (id: string) => ['triggers', id] as const,
   storage: ['storage'] as const,
+  search: (q: Record<string, string>) => ['search', q] as const,
 };
 
 export function useMe() {

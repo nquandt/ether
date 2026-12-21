@@ -148,7 +148,15 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
     if !app.spaces.leads(&team) {
         return Ok(out);
     }
-    let projects = app.spaces.list::<Project>(&team, None).await?;
+    // An archived project is read-only: none of its schedules or triggers
+    // starts a run.
+    let projects: Vec<Project> = app
+        .spaces
+        .list::<Project>(&team, None)
+        .await?
+        .into_iter()
+        .filter(|p| p.archived.is_none())
+        .collect();
     let schedules = app.spaces.list::<Schedule>(&team, None).await?;
     let triggers = app.spaces.list::<Trigger>(&team, None).await?;
 

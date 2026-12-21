@@ -193,6 +193,9 @@ pub async fn start_run(
         Some(p) => app.spaces.get::<Project>(&team, p).await?,
         None => None,
     };
+    if project.as_ref().is_some_and(|p| p.archived.is_some()) {
+        return Err(refused(crate::api::ARCHIVED));
+    }
     // A later run in the same thread goes on with the same branch and PR.
     let prev = match &thread.run {
         Some(r) => app.spaces.get::<Run>(space, r).await?,
@@ -347,6 +350,15 @@ pub async fn retry(app: &App, space: &str, run: &str) -> Res<()> {
         .get::<Run>(space, run)
         .await?
         .ok_or_else(|| refused("no such run"))?;
+    if let (Some(p), Some(d)) = (&r.project, app.deployment().await?)
+        && app
+            .spaces
+            .get::<Project>(&d.team_space, p)
+            .await?
+            .is_some_and(|p| p.archived.is_some())
+    {
+        return Err(refused(crate::api::ARCHIVED));
+    }
     app.spaces
         .patch::<Run>(
             space,
@@ -1219,8 +1231,10 @@ impl Job {
         let session = st["session"].as_str().map(String::from);
         let fresh_from_prev = st["fresh"].as_bool() == Some(true);
         let secret = app.secret(&backend.id).await.map_err(|e| e.to_string())?;
-        let (api, route) =
+        let (api, mut route) =
             gateway::route_for(&backend, &self.run.acts_as, &self.run.model, secret)?;
+        route.recall = self.recall_person().await;
+        let recall = route.recall.is_some();
         gateway::open(&self.token, route);
         let spec = Spec {
             run: self.run.id.clone(),
@@ -1231,7 +1245,8 @@ impl Job {
             token: self.token.clone(),
             api: api.into(),
             model: self.run.model.clone(),
-            instructions: self.instructions(),
+            instructions: self.instructions(recall),
+            recall,
             session,
             msb_home: self.r.msb_home.clone(),
         };
@@ -1263,7 +1278,26 @@ impl Job {
         Ok(End::Done)
     }
 
-    fn instructions(&self) -> String {
+    /// The person whose history this run may search: only the Assistant in
+    /// the person's own space (no project, acting as the person).
+    async fn recall_person(&self) -> Option<String> {
+        if self.run.project.is_some() {
+            return None;
+        }
+        let ActsAs::Owner { person } = &self.run.acts_as else {
+            return None;
+        };
+        let p = self
+            .app()
+            .spaces
+            .get::<Person>(crate::model::DEPLOYMENT, person)
+            .await
+            .ok()
+            .flatten()?;
+        (p.space == self.space).then_some(p.id)
+    }
+
+    fn instructions(&self, recall: bool) -> String {
         let mut s = String::from(
             "You work inside Ether, in a sandbox, in the folder /work (the repository, if the task has one).\n\
              - Do the task completely. Run the tests if the project has them.\n\
@@ -1272,6 +1306,15 @@ impl Job {
              - Use ask_person only when you cannot decide safely by yourself.\n\
              - End with a short summary of what you changed.\n",
         );
+        if recall {
+            s.push_str(
+                "\nYou are the person's Assistant, in their own space. You can look back at their whole history: \
+                 recall_search finds their past threads, messages, decisions, plans, work items and PRs, in their own space \
+                 and in every project they are a member of (archived projects too); recall_read_thread reads one thread. \
+                 When the person asks about earlier work (what was decided, what it cost, what the plan was), \
+                 search first, read the threads that matter, and say which thread and date each fact comes from.\n",
+            );
+        }
         if let Some(a) = &self.agent
             && !a.persona.trim().is_empty()
         {

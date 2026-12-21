@@ -31,6 +31,14 @@ pub trait Machine {
     /// Makes the tables. It runs on an empty database.
     fn init(conn: &Connection) -> rusqlite::Result<()>;
 
+    /// Brings a database to the current schema. It runs at each open, after
+    /// the snapshot (or `init`) and before the log replays, so it must be
+    /// safe to run again. It must give the same result on every node: it
+    /// changes only derived data (an index), never what commands wrote.
+    fn migrate(_conn: &Connection) -> rusqlite::Result<()> {
+        Ok(())
+    }
+
     /// Applies one command. It must not read a clock or a random source.
     /// An error rolls the transaction back, and the command is not logged.
     fn apply(tx: &Transaction<'_>, cmd: &Self::Cmd) -> Result<Self::Out, String>;
@@ -146,6 +154,7 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
         if fresh {
             M::init(&conn)?;
         }
+        M::migrate(&conn)?;
         let mut seq = read_seq(&conn)?;
         for key in &manifest.segments {
             let (data, _) = bucket

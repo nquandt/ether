@@ -337,8 +337,19 @@ pub struct Project {
     pub members: Vec<String>,
     pub next_item: u64,
     pub created: u64,
+    /// When the project was archived (ms): it is read-only until it is
+    /// unarchived. Archived projects are never deleted.
+    #[serde(default)]
+    pub archived: Option<u64>,
 }
 obj!(Project, "project", sort: created);
+
+impl Project {
+    /// The person who made the project: its first member.
+    pub fn admin(&self) -> Option<&str> {
+        self.members.first().map(String::as_str)
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct Agent {

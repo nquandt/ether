@@ -133,7 +133,7 @@ export function StartComposer({
           onChange={setScope}
           options={[
             { value: PERSONAL, label: spaceName(me.person.name) },
-            ...(projects.data ?? []).map((p) => ({ value: p.id, label: p.name, group: 'Projects', hint: p.repo })),
+            ...(projects.data ?? []).filter((p) => p.archived == null).map((p) => ({ value: p.id, label: p.name, group: 'Projects', hint: p.repo })),
           ]}
         />
       )}

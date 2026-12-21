@@ -10,6 +10,7 @@ import { AgentsPage } from './pages/Agents';
 import { NodesPage } from './pages/Nodes';
 import { SettingsPage } from './pages/Settings';
 import { PairApprovePage } from './ui/pairing';
+import { ArchivedPage, SearchPage } from './pages/Search';
 
 const rootRoute = createRootRoute({ component: Root });
 
@@ -67,6 +68,19 @@ const projectIndex = createRoute({
   },
 });
 
+export const searchRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/search',
+  validateSearch: (s: Record<string, unknown>): { q?: string; kind?: string; from?: string; to?: string } => ({
+    q: str(s.q),
+    kind: str(s.kind),
+    from: str(s.from),
+    to: str(s.to),
+  }),
+  component: SearchPage,
+});
+const archived = createRoute({ getParentRoute: () => rootRoute, path: '/archived', component: ArchivedPage });
+
 const agents = createRoute({ getParentRoute: () => rootRoute, path: '/agents', component: AgentsPage });
 export const agentRoute = createRoute({ getParentRoute: () => rootRoute, path: '/agents/$id', component: AgentsPage });
 const nodes = createRoute({ getParentRoute: () => rootRoute, path: '/nodes', component: NodesPage });
@@ -87,6 +101,8 @@ const routeTree = rootRoute.addChildren([
   agentRoute,
   nodes,
   settings,
+  searchRoute,
+  archived,
 ]);
 
 export const router = createRouter({ routeTree, defaultPreload: false });
