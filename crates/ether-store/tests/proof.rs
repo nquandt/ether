@@ -411,13 +411,16 @@ async fn a_ship_whose_answer_was_lost_does_not_block_the_next() {
             .unwrap();
         a.write(add("1", "one")).unwrap();
         bucket.lose.lock().unwrap().push(part);
-        assert!(a.ship().await.is_err(), "{part}: the lost answer");
+        // A lost segment answer is found at once (the segment is there,
+        // with these commands); a lost manifest answer fails this ship.
+        let first = a.ship().await;
+        assert_eq!(first.is_ok(), part == "/log/", "{part}");
         // Ship again, as the shipper does a second later, with and
         // without a new write between.
         a.ship().await.unwrap();
         a.write(add("2", "two")).unwrap();
         bucket.lose.lock().unwrap().push(part);
-        assert!(a.ship().await.is_err(), "{part}: the lost answer");
+        assert_eq!(a.ship().await.is_ok(), part == "/log/", "{part}");
         a.write(add("3", "three")).unwrap();
         a.ship().await.unwrap();
         assert_eq!(a.shipped_seq(), 3, "{part}");
