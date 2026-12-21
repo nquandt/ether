@@ -114,7 +114,13 @@ export interface Checkpoint {
   sha_diff_start: string;
 }
 
-export interface Tool { name: string; description: string; parameters: { [k: string]: Json } }
+/**
+ * An Ether tool for the harness. With `route`, the node's gateway tool
+ * (`ether/<route>`) answers it: each call goes up as a `model_call` on that
+ * path, with the run token bound to the connection. Without, it goes up as a
+ * durable `tool_call` that the run answers.
+ */
+export interface Tool { name: string; description: string; parameters: { [k: string]: Json }; route?: string }
 
 export interface GitBlock {
   remote: string;

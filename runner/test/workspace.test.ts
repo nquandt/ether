@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -76,4 +76,11 @@ test("git that exits before it reads its input does not end the runner", async (
   assert.match(r.out, /^git version/);
   // With no input, git's stdin is closed: nothing is written.
   assert.equal((await git(d, ["rev-parse", "--git-dir"])).code, 0);
+});
+
+test("a stage with no repository gets its work folder, empty", async () => {
+  const work = join(mkdtempSync(join(tmpdir(), "norepo-")), "work");
+  assert.equal(existsSync(work), false);
+  assert.deepEqual(await prepare(work, stage(work)), { base: null, start: null });
+  assert.equal(existsSync(work), true);
 });

@@ -291,6 +291,13 @@ pub struct Tool {
     pub name: String,
     pub description: String,
     pub parameters: Value,
+    /// The node's gateway tool that answers this tool (`ether/<route>` on
+    /// the gateway, such as `recall`): the runner sends each call as a
+    /// `model_call` on that path, which the node answers with the run token
+    /// bound to the connection. None: a durable `tool_call` that the run
+    /// answers (such as `ask_person`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -600,11 +607,20 @@ mod tests {
                 instructions: "Be brief".into(),
                 model: "echo".into(),
                 api: "openai-completions".into(),
-                tools: vec![Tool {
-                    name: "ask_person".into(),
-                    description: "Ask".into(),
-                    parameters: json!({"type": "object"}),
-                }],
+                tools: vec![
+                    Tool {
+                        name: "ask_person".into(),
+                        description: "Ask".into(),
+                        parameters: json!({"type": "object"}),
+                        route: None,
+                    },
+                    Tool {
+                        name: "recall_search".into(),
+                        description: "Search".into(),
+                        parameters: json!({"type": "object"}),
+                        route: Some("recall".into()),
+                    },
+                ],
                 session: Some(SavedSession {
                     harness: "pi".into(),
                     format: 3,

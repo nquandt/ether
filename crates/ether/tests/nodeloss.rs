@@ -428,8 +428,7 @@ async fn a_run_goes_on_after_its_node_dies_mid_turn() {
     let be: Value = resp.json().await.unwrap();
 
     // A thread of the team space with no project: the Assistant acts as the
-    // person outside the person's own space, so the run takes the runner
-    // path (not the stdio path of the Assistant's recall).
+    // person outside the person's own space (no recall tools).
     let team = a.app().deployment().await.unwrap().unwrap().team_space;
     assert_eq!(team, SPACE);
     let now = ether::app::now_ms();
@@ -466,8 +465,8 @@ async fn a_run_goes_on_after_its_node_dies_mid_turn() {
         .await
         .unwrap();
     // The queued run, as `start_run` writes it. `start_run` keeps a
-    // project-less thread in the person's own space, where the Assistant's
-    // recall keeps the run on the stdio path, so the test writes the run.
+    // project-less thread in the person's own space, so the test writes the
+    // run to have it in the team space.
     let run: Run = serde_json::from_value(json!({
         "id": "run-nodeloss", "space": SPACE, "thread": thread.id, "project": null,
         "acts_as": {"kind": "owner", "person": me.id},

@@ -1688,10 +1688,11 @@ impl Job {
         }
 
         // The harness: Pi over stdio on this node, or ether-runner in a
-        // sandbox of the node's group (see `crate::remote`). The recall tools
-        // of the Assistant are on the stdio path only for now.
+        // sandbox of the node's group (see `crate::remote`). The Assistant's
+        // recall tools work on both: through the runner, each call goes to
+        // the gateway's tool route on the runner connection.
         let recall_person = self.recall_person().await;
-        let remote = self.remote_kind(recall_person.is_some());
+        let remote = self.remote_kind();
 
         // The workspace. On the stdio path: a fresh full clone here, with
         // the saved diff on top. Through the runner: the runner clones in
@@ -1915,7 +1916,13 @@ impl Job {
                         instructions,
                         model: self.run.model.clone(),
                         api: api.into(),
-                        tools: vec![crate::remote::ask_person_tool()],
+                        tools: {
+                            let mut t = vec![crate::remote::ask_person_tool()];
+                            if recall {
+                                t.extend(crate::remote::recall_tools());
+                            }
+                            t
+                        },
                         session: crate::remote::saved_session(session),
                         answer: None,
                         restore: None,
@@ -2025,20 +2032,15 @@ impl Job {
 
     /// The sandbox group, kind and runner command for a run through the
     /// runner, or none for the stdio path: the node has no group, or its
-    /// kind does not run the runner yet (see [`runner_command`]), or the run
-    /// needs the Assistant's recall tools (not on the runner yet).
+    /// kind does not run the runner yet (see [`runner_command`]).
     #[allow(clippy::type_complexity)]
     fn remote_kind(
         &self,
-        recall: bool,
     ) -> Option<(
         Arc<dyn crate::sandbox::SandboxGroup>,
         SandboxKind,
         Vec<String>,
     )> {
-        if recall {
-            return None;
-        }
         let group = self.r.group.clone()?;
         if self.r.sandbox == SandboxKind::Aca && self.r.aca_runs.is_none() {
             return None;

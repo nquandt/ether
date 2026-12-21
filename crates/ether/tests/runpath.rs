@@ -13,6 +13,10 @@
 //!   gone.
 //! - The runner dies in the middle of a turn: the run fails with a clear
 //!   error once the node sees that the sandbox stopped.
+//! - The Assistant (a thread with no project) runs through the runner too:
+//!   its recall tools go to the node's gateway tool route on the runner
+//!   connection, acting as the run. A search finds the person's own history
+//!   and not another person's; reading another person's thread is refused.
 //!
 //! It needs Node 22.18 or newer and Git, so it runs only with
 //! `ETHER_TEST_RUNNER=1` (the `runner` CI job sets it). The waits poll the
@@ -29,7 +33,7 @@ use axum::extract::{Json, Path as UrlPath, Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use ether::harness::SandboxKind;
-use ether::types::GitCall;
+use ether::types::{AuthorKind, GatewayCall, GitCall, Thread, ThreadState};
 use ether::{GitHosts, NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -317,6 +321,8 @@ struct World {
     space: String,
     project: String,
     backend: String,
+    /// The person who claimed the node, and the person's own space.
+    ana: (String, String),
 }
 
 impl World {
@@ -395,7 +401,8 @@ async fn world() -> World {
         cookie: None,
     };
     let (code, _) = node.app().new_claim(true).await.unwrap();
-    c.ok("POST", "/claim", json!({"code": code, "name": "Ana"}))
+    let me = c
+        .ok("POST", "/claim", json!({"code": code, "name": "Ana"}))
         .await;
     let be = c
         .ok(
@@ -426,7 +433,29 @@ async fn world() -> World {
         space: String::new(),
         project: p["id"].as_str().unwrap().to_string(),
         backend: be["id"].as_str().unwrap().to_string(),
+        ana: (
+            me["id"].as_str().unwrap().to_string(),
+            me["space"].as_str().unwrap().to_string(),
+        ),
     }
+}
+
+/// A past thread with one message from `person`, written straight into
+/// `space` (no run starts for it): history for recall.
+async fn past_thread(node: &Node, space: &str, id: &str, person: &str, text: &str) {
+    let app = node.app();
+    let now = ether::app::now_ms();
+    let t: Thread = serde_json::from_value(json!({
+        "id": id, "space": space, "project": null, "repo": null, "title": text,
+        "created_by": person, "worker": "Assistant", "state": "done", "run": null,
+        "work_item": null, "pr": null, "created": now, "updated": now,
+    }))
+    .unwrap();
+    assert_eq!(t.state, ThreadState::Done);
+    app.spaces.put(space, &t).await.unwrap();
+    app.add_message(space, id, AuthorKind::Person, person, "Someone", text, None)
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -531,4 +560,150 @@ async fn a_lost_runner_fails_the_run_clearly() {
     );
     assert_eq!(w.sandboxes(), Vec::<String>::new());
     w.node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_assistant_recalls_through_the_runner_within_its_scope() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    let (ana, ana_space) = w.ana.clone();
+    // Ben joins and keeps his personal space on this node: his history is
+    // here, but not Ana's to read.
+    let (st, inv) = w.c.send("POST", "/invites", None).await;
+    assert_eq!(st, StatusCode::OK, "{inv}");
+    let mut ben = Client {
+        http: reqwest::Client::new(),
+        base: w.c.base.clone(),
+        cookie: None,
+    };
+    let b = ben
+        .ok(
+            "POST",
+            "/claim",
+            json!({"code": inv["code"], "name": "Ben"}),
+        )
+        .await;
+    let (ben_id, ben_space) = (
+        b["id"].as_str().unwrap().to_string(),
+        b["space"].as_str().unwrap().to_string(),
+    );
+    let here = w.node.app().node_id.clone();
+    let (st, v) = ben
+        .send("PUT", &format!("/me/space-nodes/{here}"), None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    w.node.sync_people().await.unwrap();
+    past_thread(
+        &w.node,
+        &ana_space,
+        "th-ana-roof",
+        &ana,
+        "The roofer quoted 12400 for slate tiles",
+    )
+    .await;
+    past_thread(
+        &w.node,
+        &ben_space,
+        "th-ben-roof",
+        &ben_id,
+        "Secret roofer budget of 9900",
+    )
+    .await;
+
+    // An Assistant thread (no project) that searches: it runs through the
+    // runner (a host node with no Pi on it has no stdio path to take) and
+    // answers with Ana's history, not Ben's.
+    let t =
+        w.c.ok(
+            "POST",
+            "/threads",
+            json!({"text": "recall roofer", "backend": w.backend}),
+        )
+        .await;
+    assert_eq!(t["thread"]["space"], ana_space.as_str());
+    assert!(t["thread"]["project"].is_null(), "{t}");
+    let path = format!(
+        "/s/{ana_space}/threads/{}",
+        t["thread"]["id"].as_str().unwrap()
+    );
+    let v =
+        w.c.wait("the recall answer", &path, |v| v["run"]["state"] == "done")
+            .await;
+    in_one_go(&v);
+    let answer = last_agent_message(&v);
+    assert!(answer.starts_with("From your history:"), "{answer}");
+    assert!(answer.contains("12400"), "{answer}");
+    assert!(!answer.contains("9900"), "{answer}");
+    // The call went to the gateway's tool route, in the run's audit.
+    let run = v["run"]["id"].as_str().unwrap().to_string();
+    let calls = w
+        .node
+        .app()
+        .spaces
+        .list::<GatewayCall>(&ana_space, Some(&run))
+        .await
+        .unwrap();
+    let recall: Vec<&GatewayCall> = calls.iter().filter(|c| c.path == "ether/recall").collect();
+    assert_eq!(recall.len(), 1, "{calls:?}");
+    assert_eq!(recall[0].status, 200);
+    assert_eq!(w.sandboxes(), Vec::<String>::new());
+
+    // Reading Ben's thread from Ana's run: refused by the node, and the
+    // refusal is the tool's error; nothing of the thread comes back.
+    let t =
+        w.c.ok(
+            "POST",
+            "/threads",
+            json!({"text": format!("read thread {ben_space} th-ben-roof"), "backend": w.backend}),
+        )
+        .await;
+    let path = format!(
+        "/s/{ana_space}/threads/{}",
+        t["thread"]["id"].as_str().unwrap()
+    );
+    let v =
+        w.c.wait("the refused read", &path, |v| v["run"]["state"] == "done")
+            .await;
+    let errors: Vec<&Value> = v["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["kind"] == "error")
+        .collect();
+    assert_eq!(errors.len(), 1, "{:#?}", v["steps"]);
+    let detail = errors[0]["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains("the node refused the call (400)")
+            && detail.contains("you can read only your own space and your projects"),
+        "{detail}"
+    );
+    let answer = last_agent_message(&v);
+    assert!(!answer.contains("9900"), "{answer}");
+    let run = v["run"]["id"].as_str().unwrap().to_string();
+    let calls = w
+        .node
+        .app()
+        .spaces
+        .list::<GatewayCall>(&ana_space, Some(&run))
+        .await
+        .unwrap();
+    let read: Vec<&GatewayCall> = calls.iter().filter(|c| c.path == "ether/thread").collect();
+    assert_eq!(read.len(), 1, "{calls:?}");
+    assert_eq!(read[0].status, 400);
+    w.node.stop().await;
+}
+
+/// The body of the thread's last message from the agent.
+fn last_agent_message(v: &Value) -> String {
+    v["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["author"] == "agent")
+        .and_then(|m| m["body"].as_str())
+        .unwrap_or_default()
+        .to_string()
 }

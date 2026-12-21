@@ -802,11 +802,34 @@ fn echo(body: &[u8]) -> Response {
             .as_array()
             .is_some_and(|c| c.iter().any(|t| t["function"]["name"] == "recall_search"))
     });
+    let read = msgs.iter().any(|m| {
+        m["tool_calls"].as_array().is_some_and(|c| {
+            c.iter()
+                .any(|t| t["function"]["name"] == "recall_read_thread")
+        })
+    });
     let stream = req["stream"].as_bool().unwrap_or(false);
     let recall_words = recall_words(&task);
+    let read_words = read_words(&task);
 
     let first_line = task.lines().next().unwrap_or("the task").trim().to_string();
-    let (tool, text): (Option<(&str, Value)>, String) = if let Some(q) = &recall_words
+    let (tool, text): (Option<(&str, Value)>, String) = if let Some((space, thread)) = &read_words
+        && !read
+    {
+        (
+            Some((
+                "recall_read_thread",
+                json!({"space": space, "thread": thread}),
+            )),
+            String::new(),
+        )
+    } else if read_words.is_some() && last["role"] == "tool" {
+        let found = tool_results
+            .last()
+            .map(|m| text_of(&m["content"]))
+            .unwrap_or_default();
+        (None, format!("From the thread:\n\n{found}"))
+    } else if let Some(q) = &recall_words
         && !recalled
     {
         (Some(("recall_search", json!({"q": q}))), String::new())
@@ -923,7 +946,9 @@ async fn ether_tool(app: &App, route: &Route, op: &str, body: &[u8]) -> Response
                     to: text("to")
                         .map(|v| crate::recall::parse_time(&v, true))
                         .transpose()?,
-                    space: text("space"),
+                    // The tool's parameter is `project` on the runner path
+                    // (the stdio path's recall.ts sends it as `space`).
+                    space: text("space").or_else(|| text("project")),
                     kinds: crate::recall::parse_kinds(&text("kind").unwrap_or_default())?,
                     limit: args["limit"].as_u64().map(|n| n as usize),
                 })
@@ -1000,6 +1025,17 @@ fn recall_words(task: &str) -> Option<String> {
     let at = task.to_ascii_lowercase().find("recall ")?;
     let words = task[at + "recall ".len()..].lines().next()?.trim();
     (!words.is_empty()).then(|| words.to_string())
+}
+
+/// The space and thread after "read thread" in a task (for Echo): "read
+/// thread sp-1 th-2" calls the recall_read_thread tool for that thread.
+fn read_words(task: &str) -> Option<(String, String)> {
+    let at = task.to_ascii_lowercase().find("read thread ")?;
+    let mut words = task[at + "read thread ".len()..]
+        .lines()
+        .next()?
+        .split_whitespace();
+    Some((words.next()?.to_string(), words.next()?.to_string()))
 }
 
 fn text_of(v: &Value) -> String {
@@ -1328,5 +1364,30 @@ mod tests {
         let text = second["choices"][0]["message"]["content"].as_str().unwrap();
         assert!(text.starts_with("From your history:"), "{text}");
         assert!(text.contains("roof 12400"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn echo_reads_a_thread_then_answers_with_it() {
+        assert_eq!(
+            read_words("Please read thread sp-1 th-2 now"),
+            Some(("sp-1".into(), "th-2".into()))
+        );
+        assert_eq!(read_words("read thread sp-1"), None);
+        let first = echo_json(call("read thread sp-1 th-2")).await;
+        let tc = &first["choices"][0]["message"]["tool_calls"][0]["function"];
+        assert_eq!(tc["name"], "recall_read_thread");
+        assert_eq!(
+            tc["arguments"],
+            json!({"space": "sp-1", "thread": "th-2"}).to_string()
+        );
+        let second = echo_json(json!({"messages": [
+            {"role": "user", "content": "read thread sp-1 th-2"},
+            {"role": "assistant", "tool_calls": [{"id": "c1", "type": "function",
+                "function": {"name": "recall_read_thread", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "no such thread"},
+        ]}))
+        .await;
+        let text = second["choices"][0]["message"]["content"].as_str().unwrap();
+        assert_eq!(text, "From the thread:\n\nno such thread");
     }
 }

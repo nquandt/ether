@@ -122,6 +122,9 @@ export async function prepare(work: string, stage: Stage, forward: string | null
     }
     return { base, start: h };
   }
+  // A run with no repository (the Assistant) still needs its work folder:
+  // the harness starts in it.
+  mkdirSync(work, { recursive: true });
   if (!(await isRepo(work))) return { base: null, start: null };
   const h = await head(work);
   if (!d) return { base: h, start: h };

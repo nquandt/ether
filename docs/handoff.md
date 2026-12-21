@@ -197,6 +197,7 @@ Status:
 | Run image as a group disk image, made by the node's identity | verified live | PR #88 (deployed node made it at start; sandbox from it ran in about 7 s) |
 | Runner connects to `/runner` | verified live (unknown token only); verified in CI | PR #88 (401 for an unknown token through the VNet); PR #78, `tests/runner.rs` |
 | Full run: sandbox, runner, Git route, push, PR, sandbox deleted | verified in CI (host group); not verified on Azure | PR #86, `a_run_through_the_runner_pushes_through_the_git_route` |
+| Assistant run (recall tools) through the runner, scoped to the run | verified in CI (host group); not verified on Azure | `the_assistant_recalls_through_the_runner_within_its_scope`, `runner/test/forward.test.ts` |
 | Stop, and a lost runner fails the run | verified in CI | PR #86, `stop_while_the_runner_waits_on_a_question`, `a_lost_runner_fails_the_run_clearly` |
 | Git route: push policy, caps, audit | verified in CI | PR #77, `crates/ether/tests/git_route.rs` |
 | Dispatch: capacity, claim rule, queued reason, idle park | verified in CI | PR #82, `dispatch.rs` and `runner.rs` unit tests |
@@ -223,7 +224,6 @@ From [deploy-azure.md, "What is not built"](deploy-azure.md#what-is-not-built), 
 - **No full run on Azure yet.** Everything up to the runner's connection is proven. The node-kill proof (milestone 2 in [design/remote-runner.md](design/remote-runner.md#11-proof-tests-milestones-and-the-preflight)) is not done.
 - **The keepalive is not proven live.** The ACA service suspends an idle sandbox. Outbound traffic does not reset the idle timer; an exec does ([research/aca-sandboxes.md](research/aca-sandboxes.md)). Since PR #92 each create sets the auto-suspend (300 s unless `aca.auto_suspend_secs`), and the run calls `keepalive` every third of it until park or stop. This is tested on the fake group only. If a long turn still fails with "the runner's sandbox stopped", report it.
 - **Sandbox isolation checks** are not done: Blob, the identity endpoint and other VNet addresses from inside a sandbox.
-- **Assistant runs** with the recall tools stay on the stdio path, so they do not run on the group.
 - **Docker inside a run** is not built.
 - **Certificate renewal** is not built. Renew by hand: `ether owner sign` again and a new `ether-node-membership` secret.
 - **Space keys** (encryption of the store in the bucket) are not built. Anyone who can read the blob container can read the data.
