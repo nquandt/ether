@@ -57,6 +57,31 @@ The owner asked for two new directions before choosing. Open [round-3/index.html
 
 The cursive marks are drawn upright with curves only and slanted in `round-3/build.cjs`, so each slant is an exact shear of the same drawing.
 
+## Round 4
+
+Owner feedback on round 3: more options; make the thread marks look more like an e; more variations of the dot to the left of the e; and marks with no letter at all. Open [round-4/index.html](round-4/index.html). It has two comparison rows: the 15 round-4 marks, then the earlier marks for reference (Relay bold and Thread bold from round 2, the dot-first and cursive marks from round 3). This round makes no picks; the owner chooses.
+
+| Mark | Group | The idea |
+| --- | --- | --- |
+| [Thread e, round](round-4/thread-e-round/) | Thread e | A round e whose terminal runs out flat along the bottom to the node |
+| [Thread e, slanted](round-4/thread-e-slant/) | Thread e | The same e slanted 10°, a little lighter |
+| [Thread e, geometric](round-4/thread-e-geo/) | Thread e | A heavy geometric e; the terminal leaves as a straight line to a larger node |
+| [Thread e, lead-in](round-4/thread-e-lead/) | Thread e | A short entry tail rises into the bar; the e ends as a line to the node |
+| [Thread e, light](round-4/thread-e-light/) | Thread e | A large, light e with a long exit line and a small node |
+| [Dot alone, bar height](round-4/dot-bar-large/) | Dot first | A large free node at bar height, then a plain e |
+| [Dot alone, baseline](round-4/dot-baseline/) | Dot first | The node rests on the baseline before the e |
+| [Dot alone, x-height](round-4/dot-xheight/) | Dot first | A small node high at the left, level with the top of the e |
+| [Dot joined, heavy](round-4/dot-joined-heavy/) | Dot first | A heavy e and a large node on a short line into the bar |
+| [Dot free, line, light](round-4/dot-line-light/) | Dot first | A small free node, a gap, then a long thin line into the bar of a light e |
+| [Handover](round-4/handover/) | No letter | Two nodes joined by one arc: work passes from one machine to the next |
+| [Field](round-4/field/) | No letter | Three waves of one medium; the middle one carries the work |
+| [Room](round-4/room/) | No letter | A space with one open corner; the node steps through it |
+| [Orbit](round-4/orbit/) | No letter | Your space at the centre, one agent on its path around it |
+| [Mesh](round-4/mesh/) | No letter | Three nodes joined in one closed loop; one leads |
+
+- **Small sizes:** Thread e, light and Dot free, line, light thin out at 16 px, so either one needs a 16 px master at 3.75 to 4 units. The other marks hold at 16 px as drawn.
+- **Possible readings:** at 16 px, Thread e, lead-in can read as "æ". Orbit is close to a ringed planet, Mesh to a warning triangle, Handover to an arch or a magnet, and Field to a water sign.
+
 ## Files in each concept folder
 
 | File | Use |
