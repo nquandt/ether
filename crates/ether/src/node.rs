@@ -86,6 +86,29 @@ impl Node {
         member: Option<Membership>,
         wall: impl Wall + Clone,
     ) -> Result<Self, Error> {
+        Self::start_hooked(dir, cfg, member, wall, None).await
+    }
+
+    /// For tests: [`Node::start`], with `hook` before each open of a space
+    /// (see [`Spaces::on_open`]), from the first lease on.
+    #[doc(hidden)]
+    pub async fn start_with_open_hook(
+        dir: &Path,
+        cfg: &NodeConfig,
+        member: Option<Membership>,
+        wall: impl Wall + Clone,
+        hook: crate::spaces::OpenHook,
+    ) -> Result<Self, Error> {
+        Self::start_hooked(dir, cfg, member, wall, Some(hook)).await
+    }
+
+    async fn start_hooked(
+        dir: &Path,
+        cfg: &NodeConfig,
+        member: Option<Membership>,
+        wall: impl Wall + Clone,
+        hook: Option<crate::spaces::OpenHook>,
+    ) -> Result<Self, Error> {
         let mut phases = Phases::new("start");
         let lock = lock_data_dir(dir)?;
         let network = match cfg.network {
@@ -153,6 +176,9 @@ impl Node {
         let bucket = crate::storage::open(dir, cfg.bucket(), &open_ctx)?;
         let referee = crate::storage::open(dir, &cfg.referee, &open_ctx)?;
         let spaces = Spaces::new(mesh.clone(), bucket, dir.join("spaces"));
+        if let Some(hook) = hook {
+            spaces.on_open(hook);
+        }
         mesh.set_caps(vec![
             CAP_REQ.to_string(),
             crate::forward::CAP_PROOF.to_string(),
@@ -1150,86 +1176,35 @@ impl Inner {
         let id = self.mesh.id().to_string();
         let mut elector = Elector::new(store, SystemClock::new(), &key, &id, ecfg);
         let first = elector.tick().await?;
-        self.spaces.set_role(&space, first).await;
-        let (spaces, mut stopped) = (self.spaces.clone(), self.stopped.clone());
-        let (retire_tx, mut retire) = mpsc::unbounded_channel::<Retire>();
+        let (retire_tx, retire) = mpsc::unbounded_channel::<Retire>();
         self.retire
             .lock()
             .expect("lock")
             .insert(space.clone(), retire_tx);
-        let (leave_tx, mut leave) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
+        let (leave_tx, leave) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
         self.leave
             .lock()
             .expect("lock")
             .insert(space.clone(), leave_tx);
-        let mut told = elector.moved_to().is_some();
-        if let Some(to) = elector.moved_to() {
-            eprintln!("{space}: {}", moved_note(to));
-        }
-        let task = tokio::spawn(async move {
-            let mut failed = false;
-            loop {
-                // A leader renews at a third of the lease; a follower reads
-                // the record each second and at the moment it can run out.
-                let mut wait = elector.next_tick();
-                if failed {
-                    wait = wait.max(after_error);
-                }
-                tokio::select! {
-                    _ = tokio::time::sleep(wait) => {
-                        let was = elector.role();
-                        failed = false;
-                        match elector.tick().await {
-                            Ok(role) => {
-                                if let (Role::Leader { epoch }, Role::Follower { .. }, Some(why)) =
-                                    (&role, &was, elector.took())
-                                {
-                                    println!("space {space}: lease taken, epoch {epoch}: {why}");
-                                }
-                                spaces.set_role(&space, role).await
-                            }
-                            Err(e) => {
-                                failed = true;
-                                eprintln!("{space}: referee error: {e}");
-                            }
-                        }
-                        if let (Some(to), false) = (elector.moved_to(), told) {
-                            eprintln!("{space}: {}", moved_note(to));
-                            told = true;
-                        }
-                    }
-                    Some((to, reply)) = retire.recv() => {
-                        // The store moved: end this lease for good. The
-                        // move has shipped everything already.
-                        let _ = reply.send(elector.retire(&to).await.map_err(|e| e.to_string()));
-                        return;
-                    }
-                    Some(done) = leave.recv() => {
-                        // This node may no longer hold the space: ship the
-                        // last writes and give the lease up, so a node that
-                        // may hold it takes it.
-                        if spaces.leads(&space) {
-                            spaces.ship_all(false).await;
-                        }
-                        spaces.forget(&space);
-                        if let Err(e) = elector.release().await {
-                            eprintln!("{space}: release failed: {e}");
-                        }
-                        let _ = done.send(());
-                        return;
-                    }
-                    _ = stopped.changed() => {
-                        // Ship the last writes before another node takes over.
-                        spaces.ship_all(false).await;
-                        if let Err(e) = elector.release().await {
-                            eprintln!("{space}: release failed: {e}");
-                        }
-                        return;
-                    }
-                }
-            }
-        });
+        let control = LeaseControl {
+            retire,
+            leave,
+            stopped: self.stopped.clone(),
+            after_error,
+        };
+        // The first turn ends when its role is in: a new leader has opened
+        // the space. The lease renews in the meantime.
+        let (joined_tx, joined) = oneshot::channel();
+        let task = tokio::spawn(run_lease(
+            elector,
+            space,
+            self.spaces.clone(),
+            first,
+            joined_tx,
+            control,
+        ));
         self.leases.lock().expect("lock").push(task);
+        let _ = joined.await;
         Ok(())
     }
 
@@ -1543,6 +1518,172 @@ impl Inner {
 
 /// A request to retire a lease: the new location, and the answer.
 type Retire = (String, oneshot::Sender<Result<(), String>>);
+
+/// What a lease turn acts on: [`Spaces`] on a node; a test puts in its own.
+pub(crate) trait LeaseHost: Send + Sync + 'static {
+    /// Takes in a new role. A new leader opens the space here: a restore
+    /// from the bucket, and file work that can take seconds on a slow disk.
+    fn set_role(&self, space: &str, role: Role) -> impl Future<Output = ()> + Send;
+    fn leads(&self, space: &str) -> bool;
+    /// Ships the last writes of the led spaces.
+    fn ship_all(&self) -> impl Future<Output = ()> + Send;
+    /// Stops serving the space here.
+    fn forget(&self, space: &str);
+}
+
+impl LeaseHost for Spaces {
+    fn set_role(&self, space: &str, role: Role) -> impl Future<Output = ()> + Send {
+        Spaces::set_role(self, space, role)
+    }
+
+    fn leads(&self, space: &str) -> bool {
+        Spaces::leads(self, space)
+    }
+
+    fn ship_all(&self) -> impl Future<Output = ()> + Send {
+        Spaces::ship_all(self, false)
+    }
+
+    fn forget(&self, space: &str) {
+        Spaces::forget(self, space)
+    }
+}
+
+/// What ends or slows the lease task of a space, besides its own turns.
+pub(crate) struct LeaseControl {
+    /// The store moved: retire the lease for good.
+    retire: mpsc::UnboundedReceiver<Retire>,
+    /// This node may no longer hold the space: release the lease.
+    leave: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
+    stopped: watch::Receiver<bool>,
+    /// After a referee error, the next turn waits at least this long, so a
+    /// turn that is due at once does not spin.
+    after_error: Duration,
+}
+
+/// Takes in `role` on a thread of the blocking pool: the open of a space
+/// is file and SQLite work that blocks its thread, and on a runtime worker
+/// it would hold up the renewals of every other lease of the node.
+fn apply_role<H: LeaseHost>(host: &Arc<H>, space: &str, role: Role) -> JoinHandle<()> {
+    let (host, space) = (host.clone(), space.to_string());
+    let rt = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || rt.block_on(host.set_role(&space, role)))
+}
+
+/// The lease task of `space`, after its first turn (`first`). A leader
+/// renews at a third of the lease and a follower reads the record each
+/// second, also while a role is still going in: the open of a space that
+/// takes longer than the lease must not cost the lease. `joined` hears when
+/// the first role is in. Roles go in one at a time, in order; a role that
+/// comes while one goes in waits, and only the latest one goes in next.
+pub(crate) async fn run_lease<S, C, H>(
+    mut elector: Elector<S, C>,
+    space: String,
+    host: Arc<H>,
+    first: Role,
+    joined: oneshot::Sender<()>,
+    mut control: LeaseControl,
+) where
+    S: ObjectStore,
+    C: ether_lease::Clock,
+    H: LeaseHost,
+{
+    let mut told = elector.moved_to().is_some();
+    if let Some(to) = elector.moved_to() {
+        eprintln!("{space}: {}", moved_note(to));
+    }
+    let mut joined = Some(joined);
+    // The role that went in last or goes in now, and the one that waits.
+    let mut applied = first.clone();
+    let mut applying = Some(apply_role(&host, &space, first));
+    let mut next: Option<Role> = None;
+    let mut failed = false;
+    loop {
+        // A leader renews at a third of the lease; a follower reads the
+        // record each second and at the moment it can run out.
+        let mut wait = elector.next_tick();
+        if failed {
+            wait = wait.max(control.after_error);
+        }
+        tokio::select! {
+            _ = async { applying.as_mut().expect("a role goes in").await }, if applying.is_some() => {
+                applying = None;
+                if let Some(tx) = joined.take() {
+                    let _ = tx.send(());
+                }
+                if let Some(role) = next.take() {
+                    applied = role.clone();
+                    applying = Some(apply_role(&host, &space, role));
+                }
+            }
+            _ = tokio::time::sleep(wait) => {
+                let was = elector.role();
+                failed = false;
+                match elector.tick().await {
+                    Ok(role) => {
+                        if let (Role::Leader { epoch }, Role::Follower { .. }, Some(why)) =
+                            (&role, &was, elector.took())
+                        {
+                            println!("space {space}: lease taken, epoch {epoch}: {why}");
+                        }
+                        if applying.is_some() {
+                            next = (role != applied).then_some(role);
+                        } else if role != applied || matches!(role, Role::Leader { .. }) {
+                            // A leader's role goes in again at each renewal:
+                            // a space that a failed restore or a fenced ship
+                            // dropped opens again.
+                            applied = role.clone();
+                            applying = Some(apply_role(&host, &space, role));
+                        }
+                    }
+                    Err(e) => {
+                        failed = true;
+                        eprintln!("{space}: referee error: {e}");
+                    }
+                }
+                if let (Some(to), false) = (elector.moved_to(), told) {
+                    eprintln!("{space}: {}", moved_note(to));
+                    told = true;
+                }
+            }
+            Some((to, reply)) = control.retire.recv() => {
+                // The store moved: end this lease for good. The move has
+                // shipped everything already.
+                if let Some(h) = applying.take() {
+                    let _ = h.await;
+                }
+                let _ = reply.send(elector.retire(&to).await.map_err(|e| e.to_string()));
+                return;
+            }
+            Some(done) = control.leave.recv() => {
+                // This node may no longer hold the space: ship the last
+                // writes and give the lease up, so a node that may hold it
+                // takes it. An open that is under way ends first, so it does
+                // not serve the space again after this.
+                if let Some(h) = applying.take() {
+                    let _ = h.await;
+                }
+                if host.leads(&space) {
+                    host.ship_all().await;
+                }
+                host.forget(&space);
+                if let Err(e) = elector.release().await {
+                    eprintln!("{space}: release failed: {e}");
+                }
+                let _ = done.send(());
+                return;
+            }
+            _ = control.stopped.changed() => {
+                // Ship the last writes before another node takes over.
+                host.ship_all().await;
+                if let Err(e) = elector.release().await {
+                    eprintln!("{space}: release failed: {e}");
+                }
+                return;
+            }
+        }
+    }
+}
 
 fn moved_note(to: &str) -> String {
     format!(
@@ -1864,6 +2005,148 @@ mod tests {
         }
         // Measured: 12.33 s to 13.0 s with the default 10 s lease.
         assert!(slowest > fastest, "{fastest:?} to {slowest:?}");
+    }
+
+    /// A referee in memory that tells each write (each renewal).
+    #[derive(Clone)]
+    struct Counted {
+        inner: MemStore,
+        puts: Arc<watch::Sender<u64>>,
+    }
+
+    impl ObjectStore for Counted {
+        async fn get(
+            &self,
+            key: &str,
+        ) -> Result<Option<(Vec<u8>, ether_lease::Version)>, ether_lease::StoreError> {
+            self.inner.get(key).await
+        }
+
+        async fn put(
+            &self,
+            key: &str,
+            data: &[u8],
+            cond: Cond,
+        ) -> Result<ether_lease::Version, ether_lease::StoreError> {
+            let v = self.inner.put(key, data, cond).await?;
+            self.puts.send_modify(|n| *n += 1);
+            Ok(v)
+        }
+
+        async fn list(&self, prefix: &str) -> Result<Vec<String>, ether_lease::StoreError> {
+            self.inner.list(prefix).await
+        }
+    }
+
+    /// A host whose first open of a space blocks its thread until the test
+    /// lets it go, as a restore on a slow disk does.
+    struct StuckOpen {
+        release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        roles: Mutex<Vec<Role>>,
+    }
+
+    impl LeaseHost for StuckOpen {
+        async fn set_role(&self, _space: &str, role: Role) {
+            if matches!(role, Role::Leader { .. }) {
+                let stuck = self.release.lock().unwrap().take();
+                if let Some(rx) = stuck {
+                    let _ = rx.recv();
+                }
+            }
+            self.roles.lock().unwrap().push(role);
+        }
+
+        fn leads(&self, _space: &str) -> bool {
+            false
+        }
+
+        async fn ship_all(&self) {}
+
+        fn forget(&self, _space: &str) {}
+    }
+
+    /// The open of a space that takes longer than the lease does not cost
+    /// the lease: while the open blocks its thread, the leader goes on
+    /// renewing, and the first turn ends once the open is done. Before,
+    /// the lease task waited for the open inside its turn, so an open
+    /// longer than the lease (13 to 22 s on a slow CI runner, with the
+    /// 10 s default) lost the lead, and the write that waited for its ship
+    /// failed with "this node lost the lead".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_open_longer_than_the_lease_keeps_the_lease() {
+        let ecfg = ElectorConfig {
+            ttl: Duration::from_secs(3),
+            grace: Duration::from_millis(600),
+        };
+        let referee = Counted {
+            inner: MemStore::new(),
+            puts: Arc::new(watch::Sender::new(0)),
+        };
+        let mut puts = referee.puts.subscribe();
+        let key = "spaces/s/lease";
+        let mut elector = Elector::new(referee.clone(), SystemClock::new(), key, "a", ecfg.clone());
+        let first = elector.tick().await.unwrap();
+        assert_eq!(first, Role::Leader { epoch: 1 });
+
+        let (release, stuck) = std::sync::mpsc::channel();
+        let host = Arc::new(StuckOpen {
+            release: Mutex::new(Some(stuck)),
+            roles: Mutex::new(Vec::new()),
+        });
+        let (_retire_tx, retire) = mpsc::unbounded_channel();
+        let (_leave_tx, leave) = mpsc::unbounded_channel();
+        let (stop, stopped) = watch::channel(false);
+        let control = LeaseControl {
+            retire,
+            leave,
+            stopped,
+            after_error: ecfg.ttl / 10,
+        };
+        let (joined_tx, mut joined) = oneshot::channel();
+        let task = tokio::spawn(run_lease(
+            elector,
+            "s".to_string(),
+            host.clone(),
+            first,
+            joined_tx,
+            control,
+        ));
+
+        // Four renewals after the first write: the open has blocked for
+        // longer than the lease by then. The bound only ends a failed run.
+        // (The guard of `wait_for` is dropped at once: it would hold up the
+        // next renewal.)
+        let renewed = tokio::time::timeout(ecfg.ttl * 4, puts.wait_for(|n| *n >= 5))
+            .await
+            .is_ok_and(|r| r.is_ok());
+        assert!(
+            renewed,
+            "the lease did not renew while the open was under way"
+        );
+        assert!(
+            matches!(joined.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
+            "the first turn ends only when the open is done"
+        );
+        let (raw, _) = referee.get(key).await.unwrap().unwrap();
+        let record: LeaseRecord = serde_json::from_slice(&raw).unwrap();
+        assert_eq!((record.holder.as_str(), record.epoch), ("a", 1));
+        assert!(record.beat >= 4, "{record:?}");
+
+        release.send(()).unwrap();
+        joined.await.unwrap();
+        assert!(
+            host.roles
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|r| *r == Role::Leader { epoch: 1 }),
+            "the lease was never lost"
+        );
+        stop.send(true).unwrap();
+        task.await.unwrap();
+        let (raw, _) = referee.get(key).await.unwrap().unwrap();
+        let record: LeaseRecord = serde_json::from_slice(&raw).unwrap();
+        assert!(record.released && record.epoch == 1, "{record:?}");
     }
 
     #[test]

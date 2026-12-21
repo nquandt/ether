@@ -102,7 +102,13 @@ pub struct Spaces {
     observer: std::sync::OnceLock<Observer>,
     /// The leaders that [`Spaces::observe`] read, and when.
     observed: Mutex<HashMap<String, (String, Instant)>>,
+    /// Runs before each open of a space (tests: a slow disk).
+    open_hook: std::sync::OnceLock<OpenHook>,
 }
+
+/// Runs before each open of a space, on the thread of the open, with the
+/// space's name: see [`Spaces::on_open`].
+pub type OpenHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Reads the leader of a space from its lease record: see
 /// [`Spaces::on_observe`].
@@ -145,7 +151,15 @@ impl Spaces {
             personal: Mutex::new(HashMap::new()),
             observer: std::sync::OnceLock::new(),
             observed: Mutex::new(HashMap::new()),
+            open_hook: std::sync::OnceLock::new(),
         })
+    }
+
+    /// For tests: `f` runs before each open of a space, on the thread of
+    /// the open, so a test can make an open as slow as a slow disk does.
+    #[doc(hidden)]
+    pub fn on_open(&self, f: OpenHook) {
+        let _ = self.open_hook.set(f);
     }
 
     /// The node gives the reader of lease records.
@@ -398,6 +412,9 @@ impl Spaces {
                 if !same {
                     let path = self.local_path(space);
                     let start = Instant::now();
+                    if let Some(hook) = self.open_hook.get() {
+                        hook(space);
+                    }
                     match Store::open(self.bucket(), space, *epoch, &path).await {
                         Ok(store) => {
                             println!(
