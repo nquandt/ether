@@ -50,6 +50,7 @@ export function UpdatesSection() {
               </>
             )}
           </span>
+          {n.restart_settings && <span className="d">{n.restart_settings}</span>}
         </div>
       ))}
       {owner && newest && (

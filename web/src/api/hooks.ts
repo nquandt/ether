@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, call } from './client';
-import { guarded, useReach } from '../lib/reach';
+import { guarded, useReach, useUpdating } from '../lib/reach';
 import type { InboxItem, Thread } from './client';
 
 export const keys = {
@@ -33,11 +33,13 @@ export const keys = {
 
 export function useMe() {
   const live = useReach() === 'live';
+  const updating = useUpdating() !== null;
   return useQuery({
     queryKey: keys.me,
     queryFn: () => call(api.GET('/me')),
-    // While no node answers, check again every 30 s.
-    refetchInterval: live ? false : 30_000,
+    // While no node answers, check again every 30 s; every 2 s while the
+    // node restarts for an update, so the app is back with it.
+    refetchInterval: live ? false : updating ? 2_000 : 30_000,
   });
 }
 

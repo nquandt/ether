@@ -12,7 +12,9 @@ import {
   reachCaches,
   ReachStore,
   signedOutBy,
+  UPDATE_GRACE_MS,
   WritesOffError,
+  type Clock,
 } from './reach';
 
 describe('nextReach', () => {
@@ -160,6 +162,108 @@ describe('the copy', () => {
     // A sign-in that ran out is not "offline": it has its own banner.
     expect(banner('reauth', at, now)).toBeNull();
     expect(banner('no-node', undefined, now)?.text).toBe('No node is on: you see the copy this browser kept. Changes are off; new messages wait here.');
+  });
+});
+
+/** A clock that moves only when the test moves it. */
+function fakeClock(start = 1_000_000): Clock & { advance: (ms: number) => void } {
+  let t = start;
+  let timers: { at: number; fn: () => void }[] = [];
+  return {
+    now: () => t,
+    later: (fn, ms) => {
+      const timer = { at: t + ms, fn };
+      timers.push(timer);
+      return () => {
+        timers = timers.filter((x) => x !== timer);
+      };
+    },
+    advance: (ms) => {
+      t += ms;
+      const due = timers.filter((x) => x.at <= t);
+      timers = timers.filter((x) => x.at > t);
+      for (const x of due) x.fn();
+    },
+  };
+}
+
+describe('a restart for an update', () => {
+  it('shows the update, not offline, while the node is away', () => {
+    const clock = fakeClock();
+    const s = new ReachStore('live', clock);
+    s.restarting('0.2.0');
+    expect(s.updatingTo()).toBe('0.2.0');
+    // Before the node goes, and while it is away.
+    const updating = { lead: 'Updating to 0.2.0,', text: 'back in a few seconds. Changes wait until then.' };
+    expect(banner('live', undefined, clock.now(), s.updatingTo())).toEqual(updating);
+    s.send({ type: 'failed' });
+    expect(banner(s.get(), undefined, clock.now(), s.updatingTo())).toEqual(updating);
+    // A device that is offline itself says so.
+    expect(banner('no-connection', undefined, clock.now(), s.updatingTo())?.lead).toBe('No connection.');
+  });
+
+  it('loads the new web app once the node answers again', () => {
+    const clock = fakeClock();
+    const s = new ReachStore('live', clock);
+    let loaded = 0;
+    s.onUpdated = () => loaded++;
+    s.restarting('0.2.0');
+    s.send({ type: 'failed' });
+    clock.advance(4_000);
+    expect(loaded).toBe(0);
+    s.send({ type: 'answer' });
+    expect(s.get()).toBe('live');
+    expect(s.updatingTo()).toBeNull();
+    expect(loaded).toBe(1);
+    // Later answers and stream opens do not load it again.
+    s.back();
+    s.send({ type: 'failed' });
+    s.send({ type: 'answer' });
+    expect(loaded).toBe(1);
+  });
+
+  it('is over when the event stream opens again, with no failed call', () => {
+    const s = new ReachStore('live', fakeClock());
+    let loaded = 0;
+    s.onUpdated = () => loaded++;
+    s.restarting('0.2.0');
+    s.back();
+    expect(s.updatingTo()).toBeNull();
+    expect(loaded).toBe(1);
+  });
+
+  it('shows the normal offline state when the node is not back within 2 minutes', () => {
+    const clock = fakeClock();
+    const s = new ReachStore('live', clock);
+    let changes = 0;
+    s.subscribe(() => changes++);
+    let loaded = 0;
+    s.onUpdated = () => loaded++;
+    s.restarting('0.2.0');
+    s.send({ type: 'failed' });
+    clock.advance(UPDATE_GRACE_MS - 1);
+    expect(s.updatingTo()).toBe('0.2.0');
+    const before = changes;
+    clock.advance(1);
+    // The timer tells the screen, so the banner changes with no other event.
+    expect(changes).toBe(before + 1);
+    expect(s.updatingTo()).toBeNull();
+    expect(banner(s.get(), undefined, clock.now(), s.updatingTo())?.lead).toBe('Ether is paused.');
+    // A node that comes back later is a normal answer.
+    s.send({ type: 'answer' });
+    expect(loaded).toBe(0);
+  });
+
+  it('a second notice starts the wait again', () => {
+    const clock = fakeClock();
+    const s = new ReachStore('no-node', clock);
+    s.restarting('0.2.0');
+    clock.advance(UPDATE_GRACE_MS - 10);
+    s.restarting('0.2.1');
+    clock.advance(10);
+    expect(s.updatingTo()).toBe('0.2.1');
+    clock.advance(UPDATE_GRACE_MS);
+    expect(s.updatingTo()).toBeNull();
   });
 });
 

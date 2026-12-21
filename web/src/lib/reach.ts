@@ -68,8 +68,20 @@ export function copyLabel(at: number, now: number): string {
   return sameDay ? time : `${a.getDate()} ${months[a.getMonth()]}, ${time}`;
 }
 
-/** The banner of the read-only copy, or null while a node answers. */
-export function banner(r: Reach, copyAt: number | undefined, now: number): { lead: string; text: string } | null {
+/**
+ * The banner of the read-only copy, or null while a node answers.
+ * `updating`: the version that the node said it restarts into (see
+ * {@link ReachStore.updatingTo}); the node is away on purpose, not paused.
+ */
+export function banner(
+  r: Reach,
+  copyAt: number | undefined,
+  now: number,
+  updating: string | null = null,
+): { lead: string; text: string } | null {
+  if (updating && r !== 'no-connection' && r !== 'reauth') {
+    return { lead: `Updating to ${updating},`, text: 'back in a few seconds. Changes wait until then.' };
+  }
   // A sign-in that ran out has its own banner (pwa/Prompts.tsx).
   if (r === 'live' || r === 'reauth') return null;
   const copy = copyAt ? `you see the copy from ${copyLabel(copyAt, now)}` : 'you see the copy this browser kept';
@@ -78,14 +90,39 @@ export function banner(r: Reach, copyAt: number | undefined, now: number): { lea
     : { lead: 'No connection.', text: `This device is offline: ${copy}. Changes are off; new messages wait here.` };
 }
 
+/** How long the app waits for a node that restarts for an update, before it shows the normal offline state. */
+export const UPDATE_GRACE_MS = 120_000;
+
+/** The time, and a timer; tests pass their own. */
+export type Clock = {
+  now: () => number;
+  /** Runs `fn` after `ms`; returns the cancel. */
+  later: (fn: () => void, ms: number) => () => void;
+};
+
+const realClock: Clock = {
+  now: () => Date.now(),
+  later: (fn, ms) => {
+    const t = setTimeout(fn, ms);
+    return () => clearTimeout(t);
+  },
+};
+
 /** A small store of the reach, fed by the query and mutation caches. */
 export class ReachStore {
   private r: Reach;
   private subs = new Set<() => void>();
+  private updating: { version: string; until: number } | null = null;
+  private cancel: () => void = () => {};
   /** Called when a node answers again after no answer. */
   onLive: () => void = () => {};
+  /** Called when the node is back after a restart for an update: load the new web app. */
+  onUpdated: () => void = () => {};
 
-  constructor(initial: Reach) {
+  constructor(
+    initial: Reach,
+    private clock: Clock = realClock,
+  ) {
     this.r = initial;
   }
 
@@ -98,9 +135,48 @@ export class ReachStore {
     if (n === this.r) return;
     const wasLive = this.r === 'live';
     this.r = n;
-    for (const s of this.subs) s();
+    if (n === 'live' && !wasLive) this.back();
+    this.notify();
     // A node answers again: fetch everything on the screen.
     if (n === 'live' && !wasLive) this.onLive();
+  }
+
+  /**
+   * The node said that it restarts into `version` (the `restart` event of
+   * the event stream). Until it is back, and for at most
+   * {@link UPDATE_GRACE_MS}, the app shows an update, not a failure.
+   */
+  restarting(version: string): void {
+    this.cancel();
+    this.updating = { version, until: this.clock.now() + UPDATE_GRACE_MS };
+    // At the end of the wait the banner turns into the offline one.
+    this.cancel = this.clock.later(() => {
+      this.updating = null;
+      this.notify();
+    }, UPDATE_GRACE_MS);
+    this.notify();
+  }
+
+  /**
+   * The node is back (an answer after none, or the event stream opened
+   * again): the update is over. Nothing happens when no update was told.
+   */
+  back(): void {
+    if (!this.updating) return;
+    this.cancel();
+    this.updating = null;
+    this.notify();
+    this.onUpdated();
+  }
+
+  /** The version that the node restarts into, while the app waits for it. */
+  updatingTo(): string | null {
+    const u = this.updating;
+    return u && this.clock.now() < u.until ? u.version : null;
+  }
+
+  private notify(): void {
+    for (const s of this.subs) s();
   }
 
   subscribe = (cb: () => void): (() => void) => {
@@ -116,6 +192,11 @@ export const reach = new ReachStore(
 
 export function useReach(): Reach {
   return useSyncExternalStore(reach.subscribe, () => reach.get());
+}
+
+/** The version that the node restarts into, while the app waits for it. */
+export function useUpdating(): string | null {
+  return useSyncExternalStore(reach.subscribe, () => reach.updatingTo());
 }
 
 /**
