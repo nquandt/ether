@@ -99,13 +99,13 @@ export function ProjectPage() {
   return (
     <div className="f-col">
       <div className="f-head">
-        <b>{p.name}</b>
-        <span className="st mono" style={{ fontSize: 12 }}>
+        <b title={p.name}>{p.name}</b>
+        <span className="st mono hd-opt" style={{ fontSize: 12 }}>
           {p.repo}
         </span>
         {tabs}
         <span className="grow" />
-        <span className="st">acts as {actsAsName(p, agents.data, people.data)}</span>
+        <span className="st hd-opt">acts as {actsAsName(p, agents.data, people.data)}</span>
       </div>
       <div style={{ flex: 1, minHeight: 0, display: 'flex', position: 'relative' }}>{body}</div>
     </div>

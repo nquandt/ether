@@ -67,6 +67,13 @@ body {
 .o .f-proj:hover {
   color: var(--foreground);
 }
+/* A long project name ends in an ellipsis on one line. */
+.o .f-proj .n {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .o .f-row:hover {
   background: var(--accent);
 }
@@ -1300,7 +1307,8 @@ body {
 }
 .o .f-head > .f-seg,
 .o .f-head > .f-utabs,
-.o .f-head > .hd-wide {
+.o .f-head > .hd-wide,
+.o .f-head > .hd-opt {
   flex: none;
 }
 .o .f-head .hd-wide {
@@ -1316,6 +1324,13 @@ body {
 .o.f-desk .f-col,
 .o.f-desk .f-list {
   container-type: inline-size;
+}
+/* A side fact (the project's repo, who it acts as) is left out, not cut to
+   a letter, when the header has no room for it. */
+@container (max-width: 820px) {
+  .o .f-head .hd-opt {
+    display: none;
+  }
 }
 @container (max-width: 720px) {
   .o .f-head .hd-label {

@@ -82,7 +82,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
         <p className="f-label">Projects</p>
         <Link to="/space" className={'f-proj' + on(path === '/space')}>
           <span className="l">{letter(me.person.name)}</span>
-          {spaceName(me.person.name)}
+          <span className="n">{spaceName(me.person.name)}</span>
         </Link>
         {(projects.data ?? []).map((p) => (
           <Link
@@ -91,9 +91,10 @@ export function DesktopShell({ children }: { children: ReactNode }) {
             params={{ id: p.id, tab: 'work' }}
             search={{}}
             className={'f-proj' + on(inProject(p.id))}
+            title={p.name}
           >
             <span className="l">{letter(p.name)}</span>
-            {p.name}
+            <span className="n">{p.name}</span>
           </Link>
         ))}
         <span style={{ flex: 1 }} />
