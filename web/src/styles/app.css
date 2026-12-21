@@ -488,6 +488,16 @@ body {
   padding-left: 22px;
   margin-top: 6px;
 }
+/* ether.css takes the bullets off every list; a message list has them. */
+.o .md ul {
+  list-style: disc;
+}
+.o .md ul ul {
+  list-style: circle;
+}
+.o .md ol {
+  list-style: decimal;
+}
 .o .md > ul,
 .o .md > ol {
   margin-top: 10px;
