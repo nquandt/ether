@@ -1,6 +1,6 @@
 # Decisions and open questions
 
-This file lists the owner's decisions up to 2026-12-20. The architecture page gives the detail and the reasons. "Draft" means a proposal that the owner has not decided yet.
+This file lists the owner's decisions up to 2026-12-21. The architecture page gives the detail and the reasons. "Draft" means a proposal that the owner has not decided yet.
 
 ## Product
 
@@ -432,6 +432,14 @@ Before this, the gateway sent a POST for any path after the run token to the pro
 - **An audit record per call** (kind `gwcall`, parent the run, in the run's space): the call's number in the run, the backend kind, the path, the request size, the status and the time to the answer's headers. Never a header or a body. `GET /s/{space}/runs/{id}/gateway` gives the count and the last 500; no web view yet.
 - **A token bound to its sandbox, where the address tells.** Docker Engine on Linux: the node listens on the bridge, the runner reads the container's address after the start and before the first prompt, and the gateway then takes the token only from that address (the peer address of the connection). Host processes and other containers are refused. Docker Desktop (Windows, macOS) sends the calls of every container from one address of its own, and rootless Docker from its network helper, so the gateway cannot tell containers apart: the token stays unbound there. Microsandbox: not bound (its calls come over the host's loopback); after V1, vsock. If the address is not found, the run goes on unbound and the node logs it.
 - **After V1** (see [roadmap.md](roadmap.md#after-v1)): a channel per sandbox (vsock for microsandbox, a Unix socket for Docker on Linux) with a sandbox network allowlist; the port stays as the fallback for Docker Desktop.
+
+## Logo: Round 2 Thread ball as the e of ether; name stays Ether (2026-12-21)
+
+- **The name stays Ether.** The "aether" spelling was explored in rounds 5 to 9 and dropped. Owner: "i think the e from that ae we liked and go with ether."
+- **The mark is Round 2's Thread ball, without its node:** one line that loops once, like a hand-written e, and runs out along the baseline. Owner, on the round-10b page: "I think number 4 is what we should go with."
+- **The wordmark is "ether" in lowercase, with the mark as the first e only.** The other letters, the second e included, are plain and match the mark's weight. Owner: "only the first letter in ether i want to be the "logo e"".
+- No node or dot anywhere. The mark holds at 16 px as drawn, so there is no 16 px master.
+- The kit is in `design/logo-2026-12-20/final/`: the mark (light, dark, one color), the favicon, the app icon (rounded and maskable), and the wordmark.
 
 ## UI v1 (locked 2026-12-19)
 

@@ -1,6 +1,6 @@
 # Logo concepts (2026-12-20)
 
-**Decision (round 10):** the name stays Ether; there is no "aether" rename. The mark is the thread e: the e of the thread æ (round 8, entry 3, and round 9), used as the icon and as the first glyph of "ether". Round 10 has the variations to choose the final one from.
+**Decision (2026-12-21):** the name stays Ether. The logo is Round 2's **Thread ball** e, without its node: one line that loops once, like a hand-written e. It is the icon, and it is the first e of the wordmark "ether"; the other letters are plain, in the same weight. Owner: "I think number 4 is what we should go with" (round 10b, #4). The brand kit is in [final/](final/), with a page at [final/index.html](final/index.html). See also `docs/decisions.md`.
 
 Five concepts for the Ether logo. The owner picks one. Nothing here changes the app yet: `web/public` keeps its current icons and manifest until then.
 
@@ -247,6 +247,20 @@ Owner request: show "ether" with the thread-type e of the first rounds, with onl
 | 4 | [Thread e, round](round-10b/r4-thread-e-round/), [slanted](round-10b/r4-thread-e-slant/), [geometric](round-10b/r4-thread-e-geo/), [lead-in](round-10b/r4-thread-e-lead/), [light](round-10b/r4-thread-e-light/) |
 
 The round-3 dot-first marks are left out: without their node they are a lead-in e, which round 4's Thread e, lead-in already covers.
+
+## Final
+
+The brand kit for the chosen mark, in [final/](final/). `final/build.cjs` writes it.
+
+| File | Use |
+| --- | --- |
+| `mark.svg`, `mark-dark.svg`, `mark-mono.svg` | The mark on the 32 grid; mono uses `currentColor` |
+| `favicon.svg` | The mark, switching ink with `prefers-color-scheme` |
+| `app-icon.svg` | The rounded app tile (dark) |
+| `app-icon-maskable.svg` | Full-bleed square for maskable PWA icons and apple-touch-icon; the mark stays inside the safe zone |
+| `wordmark.svg`, `wordmark-dark.svg`, `wordmark-mono.svg` | "ether" with the mark as the first e |
+
+The mark holds at 16 px as drawn, so there is no 16 px master.
 
 ## Files in each concept folder
 
