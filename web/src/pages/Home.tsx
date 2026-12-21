@@ -164,7 +164,7 @@ function Checklist({ done }: { done: Done }) {
     },
     {
       id: 'git',
-      title: 'Connect GitHub',
+      title: 'Connect GitHub or Azure DevOps',
       sub: team ? 'So agents can read repos and open pull requests.' : 'So Ether can read your repos and open PRs as you.',
       ok: done.has_git,
       doneSub: conn
