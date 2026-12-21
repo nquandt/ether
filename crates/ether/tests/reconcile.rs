@@ -223,6 +223,8 @@ impl World {
             msb_home: None,
             gateway_limits: Default::default(),
             bind_docker_source: false,
+            git_limits: Default::default(),
+            git_mirror: None,
         };
         let w = World {
             _tmp: tmp,
