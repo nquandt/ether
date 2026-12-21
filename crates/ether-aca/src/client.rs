@@ -7,8 +7,9 @@ use reqwest::Method;
 use crate::error::AcaError;
 use crate::group::{GroupId, sandbox_segment};
 use crate::model::{
-    Command, CreateDiskImage, CreateSandbox, DiskImage, EgressAnswer, EgressPolicy, ExecResult,
-    LifecyclePolicy, PolicyWarning, Sandbox, SandboxPage, SandboxState, ShellCommand, WriteAnswer,
+    Command, CreateDiskImage, CreateSandbox, DiskImage, DiskImagePage, EgressAnswer, EgressPolicy,
+    ExecResult, LifecyclePolicy, PolicyWarning, Sandbox, SandboxPage, SandboxState, ShellCommand,
+    WriteAnswer,
 };
 use crate::{API_VERSION, AcaError as E};
 
@@ -471,6 +472,28 @@ impl AcaClient {
             .send(what, Method::GET, &path, &[], Body::None, true)
             .await?;
         decode(what, &body)
+    }
+
+    /// The disk images of the group, over all pages.
+    pub async fn list_disk_images(&self) -> Result<Vec<DiskImage>, AcaError> {
+        let what = "list disk images";
+        let mut out = Vec::new();
+        let mut url = self.url("/diskimages", &[]);
+        for _ in 0..1000 {
+            let body = self
+                .send_url(what, Method::GET, &url, Body::None, true)
+                .await?;
+            let page: DiskImagePage = decode(what, &body)?;
+            out.extend(page.value);
+            match page.next_link.filter(|l| !l.is_empty()) {
+                None => return Ok(out),
+                Some(next) => url = self.next_url(what, &next)?,
+            }
+        }
+        Err(E::Decode {
+            what: what.into(),
+            reason: "more than 1000 pages".into(),
+        })
     }
 
     // ------------------------------------------------------------ transport

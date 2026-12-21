@@ -67,6 +67,8 @@ struct Fake {
     /// the same sandbox, which then completes.
     locked_delete: Mutex<bool>,
     bodies: Mutex<Vec<(String, Value)>>,
+    /// The group's disk images: ID, name, and the reads left until ready.
+    disks: Mutex<Vec<(String, String, u32)>>,
 }
 
 impl Fake {
@@ -193,6 +195,40 @@ async fn handle(State(f): State<Arc<Fake>>, method: Method, uri: Uri, body: Byte
             }
             let b = f.boxes.lock().unwrap()[&id].clone();
             answer(201, Fake::view(&id, &b))
+        }
+        ("GET", ["diskimages"]) => {
+            let value: Vec<Value> = f
+                .disks
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(id, name, left)| {
+                    json!({"id": id, "name": name,
+                           "status": {"state": if *left == 0 { "Ready" } else { "Building" }}})
+                })
+                .collect();
+            answer(200, json!({"value": value}))
+        }
+        ("POST", ["diskimages"]) => {
+            let id = format!("img-{}", f.next());
+            let name = json_body["name"].as_str().unwrap_or_default().to_string();
+            f.disks.lock().unwrap().push((id.clone(), name.clone(), 2));
+            answer(
+                201,
+                json!({"id": id, "name": name, "status": {"state": "Building"}}),
+            )
+        }
+        ("GET", ["diskimages", id]) => {
+            let mut disks = f.disks.lock().unwrap();
+            let Some(d) = disks.iter_mut().find(|d| d.0 == *id) else {
+                return error(404, "NotFound");
+            };
+            d.2 = d.2.saturating_sub(1);
+            let state = if d.2 == 0 { "Ready" } else { "Building" };
+            answer(
+                200,
+                json!({"id": d.0, "name": d.1, "status": {"state": state}}),
+            )
         }
         ("GET", ["sandboxes"]) => {
             let want: Vec<(String, String)> = query
@@ -416,9 +452,10 @@ async fn rate_limits_and_quotas_map_to_the_trait() {
     assert!(g.list(&mine()).await.unwrap().is_empty());
     // An image in no form the group knows is refused before any call.
     let mut s = spec("run_img");
-    s.image = "ghcr.io/x/y:1".into();
+    s.image = "ghcr.io/x/y@sha256:short".into();
     assert!(g.create(&s).await.is_err());
     assert_eq!(f.calls("POST sandboxes"), 2);
+    assert_eq!(f.calls("GET diskimages"), 0);
 }
 
 #[tokio::test]
@@ -508,9 +545,22 @@ async fn set_egress_and_stage_file_send_what_the_service_reads() {
         json!({"host": "10.0.0.4", "scheme": "http"})
     );
     assert_eq!(body["rules"][0]["action"]["type"], "Transform");
-    // A port the platform cannot match is refused before any call.
+    // Another port is a TCP transport rule to the address.
+    g.set_egress(&sb, &EgressPolicy::only(Route::http("10.0.0.4", 4748)))
+        .await
+        .unwrap();
+    let bodies = f.bodies.lock().unwrap().clone();
+    let (_, body) = bodies
+        .iter()
+        .rfind(|(r, _)| r.ends_with("/egresspolicy"))
+        .unwrap();
+    assert_eq!(
+        body["transportRules"]["rules"][0],
+        json!({"action": "Allow", "protocol": "Tcp", "destination": "10.0.0.4/32", "port": 4748})
+    );
+    // A host name on another port cannot be one, and is refused before any call.
     let e = g
-        .set_egress(&sb, &EgressPolicy::only(Route::http("10.0.0.4", 4748)))
+        .set_egress(&sb, &EgressPolicy::only(Route::http("node.internal", 4748)))
         .await
         .unwrap_err();
     assert!(matches!(e, GroupError::Unsupported(_)), "{e:?}");
@@ -543,4 +593,39 @@ async fn the_driver_passes_the_conformance_suite_on_the_fake() {
     assert!(r.passed.contains(&"create is idempotent and running"));
     assert!(r.passed.contains(&"stop and resume"));
     assert!(r.passed.contains(&"stage_file"));
+}
+
+#[tokio::test]
+async fn an_oci_image_becomes_one_disk_image_of_the_group() {
+    let (fake, g) = start().await;
+    let oci = format!("ghcr.io/o/ether-sandbox@sha256:{}", "ab".repeat(32));
+    let mut a = spec("run-a");
+    a.image = oci.clone();
+    g.create(&a).await.unwrap();
+    // Made once, read until ready, then used by its ID.
+    assert_eq!(fake.calls("POST diskimages"), 1);
+    let disks = fake.disks.lock().unwrap().clone();
+    assert_eq!(disks.len(), 1);
+    assert_eq!(disks[0].1, "ether-sandbox-abababababab");
+    let created = fake
+        .bodies
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(r, _)| r == "POST sandboxes")
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(created["sourcesRef"]["diskImage"]["id"], disks[0].0);
+    // A second run finds it by its name.
+    let mut b = spec("run-b");
+    b.image = oci;
+    g.create(&b).await.unwrap();
+    assert_eq!(fake.calls("POST diskimages"), 1);
+    // A disk image that the service deleted is made again.
+    fake.disks.lock().unwrap().clear();
+    let mut c = spec("run-c");
+    c.image = format!("ghcr.io/o/ether-sandbox@sha256:{}", "ab".repeat(32));
+    g.create(&c).await.unwrap();
+    assert_eq!(fake.calls("POST diskimages"), 2);
 }

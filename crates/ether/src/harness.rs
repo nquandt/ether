@@ -412,13 +412,24 @@ fn work_dir_of(spec: &Spec) -> String {
     }
 }
 
-/// Why a run does not start on the ACA kind, so a node of that kind has 0
-/// slots. The run path drives `ether-runner` through a sandbox group (see
-/// `crate::remote`), but on the ACA group the node does not know yet the
-/// sandbox image (a disk image of the group) nor the address of its sandbox
-/// listener as a sandbox sees it in the VNet (port 80, since the platform's
-/// egress rules match the host only).
-pub const ACA_NO_STDIO: &str = "runs do not run on the ACA sandbox group yet: the node has no setting for the group's sandbox image and for its listener's address in the VNet; set \"sandbox\" to microsandbox, docker or host, and the ACA group in \"aca\"";
+/// Why a run does not take the stdio path on the ACA kind: an ACA sandbox
+/// has no stdio to the node, so every run there goes through `ether-runner`
+/// (see `crate::remote`). The Assistant's recall tools are on the stdio
+/// path only for now, so an Assistant run in a person's own space does not
+/// run on a node of this kind.
+pub const ACA_NO_STDIO: &str = "this run needs the stdio path (the Assistant's recall tools), and an ACA sandbox has no stdio to the node; run it on a node whose \"sandbox\" is microsandbox, docker or host";
+
+/// Whether a node of the ACA kind can run: its `aca` setting has what runs
+/// need ([`crate::sandbox::aca::AcaConfig::runs`]) and the group answers,
+/// with the image of runs ready. `Err` says what is missing.
+pub async fn aca_state(aca: Option<&crate::sandbox::aca::AcaConfig>) -> Result<bool, String> {
+    use crate::sandbox::SandboxGroup;
+    let aca = aca.ok_or("the node has no ACA sandbox group (\"aca\" in config.json, ETHER_ACA_GROUP in container mode)")?;
+    aca.runs()?;
+    let group = crate::sandbox::aca::AcaGroup::from_config(aca)?;
+    group.probe().await.map_err(|e| e.to_string())?;
+    Ok(true)
+}
 
 /// A saved session with its header moved to `cwd`: a resumed run works in a
 /// new folder (another run, or another node).
@@ -586,6 +597,9 @@ pub fn start_slots(
                 SandboxKind::Docker => {
                     "Start Docker (or Podman with a Docker-compatible socket), then restart the node"
                 }
+                SandboxKind::Aca => {
+                    "Set the ACA group's image and the node's address for its sandboxes (docs/deploy-azure.md), then restart the node"
+                }
                 _ => "Run `msb doctor`, or set \"sandbox\": \"docker\" in config.json",
             };
             (
@@ -608,7 +622,7 @@ pub async fn check_slots(cfg: &mut crate::NodeConfig) -> Option<String> {
         SandboxKind::Microsandbox => msb_state(cfg.msb_home.as_deref()).await,
         SandboxKind::Docker => docker_state().await,
         SandboxKind::Host => Ok(true),
-        SandboxKind::Aca => Err(ACA_NO_STDIO.to_string()),
+        SandboxKind::Aca => aca_state(cfg.aca.as_ref()).await,
     };
     let (slots, note) = start_slots(cfg.sandbox, cfg.slots, probe);
     cfg.slots = slots;

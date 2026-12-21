@@ -612,6 +612,13 @@ pub struct DiskImage {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub(crate) struct DiskImagePage {
+    pub value: Vec<DiskImage>,
+    pub next_link: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct DiskImageStatus {
     /// `Ready` or `Succeeded` when usable, `Failed` when not.
     pub state: String,

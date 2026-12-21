@@ -78,13 +78,18 @@ pub fn data_dir(env: &impl Env) -> Option<PathBuf> {
 /// | `ETHER_HTTP` | `0.0.0.0:4747` |
 /// | `ETHER_BASE_URL` | from `ETHER_HTTP` |
 /// | `ETHER_GATEWAY_HTTP` | loopback (comma-separated addresses) |
-/// | `ETHER_SLOTS` | `0`: no sandbox driver in the container yet |
+/// | `ETHER_SLOTS` | `0`: no runs (the container has no sandbox driver of its own; runs need the ACA group) |
 /// | `ETHER_WEB` | `web/dist` next to the program |
 /// | `ETHER_ACA_GROUP` | none: the ACA sandbox group's ARM resource ID (the node setting `aca`) |
 /// | `ETHER_ACA_REGION` | none: the group's region; this or `ETHER_ACA_ENDPOINT` with a group |
 /// | `ETHER_ACA_ENDPOINT` | none: the group's data-plane endpoint (`managementEndpoint`) |
 /// | `ETHER_ACA_CLIENT_ID` | `ETHER_AZURE_CLIENT_ID`, else the system identity |
 /// | `ETHER_ACA_VNET_CONNECTION` | none: the group's VNet connection for each sandbox |
+/// | `ETHER_ACA_IMAGE` | none: the sandbox image of runs (an OCI image with `ether-runner`, pinned by digest) |
+/// | `ETHER_ACA_NODE_URL` | none: `http://<address>:<port>` of the sandbox listener as a sandbox reaches it |
+///
+/// With an ACA group the node's sandbox kind is `aca`: its runs go to the
+/// group (when `ETHER_SLOTS` is above 0 and the group has what runs need).
 pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
     let referee: Location = get(env, "ETHER_REFEREE")
         .ok_or("container mode needs ETHER_REFEREE: the location of the referee (azure+https://… or s3+https://…)")?
@@ -135,6 +140,9 @@ pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
     };
     cfg.web = get(env, "ETHER_WEB").map(PathBuf::from);
     cfg.aca = aca_from_env(env)?;
+    if cfg.aca.is_some() {
+        cfg.sandbox = crate::harness::SandboxKind::Aca;
+    }
     Ok(cfg)
 }
 
@@ -142,11 +150,13 @@ pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
 /// `ETHER_ACA_GROUP`. A container signs in to the group with its managed
 /// identity (never the Azure CLI).
 fn aca_from_env(env: &impl Env) -> Result<Option<AcaConfig>, String> {
-    const OTHERS: [&str; 4] = [
+    const OTHERS: [&str; 6] = [
         "ETHER_ACA_REGION",
         "ETHER_ACA_ENDPOINT",
         "ETHER_ACA_CLIENT_ID",
         "ETHER_ACA_VNET_CONNECTION",
+        "ETHER_ACA_IMAGE",
+        "ETHER_ACA_NODE_URL",
     ];
     let Some(group) = get(env, "ETHER_ACA_GROUP") else {
         if let Some(var) = OTHERS.iter().find(|v| get(env, v).is_some()) {
@@ -176,6 +186,16 @@ fn aca_from_env(env: &impl Env) -> Result<Option<AcaConfig>, String> {
         client_id: get(env, "ETHER_ACA_CLIENT_ID").or_else(|| get(env, "ETHER_AZURE_CLIENT_ID")),
     };
     aca.vnet_connection = get(env, "ETHER_ACA_VNET_CONNECTION");
+    aca.image = get(env, "ETHER_ACA_IMAGE");
+    aca.node_url = get(env, "ETHER_ACA_NODE_URL");
+    // A value that is set is checked now; a missing one only means no runs
+    // (the start says so).
+    if let Some(image) = &aca.image {
+        crate::sandbox::aca::check_image(image).map_err(|e| format!("ETHER_ACA_IMAGE: {e}"))?;
+    }
+    if let Some(url) = &aca.node_url {
+        crate::sandbox::aca::node_address(url).map_err(|e| format!("ETHER_ACA_NODE_URL: {e}"))?;
+    }
     Ok(Some(aca))
 }
 
@@ -526,6 +546,27 @@ mod tests {
         assert_eq!(aca.max_sandboxes, defaults.max_sandboxes);
         assert_eq!(aca.blocked_identities, defaults.blocked_identities);
         assert_eq!(aca.auto_suspend_secs, None);
+        assert_eq!(c.sandbox, crate::harness::SandboxKind::Aca);
+        // No image and no address of the node: no runs, and the start says
+        // which setting is missing.
+        assert!(aca.runs().unwrap_err().contains("ETHER_ACA_IMAGE"));
+
+        // With the image and the node's address, runs go to the group.
+        let digest = "ab".repeat(32);
+        let image = format!("ghcr.io/o/ether-sandbox@sha256:{digest}");
+        let c = config_from_env(&env_of(&[
+            ("ETHER_REFEREE", REFEREE),
+            ("ETHER_ACA_GROUP", GROUP),
+            ("ETHER_ACA_REGION", "centralus"),
+            ("ETHER_ACA_VNET_CONNECTION", "default"),
+            ("ETHER_ACA_IMAGE", image.as_str()),
+            ("ETHER_ACA_NODE_URL", "http://10.0.0.9:4748"),
+        ]))
+        .unwrap();
+        let runs = c.aca.unwrap().runs().unwrap();
+        assert_eq!(runs.image, image);
+        assert_eq!((runs.host.as_str(), runs.port), ("10.0.0.9", 4748));
+        assert_eq!(runs.runner_url(), "ws://10.0.0.9:4748/runner");
 
         // A region instead of the endpoint; the group's own client ID wins.
         let c = config_from_env(&env_of(&[
@@ -583,6 +624,33 @@ mod tests {
         let err = config_from_env(&env_of(&[("ETHER_REFEREE", REFEREE), ("ETHER_SLOTS", "x")]))
             .unwrap_err();
         assert!(err.contains("ETHER_SLOTS"), "{err}");
+    }
+
+    #[test]
+    fn a_bad_aca_image_or_node_address_is_refused() {
+        for (var, value) in [
+            ("ETHER_ACA_IMAGE", "ether-sandbox"),
+            ("ETHER_ACA_IMAGE", "ghcr.io/o/ether-sandbox@sha256:12"),
+            ("ETHER_ACA_NODE_URL", "https://10.0.0.9:4748"),
+            ("ETHER_ACA_NODE_URL", "http://10.0.0.9"),
+            ("ETHER_ACA_NODE_URL", "http://10.0.0.9:4748/runner"),
+        ] {
+            let err = config_from_env(&env_of(&[
+                ("ETHER_REFEREE", REFEREE),
+                ("ETHER_ACA_GROUP", GROUP),
+                ("ETHER_ACA_REGION", "centralus"),
+                (var, value),
+            ]))
+            .unwrap_err();
+            assert!(err.starts_with(var), "{value}: {err}");
+        }
+        // Without a group, an image alone says the group is missing.
+        let err = config_from_env(&env_of(&[
+            ("ETHER_REFEREE", REFEREE),
+            ("ETHER_ACA_IMAGE", "ghcr.io/o/i:1"),
+        ]))
+        .unwrap_err();
+        assert!(err.contains("ETHER_ACA_GROUP"), "{err}");
     }
 
     #[test]

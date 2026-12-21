@@ -2,6 +2,12 @@ name: sandbox image
 
 # Builds the run sandbox image (sandbox/Dockerfile) and pushes it to GitHub
 # Container Registry. Nodes pull it into microsandbox, so they need no Docker.
+# The ACA sandbox group makes a disk image of it (the node setting aca.image,
+# pinned by digest): the job summary gives the digest. Never built by a
+# cloud build task.
+#
+# - pi-<version>: the newest image of that Pi version (moves).
+# - pi-<version>-<commit sha>: this commit's image (does not move).
 on:
   push:
     branches: [main]
@@ -31,10 +37,20 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v6
+        id: build
         with:
           context: .
           file: sandbox/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
-          tags: ghcr.io/${{ github.repository_owner }}/ether-sandbox:pi-${{ steps.pi.outputs.version }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/ether-sandbox:pi-${{ steps.pi.outputs.version }}
+            ghcr.io/${{ github.repository_owner }}/ether-sandbox:pi-${{ steps.pi.outputs.version }}-${{ github.sha }}
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+      - name: The image for the ACA sandbox group
+        if: github.event_name != 'pull_request'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          echo "sandboxImage (Bicep) or ETHER_ACA_IMAGE: \`ghcr.io/${OWNER}/ether-sandbox@${DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"

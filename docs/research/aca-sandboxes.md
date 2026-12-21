@@ -133,7 +133,11 @@ Labels: a list with several labels returns sandboxes that have all of them (docu
 | A Transform header can take its value from a group secret (`valueRef.secretRef {secretId, secretKey, format}`) or a managed identity token (`managedIdentityRef`); the secret stays outside the sandbox. | documented (Egress, Secrets) |
 | Group secrets: `PUT /secrets/{secretId}`; named policies `/egressPolicies/{policyId}`. | SDK |
 | Transport rules: `{defaultAction, rules: [{action, protocol: Tcp|Udp, destination: IPv4 CIDR, port}]}`. | SDK |
-| A Transform header on a WebSocket upgrade, and to a private VNet address. The test group has no VNet connection, so neither was tried. | unverified (the design's open point) |
+| Only ports 80 and 443 go through the egress proxy. With `defaultAction: Deny`, an HTTP rule for a private address (`scheme: http`) did not open another port of it: the connection was refused. A transport rule `{action: Allow, protocol: Tcp, destination: <ip>/32, port}` opened that port; with it, every other address and port was dropped, 80 and 443 included (an https call timed out). A policy with only `defaultAction: Deny` and the transport rules is taken. | seen (live, VNet group, 2026-12-21) |
+| The rule's `host` is matched against the request's `Host` header: to the load balancer's address with the app's domain as `Host`, a rule for the address gave 403 with `x-deny-reason: <host>:GET`. | seen (live) |
+| A sandbox with a VNet connection reaches the subnet's VNet: the internal load balancer of a Container Apps environment in the same VNet answered on port 80 and on an exposed TCP port. The sandbox's own address is a link-local NAT address; the environment's ingress sees an address of the sandbox subnet (its IP allowlist must have it). DNS is the platform's resolver. | seen (live) |
+| A sandbox's outbound address to the internet is a shared address of the platform, not of the group: allowing it on a public ingress opens it to other sandboxes. | seen (live) |
+| A Transform header on a WebSocket upgrade. The route to the node is a TCP rule, which the proxy does not see, so Ether puts the token in the environment and did not try it. | unverified |
 | `outboundIpAddresses` are the cluster's; they may differ after a resume. | SDK field; change on resume: unverified |
 
 ## Identity
@@ -152,6 +156,10 @@ Labels: a list with several labels returns sandboxes that have all of them (docu
 | A sandbox boots from a public image (by name), a group image (by ID, built from an OCI image or committed from a sandbox), or a snapshot. | documented (Disk images) |
 | Build: `POST /diskimages` with `{source: {kind: "registry", imageUrl, authentication?}, name?, labels?}`; read `GET /diskimages/{id}` until `status.state` is `Ready` or `Succeeded` (`Failed` ends it). | SDK |
 | A private registry may use a username and token or a managed identity. | documented |
+| There is no create from an OCI image reference: a sandbox's source is a disk image (public by name, or the group's by ID), a snapshot, a pod or an artifact version. So the run image goes through a group disk image. | SDK; seen (live) |
+| A disk image from a public GHCR image pinned by digest (`ghcr.io/<owner>/ether-sandbox@sha256:<digest>`, multi-arch index, about 900 MB) answered 201 with `status.state` `Ready` at once; `GET /diskimages` lists them as `{"value": [...]}` with `name` and `status`. | seen (live, 2026-12-21) |
+| A new disk image gets a default lifecycle: auto-delete after 30 days. The driver therefore looks the image up by name before each create from it and makes it again when it is gone. | seen (live) |
+| A sandbox from that group image was `Running` about 7 s after the create; it runs as root with Node 22, `ether-runner`, `pi` and `git` on the path, and has `NODE_EXTRA_CA_CERTS` set to the egress proxy's CA (the proxy inspects TLS). | seen (live) |
 
 ## Limits
 
@@ -182,7 +190,7 @@ The [remote runner design](../design/remote-runner.md#5-the-sandbox-group-dispat
 - **Labels.** The design's label keys have dots (`ether.run`); the service takes them in a create and in a list filter (seen (live)).
 - **Keepalive.** A turn that only calls out (the model, the gateway) does not keep the sandbox awake; the driver execs a keepalive more often than the auto-suspend interval while a turn runs (seen (live)). An exec does not wake a stopped sandbox, so the driver resumes first.
 - **Long commands.** A synchronous exec ends at 600 s with exit code 137; anything longer runs in the background or through the runner.
-- **Egress to the node.** The design's plain HTTP on port 80 to a private address needs `match.scheme: http` (or `any`) on the Allow and Transform rules, or they match only https. A rule matches no port, so the driver writes the scheme of every rule and refuses a route on another port than 80 (http) or 443 (https).
+- **Egress to the node.** Plain HTTP on 80 needs `match.scheme: http` (or `any`) on the Allow and Transform rules, or they match only https, so the driver writes the scheme of every rule. An exposed port of 80 on the app breaks its revision, so the node's listener is on 4748: the driver writes a route on another port than 80 (http) or 443 (https) as a TCP transport rule to its IPv4 address, refuses a header on it (the proxy does not see that traffic) and refuses a deny policy that mixes it with HTTP routes (the transport rule's deny drops 80 and 443). The runner token goes in the sandbox's environment instead.
 - **The public `ubuntu` image with no `cmd`** reaches `Running` and stays up for exec, files, stop and resume; it has `bash`, `cat`, `env` and `timeout`, but no Node. The whole conformance suite and the driver's own checks took 10 to 12 s (seen (live)).
 
 ## What the client does with these facts
@@ -203,14 +211,14 @@ The open questions of the first version of this page, answered on the service wh
 | 2 | Regional or global host; `managementUrl` | Regional, the group's `managementEndpoint`; the global host answers 404. `managementUrl` is the same regional host. |
 | 3 | Managed identity resource string | `https://dynamicsessions.io` works as a resource (through the CLI). From a managed identity endpoint: not tried. |
 | 4 | `identitySettings` casing; identities left out | Any casing for `lifecycle`; `identity` stored as sent. Effect on a real identity: not tried (the test group has none). |
-| 5 | Time from create to `Running` | From `ubuntu`, the create answers `Running`, about 2 s. From a group image: not tried. |
+| 5 | Time from create to `Running` | From `ubuntu`, the create answers `Running`, about 2 s. From a group disk image of the sandbox image (about 900 MB): about 7 s. |
 | 6 | Delete of an unknown ID; stop and resume twice | Delete: 204 (a string not in the ID form: 400 `InvalidRequest`; two deletes at once: one 409 `ResourceLocked`). Stop of a stopped sandbox: 409 `SandboxNotRunning`. Resume of a running one: 409 `InvalidSandboxState`. |
 | 7 | `Retry-After` on 429 | No 429 was seen. Open. |
 | 8 | Longest synchronous exec | 600 s; then exit code 137 in a 200. |
 | 9 | Exec as keepalive; exec on a stopped sandbox | An exec resets the idle timer; outbound traffic does not. An exec on a stopped sandbox gets 409 and does not wake it. |
 | 10 | File `mode` format | The numeric mode in decimal (420 is 0644). |
-| 11 | Plain HTTP rules; Transform on a WebSocket to a private address | Plain HTTP needs `scheme: http` (a Transform with no scheme matches https only); the header arrives. WebSocket and private address: not tried (no VNet connection on the test group). |
+| 11 | Plain HTTP rules; Transform on a WebSocket to a private address | Plain HTTP needs `scheme: http` (a Transform with no scheme matches https only); the header arrives. On a VNet group: a private address on another port needs a TCP transport rule, which works, and the WebSocket upgrade to the node's `/runner` reached the node (401 for an unknown token). A Transform on that route: not possible (TCP). |
 | 12 | Group name length (32 or 63) | Not tried: it needs a new group, and this check made nothing in Azure but sandboxes. |
 | 13 | Dots in label keys; a list right after a create | Both work. |
 
-Still open: a 429's `Retry-After`; a managed identity endpoint's token; identity blocking with `lifecycle: None`; a Transform on a WebSocket upgrade to a private VNet address; the group name length; time to `Running` from a group image.
+Still open: a 429's `Retry-After`; a managed identity endpoint's token; identity blocking with `lifecycle: None`; a Transform on a WebSocket upgrade through the proxy (ports 80 and 443); the group name length.

@@ -61,12 +61,38 @@ pub struct RemoteSpec {
     pub space: String,
     pub run: String,
     pub epoch: u64,
-    /// The node's sandbox listener (the gateway listener), as the node's
-    /// egress proxy reaches it.
-    pub listener: SocketAddr,
+    /// The node's sandbox listener (the gateway listener), as the sandbox's
+    /// egress reaches it.
+    pub listener: Listener,
+    /// The runner token goes in the runner's environment, for a group whose
+    /// egress cannot add a header to the WebSocket upgrade
+    /// ([`crate::sandbox::Capabilities::transform_on_upgrade`] false). The
+    /// runner removes it from its environment before it starts the harness.
+    pub token_in_env: bool,
     /// The run's gateway token: model and Git calls on the connection use it.
     pub gateway_token: String,
     pub stage: Stage,
+}
+
+/// Where a sandbox reaches the node's sandbox listener.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Listener {
+    /// The node's own listener, through the node's egress proxy (which
+    /// reaches it on loopback when it listens on all addresses).
+    Local(SocketAddr),
+    /// An address of the listener as the sandbox sees it: on Azure, the
+    /// environment's internal load balancer in the VNet.
+    At { host: String, port: u16 },
+}
+
+impl Listener {
+    fn host_port(&self) -> (String, u16) {
+        match self {
+            Listener::Local(a) if a.ip().is_unspecified() => ("127.0.0.1".into(), a.port()),
+            Listener::Local(a) => (a.ip().to_string(), a.port()),
+            Listener::At { host, port } => (host.clone(), *port),
+        }
+    }
 }
 
 /// The `ask_person` tool of a remote run: an Ether tool, answered by the
@@ -122,8 +148,8 @@ pub fn folders(kind: SandboxKind) -> (&'static str, &'static str) {
     }
 }
 
-/// The sandbox image of `kind` (the host kind has none; the ACA kind does
-/// not run the runner yet, see [`crate::runner::runner_command`]).
+/// The sandbox image of `kind` (the host kind has none; the ACA kind's is
+/// the node setting `aca.image`).
 pub fn image_of(kind: SandboxKind) -> String {
     match kind {
         SandboxKind::Host | SandboxKind::Aca => String::new(),
@@ -164,26 +190,23 @@ impl Remote {
         });
         let (_, state) = folders(spec.kind);
         conn.send(&Down::Stage(Box::new(spec.stage)));
-        let port = spec.listener.port();
-        // The proxy runs on the node: it reaches the listener on loopback.
-        let host = if spec.listener.ip().is_unspecified() {
-            "127.0.0.1".to_string()
-        } else {
-            spec.listener.ip().to_string()
-        };
+        let (host, port) = spec.listener.host_port();
         let route = Route::http(host.clone(), port);
-        let egress = EgressPolicy::only(route.clone()).with_header(
-            route,
-            "authorization",
-            Secret::new(format!("Bearer {runner_token}")),
-        );
-        let authority = match spec.listener.ip() {
-            std::net::IpAddr::V6(_) if !spec.listener.ip().is_unspecified() => {
-                format!("[{host}]:{port}")
-            }
-            _ => format!("{host}:{port}"),
+        let egress = if spec.token_in_env {
+            EgressPolicy::only(route)
+        } else {
+            EgressPolicy::only(route.clone()).with_header(
+                route,
+                "authorization",
+                Secret::new(format!("Bearer {runner_token}")),
+            )
         };
-        let env = BTreeMap::from([
+        let authority = if host.contains(':') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
+        let mut env = BTreeMap::from([
             (
                 "ETHER_RUNNER_URL".to_string(),
                 format!("ws://{authority}/runner"),
@@ -192,6 +215,9 @@ impl Remote {
             ("ETHER_RUNNER_EPOCH".to_string(), spec.epoch.to_string()),
             ("ETHER_RUNNER_STATE".to_string(), state.to_string()),
         ]);
+        if spec.token_in_env {
+            env.insert("ETHER_RUNNER_TOKEN".to_string(), runner_token);
+        }
         let sspec = SandboxSpec {
             name: sandbox::sandbox_name(&spec.deployment, &spec.run, spec.epoch),
             image: spec.image,

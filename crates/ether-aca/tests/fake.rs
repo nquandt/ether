@@ -738,3 +738,40 @@ fn an_exec_killed_at_the_limit_is_told_apart() {
     assert!(!oom.was_cut_off());
     assert_eq!(ether_aca::EXEC_LIMIT, Duration::from_secs(600));
 }
+
+#[tokio::test]
+async fn disk_images_are_listed_made_and_read() {
+    let (base, log) = fake(Arc::new(|s: &Seen, _: &str| match s.route().as_str() {
+        "GET /diskimages" => reply(
+            200,
+            json!({"value": [{"id": "img-1", "name": "ether-sandbox-1", "status": {"state": "Ready"}}]}),
+        ),
+        "POST /diskimages" => reply(
+            201,
+            json!({"id": "img-2", "name": "ether-sandbox-2", "status": {"state": "Building"}}),
+        ),
+        "GET /diskimages/img-2" => reply(
+            200,
+            json!({"id": "img-2", "name": "ether-sandbox-2", "status": {"state": "Ready"}}),
+        ),
+        other => panic!("unexpected {other}"),
+    }))
+    .await;
+    let c = client(&base);
+    let all = c.list_disk_images().await.unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].name.as_deref(), Some("ether-sandbox-1"));
+    let mut req =
+        ether_aca::model::CreateDiskImage::from_registry("ghcr.io/o/ether-sandbox@sha256:ab");
+    req.name = Some("ether-sandbox-2".into());
+    let made = c.create_disk_image(&req).await.unwrap();
+    assert_eq!(made.id, "img-2");
+    let got = c.get_disk_image("img-2").await.unwrap();
+    assert_eq!(got.status.unwrap().state, "Ready");
+    let log = log.lock().unwrap();
+    let post = log.iter().find(|s| s.method == "POST").unwrap();
+    assert_eq!(
+        post.json(),
+        json!({"source": {"kind": "registry", "imageUrl": "ghcr.io/o/ether-sandbox@sha256:ab"}, "name": "ether-sandbox-2"})
+    );
+}

@@ -517,6 +517,9 @@ pub struct Runner {
     pub node_id: String,
     /// The node's sandbox listener (the gateway listener).
     pub listener: std::net::SocketAddr,
+    /// The image and the node's address for runs on the ACA sandbox group,
+    /// from the node setting `aca`; none: no runs on it.
+    pub aca_runs: Option<crate::sandbox::aca::AcaRuns>,
 }
 
 /// The harness of a run: Pi over stdio on this node, or `ether-runner` in a
@@ -577,7 +580,9 @@ impl Harness {
 /// - docker and microsandbox: the image's `ether-runner`, once the node
 ///   turns the runner path on with `ETHER_SANDBOX_RUNNER=1`. Off by default
 ///   until the path is proven end to end on these kinds.
-/// - aca: none yet (see [`crate::harness::ACA_NO_STDIO`]).
+/// - aca: the image's `ether-runner` (the image is the node setting
+///   `aca.image`; a node whose `aca` lacks a setting for runs has no slots,
+///   see [`crate::harness::check_slots`]).
 pub fn runner_command(kind: SandboxKind, data_dir: &Path) -> Option<Vec<String>> {
     match kind {
         SandboxKind::Host => std::env::var("ETHER_HOST_RUNNER")
@@ -589,7 +594,7 @@ pub fn runner_command(kind: SandboxKind, data_dir: &Path) -> Option<Vec<String>>
             (std::env::var("ETHER_SANDBOX_RUNNER").as_deref() == Ok("1"))
                 .then(|| vec!["ether-runner".to_string()])
         }
-        SandboxKind::Aca => None,
+        SandboxKind::Aca => Some(vec!["ether-runner".to_string()]),
     }
 }
 
@@ -1836,17 +1841,32 @@ impl Job {
         let mut pi = match remote {
             Some((group, kind, command)) => {
                 let (work, _) = crate::remote::folders(kind);
+                let (image, listener) = match (kind, &self.r.aca_runs) {
+                    (SandboxKind::Aca, Some(a)) => (
+                        a.image.clone(),
+                        crate::remote::Listener::At {
+                            host: a.host.clone(),
+                            port: a.port,
+                        },
+                    ),
+                    _ => (
+                        crate::remote::image_of(kind),
+                        crate::remote::Listener::Local(self.r.listener),
+                    ),
+                };
                 let spec = crate::remote::RemoteSpec {
                     group,
                     kind,
-                    image: crate::remote::image_of(kind),
+                    image,
                     command,
                     deployment: self.r.deployment.clone(),
                     node: self.r.node_id.clone(),
                     space: self.space.clone(),
                     run: self.run.id.clone(),
                     epoch: self.epoch,
-                    listener: self.r.listener,
+                    listener,
+                    // The ACA egress cannot add a header to the upgrade.
+                    token_in_env: kind == SandboxKind::Aca,
                     gateway_token: self.token.clone(),
                     stage: crate::runner_protocol::Stage {
                         work: work.into(),
@@ -1978,6 +1998,9 @@ impl Job {
             return None;
         }
         let group = self.r.group.clone()?;
+        if self.r.sandbox == SandboxKind::Aca && self.r.aca_runs.is_none() {
+            return None;
+        }
         let command = runner_command(self.r.sandbox, &self.r.app.data_dir)?;
         Some((group, self.r.sandbox, command))
     }

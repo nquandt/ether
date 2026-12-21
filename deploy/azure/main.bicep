@@ -34,7 +34,7 @@ param ingressAllowedCidrs array = []
 @description('An internal-only environment: the web app is reachable only inside the VNet (put a tunnel or a proxy in front). [docs]')
 param internalEnvironment bool = false
 
-@description('Open the sandbox listener (ETHER_GATEWAY_HTTP) on a second TCP port of the app, for the ACA sandbox group (driver built; no run uses it yet). Only useful with internalEnvironment=true: then the port is published at the environment\'s internal load balancer, for the VNet only. See docs/deploy-azure.md. [unverified on Azure]')
+@description('Open the sandbox listener (ETHER_GATEWAY_HTTP) on a second TCP port of the app, for runs on the ACA sandbox group. Only useful with internalEnvironment=true: then the port is published at the environment\'s internal load balancer, for the VNet only, and the runner in a sandbox reaches it through the group\'s VNet connection. See docs/deploy-azure.md.')
 param sandboxListener bool = false
 
 @description('Spaces that this node takes part in the lease of.')
@@ -73,8 +73,14 @@ param vaultAdminPrincipalId string = ''
 @allowed(['User', 'Group', 'ServicePrincipal'])
 param vaultAdminPrincipalType string = 'User'
 
-@description('OPTIONAL: the ACA sandbox group for runs. The server gets it as its node setting aca (ETHER_ACA_*); Ether\'s driver exists, but no run uses a sandbox group yet. See modules/sandbox-group.bicep.')
+@description('OPTIONAL: the ACA sandbox group for runs. The server gets it as its node setting aca (ETHER_ACA_*). Runs use it when internalEnvironment and sandboxListener are true too (the runner\'s route to the node). See modules/sandbox-group.bicep.')
 param deploySandboxGroup bool = false
+
+@description('The sandbox image of runs on the sandbox group, pinned by digest: ghcr.io/<owner>/ether-sandbox@sha256:<digest> (the node makes a disk image of the group from it), or disk:<id> / public:<name>. It holds ether-runner and Node.')
+param sandboxImage string = ''
+
+@description('Runs at a time on the sandbox group (the node\'s slots).')
+param sandboxSlots int = 4
 
 @description('Tags on every resource.')
 param tags object = {}
@@ -271,10 +277,28 @@ var baseEnv = [
   // The user-assigned identity, for Key Vault (the store's URL names it too).
   { name: 'ETHER_AZURE_CLIENT_ID', value: nodeId.properties.clientId }
   { name: 'ETHER_KEYVAULT_URL', value: vault.properties.vaultUri }
-  // No sandbox driver in the container yet: no runs on this node.
-  { name: 'ETHER_SLOTS', value: '0' }
 ]
 var listenerEnv = sandboxListener ? [{ name: 'ETHER_GATEWAY_HTTP', value: '0.0.0.0:${sandboxPort}' }] : []
+// Runs on the sandbox group need the group, the image and the runner's route
+// to the node: the listener at the internal load balancer (VNet only).
+// The sandbox subnet reaches the listener at the internal load balancer.
+var sandboxReach = deploySandboxGroup && sandboxListener && internalEnvironment
+var acaRuns = sandboxReach && !empty(sandboxImage)
+// The ingress allowlist covers the additional TCP port too: with an allowlist,
+// a sandbox's connection to the listener is closed unless the sandbox subnet
+// is on it [verified 2026-12-21: 403 "RBAC: access denied" on the web port and
+// a closed connection on the listener port from a sandbox, before the rule].
+// The subnet is private to the VNet; the web app still asks for a sign-in.
+var allowedRules = [for (cidr, i) in ingressAllowedCidrs: { name: 'allow-${i}', action: 'Allow', ipAddressRange: cidr }]
+var ingressRules = concat(
+  allowedRules,
+  sandboxReach && !empty(ingressAllowedCidrs) ? [{ name: 'allow-sandboxes', action: 'Allow', ipAddressRange: sandboxSubnetPrefix }] : []
+)
+var slotsEnv = [{ name: 'ETHER_SLOTS', value: acaRuns ? string(sandboxSlots) : '0' }]
+var acaRunEnv = acaRuns ? [
+  { name: 'ETHER_ACA_IMAGE', value: sandboxImage }
+  { name: 'ETHER_ACA_NODE_URL', value: 'http://${env.properties.staticIp}:${sandboxPort}' }
+] : []
 // The node setting `aca`: the sandbox group, its data-plane endpoint, the
 // node identity that has the data-plane role on it, and its VNet connection.
 var acaEnv = deploySandboxGroup ? [
@@ -309,11 +333,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
         targetPort: webPort
         transport: 'http'
         allowInsecure: false
-        ipSecurityRestrictions: [for (cidr, i) in ingressAllowedCidrs: {
-          name: 'allow-${i}'
-          action: 'Allow'
-          ipAddressRange: cidr
-        }]
+        ipSecurityRestrictions: ingressRules
         // The sandbox listener as an additional TCP port (docs/deploy-azure.md,
         // "The sandbox listener").
         // - [verified 2026-12-21] exposedPort 80 on an HTTP ingress: the
@@ -324,8 +344,11 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
         //   reach it. external=true in an internal environment publishes it
         //   at the internal load balancer, for the VNet only; in an external
         //   environment it would be public, so it stays false there.
-        // - [unverified] that a sandbox in the sandbox subnet reaches the
-        //   internal load balancer on this port.
+        // - [verified 2026-12-21] a sandbox of the group, through its VNet
+        //   connection, reaches the internal load balancer on this port
+        //   (the node answers /runner), once the sandbox subnet is on the
+        //   ingress allowlist (ingressRules) and the sandbox's egress has a
+        //   TCP transport rule to this address and port.
         additionalPortMappings: sandboxListener ? [
           {
             external: internalEnvironment
@@ -344,7 +367,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
             cpu: json(cpu)
             memory: memory
           }
-          env: concat(baseEnv, listenerEnv, acaEnv)
+          env: concat(baseEnv, slotsEnv, listenerEnv, acaEnv, acaRunEnv)
           probes: [
             // The start reads Key Vault and restores the spaces from the
             // bucket: up to 5 minutes.
@@ -367,7 +390,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
   ]
 }
 
-// ---- Optional: the ACA sandbox group (no run uses it yet) ----
+// ---- Optional: the ACA sandbox group for runs ----
 
 module sandboxes 'modules/sandbox-group.bicep' = if (deploySandboxGroup) {
   name: 'sandbox-group'
@@ -388,3 +411,4 @@ output keyVaultUrl string = vault.properties.vaultUri
 output storageAccountName string = storage.name
 output storeLocation string = location_
 output sandboxGroupEndpoint string = deploySandboxGroup ? sandboxes!.outputs.managementEndpoint : ''
+output sandboxListenerUrl string = sandboxReach ? 'http://${env.properties.staticIp}:${sandboxPort}' : ''

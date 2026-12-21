@@ -13,8 +13,14 @@ param ingressAllowedCidrs = [
 // Set when an access proxy or a custom domain fronts the app.
 param baseUrl = ''
 param spaces = 'default'
-// Off: the sandbox listener needs an internal environment and is unverified
-// (docs/deploy-azure.md, "The sandbox listener").
+// Runs on the ACA sandbox group need all of: an internal environment (the
+// web app is then reachable in the VNet only), the sandbox listener, the
+// group, and the run image (docs/deploy-azure.md, "The sandbox listener and
+// the sandbox group"). Off here: a public web app and no runs.
+param internalEnvironment = false
 param sandboxListener = false
-// Optional; Ether has no sandbox driver for it yet.
 param deploySandboxGroup = false
+// The run image, pinned by digest (the sandbox image workflow prints it):
+// ghcr.io/OWNER/ether-sandbox@sha256:<digest>
+param sandboxImage = ''
+param sandboxSlots = 4
