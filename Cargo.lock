@@ -917,7 +917,7 @@ dependencies = [
 
 [[package]]
 name = "ether"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -958,7 +958,7 @@ dependencies = [
 
 [[package]]
 name = "ether-aca"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "ether-bucket",
  "reqwest",
@@ -970,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "ether-bucket"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "data-encoding",
  "ether-lease",
@@ -989,7 +989,7 @@ dependencies = [
 
 [[package]]
 name = "ether-lease"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -1000,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "ether-mesh"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "data-encoding",
  "ether-trust",
@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "ether-store"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "ether-lease",
  "futures-util",
@@ -1029,7 +1029,7 @@ dependencies = [
 
 [[package]]
 name = "ether-trust"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "data-encoding",
  "getrandom 0.3.4",
