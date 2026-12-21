@@ -56,7 +56,7 @@ pub enum SandboxKind {
     Host,
     /// A sandbox in an Azure Container Apps sandbox group: only through the
     /// sandbox group (`sandbox::aca`) and the runner. The stdio path of
-    /// [`Pi`] does not run on it, so a node with this kind takes no runs yet.
+    /// [`Pi`] does not run on it.
     Aca,
 }
 
@@ -414,10 +414,9 @@ fn work_dir_of(spec: &Spec) -> String {
 
 /// Why a run does not take the stdio path on the ACA kind: an ACA sandbox
 /// has no stdio to the node, so every run there goes through `ether-runner`
-/// (see `crate::remote`). The Assistant's recall tools are on the stdio
-/// path only for now, so an Assistant run in a person's own space does not
-/// run on a node of this kind.
-pub const ACA_NO_STDIO: &str = "this run needs the stdio path (the Assistant's recall tools), and an ACA sandbox has no stdio to the node; run it on a node whose \"sandbox\" is microsandbox, docker or host";
+/// (see `crate::remote`), the Assistant's too. A run gets here only when
+/// the node's `aca` setting lacks what runs need (such a node has 0 slots).
+pub const ACA_NO_STDIO: &str = "an ACA sandbox has no stdio to the node, so its runs go through ether-runner, and this node's \"aca\" setting lacks the run image or the node's address for sandboxes";
 
 /// Whether a node of the ACA kind can run: its `aca` setting has what runs
 /// need ([`crate::sandbox::aca::AcaConfig::runs`]) and the group answers,

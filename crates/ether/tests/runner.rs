@@ -230,6 +230,7 @@ async fn a_run_over_the_runner_connection() {
             name: "ask_person".into(),
             description: "Ask the person a question.".into(),
             parameters: json!({"type": "object", "properties": {"question": {"type": "string"}}}),
+            route: None,
         }],
         ..Stage::default()
     })));

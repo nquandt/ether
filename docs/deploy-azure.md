@@ -220,7 +220,7 @@ The template builds none of the proxies.
 - **No self-update.** The image tag is the version. The node never downloads or swaps itself; Settings, Updates shows each node's version and "updated by redeploy", or "<version> is available: redeploy with its image tag", and has no "Update now" for it. To update, deploy the template with the new tag. A rollback is the previous tag.
 - **No service install.** `ether node install`, `uninstall` and `service` refuse in a container: the platform starts and restarts the node.
 - **Logs** go to stdout and stderr, which Container Apps sends to Log Analytics. There is no `ether.log`.
-- **Runs only on the sandbox group.** The image has no Docker. With the sandbox group set up for runs (below) the node runs its runs in sandboxes of the group through `ether-runner`; else `ETHER_SLOTS=0` and runs need another node with a sandbox. An Assistant run with the recall tools needs the stdio path, so it does not run on the group.
+- **Runs only on the sandbox group.** The image has no Docker. With the sandbox group set up for runs (below) the node runs its runs in sandboxes of the group through `ether-runner`; else `ETHER_SLOTS=0` and runs need another node with a sandbox. Assistant runs (with the recall tools) run there too.
 
 ## One revision, one node identity
 

@@ -179,6 +179,7 @@ export async function run(s: Settings): Promise<number> {
           // host sandbox's own folder).
           const st: Stage = { ...d, work: resolve(d.work) };
           stage = st;
+          forward.setTools(st.tools);
           points = await prepare(st.work, st, forward.url);
           pi = new Pi({
             argv: s.pi,

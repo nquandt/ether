@@ -326,7 +326,11 @@
       "properties": {
         "name": { "type": "string" },
         "description": { "type": "string" },
-        "parameters": { "description": "A JSON Schema of the arguments.", "type": "object" }
+        "parameters": { "description": "A JSON Schema of the arguments.", "type": "object" },
+        "route": {
+          "description": "The node's gateway tool that answers this tool (`ether/<route>`, such as `recall`). The runner sends each call as a `model_call` on that path, answered with the run token bound to the connection; no `tool_call` goes up. Absent: a durable `tool_call`.",
+          "type": "string"
+        }
       }
     },
     "stage": {

@@ -31,7 +31,10 @@ const stage: Stage = {
   instructions: "Be brief.",
   model: "echo",
   api: "openai-completions",
-  tools: [{ name: "ask_person", description: "Ask the person.", parameters: { type: "object" } }],
+  tools: [
+    { name: "ask_person", description: "Ask the person.", parameters: { type: "object" } },
+    { name: "recall_search", description: "Search.", parameters: { type: "object" }, route: "recall" },
+  ],
   session: { harness: "pi", format: 3, data: "{}\n" },
   answer: "Keep as redirect",
   restore: "A tool call started after the checkpoint: write ether-notes.md.",

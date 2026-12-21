@@ -5,7 +5,11 @@
 //   token bound to the connection. No token is in the sandbox.
 // - `POST /tool/<name>`: an Ether tool, called by the generic Pi extension
 //   (assets/ether-tools.ts). It goes up as a durable tool_call; the node
-//   answers with tool_result.
+//   answers with tool_result. A tool with a `route` (the Assistant's recall
+//   tools) goes instead to the node's gateway tool `ether/<route>` as a
+//   model_call: the node answers it with the run token bound to the
+//   connection, so the call acts as the run and sees only what the run may.
+//   Such a call is live, as a model call is: a broken connection fails it.
 // - `GET|POST /git/<any>/<host>/<owner>/<repo>.git/...`: Git smart HTTP for
 //   the work folder's clone, fetch and push. The call goes over the
 //   connection to the node's Git route, which adds the Git credential and
@@ -16,7 +20,7 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 
-import type { DurableNoSeq, Json, ModelBody, ModelEnd, ModelHead, ToolResult } from "./protocol.ts";
+import type { DurableNoSeq, Json, ModelBody, ModelEnd, ModelHead, Tool, ToolResult } from "./protocol.ts";
 
 /** The request headers of a Git call that go to the node's Git route. */
 const GIT_PASS = ["content-type", "content-encoding", "accept", "accept-encoding", "git-protocol"];
@@ -38,10 +42,19 @@ interface ToolWait {
   resolve: (r: ToolResult) => void;
 }
 
+/** A routed tool call: the gateway's answer, gathered. */
+interface RoutedWait {
+  status: number;
+  parts: Buffer[];
+  resolve: (r: { text: string; is_error: boolean }) => void;
+}
+
 export class Forward {
   private server: Server | null = null;
   private models = new Map<string, ModelWait>();
   private tools = new Map<string, ToolWait>();
+  private routed = new Map<string, RoutedWait>();
+  private routes = new Map<string, string>();
   private n = 0;
   private readonly conn: Conn;
   private readonly durable: (f: DurableNoSeq) => void;
@@ -59,6 +72,12 @@ export class Forward {
   /** The base URL for Pi and the extension. */
   get url(): string {
     return `http://127.0.0.1:${this.port}`;
+  }
+
+  /** The tools of the stage: a tool with a route goes to the node's gateway. */
+  setTools(tools: Tool[]): void {
+    this.routes.clear();
+    for (const t of tools) if (t.route) this.routes.set(t.name, t.route);
   }
 
   /** The tool calls that wait for a result. */
@@ -195,6 +214,13 @@ export class Forward {
       res.writeHead(400).end("not JSON");
       return;
     }
+    const route = this.routes.get(name);
+    if (route !== undefined) {
+      const r = await this.routedCall(route, args);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(r));
+      return;
+    }
     const call = `k-${randomUUID()}`;
     const result = new Promise<ToolResult>((resolve) => this.tools.set(call, { resolve }));
     this.durable({ type: "tool_call", call, name, args });
@@ -208,6 +234,32 @@ export class Forward {
     res.end(JSON.stringify({ text: r.text, is_error: r.is_error }));
   }
 
+  /**
+   * A routed tool call: a model_call on `ether/<route>` with the arguments
+   * as the body. A refusal of the node (a status other than 2xx) is an
+   * error result with the node's reason.
+   */
+  private async routedCall(route: string, args: Json): Promise<{ text: string; is_error: boolean }> {
+    await this.conn.whenReady();
+    const call = `r${++this.n}`;
+    const done = new Promise<{ text: string; is_error: boolean }>((resolve) =>
+      this.routed.set(call, { status: 0, parts: [], resolve }),
+    );
+    const sent = this.conn.sendLive({
+      type: "model_call",
+      call,
+      path: `ether/${route}`,
+      query: null,
+      headers: { "content-type": "application/json" },
+      body: Buffer.from(JSON.stringify(args ?? {})).toString("base64"),
+    });
+    if (!sent) {
+      this.routed.delete(call);
+      return { text: "no connection to the node", is_error: true };
+    }
+    return done;
+  }
+
   /** A frame for a model call or a tool call; false if it is not one. */
   onDown(d: ModelHead | ModelBody | ModelEnd | ToolResult): void {
     if (d.type === "tool_result") {
@@ -215,6 +267,19 @@ export class Forward {
       if (!w) return;
       this.tools.delete(d.call);
       w.resolve(d);
+      return;
+    }
+    const r = this.routed.get(d.call);
+    if (r) {
+      if (d.type === "model_head") r.status = d.status;
+      else if (d.type === "model_body") r.parts.push(Buffer.from(d.data, "base64"));
+      else {
+        this.routed.delete(d.call);
+        const text = Buffer.concat(r.parts).toString("utf8");
+        if (d.error) r.resolve({ text: `the call to the node failed: ${d.error}`, is_error: true });
+        else if (r.status >= 200 && r.status < 300) r.resolve({ text, is_error: false });
+        else r.resolve({ text: `the node refused the call (${r.status}): ${text}`, is_error: true });
+      }
       return;
     }
     const w = this.models.get(d.call);
@@ -233,8 +298,12 @@ export class Forward {
     }
   }
 
-  /** The connection broke: model and Git calls in flight fail (the harness and Git retry or fail). */
+  /** The connection broke: model, Git and routed tool calls in flight fail (the harness and Git retry or fail). */
   lost(): void {
+    for (const [call, r] of this.routed) {
+      this.routed.delete(call);
+      r.resolve({ text: "the connection to the node broke", is_error: true });
+    }
     for (const [call, w] of this.models) {
       this.models.delete(call);
       if (w.head) w.res.destroy();
