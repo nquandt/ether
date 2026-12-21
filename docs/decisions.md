@@ -95,6 +95,7 @@ See [v1-build-spec.md](v1-build-spec.md).
 - No driver: the node cannot run sandboxes. It serves and leads with 0 slots. Ether never falls back to host mode by itself; `--sandbox host` is for tests only.
 - Later drivers: Docker Sandboxes (`sbx`), ACA sessions in the cloud, OS-native drivers. Other people can write drivers for the same interface.
 - microsandbox: https://microsandbox.dev/, source at https://github.com/superradcompany/microsandbox. It is beta, and its Windows support is a preview.
+- **The model gateway has a listener of its own** (2026-12-20). `/gw/<run token>/...` (and the recall tools under it) was on the listener of the web app and the API, which a tunnel serves, so a leaked run token worked from the internet while its run lived. Now the gateway listens only on `gateway_http` in the node config: by default `127.0.0.1:4748`, plus the Docker bridge gateway with the Docker sandbox on Linux, the addresses that each sandbox kind uses to reach the host. The main listener answers 404 for `/gw`, and the gateway listener serves nothing else. Run tokens, routes and the checks at each call do not change. See "The model gateway port" in [install.md](install.md).
 
 ## Install scopes (2026-12-20)
 

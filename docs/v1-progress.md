@@ -112,7 +112,7 @@ The node pulls the sandbox image (`ghcr.io/nquandt/ether-sandbox`, built by CI f
 
 `ether up` makes a one-node deployment in the data folder: the referee, the bucket and (for a try-out only) the owner key. It prints a claim link. Open it, then add a model in Settings. The **Echo** model needs no account: it writes one file and asks one question when the task says "ask me".
 
-Runs use Pi (`@earendil-works/pi-coding-agent` 1.5.2) in RPC mode. Pi calls models only through the node's gateway at `/gw/<run token>/`, so no model key or Git token is in the sandbox. The node clones, commits and pushes outside the sandbox.
+Runs use Pi (`@earendil-works/pi-coding-agent` 1.5.2) in RPC mode. Pi calls models only through the node's gateway at `/gw/<run token>/`, on its own loopback listener (`gateway_http`, port 4748 by default), so no model key or Git token is in the sandbox and a tunnel to the web app never reaches the gateway. The node clones, commits and pushes outside the sandbox.
 
 ## Not in V1 yet
 
