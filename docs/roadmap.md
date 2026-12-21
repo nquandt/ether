@@ -30,6 +30,7 @@ The personal setup must work smoothly before a team or work setup.
 5. **Optional tunnel helper:** `ether install --tunnel-token …` installs the tunnel connector next to the node as its own service. The tunnel, DNS and access rules stay in the provider.
 6. **Recall across projects** (decision 2026-12-20): a full-text index in each space file, `GET /search` and the search page, the Assistant's recall tools, and archive a project (read-only, never deleted). Done (PR #48); see slice 11 in [v1-progress.md](v1-progress.md).
 7. **Supervisor and app** (decision 2026-12-20), after the project access checks and the personal space encryption: a small `ether-supervisor` that the service manager runs, and the app with fewer rights. **Updates with no downtime on one node** are part of this item: the supervisor holds the listeners, starts the new version next to the old one, hands the listeners and the store leases over (writes pause only for the handover), and rolls back. Service settings are repaired with no admin step. One admin step per install to move (`ether install --scope system` again). See "Supervisor and app" in [decisions.md](decisions.md) and slice 1f in [v1-progress.md](v1-progress.md).
+8. **The runner in the sandbox, local kinds first; Ether in the cloud later** (decision "Runner in the sandbox", 2026-12-20). The local part is V1; the ACA group is after V1 and is the work team's. First, for Docker, microsandbox and Host: `ether-runner` in the sandbox image (Pi as `pi --mode rpc -na` inside the sandbox, the SDK after a gate test; Ether's harness-neutral protocol; the workspace cloned and pushed in the sandbox; a local sandbox kept for an idle window after a turn, then parked), a Git proxy on the node (the credential added on the way out, only the run branch pushed, an optional mirror cache), egress deny with one endpoint, and a local sandbox group per machine (the same interface as the ACA sandbox group, an egress proxy that adds the runner token, one conformance suite), with dispatch across local nodes by the run lease and advertised capacity. Milestone 1: one real local run that survives a node kill with one PR and no sandbox left. Later, by the work team: the Azure Container Apps sandbox driver, an Ether server image (one replica, the node key from Key Vault, SQLite on local disk, updates by image tag, no supervisor), and milestone 2, the same run in the cloud. See [design/remote-runner.md](design/remote-runner.md).
 
 ## What the import showed (2026-12-20)
 
@@ -38,7 +39,7 @@ We read the shapes of real agent sessions of one project in another tool, to des
 | Feature | When | Why, and the cost |
 | --- | --- | --- |
 | **Import** (bundle, cleaner, Claude Code converter, `ether import`) | V1 | Small: a converter, a cleaner and an apply step over the existing API. It is the fastest way to give the Assistant real history. |
-| **First agent tools** (the registry, `sandbox/ether.ts`, the core set; `/gw` off the public origin) | V1 | The registry replaces hand-written tools before there are many. The core set wraps routes that exist. The listener move closes a real gap. See "Agent tools" in [decisions.md](decisions.md). |
+| **First agent tools** (the registry, the tools of the runner's Pi adapter (a generic extension while it runs RPC mode; decision "Runner in the sandbox"), the core set; `/gw` off the public origin) | V1 | The registry replaces hand-written tools before there are many. The core set wraps routes that exist. The listener move closes a real gap. See "Agent tools" in [decisions.md](decisions.md). |
 | **Plain artifacts in threads**: files (HTML pages, images, JSON) stored in the space, versions, a plain viewer (HTML in a sandboxed frame, images inline) | V1 | The sessions made many HTML pages and images; without a place for them, import loses the main output. Cost: object storage in the bucket per space, a files table, one viewer page. No editing. |
 | **The MCP endpoint per run token** | V2 | Only Pi runs in V1; the endpoint matters when a second harness comes. The registry makes it cheap then. |
 | **Notes and memory**: project notes, decisions as their own objects, memory files that agents read at start and write with a tool | V2 | Agents need a durable place for what they learned, beyond threads. Cost: two object kinds, the tools, rules for who writes what, and the UI. Import keeps notes as read-only files until then. |
@@ -60,6 +61,12 @@ We read the shapes of real agent sessions of one project in another tool, to des
 - S3 with AWS IAM federation (STS AssumeRoleWithWebIdentity) and AWS compute roles; R2 stays key-based.
 - **A channel per sandbox to the gateway** (decision "Gateway limits", 2026-12-20): vsock for microsandbox, a Unix socket for Docker on Linux, with a sandbox network allowlist; the port stays as the fallback for Docker Desktop, where the gateway cannot tell containers apart.
 - The items in "Not in V1 yet" in [v1-progress.md](v1-progress.md).
+- **Before real teams** (from the work team's ACA hand-off, 2026-12-20; project authorization is PR #72):
+  - **Offboarding:** remove a person in one step. Their sessions are revoked, their memberships removed and their devices removed.
+  - **An audit view** of run and Git actions (`gwcall`, `gitcall`), by person, project and run.
+  - **A tested backup restore:** a restore of a deployment from its bucket into an empty one, in CI.
+  - **Separate deployments for separate trust boundaries:** one deployment per team or company, not shared spaces across them.
+- **The ACA sandbox group** (the work team): see "Work team hand-off" in [design/remote-runner.md](design/remote-runner.md#work-team-hand-off).
 
 ## Maybe never
 
