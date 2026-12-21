@@ -6,9 +6,11 @@
 //! so `drive`, `check` and the step commits do not tell the two apart.
 //!
 //! - **Start.** The node registers the runner ([`runner_conn::expect`]) with a
-//!   runner token made for this one sandbox and the run's gateway token, then
-//!   creates the sandbox (or finds it by name: `create` is idempotent per run
-//!   and epoch) with the `ether.*` labels and its egress: only the node's
+//!   runner token made for this one sandbox and the run's gateway token,
+//!   removes the run's sandboxes of an older epoch (a node that lost the run,
+//!   for example one that died mid-turn, left them), then creates the
+//!   sandbox (or finds it by name: `create` is idempotent per run and
+//!   epoch) with the `ether.*` labels and its egress: only the node's
 //!   sandbox listener, with the runner token added as a header by the egress
 //!   proxy, so no token is in the sandbox. The stage (instructions, model,
 //!   the saved session and change, the Git block) waits on the connection.
@@ -284,6 +286,26 @@ impl Remote {
             command: spec.command,
             reference: None,
         };
+        // The run's sandboxes of an older epoch serve no one: their node
+        // lost the run (it stopped, or died with the sandbox still up in a
+        // group that every node reaches). Remove them now, not at the next
+        // sweep. A failure here leaves them to the sweep.
+        match sandbox::sweep::clear_older(&*spec.group, &spec.deployment, &spec.run, spec.epoch)
+            .await
+        {
+            Ok(gone) => {
+                for name in gone {
+                    crate::log_line(&format!(
+                        "[{}] removed the sandbox {name} of an older epoch",
+                        sspec.name
+                    ));
+                }
+            }
+            Err(e) => eprintln!(
+                "[{}] the sandboxes of older epochs were not removed: {e}",
+                sspec.name
+            ),
+        }
         let sb = spec
             .group
             .create(&sspec)
