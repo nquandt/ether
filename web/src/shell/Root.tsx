@@ -6,6 +6,7 @@ import { keys, useMe } from '../api/hooks';
 import { useIsPhone, useTheme } from '../lib/format';
 import { outbox } from '../lib/outbox';
 import { useReach } from '../lib/reach';
+import { asChoice, setThemeChoice } from '../lib/theme';
 import { Prompts } from '../pwa/Prompts';
 import { Claim, SignIn } from '../pages/SignIn';
 import { Who } from '../pages/Who';
@@ -42,6 +43,11 @@ function Gate() {
   useEffect(() => {
     if (signedIn && dep && person) outbox.open(dep, person);
   }, [signedIn, dep, person]);
+  // The person's theme, as the node keeps it: it wins over this browser's copy.
+  const chosen = me.data?.person.theme;
+  useEffect(() => {
+    if (chosen) setThemeChoice(asChoice(chosen));
+  }, [chosen]);
 
   if (me.error instanceof ApiError && (me.error.status === 401 || me.error.status === 404)) {
     // The QR link of a new device opened on a device that is not signed in.

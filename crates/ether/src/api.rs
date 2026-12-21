@@ -385,6 +385,7 @@ async fn admit(
         owner: first,
         created: now_ms(),
         storage_nudge_dismissed: false,
+        theme: Theme::System,
     };
     app.spaces.put(DEPLOYMENT, &person).await?;
     if first {
@@ -455,9 +456,11 @@ pub struct MePatch {
     pub email: Option<String>,
     /// Hide (or show again) the nudge to add cloud storage.
     pub storage_nudge_dismissed: Option<bool>,
+    /// The theme of the web client: `system`, `light` or `dark`.
+    pub theme: Option<Theme>,
 }
 
-/// Changes the signed-in person's own name or email.
+/// Changes the signed-in person's own name, email or settings.
 #[utoipa::path(patch, path = "/me", tag = "setup", request_body = MePatch,
     responses((status = 200, body = Person), (status = 400, body = ApiError)))]
 async fn patch_me(State(app): S, Me(mut p): Me, Json(b): Json<MePatch>) -> R<Person> {
@@ -474,6 +477,9 @@ async fn patch_me(State(app): S, Me(mut p): Me, Json(b): Json<MePatch>) -> R<Per
     }
     if let Some(d) = b.storage_nudge_dismissed {
         p.storage_nudge_dismissed = d;
+    }
+    if let Some(t) = b.theme {
+        p.theme = t;
     }
     app.spaces.put(DEPLOYMENT, &p).await?;
     Ok(Json(p))

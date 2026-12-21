@@ -12,7 +12,7 @@ import {
   useTriggers,
   useWork,
 } from '../api/hooks';
-import { ago, initials, useIsPhone } from '../lib/format';
+import { ago, initials, plural, useIsPhone } from '../lib/format';
 import { threadStateText, workGroups, workLine } from '../lib/work';
 import { everyText, lateText, missedText, nextText } from '../lib/schedule';
 import { useCtx } from '../shell/me';
@@ -20,8 +20,10 @@ import { PhoneTop } from '../shell/Shell';
 import { Dot, Empty, ErrorLine, Field, Seg, useEscape } from '../ui/bits';
 import { StartComposer } from '../ui/Composer';
 import { ProjectForm } from '../ui/forms';
-import { Close, External, Plus } from '../ui/icons';
+import { AskIc, Close, External, FilterIc, Plus } from '../ui/icons';
+import { Picker } from '../ui/Picker';
 import { ThreadRow } from '../ui/rows';
+import { AgentRow } from './Agents';
 
 /** Work in the sidebar: the work of the first project. */
 export function WorkHome() {
@@ -58,12 +60,31 @@ function actsAsName(p: Project, agents: { id: string; name: string }[] | undefin
   return people?.find((x) => x.id === id)?.name ?? 'its owner';
 }
 
+const TABS = ['overview', 'threads', 'work', 'agents', 'settings'] as const;
+const TAB_LABEL: Record<(typeof TABS)[number], string> = {
+  overview: 'Overview',
+  threads: 'Threads',
+  work: 'Work',
+  agents: 'Agents',
+  settings: 'Settings',
+};
+
+/** The work items and threads of a project, and its agents. */
+function useProjectData(p: Project) {
+  const work = useWork();
+  const threads = useThreads();
+  const agents = useAgents();
+  const items = (work.data ?? []).filter((w) => w.project === p.id);
+  const actsAs = p.acts_as.kind === 'agent' ? p.acts_as.agent : null;
+  const crew = (agents.data ?? []).filter((a) => a.id === actsAs || a.projects.includes(p.id));
+  return { work, threads, agents, items, crew, threadOf: (i: WorkItem) => threadOf(i, threads.data) };
+}
+
 export function ProjectPage() {
   const { id, tab } = useParams({ from: '/projects/$id/$tab' });
+  const navigate = useNavigate();
   const phone = useIsPhone();
   const projects = useProjects();
-  const agents = useAgents();
-  const people = usePeople();
   const p = projects.data?.find((x) => x.id === id);
   if (!p) {
     return (
@@ -73,16 +94,33 @@ export function ProjectPage() {
     );
   }
   const tabs = (
-    <span className="f-utabs" style={phone ? { margin: 0, height: 40 } : undefined}>
-      {(['threads', 'work', 'settings'] as const).map((t) => (
+    <nav className="f-utabs" aria-label="Project" style={phone ? { margin: 0, height: 40 } : undefined}>
+      {TABS.map((t) => (
         <Link key={t} to="/projects/$id/$tab" params={{ id, tab: t }} search={{}} className={tab === t ? 'on' : ''}>
-          {t === 'threads' ? 'Threads' : t === 'work' ? 'Work' : 'Settings'}
+          {TAB_LABEL[t]}
         </Link>
       ))}
-    </span>
+    </nav>
   );
+  // Ask the project: a thread in the project, from the composer on its
+  // Threads tab (the project overview with answers comes after V1).
+  const ask = () =>
+    void navigate({ to: '/projects/$id/$tab', params: { id, tab: 'threads' }, search: { ask: '1' } }).then(() =>
+      window.dispatchEvent(new Event('ether:compose')),
+    );
+  const newItem = () => void navigate({ to: '/projects/$id/$tab', params: { id, tab: 'work' }, search: { new: '1' } });
   const body =
-    tab === 'threads' ? <ProjectThreads p={p} /> : tab === 'settings' ? <ProjectSettings p={p} /> : <WorkBoard p={p} />;
+    tab === 'overview' ? (
+      <ProjectOverview p={p} />
+    ) : tab === 'threads' ? (
+      <ProjectThreads p={p} />
+    ) : tab === 'agents' ? (
+      <ProjectAgents p={p} />
+    ) : tab === 'settings' ? (
+      <ProjectSettings p={p} />
+    ) : (
+      <WorkBoard p={p} />
+    );
 
   if (phone) {
     return (
@@ -91,7 +129,7 @@ export function ProjectPage() {
         <h1 className="c-title" style={{ padding: '4px 16px 2px' }}>
           {p.name}
         </h1>
-        <div style={{ padding: '0 16px', borderBottom: '1px solid var(--border)' }}>{tabs}</div>
+        <div className="ph-tabs">{tabs}</div>
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>{body}</div>
       </>
     );
@@ -99,28 +137,137 @@ export function ProjectPage() {
   return (
     <div className="f-col">
       <div className="f-head">
-        <b title={p.name} role="heading" aria-level={1}>{p.name}</b>
-        <span className="st mono hd-opt" style={{ fontSize: 12 }}>
-          {p.repo}
+        <span className="f-proj p-chip" title={`${p.name} · ${p.repo}`}>
+          <span className="l">{p.name.slice(0, 1).toUpperCase()}</span>
+          <b role="heading" aria-level={1}>
+            {p.name}
+          </b>
         </span>
         {tabs}
         <span className="grow" />
-        <span className="st hd-opt">acts as {actsAsName(p, agents.data, people.data)}</span>
+        <button className="f-btn" onClick={ask} title="Ask the project" aria-label="Ask the project">
+          <AskIc size={16} />
+          <span className="hd-label">Ask the project</span>
+        </button>
+        <button className="f-btn pri" onClick={newItem} title="New item" aria-label="New item">
+          <Plus size={16} />
+          <span className="hd-label">New item</span>
+        </button>
       </div>
       <div style={{ flex: 1, minHeight: 0, display: 'flex', position: 'relative' }}>{body}</div>
     </div>
   );
 }
 
+/** Overview: the counts, what needs you, who works here, and the repo. */
+function ProjectOverview({ p }: { p: Project }) {
+  const phone = useIsPhone();
+  const navigate = useNavigate();
+  const people = usePeople();
+  const schedules = useSchedules(p.id);
+  const triggers = useTriggers(p.id);
+  const { items, crew, threads, threadOf: tOf } = useProjectData(p);
+  const groups = workGroups(items, tOf);
+  const count = (k: string) => groups.find((g) => g.key === k)?.items.length ?? 0;
+  const open = items.filter((i) => i.state !== 'done').length;
+  const live = (threads.data ?? []).filter((t) => t.project === p.id && t.state === 'running');
+  const needs = groups.find((g) => g.key === 'needs')?.items ?? [];
+  const nSched = schedules.data?.length ?? 0;
+  const nTrig = triggers.data?.length ?? 0;
+  const memberNames = p.members.map((m) => people.data?.find((x) => x.id === m)?.name ?? 'Someone');
+  const tiles: [number, string][] = [
+    [needs.length, 'need you'],
+    [count('doing'), 'in progress'],
+    [count('review'), 'in review'],
+    [open, open === 1 ? 'open item' : 'open items'],
+  ];
+  return (
+    <div className="scroll" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+      <div className="page" style={{ padding: phone ? '12px 16px 24px' : '24px', gap: 20 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: phone ? '1fr 1fr' : 'repeat(4, 1fr)', gap: 12 }}>
+          {tiles.map(([n, label]) => (
+            <div key={label} className="f-tile">
+              <b>{n}</b>
+              <span>{label}</span>
+            </div>
+          ))}
+        </div>
+        {needs.length > 0 && (
+          <div>
+            <p className="f-h" style={{ padding: '0 0 4px' }}>
+              Needs you
+            </p>
+            {needs.map((i) => (
+              <WorkRow key={i.id} i={i} t={tOf(i)} needs onOpen={() => openItem(navigate, p.id, i.id)} flush />
+            ))}
+          </div>
+        )}
+        {live.length > 0 && (
+          <div>
+            <p className="f-h" style={{ padding: '0 0 4px' }}>
+              Running
+            </p>
+            {live.map((t) => (
+              <ThreadRow key={t.id} t={t} projects={[p]} phone={phone} />
+            ))}
+          </div>
+        )}
+        <div className="f-kv">
+          <span>Repo</span>
+          <span className="mono">
+            {p.host === 'github' ? 'GitHub' : 'Azure DevOps'} · {p.repo}
+          </span>
+          <span>Branch</span>
+          <span className="mono">{p.default_branch}</span>
+          <span>Acts as</span>
+          <span>{actsAsName(p, crew, people.data)}</span>
+          <span>Members</span>
+          <span>{memberNames.join(', ') || 'None'}</span>
+          <span>Agents</span>
+          <span>{crew.map((a) => a.name).join(', ') || 'None'}</span>
+          <span>Automations</span>
+          <span>
+            {plural(nSched, 'schedule')} · {plural(nTrig, 'trigger')}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Agents: the agent the project acts as, and the agents that may work in it. */
+function ProjectAgents({ p }: { p: Project }) {
+  const phone = useIsPhone();
+  const { crew, agents } = useProjectData(p);
+  return (
+    <div className="scroll" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+      <div className="page" style={{ padding: phone ? '12px 0 24px' : '24px 16px', gap: 4 }}>
+        {crew.map((a) => (
+          <AgentRow key={a.id} a={a} on={false} phone={phone} onClick={() => undefined} />
+        ))}
+        {agents.data && crew.length === 0 && (
+          <Empty title="No agents in this project">
+            <p className="muted">Give an agent this project on its profile, or make the project act as one in Settings.</p>
+          </Empty>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function ProjectThreads({ p }: { p: Project }) {
   const phone = useIsPhone();
+  const search = useSearch({ from: '/projects/$id/$tab' });
   const threads = useThreads();
   const projects = useProjects();
   const list = (threads.data ?? []).filter((t) => t.project === p.id);
   return (
     <div className="scroll" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
       <div className="page" style={{ padding: phone ? '12px 16px' : '24px 24px', gap: 12 }}>
-        <StartComposer project={p.id} placeholder={`Start a thread in ${p.name}`} />
+        <StartComposer
+          project={p.id}
+          placeholder={search.ask ? `Ask about ${p.name}: the code, the work, the PRs` : `Start a thread in ${p.name}`}
+        />
         <div>
           {list.map((t) => (
             <ThreadRow key={t.id} t={t} projects={projects.data} phone={phone} />
@@ -136,21 +283,90 @@ function threadOf(i: WorkItem, threads: Thread[] | undefined): Thread | undefine
   return i.thread ? threads?.find((t) => t.id === i.thread) : undefined;
 }
 
+function openItem(navigate: ReturnType<typeof useNavigate>, project: string, item: string) {
+  void navigate({ to: '/projects/$id/$tab', params: { id: project, tab: 'work' }, search: { view: 'list', item } });
+}
+
+/**
+ * A row of the work list, as on the Project board: the key, the title, the
+ * line of what is going on, the one action that is yours, who works on it,
+ * and when it changed. The whole row opens the peek.
+ */
+function WorkRow({
+  i,
+  t,
+  needs,
+  on,
+  onOpen,
+  flush,
+}: {
+  i: WorkItem;
+  t: Thread | undefined;
+  needs?: boolean;
+  on?: boolean;
+  onOpen: () => void;
+  flush?: boolean;
+}) {
+  const action =
+    t && t.state === 'needs_you' ? 'Answer' : t && t.state === 'failed' ? `Ask ${t.worker} to fix` : null;
+  const who = t?.worker;
+  return (
+    <div className={'list-row w-row' + (on ? ' on' : '') + (flush ? ' flush' : '')}>
+      {needs && (
+        <span className="lead-dot">
+          <Dot tone={t?.state === 'needs_you' ? 'warn' : 'danger'} />
+        </span>
+      )}
+      <span className="id">{i.key}</span>
+      <button className="w-open t" onClick={onOpen}>
+        {i.title}
+      </button>
+      <span className="d">
+        {t?.state === 'running' && <Dot tone="info" />}
+        {workLine(i, t)}
+      </span>
+      {action && t && (
+        <Link
+          className="f-btn w-act"
+          to="/threads/$space/$id"
+          params={{ space: t.space, id: t.id }}
+          onClick={() => setTimeout(() => window.dispatchEvent(new Event('ether:compose')), 0)}
+        >
+          {action}
+        </Link>
+      )}
+      {who ? (
+        <span className="f-av ag" title={who}>
+          {who.slice(0, 1).toUpperCase()}
+        </span>
+      ) : (
+        <span className="f-av none" title="No one yet" />
+      )}
+      <span className="w">{ago(i.updated)}</span>
+    </div>
+  );
+}
+
 function WorkBoard({ p }: { p: Project }) {
   const phone = useIsPhone();
   const search = useSearch({ from: '/projects/$id/$tab' });
   const navigate = useNavigate();
-  const work = useWork();
-  const threads = useThreads();
-  const [adding, setAdding] = useState(false);
-  const items = (work.data ?? []).filter((w) => w.project === p.id);
+  const { work, items: all, threadOf: tOf } = useProjectData(p);
+  const [filter, setFilter] = useState<string | null>(null);
+  const [showDone, setShowDone] = useState(false);
+  const adding = search.new === '1';
+  const q = (filter ?? '').trim().toLowerCase();
+  const items = q
+    ? all.filter((i) => `${i.key} ${i.title} ${i.body ?? ''}`.toLowerCase().includes(q))
+    : all;
   const view = search.view === 'list' ? 'list' : 'board';
   const sel = items.find((w) => w.id === search.item);
-  const setSearch = (s: { item?: string; view?: string }) =>
+  const setSearch = (s: { item?: string; view?: string; new?: string }) =>
     void navigate({ to: '/projects/$id/$tab', params: { id: p.id, tab: 'work' }, search: { ...search, ...s }, replace: true });
+  const setAdding = (on: boolean) => setSearch({ new: on ? '1' : undefined });
 
   const card = (i: WorkItem) => {
-    const t = threadOf(i, threads.data);
+    const t = tOf(i);
     return (
       <button key={i.id} className={'f-card' + (sel?.id === i.id ? ' on' : '')} onClick={() => setSearch({ item: i.id })}>
         <span className="id">
@@ -167,8 +383,8 @@ function WorkBoard({ p }: { p: Project }) {
 
   return (
     <>
-      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: phone ? '10px 16px' : '14px 24px 6px' }}>
+      <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+        <div className="w-bar">
           <Seg
             value={view}
             options={[
@@ -177,11 +393,40 @@ function WorkBoard({ p }: { p: Project }) {
             ]}
             onChange={(v) => setSearch({ view: v })}
           />
+          {filter === null ? (
+            <button className="f-pill" onClick={() => setFilter('')}>
+              <FilterIc size={14} />
+              Filter
+            </button>
+          ) : (
+            <span className="f-pill w-filter">
+              <FilterIc size={14} />
+              <input
+                autoFocus
+                value={filter}
+                placeholder="Key or words"
+                aria-label="Filter the items"
+                onChange={(e) => setFilter(e.target.value)}
+                onKeyDown={(e) => e.key === 'Escape' && setFilter(null)}
+              />
+              <button aria-label="Clear the filter" onClick={() => setFilter(null)}>
+                <Close size={14} />
+              </button>
+            </span>
+          )}
           <span className="grow" />
-          <button className="f-btn" onClick={() => setAdding(!adding)}>
-            <Plus />
-            New item
-          </button>
+          {phone && (
+            <button className="f-btn pri" onClick={() => setAdding(true)} aria-label="New item">
+              <Plus size={16} />
+            </button>
+          )}
+          {!phone && (
+            // The repo and the count. The boards show "Synced with GitHub"
+            // here; work items are Ether's own for now, with no issue sync.
+            <span className="faint w-count" title={p.repo}>
+              <span className="mono">{p.repo}</span> · {plural(items.length, 'item')}
+            </span>
+          )}
         </div>
         {adding && <NewItem p={p} close={() => setAdding(false)} />}
         <div className="scroll">
@@ -201,43 +446,38 @@ function WorkBoard({ p }: { p: Project }) {
               })}
             </div>
           ) : (
-            <div style={{ padding: '4px 0' }}>
-              {workGroups(items, (i) => threadOf(i, threads.data)).map((g) => {
+            <div style={{ padding: '0 0 12px' }}>
+              {workGroups(items, tOf).map((g) => {
                 if (g.items.length === 0) return null;
+                const folded = g.key === 'done' && !showDone && !q;
                 return (
                   <div key={g.key}>
-                    <p className="f-h" style={{ padding: '14px 24px 4px', display: 'flex', gap: 8 }}>
+                    <p className="f-h w-grp">
                       {g.label}
                       <span style={{ fontWeight: 500 }}>{g.items.length}</span>
                     </p>
-                    {g.items.map((i) => {
-                      const t = threadOf(i, threads.data);
-                      return (
-                        <button
+                    {folded ? (
+                      <button className="f-more w-more" onClick={() => setShowDone(true)}>
+                        Show done items
+                      </button>
+                    ) : (
+                      g.items.map((i) => (
+                        <WorkRow
                           key={i.id}
-                          className={'list-row' + (sel?.id === i.id ? ' on' : '')}
-                          onClick={() => setSearch({ item: i.id })}
-                        >
-                          {g.key === 'needs' && (
-                            <span style={{ position: 'absolute', left: 4, display: 'flex' }}>
-                              <Dot tone={t?.state === 'needs_you' ? 'warn' : 'danger'} />
-                            </span>
-                          )}
-                          <span className="id">{i.key}</span>
-                          <span className="t" style={{ maxWidth: '50%' }}>
-                            {i.title}
-                          </span>
-                          <span className="d">{workLine(i, t)}</span>
-                          <span className="w">{ago(i.updated)}</span>
-                        </button>
-                      );
-                    })}
+                          i={i}
+                          t={tOf(i)}
+                          needs={g.key === 'needs'}
+                          on={sel?.id === i.id}
+                          onOpen={() => setSearch({ item: i.id })}
+                        />
+                      ))
+                    )}
                   </div>
                 );
               })}
             </div>
           )}
-          {work.data && items.length === 0 && !adding && (
+          {work.data && all.length === 0 && !adding && (
             <Empty title="No work items yet">
               <button className="f-btn pri" onClick={() => setAdding(true)}>
                 <Plus />
@@ -245,9 +485,10 @@ function WorkBoard({ p }: { p: Project }) {
               </button>
             </Empty>
           )}
+          {work.data && all.length > 0 && items.length === 0 && <Empty title="No items match the filter" />}
         </div>
       </div>
-      {sel && <Peek i={sel} t={threadOf(sel, threads.data)} close={() => setSearch({ item: undefined })} />}
+      {sel && <Peek i={sel} t={tOf(sel)} close={() => setSearch({ item: undefined })} />}
     </>
   );
 }
@@ -310,18 +551,13 @@ function Peek({ i, t, close }: { i: WorkItem; t: Thread | undefined; close: () =
         <div className="f-kv">
           <span>State</span>
           <span style={{ overflow: 'visible' }}>
-            <select
-              className="inp"
-              style={{ height: 30, width: 'auto' }}
+            <Picker<ItemState>
+              label="State"
+              style={{ height: 30, width: 'auto', minWidth: 140 }}
               value={i.state}
-              onChange={(e) => patch.mutate(e.target.value as ItemState)}
-            >
-              {cols.map((c) => (
-                <option key={c.state} value={c.state}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
+              onChange={(s) => patch.mutate(s)}
+              options={cols.map((c) => ({ value: c.state, label: c.label }))}
+            />
           </span>
           {t && (
             <>
@@ -429,14 +665,16 @@ function ProjectSettings({ p }: { p: Project }) {
             label="Acts as"
             hint="Who pushes, opens PRs and pays for the model. A project with more than one member needs an agent."
           >
-            <select className="inp" value={acts} disabled={setActs.blocked} onChange={(e) => setActs.mutate(e.target.value)}>
-              {!team && <option value="">Its owner</option>}
-              {(agents.data ?? []).map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
+            <Picker
+              label="Acts as"
+              value={acts}
+              disabled={setActs.blocked}
+              onChange={(v) => setActs.mutate(v)}
+              options={[
+                ...(team ? [] : [{ value: '', label: 'Its owner' }]),
+                ...(agents.data ?? []).map((a) => ({ value: a.id, label: a.name, group: 'Agents' })),
+              ]}
+            />
           </Field>
           <ErrorLine error={setActs.error} />
         </div>
@@ -461,14 +699,13 @@ function ProjectSettings({ p }: { p: Project }) {
           </div>
           {others.length > 0 && (
             <div className="acts">
-              <select className="inp" style={{ width: 'auto', minWidth: 200 }} value={member} onChange={(e) => setMember(e.target.value)}>
-                <option value="">Add a member…</option>
-                {others.map((x) => (
-                  <option key={x.id} value={x.id}>
-                    {x.name}
-                  </option>
-                ))}
-              </select>
+              <Picker
+                label="Add a member"
+                style={{ width: 'auto', minWidth: 200 }}
+                value={member}
+                onChange={setMember}
+                options={[{ value: '', label: 'Add a member…' }, ...others.map((x) => ({ value: x.id, label: x.name }))]}
+              />
               <button className="f-btn" disabled={!member || add.blocked} onClick={() => add.mutate(undefined, { onSuccess: () => setMember('') })}>
                 Add
               </button>
@@ -551,12 +788,17 @@ function ScheduleList({ p }: { p: Project }) {
       </Field>
       <div className="two">
         <Field label="When Ether was paused" hint="What to do with the times that passed while no node was on.">
-          <select className="inp" value={missed} onChange={(e) => setMissed(e.target.value as MissedRun['kind'])}>
-            <option value="run_once">Run once</option>
-            <option value="skip">Skip</option>
-            <option value="run_if_late">Run if late by less than N minutes</option>
-            <option value="run_each">Run each missed time, up to N</option>
-          </select>
+          <Picker<MissedRun['kind']>
+            label="When Ether was paused"
+            value={missed}
+            onChange={setMissed}
+            options={[
+              { value: 'run_once', label: 'Run once' },
+              { value: 'skip', label: 'Skip' },
+              { value: 'run_if_late', label: 'Run if late by less than N minutes' },
+              { value: 'run_each', label: 'Run each missed time, up to N' },
+            ]}
+          />
         </Field>
         {(missed === 'run_if_late' || missed === 'run_each') && (
           <Field label="N">
@@ -633,10 +875,15 @@ function TriggerList({ p }: { p: Project }) {
           <input className="inp" value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
         <Field label="On">
-          <select className="inp" value={on} onChange={(e) => setOn(e.target.value as EventKind)}>
-            <option value="issue">{issue}</option>
-            <option value="pull_request">New pull request</option>
-          </select>
+          <Picker<EventKind>
+            label="On"
+            value={on}
+            onChange={setOn}
+            options={[
+              { value: 'issue', label: issue },
+              { value: 'pull_request', label: 'New pull request' },
+            ]}
+          />
         </Field>
       </div>
       <Field label="Task" hint="The first message of each run's thread; the event follows it.">

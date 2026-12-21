@@ -6,11 +6,13 @@ import { agoWords, capital, initials, useIsPhone } from '../lib/format';
 import { deviceRow } from '../lib/pairing';
 import { backendRow, joined, removeModelEffect } from '../lib/settings';
 import { emptyForm, formKey, moveEffect, moveLine, providerName, showNudge, toCandidate, type CheckReport, type Provider, type StorageForm } from '../lib/storage';
+import { setThemeChoice, useThemeChoice, type ThemeChoice } from '../lib/theme';
 import { useCtx } from '../shell/me';
 import { PhoneTop, useSignOut } from '../shell/Shell';
 import { oidcStart } from './SignIn';
 import { UpdatesSection } from './Updates';
 import { Confirm, ErrorLine, Field, Group, QueryState, Seg, useConfirm } from '../ui/bits';
+import { Picker } from '../ui/Picker';
 import { GitForm, kindName, ModelForm, useCopilotSignIn } from '../ui/forms';
 import { ChevDown, ChevRight, Copy, Plus } from '../ui/icons';
 import { PairRequestRow } from '../ui/pairing';
@@ -122,6 +124,7 @@ function YouSection() {
   return (
     <Section title="You">
       <AccountForm />
+      <ThemeRow />
       {info?.configured &&
         (me.oidc_linked ? (
           <p className="s-note">Your {info.name} account is linked: it signs you in.</p>
@@ -307,6 +310,38 @@ function AccountForm() {
   );
 }
 
+/**
+ * The person's theme: System (the device's light or dark setting), Light or
+ * Dark. It shows at once; the node keeps it on the person, so it follows
+ * them to their other devices.
+ */
+function ThemeRow() {
+  const choice = useThemeChoice();
+  const save = useAct((t: ThemeChoice) => call(api.PATCH('/me', { body: { theme: t } })));
+  const pick = (t: ThemeChoice) => {
+    const before = choice;
+    setThemeChoice(t);
+    save.mutate(t, { onError: () => setThemeChoice(before) });
+  };
+  return (
+    <Group label="Theme" hint="Yours on every device. System follows the light or dark setting of the device.">
+      <span>
+        <Seg<ThemeChoice>
+          value={choice}
+          options={[
+            { value: 'system', label: 'System' },
+            { value: 'light', label: 'Light' },
+            { value: 'dark', label: 'Dark' },
+          ]}
+          onChange={pick}
+          disabled={save.blocked}
+        />
+      </span>
+      <ErrorLine error={save.error} />
+    </Group>
+  );
+}
+
 /** The default-model picker of a backend (PATCH /backends/{id}). */
 function DefaultModel({ b, canChange }: { b: Backend; canChange: boolean }) {
   const set = useAct((m: string) => call(api.PATCH('/backends/{id}', { params: { path: { id: b.id } }, body: { default_model: m } })));
@@ -320,13 +355,13 @@ function DefaultModel({ b, canChange }: { b: Backend; canChange: boolean }) {
   return (
     <>
       <Field label="Default model">
-        <select className="inp" value={b.default_model} disabled={set.blocked} onChange={(e) => set.mutate(e.target.value)}>
-          {b.models.map((m) => (
-            <option key={m} value={m}>
-              {m}
-            </option>
-          ))}
-        </select>
+        <Picker
+          label="Default model"
+          value={b.default_model}
+          disabled={set.blocked}
+          onChange={(m) => set.mutate(m)}
+          options={b.models.map((m) => ({ value: m, label: m }))}
+        />
       </Field>
       <ErrorLine error={set.error} />
     </>

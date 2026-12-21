@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { api, call } from '../api/client';
 import { useAct, useBackends, useGit, useProjects, useRepos } from '../api/hooks';
 import { letter } from '../lib/format';
+import { modelOptions } from '../lib/picker';
 import { useReach } from '../lib/reach';
 import { spaceName, useCtx } from '../shell/me';
 import { ErrorLine } from './bits';
-import { ArrowUp, BranchIc, CubeIc } from './icons';
+import { ArrowUp, BranchIc, Close, CubeIc, Plus } from './icons';
+import { Picker } from './Picker';
 
 /**
  * A text field that sends on Enter and grows with its text. It is off while
@@ -65,19 +67,22 @@ export function TextBox({
   );
 }
 
-function Pill({ icon, children }: { icon: ReactNode; children: ReactNode }) {
-  return (
-    <span className="f-pill soft">
-      {icon}
-      {children}
-    </span>
-  );
-}
-
 const PERSONAL = '';
 
-/** Starts a thread: where (a project or the person's space), repo, model. */
-export function StartComposer({ project: fixed, placeholder }: { project?: string; placeholder?: string }) {
+/**
+ * Starts a thread: where (a project or the person's space), repo, model.
+ * `docked` is the phone's one-line field at the bottom of Threads home
+ * (StartPhone board): + shows the pickers above it.
+ */
+export function StartComposer({
+  project: fixed,
+  placeholder,
+  docked,
+}: {
+  project?: string;
+  placeholder?: string;
+  docked?: boolean;
+}) {
   const { me } = useCtx();
   const navigate = useNavigate();
   const projects = useProjects();
@@ -108,6 +113,7 @@ export function StartComposer({ project: fixed, placeholder }: { project?: strin
     ),
   );
 
+  const [opts, setOpts] = useState(false);
   const send = () =>
     start.mutate(undefined, {
       onSuccess: (v) => {
@@ -115,6 +121,99 @@ export function StartComposer({ project: fixed, placeholder }: { project?: strin
         void navigate({ to: '/threads/$space/$id', params: { space: v.thread.space, id: v.thread.id } });
       },
     });
+
+  const pills = (
+    <>
+      {!fixed && (
+        <Picker
+          variant="pill"
+          label="Where"
+          icon={<span className="l">{letter(project?.name ?? me.person.name)}</span>}
+          value={scope}
+          onChange={setScope}
+          options={[
+            { value: PERSONAL, label: spaceName(me.person.name) },
+            ...(projects.data ?? []).map((p) => ({ value: p.id, label: p.name, group: 'Projects', hint: p.repo })),
+          ]}
+        />
+      )}
+      {scope === PERSONAL && conn && (
+        <Picker
+          variant="pill"
+          label="Repository"
+          icon={<BranchIc size={14} />}
+          mono
+          value={repo}
+          onChange={setRepo}
+          options={[
+            { value: '', label: 'No repo' },
+            ...(repos.data ?? []).map((r) => ({
+              value: r.full_name,
+              label: r.full_name,
+              group: r.full_name.split('/')[0],
+              hint: r.private ? 'private' : undefined,
+            })),
+          ]}
+        />
+      )}
+      {project && (
+        <span className="f-pill soft">
+          <BranchIc size={14} />
+          <span className="mono" style={{ fontSize: 12 }}>
+            {project.repo}
+          </span>
+        </span>
+      )}
+      {scope === PERSONAL && be && (
+        <Picker
+          variant="pill"
+          label="Model"
+          icon={<CubeIc size={14} />}
+          value={`${be.id}|${model || be.default_model}`}
+          onChange={(v) => {
+            const [b, m] = v.split('|');
+            setBackend(b ?? '');
+            setModel(m ?? '');
+          }}
+          options={modelOptions(mine)}
+        />
+      )}
+    </>
+  );
+
+  if (docked) {
+    return (
+      <div className="c-comp dock">
+        {opts && (
+          <div className="dock-opts" role="group" aria-label="Where and with what">
+            {pills}
+          </div>
+        )}
+        <div className="c-field">
+          <button
+            type="button"
+            className="c-round more"
+            aria-label={opts ? 'Hide the options' : 'Options: where, repo, model'}
+            aria-expanded={opts}
+            onClick={() => setOpts(!opts)}
+          >
+            {opts ? <Close /> : <Plus />}
+          </button>
+          <TextBox
+            value={text}
+            onChange={setText}
+            onSend={send}
+            focusOn="ether:compose"
+            placeholder={placeholder ?? 'Start a task or ask'}
+          />
+          <button className="c-round send" disabled={!text.trim() || start.blocked} onClick={send} aria-label="Start">
+            <ArrowUp />
+          </button>
+        </div>
+        <ErrorLine error={start.error} />
+      </div>
+    );
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
@@ -128,58 +227,7 @@ export function StartComposer({ project: fixed, placeholder }: { project?: strin
           placeholder={placeholder ?? 'Describe the task, or ask a question'}
         />
         <div className="bar">
-          {!fixed && (
-            <Pill icon={<span className="l">{letter(project?.name ?? me.person.name)}</span>}>
-              <select value={scope} onChange={(e) => setScope(e.target.value)} aria-label="Where">
-                <option value={PERSONAL}>{spaceName(me.person.name)}</option>
-                {(projects.data ?? []).map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </Pill>
-          )}
-          {scope === PERSONAL && conn && (
-            <Pill icon={<BranchIc size={14} />}>
-              <select value={repo} onChange={(e) => setRepo(e.target.value)} aria-label="Repository">
-                <option value="">No repo</option>
-                {(repos.data ?? []).map((r) => (
-                  <option key={r.full_name} value={r.full_name}>
-                    {r.full_name}
-                  </option>
-                ))}
-              </select>
-            </Pill>
-          )}
-          {project && (
-            <Pill icon={<BranchIc size={14} />}>
-              <span className="mono" style={{ fontSize: 12 }}>
-                {project.repo}
-              </span>
-            </Pill>
-          )}
-          {scope === PERSONAL && be && (
-            <Pill icon={<CubeIc size={14} />}>
-              <select
-                value={`${be.id}|${model || be.default_model}`}
-                onChange={(e) => {
-                  const [b, m] = e.target.value.split('|');
-                  setBackend(b ?? '');
-                  setModel(m ?? '');
-                }}
-                aria-label="Model"
-              >
-                {mine.flatMap((b) =>
-                  b.models.map((m) => (
-                    <option key={`${b.id}|${m}`} value={`${b.id}|${m}`}>
-                      {mine.length > 1 ? `${m} · ${b.name}` : m}
-                    </option>
-                  )),
-                )}
-              </select>
-            </Pill>
-          )}
+          {pills}
           <span className="grow" />
           <button className="send" disabled={!text.trim() || start.blocked} onClick={send} aria-label="Start">
             <ArrowUp />

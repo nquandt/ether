@@ -389,3 +389,55 @@ async fn a_repeated_client_id_adds_no_second_message() {
 
     node.stop().await;
 }
+
+/// The theme is a setting of each person: the system setting until the
+/// person picks light or dark, kept on the server, not shared with others.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_theme_is_kept_per_person() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let base = format!("http://{}", node.http());
+    let mut ana = Client {
+        http: reqwest::Client::new(),
+        base: base.clone(),
+        cookie: None,
+    };
+    let (code, _) = node.app().new_claim(true).await.unwrap();
+    let (s, me) = ana
+        .send("POST", "/claim", Some(json!({"code": code, "name": "Ana"})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{me}");
+    assert_eq!(me["theme"], "system");
+
+    let (s, p) = ana
+        .send("PATCH", "/me", Some(json!({"theme": "dark"})))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    assert_eq!(p["theme"], "dark");
+    let (_, info) = ana.send("GET", "/me", None).await;
+    assert_eq!(info["person"]["theme"], "dark");
+    assert_eq!(info["person"]["name"], "Ana", "other fields stay");
+
+    let (s, _) = ana
+        .send("PATCH", "/me", Some(json!({"theme": "sepia"})))
+        .await;
+    assert!(s.is_client_error(), "an unknown theme is refused: {s}");
+
+    let (_, inv) = ana.send("POST", "/invites", None).await;
+    let mut ben = Client {
+        http: reqwest::Client::new(),
+        base,
+        cookie: None,
+    };
+    let (s, b) = ben
+        .send(
+            "POST",
+            "/claim",
+            Some(json!({"code": inv["code"], "name": "Ben"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["theme"], "system", "Ana's choice is hers only");
+
+    node.stop().await;
+}

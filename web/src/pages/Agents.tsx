@@ -105,7 +105,7 @@ export function AgentsPage() {
 /** A run that still works or waits. */
 const live = (r: Run) => r.state === 'queued' || r.state === 'running' || r.state === 'needs_input';
 
-function AgentRow({ a, on, phone, onClick }: { a: Agent; on: boolean; phone: boolean; onClick: () => void }) {
+export function AgentRow({ a, on, phone, onClick }: { a: Agent; on: boolean; phone: boolean; onClick: () => void }) {
   const runs = useAgentRuns(a.id);
   const running = (runs.data ?? []).some(live);
   return (
