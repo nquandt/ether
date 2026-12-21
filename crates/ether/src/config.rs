@@ -43,6 +43,9 @@ pub struct NodeConfig {
     /// port of the first.
     #[serde(default)]
     pub gateway_http: Option<Vec<String>>,
+    /// The limits of one run on the model gateway.
+    #[serde(default)]
+    pub gateway_limits: GatewayLimits,
     /// The public URL of the web app, for claim links. Default: from `http`.
     #[serde(default)]
     pub base_url: Option<String>,
@@ -115,6 +118,38 @@ pub struct NodeConfig {
     /// Default: the folder of the running program.
     #[serde(default)]
     pub update_program: Option<PathBuf>,
+}
+
+/// The limits of one run on the model gateway. A run over a limit gets an
+/// error with the reason, which its run log shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayLimits {
+    /// The most calls that one run makes on the gateway, over all its
+    /// resumes (429 after it). Default 2,000.
+    #[serde(default = "default_max_calls")]
+    pub max_calls: u64,
+    /// The largest request body, in bytes (413 above it). Default 32 MiB:
+    /// Pi sends the whole conversation at each call and keeps each image up
+    /// to 4.5 MiB, so a few images in the history pass 8 MiB; 32 MB is also
+    /// the most that the Anthropic API takes.
+    #[serde(default = "default_max_request_bytes")]
+    pub max_request_bytes: u64,
+}
+
+impl Default for GatewayLimits {
+    fn default() -> Self {
+        GatewayLimits {
+            max_calls: default_max_calls(),
+            max_request_bytes: default_max_request_bytes(),
+        }
+    }
+}
+
+fn default_max_calls() -> u64 {
+    2_000
+}
+fn default_max_request_bytes() -> u64 {
+    32 * 1024 * 1024
 }
 
 /// The addresses that a GitHub Copilot login uses, for a test or GitHub
@@ -241,6 +276,7 @@ impl NodeConfig {
             network,
             http: default_http(),
             gateway_http: None,
+            gateway_limits: GatewayLimits::default(),
             base_url: None,
             slots: default_slots(),
             bucket: None,
