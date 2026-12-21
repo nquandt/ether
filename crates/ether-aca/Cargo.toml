@@ -1,0 +1,21 @@
+[package]
+name = "ether-aca"
+description = "A typed client for the data plane of an Azure Container Apps sandbox group"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+ether-bucket = { path = "../ether-bucket" }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process"] }
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

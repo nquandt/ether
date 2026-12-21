@@ -193,6 +193,14 @@ flowchart LR
 
 **Today the run path does not use a group**: it starts Pi with bind mounts and stdio as in section 3. **Planned:** the runner in the sandbox moves runs onto the groups, then the claim rule with the capacity, parking, and the ACA group ([design/remote-runner.md](design/remote-runner.md)).
 
+**ACA sandbox group, lower layer only.** [ether-aca](../crates/ether-aca/src/lib.rs) is a typed client for the data plane of an Azure Container Apps sandbox group; no node uses it yet (the driver on the `SandboxGroup` interface of section 3a comes next).
+
+- **Calls.** Create (from a public image, a group disk image or a snapshot, with labels, environment, egress and lifecycle policies and identity settings), list by labels (all pages), get, delete, exec (shell or argv, synchronous), keepalive (an exec of `true`), write and read a file, stop, resume, set the egress or lifecycle policy, build and read a disk image, and waits for a state or a delete by polling.
+- **Where.** The regional data-plane host and the group's path with no `providers` segment, parsed from the group's ARM resource ID ([group.rs](../crates/ether-aca/src/group.rs)). The client never calls ARM.
+- **Token.** The Entra code of `ether-bucket` with the data-plane audience: a managed identity, a federated assertion from the deployment's issuer, or the Azure CLI for development ([auth.rs](../crates/ether-aca/src/auth.rs)).
+- **Retries and errors.** Only reads are tried again (429, 5xx, no answer; `Retry-After` honoured up to a cap). Creates, execs, writes, stops, resumes and deletes are sent once, since the service names a sandbox and documents no idempotency. A 401 names the token audience and a 403 the role "Container Apps SandboxGroup Data Owner". Errors carry the code and the first line of the message, never a token or a body ([error.rs](../crates/ether-aca/src/error.rs)).
+- **Facts.** Each API fact, documented or unverified, with its source: [research/aca-sandboxes.md](research/aca-sandboxes.md). An ignored live test (`ETHER_ACA_TEST_GROUP`) makes a sandbox, runs `echo`, lists by label and deletes it.
+
 ## 4. The Assistant and a project agent
 
 ```mermaid
@@ -364,6 +372,7 @@ sequenceDiagram
 | Storage location and moves | [crates/ether/src/storage.rs](../crates/ether/src/storage.rs) |
 | Self-update | [crates/ether/src/update/](../crates/ether/src/update/) |
 | Store, leases, bucket, trust, mesh | [ether-store](../crates/ether-store/src/lib.rs), [ether-lease](../crates/ether-lease/src/lib.rs), [ether-bucket](../crates/ether-bucket/src/lib.rs), [ether-trust](../crates/ether-trust/src/lib.rs), [ether-mesh](../crates/ether-mesh/src/lib.rs) |
+| ACA sandbox group client (not used by a node yet) | [ether-aca](../crates/ether-aca/src/lib.rs) |
 | Web app routes | [web/src/router.tsx](../web/src/router.tsx) |
 | Demo data (`--allow-seed` only) | [crates/ether/src/seed.rs](../crates/ether/src/seed.rs), [scripts/seed-demo.mjs](../scripts/seed-demo.mjs) |
 

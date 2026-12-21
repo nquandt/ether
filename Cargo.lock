@@ -956,6 +956,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ether-aca"
+version = "0.1.5"
+dependencies = [
+ "ether-bucket",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "ether-bucket"
 version = "0.1.5"
 dependencies = [
