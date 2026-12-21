@@ -951,6 +951,7 @@ name = "ether-store"
 version = "0.1.4"
 dependencies = [
  "ether-lease",
+ "futures-util",
  "rusqlite",
  "serde",
  "serde_json",

@@ -7,8 +7,8 @@
 use std::time::Duration;
 
 use ether_lease::{
-    Cond, Elector, ElectorConfig, Fence, FenceError, FolderStore, ManualClock, MemStore,
-    ObjectStore, Role, StoreError, Version,
+    Cond, Elector, ElectorConfig, FOLLOW_POLL, Fence, FenceError, FolderStore, LEGACY_TTL,
+    ManualClock, MemStore, ObjectStore, Role, StoreError, Took, Version,
 };
 
 const LEASE: &str = "spaces/billing/lease";
@@ -340,4 +340,89 @@ async fn a_retired_lease_is_never_taken_again() {
 
     // A follower cannot retire a lease that it does not hold.
     assert!(matches!(b.retire("x").await, Err(StoreError::Conflict)));
+}
+
+fn short() -> ElectorConfig {
+    ElectorConfig {
+        ttl: secs(10),
+        grace: secs(2),
+    }
+}
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+/// A follower reads the record every second, and its last turn comes at
+/// the moment that the record it saw can run out: no slow poll in between.
+#[tokio::test]
+async fn a_follower_turns_at_the_moment_the_lease_can_run_out() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let mut a = Elector::new(store.clone(), clock.clone(), LEASE, "a", short());
+    let mut b = Elector::new(store.clone(), clock.clone(), LEASE, "b", short());
+    assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 1 });
+    // The leader renews at a third of the lease.
+    assert_eq!(a.next_tick(), ms(3333) + Duration::from_nanos(333_333));
+    b.tick().await.unwrap();
+    assert_eq!(b.next_tick(), FOLLOW_POLL);
+
+    // a is gone. b reads each second until the last second.
+    for _ in 0..11 {
+        clock.advance(b.next_tick());
+        assert!(matches!(b.tick().await.unwrap(), Role::Follower { .. }));
+    }
+    assert_eq!(b.next_tick(), secs(1));
+    clock.advance(ms(400));
+    b.tick().await.unwrap();
+    assert_eq!(b.next_tick(), ms(600), "the turn at the end of ttl + grace");
+    clock.advance(b.next_tick());
+    assert_eq!(b.tick().await.unwrap(), Role::Leader { epoch: 2 });
+    assert_eq!(b.took(), Some(&Took::Expired(secs(12))));
+}
+
+/// A leader whose renewals do not get through turns at the end of its
+/// lease, and steps down then.
+#[tokio::test]
+async fn a_leader_turns_at_the_end_of_its_lease() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let mut a = Elector::new(store.clone(), clock.clone(), LEASE, "a", short());
+    a.tick().await.unwrap();
+    clock.advance(ms(9500));
+    assert_eq!(a.next_tick(), ms(500));
+    clock.advance(ms(500));
+    assert_eq!(a.tick().await.unwrap(), Role::Follower { leader: None });
+}
+
+/// Nodes with different lease lengths: the follower waits for the longer
+/// lease of the holder, which the record names.
+#[tokio::test]
+async fn a_follower_waits_for_the_longer_lease_of_the_holder() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let mut a = node(&store, &clock, "a"); // 15 s
+    let mut b = Elector::new(store.clone(), clock.clone(), LEASE, "b", short());
+    a.tick().await.unwrap();
+    b.tick().await.unwrap();
+    clock.advance(secs(16));
+    assert!(matches!(b.tick().await.unwrap(), Role::Follower { .. }));
+    clock.advance(secs(1));
+    assert_eq!(b.tick().await.unwrap(), Role::Leader { epoch: 2 });
+}
+
+/// A record of a node of an earlier version does not name its lease
+/// length: the follower counts the old default, 15 s.
+#[tokio::test]
+async fn a_record_with_no_lease_length_counts_as_the_old_default() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let old = br#"{"holder":"a","epoch":4,"beat":9,"released":false}"#;
+    store.put(LEASE, old, Cond::IfAbsent).await.unwrap();
+    let mut b = Elector::new(store.clone(), clock.clone(), LEASE, "b", short());
+    b.tick().await.unwrap();
+    clock.advance(LEGACY_TTL + secs(2) - ms(1));
+    assert!(matches!(b.tick().await.unwrap(), Role::Follower { .. }));
+    clock.advance(ms(1));
+    assert_eq!(b.tick().await.unwrap(), Role::Leader { epoch: 5 });
 }

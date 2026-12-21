@@ -119,6 +119,12 @@ fn unavailable(msg: impl Into<String>) -> Response {
 
 /// The layer on `/api/v1`: sends the request to the leader of its space if
 /// that is another node that takes whole requests; else serves it here.
+///
+/// While the request waits for the leader, this node watches the lease:
+/// when it changes hands, a GET goes at once to the new leader (or is
+/// served here when this node took the lease), and any other request gets
+/// a 503 at once (the old leader may have run it), in place of a wait for
+/// the time limit.
 pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
     if req.extensions().get::<ForwardedFor>().is_some() {
         return next.run(req).await;
@@ -126,33 +132,14 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     let Some(space) = target(req.method(), req.uri().path()) else {
         return next.run(req).await;
     };
-    if app.spaces.leads(&space) {
-        return next.run(req).await;
-    }
-    let Some(leader) = app.spaces.leader_of(&space) else {
+    let role = app.spaces.role_of(&space);
+    let Some(id) = whole_leader(&app, &space).await else {
         return next.run(req).await;
     };
-    let Ok(id) = leader.parse::<EndpointId>() else {
-        return next.run(req).await;
+    let id = match id {
+        Ok(id) => id,
+        Err(fail) => return fail,
     };
-    if app.spaces.silent(&leader) {
-        return unavailable(format!(
-            "the leader of space {space} did not answer just now; if it is gone, another node takes over when its lease ends"
-        ));
-    }
-    if !app.spaces.know(id).await {
-        return next.run(req).await;
-    }
-    let mesh = app.spaces.mesh();
-    if mesh.caps(&id).is_none() {
-        let _ = tokio::time::timeout(FORWARD_LIMIT, mesh.ping(id)).await;
-    }
-    if !mesh
-        .caps(&id)
-        .is_some_and(|c| c.iter().any(|c| c == CAP_HTTP))
-    {
-        return next.run(req).await;
-    }
     // The identity: this node checks the session.
     let jar = axum_extra::extract::CookieJar::from_headers(req.headers());
     let person = match crate::api::signed_in_id(&app, &jar).await {
@@ -185,24 +172,55 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     };
     let again = parts.method == Method::GET || parts.method == Method::HEAD;
     let raw = serde_json::to_vec(&env).expect("envelopes serialize");
-    let res = tokio::time::timeout(FORWARD_LIMIT, mesh.http_call(id, raw, again)).await;
-    let (head, stream) = match res {
-        Ok(Ok(answer)) => answer,
-        // Refused before the request ran (a certificate, a bad message):
-        // serve it here, with the calls of each read and write.
-        Ok(Err(MeshError::Refused(_))) => {
-            return next.run(Request::from_parts(parts, Body::from(body))).await;
-        }
-        Ok(Err(e)) => {
-            app.spaces.went_silent(&leader);
-            return unavailable(format!("the leader of space {space} does not answer: {e}"));
-        }
-        Err(_) => {
-            app.spaces.went_silent(&leader);
-            return unavailable(format!(
-                "the leader of space {space} does not answer: no answer within {} s",
-                FORWARD_LIMIT.as_secs()
-            ));
+    let mesh = app.spaces.mesh();
+    let (mut id, mut role, mut tries) = (id, role, 1);
+    let (head, stream) = loop {
+        let leader = id.to_string();
+        let call = tokio::time::timeout(FORWARD_LIMIT, mesh.http_call(id, raw.clone(), again));
+        let res = tokio::select! {
+            r = call => r,
+            // The lease changed hands while the request waited.
+            _ = app.spaces.role_moved(&space, role.clone()) => {
+                if !again {
+                    return unavailable(format!(
+                        "the leader of space {space} changed while the request waited; it may have run there: send it again"
+                    ));
+                }
+                role = app.spaces.role_of(&space);
+                match whole_leader(&app, &space).await {
+                    Some(Ok(next_id)) if tries < ROUTE_TRIES => {
+                        id = next_id;
+                        tries += 1;
+                        continue;
+                    }
+                    Some(Err(fail)) => return fail,
+                    Some(Ok(_)) => {
+                        return unavailable(format!("the leader of space {space} keeps changing"));
+                    }
+                    // This node leads the space now, or the new leader
+                    // takes no whole requests: serve it here.
+                    None => return next.run(Request::from_parts(parts, Body::from(body))).await,
+                }
+            }
+        };
+        match res {
+            Ok(Ok(answer)) => break answer,
+            // Refused before the request ran (a certificate, a bad message):
+            // serve it here, with the calls of each read and write.
+            Ok(Err(MeshError::Refused(_))) => {
+                return next.run(Request::from_parts(parts, Body::from(body))).await;
+            }
+            Ok(Err(e)) => {
+                app.spaces.went_silent(&leader);
+                return unavailable(format!("the leader of space {space} does not answer: {e}"));
+            }
+            Err(_) => {
+                app.spaces.went_silent(&leader);
+                return unavailable(format!(
+                    "the leader of space {space} does not answer: no answer within {} s",
+                    FORWARD_LIMIT.as_secs()
+                ));
+            }
         }
     };
     let head: Head = match serde_json::from_slice(&head) {
@@ -227,6 +245,41 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     resp.headers_mut()
         .insert(FORWARDED_HEADER, HeaderValue::from_static("1"));
     resp
+}
+
+/// How many leaders one GET tries when the lease changes hands while it
+/// waits.
+const ROUTE_TRIES: u32 = 3;
+
+/// The leader of `space` if it is another node that takes whole requests;
+/// None to serve the request here (this node leads, no leader is known, or
+/// the leader is of an earlier version); a 503 if that leader did not
+/// answer just now.
+async fn whole_leader(app: &App, space: &str) -> Option<Result<EndpointId, Response>> {
+    if app.spaces.leads(space) {
+        return None;
+    }
+    let leader = app.spaces.leader_of(space)?;
+    let id = leader.parse::<EndpointId>().ok()?;
+    if app.spaces.silent(&leader) {
+        return Some(Err(unavailable(format!(
+            "the leader of space {space} did not answer just now; if it is gone, another node takes over when its lease ends"
+        ))));
+    }
+    if !app.spaces.know(id).await {
+        return None;
+    }
+    let mesh = app.spaces.mesh();
+    if mesh.caps(&id).is_none() {
+        let _ = tokio::time::timeout(FORWARD_LIMIT, mesh.ping(id)).await;
+    }
+    if !mesh
+        .caps(&id)
+        .is_some_and(|c| c.iter().any(|c| c == CAP_HTTP))
+    {
+        return None;
+    }
+    Some(Ok(id))
 }
 
 /// The leader's side: runs a forwarded request through the API, as the

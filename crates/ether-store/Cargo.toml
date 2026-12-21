@@ -7,6 +7,7 @@ version.workspace = true
 
 [dependencies]
 ether-lease = { version = "0.1.0", path = "../ether-lease" }
+futures-util = "0.3.34"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

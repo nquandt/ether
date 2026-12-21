@@ -146,6 +146,25 @@ impl Spaces {
         }
     }
 
+    /// This node's role in the lease of `space`, as the lease task last set it.
+    pub(crate) fn role_of(&self, space: &str) -> Option<Role> {
+        self.roles.lock().expect("lock").get(space).cloned()
+    }
+
+    /// Ends when this node's role in the lease of `space` is no longer
+    /// `from`: the lease changed hands, or this node opened the space.
+    pub(crate) async fn role_moved(&self, space: &str, from: Option<Role>) {
+        let mut changes = self.forwarding.changed.subscribe();
+        loop {
+            if self.role_of(space) != from {
+                return;
+            }
+            if changes.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
     /// Whether the leader `id` failed to answer a forward just now (see
     /// [`SUSPECT_FOR`]): a request for it gets a 503 at once.
     pub(crate) fn silent(&self, id: &str) -> bool {
@@ -329,7 +348,7 @@ impl Spaces {
             .collect();
         for (space, store) in led {
             let mut s = store.lock().await;
-            let res = if snapshot {
+            let res = if snapshot || s.segments() >= SNAPSHOT_SEGMENTS {
                 s.snapshot().await
             } else {
                 s.ship().await
@@ -767,6 +786,13 @@ impl AppHandler for Forwarded {
 /// snapshots.
 pub const SHIP_EVERY: Duration = Duration::from_secs(1);
 pub const SNAPSHOT_EVERY: u32 = 600;
+
+/// A space with this many segments after its snapshot gets a new snapshot
+/// at its next ship, before [`SNAPSHOT_EVERY`]: a new leader fetches and
+/// replays every segment when it opens the space, so a busy space would
+/// take longer to fail over. Measured on Azure Blob: 44 segments opened in
+/// 1.1 s when fetched one after the other.
+pub const SNAPSHOT_SEGMENTS: usize = 120;
 
 /// Ships with `ship` until `stopped`, then ships once more. A write that
 /// waits wakes it (`wake`): the ship starts at once, but at most one ship
