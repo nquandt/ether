@@ -156,7 +156,7 @@ async fn seed_writes_and_removes_exactly_the_demo_data() {
     let inbox = json!({"id": "seed-i1", "space": "", "kind": "question", "project": null,
         "thread": "seed-t1", "run": "seed-r1", "person": null, "title": "Which one?", "body": "",
         "options": ["A", "B"], "answer": null, "resolved": null, "snoozed_until": null, "created": 3});
-    let ben = ben_id(&mut c).await;
+    let ben_person = ben_id(&mut c).await;
     let (s, v) = c
         .send(
             "POST",
@@ -170,7 +170,7 @@ async fn seed_writes_and_removes_exactly_the_demo_data() {
                     {"space": "me", "kind": "thread", "data": thread("seed-t2", "seed-r2", "running")},
                     {"space": "me", "kind": "run", "data": run("seed-r2", "seed-t2", "running", &pid)},
                 ],
-                "mark": [{"space": "deployment", "kind": "person", "id": ben}],
+                "mark": [{"space": "deployment", "kind": "person", "id": ben_person}],
             })),
         )
         .await;
