@@ -3,7 +3,7 @@
 //! are lost, never mixed in. Deterministic: an in-memory bucket or a temp
 //! folder, no clock.
 
-use ether_lease::{FolderStore, MemStore, ObjectStore};
+use ether_lease::{Cond, FolderStore, MemStore, ObjectStore};
 use ether_store::{Error, Machine, SpaceStore};
 use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
@@ -86,6 +86,43 @@ async fn proof_a_new_leader_restores_the_same_data() {
         .unwrap();
     assert_eq!(notes(&b), notes(&a));
     assert_eq!(b.seq(), 3);
+}
+
+#[tokio::test]
+async fn a_second_snapshot_of_the_same_state_succeeds() {
+    let tmp = TempDir::new().unwrap();
+    let bucket = MemStore::new();
+    let mut a: Store<_> = SpaceStore::open(bucket.clone(), "s", 1, &tmp.path().join("a.db"))
+        .await
+        .unwrap();
+    a.write(add("1", "x")).unwrap();
+    a.snapshot().await.unwrap();
+    // The periodic snapshot ran, then a move asks for one: no write between.
+    a.snapshot().await.unwrap();
+    a.write(add("2", "y")).unwrap();
+    a.ship().await.unwrap();
+
+    let b: Store<_> = SpaceStore::open(bucket.clone(), "s", 2, &tmp.path().join("b.db"))
+        .await
+        .unwrap();
+    assert_eq!(notes(&b), notes(&a));
+    assert_eq!(b.seq(), 2);
+}
+
+#[tokio::test]
+async fn a_snapshot_object_left_by_an_earlier_try_is_used() {
+    let tmp = TempDir::new().unwrap();
+    let bucket = MemStore::new();
+    let mut a: Store<_> = SpaceStore::open(bucket.clone(), "s", 1, &tmp.path().join("a.db"))
+        .await
+        .unwrap();
+    a.write(add("1", "x")).unwrap();
+    // An earlier try put the snapshot object but never wrote the manifest.
+    let key = "s/snap/0000000001-00000000000000000001.db";
+    bucket.put(key, b"earlier", Cond::IfAbsent).await.unwrap();
+    a.snapshot().await.unwrap();
+    let (kept, _) = bucket.get(key).await.unwrap().unwrap();
+    assert_eq!(kept, b"earlier");
 }
 
 #[tokio::test]
