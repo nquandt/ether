@@ -11,6 +11,7 @@ import { Dot, ErrorLine, PlanList, Seg } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
 import { Markdown } from '../ui/Markdown';
 import { answeredQuestions } from '../lib/answers';
+import { readableError, safeLine } from '../lib/failure';
 import { ArrowUp, Back, Close, DetailsIc, External, FileIc, Retry, StopIc } from '../ui/icons';
 
 type Pane = 'diff' | 'details' | null;
@@ -146,7 +147,7 @@ function stateText(v: ThreadView): string {
     case 'paused':
       return 'Paused';
     case 'failed':
-      return 'Failed';
+      return `Failed at step ${Math.max(r.step, 1)} · ${since(r.updated)}`;
     case 'stopped':
       return 'Stopped';
     case 'done':
@@ -239,7 +240,7 @@ function Conversation({
           )}
           {run.pr && <PrCard v={v} pr={run.pr} run={run} />}
           {run.state === 'needs_input' && run.question && <QuestionBox v={v} run={run} />}
-          {run.state === 'failed' && <FailedBox v={v} run={run} />}
+          {run.state === 'failed' && <FailedBox v={v} run={run} showDetails={() => setDetail('detailed')} />}
           {run.state === 'stopped' && <p className="sys-msg">Stopped. The work so far is saved on the branch.</p>}
           {(run.state === 'running' || run.state === 'queued') && (
             <div className="live-line">
@@ -477,26 +478,35 @@ function QuestionBox({ v, run }: { v: ThreadView; run: Run }) {
   );
 }
 
-function FailedBox({ v, run }: { v: ThreadView; run: Run }) {
+/** The failure box of the ThreadFailed board: where the run stopped, why in
+ * words, what is safe, and the ways on. */
+function FailedBox({ v, run, showDetails }: { v: ThreadView; run: Run; showDetails: () => void }) {
   const item = useRunItem(run, 'failed');
   const retry = useAct(() => answerRun(v, item, 'Retry'));
-  const saved = v.steps.length;
+  const step = Math.max(run.step, 1);
   return (
     <div className="box danger">
       <div className="bt">
         <Dot tone="danger" />
-        {run.worker} stopped
+        The run stopped at step {step}
       </div>
-      <div className="bb">{run.error || 'The run failed.'}</div>
-      <span className="bs">
-        Saved: {plural(saved, 'step')}
-        {run.branch ? `, and the work so far on ${run.branch}` : ''}. Nothing was lost.
-      </span>
+      <div className="bb">
+        {readableError(run.error || 'The run failed.')}
+        {(run.retries ?? 0) > 0 ? ' Ether tried once more, and it failed in the same way.' : ''}
+      </div>
+      <span className="bs">{safeLine(step, run.branch, run.pr?.number)}</span>
       <div className="acts">
         <button className="f-btn pri" disabled={retry.blocked} onClick={() => retry.mutate(undefined)}>
           <Retry />
           Retry from the last step
         </button>
+        <button className="f-btn" onClick={showDetails}>
+          Details
+        </button>
+        <span className="grow" />
+        <span className="faint" style={{ fontSize: 13 }}>
+          Or tell {run.worker} what to change
+        </span>
       </div>
       <ErrorLine error={retry.error} />
     </div>
@@ -512,6 +522,8 @@ function ThreadComposer({ v }: { v: ThreadView }) {
       ? 'Reply'
       : run && isLive(run)
         ? `Steer ${run.worker}`
+        : run?.state === 'failed'
+          ? `Tell ${run.worker} what to change, then it retries`
         : run?.pr
           ? `Tell ${run.worker} what to change`
           : 'Write a message';
