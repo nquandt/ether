@@ -2637,6 +2637,8 @@ async fn threads(State(app): S, Me(p): Me, Q(f): Q<ThreadFilter>) -> R<Vec<Threa
     {
         out.retain(|t| t.project.as_deref() == Some(pr));
     }
+    // Quick chats have their own list (`GET /quick`).
+    out.retain(|t| !t.quick);
     out.sort_by_key(|t| std::cmp::Reverse(t.updated));
     Ok(Json(out))
 }
@@ -2704,6 +2706,9 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
         pr: None,
         created: now,
         updated: now,
+        quick: false,
+        expires: None,
+        context: None,
     };
     app.spaces.put(&space, &thread).await?;
     app.add_message(
@@ -2848,6 +2853,95 @@ async fn stop_thread(
     let view = thread_view(&app, &p, &space, &id).await?;
     if let Some(r) = view.run {
         crate::runner::request_stop(&app, &space, &r.id).await?;
+    }
+    Ok(Json(thread_view(&app, &p, &space, &id).await?))
+}
+
+// ---- Quick chats ----
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewQuickChat {
+    pub text: String,
+    /// The page that the person asks from, in words ("Billing · Work board
+    /// · 29 items"). At most 200 characters are kept.
+    pub context: Option<String>,
+    /// A model backend; else the person's first one.
+    pub backend: Option<String>,
+    pub model: Option<String>,
+    pub from: Option<String>,
+}
+
+/// The person's open quick chats, newest first. A quick chat is a thread of
+/// the person's own space that closes 24 h after its last message.
+#[utoipa::path(get, path = "/quick", tag = "threads",
+    responses((status = 200, body = Vec<Thread>)))]
+async fn quick_chats(State(app): S, Me(p): Me) -> R<Vec<Thread>> {
+    match crate::quick::open_in(&app, &p.space, app.now()).await {
+        Ok(list) => Ok(Json(list)),
+        // The personal space can be paused while the team space is on.
+        Err(SpaceError::Unavailable(_)) => Ok(Json(Vec::new())),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Starts a quick chat with the Assistant in the person's own space: a
+/// thread with `quick` set and the page context, and a run.
+#[utoipa::path(post, path = "/quick", tag = "threads", request_body = NewQuickChat,
+    responses((status = 200, body = ThreadView)))]
+async fn new_quick_chat(State(app): S, Me(p): Me, Json(b): Json<NewQuickChat>) -> R<ThreadView> {
+    let text = b.text.trim();
+    if text.is_empty() {
+        return Err(bad("write a question"));
+    }
+    let now = app.now();
+    let space = p.space.clone();
+    let thread = Thread {
+        id: new_id("th"),
+        space: space.clone(),
+        project: None,
+        repo: None,
+        title: crate::runner::title_of(text),
+        created_by: p.id.clone(),
+        worker: String::new(),
+        state: ThreadState::Idle,
+        run: None,
+        work_item: None,
+        pr: None,
+        created: now,
+        updated: now,
+        quick: true,
+        expires: Some(crate::quick::expires_after(now)),
+        context: crate::quick::clean_context(b.context.as_deref()),
+    };
+    app.spaces.put(&space, &thread).await?;
+    app.add_message(
+        &space,
+        &thread.id,
+        AuthorKind::Person,
+        &p.id,
+        &p.name,
+        text,
+        b.from.clone(),
+    )
+    .await?;
+    crate::runner::start_run(&app, &p, &space, &thread.id, b.backend, b.model).await?;
+    Ok(Json(thread_view(&app, &p, &space, &thread.id).await?))
+}
+
+/// Keeps a quick chat as a thread of the person's space: it no longer
+/// closes by itself, and it is in the thread lists. A thread that is not a
+/// quick chat (any more) stays as it is.
+#[utoipa::path(post, path = "/quick/{id}/keep", tag = "threads", params(("id" = String, Path)),
+    responses((status = 200, body = ThreadView), (status = 404, body = ApiError)))]
+async fn keep_quick_chat(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<ThreadView> {
+    let space = p.space.clone();
+    let t = app
+        .spaces
+        .get::<Thread>(&space, &id)
+        .await?
+        .ok_or_else(|| not_found("quick chat"))?;
+    if t.quick {
+        crate::quick::keep(&app, &space, &id).await?;
     }
     Ok(Json(thread_view(&app, &p, &space, &id).await?))
 }
@@ -3109,6 +3203,9 @@ async fn start_item(
         pr: None,
         created: now,
         updated: now,
+        quick: false,
+        expires: None,
+        context: None,
     };
     app.spaces.put(t, &thread).await?;
     app.add_message(
@@ -3567,22 +3664,55 @@ pub struct Change {
     pub seq: u64,
 }
 
+/// The `restart` event: this node is about to stop for an update and come
+/// back as `version` in a few seconds.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct RestartNotice {
+    pub version: String,
+}
+
+/// The `restart` event of the stream, when the node is about to restart.
+pub fn restart_event(version: Option<&str>) -> Option<Event> {
+    let version = version?.to_string();
+    Some(
+        Event::default()
+            .event("restart")
+            .json_data(RestartNotice { version })
+            .expect("json"),
+    )
+}
+
 /// Server-sent events: one `change` event when a space that the person sees
 /// changes. The client then fetches again. A `pairing` event says that the
-/// pairing requests changed (see `GET /pairings`).
+/// pairing requests changed (see `GET /pairings`). A `restart` event
+/// ([`RestartNotice`]) says that this node is about to stop for an update to
+/// `version`; the stream then ends, and the node is back in a few seconds.
 #[utoipa::path(get, path = "/events", tag = "events",
-    responses((status = 200, description = "text/event-stream of `change` and `pairing` events", body = Change)))]
+    responses((status = 200, description = "text/event-stream of `change`, `pairing` and `restart` events", body = Change)))]
 async fn events(State(app): S, Me(p): Me) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let spaces = app.spaces_of(&p).await.unwrap_or_default();
     let mut rx = app.spaces.subscribe();
+    let mut restart = app.updater.restart_requested();
     let mut stopped = app.stopped.clone();
     let stream = async_stream(move |tx| async move {
         let changes = async move {
             let mut seen: std::collections::HashMap<String, u64> = Default::default();
             let mut dep_seq = None;
             let mut open_pairs: Option<Vec<String>> = None;
+            let mut told_restart = false;
             let mut tick = tokio::time::interval(Duration::from_secs(1));
             loop {
+                // A planned restart goes first: the browser then shows an
+                // update, not a failure, while the node is away.
+                if !told_restart {
+                    let next = restart_event(restart.borrow_and_update().as_deref());
+                    if let Some(ev) = next {
+                        told_restart = true;
+                        if tx.send(Ok(ev)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
                 for s in &spaces {
                     if let Ok(seq) = app.spaces.seq(s).await
                         && seen.get(s) != Some(&seq)
@@ -3628,6 +3758,7 @@ async fn events(State(app): S, Me(p): Me) -> Sse<impl Stream<Item = Result<Event
                 tokio::select! {
                     _ = tick.tick() => {}
                     _ = rx.recv() => {}
+                    _ = restart.changed(), if !told_restart => {}
                 }
             }
         };
@@ -3707,6 +3838,8 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(get_thread))
         .routes(routes!(post_message))
         .routes(routes!(stop_thread))
+        .routes(routes!(quick_chats, new_quick_chat))
+        .routes(routes!(keep_quick_chat))
         .routes(routes!(run_diff))
         .routes(routes!(run_gateway))
         .routes(routes!(set_auto_fix))
@@ -3760,6 +3893,11 @@ pub fn service(app: Arc<App>) -> axum::Router {
             axum::routing::get(openid_configuration),
         )
         .route(crate::issuer::JWKS_PATH, axum::routing::get(jwks))
+        // Demo data, only with `--allow-seed` (see `crate::seed`).
+        .route(
+            "/api/seed",
+            axum::routing::post(crate::seed::put).delete(crate::seed::remove),
+        )
         .route(
             "/api/openapi.json",
             axum::routing::get(move || {

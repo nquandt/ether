@@ -45,7 +45,8 @@ pub struct Node {
     inner: Arc<Inner>,
     dir: PathBuf,
     stop: watch::Sender<bool>,
-    tasks: Vec<JoinHandle<()>>,
+    /// The background tasks, by name for the log of a stop.
+    tasks: Vec<(&'static str, JoinHandle<()>)>,
     /// The runner stops first, so its runs hand over while this node still
     /// leads their spaces.
     runner_stop: watch::Sender<bool>,
@@ -75,6 +76,7 @@ impl Node {
         member: Option<Membership>,
         wall: impl Wall + Clone,
     ) -> Result<Self, Error> {
+        let mut phases = Phases::new("start");
         let lock = lock_data_dir(dir)?;
         let network = match cfg.network {
             NetworkKind::Public => Network::Public,
@@ -86,6 +88,7 @@ impl Node {
         };
         let wall_now: Arc<dyn Wall> = Arc::new(wall.clone());
         let mesh = Arc::new(Mesh::start(mesh_cfg, member, wall).await?);
+        phases.mark("mesh");
         if let Some(s) = cfg.spaces.iter().find(|s| !mesh.allows(s)) {
             mesh.shutdown().await;
             return Err(format!(
@@ -110,6 +113,7 @@ impl Node {
         };
         let gateway_listeners = crate::gateway::bind(&cfg.gateway_addrs(bridge), bridge).await?;
         let gateway = gateway_listeners[0].local_addr()?;
+        phases.mark("store and ports");
         // A Docker run's token is bound to its container's address only
         // where the gateway sees that address: the node listens on the
         // bridge itself (Docker Engine on Linux). Docker Desktop sends every
@@ -183,10 +187,7 @@ impl Node {
             leases: Mutex::new(Vec::new()),
             retire: Mutex::new(BTreeMap::new()),
             referee: Mutex::new(referee),
-            elector: ElectorConfig {
-                ttl: Duration::from_millis(cfg.space_lease_ms),
-                grace: Duration::from_millis(cfg.space_lease_ms / 5),
-            },
+            elector: elector_config(cfg),
             stopped: stopped.clone(),
         });
         // The web app and the API. The graceful shutdown waits for every open
@@ -254,38 +255,47 @@ impl Node {
                 })
             }));
         }
+        phases.mark("node record");
         // Every member serves the deployment space.
         inner.lease(DEPLOYMENT.to_string()).await?;
         for space in &cfg.spaces {
             inner.lease(space.clone()).await?;
         }
+        phases.mark("leases");
 
         let mut tasks = Vec::new();
         // Ship the led spaces to the bucket: a write is answered once it is
         // there.
-        tasks.push(tokio::spawn(spaces.clone().ship_loop(
-            Duration::from_millis(cfg.ship_group_ms),
-            stopped.clone(),
-        )));
+        tasks.push((
+            "the ship loop",
+            tokio::spawn(
+                spaces
+                    .clone()
+                    .ship_loop(Duration::from_millis(cfg.ship_group_ms), stopped.clone()),
+            ),
+        ));
         // Auto-join: keep this node's record current, and take in the nodes
         // of the other records, so each node lists the others.
         {
             let (inner, mut stopped) = (inner.clone(), stopped.clone());
-            tasks.push(tokio::spawn(async move {
-                let mut timer = tokio::time::interval(NODE_RECORD_EVERY);
-                loop {
-                    tokio::select! {
-                        _ = timer.tick() => {
-                            let referee = inner.referee.lock().expect("lock").clone();
-                            if let Err(e) = publish(&referee, &inner.mesh).await {
-                                eprintln!("the node record: {e}");
+            tasks.push((
+                "the node record",
+                tokio::spawn(async move {
+                    let mut timer = tokio::time::interval(NODE_RECORD_EVERY);
+                    loop {
+                        tokio::select! {
+                            _ = timer.tick() => {
+                                let referee = inner.referee.lock().expect("lock").clone();
+                                if let Err(e) = publish(&referee, &inner.mesh).await {
+                                    eprintln!("the node record: {e}");
+                                }
+                                learn_all(&referee, &inner.mesh).await;
                             }
-                            learn_all(&referee, &inner.mesh).await;
+                            _ = stopped.changed() => return,
                         }
-                        _ = stopped.changed() => return,
                     }
-                }
-            }));
+                }),
+            ));
         }
         // Take part in the lease of each personal space that the certificate
         // allows: at once when a request wants one, and from the people list.
@@ -293,7 +303,7 @@ impl Node {
             let (tx, mut wanted) = tokio::sync::mpsc::unbounded_channel();
             spaces.on_want(tx);
             let (inner, mut stopped) = (inner.clone(), stopped.clone());
-            tasks.push(tokio::spawn(async move {
+            tasks.push(("the personal-space leases", tokio::spawn(async move {
                 let mut timer = tokio::time::interval(Duration::from_secs(3));
                 loop {
                     tokio::select! {
@@ -313,35 +323,41 @@ impl Node {
                         _ = stopped.changed() => return,
                     }
                 }
-            }));
+            })));
         }
         // Keep this node's issuer key in the deployment space, and the list of
         // published keys up to date, for the JWKS.
         {
             let (spaces, issuer, mut stopped) = (spaces.clone(), issuer.clone(), stopped.clone());
-            tasks.push(tokio::spawn(async move {
-                let mut timer = tokio::time::interval(ISSUER_SYNC_EVERY);
-                loop {
-                    tokio::select! {
-                        _ = timer.tick() => sync_issuer(&spaces, &issuer).await,
-                        _ = stopped.changed() => return,
+            tasks.push((
+                "the issuer keys",
+                tokio::spawn(async move {
+                    let mut timer = tokio::time::interval(ISSUER_SYNC_EVERY);
+                    loop {
+                        tokio::select! {
+                            _ = timer.tick() => sync_issuer(&spaces, &issuer).await,
+                            _ = stopped.changed() => return,
+                        }
                     }
-                }
-            }));
+                }),
+            ));
         }
         // Moves of the store, one at a time.
         {
             let (tx, mut jobs) = mpsc::unbounded_channel();
             app.storage.on_job(tx);
             let (inner, mut stopped) = (inner.clone(), stopped.clone());
-            tasks.push(tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        Some(job) = jobs.recv() => inner.move_store(job).await,
-                        _ = stopped.changed() => return,
+            tasks.push((
+                "the store moves",
+                tokio::spawn(async move {
+                    loop {
+                        tokio::select! {
+                            Some(job) = jobs.recv() => inner.move_store(job).await,
+                            _ = stopped.changed() => return,
+                        }
                     }
-                }
-            }));
+                }),
+            ));
         }
         // The runner.
         let (runner_stop, runner) = {
@@ -366,21 +382,35 @@ impl Node {
         let (ready, started) = tokio::sync::oneshot::channel::<()>();
         {
             let (app, mut stopped) = (app.clone(), stopped.clone());
-            tasks.push(tokio::spawn(async move {
-                if started.await.is_err() {
-                    return;
-                }
-                app.updater.healthy(&app).await;
-                let mut timer = tokio::time::interval(Duration::from_secs(60));
-                loop {
-                    tokio::select! {
-                        _ = timer.tick() => {}
-                        _ = app.updater.wake.notified() => {}
-                        _ = stopped.changed() => return,
+            tasks.push((
+                "the updater",
+                tokio::spawn(async move {
+                    if started.await.is_err() {
+                        return;
                     }
-                    app.updater.tick(&app, crate::app::now_ms()).await;
-                }
-            }));
+                    // A turn ends at a stop: its writes would wait for a
+                    // ship that no longer comes, and hold the stop for its
+                    // whole bound. The turn that applies an update
+                    // publishes its state before it asks for the restart.
+                    let mut ending = stopped.clone();
+                    tokio::select! {
+                        _ = app.updater.healthy(&app) => {}
+                        _ = ending.wait_for(|s| *s) => return,
+                    }
+                    let mut timer = tokio::time::interval(Duration::from_secs(60));
+                    loop {
+                        tokio::select! {
+                            _ = timer.tick() => {}
+                            _ = app.updater.wake.notified() => {}
+                            _ = stopped.changed() => return,
+                        }
+                        tokio::select! {
+                            _ = app.updater.tick(&app, crate::app::now_ms()) => {}
+                            _ = ending.wait_for(|s| *s) => return,
+                        }
+                    }
+                }),
+            ));
         }
 
         let token = new_token();
@@ -389,6 +419,8 @@ impl Node {
         let server = serve(&socket, token, inner.clone(), stopped)?;
         let info = serde_json::to_vec(&LocalInfo { socket })?;
         fs::write(dir.join("local.json"), info)?;
+        phases.mark("tasks and socket");
+        crate::log_line(&phases.line());
         let _ = ready.send(());
         Ok(Node {
             inner,
@@ -420,7 +452,7 @@ impl Node {
     /// exit, so that its service manager starts the new program.
     pub async fn restart_requested(&self) {
         let mut rx = self.inner.app.updater.restart_requested();
-        let _ = rx.wait_for(|r| *r).await;
+        let _ = rx.wait_for(|r| r.is_some()).await;
     }
 
     /// The address of the web app and the API.
@@ -445,8 +477,12 @@ impl Node {
     /// 2. The HTTP server drains, the led spaces ship, the leases are
     ///    released and the local socket closes, together, for up to
     ///    `stop_drain_ms`. What is still open then is aborted.
-    /// 3. The mesh shuts down, for up to `stop_drain_ms`.
+    /// 3. The mesh shuts down, for up to `stop_drain_ms` ([`MESH_ALONE`]
+    ///    for a restart into a new version with no other node).
+    ///
+    /// Each phase goes into one log line with its time.
     pub async fn stop(self) {
+        let mut phases = Phases::new("stop");
         let _ = self.runner_stop.send(true);
         finish(
             "the hand-over of the runs",
@@ -454,31 +490,106 @@ impl Node {
             Instant::now() + self.stop_runs,
         )
         .await;
+        phases.mark("runs");
 
         let _ = self.stop.send(true);
         let deadline = Instant::now() + self.stop_drain;
         finish("the HTTP server", self.http_task, deadline).await;
+        // The gateway's listeners stop on `stopped` too, like the HTTP
+        // server.
         for t in self.gateway_tasks {
             finish("the model gateway", t, deadline).await;
         }
-        for t in self.tasks {
-            finish("a background task", t, deadline).await;
-        }
+        phases.mark("http and gateway");
+        // The background tasks and the leases end together: a task may wait
+        // for a write to ship (the updater's last report), and the lease
+        // tasks ship the last writes before they release. One after the
+        // other, such a task waited out the whole bound, and the leases got
+        // none of it left.
         let leases = std::mem::take(&mut *self.inner.leases.lock().expect("lock"));
-        for l in leases {
-            finish("the release of a lease", l, deadline).await;
-        }
+        let tasks = self
+            .tasks
+            .into_iter()
+            .chain(leases.into_iter().map(|l| ("the release of a lease", l)))
+            .map(|(what, t)| finish(what, t, deadline));
+        futures_util::future::join_all(tasks).await;
+        phases.mark("tasks, ship and release");
         finish("the local socket", self.server, deadline).await;
         let _ = fs::remove_file(self.dir.join("local.json"));
         #[cfg(unix)]
         let _ = fs::remove_file(self.dir.join("ether.sock"));
+        phases.mark("socket");
 
-        if tokio::time::timeout(self.stop_drain, self.inner.mesh.shutdown())
+        // The mesh waits until each peer has the close of its connection,
+        // so peers notice at once (about 1 s on a relay, even with no
+        // peer). On a restart into a new version with no other node there
+        // is nobody to tell, and the process ends right after: a short
+        // bound is enough.
+        let alone =
+            self.inner.mesh.peers().is_empty() && self.inner.app.updater.restarting().is_some();
+        let bound = if alone {
+            MESH_ALONE.min(self.stop_drain)
+        } else {
+            self.stop_drain
+        };
+        if tokio::time::timeout(bound, self.inner.mesh.shutdown())
             .await
             .is_err()
+            && !alone
         {
             eprintln!("stop: the mesh did not shut down in time; left it");
         }
+        phases.mark("mesh");
+        crate::log_line(&phases.line());
+    }
+}
+
+/// The time of each phase of a start or a stop, for the log, so a person
+/// sees where the seconds go: `stop: runs 0 ms, http 2 ms, ... (total 40 ms)`.
+pub struct Phases {
+    what: &'static str,
+    last: std::time::Instant,
+    parts: Vec<(&'static str, Duration)>,
+}
+
+impl Phases {
+    pub fn new(what: &'static str) -> Phases {
+        Phases {
+            what,
+            last: std::time::Instant::now(),
+            parts: Vec::new(),
+        }
+    }
+
+    /// Ends the phase `name` now.
+    pub fn mark(&mut self, name: &'static str) {
+        let now = std::time::Instant::now();
+        self.push(name, now - self.last);
+        self.last = now;
+    }
+
+    /// Adds a phase that took `took`.
+    pub fn push(&mut self, name: &'static str, took: Duration) {
+        self.parts.push((name, took));
+    }
+
+    pub fn total(&self) -> Duration {
+        self.parts.iter().map(|(_, d)| *d).sum()
+    }
+
+    /// One line for the log.
+    pub fn line(&self) -> String {
+        let parts = self
+            .parts
+            .iter()
+            .map(|(n, d)| format!("{n} {} ms", d.as_millis()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "{}: {parts} (total {} ms)",
+            self.what,
+            self.total().as_millis()
+        )
     }
 }
 
@@ -546,6 +657,10 @@ pub const STOP_RUNS: Duration = Duration::from_secs(10);
 /// this once, not the network's connect timeout per peer.
 pub const PEER_PING_LIMIT: Duration = Duration::from_secs(3);
 
+/// The mesh phase of a stop for a restart into a new version, when no other
+/// node is known (see [`Node::stop`]).
+pub const MESH_ALONE: Duration = Duration::from_millis(100);
+
 /// How long each later phase of a stop gets, by default (`stop_drain_ms`).
 pub const STOP_DRAIN: Duration = Duration::from_secs(3);
 
@@ -577,7 +692,7 @@ impl Node {
         self.runner.abort();
         let _ = self.runner.await;
         let leases = std::mem::take(&mut *self.inner.leases.lock().expect("lock"));
-        for t in self.tasks.into_iter().chain(leases) {
+        for t in self.tasks.into_iter().map(|(_, t)| t).chain(leases) {
             t.abort();
             let _ = t.await;
         }
@@ -725,6 +840,15 @@ pub fn find_web() -> Option<PathBuf> {
     None
 }
 
+/// The lease of each space, from the node config: `space_lease_ms`, and a
+/// fifth more before a takeover (see `docs/install.md`, "Failover").
+pub(crate) fn elector_config(cfg: &NodeConfig) -> ElectorConfig {
+    ElectorConfig {
+        ttl: Duration::from_millis(cfg.space_lease_ms),
+        grace: Duration::from_millis(cfg.space_lease_ms / 5),
+    }
+}
+
 impl Inner {
     /// Joins the lease of `space`, once. The first turn runs before this
     /// returns.
@@ -734,7 +858,9 @@ impl Inner {
         }
         let store = self.referee.lock().expect("lock").clone();
         let ecfg = self.elector.clone();
-        let every = ecfg.ttl / 3;
+        // After a referee error, the next turn waits at least this long,
+        // so a turn that is due at once does not spin.
+        let after_error = ecfg.ttl / 10;
         let key = format!("spaces/{space}/lease");
         let id = self.mesh.id().to_string();
         let mut elector = Elector::new(store, SystemClock::new(), &key, &id, ecfg);
@@ -751,14 +877,31 @@ impl Inner {
             eprintln!("{space}: {}", moved_note(to));
         }
         let task = tokio::spawn(async move {
-            let mut timer = tokio::time::interval(every);
-            timer.tick().await;
+            let mut failed = false;
             loop {
+                // A leader renews at a third of the lease; a follower reads
+                // the record each second and at the moment it can run out.
+                let mut wait = elector.next_tick();
+                if failed {
+                    wait = wait.max(after_error);
+                }
                 tokio::select! {
-                    _ = timer.tick() => {
+                    _ = tokio::time::sleep(wait) => {
+                        let was = elector.role();
+                        failed = false;
                         match elector.tick().await {
-                            Ok(role) => spaces.set_role(&space, role).await,
-                            Err(e) => eprintln!("{space}: referee error: {e}"),
+                            Ok(role) => {
+                                if let (Role::Leader { epoch }, Role::Follower { .. }, Some(why)) =
+                                    (&role, &was, elector.took())
+                                {
+                                    println!("space {space}: lease taken, epoch {epoch}: {why}");
+                                }
+                                spaces.set_role(&space, role).await
+                            }
+                            Err(e) => {
+                                failed = true;
+                                eprintln!("{space}: referee error: {e}");
+                            }
                         }
                         if let (Some(to), false) = (elector.moved_to(), told) {
                             eprintln!("{space}: {}", moved_note(to));
@@ -1272,6 +1415,130 @@ async fn publish_through_peers(mesh: &Mesh, issuer: &crate::issuer::Issuer) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ether_lease::{Clock, FOLLOW_POLL, MemStore};
+
+    /// A clock on tokio's time, so that the paused test clock moves it.
+    #[derive(Clone)]
+    struct TokioClock(Instant);
+
+    impl Clock for TokioClock {
+        fn now(&self) -> Duration {
+            self.0.elapsed()
+        }
+    }
+
+    type TestStore = ether_store::SpaceStore<crate::model::Model, MemStore>;
+
+    fn a_write(n: u64) -> crate::model::Cmd {
+        crate::model::Cmd::Lease {
+            id: format!("w{n}"),
+            node: "x".into(),
+            now: n,
+            ttl: 1,
+        }
+    }
+
+    /// A takeover with the default lease, on the paused clock. The leader
+    /// is killed (no release) at ten points of its renewal period, and the
+    /// follower reads the record at ten phases of its read period. From the
+    /// leader's last renewal to the first write that the new leader accepts
+    /// (applied and shipped) takes at least `ttl + grace` (never earlier:
+    /// the old lease may still hold) and at most one read period more,
+    /// under the 15 s target. The old leader's next ship is fenced.
+    #[tokio::test(start_paused = true)]
+    async fn a_takeover_with_the_default_lease_is_under_the_target() {
+        let cfg = NodeConfig::new(Path::new("referee"), vec![], NetworkKind::Direct);
+        let ecfg = elector_config(&cfg);
+        let earliest = ecfg.ttl + ecfg.grace;
+        let target = Duration::from_secs(15);
+        let renew = ecfg.ttl / 3;
+        let dir = tempfile::TempDir::new().unwrap();
+        let key = "spaces/s/lease";
+        let (mut fastest, mut slowest) = (Duration::MAX, Duration::ZERO);
+        for phase in 0..10u32 {
+            for kill in 0..10u32 {
+                let run = phase * 10 + kill;
+                let bucket = MemStore::new();
+                let clock = TokioClock(Instant::now());
+                let mut a = Elector::new(bucket.clone(), clock.clone(), key, "a", ecfg.clone());
+                assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 1 });
+                let renewed = Arc::new(Mutex::new(Instant::now()));
+                let path = dir.path().join(format!("a{run}.db"));
+                let mut old = TestStore::open(bucket.clone(), "s", 1, &path)
+                    .await
+                    .unwrap();
+                old.write(a_write(1)).unwrap();
+                old.ship().await.unwrap();
+
+                // The follower starts at its phase of the read period.
+                tokio::time::sleep(FOLLOW_POLL * phase / 10).await;
+                let mut b = Elector::new(bucket.clone(), clock.clone(), key, "b", ecfg.clone());
+                assert!(matches!(b.tick().await.unwrap(), Role::Follower { .. }));
+
+                // The leader renews as the lease task does, until the kill.
+                let leader = {
+                    let renewed = renewed.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            tokio::time::sleep(a.next_tick()).await;
+                            if a.tick().await.unwrap() == (Role::Leader { epoch: 1 }) {
+                                *renewed.lock().unwrap() = Instant::now();
+                            }
+                        }
+                    })
+                };
+                let kill_at = Instant::now() + Duration::from_secs(20) + renew * kill / 10;
+                tokio::spawn(async move {
+                    tokio::time::sleep_until(kill_at).await;
+                    leader.abort();
+                });
+
+                // The follower runs as the lease task does: at its turn it
+                // takes the lease, opens the space and accepts a write.
+                let accepted = loop {
+                    tokio::time::sleep(b.next_tick()).await;
+                    if let Role::Leader { epoch } = b.tick().await.unwrap() {
+                        assert!(Instant::now() > kill_at, "no takeover from a live leader");
+                        let path = dir.path().join(format!("b{run}.db"));
+                        let mut new = TestStore::open(bucket.clone(), "s", epoch, &path)
+                            .await
+                            .unwrap();
+                        assert_eq!(new.seq(), 1, "the answered write is there");
+                        new.write(a_write(2)).unwrap();
+                        new.ship().await.unwrap();
+                        break Instant::now();
+                    }
+                };
+                let took = accepted - *renewed.lock().unwrap();
+                assert!(took >= earliest, "run {run}: {took:?} is too early");
+                assert!(took <= earliest + FOLLOW_POLL, "run {run}: {took:?}");
+                assert!(took < target, "run {run}: {took:?}");
+                fastest = fastest.min(took);
+                slowest = slowest.max(took);
+
+                // One writer: the old leader cannot ship any more.
+                old.write(a_write(3)).unwrap();
+                assert!(matches!(
+                    old.ship().await,
+                    Err(ether_store::Error::Fenced {
+                        mine: 1,
+                        current: 2
+                    })
+                ));
+            }
+        }
+        // Measured: 12.33 s to 13.0 s with the default 10 s lease.
+        assert!(slowest > fastest, "{fastest:?} to {slowest:?}");
+    }
+
+    #[test]
+    fn the_phases_of_a_stop_make_one_line() {
+        let mut p = Phases::new("stop");
+        p.push("http", Duration::from_millis(3));
+        p.push("mesh", Duration::from_millis(100));
+        assert_eq!(p.line(), "stop: http 3 ms, mesh 100 ms (total 103 ms)");
+        assert!(MESH_ALONE < STOP_DRAIN);
+    }
 
     /// The service managers wait longer than a stop with the default config
     /// can take, with room to spare.

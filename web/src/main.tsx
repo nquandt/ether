@@ -7,7 +7,7 @@ import { RouterProvider } from '@tanstack/react-router';
 import { ApiError, api, call } from './api/client';
 import { AccessError, withoutReauthMark } from './pwa/access';
 import { isBusy, watchTyping } from './pwa/activity';
-import { startUpdater } from './pwa/updater';
+import { checkForUpdate, startUpdater } from './pwa/updater';
 import { keys } from './api/hooks';
 import { outbox } from './lib/outbox';
 import { eventOfError, reach, reachCaches } from './lib/reach';
@@ -58,6 +58,9 @@ reach.onLive = () => {
   void queryClient.invalidateQueries();
   void outbox.flush();
 };
+// The node is back after a restart for an update: load the new web app (the
+// updater's rules decide when; version.json is fetched with no-store).
+reach.onUpdated = () => void checkForUpdate();
 // Another tab changed the queue.
 window.addEventListener('storage', (e) => {
   if (e.key?.startsWith('ether-outbox:')) outbox.reload();

@@ -22,7 +22,23 @@ pub struct LeaseRecord {
     /// leader.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<String>,
+    /// The lease length of the holder, in ms: a follower waits at least
+    /// this long (plus its grace) before a takeover, also when its own
+    /// lease length is shorter. A record with none is from a node of an
+    /// earlier version, whose lease was [`LEGACY_TTL`] at most by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_ms: Option<u64>,
 }
+
+/// The lease length that a follower assumes for a record that does not say
+/// (a leader of an earlier version, whose default was 15 s).
+pub const LEGACY_TTL: Duration = Duration::from_secs(15);
+
+/// How often a follower reads the lease record, at most. The takeover can
+/// come only `ttl + grace` after the follower first saw the last renewal,
+/// so a read once a second puts it at most a second after the earliest
+/// safe time. See [`Elector::next_tick`].
+pub const FOLLOW_POLL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug)]
 pub struct ElectorConfig {
@@ -49,10 +65,42 @@ pub enum Role {
     Leader { epoch: u64 },
 }
 
+/// Why this node took the lease, at its last takeover (for the log).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Took {
+    /// There was no record yet.
+    First,
+    /// The leader gave the lease up.
+    Released,
+    /// The record named this node: an earlier process of it.
+    Mine,
+    /// The record did not change for this long on this node's clock.
+    Expired(Duration),
+}
+
+impl std::fmt::Display for Took {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Took::First => write!(f, "the first lease"),
+            Took::Released => write!(f, "the leader released it"),
+            Took::Mine => write!(f, "an earlier process of this node held it"),
+            Took::Expired(d) => write!(f, "no renewal seen for {:.1} s", d.as_secs_f64()),
+        }
+    }
+}
+
+/// The last lease record that a follower read.
+struct Seen {
+    version: Version,
+    /// When this node first saw this version (after the read).
+    at: Duration,
+    /// How long the record must stay the same before a takeover.
+    wait: Duration,
+}
+
 enum State {
     Follower {
-        /// The last record version seen, and when this node first saw it.
-        seen: Option<(Version, Duration)>,
+        seen: Option<Seen>,
         leader: Option<String>,
     },
     Leader {
@@ -65,10 +113,13 @@ enum State {
 
 /// Runs the leader lease of one space for one node.
 ///
-/// Call [`Elector::tick`] about three times per `ttl`. A follower takes over
-/// only when the record has not changed for `ttl + grace` on its own clock, so
-/// nodes never compare clocks. A leader stops at `valid_until` even when the
-/// referee cannot be reached.
+/// Call [`Elector::tick`] when [`Elector::next_tick`] says: a leader renews
+/// three times per `ttl`; a follower reads the record every
+/// [`FOLLOW_POLL`], and once more at the moment the lease can run out. A
+/// follower takes over only when the record has not changed for
+/// `ttl + grace` on its own clock (the longer `ttl` of this node and of the
+/// holder), so nodes never compare clocks. A leader stops at `valid_until`
+/// even when the referee cannot be reached.
 pub struct Elector<S, C> {
     store: S,
     clock: C,
@@ -78,6 +129,8 @@ pub struct Elector<S, C> {
     state: State,
     /// The last record said the store moved there.
     moved: Option<String>,
+    /// Why this node took the lease the last time.
+    took: Option<Took>,
 }
 
 impl<S: ObjectStore, C: Clock> Elector<S, C> {
@@ -93,6 +146,31 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
                 leader: None,
             },
             moved: None,
+            took: None,
+        }
+    }
+
+    /// Why this node took the lease, at its last takeover.
+    pub fn took(&self) -> Option<&Took> {
+        self.took.as_ref()
+    }
+
+    /// How long to wait before the next [`Elector::tick`]. A leader renews
+    /// at a third of `ttl`, and stops at `valid_until` if the renewals do
+    /// not get through. A follower reads the record every [`FOLLOW_POLL`]
+    /// (at most a third of `ttl`), and at the moment that the record it
+    /// saw can run out, so a takeover does not wait for a slow poll.
+    pub fn next_tick(&self) -> Duration {
+        let now = self.clock.now();
+        let poll = FOLLOW_POLL.min(self.cfg.ttl / 3);
+        match &self.state {
+            State::Leader { valid_until, .. } => {
+                (self.cfg.ttl / 3).min(valid_until.saturating_sub(now))
+            }
+            State::Follower { seen: Some(s), .. } if self.moved.is_none() => {
+                poll.min((s.at + s.wait).saturating_sub(now))
+            }
+            State::Follower { .. } => poll,
         }
     }
 
@@ -207,8 +285,9 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
                 beat: 0,
                 released: false,
                 moved: None,
+                ttl_ms: Some(self.ttl_ms()),
             };
-            return self.take(first, Cond::IfAbsent, now).await;
+            return self.take(first, Cond::IfAbsent, now, Took::First).await;
         };
         let record: LeaseRecord = decode(&raw)?;
         if let Some(to) = record.moved {
@@ -220,26 +299,50 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
         let State::Follower { seen, .. } = &self.state else {
             unreachable!()
         };
+        // The time after the read: the renewal that made this version may
+        // have landed while the read was on its way, so the read's start
+        // would be too early.
+        let read = self.clock.now();
         let since = match seen {
-            Some((v, at)) if *v == version => *at,
-            _ => now,
+            Some(s) if s.version == version => s.at,
+            _ => read,
         };
-        let expired = now.saturating_sub(since) >= self.cfg.ttl + self.cfg.grace;
+        let holder_ttl = record
+            .ttl_ms
+            .map(Duration::from_millis)
+            .unwrap_or(LEGACY_TTL);
+        let wait = self.cfg.ttl.max(holder_ttl) + self.cfg.grace;
+        let still = read.saturating_sub(since);
+        let expired = still >= wait;
         // A record with this node's own ID is from an earlier process of this
         // node, which stopped without a release: a node runs one process.
         let mine = record.holder == self.me;
-        if record.released || expired || mine {
+        let why = if record.released {
+            Some(Took::Released)
+        } else if mine {
+            Some(Took::Mine)
+        } else if expired {
+            Some(Took::Expired(still))
+        } else {
+            None
+        };
+        if let Some(why) = why {
             let next = LeaseRecord {
                 holder: self.me.clone(),
                 epoch: record.epoch + 1,
                 beat: 0,
                 released: false,
                 moved: None,
+                ttl_ms: Some(self.ttl_ms()),
             };
-            return self.take(next, Cond::IfMatch(version), now).await;
+            return self.take(next, Cond::IfMatch(version), now, why).await;
         }
         self.state = State::Follower {
-            seen: Some((version, since)),
+            seen: Some(Seen {
+                version,
+                at: since,
+                wait,
+            }),
             leader: Some(record.holder),
         };
         Ok(())
@@ -250,9 +353,11 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
         record: LeaseRecord,
         cond: Cond,
         now: Duration,
+        why: Took,
     ) -> Result<(), StoreError> {
         match self.store.put(&self.key, &encode(&record), cond).await {
             Ok(version) => {
+                self.took = Some(why);
                 self.state = State::Leader {
                     record,
                     version,
@@ -267,6 +372,10 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
             }
             Err(e) => Err(e),
         }
+    }
+
+    fn ttl_ms(&self) -> u64 {
+        u64::try_from(self.cfg.ttl.as_millis()).unwrap_or(u64::MAX)
     }
 
     fn step_down(&mut self, leader: Option<String>) {

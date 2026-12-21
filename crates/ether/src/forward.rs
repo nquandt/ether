@@ -93,7 +93,8 @@ pub fn target(method: &Method, path: &str) -> Option<String> {
         // The deletion of a model also forgets this node's Copilot tokens.
         ["backends", _] if method == Method::DELETE => None,
         [
-            "people" | "backends" | "git" | "projects" | "agents" | "threads" | "work" | "inbox",
+            "people" | "backends" | "git" | "projects" | "agents" | "threads" | "quick" | "work"
+            | "inbox",
             ..,
         ] => Some(DEPLOYMENT.into()),
         _ => None,
@@ -118,6 +119,12 @@ fn unavailable(msg: impl Into<String>) -> Response {
 
 /// The layer on `/api/v1`: sends the request to the leader of its space if
 /// that is another node that takes whole requests; else serves it here.
+///
+/// While the request waits for the leader, this node watches the lease:
+/// when it changes hands, a GET goes at once to the new leader (or is
+/// served here when this node took the lease), and any other request gets
+/// a 503 at once (the old leader may have run it), in place of a wait for
+/// the time limit.
 pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
     if req.extensions().get::<ForwardedFor>().is_some() {
         return next.run(req).await;
@@ -125,33 +132,14 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     let Some(space) = target(req.method(), req.uri().path()) else {
         return next.run(req).await;
     };
-    if app.spaces.leads(&space) {
-        return next.run(req).await;
-    }
-    let Some(leader) = app.spaces.leader_of(&space) else {
+    let role = app.spaces.role_of(&space);
+    let Some(id) = whole_leader(&app, &space).await else {
         return next.run(req).await;
     };
-    let Ok(id) = leader.parse::<EndpointId>() else {
-        return next.run(req).await;
+    let id = match id {
+        Ok(id) => id,
+        Err(fail) => return fail,
     };
-    if app.spaces.silent(&leader) {
-        return unavailable(format!(
-            "the leader of space {space} did not answer just now; if it is gone, another node takes over when its lease ends"
-        ));
-    }
-    if !app.spaces.know(id).await {
-        return next.run(req).await;
-    }
-    let mesh = app.spaces.mesh();
-    if mesh.caps(&id).is_none() {
-        let _ = tokio::time::timeout(FORWARD_LIMIT, mesh.ping(id)).await;
-    }
-    if !mesh
-        .caps(&id)
-        .is_some_and(|c| c.iter().any(|c| c == CAP_HTTP))
-    {
-        return next.run(req).await;
-    }
     // The identity: this node checks the session.
     let jar = axum_extra::extract::CookieJar::from_headers(req.headers());
     let person = match crate::api::signed_in_id(&app, &jar).await {
@@ -184,24 +172,55 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     };
     let again = parts.method == Method::GET || parts.method == Method::HEAD;
     let raw = serde_json::to_vec(&env).expect("envelopes serialize");
-    let res = tokio::time::timeout(FORWARD_LIMIT, mesh.http_call(id, raw, again)).await;
-    let (head, stream) = match res {
-        Ok(Ok(answer)) => answer,
-        // Refused before the request ran (a certificate, a bad message):
-        // serve it here, with the calls of each read and write.
-        Ok(Err(MeshError::Refused(_))) => {
-            return next.run(Request::from_parts(parts, Body::from(body))).await;
-        }
-        Ok(Err(e)) => {
-            app.spaces.went_silent(&leader);
-            return unavailable(format!("the leader of space {space} does not answer: {e}"));
-        }
-        Err(_) => {
-            app.spaces.went_silent(&leader);
-            return unavailable(format!(
-                "the leader of space {space} does not answer: no answer within {} s",
-                FORWARD_LIMIT.as_secs()
-            ));
+    let mesh = app.spaces.mesh();
+    let (mut id, mut role, mut tries) = (id, role, 1);
+    let (head, stream) = loop {
+        let leader = id.to_string();
+        let call = tokio::time::timeout(FORWARD_LIMIT, mesh.http_call(id, raw.clone(), again));
+        let res = tokio::select! {
+            r = call => r,
+            // The lease changed hands while the request waited.
+            _ = app.spaces.role_moved(&space, role.clone()) => {
+                if !again {
+                    return unavailable(format!(
+                        "the leader of space {space} changed while the request waited; it may have run there: send it again"
+                    ));
+                }
+                role = app.spaces.role_of(&space);
+                match whole_leader(&app, &space).await {
+                    Some(Ok(next_id)) if tries < ROUTE_TRIES => {
+                        id = next_id;
+                        tries += 1;
+                        continue;
+                    }
+                    Some(Err(fail)) => return fail,
+                    Some(Ok(_)) => {
+                        return unavailable(format!("the leader of space {space} keeps changing"));
+                    }
+                    // This node leads the space now, or the new leader
+                    // takes no whole requests: serve it here.
+                    None => return next.run(Request::from_parts(parts, Body::from(body))).await,
+                }
+            }
+        };
+        match res {
+            Ok(Ok(answer)) => break answer,
+            // Refused before the request ran (a certificate, a bad message):
+            // serve it here, with the calls of each read and write.
+            Ok(Err(MeshError::Refused(_))) => {
+                return next.run(Request::from_parts(parts, Body::from(body))).await;
+            }
+            Ok(Err(e)) => {
+                app.spaces.went_silent(&leader);
+                return unavailable(format!("the leader of space {space} does not answer: {e}"));
+            }
+            Err(_) => {
+                app.spaces.went_silent(&leader);
+                return unavailable(format!(
+                    "the leader of space {space} does not answer: no answer within {} s",
+                    FORWARD_LIMIT.as_secs()
+                ));
+            }
         }
     };
     let head: Head = match serde_json::from_slice(&head) {
@@ -211,9 +230,18 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     if head.moved {
         return next.run(Request::from_parts(parts, Body::from(body))).await;
     }
-    let mut resp = Response::new(Body::from_stream(
+    // The answer of a leader that dies while it streams never ends (a dead
+    // peer goes quiet; the mesh connection times out after 30 s or more).
+    // When the lease moves, the answer ends with an error, so the client
+    // sees a broken answer at once and sends the write again.
+    let moved = {
+        let (app, space) = (app.clone(), space.clone());
+        async move { app.spaces.role_moved(&space, role).await }
+    };
+    let mut resp = Response::new(Body::from_stream(until_moved(
         stream.map(|c| c.map(Bytes::from).map_err(std::io::Error::other)),
-    ));
+        moved,
+    )));
     *resp.status_mut() = StatusCode::from_u16(head.status).unwrap_or(StatusCode::BAD_GATEWAY);
     for (n, v) in head.headers {
         if hop(&n) {
@@ -226,6 +254,65 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     resp.headers_mut()
         .insert(FORWARDED_HEADER, HeaderValue::from_static("1"));
     resp
+}
+
+/// The chunks of `stream` until `moved` ends; then one error, and no more.
+fn until_moved<S, M>(
+    stream: S,
+    moved: M,
+) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static
+where
+    S: futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+    M: Future<Output = ()> + Send + 'static,
+{
+    let state = Some((Box::pin(stream), Box::pin(moved)));
+    futures_util::stream::unfold(state, |state| async move {
+        let (mut stream, mut moved) = state?;
+        tokio::select! {
+            item = stream.next() => item.map(|item| (item, Some((stream, moved)))),
+            _ = &mut moved => Some((
+                Err(std::io::Error::other(
+                    "the leader changed while its answer came",
+                )),
+                None,
+            )),
+        }
+    })
+}
+
+/// How many leaders one GET tries when the lease changes hands while it
+/// waits.
+const ROUTE_TRIES: u32 = 3;
+
+/// The leader of `space` if it is another node that takes whole requests;
+/// None to serve the request here (this node leads, no leader is known, or
+/// the leader is of an earlier version); a 503 if that leader did not
+/// answer just now.
+async fn whole_leader(app: &App, space: &str) -> Option<Result<EndpointId, Response>> {
+    if app.spaces.leads(space) {
+        return None;
+    }
+    let leader = app.spaces.leader_of(space)?;
+    let id = leader.parse::<EndpointId>().ok()?;
+    if app.spaces.silent(&leader) {
+        return Some(Err(unavailable(format!(
+            "the leader of space {space} did not answer just now; if it is gone, another node takes over when its lease ends"
+        ))));
+    }
+    if !app.spaces.know(id).await {
+        return None;
+    }
+    let mesh = app.spaces.mesh();
+    if mesh.caps(&id).is_none() {
+        let _ = tokio::time::timeout(FORWARD_LIMIT, mesh.ping(id)).await;
+    }
+    if !mesh
+        .caps(&id)
+        .is_some_and(|c| c.iter().any(|c| c == CAP_HTTP))
+    {
+        return None;
+    }
+    Some(Ok(id))
 }
 
 /// The leader's side: runs a forwarded request through the API, as the
@@ -307,11 +394,33 @@ impl HttpHandler for Leader {
 mod tests {
     use super::*;
 
+    /// An answer that stops coming (its leader died) ends with an error
+    /// when the lease moves; an answer that ends, ends as it is.
+    #[tokio::test]
+    async fn an_answer_that_stops_coming_ends_when_the_lease_moves() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let chunk = Ok(Bytes::from_static(b"{\"a\":"));
+        let quiet = futures_util::stream::iter([chunk]).chain(futures_util::stream::pending());
+        let mut answer = Box::pin(until_moved(quiet, async move {
+            let _ = rx.await;
+        }));
+        assert_eq!(answer.next().await.unwrap().unwrap(), &b"{\"a\":"[..]);
+        tx.send(()).unwrap();
+        assert!(answer.next().await.unwrap().is_err());
+        assert!(answer.next().await.is_none());
+
+        let whole = futures_util::stream::iter([Ok(Bytes::from_static(b"{}"))]);
+        let answer: Vec<_> = until_moved(whole, std::future::pending()).collect().await;
+        assert_eq!(answer.len(), 1);
+        assert_eq!(answer[0].as_ref().unwrap(), &b"{}"[..]);
+    }
+
     #[test]
     fn only_the_paths_of_shared_data_go_to_the_leader() {
         let get = Method::GET;
         assert_eq!(target(&get, "/s/sam/threads/th_1").as_deref(), Some("sam"));
         assert_eq!(target(&get, "/threads").as_deref(), Some(DEPLOYMENT));
+        assert_eq!(target(&get, "/quick").as_deref(), Some(DEPLOYMENT));
         assert_eq!(target(&get, "/me").as_deref(), Some(DEPLOYMENT));
         assert_eq!(target(&Method::PATCH, "/me").as_deref(), Some(DEPLOYMENT));
         assert_eq!(

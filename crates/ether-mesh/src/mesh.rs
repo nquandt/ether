@@ -205,7 +205,9 @@ impl State {
         addr: &EndpointAddr,
     ) -> Result<CertBody, MeshError> {
         let now = self.wall.unix();
-        let removals = self.removals.lock().expect("lock").clone();
+        // Held until the node is in the peers, so a removal that comes in
+        // the meantime either refuses it here or drops it after the add.
+        let removals = self.removals.lock().expect("lock");
         let body = cert
             .check(&self.member.trust, &id.to_string(), now, &removals)
             .map_err(|e| MeshError::Refused(format!("node {}: {e}", id.fmt_short())))?;
@@ -221,6 +223,7 @@ impl State {
             addr: addr.clone(),
         };
         self.peers.add([peer], &self.endpoint.id())?;
+        drop(removals);
         Ok(body)
     }
 

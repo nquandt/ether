@@ -202,6 +202,11 @@ async fn start_run_as(
     model: Option<String>,
     key: Option<String>,
 ) -> Res<Run> {
+    if crate::seed::is_seed(thread_id) {
+        return Err(refused(
+            "this is a demo thread (seed data): start a new thread to run work",
+        ));
+    }
     let thread = app
         .spaces
         .get::<Thread>(space, thread_id)
@@ -357,6 +362,22 @@ async fn put_diff(app: &App, space: &str, run: &str, data: Value) -> Res<()> {
 }
 
 pub async fn answer(app: &App, space: &str, run: &str, text: &str) -> Res<()> {
+    // No node runs a seeded run: the answer ends its question at once.
+    if crate::seed::is_seed(run)
+        && let Some(r) = app.spaces.get::<Run>(space, run).await?
+    {
+        app.spaces
+            .patch::<Run>(
+                space,
+                run,
+                json!({"answer": text, "question": null, "state": RunState::Done, "activity": null}),
+            )
+            .await?;
+        return app
+            .spaces
+            .patch::<Thread>(space, &r.thread, json!({"state": ThreadState::Idle}))
+            .await;
+    }
     app.spaces
         .patch::<Run>(space, run, json!({"answer": text}))
         .await
@@ -368,7 +389,8 @@ pub async fn request_stop(app: &App, space: &str, run: &str) -> Res<()> {
         .get::<Run>(space, run)
         .await?
         .ok_or_else(|| refused("no such run"))?;
-    if r.state == RunState::Queued {
+    // No node runs a seeded run: it stops at once.
+    if r.state == RunState::Queued || crate::seed::is_seed(&r.id) {
         app.spaces
             .patch::<Run>(
                 space,
@@ -392,6 +414,11 @@ pub async fn retry(app: &App, space: &str, run: &str) -> Res<()> {
         .get::<Run>(space, run)
         .await?
         .ok_or_else(|| refused("no such run"))?;
+    if crate::seed::is_seed(&r.id) {
+        return Err(refused(
+            "this is a demo run (seed data): start a new thread to run work",
+        ));
+    }
     if let (Some(p), Some(d)) = (&r.project, app.deployment().await?)
         && app
             .spaces
@@ -475,12 +502,20 @@ impl Runner {
                         eprintln!("PR loop: {e}");
                     }
                 }
-                if self.scheduler && tokio::time::Instant::now() >= next_tick {
+                if tokio::time::Instant::now() >= next_tick {
                     next_tick = tokio::time::Instant::now() + Duration::from_secs(30);
-                    if let Err(e) = crate::triggers::tick(&self.app, now_ms()).await
+                    if self.scheduler
+                        && let Err(e) = crate::triggers::tick(&self.app, now_ms()).await
                         && !matches!(e, SpaceError::Unavailable(_))
                     {
                         eprintln!("schedules: {e}");
+                    }
+                    // Quick chats close 24 h after their last message, on the
+                    // leader of each personal space.
+                    if let Err(e) = crate::quick::sweep(&self.app, self.app.now()).await
+                        && !matches!(e, SpaceError::Unavailable(_))
+                    {
+                        eprintln!("quick chats: {e}");
                     }
                 }
             }
@@ -527,6 +562,10 @@ impl Runner {
             for r in runs.into_iter().rev() {
                 if running_count(&self.app) >= self.app.slots {
                     return Ok(());
+                }
+                // A seeded run is for display only (see `crate::seed`).
+                if crate::seed::is_seed(&r.id) {
+                    continue;
                 }
                 let free = match r.state {
                     RunState::Queued => true,
@@ -591,6 +630,10 @@ impl Runner {
                     continue;
                 };
                 let Some(pr) = run.pr.clone() else { continue };
+                // A seeded PR card has a demo number: never ask the Git host.
+                if crate::seed::is_seed(&run.id) {
+                    continue;
+                }
                 if pr.state != "open" || !matches!(run.state, RunState::Done) {
                     continue;
                 }
@@ -1286,6 +1329,7 @@ impl Job {
             gateway::route_for(&backend, &self.run.acts_as, &self.run.model, secret)?;
         route.recall = self.recall_person().await;
         let recall = route.recall.is_some();
+        let quick = self.quick_rules().await;
         // The calls of the run so far (a resumed run keeps its count): the
         // seq of its last audit record.
         let calls = app
@@ -1324,7 +1368,7 @@ impl Job {
             token: self.token.clone(),
             api: api.into(),
             model: self.run.model.clone(),
-            instructions: self.instructions(recall),
+            instructions: self.instructions(recall, quick.as_deref()),
             recall,
             session,
             msb_home: self.r.msb_home.clone(),
@@ -1394,7 +1438,19 @@ impl Job {
         (p.space == self.space).then_some(p.id)
     }
 
-    fn instructions(&self, recall: bool) -> String {
+    /// The rules of a quick chat, if the run's thread is one.
+    async fn quick_rules(&self) -> Option<String> {
+        let t = self
+            .app()
+            .spaces
+            .get::<Thread>(&self.space, &self.run.thread)
+            .await
+            .ok()
+            .flatten()?;
+        crate::quick::rules(&t)
+    }
+
+    fn instructions(&self, recall: bool, quick: Option<&str>) -> String {
         let mut s = String::from(
             "You work inside Ether, in a sandbox, in the folder /work (the repository, if the task has one).\n\
              - Do the task completely. Run the tests if the project has them.\n\
@@ -1411,6 +1467,9 @@ impl Job {
                  When the person asks about earlier work (what was decided, what it cost, what the plan was), \
                  search first, read the threads that matter, and say which thread and date each fact comes from.\n",
             );
+        }
+        if let Some(q) = quick {
+            s.push_str(q);
         }
         if let Some(a) = &self.agent
             && !a.persona.trim().is_empty()

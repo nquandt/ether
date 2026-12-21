@@ -150,7 +150,7 @@ sequenceDiagram
 - **Ether tools.** Every run has `ask_person` ([sandbox/ask.ts](../sandbox/ask.ts)). Only the Assistant has `recall_search` and `recall_read_thread` ([sandbox/recall.ts](../sandbox/recall.ts)), which call `/gw/<run token>/ether/...`.
 - **ask_person → Inbox.** Pi's UI request becomes a `needs_input` run, a Question step and an Inbox item for the person who made the thread ([runner.rs](../crates/ether/src/runner.rs) `on_ui`).
 - **Outside effects.** Before a push or a PR, the node checks the Git host for the branch and an open PR, so a replayed step makes nothing twice. Inbox items, fix runs and trigger threads get IDs made from what they answer (`key_id`), so a retry finds the first one ([runner.rs](../crates/ether/src/runner.rs) `ship`, [triggers.rs](../crates/ether/src/triggers.rs)).
-- **PR loop.** The leader of a space polls open PRs every 30 s (`pr_poll_ms`). A failed check or a new review comment starts a fix run in the same thread, at most 3 times ([runner.rs](../crates/ether/src/runner.rs) `pr_loop`, `watch_pr`). GitHub and Azure DevOps sit behind one host type ([github.rs](../crates/ether/src/github.rs), [github_app.rs](../crates/ether/src/github_app.rs), [ado.rs](../crates/ether/src/ado.rs)).
+- **PR loop.** The leader of a space polls open PRs every 30 s (`pr_poll_ms`). A failed check or a new review comment starts a fix run in the same thread, at most 3 times ([runner.rs](../crates/ether/src/runner.rs) `pr_loop`, `watch_pr`). Placement, the PR loop, schedules and triggers skip seeded demo objects (`seed-` IDs, written only by a node started with `--allow-seed`; [seed.rs](../crates/ether/src/seed.rs)). GitHub and Azure DevOps sit behind one host type ([github.rs](../crates/ether/src/github.rs), [github_app.rs](../crates/ether/src/github_app.rs), [ado.rs](../crates/ether/src/ado.rs)).
 - **Failure.** A failed run is retried once by itself, then an Inbox item (Failed) asks the person.
 
 **Known gap:** the gateway route `/gw/{token}/...` is on the same HTTP listener as the API and the web app ([api.rs](../crates/ether/src/api.rs) `service`). Anyone who reaches the node's address and holds a live run token can call it. A fix moves `/gw` to a sandbox-only listener (designed in PR #59, open).
@@ -217,6 +217,7 @@ sequenceDiagram
 - **Which leader.** `forward::target` maps a path to a space: `/s/{space}/...` goes to that space's leader; `/me`, `/people`, `/projects`, `/threads`, `/inbox` and the other shared lists go to the deployment space leader, which reads the other spaces through their leaders. Node-local paths (version, updates, storage, Nodes, the event stream, sign-in steps) stay on the node that got the request ([forward.rs](../crates/ether/src/forward.rs)).
 - **Ship before answer.** The leader answers a write only once it is in the bucket. Writes within `ship_group_ms` (200 ms) share one ship. A write not shipped within 10 s, or whose leader lost the lease first, ends with 503 and `Retry-After` ([spaces.rs](../crates/ether/src/spaces.rs) `local`, `durable`).
 - **Request IDs.** Each write gets a request ID where it starts. The space file keeps the last 10,000 (`_ether_req`), so a write sent again, also to a new leader, applies once ([ether-store](../crates/ether-store/src/lib.rs) `write_once`).
+- **A forwarded request follows the lease.** While a whole request waits at a leader, the follower watches the space's role (`Spaces::role_moved`). If the lease moves, a GET goes to the new leader (at most 3 tries), and any other method ends at once with 503 and `Retry-After`, because it may have run at the old leader; its request ID makes a resend apply once. An answer that has started and then stops coming (a killed leader) ends with an error when the lease moves (`until_moved`), not at the mesh idle timeout of about 30 s ([forward.rs](../crates/ether/src/forward.rs) `layer`, `until_moved`).
 - **Version checks.** A node says what it can do in its hello (`http/1`, `req/1`). A follower sends a leader of an older version one call per read and write, as before.
 - **Offline outbox.** With no node on, the web app keeps new thread messages in a local queue and sends them later with a `client_id`; a repeat adds nothing ([web/src/lib/outbox.ts](../web/src/lib/outbox.ts)).
 
@@ -225,16 +226,18 @@ sequenceDiagram
 ```mermaid
 stateDiagram-v2
   [*] --> Follower
-  Follower --> Leader: lease free, or unchanged for ttl + grace (15 s + 3 s)
-  Leader --> Leader: renew about 3 times per ttl
+  Follower --> Leader: lease free, or unchanged for ttl + grace (10 s + 2 s)
+  Leader --> Leader: renew every ttl/3 (3.3 s)
   Leader --> Released: clean stop, runs hand over, last ship, release
   Released --> [*]
   Leader --> Fenced: a newer epoch on the fence
   Fenced --> Follower: drop unshipped writes and stop its sandboxes
 ```
 
-- **Clean stop.** The runner stops first: each run saves its Pi session and frees its run lease. Then the node ships and releases its leases. Another node takes over in about 3 s ([node.rs](../crates/ether/src/node.rs) `stop`).
-- **Crash.** A follower takes the lease when the record has not changed for `ttl + grace` (15 s + 3 s by default, `space_lease_ms`). Measured on two computers with Azure Blob: writes work again 24 to 30 s after a kill ([install.md](install.md#two-nodes-on-a-shared-store)).
+- **Clean stop.** The runner stops first: each run saves its Pi session and frees its run lease. Then the node ships and releases its leases. Another node takes over in about 3 s (measured 2.6 s) ([node.rs](../crates/ether/src/node.rs) `stop`).
+- **Crash.** A follower takes the lease when the record has not changed for `ttl + grace` on its own clock: 10 s + 2 s by default (`space_lease_ms`; grace is ttl/5). It reads the record every second and once more at the moment the lease can run out (`Elector::next_tick`). A leader that cannot renew steps down at the end of its own lease, before any follower may take over. Measured on two computers with Azure Blob: writes work again 10.8 to 14.4 s after a kill ([install.md](install.md#two-nodes-on-a-shared-store), [decisions.md](decisions.md#failover-under-20-s-2026-12-21)).
+- **Lease length in the record.** The lease record carries `ttl_ms`. A follower waits for the longer of its own lease and the holder's, and a record without `ttl_ms` (an older node) counts as 15 s, so nodes with different settings and a rolling upgrade never take a lease early ([ether-lease elector.rs](../crates/ether-lease/src/elector.rs)).
+- **Restore.** A new leader fetches log segments 16 at a time and applies them in order; a space with 120 segments since its snapshot gets a new snapshot at its next ship ([ether-store](../crates/ether-store/src/lib.rs), [spaces.rs](../crates/ether/src/spaces.rs) `SNAPSHOT_SEGMENTS`).
 - **Runs.** A run whose run lease ran out (30 s, `run_lease_ms`) is free; a node with a slot takes it and resumes from the last committed step and the saved diff. The old node's next commit is refused.
 - **Catch-up.** Only the leader of the team space fires schedules and triggers. It catches up Git host events from a watermark per project; a gap longer than 5 min is a pause and adds a "While Ether was paused" Inbox item ([triggers.rs](../crates/ether/src/triggers.rs)).
 
@@ -247,14 +250,16 @@ flowchart LR
   ST --> W{Policy:<br/>auto, notify, pinned}
   W -- go --> D[Drain: no new runs,<br/>wait for runs, max 1 h]
   D --> UL[Take the update lease:<br/>one node at a time]
-  UL --> SW[Swap program and web/, exit]
-  SW --> SM[Service manager starts<br/>the new version]
+  UL --> SW[Swap program and web/,<br/>tell browsers, stop]
+  SW --> SM["exec in place (systemd, launchd),<br/>or the service manager restarts it"]
   SM -- healthy --> OK[Clear the marker]
   SM -- 3 failed starts --> RB[Put the old version back]
 ```
 
 - Settings are in the deployment space (source, policy, channel, extra keys; owner only). Releases are signed with Ed25519 and the trusted key is pinned in the binary. See [update/mod.rs](../crates/ether/src/update/mod.rs), [release.rs](../crates/ether/src/release.rs), [updates.md](updates.md).
+- Before the stop, the event stream sends `restart` with the new version; the web app shows "Updating to <version>" instead of offline, asks every 2 s, and after 2 minutes shows the normal offline state ([web/src/lib/reach.ts](../web/src/lib/reach.ts)). On systemd and launchd the node then runs the new program in place (`exec`), so no restart delay applies; the Windows service restarts at once (`restart/0`). Each phase of the stop and the start is logged with its time ([node.rs](../crates/ether/src/node.rs) `Phases`).
 - The web app checks `/version.json` and reloads into a new build when nothing would be lost ([web/src/pwa/updater.ts](../web/src/pwa/updater.ts)).
+- **Planned:** two processes. A small `ether-supervisor` (run by the service manager) verifies and installs versions side by side, holds the listening sockets, starts the new app next to the old one, hands the listeners and the leases over, and rolls back. The app loses the right to write its program folder. Today one process swaps its own program and exits for its service manager. See "Supervisor and app" in [decisions.md](decisions.md#supervisor-and-app-2026-12-20).
 
 ## 8. The code map
 
@@ -274,6 +279,7 @@ flowchart LR
 | Self-update | [crates/ether/src/update/](../crates/ether/src/update/) |
 | Store, leases, bucket, trust, mesh | [ether-store](../crates/ether-store/src/lib.rs), [ether-lease](../crates/ether-lease/src/lib.rs), [ether-bucket](../crates/ether-bucket/src/lib.rs), [ether-trust](../crates/ether-trust/src/lib.rs), [ether-mesh](../crates/ether-mesh/src/lib.rs) |
 | Web app routes | [web/src/router.tsx](../web/src/router.tsx) |
+| Demo data (`--allow-seed` only) | [crates/ether/src/seed.rs](../crates/ether/src/seed.rs), [scripts/seed-demo.mjs](../scripts/seed-demo.mjs) |
 
 ## Keep this page current
 

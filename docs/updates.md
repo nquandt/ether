@@ -95,7 +95,7 @@ Each node updates itself from signed releases. The deployment's update settings 
 3. **Stage**: download the archive of its own target, check its size and SHA-256 against the manifest, and unpack only `ether` and `web/` into `<program>/staged/<version>/`. A mismatch deletes the download. Only one staged version is kept.
 4. **Wait** until no run is running on the node, at most one hour; meanwhile the node takes no new run.
 5. **Take the update lease** in the store: one node of a deployment updates at a time. The lease ends when the updated node serves again, or after 30 minutes.
-6. **Swap** in the program folder: the running program is renamed to `ether.old` (`ether.old.exe`) and `web/` to `web.old/`, the staged ones move in, and `pending-update.json` says from which version to which. Then the node stops cleanly and exits, and its service manager starts the new program.
+6. **Swap** in the program folder: the running program is renamed to `ether.old` (`ether.old.exe`) and `web/` to `web.old/`, the staged ones move in, and `pending-update.json` says from which version to which. The node shows `applying`, and tells the open browsers with a `restart` event on `/events` (the new version). Then the node stops cleanly and the new program starts (see the table below).
 7. **Confirm**: when the new version serves, it deletes the marker, `ether.old` and `web.old`, and releases the lease. If it is started 3 times without getting there, the next start puts the old program and web app back, writes `update-failed.json`, and exits so the service manager starts the old version. The nodes then show that version as failed.
 
 A node that no service manager runs (`ether run` by hand, a development build) only checks and shows; it never replaces itself. `GET /updates` lists every node: version, target, available version, notes, state (`idle`, `downloading`, `staged`, `applying`, `failed`), what it waits for, and its error.
@@ -104,10 +104,18 @@ A node that no service manager runs (`ether run` by hand, a development build) o
 
 | Install | Service manager | After the swap the node | The service manager |
 | --- | --- | --- | --- |
-| Windows, system scope | Windows service (`run --service`) | stops with an error status | starts it again: recovery actions `sc failure ether reset= 86400 actions= restart/5000/restart/10000/restart/60000` and `sc failureflag ether 1` |
+| Windows, system scope | Windows service (`run --service`) | stops with an error status | starts it again at once: recovery actions `sc failure ether reset= 600 actions= restart/0/restart/10000/restart/60000` and `sc failureflag ether 1` |
 | Windows, user scope | scheduled task (`run --supervisor task`) | starts the new program detached, then exits | (none needed) |
-| Linux | systemd (`run --supervisor systemd`) | exits with code 75 | `Restart=always` (system) or `Restart=on-failure` (user) starts it |
-| macOS | launchd (`run --supervisor launchd`) | exits with code 75 | `KeepAlive` (system: always; user: on a non-zero exit) starts it |
+| Linux | systemd (`run --supervisor systemd`) | replaces itself with the new program (`exec`, same process ID) | sees no exit; `RestartSec=5` delays only a crash loop. If the `exec` fails, the node exits with code 75 and `Restart=always` (system) or `Restart=on-failure` (user) starts it after 5 s |
+| macOS | launchd (`run --supervisor launchd`) | replaces itself with the new program (`exec`, same process ID) | sees no exit; `ThrottleInterval` (5 s) delays only a crash loop. If the `exec` fails, the node exits with code 75 and `KeepAlive` starts it |
+
+Windows has no "restart now" for a service, and a service cannot start itself again, so the first recovery action has no delay. A crash loop still backs off: 10 s, then each 60 s. The count of failures goes back to zero after 10 minutes without one, so the next update gets the first action again.
+
+**Time away.** The node logs each phase of its stop and of its start (`stop: runs 0 ms, http 0 ms, ...`, `start: mesh ... ms, ...`), and the new version logs the whole time away: `update: the node was away N ms: stop A ms, service manager B ms, start to serving C ms`. On Windows the service writes these lines to `ether.log` in the data folder. Measured on one Windows computer with a folder store and no other node, in process: the stop took 15–65 ms and the start up to serving 95–670 ms (the first start of a computer is the slowest). With a relay (Public network) the mesh takes 1 s to close; with no other node to tell, a restart for an update gives it 100 ms.
+
+**The web app** shows "Updating to <version>, back in a few seconds" instead of offline when it got the `restart` event, asks every 2 s whether the node is back, and then loads the new web app. If the node is not back within 2 minutes, it shows the normal offline state.
+
+**Installs of 0.1.4 and older** keep their old settings: on Windows the service waits 5 s (or 10 s, or 60 s for a second update on the same day) before the new version starts. The service account may read its settings but not change them, and the node does not ask for admin rights. `ether doctor --scope system` and the Updates page say so; the fix is to run the installed program again as an admin: `& "$env:ProgramFiles\Ether\ether.exe" install --scope system` in an elevated terminal (the data folder and the deployment stay). Linux and macOS need nothing: the first update from an older version restarts the old way once (5 s), the next ones in place.
 
 ### Permissions
 
@@ -145,3 +153,4 @@ Nodes installed before the updater know neither `--supervisor` nor the program f
 - No code signing of the archives (see above); Windows SmartScreen and macOS Gatekeeper warn on a hand download.
 - The update lease is a new store command (`Lease`): a node of an older version cannot read a command log that has one. In a cluster, update every node by hand to the first version with the updater (see above) before the nodes update themselves.
 - A node checks the deployment's settings; a node that cannot reach the store leader does not update.
+- Planned: a separate supervisor process verifies and installs versions, switches with no downtime and rolls back; the node loses the right to write its program folder. See "Supervisor and app" in [decisions.md](decisions.md#supervisor-and-app-2026-12-20).

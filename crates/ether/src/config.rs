@@ -63,7 +63,11 @@ pub struct NodeConfig {
     #[serde(default)]
     pub web: Option<PathBuf>,
     /// The lease of a space at the referee, in ms. The leader renews it at a
-    /// third of this; a takeover waits a fifth more. Default 15 s.
+    /// third of this; a takeover waits a fifth more. Default 10 s (15 s
+    /// before 2026-12-21; a config file written then still says 15000).
+    /// Shorter: a faster takeover after a crash, more renewals (writes at
+    /// the referee), and less room for a slow referee before a leader
+    /// steps down. See `docs/install.md`, "Failover".
     #[serde(default = "default_space_lease_ms")]
     pub space_lease_ms: u64,
     /// The session lease of a run, in ms. Its node renews it at a third of
@@ -244,7 +248,7 @@ fn default_slots() -> usize {
     2
 }
 fn default_space_lease_ms() -> u64 {
-    15_000
+    10_000
 }
 fn default_run_lease_ms() -> u64 {
     30_000

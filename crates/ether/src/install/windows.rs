@@ -106,6 +106,49 @@ pub fn task_xml(env: &Env, layout: &Layout) -> String {
     )
 }
 
+/// The recovery of the service: the count of failures goes back to zero
+/// after this many seconds without one.
+pub const RECOVERY_RESET_SECS: u64 = 600;
+/// The recovery actions: restart at once, then after 10 s, then each 60 s.
+pub const RECOVERY_ACTIONS: &str = "restart/0/restart/10000/restart/60000";
+
+/// Whether the recovery of an installed service is the one that
+/// [`service_commands`] sets, from its reset period (`None`: never) and the
+/// delay of its first action. Installs of 0.1.4 and older restart after 5 s and
+/// kept the count for a day; only `ether install` (admin) changes them, as
+/// the service account may read its settings but not change them.
+pub fn recovery_is_current(reset_secs: Option<u64>, first_delay_ms: Option<u64>) -> bool {
+    reset_secs.is_some_and(|r| r <= RECOVERY_RESET_SECS) && first_delay_ms == Some(0)
+}
+
+/// Reads the recovery of the installed service: `None` if there is no
+/// service or it cannot be read. Any user may read it, the service account
+/// too.
+#[cfg(windows)]
+pub fn recovery_current() -> Option<bool> {
+    use windows_service::service::{ServiceAccess, ServiceFailureResetPeriod};
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+    let scm = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).ok()?;
+    let service = scm
+        .open_service(SERVICE_NAME, ServiceAccess::QUERY_CONFIG)
+        .ok()?;
+    let actions = service.get_failure_actions().ok()?;
+    let reset = match actions.reset_period {
+        ServiceFailureResetPeriod::Never => None,
+        ServiceFailureResetPeriod::After(d) => Some(d.as_secs()),
+    };
+    let first = actions
+        .actions
+        .and_then(|a| a.first().map(|a| a.delay.as_millis() as u64));
+    Some(recovery_is_current(reset, first))
+}
+
+/// Off Windows there is no service to read.
+#[cfg(not(windows))]
+pub fn recovery_current() -> Option<bool> {
+    None
+}
+
 /// The `sc.exe` commands that create and configure the service.
 pub fn service_commands(layout: &Layout, account: Account) -> Vec<super::Cmd> {
     let bin = service_command(layout);
@@ -128,15 +171,22 @@ pub fn service_commands(layout: &Layout, account: Account) -> Vec<super::Cmd> {
         cmd(&create).unless(&["sc.exe", "query", SERVICE_NAME]),
         cmd(&config),
         cmd(&["sc.exe", "description", SERVICE_NAME, "The Ether node"]),
-        // Restart after 5 s, 10 s, then every 60 s; the count resets after a day.
+        // A self-update ends the process with an error code and the SCM
+        // restarts it: Windows has no "restart now" for a service, and a
+        // service cannot start itself again. So the first restart has no
+        // delay (0.1.4 and older: 5 s), and a planned update is away only for
+        // its stop and start. A crash loop still backs off: 10 s, then each
+        // 60 s. The count goes back to zero after 10 minutes without a
+        // failure (before: a day), so each update gets the first action
+        // again, not the 10 s or 60 s left over from the last one.
         cmd(&[
             "sc.exe",
             "failure",
             SERVICE_NAME,
             "reset=",
-            "86400",
+            &RECOVERY_RESET_SECS.to_string(),
             "actions=",
-            "restart/5000/restart/10000/restart/60000",
+            RECOVERY_ACTIONS,
         ]),
         // Also restart when the node stops with an error, not only on a crash.
         cmd(&["sc.exe", "failureflag", SERVICE_NAME, "1"]),
@@ -354,13 +404,55 @@ mod tests {
             create.unless,
             Some(vec!["sc.exe".into(), "query".into(), "ether".into()])
         );
-        assert!(cmds.contains(
-            &"sc.exe failure ether reset= 86400 actions= restart/5000/restart/10000/restart/60000"
-                .to_string()
-        ));
+        assert!(
+            cmds.contains(
+                &"sc.exe failure ether reset= 600 actions= restart/0/restart/10000/restart/60000"
+                    .to_string()
+            )
+        );
         assert!(cmds.contains(&"sc.exe failureflag ether 1".to_string()));
         assert!(cmds.contains(&"sc.exe sidtype ether unrestricted".to_string()));
         assert_eq!(cmds.last().unwrap(), "sc.exe start ether");
+    }
+
+    #[test]
+    fn old_recovery_settings_are_found() {
+        // What 0.1.4 and before set: 5 s, a day.
+        assert!(!recovery_is_current(Some(86400), Some(5000)));
+        assert!(!recovery_is_current(Some(600), Some(5000)));
+        assert!(!recovery_is_current(Some(86400), Some(0)));
+        assert!(!recovery_is_current(None, Some(0)));
+        assert!(!recovery_is_current(Some(600), None));
+        assert!(recovery_is_current(Some(600), Some(0)));
+        assert!(recovery_is_current(Some(60), Some(0)));
+    }
+
+    #[test]
+    fn installing_again_keeps_the_data_and_sets_the_recovery() {
+        // An admin runs the installed program again: it is not copied onto
+        // itself, the deployment in the data folder stays (Bootstrap skips
+        // a folder with a config), and the service gets the new recovery.
+        let mut e = env(Os::Windows);
+        e.exe = r"C:\Program Files\Ether\ether.exe".into();
+        let plan = install_plan(&e, &Options::new(Scope::System)).unwrap();
+        assert!(
+            !plan
+                .steps
+                .iter()
+                .any(|s| matches!(s, Step::CopyFile { .. }))
+        );
+        assert!(
+            plan.steps
+                .iter()
+                .any(|s| matches!(s, Step::Bootstrap { .. }))
+        );
+        assert!(!plan.steps.iter().any(|s| matches!(s, Step::Delete(_))));
+        assert!(
+            plan.commands().contains(
+                &"sc.exe failure ether reset= 600 actions= restart/0/restart/10000/restart/60000"
+                    .to_string()
+            )
+        );
     }
 
     #[test]

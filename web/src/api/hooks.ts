@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, call } from './client';
-import { guarded, useReach } from '../lib/reach';
+import { guarded, useReach, useUpdating } from '../lib/reach';
 import type { InboxItem, Thread } from './client';
 
 export const keys = {
@@ -8,6 +8,7 @@ export const keys = {
   setup: ['setup'] as const,
   version: ['version'] as const,
   threads: ['threads'] as const,
+  quick: ['quick'] as const,
   thread: (space: string, id: string) => ['thread', space, id] as const,
   diff: (space: string, run: string) => ['diff', space, run] as const,
   inbox: ['inbox'] as const,
@@ -33,11 +34,13 @@ export const keys = {
 
 export function useMe() {
   const live = useReach() === 'live';
+  const updating = useUpdating() !== null;
   return useQuery({
     queryKey: keys.me,
     queryFn: () => call(api.GET('/me')),
-    // While no node answers, check again every 30 s.
-    refetchInterval: live ? false : 30_000,
+    // While no node answers, check again every 30 s; every 2 s while the
+    // node restarts for an update, so the app is back with it.
+    refetchInterval: live ? false : updating ? 2_000 : 30_000,
   });
 }
 
@@ -46,6 +49,8 @@ export const useVersion = () => useQuery({ queryKey: keys.version, queryFn: () =
 // The spec marks the optional `project` filter of these two lists as a path
 // parameter; the URL has no such segment, so null sends no filter.
 export const useThreads = () => useQuery({ queryKey: keys.threads, queryFn: () => call(api.GET('/threads')) });
+/** The person's open quick chats, newest first. */
+export const useQuickChats = () => useQuery({ queryKey: keys.quick, queryFn: () => call(api.GET('/quick')) });
 export const useInbox = () => useQuery({ queryKey: keys.inbox, queryFn: () => call(api.GET('/inbox')) });
 export const useProjects = () => useQuery({ queryKey: keys.projects, queryFn: () => call(api.GET('/projects')) });
 export const useAgents = () => useQuery({ queryKey: keys.agents, queryFn: () => call(api.GET('/agents')) });

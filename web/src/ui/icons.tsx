@@ -179,3 +179,29 @@ export const FilterIc = ({ size }: P) => (
     <path d="M4 6h16M7 12h10M10 18h4" />
   </Svg>
 );
+/** Dock at the right: a window with its right column filled. */
+export const DockIc = ({ size = 16 }: P) => (
+  <Svg size={size}>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+    <path d="M14 4.5v15" />
+  </Svg>
+);
+/** Float: a small window over a large one. */
+export const FloatIc = ({ size = 16 }: P) => (
+  <Svg size={size}>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+    <rect x="11" y="11" width="6.5" height="5.5" rx="1" />
+  </Svg>
+);
+/** Minimize: one line at the bottom. */
+export const MinIc = ({ size = 16 }: P) => (
+  <Svg size={size}>
+    <path d="M6 17h12" />
+  </Svg>
+);
+/** Add the selection: a text cursor with a plus. */
+export const SelectionIc = ({ size = 16 }: P) => (
+  <Svg size={size}>
+    <path d="M4 6h10M4 12h7M4 18h5M17 12v8M13 16h8" />
+  </Svg>
+);

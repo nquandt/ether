@@ -306,7 +306,9 @@ export interface paths {
         /**
          * Server-sent events: one `change` event when a space that the person sees
          *     changes. The client then fetches again. A `pairing` event says that the
-         *     pairing requests changed (see `GET /pairings`).
+         *     pairing requests changed (see `GET /pairings`). A `restart` event
+         *     ([`RestartNotice`]) says that this node is about to stop for an update to
+         *     `version`; the stream then ends, and the node is back in a few seconds.
          */
         get: operations["events"];
         put?: never;
@@ -811,6 +813,51 @@ export interface paths {
         put?: never;
         /** Unarchives a project: it is writable again and back in the main list. */
         post: operations["unarchive_project"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/quick": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The person's open quick chats, newest first. A quick chat is a thread of
+         *     the person's own space that closes 24 h after its last message.
+         */
+        get: operations["quick_chats"];
+        put?: never;
+        /**
+         * Starts a quick chat with the Assistant in the person's own space: a
+         *     thread with `quick` set and the page context, and a run.
+         */
+        post: operations["new_quick_chat"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/quick/{id}/keep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keeps a quick chat as a thread of the person's space: it no longer
+         *     closes by itself, and it is in the thread lists. A thread that is not a
+         *     quick chat (any more) stays as it is.
+         */
+        post: operations["keep_quick_chat"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1731,6 +1778,18 @@ export interface components {
             name: string;
             repo: string;
         };
+        NewQuickChat: {
+            /** @description A model backend; else the person's first one. */
+            backend?: string | null;
+            /**
+             * @description The page that the person asks from, in words ("Billing · Work board
+             *     · 29 items"). At most 200 characters are kept.
+             */
+            context?: string | null;
+            from?: string | null;
+            model?: string | null;
+            text: string;
+        };
         NewSchedule: {
             /**
              * Format: int64
@@ -1806,6 +1865,11 @@ export interface components {
             id: string;
             name: string;
             notes_url?: string | null;
+            /**
+             * @description Set when the service manager waits before it starts the node again
+             *     after an update (the settings of an older install), with the fix.
+             */
+            restart_settings?: string | null;
             state: components["schemas"]["UpdateState"];
             /** @description Whether a service manager runs the node, so it can restart itself. */
             supervised: boolean;
@@ -2166,12 +2230,28 @@ export interface components {
          */
         Theme: "system" | "light" | "dark";
         Thread: {
+            /**
+             * @description For a quick chat: the page that the person asked from, in words
+             *     ("Billing · Work board · 29 items").
+             */
+            context?: string | null;
             /** Format: int64 */
             created: number;
             created_by: string;
+            /**
+             * Format: int64
+             * @description For a quick chat: when it closes (ms), 24 h after its last message.
+             */
+            expires?: number | null;
             id: string;
             pr?: components["schemas"]["PrRef"] | null;
             project?: string | null;
+            /**
+             * @description A quick chat: a short chat with the Assistant from any page. It is
+             *     not in the thread lists, and it closes at `expires` unless the person
+             *     keeps it as a thread.
+             */
+            quick?: boolean;
             /** @description For a personal thread: a repository to work on (`owner/name`). */
             repo?: string | null;
             run?: string | null;
@@ -2882,7 +2962,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description text/event-stream of `change` and `pairing` events */
+            /** @description text/event-stream of `change`, `pairing` and `restart` events */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3802,6 +3882,77 @@ export interface operations {
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    quick_chats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Thread"][];
+                };
+            };
+        };
+    };
+    new_quick_chat: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewQuickChat"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadView"];
+                };
+            };
+        };
+    };
+    keep_quick_chat: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadView"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
