@@ -531,6 +531,25 @@ Decided by the owner after the durability work (PR #54), on what keeps Ether rig
 - **Long edit forms have a version check** (optimistic concurrency). A save sends the version that the form was opened at; if the object changed since, the answer is 409 `changed` with the current object, and the person chooses to review the changes or save theirs anyway. A second save never silently overwrites the first. A client that sends no version still works (last write wins), because deploys are independent.
 - **Reconciliation with GitHub and Azure DevOps is a regular read of the truth**, not a one-time check: the PR loop reads each PR again on a schedule and after events (merged, closed, reopened, a force-pushed head, a deleted branch) and brings the space in line.
 
+## The start of a cloud sandbox: the gateway stays private (owner, 2026-12-21)
+
+The first message of a thread waits about 13 s for the private network, and that is accepted. The gateway gets no public address for it.
+
+Measured on one group, in one region:
+
+| Setting of a new sandbox | Create | A public site answers after | The gateway answers after |
+| --- | --- | --- | --- |
+| VNet connection, deny with full inspection (as runs use it) | 3.1 s | 0.1 s | 11.1 s |
+| VNet connection, no egress rules | 2.9 s | 2.3 s | 13.3 s |
+| No VNet connection | 0.8 s | 0.1 s | not reachable |
+
+- The wait belongs to the VNet connection, not to the egress rules or the gateway (about 40 ms once the path is open). Why the platform needs it is not known.
+- A stop takes 5 to 6 s and a resume 2 to 3 s; files, memory and processes stay, but the private path needs 11 to 14 s again. So suspend keeps state and saves no start time.
+- A public gateway would save the wait, but its ingress could not be limited to our sandboxes: their outbound addresses are shared with other tenants.
+- A relay (iroh) in the VNet waits for the same path; a sandbox takes no inbound connection, so a direct path is not possible. A public relay would need Git, model and package traffic to move to it too.
+
+What shortens the wait instead: keep the sandbox running for a short time between messages (in progress). Later: start the sandbox when a person begins to type a first message; ready-made empty sandboxes, which cost money while they wait. There is one base image for every project: tools come from mise or other install commands, run by the bootstrap or by the agent, so no saved image per project for now.
+
 ## Egress layer (2026-12-21)
 
 Decided by the owner on 2026-12-21. Credentials never enter a sandbox, and the sandbox is the point of identity: a credential is chosen for the sandbox's run (its acting identity and repository), never per node. Built in the egress layer PR; how it works: [architecture.md, 3b](architecture.md#3b-the-egress-layer).
