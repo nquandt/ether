@@ -1570,6 +1570,13 @@ async fn up(data: &Path, o: UpOptions) -> Res {
         ether::harness::SandboxKind::Host => eprintln!(
             "warning: runs use no sandbox (--sandbox host). The agent can read and change this computer's files. Use this only for tests."
         ),
+        ether::harness::SandboxKind::Aca => {
+            eprintln!(
+                "This node cannot run agents: {}.",
+                ether::harness::ACA_NO_STDIO
+            );
+            cfg.slots = 0;
+        }
     }
     let node = Node::start(data, &cfg, member, SystemWall).await?;
     let name = node.mesh().name().to_string();

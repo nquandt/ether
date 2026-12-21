@@ -1,10 +1,12 @@
 //! The orphan sweep (design, section 5, "Recovery").
 //!
-//! - **Who.** A shared group (the cloud group, which every node reaches) is
+//! - **Who.** A shared group (the ACA group, which every node reaches) is
 //!   swept by the leader of the deployment space, under its lease: the
 //!   sweep stops at the first sandbox after the lease is lost. A local group
 //!   is its machine's only, so each node sweeps its own, every
 //!   [`SWEEP_EVERY`] (see "Sandbox groups" in `docs/decisions.md`).
+//!   A node whose group holds the ACA group next to its machine's kind
+//!   reports the whole group shared, so only the leader sweeps it then.
 //! - **What.** It lists the deployment's sandboxes by the `ether.deployment`
 //!   label and deletes each one whose run is gone or not running (queued,
 //!   paused, done, failed, stopped), or whose epoch is older than the run's.

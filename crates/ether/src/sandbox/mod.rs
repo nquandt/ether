@@ -15,8 +15,9 @@
 //!   that a transform adds never enters the sandbox.
 //! - **The local group, one per machine** ([`LocalGroup`]): Docker
 //!   ([`docker`]), microsandbox ([`msb`]) and host processes ([`host`], no
-//!   isolation, tests only). The ACA group comes later, against the same
-//!   trait and the same conformance suite ([`conformance`]).
+//!   isolation, tests only), and an ACA sandbox group ([`aca`]) when the
+//!   node config names one (`aca`), all against the same trait and the same
+//!   conformance suite ([`conformance`]).
 //! - **A fake group** ([`fake`]) for the conformance suite in CI and for the
 //!   node's own tests.
 //! - **The orphan sweep** ([`sweep`]) deletes sandboxes whose run is gone,
@@ -33,6 +34,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub mod aca;
 pub mod conformance;
 pub mod docker;
 pub mod egress;
@@ -55,7 +57,7 @@ pub const LABEL_RUN: &str = "ether.run";
 pub const LABEL_EPOCH: &str = "ether.epoch";
 /// The node that made it.
 pub const LABEL_NODE: &str = "ether.node";
-/// The backend: `microsandbox`, `docker` or `host`.
+/// The backend: `microsandbox`, `docker`, `host` or `aca`.
 pub const LABEL_KIND: &str = "ether.kind";
 
 /// The longest sandbox name, on every group: a DNS label (63 bytes), which
@@ -107,6 +109,7 @@ pub fn kind_name(kind: SandboxKind) -> &'static str {
         SandboxKind::Microsandbox => "microsandbox",
         SandboxKind::Docker => "docker",
         SandboxKind::Host => "host",
+        SandboxKind::Aca => "aca",
     }
 }
 
@@ -116,6 +119,7 @@ pub fn kind_of(name: &str) -> Option<SandboxKind> {
         "microsandbox" => Some(SandboxKind::Microsandbox),
         "docker" => Some(SandboxKind::Docker),
         "host" => Some(SandboxKind::Host),
+        "aca" => Some(SandboxKind::Aca),
         _ => None,
     }
 }
@@ -266,8 +270,8 @@ pub enum GroupError {
     Other(String),
 }
 
-/// A sandbox group: the local one on this machine, or (later) an ACA
-/// sandbox group. See the module documentation.
+/// A sandbox group: the local one on this machine, or an ACA sandbox group
+/// ([`aca::AcaGroup`]). See the module documentation.
 #[async_trait::async_trait]
 pub trait SandboxGroup: Send + Sync {
     async fn probe(&self) -> Result<Capabilities, GroupError>;
@@ -359,6 +363,9 @@ impl SandboxGroup for LocalGroup {
                     caps.kinds.extend(c.kinds);
                     caps.images.extend(c.images);
                     caps.needs_keepalive |= c.needs_keepalive;
+                    // One shared backend (the ACA group) makes the whole
+                    // group the leader's to sweep.
+                    caps.shared |= c.shared;
                     caps.suspend &= c.suspend;
                     caps.snapshot |= c.snapshot;
                     caps.exec &= c.exec;
@@ -460,7 +467,9 @@ pub struct Capacity {
 /// The images that the local group of `kind` has.
 fn images_of(kind: SandboxKind) -> Vec<String> {
     match kind {
-        SandboxKind::Host => Vec::new(),
+        // The ACA group's images are named per create (`public:` or
+        // `disk:`); none is advertised.
+        SandboxKind::Host | SandboxKind::Aca => Vec::new(),
         SandboxKind::Docker => vec![crate::harness::IMAGE.to_string()],
         SandboxKind::Microsandbox => vec![crate::harness::IMAGE_REGISTRY.to_string()],
     }
@@ -480,8 +489,9 @@ pub fn configured_capacity(cfg: &crate::NodeConfig) -> Option<Capacity> {
     })
 }
 
-/// The local group of this machine for the node config's kind, or none for
-/// a node with no slots.
+/// The local group of this machine for the node config's kind, with the ACA
+/// sandbox group of the config's `aca` as a second backend (kind `aca`), or
+/// none for a node with no slots.
 pub fn local_group(
     cfg: &crate::NodeConfig,
     data_dir: &std::path::Path,
@@ -491,6 +501,30 @@ pub fn local_group(
     if cfg.slots == 0 {
         return None;
     }
+    let mut backends: Vec<(SandboxKind, Arc<dyn SandboxGroup>)> = Vec::new();
+    if let Some(b) = local_backend(cfg, data_dir, deployment, node) {
+        backends.push((cfg.sandbox, b));
+    }
+    if let Some(a) = &cfg.aca {
+        match aca::AcaGroup::from_config(a) {
+            Ok(g) => backends.push((SandboxKind::Aca, Arc::new(g))),
+            Err(e) => eprintln!("the ACA sandbox group: {e}"),
+        }
+    }
+    if backends.is_empty() {
+        return None;
+    }
+    Some(Arc::new(LocalGroup::new(backends, cfg.slots as u32)))
+}
+
+/// The backend of the config's own kind (none for `aca`, which comes from
+/// the config's `aca`).
+fn local_backend(
+    cfg: &crate::NodeConfig,
+    data_dir: &std::path::Path,
+    deployment: &str,
+    node: &str,
+) -> Option<Arc<dyn SandboxGroup>> {
     let proxy = egress::EgressProxy::new();
     let backend: Arc<dyn SandboxGroup> = match cfg.sandbox {
         SandboxKind::Host => Arc::new(host::HostGroup::new(
@@ -512,11 +546,9 @@ pub fn local_group(
             proxy,
             cfg.slots as u32,
         )),
+        SandboxKind::Aca => return None,
     };
-    Some(Arc::new(LocalGroup::new(
-        vec![(cfg.sandbox, backend)],
-        cfg.slots as u32,
-    )))
+    Some(backend)
 }
 
 #[cfg(test)]

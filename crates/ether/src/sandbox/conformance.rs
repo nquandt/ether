@@ -280,6 +280,20 @@ pub struct Env<'a> {
     /// reaches neither the host nor a public address. None for the host
     /// kind (no isolation) and the fake.
     pub host_alias: Option<String>,
+    /// Skip the egress checks, and why: the group's sandboxes cannot reach
+    /// the suite's listener on this machine (the ACA group: the listener
+    /// would need a private address in the group's VNet).
+    pub egress_skip: Option<String>,
+    /// The `exec` argv before a file path that prints the file (default:
+    /// Node, [`READ_JS`]; an image without Node uses `cat`).
+    pub read_file: Vec<String>,
+}
+
+impl Env<'_> {
+    /// The default for [`Env::read_file`].
+    pub fn node_reader() -> Vec<String> {
+        vec!["node".into(), "-e".into(), READ_JS.into()]
+    }
 }
 
 /// The suite's result: each check that ran, and each skipped one with why.
@@ -522,7 +536,9 @@ async fn checks(
     report.passed.push("keepalive");
 
     // Egress.
-    if caps.exec {
+    if let Some(why) = &env.egress_skip {
+        report.skipped.push(("egress", why.clone()));
+    } else if caps.exec {
         egress_checks(group, env, &caps, report).await?;
     } else {
         report
@@ -578,8 +594,10 @@ async fn checks(
             .stage_file(&sb, &path, b"staged-bytes")
             .await
             .map_err(|e| format!("stage_file: {e}"))?;
+        let mut argv: Vec<&str> = env.read_file.iter().map(String::as_str).collect();
+        argv.push(&path);
         let out = group
-            .exec(&sb, &["node", "-e", READ_JS, &path])
+            .exec(&sb, &argv)
             .await
             .map_err(|e| format!("exec: {e}"))?;
         ensure!(

@@ -34,7 +34,7 @@ param ingressAllowedCidrs array = []
 @description('An internal-only environment: the web app is reachable only inside the VNet (put a tunnel or a proxy in front). [docs]')
 param internalEnvironment bool = false
 
-@description('Open the sandbox listener (ETHER_GATEWAY_HTTP) on a second TCP port of the app, for the ACA sandbox group (no driver yet). Only useful with internalEnvironment=true: then the port is published at the environment\'s internal load balancer, for the VNet only. See docs/deploy-azure.md. [unverified on Azure]')
+@description('Open the sandbox listener (ETHER_GATEWAY_HTTP) on a second TCP port of the app, for the ACA sandbox group (driver built; no run uses it yet). Only useful with internalEnvironment=true: then the port is published at the environment\'s internal load balancer, for the VNet only. See docs/deploy-azure.md. [unverified on Azure]')
 param sandboxListener bool = false
 
 @description('Spaces that this node takes part in the lease of.')
@@ -73,7 +73,7 @@ param vaultAdminPrincipalId string = ''
 @allowed(['User', 'Group', 'ServicePrincipal'])
 param vaultAdminPrincipalType string = 'User'
 
-@description('OPTIONAL: the ACA sandbox group for runs. Ether has no driver for it yet. See modules/sandbox-group.bicep.')
+@description('OPTIONAL: the ACA sandbox group for runs. Ether's driver exists, but no run uses a sandbox group yet. See modules/sandbox-group.bicep.')
 param deploySandboxGroup bool = false
 
 @description('Tags on every resource.')
@@ -359,7 +359,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
   ]
 }
 
-// ---- Optional: the ACA sandbox group (no Ether driver yet) ----
+// ---- Optional: the ACA sandbox group (no run uses it yet) ----
 
 module sandboxes 'modules/sandbox-group.bicep' = if (deploySandboxGroup) {
   name: 'sandbox-group'

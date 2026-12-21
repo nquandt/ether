@@ -337,6 +337,8 @@ mod tests {
             command: vec!["sleep".into(), "600".into()],
             faults,
             host_alias: None,
+            egress_skip: None,
+            read_file: conformance::Env::node_reader(),
         }
     }
 
