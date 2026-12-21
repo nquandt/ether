@@ -438,7 +438,7 @@ async fn an_archived_project_is_read_only_and_still_found() {
 async fn the_assistant_recalls_through_its_run_token() {
     let tmp = TempDir::new().unwrap();
     let t = team(&tmp).await;
-    let base = format!("http://{}", t.node.http());
+    let base = format!("http://{}", t.node.gateway());
     let route = |recall: Option<&str>| Route {
         kind: BackendKind::Echo,
         upstream: String::new(),
