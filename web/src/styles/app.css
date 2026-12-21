@@ -646,6 +646,9 @@ body {
   font-size: 14px;
 }
 .o .box {
+  /* Not the text color of .danger or .warn: the boards show foreground
+     text in a tinted box, with a colored dot. */
+  color: var(--foreground);
   border-radius: 12px;
   padding: 18px 20px;
   display: flex;
