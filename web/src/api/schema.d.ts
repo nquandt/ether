@@ -1903,6 +1903,14 @@ export interface components {
             /** @description Things that went wrong after the switch, which did not undo it. */
             warnings: string[];
         };
+        /** @description What a run needs of the node that takes it. Empty: any node. */
+        Needs: {
+            /** @description An image (the node's pinned one when none). */
+            image?: string | null;
+            kind?: components["schemas"]["SandboxKind"] | null;
+            /** @description Labels that the node must have, every one. */
+            labels?: string[];
+        };
         NewAgent: {
             backend: string;
             /** Format: int64 */
@@ -2248,8 +2256,12 @@ export interface components {
             key: string;
             members: string[];
             name: string;
+            /** @description What the project's runs need of a node (kind, image, labels). */
+            needs?: components["schemas"]["Needs"];
             /** Format: int64 */
             next_item: number;
+            /** @description The preferred machine for the project's runs (a node ID). */
+            prefer_node?: string | null;
             /** @description `owner/name` on GitHub, `project/repo` on Azure DevOps. */
             repo: string;
             space: string;
@@ -2281,6 +2293,12 @@ export interface components {
             agent?: string | null;
             default_branch?: string | null;
             name?: string | null;
+            needs?: components["schemas"]["Needs"] | null;
+            /**
+             * @description The preferred machine for new runs (a node ID); "" clears it. The
+             *     owner or the person who made the project.
+             */
+            prefer_node?: string | null;
             /**
              * @description Removes a member. The owner of the deployment and the person who made
              *     the project remove anyone; a member removes themselves. The last
@@ -2336,8 +2354,21 @@ export interface components {
             /** Format: int64 */
             lease_until: number;
             model: string;
+            /** @description What the run needs of the node that takes it (from its project). */
+            needs?: components["schemas"]["Needs"];
+            /**
+             * @description The run waited on a question past the idle window: its sandbox is
+             *     gone and it holds no slot. The answer (or Stop) resumes it on any
+             *     node.
+             */
+            parked?: boolean;
             plan: components["schemas"]["PlanItem"][];
             pr?: components["schemas"]["PrRef"] | null;
+            /**
+             * @description The preferred machine (a node ID, from its project): other nodes
+             *     wait 5 s before they take the run while it has a free slot.
+             */
+            prefer_node?: string | null;
             project?: string | null;
             question?: components["schemas"]["Question"] | null;
             /**
@@ -2377,10 +2408,20 @@ export interface components {
             ui_request?: string | null;
             /** Format: int64 */
             updated: number;
+            /**
+             * @description Why no node takes the queued run, for example "Waiting for a node
+             *     with: label gpu". The leader of the space writes it.
+             */
+            waiting?: string | null;
             worker: string;
         };
         /** @enum {string} */
         RunState: "queued" | "running" | "needs_input" | "paused" | "done" | "failed" | "stopped";
+        /**
+         * @description How a run's harness runs.
+         * @enum {string}
+         */
+        SandboxKind: "microsandbox" | "docker" | "host";
         /** @description A schedule of a project: a new thread with `task` every `every_ms`. */
         Schedule: {
             /** Format: int64 */

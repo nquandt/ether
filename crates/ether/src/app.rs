@@ -48,6 +48,8 @@ pub struct App {
     pub outbox: crate::outbox::Ctl,
     /// Wakes the PR loop at once, for example after a PR event.
     pub wake_prs: tokio::sync::Notify,
+    /// The sandbox capacities of this node and the others, for dispatch.
+    pub board: crate::dispatch::Board,
 }
 
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;

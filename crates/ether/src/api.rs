@@ -2431,6 +2431,8 @@ async fn add_project(State(app): S, Me(p): Me, Json(b): Json<NewProject>) -> R<P
         created: now_ms(),
         archived: None,
         git: None,
+        needs: Default::default(),
+        prefer_node: None,
     };
     app.spaces.put(&t, &project).await?;
     // The owner assigns the agent at once; for anyone else, an owner adds
@@ -2458,6 +2460,12 @@ pub struct ProjectPatch {
     /// since, nothing is saved: 409 `changed` with the current object. Leave
     /// it out to save anyway (the last write wins).
     pub version: Option<u64>,
+    /// What the project's runs need of a node (kind, image, labels); new
+    /// runs only. The owner or the person who made the project.
+    pub needs: Option<crate::dispatch::Needs>,
+    /// The preferred machine for new runs (a node ID); "" clears it. The
+    /// owner or the person who made the project.
+    pub prefer_node: Option<String>,
 }
 
 /// Changes a project. Only a member, or the owner of the deployment.
@@ -2526,6 +2534,17 @@ async fn patch_project(
             return Err(bad("a project keeps at least one member"));
         }
         pr.members.retain(|x| *x != m);
+    }
+    if (b.needs.is_some() || b.prefer_node.is_some()) && !admin_of(&p, &pr) {
+        return Err(forbidden(
+            "only the owner or the person who made the project sets where its runs go",
+        ));
+    }
+    if let Some(n) = b.needs {
+        pr.needs = n;
+    }
+    if let Some(n) = b.prefer_node {
+        pr.prefer_node = Some(n).filter(|n| !n.is_empty());
     }
     Ok(Json(save_edit(&app, &t, &before, &pr, b.version).await?))
 }

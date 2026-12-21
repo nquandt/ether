@@ -437,8 +437,7 @@ impl SandboxGroup for LocalGroup {
 }
 
 /// A node's sandbox capacity, in its node record (`nodes/<id>.json` in the
-/// referee), for dispatch across local nodes (design, section 5,
-/// "Dispatch"). Placement does not read it yet.
+/// referee), for dispatch across local nodes (see [`crate::dispatch`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capacity {
     pub slots: u32,
@@ -452,6 +451,33 @@ pub struct Capacity {
     /// The repositories in its Git mirror cache (none until the cache is
     /// built).
     pub repos: Vec<String>,
+    /// When the node wrote it (ms since 1970). A record older than 30 s
+    /// counts as offline.
+    #[serde(default)]
+    pub at: u64,
+}
+
+/// The images that the local group of `kind` has.
+fn images_of(kind: SandboxKind) -> Vec<String> {
+    match kind {
+        SandboxKind::Host => Vec::new(),
+        SandboxKind::Docker => vec![crate::harness::IMAGE.to_string()],
+        SandboxKind::Microsandbox => vec![crate::harness::IMAGE_REGISTRY.to_string()],
+    }
+}
+
+/// What a node offers runs, from its config alone (before its group's
+/// probe answers), or none for a node with no slots.
+pub fn configured_capacity(cfg: &crate::NodeConfig) -> Option<Capacity> {
+    (cfg.slots > 0).then(|| Capacity {
+        slots: cfg.slots as u32,
+        free: cfg.slots as u32,
+        kinds: vec![cfg.sandbox],
+        images: images_of(cfg.sandbox),
+        labels: cfg.labels.clone(),
+        repos: Vec::new(),
+        at: 0,
+    })
 }
 
 /// The local group of this machine for the node config's kind, or none for
@@ -475,14 +501,14 @@ pub fn local_group(
         SandboxKind::Docker => Arc::new(docker::DockerGroup::new(docker::DockerOpts {
             deployment: deployment.to_string(),
             node: node.to_string(),
-            images: vec![crate::harness::IMAGE.to_string()],
+            images: images_of(SandboxKind::Docker),
             forwarder_image: crate::harness::IMAGE.to_string(),
             proxy,
             slots: cfg.slots as u32,
         })),
         SandboxKind::Microsandbox => Arc::new(msb::MsbGroup::new(
             cfg.msb_home.clone(),
-            vec![crate::harness::IMAGE_REGISTRY.to_string()],
+            images_of(SandboxKind::Microsandbox),
             proxy,
             cfg.slots as u32,
         )),

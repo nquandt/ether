@@ -46,9 +46,6 @@ struct Inner {
     referee: Mutex<Bucket>,
     elector: ElectorConfig,
     stopped: watch::Receiver<bool>,
-    /// The sandbox capacity of this node, once its group answered the
-    /// probe (for the node record).
-    capacity: Mutex<Option<crate::sandbox::Capacity>>,
 }
 
 pub struct Node {
@@ -216,7 +213,13 @@ impl Node {
             storage: crate::storage::Ctl::new(cfg.referee.clone(), cfg.bucket().clone()),
             outbox: Default::default(),
             wake_prs: Default::default(),
+            board: Default::default(),
         });
+        // What this node offers runs, from its config; the group's probe
+        // fills in the kinds and images it really has.
+        if let Some(c) = crate::sandbox::configured_capacity(cfg) {
+            app.board.set_mine(c);
+        }
         mesh.set_http(Arc::new(crate::forward::Leader::new(app.clone())));
         app.storage.set_issuer(issuer.clone(), wall_now);
 
@@ -232,7 +235,6 @@ impl Node {
             referee: Mutex::new(referee),
             elector: elector_config(cfg),
             stopped: stopped.clone(),
-            capacity: Mutex::new(None),
         });
         // The web app and the API. The graceful shutdown waits for every open
         // connection; the event stream ends on `stopped`, and the stop aborts
@@ -284,7 +286,7 @@ impl Node {
         // node that is not a peer yet by its record.
         {
             let referee = inner.referee.lock().expect("lock").clone();
-            if let Err(e) = publish(&referee, &mesh, None).await {
+            if let Err(e) = publish(&referee, &mesh, capacity_now(&app)).await {
                 eprintln!("the node record: {e}");
             }
             let weak = Arc::downgrade(&inner);
@@ -295,7 +297,7 @@ impl Node {
                         return false;
                     };
                     let referee = inner.referee.lock().expect("lock").clone();
-                    find(&referee, &inner.mesh, id).await
+                    find(&referee, &inner.mesh, &inner.app.board, id).await
                 })
             }));
             // The leader of a space that this node does not hold, from its
@@ -341,11 +343,11 @@ impl Node {
                         tokio::select! {
                             _ = timer.tick() => {
                                 let referee = inner.referee.lock().expect("lock").clone();
-                                let capacity = capacity_now(&inner.app, &inner.capacity);
+                                let capacity = capacity_now(&inner.app);
                                 if let Err(e) = publish(&referee, &inner.mesh, capacity).await {
                                     eprintln!("the node record: {e}");
                                 }
-                                learn_all(&referee, &inner.mesh).await;
+                                learn_all(&referee, &inner.mesh, &inner.app.board).await;
                             }
                             _ = stopped.changed() => return,
                         }
@@ -426,20 +428,19 @@ impl Node {
         }
         // The sandbox group of this machine: at start, delete the sandboxes
         // that an earlier process of this node left; then the probe for the
-        // node record's capacity, and the orphan sweep. The run path does
-        // not create sandboxes through the group yet, so none of this holds
-        // up the start.
+        // capacity (dispatch and the node record), and the orphan sweep. The
+        // run path does not create sandboxes through the group yet, so none
+        // of this holds up the start.
         if let Some(group) =
             crate::sandbox::local_group(cfg, dir, &mesh.cert().deployment, &mesh.id().to_string())
         {
             let (inner, mut stopped) = (inner.clone(), stopped.clone());
             let deployment = mesh.cert().deployment.clone();
             let node = mesh.id().to_string();
-            let labels = cfg.labels.clone();
             tasks.push((
                 "the sandbox group",
                 tokio::spawn(async move {
-                    sandbox_group_loop(inner, group, deployment, node, labels, &mut stopped).await
+                    sandbox_group_loop(inner, group, deployment, node, &mut stopped).await
                 }),
             ));
         }
@@ -464,6 +465,8 @@ impl Node {
                 git_limits: cfg.git_limits,
                 git_mirror: cfg.git_mirror.then(|| app.data_dir.join("git-mirror")),
                 bind_docker_source,
+                idle: Duration::from_millis(cfg.sandbox_idle_ms),
+                idle_runs: Default::default(),
             });
             let (tx, rx) = watch::channel(false);
             (tx, runner.spawn(rx))
@@ -808,8 +811,9 @@ impl Node {
     }
 }
 
-/// How often a node checks its record in the referee and reads the others.
-pub const NODE_RECORD_EVERY: Duration = Duration::from_secs(30);
+/// How often a node writes its record in the referee and reads the others:
+/// the capacity in it is live for dispatch (see [`crate::dispatch`]).
+pub const NODE_RECORD_EVERY: Duration = crate::dispatch::RECORD_EVERY;
 
 /// What another node of the deployment needs to call this one, in the
 /// referee at `nodes/<node id>.json`: the certificate that the owner signed,
@@ -817,9 +821,10 @@ pub const NODE_RECORD_EVERY: Duration = Duration::from_secs(30);
 /// `ether join`; a removed or expired certificate is refused.
 ///
 /// It also carries the node's sandbox capacity (slots, free slots, kinds,
-/// images, labels), for dispatch across local nodes later: placement does
-/// not read it yet. A record without it (an older node, or a node whose
-/// group has not answered yet) still reads.
+/// images, labels, the time of the write), for dispatch across local nodes.
+/// A node with slots writes it every 10 s, since the time changes. A record
+/// without it (an older node, or a node with no slots) still reads, and
+/// dispatch leaves that node out.
 #[derive(serde::Serialize, serde::Deserialize, PartialEq)]
 struct NodeRecord {
     cert: ether_mesh::Cert,
@@ -832,16 +837,14 @@ fn record_key(id: &str) -> String {
     format!("nodes/{id}.json")
 }
 
-/// The sandbox capacity of this node now: the probe's answer, with the
-/// free slots of this moment.
-fn capacity_now(
-    app: &App,
-    probed: &Mutex<Option<crate::sandbox::Capacity>>,
-) -> Option<crate::sandbox::Capacity> {
-    let mut c = probed.lock().expect("lock").clone()?;
+/// The sandbox capacity of this node now, with the free slots and the time
+/// of this moment.
+fn capacity_now(app: &App) -> Option<crate::sandbox::Capacity> {
+    let mut c = app.board.mine()?;
     c.free = c
         .slots
         .saturating_sub(crate::runner::running_count(app) as u32);
+    c.at = crate::app::now_ms();
     Some(c)
 }
 
@@ -851,7 +854,6 @@ async fn sandbox_group_loop(
     group: Arc<crate::sandbox::LocalGroup>,
     deployment: String,
     node: String,
-    labels: Vec<String>,
     stopped: &mut watch::Receiver<bool>,
 ) {
     use crate::sandbox::{SandboxGroup, sweep};
@@ -865,14 +867,12 @@ async fn sandbox_group_loop(
     }
     let shared = match group.probe().await {
         Ok(c) => {
-            *inner.capacity.lock().expect("lock") = Some(crate::sandbox::Capacity {
-                slots: c.max_sandboxes,
-                free: c.max_sandboxes,
-                kinds: c.kinds,
-                images: c.images,
-                labels,
-                repos: Vec::new(),
-            });
+            if let Some(mut mine) = inner.app.board.mine() {
+                mine.slots = c.max_sandboxes;
+                mine.kinds = c.kinds;
+                mine.images = c.images;
+                inner.app.board.set_mine(mine);
+            }
             c.shared
         }
         Err(e) => {
@@ -941,8 +941,14 @@ async fn publish(
         .map_err(|e| e.to_string())
 }
 
-/// Makes node `id` a peer from its record, if its certificate checks.
-async fn find(referee: &Bucket, mesh: &Mesh, id: ether_mesh::EndpointId) -> bool {
+/// Makes node `id` a peer from its record, if its certificate checks, and
+/// takes in its capacity.
+async fn find(
+    referee: &Bucket,
+    mesh: &Mesh,
+    board: &crate::dispatch::Board,
+    id: ether_mesh::EndpointId,
+) -> bool {
     let raw = match referee.get(&record_key(&id.to_string())).await {
         Ok(Some((raw, _))) => raw,
         Ok(None) => return false,
@@ -955,8 +961,12 @@ async fn find(referee: &Bucket, mesh: &Mesh, id: ether_mesh::EndpointId) -> bool
         return false;
     };
     match mesh.learn(id, &rec.cert, &rec.addr) {
-        Ok(_) => true,
+        Ok(_) => {
+            board.seen(&id.to_string(), rec.capacity);
+            true
+        }
         Err(e) => {
+            board.seen(&id.to_string(), None);
             eprintln!("node {}: not taken in: {e}", id.fmt_short());
             false
         }
@@ -964,7 +974,7 @@ async fn find(referee: &Bucket, mesh: &Mesh, id: ether_mesh::EndpointId) -> bool
 }
 
 /// Takes in every node of the records whose certificate checks.
-async fn learn_all(referee: &Bucket, mesh: &Mesh) {
+async fn learn_all(referee: &Bucket, mesh: &Mesh, board: &crate::dispatch::Board) {
     let Ok(keys) = referee.list("nodes/").await else {
         return;
     };
@@ -978,7 +988,7 @@ async fn learn_all(referee: &Bucket, mesh: &Mesh) {
             continue;
         };
         if id != me {
-            find(referee, mesh, id).await;
+            find(referee, mesh, board, id).await;
         }
     }
 }

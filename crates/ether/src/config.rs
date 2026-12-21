@@ -138,10 +138,15 @@ pub struct NodeConfig {
     #[serde(default)]
     pub update_program: Option<PathBuf>,
     /// The owner's labels of this node (for example `gpu` or `big-disk`),
-    /// published in its node record with its sandbox capacity, for
-    /// dispatch later. Default: none.
+    /// published in its node record with its sandbox capacity. A run that
+    /// needs a label goes only to a node that has it. Default: none.
     #[serde(default)]
     pub labels: Vec<String>,
+    /// How long a run that waits on a question keeps its sandbox, in ms.
+    /// Then the node parks it: it saves the session, stops the sandbox and
+    /// frees the slot; the answer resumes it on any node. Default 10 min.
+    #[serde(default = "default_sandbox_idle_ms")]
+    pub sandbox_idle_ms: u64,
 }
 
 /// The limits of one run on the model gateway. A run over a limit gets an
@@ -320,6 +325,10 @@ fn default_slots() -> usize {
 fn default_space_lease_ms() -> u64 {
     10_000
 }
+pub(crate) fn default_sandbox_idle_ms() -> u64 {
+    600_000
+}
+
 fn default_run_lease_ms() -> u64 {
     30_000
 }
@@ -372,6 +381,7 @@ impl NodeConfig {
             update_seed: None,
             update_program: None,
             labels: Vec::new(),
+            sandbox_idle_ms: default_sandbox_idle_ms(),
         }
     }
 

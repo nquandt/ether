@@ -8,6 +8,7 @@ pub mod client;
 pub mod config;
 pub mod container;
 pub mod copilot;
+pub mod dispatch;
 pub mod forward;
 pub mod gateway;
 pub mod git_route;
