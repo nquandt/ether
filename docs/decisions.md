@@ -51,6 +51,13 @@ This file lists the owner's decisions up to 2026-12-21. The architecture page gi
 - Backends: personal login, API key, an endpoint (Foundry, AI gateways, LiteLLM, OpenRouter, Bedrock), or pass-through to an enterprise gateway.
 - Personal model logins are for one person's own sessions only, never for agents. The deployer must check each provider's terms.
 
+### Whose quota a model call uses (owner, 2026-12-21)
+
+- **V1, a person:** their own login (GitHub Copilot first; other provider logins later). An own API key is the exception, for example for OpenRouter.
+- **V1, an agent:** its own connection. The owner adds one model connection per agent, each with its own key, and selects it on the agent. There is no new code for this, and Ether does not stop two agents from the same connection.
+- **V1, measurement:** Ether measures each agent's use itself (tokens, estimated cost, monthly budget). How a team gets and rotates its keys is the team's choice.
+- **Later, only when a team needs it:** the identity of the sandbox selects the identity of the model call ([roadmap.md](roadmap.md#after-v1), "Inference identity"). A company probably puts Azure AI Gateway or Foundry there. We design that adapter with the first team that has one, not before.
+
 ## Channels and plugins
 
 - Ether is the client. Teams, Slack, email and others are channels into the same agents and threads.
