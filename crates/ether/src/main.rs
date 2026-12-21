@@ -1252,17 +1252,28 @@ fn setup(
 }
 
 async fn run(data: &Path, member: Option<String>, sup: Supervisor) -> Res {
+    ether::update::mark_process_start();
+    let began = std::time::Instant::now();
     let mut cfg = NodeConfig::load(data)?;
     if ether::update::startup(&cfg, sup) {
-        ether::update::exit_for_restart(&cfg, sup);
+        ether::update::exit_for_restart(&cfg, sup, None);
     }
+    let checked = std::time::Instant::now();
     if let Some(note) = ether::harness::check_slots(&mut cfg).await {
         eprintln!("{note}");
     }
+    eprintln!(
+        "start: the sandbox check took {} ms",
+        checked.elapsed().as_millis()
+    );
     let member = member.map(|m| m.parse::<Membership>()).transpose()?;
     let node = Node::start(data, &cfg, member, SystemWall).await?;
     let name = node.mesh().name().to_string();
-    println!("{name}: running, node {}", node.mesh().id());
+    println!(
+        "{name}: running, node {}; serving {} ms after the process started",
+        node.mesh().id(),
+        began.elapsed().as_millis()
+    );
     let restart = tokio::select! {
         r = stop_signal() => {
             r?;
@@ -1270,10 +1281,11 @@ async fn run(data: &Path, member: Option<String>, sup: Supervisor) -> Res {
         }
         _ = node.restart_requested() => true,
     };
+    let stop_began = ether::app::now_ms();
     node.stop().await;
     if restart {
         println!("{name}: stopped, leases released; restarting into the new version");
-        ether::update::exit_for_restart(&cfg, sup);
+        ether::update::exit_for_restart(&cfg, sup, Some(stop_began));
     }
     println!("{name}: stopped, leases released");
     Ok(())
