@@ -173,6 +173,22 @@ impl Github {
         Ok(v["default_branch"].as_str().unwrap_or("main").into())
     }
 
+    /// The protected branches of a repository (the first 100), for the Git
+    /// route's push policy.
+    pub async fn protected_branches(&self, repo: &str) -> Res<Vec<String>> {
+        let v = self
+            .get(&format!(
+                "/repos/{repo}/branches?protected=true&per_page=100"
+            ))
+            .await?;
+        Ok(v.as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|b| b["name"].as_str().map(String::from))
+            .collect())
+    }
+
     /// The PR of a branch, open or not.
     pub async fn pull_for(&self, repo: &str, branch: &str) -> Res<Option<Pull>> {
         let owner = repo.split('/').next().unwrap_or_default();

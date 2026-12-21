@@ -952,8 +952,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The audit records of a run's calls on the model gateway: path, size,
-         *     status and time of each, never a header or a body.
+         * The audit records of a run's calls on the model gateway and on the Git
+         *     route: what was called, sizes, status and time of each, never a header
+         *     or a body.
          */
         get: operations["run_gateway"];
         put?: never;
@@ -1610,9 +1611,75 @@ export interface components {
              * @description The calls of the run on the model gateway, over all its resumes.
              */
             count: number;
+            /** @description The last Git calls (at most 500), newest first. */
+            git: components["schemas"]["GitCall"][];
+            /**
+             * Format: int64
+             * @description The Git calls of the run on the Git route (`/git`), over all its
+             *     resumes.
+             */
+            git_count: number;
         };
         /** @enum {string} */
         GitAuth: "app" | "pat";
+        /**
+         * @description The audit record of one call on the Git route (see
+         *     [`crate::git_route`]). Never a header or a body: the service, the ref
+         *     updates of a push, the bytes each way and how it ended.
+         */
+        GitCall: {
+            /**
+             * Format: int64
+             * @description The request body, as far as it was read.
+             */
+            bytes_in: number;
+            /**
+             * Format: int64
+             * @description The answer body, as far as it was sent.
+             */
+            bytes_out: number;
+            /** Format: int64 */
+            created: number;
+            /**
+             * Format: int64
+             * @description The lease epoch of the run that opened the route.
+             */
+            epoch: number;
+            id: string;
+            /**
+             * Format: int64
+             * @description From the call to the end of the answer's stream.
+             */
+            ms: number;
+            /**
+             * @description `refs` (the ref list, `info/refs`), `fetch` (`git-upload-pack`) or
+             *     `push` (`git-receive-pack`).
+             */
+            op: string;
+            /** @description For a push: each ref update as `<old> <new> <ref>`. */
+            refs?: string[];
+            /** @description The repository as the sandbox names it: `<host>/<owner>/<repo>`. */
+            repo: string;
+            /**
+             * @description How it ended: `ok`; for a push the report of the host (`ok <ref>`,
+             *     `ng <ref> <why>`); `refused: <why>` when the route refused it; `cut:
+             *     <why>` when a stream went over its cap or broke.
+             */
+            result: string;
+            run: string;
+            /**
+             * Format: int64
+             * @description The number of the Git call in its run, from 1.
+             */
+            seq: number;
+            /** @description `upload-pack` or `receive-pack`. */
+            service: string;
+            /**
+             * Format: int32
+             * @description The HTTP status of the answer.
+             */
+            status: number;
+        };
         /** @description A Git host connection. The token is a separate secret. */
         GitConn: {
             /**
@@ -1639,6 +1706,27 @@ export interface components {
         };
         /** @enum {string} */
         GitHost: "github" | "azure_devops";
+        /**
+         * @description The limits of one run on the Git route. A call over a limit fails with
+         *     the reason (413 or 429), and a stream over its cap is cut.
+         */
+        GitLimits: {
+            /**
+             * Format: int64
+             * @description The largest answer to one fetch, in bytes. Default 4 GiB.
+             */
+            max_fetch_bytes?: number;
+            /**
+             * Format: int32
+             * @description The most Git calls of one run open at the same time. Default 4.
+             */
+            max_open?: number;
+            /**
+             * Format: int64
+             * @description The largest push request body, in bytes. Default 512 MiB.
+             */
+            max_push_bytes?: number;
+        };
         Hit: {
             /** @description The project is archived (read-only). */
             archived: boolean;
@@ -2148,6 +2236,7 @@ export interface components {
             /** Format: int64 */
             created: number;
             default_branch: string;
+            git?: components["schemas"]["ProjectGit"] | null;
             host: components["schemas"]["GitHost"];
             id: string;
             /** @description For example `BIL`; work item keys start with it. */
@@ -2166,6 +2255,18 @@ export interface components {
              *     409 `changed` with the current object.
              */
             version?: number;
+        };
+        /**
+         * @description What a project narrows on the Git route of its runs (see
+         *     [`crate::git_route`]). Nothing here can widen the deployment's policy.
+         */
+        ProjectGit: {
+            limits?: components["schemas"]["GitLimits"] | null;
+            /**
+             * @description More branches that a run may never push, besides the default branch
+             *     and the host's protected branches.
+             */
+            protected?: string[];
         };
         ProjectPatch: {
             /** @description Acts as the signed-in owner (only while the project has one member). */

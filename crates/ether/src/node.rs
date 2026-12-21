@@ -435,6 +435,8 @@ impl Node {
                 pr_poll: Duration::from_millis(cfg.pr_poll_ms),
                 msb_home: cfg.msb_home.clone(),
                 gateway_limits: cfg.gateway_limits,
+                git_limits: cfg.git_limits,
+                git_mirror: cfg.git_mirror.then(|| app.data_dir.join("git-mirror")),
                 bind_docker_source,
             });
             let (tx, rx) = watch::channel(false);

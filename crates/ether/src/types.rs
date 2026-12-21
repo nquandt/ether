@@ -389,8 +389,24 @@ pub struct Project {
     /// 409 `changed` with the current object.
     #[serde(default)]
     pub version: u64,
+    /// The project's Git route policy. It can only narrow the deployment's.
+    #[serde(default)]
+    pub git: Option<ProjectGit>,
 }
 obj!(Project, "project", sort: created);
+
+/// What a project narrows on the Git route of its runs (see
+/// [`crate::git_route`]). Nothing here can widen the deployment's policy.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ProjectGit {
+    /// Lower caps than the node's `git_limits`; a higher value has no effect.
+    #[serde(default)]
+    pub limits: Option<crate::config::GitLimits>,
+    /// More branches that a run may never push, besides the default branch
+    /// and the host's protected branches.
+    #[serde(default)]
+    pub protected: Vec<String>,
+}
 
 impl Project {
     /// The person who made the project: its first member.
@@ -735,6 +751,43 @@ pub struct GatewayCall {
     pub created: u64,
 }
 obj!(GatewayCall, "gwcall", parent: run, sort: seq);
+
+/// The audit record of one call on the Git route (see
+/// [`crate::git_route`]). Never a header or a body: the service, the ref
+/// updates of a push, the bytes each way and how it ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct GitCall {
+    pub id: String,
+    pub run: String,
+    /// The lease epoch of the run that opened the route.
+    pub epoch: u64,
+    /// The number of the Git call in its run, from 1.
+    pub seq: u64,
+    /// `refs` (the ref list, `info/refs`), `fetch` (`git-upload-pack`) or
+    /// `push` (`git-receive-pack`).
+    pub op: String,
+    /// `upload-pack` or `receive-pack`.
+    pub service: String,
+    /// The repository as the sandbox names it: `<host>/<owner>/<repo>`.
+    pub repo: String,
+    /// For a push: each ref update as `<old> <new> <ref>`.
+    #[serde(default)]
+    pub refs: Vec<String>,
+    /// The request body, as far as it was read.
+    pub bytes_in: u64,
+    /// The answer body, as far as it was sent.
+    pub bytes_out: u64,
+    /// The HTTP status of the answer.
+    pub status: u16,
+    /// How it ended: `ok`; for a push the report of the host (`ok <ref>`,
+    /// `ng <ref> <why>`); `refused: <why>` when the route refused it; `cut:
+    /// <why>` when a stream went over its cap or broke.
+    pub result: String,
+    /// From the call to the end of the answer's stream.
+    pub ms: u64,
+    pub created: u64,
+}
+obj!(GitCall, "gitcall", parent: run, sort: seq);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

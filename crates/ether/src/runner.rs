@@ -485,6 +485,10 @@ pub struct Runner {
     pub msb_home: Option<std::path::PathBuf>,
     /// The limits of a run on the model gateway.
     pub gateway_limits: crate::gateway::GatewayLimits,
+    /// The limits of a run on the Git route.
+    pub git_limits: crate::git_route::GitLimits,
+    /// The folder of the Git mirror cache, if it is on.
+    pub git_mirror: Option<PathBuf>,
     /// Bind a Docker run's token to its container's address (only where the
     /// gateway listens on the Docker bridge: Docker Engine on Linux).
     pub bind_docker_source: bool,
@@ -1023,6 +1027,48 @@ impl GitCtx {
             Host::Ado(a) => a.git_auth(repo, &self.token),
         }
     }
+
+    /// The Git route of a run on `repo` and `branch`: the sandbox names the
+    /// repository `<host>/<repo>`, and the node adds the run's credential at
+    /// each call. A project's policy narrows the node's limits.
+    fn route(
+        &self,
+        run: &Run,
+        repo: &str,
+        branch: &str,
+        project: Option<&Project>,
+        limits: crate::git_route::GitLimits,
+        mirror: Option<PathBuf>,
+    ) -> crate::git_route::GitRoute {
+        let (upstream, _) = self.auth(repo);
+        let host = upstream
+            .split_once("://")
+            .map(|(_, r)| r)
+            .unwrap_or(&upstream)
+            .split('/')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let git = project.and_then(|p| p.git.clone()).unwrap_or_default();
+        crate::git_route::GitRoute {
+            epoch: run.lease_epoch,
+            name: format!("{host}/{repo}"),
+            upstream,
+            branch: branch.into(),
+            cred: crate::git_route::GitCred::Conn {
+                host: match self.host {
+                    Host::Github(_) => GitHost::Github,
+                    Host::Ado(_) => GitHost::AzureDevops,
+                },
+                acts_as: run.acts_as.clone(),
+                repo: repo.into(),
+            },
+            guard: None,
+            protected: git.protected,
+            limits: limits.narrow(git.limits),
+            mirror,
+        }
+    }
 }
 
 /// The clone of a run's workspace: a full clone. Never a partial clone
@@ -1476,6 +1522,43 @@ impl Job {
                 calls,
             },
         );
+        // The Git route of the run on the same token (not used by the node's
+        // own clone yet).
+        if let (Some(g), Some(repo), Some(branch)) = (
+            &git_ctx,
+            self.run.repo.as_deref(),
+            self.run.branch.as_deref(),
+        ) {
+            let project = match &self.run.project {
+                Some(p) => app.spaces.get::<Project>(&team, p).await.ok().flatten(),
+                None => None,
+            };
+            let git_calls = app
+                .spaces
+                .query(
+                    &self.space,
+                    Query::List {
+                        kind: "gitcall".into(),
+                        parent: Some(self.run.id.clone()),
+                        after: None,
+                        limit: Some(1),
+                        desc: true,
+                    },
+                )
+                .await
+                .ok()
+                .and_then(|v| v[0]["seq"].as_u64())
+                .unwrap_or(0);
+            let route = g.route(
+                &self.run,
+                repo,
+                branch,
+                project.as_ref(),
+                self.r.git_limits,
+                self.r.git_mirror.clone(),
+            );
+            gateway::open_git(&self.token, route, git_calls);
+        }
         let spec = Spec {
             run: self.run.id.clone(),
             kind: self.r.sandbox,

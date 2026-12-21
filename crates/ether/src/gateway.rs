@@ -22,6 +22,9 @@
 //!   call with the token is refused.
 //! - Each call of a run leaves an audit record ([`GatewayCall`]): the path,
 //!   the request size, the status and the time, never a header or a body.
+//!
+//! The same listener serves the Git route, `/git/<run token>/...`, for the
+//! same run tokens (see [`crate::git_route`]).
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -39,17 +42,22 @@ use tokio::task::JoinHandle;
 
 use crate::app::App;
 pub use crate::config::GatewayLimits;
-use crate::types::{ActsAs, Backend, BackendKind, GatewayCall};
+use crate::git_route::{GitRoute, GitState};
+use crate::types::{ActsAs, Backend, BackendKind, GatewayCall, GitCall};
 
 /// The service of the gateway listener (the sandbox listener):
-/// `/gw/<run token>/...` and the runner's WebSocket `/runner`, nothing else
-/// (no web app, no API). Serve it with
+/// `/gw/<run token>/...`, `/git/<run token>/...` and the runner's WebSocket
+/// `/runner`, nothing else (no web app, no API). Serve it with
 /// `into_make_service_with_connect_info::<SocketAddr>()`: a token bound to
 /// its sandbox needs the caller's address.
 pub fn service(app: Arc<App>) -> axum::Router {
     axum::Router::new()
         .route("/gw/{token}/{*rest}", axum::routing::post(handle))
         .route("/runner", axum::routing::get(crate::runner_conn::upgrade))
+        .route(
+            "/git/{token}/{*rest}",
+            axum::routing::get(crate::git_route::handle).post(crate::git_route::handle),
+        )
         .fallback(|| async { StatusCode::NOT_FOUND })
         .with_state(app)
 }
@@ -132,6 +140,12 @@ pub struct Route {
     pub recall: Option<String>,
 }
 
+/// An audit record of a run token's call.
+pub(crate) enum Record {
+    Gw(GatewayCall),
+    Git(GitCall),
+}
+
 /// A live run token.
 struct Entry {
     route: Route,
@@ -143,8 +157,10 @@ struct Entry {
     /// The only runner connection that may use the token, if bound.
     conn: Option<u64>,
     /// Where the audit records of the calls go.
-    audit: Option<mpsc::UnboundedSender<GatewayCall>>,
+    audit: Option<mpsc::UnboundedSender<Record>>,
     run: Option<String>,
+    /// The Git route of the run, if it has one.
+    git: Option<Arc<GitState>>,
 }
 
 static ROUTES: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Default::default);
@@ -168,7 +184,7 @@ pub struct RunAudit {
 /// Opens the run token of a run: its limits, and an audit record of each
 /// call, written in the run's space (kind `gwcall`, parent the run).
 pub fn open_run(token: &str, route: Route, limits: GatewayLimits, audit: RunAudit) {
-    let (tx, mut rx) = mpsc::unbounded_channel::<GatewayCall>();
+    let (tx, mut rx) = mpsc::unbounded_channel::<Record>();
     let RunAudit {
         app,
         space,
@@ -176,9 +192,13 @@ pub fn open_run(token: &str, route: Route, limits: GatewayLimits, audit: RunAudi
         calls,
     } = audit;
     let writer = tokio::spawn(async move {
-        while let Some(call) = rx.recv().await {
-            if let Err(e) = app.spaces.put(&space, &call).await {
-                eprintln!("gateway: the audit record {} was not saved: {e}", call.id);
+        while let Some(rec) = rx.recv().await {
+            let (id, res) = match &rec {
+                Record::Gw(c) => (&c.id, app.spaces.put(&space, c).await),
+                Record::Git(c) => (&c.id, app.spaces.put(&space, c).await),
+            };
+            if let Err(e) = res {
+                eprintln!("gateway: the audit record {id} was not saved: {e}");
             }
         }
     });
@@ -191,7 +211,7 @@ fn insert(
     route: Route,
     limits: GatewayLimits,
     calls: u64,
-    audit: Option<(mpsc::UnboundedSender<GatewayCall>, String)>,
+    audit: Option<(mpsc::UnboundedSender<Record>, String)>,
 ) {
     let (audit, run) = match audit {
         Some((tx, run)) => (Some(tx), Some(run)),
@@ -207,8 +227,52 @@ fn insert(
             conn: None,
             audit,
             run,
+            git: None,
         },
     );
+}
+
+/// Opens the Git route of a live run token (after [`open`] or
+/// [`open_run`]): the run's repository and branch, with the token's binding
+/// and audit. `calls` is the Git calls that the run made before (an earlier
+/// token). False if the token is not live.
+pub fn open_git(token: &str, route: GitRoute, calls: u64) -> bool {
+    let mut routes = ROUTES.lock().expect("lock");
+    let Some(e) = routes.get_mut(token) else {
+        return false;
+    };
+    let audit = e.audit.clone().zip(e.run.clone());
+    e.git = Some(Arc::new(GitState::new(route, calls, audit)));
+    true
+}
+
+/// The Git route of a token for a caller at `peer`. An unknown token, or one
+/// with no Git route, is a 404 (never a 401, so no credential prompt in the
+/// sandbox).
+pub(crate) fn git_state(token: &str, peer: Option<IpAddr>) -> Result<Arc<GitState>, Response> {
+    let routes = ROUTES.lock().expect("lock");
+    let Some(e) = routes.get(token) else {
+        return Err((StatusCode::NOT_FOUND, "unknown run token").into_response());
+    };
+    // A token bound to a runner connection carries its Git calls over that
+    // connection (the runner's local forward), never as a plain `/git` call.
+    if e.conn.is_some() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "this run token works only over its own runner connection",
+        )
+            .into_response());
+    }
+    if !source_ok(e.source, peer) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "this run token works only from its own sandbox",
+        )
+            .into_response());
+    }
+    e.git
+        .clone()
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "this run has no Git route").into_response())
 }
 
 /// Binds a run token to the address of its sandbox: from now on the gateway
@@ -448,7 +512,7 @@ struct Admitted {
     route: Route,
     limits: GatewayLimits,
     seq: u64,
-    audit: Option<(mpsc::UnboundedSender<GatewayCall>, String)>,
+    audit: Option<(mpsc::UnboundedSender<Record>, String)>,
 }
 
 /// Looks up a token for a caller at `peer` and counts the call. A wrong
@@ -535,7 +599,7 @@ pub async fn serve(app: &App, caller: Caller, req: Request) -> Response {
     let resp = call(app, &a, rest, query.as_deref(), req, &mut request_bytes).await;
     if let Some((tx, run)) = &a.audit {
         let now = crate::app::now_ms();
-        let _ = tx.send(GatewayCall {
+        let _ = tx.send(Record::Gw(GatewayCall {
             id: format!("{run}-gw-{:06}", a.seq),
             run: run.clone(),
             seq: a.seq,
@@ -545,7 +609,7 @@ pub async fn serve(app: &App, caller: Caller, req: Request) -> Response {
             status: resp.status().as_u16(),
             ms: started.elapsed().as_millis() as u64,
             created: now,
-        });
+        }));
     }
     resp
 }
@@ -1124,6 +1188,43 @@ mod tests {
             assert_eq!(r.status(), StatusCode::FORBIDDEN, "{c:?}");
         }
         assert_eq!(admit(token, Caller::Conn(11)).ok().unwrap().seq, 1);
+        close(token);
+    }
+
+    #[test]
+    fn a_token_bound_to_a_runner_connection_takes_no_plain_git_call() {
+        let token = "unit-conn-git-token";
+        insert(
+            token,
+            Route {
+                kind: BackendKind::Echo,
+                upstream: String::new(),
+                secret: None,
+                provider: None,
+                backend: "be".into(),
+                person: None,
+                recall: None,
+            },
+            GatewayLimits::default(),
+            0,
+            None,
+        );
+        let route = GitRoute {
+            epoch: 1,
+            name: "h/o/r".into(),
+            upstream: "http://127.0.0.1:9/r.git".into(),
+            branch: "b".into(),
+            cred: crate::git_route::GitCred::Header(String::new()),
+            guard: None,
+            protected: vec![],
+            limits: Default::default(),
+            mirror: None,
+        };
+        assert!(open_git(token, route, 0));
+        assert!(git_state(token, Some([127, 0, 0, 1].into())).is_ok());
+        bind_conn(token, 11);
+        let r = git_state(token, Some([127, 0, 0, 1].into())).err().unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
         close(token);
     }
 
