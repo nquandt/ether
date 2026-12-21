@@ -745,10 +745,17 @@ body {
 }
 .o .box .bt {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   font-size: 15px;
   font-weight: 600;
+}
+/* A narrow box puts the button under the title instead of squeezing the
+   title into a column of single words. */
+.o .box .bt > .grow {
+  flex: 1 1 220px;
+  min-width: 0;
 }
 .o .box .bb {
   font-size: 15px;
