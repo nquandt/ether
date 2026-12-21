@@ -104,18 +104,19 @@ Copy `main.example.bicepparam` and set:
 | `serverImage` | The server image, pinned by digest |
 | `namePrefix` | 3 to 11 letters and digits |
 | `internalEnvironment` | `true` (needed for runs on the group) |
-| `sandboxListener` | `true` (needed for runs on the group) |
 | `deploySandboxGroup` | `true` |
 | `sandboxImage` | `ghcr.io/<owner>/ether-sandbox@sha256:<digest>` |
 | `sandboxSlots` | Runs at once (default 4) |
-| `ingressAllowedCidrs` | Your VNet or VPN ranges. With a list, the template adds the sandbox subnet (`allow-sandboxes`) |
+| `ingressAllowedCidrs` | Your VNet or VPN ranges, for the web app. The gateway app's ingress allows the sandbox subnet only |
 | `vaultAdminPrincipalId` | The object ID of the person or group that sets the node secrets |
 | `tags` | Tags for every resource, for cost and cleanup |
 | `baseUrl` | The URL people use, if a proxy or a custom domain is in front |
 | `entraClientId`, `entraTenantId`, `entraAdminGroupId`, `entraUsersGroupId`, `entraCredential` | Sign-in with Microsoft Entra ID (step 3.7). [entra-setup.sh](../deploy/azure/entra-setup.sh) prints them |
 | `adoOrgUrl` | `https://dev.azure.com/<org>` if agents work on Azure DevOps repositories with the node's identity; else empty |
 
-Runs on the group need all four: an internal environment, the listener, the group and the sandbox image. Without one of them the template sets `ETHER_SLOTS=0` and the node runs no agents.
+Runs on the group need all three: an internal environment, the group and the sandbox image. With the first two the template makes two apps: the web app (`ETHER_ROLES=control`) and the gateway app (`ETHER_ROLES=gateway`), which owns the runs ([deploy-azure.md, "Two apps"](deploy-azure.md#two-apps-the-web-app-and-the-gateway)). Without the image the gateway has `ETHER_SLOTS=0` and runs no agents.
+
+The gateway app is a node of its own: make a second node key and membership for it (`ether owner sign --name gateway-1`), as in step 3.2.
 
 ### 3.4 Deploy
 
@@ -124,7 +125,7 @@ az deployment group create -g <resource-group> \
   -f deploy/azure/main.bicep -p <your .bicepparam>
 ```
 
-Outputs: `appUrl`, `appName`, `nodeIdentityClientId`, `nodeIdentityPrincipalId`, `entraRedirectUri`, `tenantId`, `entraSignIn`, `keyVaultName`, `keyVaultUrl`, `storageAccountName`, `storeLocation`, `sandboxGroupEndpoint`, `sandboxListenerUrl`.
+Outputs: `appUrl`, `appName`, `nodeIdentityClientId`, `nodeIdentityPrincipalId`, `entraRedirectUri`, `tenantId`, `entraSignIn`, `keyVaultName`, `keyVaultUrl`, `storageAccountName`, `storeLocation`, `sandboxGroupEndpoint`, `gatewayName`, `gatewayUrl`, `runnerUrl`.
 
 The first start fails with "key vault: no secret ether-node-key". That is expected. The platform restarts the container.
 
@@ -137,18 +138,27 @@ az keyvault secret set --vault-name <vault> --name ether-node-membership \
   --value '<membership>'
 ```
 
-Then delete `<key folder>`: the vault is the only copy of the node key. Restart the revision. The node log then says `container: node key from Key Vault`. No secret is in the app settings: the node reads both secrets at start with its managed identity.
+For the gateway app, its own pair:
+
+```
+az keyvault secret set --vault-name <vault> --name ether-gateway-node-key \
+  --encoding base64 --file <gateway key folder>/node.key
+az keyvault secret set --vault-name <vault> --name ether-gateway-membership \
+  --value '<gateway membership>'
+```
+
+Then delete the key folders: the vault is the only copy of the node keys. Restart the revision. The node log then says `container: node key from Key Vault`. No secret is in the app settings: the node reads both secrets at start with its managed identity.
 
 ### 3.6 Reach the web app
 
-With `internalEnvironment=true` the environment has no public address. The web app (port 4747) and the sandbox listener (port 4748) are on the environment's internal load balancer, for the VNet only. The template makes no DNS record, no VPN, no tunnel and no proxy. Pick one:
+With `internalEnvironment=true` the environment has no public address. The web app and the gateway app are on the environment's internal load balancer, for the VNet only. The template makes a private DNS zone for the environment's domain (`*` and `@` to the static IP, linked to the VNet), so `appUrl` and the gateway's FQDN resolve inside the VNet. It makes no VPN, no tunnel and no proxy. Pick one:
 
+- Azure Front Door with Private Link to the internal environment.
+- A public environment in the same VNet for the web app (not in the template).
 - A VPN or a VNet peering into the VNet.
-- A tunnel connector or an access proxy that runs inside the VNet.
+- For tests: a tunnel connector (for example a Cloudflare tunnel) inside the VNet.
 
-`appUrl` uses the environment's default domain. Inside the VNet, that name needs a private DNS zone that points to the environment's static IP; the template does not make it. Until you have DNS, an admin machine in the VNet can map the app's host name to that IP in its hosts file. The node itself reaches its listener by IP (`sandboxListenerUrl`, for example `http://10.0.0.4:4748`).
-
-Never make port 4748 public. It serves `/runner`, `/gw` and `/git`.
+Never make the gateway app public. It serves `/runner`, `/gw` and `/git`; its IP rules allow the sandbox subnet only.
 
 ### 3.7 Sign-in with Microsoft Entra ID
 
@@ -227,7 +237,7 @@ Status:
 | Blob store with managed identity (no keys) | verified live | PR #76 (spaces opened, leader at epoch 1) |
 | Revision change: the new copy takes the leases | verified live | PR #88 and [v1-progress.md](v1-progress.md) row 1g; tests `two_copies_of_one_node_never_take_the_lease_from_each_other`, `a_clean_stop_hands_over_to_the_new_copy_within_a_second` (PR #76) |
 | Lease survives a slow open or a late renewal | verified in CI | PR #84 (`an_open_longer_than_the_lease_keeps_the_lease`), PR #87 (`a_late_renewal_keeps_the_lease_at_its_epoch`) |
-| Sandbox group create, VNet connection, Data Owner role | verified live | PR #76; [deploy-azure.md](deploy-azure.md#the-sandbox-listener-and-the-sandbox-group) |
+| Sandbox group create, VNet connection, Data Owner role | verified live | PR #76; [deploy-azure.md](deploy-azure.md#two-apps-the-web-app-and-the-gateway) |
 | ACA data-plane client | verified live | PR #80 (client), PR #83 (live test on a group with no VNet) |
 | ACA driver on the sandbox-group interface | verified live | PR #85, `the_aca_group_conforms` (group with no VNet); `crates/ether/tests/aca_group.rs` in CI |
 | Sandbox reaches the node's listener in the VNet | verified live | PR #88, `the_runner_in_an_aca_sandbox_reaches_the_node` |
@@ -237,6 +247,8 @@ Status:
 | Sandbox cannot reach Blob, the identity endpoint or other VNet addresses | built, not verified | [design/remote-runner.md](design/remote-runner.md#work-team-hand-off), "Isolation checks" |
 | Run image as a group disk image, made by the node's identity | verified live | PR #88 (deployed node made it at start; sandbox from it ran in about 7 s) |
 | Runner connects to `/runner` | verified live (unknown token only); verified in CI | PR #88 (401 for an unknown token through the VNet); PR #78, `tests/runner.rs` |
+| Two apps: web app (control) and gateway app (gateway), the gateway's HTTPS ingress by FQDN, the private DNS zone | built, not verified | `bicep build`; [deploy-azure.md](deploy-azure.md#two-apps-the-web-app-and-the-gateway) |
+| Gateway restart: the next gateway adopts the live sandbox at epoch+1, the runner reattaches with its signed token, no frame lost or twice; drain sends `moved`; a dead machine restages | verified in CI (one process, shared fake group); not verified on Azure | `crates/ether/tests/owner.rs`, `runner/test/conn.test.ts` |
 | Full run: sandbox, runner, Git route, push, PR, sandbox deleted | verified in CI (host group); not verified on Azure | PR #86, `a_run_through_the_runner_pushes_through_the_git_route` |
 | Assistant run (recall tools) through the runner, scoped to the run | verified in CI (host group); not verified on Azure | `the_assistant_recalls_through_the_runner_within_its_scope`, `runner/test/forward.test.ts` |
 | Stop, and a lost runner fails the run | verified in CI | PR #86, `stop_while_the_runner_waits_on_a_question`, `a_lost_runner_fails_the_run_clearly` |
@@ -269,7 +281,8 @@ From [deploy-azure.md, "What is not built"](deploy-azure.md#what-is-not-built), 
 
 - **No full run on Azure yet.** Everything up to the runner's connection is proven. The node-kill proof (milestone 2 in [design/remote-runner.md](design/remote-runner.md#11-proof-tests-milestones-and-the-preflight)) is not done.
 - **The keepalive is not proven live.** The ACA service suspends an idle sandbox. Outbound traffic does not reset the idle timer; an exec does ([research/aca-sandboxes.md](research/aca-sandboxes.md)). Since PR #92 each create sets the auto-suspend (300 s unless `aca.auto_suspend_secs`), and the run calls `keepalive` every third of it until park or stop. This is tested on the fake group only. If a long turn still fails with "the runner's sandbox stopped", report it.
-- **The egress layer on ACA is not proven live, and off by default.** To turn it on, set `ETHER_ACA_EGRESS_GATEWAY` to the gateway app's internal FQDN (resolved in the sandbox subnet by a private DNS zone), once the runner also reaches the gateway app by name (a Rewrite has no port; a TCP rule to 4748 cannot sit next to the HTTP rules). Then check on a group: the Rewrite to that name with `routingMode: Vnet` reaches the gateway app with the path, query and headers; the TLS settings (`Partial` inspection, the platform CA at `/etc/ssl/certs/adc-egress-proxy-ca.crt` trusted by `git`, Node and Python in the sandbox; other hosts not decrypted); a stale platform CA in a sandbox that lives long or resumes (issue #1749); the policy is sent inline (`egressPolicyId` issue #1865); a private feed's CA needs a `TrustBundle` at create (#1894). Details: [deploy-azure.md](deploy-azure.md#the-egress-layer-on-aca).
+- **The two apps are not deployed yet.** Check live: the sandbox resolves the gateway's FQDN through the private DNS zone; the runner's `wss://<gateway FQDN>/runner` passes the gateway's IP rules and the platform's egress proxy; a new revision of the gateway app hands its runs to the new copy (`moved`, then a reattach at the next epoch).
+- **The egress layer on ACA is not proven live.** The template sets `ETHER_ACA_EGRESS_GATEWAY` to the gateway app's FQDN, and the runner reaches the gateway by the same name (no TCP rule). Check on a group: the Rewrite to that name with `routingMode: Vnet` reaches the gateway app with the path, query and headers; the TLS settings (`Partial` inspection, the platform CA at `/etc/ssl/certs/adc-egress-proxy-ca.crt` trusted by `git`, Node and Python in the sandbox; other hosts not decrypted); a stale platform CA in a sandbox that lives long or resumes (issue #1749); the policy is sent inline (`egressPolicyId` issue #1865); a private feed's CA needs a `TrustBundle` at create (#1894). Details: [deploy-azure.md](deploy-azure.md#the-egress-layer-on-aca).
 - **Sandbox isolation checks** are not done: Blob, the identity endpoint and other VNet addresses from inside a sandbox.
 - **Docker inside a run** is not built.
 - **Certificate renewal** is not built. Renew by hand: `ether owner sign` again and a new `ether-node-membership` secret.

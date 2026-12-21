@@ -9,7 +9,8 @@
 //   ETHER_RUNNER_URL     the node's `/runner` address (ws://host:port/runner)
 //   ETHER_RUNNER_TOKEN   the runner token, only where the sandbox's egress
 //                        does not add it; removed from the environment at once
-//   ETHER_RUNNER_RUN, ETHER_RUNNER_EPOCH   the run and its lease epoch
+//   ETHER_RUNNER_RUN, ETHER_RUNNER_EPOCH   the run and its sandbox's epoch
+//                        (a gateway that adopts the sandbox sends a newer one)
 //   ETHER_RUNNER_STATE   a folder for the spool and Pi's agent folder
 //   ETHER_RUNNER_PI      the Pi command as a JSON array (default ["pi"])
 //   ETHER_RUNNER_SPOOL_MAX, ETHER_RUNNER_BACKOFF_MS, ETHER_RUNNER_BREAK_MS,
@@ -23,7 +24,8 @@
 //                        egress.ts)
 //
 // Exit codes: 0 stopped by the node, 1 a failure, 2 refused, 3 superseded,
-// 4 no connection to the node for too long.
+// 4 no connection to the node for too long (only with ETHER_RUNNER_BREAK_MS;
+// by default the runner keeps trying while its sandbox lives).
 
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -88,7 +90,7 @@ export function settingsFromEnv(env: NodeJS.ProcessEnv = process.env): Settings 
     image: env.ETHER_IMAGE_DIGEST ?? null,
     spoolMax: num("ETHER_RUNNER_SPOOL_MAX", DEFAULT_CAP),
     backoffMs: num("ETHER_RUNNER_BACKOFF_MS", 1000),
-    breakMs: num("ETHER_RUNNER_BREAK_MS", 60000),
+    breakMs: num("ETHER_RUNNER_BREAK_MS", 0),
     pingMs: num("ETHER_RUNNER_PING_MS", 15000),
     egress: env.ETHER_EGRESS_PROXY || null,
   };

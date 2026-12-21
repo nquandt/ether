@@ -1,0 +1,891 @@
+//! Run owners: the gateway node that holds a run, and how a run moves
+//! between gateway nodes (design/remote-runner.md, section 14).
+//!
+//! Two or three nodes of one deployment run in this process on one shared
+//! referee and bucket folder and one shared sandbox group (a fake that says
+//! it is shared, as the ACA group is). The test plays the runner in each
+//! sandbox over a real WebSocket. The proofs:
+//!
+//! - a gateway node dies mid-turn while the sandbox lives: the next gateway
+//!   adopts the same sandbox at epoch 2, the runner reattaches with its
+//!   token, and no frame is handed on twice or lost;
+//! - a gateway node drains: the runner gets `moved`, and the next gateway
+//!   adopts the sandbox at once, with no wait for the lease to expire;
+//! - a control-only node takes no run and has no sandbox routes, and its
+//!   steer and Stop reach the run on its owner through the store;
+//! - a forged, an expired, another run's and another sandbox's token are
+//!   refused;
+//! - a gateway node dies with its sandbox: the next one restages the run
+//!   in a new sandbox from the checkpoint.
+//!
+//! Nothing here sleeps for a fixed time. A node's run lease is far longer
+//! than the test; where a node must take a run that a dead node held, the
+//! test moves that node's app clock past the lease. Each wait is on
+//! observable state (a store read, a frame, a create); its time limit is
+//! only a guard that turns a hang into a failure.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ether::config::Roles;
+use ether::harness::SandboxKind;
+use ether::model::{DEPLOYMENT, Query};
+use ether::runner::CONTINUE_MOVED;
+use ether::runner_protocol::{Checkpoint, CkptReason, Up};
+use ether::runner_token::{self, Claims};
+use ether::sandbox::fake::FakeGroup;
+use ether::sandbox::{
+    Capabilities, GroupError, SandboxGroup, SandboxInfo, SandboxRef, SandboxSpec, sandbox_name,
+};
+use ether::types::{
+    AuthorKind, Message as ThreadMessage, Person, Run, RunState, Step, StepKind, Thread,
+    ThreadState,
+};
+use ether::{NetworkKind, Node, NodeConfig};
+use ether_mesh::node_id;
+use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
+use futures_util::{SinkExt, StreamExt};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+const T0: u64 = 1_800_000_000;
+const DEP: &str = "dep-1";
+const SPACE: &str = "default";
+/// A guard only: no wait in this test should come near it.
+const GUARD: Duration = Duration::from_secs(60);
+/// The run lease: far longer than the test.
+const RUN_LEASE_MS: u64 = 600_000;
+const TASK: &str = "Write the notes";
+const S1: &str = "{\"turn\":1,\"after\":\"message\"}\n";
+const S2: &str = "{\"turn\":1,\"after\":\"write\"}\n";
+const S3: &str = "{\"turn\":1,\"after\":\"done\"}\n";
+const PLAN: &str = "- [ ] Write the notes\n- [ ] Say so";
+const DONE: &str = "I wrote `notes.md`.";
+
+// ---- The shared sandbox group ----
+
+/// The fake group, shared by the nodes, that tells the test of each create.
+struct Spy {
+    fake: FakeGroup,
+    created: mpsc::UnboundedSender<SandboxSpec>,
+}
+
+#[async_trait::async_trait]
+impl SandboxGroup for Spy {
+    async fn probe(&self) -> Result<Capabilities, GroupError> {
+        self.fake.probe().await
+    }
+    async fn create(&self, spec: &SandboxSpec) -> Result<SandboxRef, GroupError> {
+        let sb = self.fake.create(spec).await?;
+        let _ = self.created.send(spec.clone());
+        Ok(sb)
+    }
+    async fn destroy(&self, sb: &SandboxRef) -> Result<(), GroupError> {
+        self.fake.destroy(sb).await
+    }
+    async fn list(
+        &self,
+        labels: &BTreeMap<String, String>,
+    ) -> Result<Vec<SandboxInfo>, GroupError> {
+        self.fake.list(labels).await
+    }
+    async fn inspect(&self, sb: &SandboxRef) -> Result<Option<SandboxInfo>, GroupError> {
+        self.fake.inspect(sb).await
+    }
+}
+
+/// A group that every node reaches, as the ACA group.
+fn shared_group(kind: SandboxKind) -> FakeGroup {
+    FakeGroup::with_caps(
+        kind,
+        Capabilities {
+            kinds: vec![kind],
+            images: vec!["ether-sandbox:fake".into()],
+            max_sandboxes: 4,
+            shared: true,
+            needs_keepalive: false,
+            suspend: true,
+            snapshot: false,
+            exec: true,
+            set_egress: true,
+            stage_file: true,
+            transform_on_upgrade: true,
+        },
+    )
+}
+
+// ---- The runner, played by the test ----
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+fn hex_sha(b: &[u8]) -> String {
+    data_encoding::HEXLOWER.encode(&Sha256::digest(b))
+}
+
+/// A checkpoint of the session `session` (no repository) as one frame.
+fn ckpt(seq: u64, session: &str, reason: CkptReason) -> Up {
+    let c = Checkpoint {
+        harness: "pi".into(),
+        format: 3,
+        reason,
+        session: Some(session.into()),
+        base: None,
+        start: None,
+        diff_base: String::new(),
+        diff_start: String::new(),
+        numstat: String::new(),
+        sha_session: hex_sha(session.as_bytes()),
+        sha_diff_base: hex_sha(b""),
+        sha_diff_start: hex_sha(b""),
+    };
+    let bytes = serde_json::to_vec(&c).unwrap();
+    Up::Ckpt {
+        seq,
+        part: 0,
+        parts: 1,
+        sha256: hex_sha(&bytes),
+        data: data_encoding::BASE64.encode(&bytes),
+    }
+}
+
+fn message(seq: u64, text: &str, stop_reason: &str) -> Up {
+    Up::Message {
+        seq,
+        text: text.into(),
+        tokens: 10,
+        cost: 0.0,
+        stop_reason: stop_reason.into(),
+        error: None,
+    }
+}
+
+fn tool_start(seq: u64) -> Up {
+    Up::ToolStart {
+        seq,
+        id: "call-1".into(),
+        name: "write".into(),
+        args: json!({"path": "notes.md", "content": "notes"}),
+    }
+}
+
+fn tool_end(seq: u64) -> Up {
+    Up::ToolEnd {
+        seq,
+        id: "call-1".into(),
+        name: "write".into(),
+        args: json!({"path": "notes.md", "content": "notes"}),
+        result: "Wrote notes.md".into(),
+        is_error: false,
+    }
+}
+
+async fn send(ws: &mut Ws, up: &Up) {
+    let text = serde_json::to_string(up).unwrap();
+    ws.send(Message::Text(text.into())).await.unwrap();
+}
+
+/// The runner token of a sandbox, as its egress adds it.
+fn token_of(spec: &SandboxSpec) -> String {
+    let v = spec.egress.transform[0].value.expose().to_string();
+    v.strip_prefix("Bearer ").unwrap().to_string()
+}
+
+/// A connection to a gateway's `/runner`, or the HTTP status of the refused
+/// upgrade.
+async fn dial(gateway: std::net::SocketAddr, token: &str) -> Result<Ws, u16> {
+    let mut req = format!("ws://{gateway}/runner")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    match tokio_tungstenite::connect_async(req).await {
+        Ok((ws, _)) => Ok(ws),
+        Err(tokio_tungstenite::tungstenite::Error::Http(r)) => Err(r.status().as_u16()),
+        Err(e) => panic!("the dial failed: {e}"),
+    }
+}
+
+async fn hello(ws: &mut Ws, run: &str, epoch: u64) {
+    let hello = json!({
+        "type": "hello", "versions": [1, 2], "run": run, "epoch": epoch,
+        "runner": {"version": "test"},
+        "harness": {"name": "pi", "version": "1.5.2", "session_formats": [3]},
+        "image": null, "ack": 0, "ops": [],
+        "state": {"staged": true, "turn": "p1", "pending_tools": [], "parked": false}
+    });
+    ws.send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+}
+
+/// The next frame from the node; none when the connection ends.
+async fn recv(ws: &mut Ws) -> Option<Value> {
+    loop {
+        match tokio::time::timeout(GUARD, ws.next())
+            .await
+            .expect("a frame in time")
+        {
+            Some(Ok(Message::Text(t))) => return Some(serde_json::from_str(&t).unwrap()),
+            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return None,
+            Some(Ok(_)) => {}
+        }
+    }
+}
+
+/// Reads frames until one of type `kind`; every frame read is in `log`.
+async fn until_frame(ws: &mut Ws, kind: &str, log: &mut Vec<Value>) -> Value {
+    loop {
+        let f = recv(ws)
+            .await
+            .unwrap_or_else(|| panic!("the connection ended before a {kind}: {log:?}"));
+        log.push(f.clone());
+        if f["type"] == kind {
+            return f;
+        }
+    }
+}
+
+// ---- The nodes ----
+
+struct World {
+    tmp: TempDir,
+    owner: OwnerKey,
+    trust: TrustRoot,
+    group: Arc<Spy>,
+}
+
+impl World {
+    fn new(fake: FakeGroup) -> (World, mpsc::UnboundedReceiver<SandboxSpec>) {
+        let owner = OwnerKey::generate();
+        let trust = TrustRoot {
+            deployment: DEP.into(),
+            owners: vec![owner.id()],
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        let w = World {
+            tmp: TempDir::new().unwrap(),
+            owner,
+            trust,
+            group: Arc::new(Spy { fake, created: tx }),
+        };
+        (w, rx)
+    }
+
+    fn dir(&self, name: &str) -> PathBuf {
+        self.tmp.path().join(name)
+    }
+
+    async fn start(&self, name: &str, roles: Roles) -> Node {
+        let dir = self.dir(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = node_id(&dir).unwrap().to_string();
+        let body = CertBody::new(DEP, &id, name, Spaces::All, T0);
+        let m = Membership {
+            trust: self.trust.clone(),
+            cert: self.owner.certify(&body),
+        };
+        // The host kind runs the runner by this command; the test plays the
+        // runner, so the command only turns the runner path on.
+        std::fs::write(dir.join("host-runner.json"), r#"["test-runner"]"#).unwrap();
+        let mut cfg = NodeConfig::new(
+            self.tmp.path().join("referee"),
+            vec![SPACE.into()],
+            NetworkKind::Direct,
+        );
+        cfg.http = "127.0.0.1:0".into();
+        cfg.slots = 1;
+        cfg.sandbox = SandboxKind::Host;
+        cfg.space_lease_ms = 3_000;
+        cfg.run_lease_ms = RUN_LEASE_MS;
+        cfg.pr_poll_ms = 100;
+        // A stop hands the runs over in full however slow the machine is:
+        // its bounds are only guards here.
+        cfg.stop_runs_ms = GUARD.as_millis() as u64;
+        cfg.stop_drain_ms = GUARD.as_millis() as u64;
+        cfg.roles = roles;
+        let group: Arc<dyn SandboxGroup> = self.group.clone();
+        Node::start_with_group(&dir, &cfg, Some(m), ManualWall::new(T0), group)
+            .await
+            .expect("node starts")
+    }
+}
+
+/// Waits until `ok` holds. The time limit is only a guard.
+async fn until<F: Future<Output = bool>>(what: &str, mut ok: impl FnMut() -> F) {
+    let end = Instant::now() + GUARD;
+    while !ok().await {
+        assert!(Instant::now() < end, "no {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn next_create(rx: &mut mpsc::UnboundedReceiver<SandboxSpec>) -> SandboxSpec {
+    tokio::time::timeout(GUARD, rx.recv())
+        .await
+        .expect("a sandbox create in time")
+        .expect("the group is open")
+}
+
+async fn get_run(node: &Node, id: &str) -> Option<Run> {
+    node.app().spaces.get::<Run>(SPACE, id).await.ok().flatten()
+}
+
+async fn steps(node: &Node, run: &str) -> Vec<(u64, StepKind, String, String)> {
+    let mut v: Vec<_> = node
+        .app()
+        .spaces
+        .list::<Step>(SPACE, Some(run))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| (s.seq, s.kind, s.node, s.title))
+        .collect();
+    v.sort_by_key(|s| s.0);
+    v
+}
+
+async fn session(node: &Node, run: &str) -> Option<String> {
+    let st = node
+        .app()
+        .spaces
+        .query(
+            SPACE,
+            Query::Get {
+                kind: "runstate".into(),
+                id: run.into(),
+            },
+        )
+        .await
+        .ok()?;
+    st["session"].as_str().map(String::from)
+}
+
+async fn agent_messages(node: &Node, thread: &str) -> Vec<String> {
+    node.app()
+        .spaces
+        .list::<ThreadMessage>(SPACE, Some(thread))
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.author == AuthorKind::Agent)
+        .map(|m| m.body)
+        .collect()
+}
+
+/// Waits until the bucket has every write of `space` up to now.
+async fn shipped(node: &Node, space: &str) {
+    let (now, _) = node.app().spaces.shipped(space).await.expect("led here");
+    until(&format!("ship of {space}"), move || async move {
+        node.app().spaces.shipped(space).await.expect("led here").1 >= now
+    })
+    .await;
+}
+
+/// Waits until `node` has the deployment's runner key. While the
+/// deployment space has no leader (the old gateway is gone, the next one
+/// has not taken it yet) the upgrade answers 503 and the runner dials
+/// again; the test dials once the key is there instead.
+async fn key_ready(node: &Node) {
+    until("the runner key on the next gateway", move || async move {
+        runner_token::key(node.app()).await.is_ok()
+    })
+    .await;
+}
+
+/// The run of the test, as a person posted it.
+struct Posted {
+    run: String,
+    thread: String,
+    cookie: String,
+}
+
+/// The owner claims node `a` and adds a model; a thread in the team space
+/// with one message, and its queued run.
+async fn post_run(a: &Node, id: &str) -> Posted {
+    let http = reqwest::Client::new();
+    let base = format!("http://{}/api/v1", a.http());
+    let (code, _) = a.app().new_claim(true).await.unwrap();
+    let resp = http
+        .post(format!("{base}/claim"))
+        .json(&json!({"code": code, "name": "Ana"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cookie = resp.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let me: Person = resp.json().await.unwrap();
+    let resp = http
+        .post(format!("{base}/backends"))
+        .header("cookie", &cookie)
+        .json(&json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let be: Value = resp.json().await.unwrap();
+    let now = ether::app::now_ms();
+    let thread = Thread {
+        id: format!("th-{id}"),
+        space: SPACE.into(),
+        project: None,
+        repo: None,
+        title: TASK.into(),
+        created_by: me.id.clone(),
+        worker: String::new(),
+        state: ThreadState::Running,
+        run: Some(id.into()),
+        work_item: None,
+        pr: None,
+        created: now,
+        updated: now,
+        source: None,
+        quick: false,
+        expires: None,
+        context: None,
+    };
+    a.app().spaces.put(SPACE, &thread).await.unwrap();
+    a.app()
+        .add_message(
+            SPACE,
+            &thread.id,
+            AuthorKind::Person,
+            &me.id,
+            &me.name,
+            TASK,
+            None,
+        )
+        .await
+        .unwrap();
+    let run: Run = serde_json::from_value(json!({
+        "id": id, "space": SPACE, "thread": thread.id, "project": null,
+        "acts_as": {"kind": "owner", "person": me.id},
+        "worker": "Assistant", "backend": be["id"], "model": "echo", "state": "queued",
+        "step": 0, "plan": [], "holder": "", "holder_name": "", "lease_epoch": 0,
+        "lease_until": 0, "repo": null, "base": null, "branch": null, "pr": null,
+        "changes": null, "spent_cents": 0, "tokens": 0, "question": null, "error": null,
+        "activity": "Waiting for a free node", "started": now, "updated": now
+    }))
+    .unwrap();
+    a.app().spaces.put(SPACE, &run).await.unwrap();
+    Posted {
+        run: id.into(),
+        thread: thread.id,
+        cookie,
+    }
+}
+
+/// Node A has taken the run and created its sandbox; the test, as the
+/// runner there, connects and plays the first half of the turn: a model
+/// message and a file write, each after its checkpoint (frames 1 to 5). It
+/// waits until A has committed all five.
+async fn first_half(
+    a: &Node,
+    creates: &mut mpsc::UnboundedReceiver<SandboxSpec>,
+    run: &str,
+) -> (SandboxSpec, Ws, Vec<Value>) {
+    let spec = next_create(creates).await;
+    assert_eq!(spec.name, sandbox_name(DEP, run, 1));
+    let mut ws = dial(a.gateway(), &token_of(&spec))
+        .await
+        .expect("node A takes the runner");
+    hello(&mut ws, run, 1).await;
+    let mut log = Vec::new();
+    let w = until_frame(&mut ws, "welcome", &mut log).await;
+    assert_eq!(
+        (w["version"].as_u64(), w["epoch"].as_u64()),
+        (Some(2), Some(1))
+    );
+    until_frame(&mut ws, "turn", &mut log).await;
+    send(&mut ws, &ckpt(1, S1, CkptReason::Message)).await;
+    send(&mut ws, &message(2, PLAN, "toolUse")).await;
+    send(&mut ws, &ckpt(3, S2, CkptReason::Tool)).await;
+    send(&mut ws, &tool_start(4)).await;
+    send(&mut ws, &tool_end(5)).await;
+    until("the first half committed on node A", move || async move {
+        get_run(a, run).await.is_some_and(|r| r.runner_ack == 5)
+            && steps(a, run).await.len() == 3
+            && session(a, run).await.as_deref() == Some(S2)
+    })
+    .await;
+    let r = get_run(a, run).await.unwrap();
+    assert_eq!(r.runner_sandbox, spec.name);
+    assert_eq!(r.lease_epoch, 1);
+    assert_eq!(r.holder, a.app().node_id);
+    (spec, ws, log)
+}
+
+/// On the new owner `b`, as the reattached runner: the welcome at the new
+/// epoch with the store's ack, a replay of two frames that the store holds
+/// (dropped), then the rest of the turn.
+async fn second_half_reattached(ws: &mut Ws, run: &str) -> Vec<Value> {
+    hello(ws, run, 1).await;
+    let mut log = Vec::new();
+    let w = until_frame(ws, "welcome", &mut log).await;
+    assert_eq!(w["version"], 2);
+    assert_eq!(w["epoch"], 2, "the welcome names the new epoch");
+    assert_eq!(w["ack"], 5, "the new owner starts where the store is");
+    // A runner that missed the acks of 4 and 5 sends them again.
+    send(ws, &tool_start(4)).await;
+    send(ws, &tool_end(5)).await;
+    let ack = until_frame(ws, "ack", &mut log).await;
+    assert_eq!(ack["seq"], 5);
+    send(ws, &ckpt(6, S3, CkptReason::Message)).await;
+    send(ws, &message(7, DONE, "stop")).await;
+    send(
+        ws,
+        &Up::Settled {
+            seq: 8,
+            aborted: false,
+        },
+    )
+    .await;
+    until_frame(ws, "stop", &mut log).await;
+    log
+}
+
+async fn done_on(node: &Node, run: &str, thread: &str) -> Run {
+    until("the end of the run", move || async move {
+        let r = get_run(node, run).await;
+        let t = node
+            .app()
+            .spaces
+            .get::<Thread>(SPACE, thread)
+            .await
+            .ok()
+            .flatten();
+        r.is_some_and(|r| matches!(r.state, RunState::Done | RunState::Failed))
+            && t.is_some_and(|t| t.state != ThreadState::Running)
+    })
+    .await;
+    get_run(node, run).await.unwrap()
+}
+
+/// The steps of a run that moved from `a` to `b` by reattach.
+fn reattached_steps(a: &str, b: &str) -> Vec<(u64, StepKind, String, String)> {
+    vec![
+        (1, StepKind::Setup, a.into(), format!("Set up on {a}")),
+        (2, StepKind::Model, a.into(), "- [ ] Write the notes".into()),
+        (3, StepKind::Tool, a.into(), "Wrote notes.md".into()),
+        (4, StepKind::Setup, b.into(), format!("Reattached on {b}")),
+        (5, StepKind::Model, b.into(), DONE.into()),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_restart_reattaches_the_same_sandbox_at_the_next_epoch() {
+    let (w, mut creates) = World::new(shared_group(SandboxKind::Host));
+    let a = w.start("node-a", Roles::BOTH).await;
+    let p = post_run(&a, "run-restart").await;
+    let (spec, ws_a, _) = first_half(&a, &mut creates, &p.run).await;
+
+    // Node B joins while A holds the run; it knows its group is shared.
+    let b = w.start("node-b", Roles::BOTH).await;
+    let nb = &b;
+    until("node B's group probe", move || async move {
+        nb.app()
+            .group_shared
+            .load(std::sync::atomic::Ordering::SeqCst)
+    })
+    .await;
+    shipped(&a, DEPLOYMENT).await;
+    shipped(&a, SPACE).await;
+
+    // Node A dies mid-turn: no hand-over, no lease release. The sandbox
+    // lives on in the shared group, and its runner loses the connection.
+    a.abort().await;
+    drop(ws_a);
+    assert_eq!(w.group.fake.names(), vec![spec.name.clone()]);
+    let skew = RUN_LEASE_MS + 60_000;
+    b.app().set_clock(move || ether::app::now_ms() + skew);
+
+    // Node B takes the run at epoch 2 and adopts the sandbox: no create.
+    let rid = p.run.as_str();
+    until("node B holds the run", move || async move {
+        get_run(nb, rid)
+            .await
+            .is_some_and(|r| r.lease_epoch == 2 && r.holder == nb.app().node_id)
+    })
+    .await;
+
+    // The runner dials the stable name with the same token: node B now.
+    key_ready(&b).await;
+    let mut ws_b = dial(b.gateway(), &token_of(&spec))
+        .await
+        .expect("node B takes the same token");
+    let log = second_half_reattached(&mut ws_b, &p.run).await;
+
+    let done = done_on(&b, &p.run, &p.thread).await;
+    assert_eq!(done.state, RunState::Done, "{done:#?}");
+    assert_eq!(done.lease_epoch, 2);
+    assert_eq!(done.runner_sandbox, spec.name, "the same sandbox");
+    assert_eq!(done.runner_ack, 8);
+    // No frame twice, none lost: each step and message once, in order.
+    let bn = b.app().node_name.clone();
+    assert_eq!(steps(&b, &p.run).await, reattached_steps("node-a", &bn));
+    assert_eq!(agent_messages(&b, &p.thread).await, [PLAN, DONE]);
+    assert_eq!(session(&b, &p.run).await.as_deref(), Some(S3));
+    // B never created a sandbox: one create, and B removed it at the end.
+    assert_eq!(w.group.fake.creates(), 1);
+    assert!(log.iter().all(|f| f["type"] != "refused"), "{log:?}");
+    let g = &w.group;
+    until("the sandbox removed", move || async move {
+        g.fake.names().is_empty()
+    })
+    .await;
+    assert!(creates.try_recv().is_err(), "a second sandbox was created");
+    b.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drain_sends_moved_and_the_next_gateway_adopts_at_once() {
+    let (w, mut creates) = World::new(shared_group(SandboxKind::Host));
+    let a = w.start("node-a", Roles::BOTH).await;
+    let p = post_run(&a, "run-drain").await;
+    let (spec, mut ws_a, mut log_a) = first_half(&a, &mut creates, &p.run).await;
+    let b = w.start("node-b", Roles::BOTH).await;
+    let nb = &b;
+    until("node B's group probe", move || async move {
+        nb.app()
+            .group_shared
+            .load(std::sync::atomic::Ordering::SeqCst)
+    })
+    .await;
+
+    // Node A stops: the run hands over, the sandbox stays, and the runner
+    // gets `moved` with no wait, once the lease is free.
+    let (stopped_tx, stopped_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        a.stop().await;
+        let _ = stopped_tx.send(());
+    });
+    let moved = until_frame(&mut ws_a, "moved", &mut log_a).await;
+    assert_eq!(moved["after_ms"], 0);
+    assert_eq!(w.group.fake.names(), vec![spec.name.clone()]);
+    let rid = p.run.as_str();
+    // B's clock is the wall clock: A's lease (10 minutes) never expires in
+    // this test. B takes the run because A freed it.
+    until("node B holds the run", move || async move {
+        get_run(nb, rid)
+            .await
+            .is_some_and(|r| r.lease_epoch == 2 && r.holder == nb.app().node_id)
+    })
+    .await;
+    key_ready(&b).await;
+    let mut ws_b = dial(b.gateway(), &token_of(&spec))
+        .await
+        .expect("node B takes the same token");
+    second_half_reattached(&mut ws_b, &p.run).await;
+    let done = done_on(&b, &p.run, &p.thread).await;
+    assert_eq!(done.state, RunState::Done, "{done:#?}");
+    assert_eq!(done.runner_sandbox, spec.name);
+    let bn = b.app().node_name.clone();
+    assert_eq!(steps(&b, &p.run).await, reattached_steps("node-a", &bn));
+    assert_eq!(agent_messages(&b, &p.thread).await, [PLAN, DONE]);
+    assert_eq!(w.group.fake.creates(), 1);
+    tokio::time::timeout(GUARD, stopped_rx)
+        .await
+        .expect("node A stops")
+        .unwrap();
+    b.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_control_only_node_steers_and_stops_through_the_store_and_tokens_are_checked() {
+    let (w, mut creates) = World::new(shared_group(SandboxKind::Host));
+    let a = w.start("node-a", Roles::BOTH).await;
+    let c = w.start("node-c", Roles::CONTROL).await;
+    let p = post_run(&a, "run-control").await;
+    let (spec, mut ws, mut log) = first_half(&a, &mut creates, &p.run).await;
+    let token = token_of(&spec);
+
+    // The control-only node offers runs nothing and has no sandbox routes.
+    assert!(c.app().board.mine().is_none());
+    assert_eq!(dial(c.gateway(), &token).await.err(), Some(404));
+    let http = reqwest::Client::new();
+    let gw = http
+        .post(format!("http://{}/gw/x/v1/chat", c.gateway()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gw.status(), StatusCode::NOT_FOUND);
+    // A gateway-only node: no web app and no API, only the issuer and the
+    // version (the health probe).
+    let g = w.start("node-g", Roles::GATEWAY).await;
+    for (path, code) in [
+        ("/api/v1/version", StatusCode::OK),
+        ("/api/v1/setup", StatusCode::NOT_FOUND),
+        ("/", StatusCode::NOT_FOUND),
+        ("/.well-known/openid-configuration", StatusCode::OK),
+    ] {
+        let r = http
+            .get(format!("http://{}{path}", g.http()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), code, "{path}");
+    }
+    g.stop().await;
+
+    // Tokens. A forged one (another MAC) is 401 at the upgrade.
+    let (signed, _) = token.rsplit_once('.').unwrap();
+    let forged = format!("{signed}.{}", "A".repeat(43));
+    assert_eq!(dial(a.gateway(), &forged).await.err(), Some(401));
+    // An expired one, signed with the deployment's key, is 401 too.
+    let key = runner_token::key(a.app()).await.unwrap();
+    let claims = |r: &str, b: &str, x: u64| Claims {
+        d: DEP.into(),
+        s: SPACE.into(),
+        r: r.into(),
+        b: b.into(),
+        e: 1,
+        x,
+    };
+    let now = a.app().now();
+    let expired = runner_token::sign(&key, &claims(&p.run, &spec.name, now - 1));
+    assert_eq!(dial(a.gateway(), &expired).await.err(), Some(401));
+    // A plain token that names no slot is 401.
+    assert_eq!(dial(a.gateway(), "0123456789abcdef").await.err(), Some(401));
+    // A good token of another run: the run is gone, refused after the hello.
+    let other_run = runner_token::sign(&key, &claims("run-other", "ether-x", now + 60_000));
+    let mut o = dial(a.gateway(), &other_run).await.expect("upgrade");
+    hello(&mut o, "run-other", 1).await;
+    let f = recv(&mut o).await.expect("refused");
+    assert_eq!(
+        (f["type"].as_str(), f["code"].as_str()),
+        (Some("refused"), Some("run"))
+    );
+    // A good token of this run for another sandbox: fenced.
+    let other_sb = runner_token::sign(&key, &claims(&p.run, "ether-other", now + 60_000));
+    let mut o = dial(a.gateway(), &other_sb).await.expect("upgrade");
+    hello(&mut o, &p.run, 1).await;
+    let f = recv(&mut o).await.expect("refused");
+    assert_eq!(
+        (f["type"].as_str(), f["code"].as_str()),
+        (Some("refused"), Some("fenced"))
+    );
+    // A good token whose hello names another run.
+    let mut o = dial(a.gateway(), &other_run).await.expect("upgrade");
+    hello(&mut o, &p.run, 1).await;
+    let f = recv(&mut o).await.expect("refused");
+    assert_eq!(f["code"], "run");
+    // The live connection was not touched.
+    assert!(log.iter().all(|f| f["type"] != "superseded"));
+
+    // A message on the control-only node steers the run on its owner.
+    let base = format!("http://{}/api/v1/s/{SPACE}/threads/{}", c.http(), p.thread);
+    let resp = http
+        .post(format!("{base}/messages"))
+        .header("cookie", &p.cookie)
+        .json(&json!({"text": "Add a title too"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let steer = until_frame(&mut ws, "steer", &mut log).await;
+    assert_eq!(steer["text"], "Add a title too");
+    // Its Stop ends the run on its owner.
+    let resp = http
+        .post(format!("{base}/stop"))
+        .header("cookie", &p.cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    until_frame(&mut ws, "cancel", &mut log).await;
+    let (na, rid) = (&a, p.run.as_str());
+    until("the run stopped on node A", move || async move {
+        get_run(na, rid)
+            .await
+            .is_some_and(|r| r.state == RunState::Stopped)
+    })
+    .await;
+    let r = get_run(&a, &p.run).await.unwrap();
+    assert_eq!(r.holder, a.app().node_id, "node C never held the run");
+    assert_eq!(r.lease_epoch, 1);
+    assert_eq!(c.app().running.load(std::sync::atomic::Ordering::SeqCst), 0);
+    c.stop().await;
+    a.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_that_dies_with_its_sandbox_restages_from_the_checkpoint() {
+    let (w, mut creates) = World::new(shared_group(SandboxKind::Host));
+    let a = w.start("node-a", Roles::BOTH).await;
+    let p = post_run(&a, "run-machine").await;
+    let (spec, ws_a, _) = first_half(&a, &mut creates, &p.run).await;
+    let b = w.start("node-b", Roles::BOTH).await;
+    let nb = &b;
+    until("node B's group probe", move || async move {
+        nb.app()
+            .group_shared
+            .load(std::sync::atomic::Ordering::SeqCst)
+    })
+    .await;
+    shipped(&a, DEPLOYMENT).await;
+    shipped(&a, SPACE).await;
+
+    // The machine dies: node A and its sandbox are gone.
+    a.abort().await;
+    drop(ws_a);
+    w.group
+        .fake
+        .destroy(&SandboxRef {
+            name: spec.name.clone(),
+            kind: SandboxKind::Host,
+        })
+        .await
+        .unwrap();
+    let skew = RUN_LEASE_MS + 60_000;
+    b.app().set_clock(move || ether::app::now_ms() + skew);
+
+    // Node B restages the run in a new sandbox, from the checkpoint.
+    let spec2 = next_create(&mut creates).await;
+    assert_eq!(spec2.name, sandbox_name(DEP, &p.run, 2));
+    let mut ws = dial(b.gateway(), &token_of(&spec2))
+        .await
+        .expect("node B takes the new sandbox's token");
+    hello(&mut ws, &p.run, 2).await;
+    let mut log = Vec::new();
+    let w2 = until_frame(&mut ws, "welcome", &mut log).await;
+    assert_eq!(
+        (w2["epoch"].as_u64(), w2["ack"].as_u64()),
+        (Some(2), Some(0))
+    );
+    let stage = until_frame(&mut ws, "stage", &mut log).await;
+    assert_eq!(stage["session"]["data"], S2);
+    let turn = until_frame(&mut ws, "turn", &mut log).await;
+    assert_eq!(turn["text"], CONTINUE_MOVED);
+    send(&mut ws, &ckpt(1, S3, CkptReason::Message)).await;
+    send(&mut ws, &message(2, DONE, "stop")).await;
+    send(
+        &mut ws,
+        &Up::Settled {
+            seq: 3,
+            aborted: false,
+        },
+    )
+    .await;
+    let done = done_on(&b, &p.run, &p.thread).await;
+    assert_eq!(done.state, RunState::Done, "{done:#?}");
+    assert_eq!(done.runner_sandbox, spec2.name);
+    let bn = b.app().node_name.clone();
+    let mut want = reattached_steps("node-a", &bn);
+    want[3].3 = format!("Set up on {bn}");
+    assert_eq!(steps(&b, &p.run).await, want);
+    assert_eq!(w.group.fake.creates(), 2);
+    b.stop().await;
+}

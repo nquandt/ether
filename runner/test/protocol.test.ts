@@ -82,7 +82,7 @@ const UP: Up[] = [
 ];
 
 const DOWN: Down[] = [
-  { type: "welcome", version: 1, ops: [...DOWN_TYPES], ack: 0 },
+  { type: "welcome", version: 2, ops: [...DOWN_TYPES], ack: 0, epoch: 1 },
   { type: "refused", code: "fenced", reason: "a newer epoch" },
   stage,
   { type: "turn", id: "t1", text: "Tidy the README" },
@@ -92,6 +92,7 @@ const DOWN: Down[] = [
   { type: "cancel" },
   { type: "stop" },
   { type: "superseded" },
+  { type: "moved", after_ms: 0 },
   { type: "ack", seq: 4 },
   { type: "tool_result", call: "k1", text: "Keep as redirect", is_error: false },
   { type: "model_head", call: "m1", status: 200, content_type: "text/event-stream" },

@@ -312,6 +312,8 @@ async fn start_run_as(
         prefer_node: project.as_ref().and_then(|p| p.prefer_node.clone()),
         waiting: None,
         parked: false,
+        runner_sandbox: String::new(),
+        runner_ack: 0,
     };
     if key.is_some() {
         app.spaces.insert(space, &run).await?;
@@ -754,6 +756,9 @@ impl Runner {
                     _ = self.app.wake_prs.notified() => {
                         next_pr = tokio::time::Instant::now();
                     }
+                    // A runner of a sandbox that outlived its gateway dialed
+                    // this node: place now, so it is adopted at once.
+                    _ = self.app.wake_runs.notified() => {}
                     _ = stop.changed() => {
                         while jobs.join_next().await.is_some() {}
                         return;
@@ -800,8 +805,9 @@ impl Runner {
         jobs: &mut tokio::task::JoinSet<()>,
         stop: &tokio::sync::watch::Receiver<bool>,
     ) -> Res<()> {
-        // A node that waits to update takes no new runs.
-        if self.app.updater.draining() {
+        // A node that waits to update takes no new runs; a node with no
+        // gateway role takes none at all.
+        if self.app.updater.draining() || !self.app.roles.gateway {
             return Ok(());
         }
         let full = || running_count(&self.app) >= self.app.slots;
@@ -837,6 +843,14 @@ impl Runner {
                 if leads && r.state == RunState::Queued {
                     self.note_waiting(&space, &r, mine.as_ref(), &others).await;
                 }
+                // A run whose sandbox still runs in this node's group moves
+                // by reattach: the owner is the gateway of the sandbox's
+                // group, and the sandbox has its slot already.
+                let adopt = self.adoptable(&r).await;
+                if let Some(a) = adopt {
+                    self.take(jobs, stop, &space, r, now, Some(a)).await;
+                    continue;
+                }
                 // The claim rule (see `crate::dispatch`). A node whose
                 // capacity is not known takes any run, as before.
                 let claim = match &mine {
@@ -866,30 +880,75 @@ impl Runner {
                     }
                     continue;
                 }
-                let take = Cmd::RunTake {
-                    id: r.id.clone(),
-                    node: self.app.node_id.clone(),
-                    now,
-                    ttl: self.run_lease.as_millis() as u64,
-                };
-                let Ok(epoch) = self.app.spaces.write(&space, take).await else {
-                    continue;
-                };
-                let epoch = epoch.as_u64().unwrap_or(0);
-                self.app.running.fetch_add(1, Ordering::SeqCst);
-                let me = self.clone();
-                let space = space.clone();
-                let stop = stop.clone();
-                jobs.spawn(async move {
-                    let app = me.app.clone();
-                    let mut job = Job::new(me, space.clone(), r, epoch, stop);
-                    let res = job.run().await;
-                    job.finish(res).await;
-                    app.running.fetch_sub(1, Ordering::SeqCst);
-                });
+                self.take(jobs, stop, &space, r, now, None).await;
             }
         }
         Ok(())
+    }
+
+    /// Takes run `r` at the next epoch and runs it: in a new sandbox, or in
+    /// the sandbox `adopt` that is there.
+    async fn take(
+        self: &Arc<Self>,
+        jobs: &mut tokio::task::JoinSet<()>,
+        stop: &tokio::sync::watch::Receiver<bool>,
+        space: &str,
+        r: Run,
+        now: u64,
+        adopt: Option<crate::remote::Adopt>,
+    ) {
+        let take = Cmd::RunTake {
+            id: r.id.clone(),
+            node: self.app.node_id.clone(),
+            now,
+            ttl: self.run_lease.as_millis() as u64,
+        };
+        let Ok(epoch) = self.app.spaces.write(space, take).await else {
+            return;
+        };
+        let epoch = epoch.as_u64().unwrap_or(0);
+        self.app.running.fetch_add(1, Ordering::SeqCst);
+        let me = self.clone();
+        let space = space.to_string();
+        let stop = stop.clone();
+        jobs.spawn(async move {
+            let app = me.app.clone();
+            let mut job = Job::new(me, space.clone(), r, epoch, stop);
+            job.adopt = adopt;
+            let res = job.run().await;
+            job.finish(res).await;
+            app.running.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+
+    /// The sandbox of run `r` to adopt, if it still runs where this node
+    /// reaches it: in a shared group (it outlived its gateway), or one that
+    /// this node made (the node restarted). A sandbox that is gone or
+    /// stopped is none: the run restages from its checkpoint.
+    async fn adoptable(&self, r: &Run) -> Option<crate::remote::Adopt> {
+        if r.runner_sandbox.is_empty()
+            || !matches!(r.state, RunState::Running | RunState::NeedsInput)
+            || r.parked
+        {
+            return None;
+        }
+        let group = self.group.as_ref()?;
+        let sb = crate::sandbox::SandboxRef {
+            name: r.runner_sandbox.clone(),
+            kind: self.sandbox,
+        };
+        let info = group.inspect(&sb).await.ok().flatten()?;
+        if info.state != crate::sandbox::SandboxState::Running {
+            return None;
+        }
+        let shared = self.app.group_shared.load(Ordering::SeqCst);
+        if !shared && info.label(crate::sandbox::LABEL_NODE) != Some(self.app.node_id.as_str()) {
+            return None;
+        }
+        Some(crate::remote::Adopt {
+            sandbox: sb.name,
+            since: info.epoch()?,
+        })
     }
 
     /// On the leader of the space: write why no node takes the queued run
@@ -1465,6 +1524,13 @@ struct Job {
     note: Option<String>,
     /// Since when the run waits on a question with its sandbox up.
     idle_since: Option<tokio::time::Instant>,
+    /// The run's sandbox is there: reattach to it, no new sandbox.
+    adopt: Option<crate::remote::Adopt>,
+    /// The acks of a run through the runner: each commit holds them.
+    acks: Option<Arc<crate::remote::Acks>>,
+    /// A released sandbox's connection: it gets `moved` once the lease is
+    /// free (a drain).
+    moving: Option<crate::runner_conn::RunnerConn>,
 }
 
 enum End {
@@ -1499,6 +1565,9 @@ impl Job {
             stop,
             note: None,
             idle_since: None,
+            adopt: None,
+            acks: None,
+            moving: None,
         }
     }
 
@@ -1550,6 +1619,12 @@ impl Job {
             None => (None, None, 0),
         };
         patch["updated"] = json!(now);
+        // Through the runner: the commit holds what the run has taken, so
+        // a new owner starts after it (see `crate::remote::Acks`).
+        let held = self.acks.as_ref().map(|a| a.held());
+        if let Some(h) = held {
+            patch["runner_ack"] = json!(h);
+        }
         let cmd = Cmd::RunCommit {
             id: self.run.id.clone(),
             epoch: self.epoch,
@@ -1566,6 +1641,9 @@ impl Job {
             .write(&self.space, cmd)
             .await
             .map_err(|e| e.to_string())?;
+        if let (Some(a), Some(h)) = (&self.acks, held) {
+            a.committed(h);
+        }
         // The store may number the step after one that the leader added.
         let seq = out.as_u64().unwrap_or(seq);
         if seq > 0 {
@@ -1596,11 +1674,14 @@ impl Job {
     async fn run(&mut self) -> Result<End, String> {
         let app = self.r.app.clone();
         let resumed = self.run.state != RunState::Queued;
-        // A run that waits on a question: its answer, or it parks again.
-        let waiting = self.run.state == RunState::NeedsInput && self.run.ui_request.is_some();
+        // A run that waits on a question: its answer, or it parks again. A
+        // reattached run goes on where it is: its runner has the question.
+        let adopt = self.adopt.is_some();
+        let waiting =
+            !adopt && self.run.state == RunState::NeedsInput && self.run.ui_request.is_some();
         let mut patch = json!({"holder_name": app.node_name, "parked": false, "waiting": null});
         // A parked run may come back for its Stop: keep the request.
-        if !waiting {
+        if !waiting && !adopt {
             patch["stop_requested"] = json!(false);
             patch["state"] = json!(RunState::Running);
             patch["activity"] = json!("Setting up");
@@ -1759,8 +1840,13 @@ impl Job {
         let mut git_ctx = None;
         let mut saved_diff = None;
         // The sandbox of this lease acts as the run's identity: bound here,
-        // in the deployment's records, before any call on its behalf.
-        let sandbox = crate::sandbox::sandbox_name(&self.r.deployment, &self.run.id, self.epoch);
+        // in the deployment's records, before any call on its behalf. A
+        // reattach keeps the sandbox, and its binding.
+        let adopt = self.adopt.clone().filter(|_| remote.is_some());
+        let sandbox = match &adopt {
+            Some(a) => a.sandbox.clone(),
+            None => crate::sandbox::sandbox_name(&self.r.deployment, &self.run.id, self.epoch),
+        };
         crate::identity::bind(&app, &sandbox, &self.space, &self.run.id, &self.run.acts_as)
             .await
             .map_err(|e| e.to_string())?;
@@ -1843,10 +1929,31 @@ impl Job {
         } else {
             std::fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
         }
-        let setup_title = format!("Set up on {}", app.node_name);
+        let setup_title = match adopt {
+            Some(_) => format!("Reattached on {}", app.node_name),
+            None => format!("Set up on {}", app.node_name),
+        };
+        let mut setup = json!({"base": self.run.base, "branch": self.run.branch, "activity": "Starting the sandbox"});
+        if remote.is_some() {
+            // The run's current sandbox, and the acks from the store: a
+            // fresh sandbox starts at 0, a reattach where the store is.
+            let acked = match adopt {
+                Some(_) => self.run.runner_ack,
+                None => 0,
+            };
+            self.acks = Some(crate::remote::Acks::stored(acked));
+            setup["runner_sandbox"] = json!(sandbox);
+            if adopt.is_some() {
+                setup["activity"] = json!("Working");
+            }
+        }
         self.commit(
-            Some((StepKind::Setup, setup_title, self.run.branch.clone().map(|b| format!("Branch {b}")))),
-            json!({"base": self.run.base, "branch": self.run.branch, "activity": "Starting the sandbox"}),
+            Some((
+                StepKind::Setup,
+                setup_title,
+                self.run.branch.clone().map(|b| format!("Branch {b}")),
+            )),
+            setup,
             None,
         )
         .await?;
@@ -1967,12 +2074,30 @@ impl Job {
                         crate::remote::Listener::At {
                             host: a.host.clone(),
                             port: a.port,
+                            tls: a.tls,
                         },
                     ),
                     _ => (
                         crate::remote::image_of(kind),
                         crate::remote::Listener::Local(self.r.listener),
                     ),
+                };
+                let since = adopt.as_ref().map_or(self.epoch, |a| a.since);
+                let runner_token = match crate::runner_token::issue(
+                    &app,
+                    &self.r.deployment,
+                    &self.space,
+                    &self.run.id,
+                    &sandbox,
+                    since,
+                )
+                .await
+                {
+                    Ok(t) => t,
+                    Err(e) => {
+                        gateway::finish(&self.token).await;
+                        return Err(format!("no runner token: {e}"));
+                    }
                 };
                 let spec = crate::remote::RemoteSpec {
                     group,
@@ -1990,6 +2115,9 @@ impl Job {
                     token_in_env: kind == SandboxKind::Aca,
                     gateway_token: self.token.clone(),
                     egress: sandbox_egress.clone(),
+                    runner_token,
+                    adopt: adopt.clone(),
+                    acks: self.acks.clone().unwrap_or_default(),
                     stage: crate::runner_protocol::Stage {
                         work: work.into(),
                         instructions,
@@ -2065,6 +2193,11 @@ impl Job {
         // route (which needs the run token).
         let mut res = res;
         if let Harness::Remote(r) = &mut pi {
+            // No reconnect in time with the sandbox still there: in a shared
+            // group another gateway may reach it; hand over, keep it.
+            if res.is_err() && r.gave_up_alive() && app.group_shared.load(Ordering::SeqCst) {
+                res = Ok(End::Handover);
+            }
             match &res {
                 Ok(End::Parked) => {
                     if let Err(e) = r.park().await {
@@ -2089,7 +2222,19 @@ impl Job {
         }
         let shipped = matches!(pi, Harness::Remote(_));
         let session = pi.session();
-        pi.stop().await;
+        // In a shared group the sandbox outlives this node's hold on the
+        // run: at a drain (or when another node took the run) it is let go,
+        // not destroyed, and the next owner adopts it.
+        let shared = app.group_shared.load(Ordering::SeqCst);
+        match pi {
+            Harness::Remote(r) if shared && matches!(res, Ok(End::Handover | End::Fenced)) => {
+                let conn = r.release();
+                if matches!(res, Ok(End::Handover)) {
+                    self.moving = Some(conn);
+                }
+            }
+            pi => pi.stop().await,
+        }
         gateway::finish(&self.token).await;
         let end = res?;
         if matches!(end, End::Fenced) {
@@ -2929,6 +3074,11 @@ impl Job {
                         None,
                     )
                     .await;
+                // A released sandbox: its runner dials the stable name now,
+                // and the next gateway adopts it with no wait for the lease.
+                if let Some(conn) = self.moving.take() {
+                    conn.moved(0);
+                }
             }
             Ok(End::Done) => {
                 let _ = self

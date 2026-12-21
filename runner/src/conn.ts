@@ -1,12 +1,14 @@
 // The connection to the node: one WebSocket to `/runner` on the node's
 // sandbox listener. It says hello, replays the unacked spool after each
-// (re)connect, and reconnects with backoff (1 s doubling to 15 s). A break
-// longer than the limit (60 s) ends the runner: the run resumes from the
-// store, in a new sandbox.
+// (re)connect, and reconnects with backoff (1 s doubling to 15 s). It keeps
+// trying while its sandbox lives: after a gateway restart another gateway
+// adopts this sandbox and its `welcome` brings the new epoch. `moved` makes
+// it dial again at once. A break limit (`breakMs`, off by default) ends the
+// runner after a break that long.
 
 import { createHash } from "node:crypto";
 
-import { PROTOCOL_VERSION } from "./protocol.ts";
+import { PROTOCOL_VERSIONS } from "./protocol.ts";
 import type { CkptPart, Down, DurableNoSeq, Hello, RunnerState, Up } from "./protocol.ts";
 import type { Entry, Spool } from "./spool.ts";
 
@@ -28,6 +30,7 @@ export interface ConnOptions {
   onEnd: (code: number, reason: string) => void;
   backoffMs?: number;
   maxBackoffMs?: number;
+  /** End the runner after a break this long; 0: never (the default). */
   breakMs?: number;
   /** A ping each interval; no frame for 3 intervals counts as a break. */
   pingMs?: number;
@@ -58,13 +61,17 @@ export class Conn {
   private waiters: { ok: () => void; fail: (e: Error) => void }[] = [];
   private timer: NodeJS.Timeout | null = null;
   private pinger: NodeJS.Timeout | null = null;
+  /** The run's epoch from the newest `welcome` (version 2), for the next hello. */
+  private epoch: number | null = null;
+  /** The protocol version of this connection, from `welcome`. */
+  private version: number | null = null;
   private readonly o: Required<Omit<ConnOptions, "token">> & { token: string | null };
 
   constructor(o: ConnOptions) {
     this.o = {
       backoffMs: 1000,
       maxBackoffMs: 15000,
-      breakMs: 60000,
+      breakMs: 0,
       pingMs: 15000,
       log: (s) => process.stderr.write(`ether-runner: ${s}\n`),
       ...o,
@@ -74,6 +81,16 @@ export class Conn {
 
   get connected(): boolean {
     return this.ready;
+  }
+
+  /** The epoch the next hello names. */
+  get currentEpoch(): number {
+    return this.epoch ?? this.o.hello().epoch;
+  }
+
+  /** The protocol version of the connection, once welcomed. */
+  get protocol(): number | null {
+    return this.version;
   }
 
   start(): void {
@@ -162,10 +179,11 @@ export class Conn {
       this.lastFrame = Date.now();
       const hello: Hello = {
         type: "hello",
-        versions: [PROTOCOL_VERSION],
+        versions: [...PROTOCOL_VERSIONS],
         ack: this.o.spool.ack,
         state: this.o.state(),
         ...this.o.hello(),
+        epoch: this.currentEpoch,
       };
       ws.send(JSON.stringify(hello));
     };
@@ -192,9 +210,14 @@ export class Conn {
   private onFrame(ws: WebSocket, d: Down): void {
     switch (d.type) {
       case "welcome": {
-        if (d.version !== PROTOCOL_VERSION) {
+        if (!(PROTOCOL_VERSIONS as readonly number[]).includes(d.version)) {
           this.end(2, `the node chose protocol version ${d.version}`);
           return;
+        }
+        this.version = d.version;
+        if (d.epoch !== undefined && d.epoch > this.currentEpoch) {
+          this.o.log(`the run moved to epoch ${d.epoch}`);
+          this.epoch = d.epoch;
         }
         this.o.spool.ackUpTo(d.ack);
         this.ready = true;
@@ -219,6 +242,10 @@ export class Conn {
       case "superseded":
         this.end(3, "a newer connection of this run replaced this one");
         return;
+      case "moved":
+        // Dial the stable name again; the next gateway serves the run.
+        this.lost("the gateway moved the run", Math.max(0, d.after_ms));
+        return;
       default:
         this.o.onDown(d);
     }
@@ -238,7 +265,7 @@ export class Conn {
     this.ws.send(JSON.stringify({ type: "ping" }));
   }
 
-  private lost(reason: string): void {
+  private lost(reason: string, after?: number): void {
     const ws = this.ws;
     this.ws = null;
     const was = this.ready;
@@ -261,12 +288,19 @@ export class Conn {
     }
     const now = Date.now();
     if (this.lostAt === null) this.lostAt = now;
-    if (now - this.lostAt > this.o.breakMs) {
+    if (this.o.breakMs > 0 && now - this.lostAt > this.o.breakMs) {
       this.end(4, `no connection to the node for ${Math.round((now - this.lostAt) / 1000)} s`);
       return;
     }
-    const wait = this.backoff;
-    this.backoff = Math.min(this.backoff * 2, this.o.maxBackoffMs);
+    let wait: number;
+    if (after !== undefined) {
+      // `moved`: the wait the node asked for, and the backoff starts over.
+      wait = after;
+      this.backoff = this.o.backoffMs;
+    } else {
+      wait = this.backoff;
+      this.backoff = Math.min(this.backoff * 2, this.o.maxBackoffMs);
+    }
     this.timer = setTimeout(() => {
       this.timer = null;
       this.dial();

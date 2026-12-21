@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/nquandt/ether/runner/protocol/v1.schema.json",
-  "title": "Ether runner protocol, version 1",
+  "title": "Ether runner protocol, versions 1 and 2",
   "description": "The frames between the node and ether-runner on one WebSocket (`/runner` on the sandbox listener). One JSON object per text frame. `up` is runner to node, `down` is node to runner. Changes are additive only: a new frame type or a new optional field. A side that gets a type it does not know answers `unknown`. The Rust types (crates/ether/src/runner_protocol.rs) and the TypeScript types (runner/src/protocol.ts) are checked against this file in tests on both sides.",
-  "x-ether-protocol": 1,
+  "x-ether-protocol": 2,
   "oneOf": [{ "$ref": "#/$defs/up" }, { "$ref": "#/$defs/down" }],
   "$defs": {
     "up": {
@@ -40,6 +40,7 @@
         { "$ref": "#/$defs/cancel" },
         { "$ref": "#/$defs/stop" },
         { "$ref": "#/$defs/superseded" },
+        { "$ref": "#/$defs/moved" },
         { "$ref": "#/$defs/ack" },
         { "$ref": "#/$defs/tool_result" },
         { "$ref": "#/$defs/model_head" },
@@ -305,7 +306,8 @@
         "type": { "const": "welcome" },
         "version": { "description": "The protocol version for this connection.", "type": "integer", "minimum": 1 },
         "ops": { "type": "array", "items": { "type": "string" } },
-        "ack": { "description": "The last sequence the node has acked for this run and epoch.", "type": "integer", "minimum": 0 }
+        "ack": { "description": "The last sequence the node has acked for this run.", "type": "integer", "minimum": 0 },
+        "epoch": { "description": "Version 2. The run's lease epoch now; a new gateway that adopted the sandbox sends a newer one. The runner names it in its next hello.", "type": "integer", "minimum": 1 }
       }
     },
     "refused": {
@@ -433,11 +435,18 @@
       "properties": { "type": { "const": "stop" } }
     },
     "superseded": {
-      "description": "A newer connection of the same run and epoch replaced this one. The runner closes it and exits.",
+      "description": "A newer connection of the same sandbox replaced this one. The runner closes it and exits.",
       "type": "object",
       "required": ["type"],
       "additionalProperties": false,
       "properties": { "type": { "const": "superseded" } }
+    },
+    "moved": {
+      "description": "Version 2. This gateway does not serve the run now (it drains, or another gateway holds the run). The runner closes the connection and dials the stable name again after `after_ms`.",
+      "type": "object",
+      "required": ["type", "after_ms"],
+      "additionalProperties": false,
+      "properties": { "type": { "const": "moved" }, "after_ms": { "type": "integer", "minimum": 0 } }
     },
     "ack": {
       "description": "The node handled or committed every durable frame up to `seq`.",

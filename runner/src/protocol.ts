@@ -2,7 +2,10 @@
 // ../protocol/v1.schema.json; test/protocol.test.ts checks these types
 // against it, and the node checks its Rust types against the same file.
 
-export const PROTOCOL_VERSION = 1;
+/** The newest protocol version of this runner. */
+export const PROTOCOL_VERSION = 2;
+/** The versions this runner speaks. Version 2 adds `moved` and the epoch in `welcome`. */
+export const PROTOCOL_VERSIONS = [1, 2] as const;
 
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 
@@ -145,7 +148,7 @@ export interface Stage {
   diff: { base: string; start: string; patch: string } | null;
 }
 
-export interface Welcome { type: "welcome"; version: number; ops: string[]; ack: number }
+export interface Welcome { type: "welcome"; version: number; ops: string[]; ack: number; epoch?: number }
 export interface Refused { type: "refused"; code: "version" | "fenced" | "run" | "hello"; reason: string }
 export interface Turn { type: "turn"; id: string; text: string }
 export interface Steer { type: "steer"; text: string }
@@ -154,6 +157,7 @@ export interface Ship { type: "ship"; message: string }
 export interface Cancel { type: "cancel" }
 export interface Stop { type: "stop" }
 export interface Superseded { type: "superseded" }
+export interface Moved { type: "moved"; after_ms: number }
 export interface Ack { type: "ack"; seq: number }
 export interface ToolResult { type: "tool_result"; call: string; text: string; is_error: boolean }
 export interface ModelHead { type: "model_head"; call: string; status: number; content_type: string | null }
@@ -171,6 +175,7 @@ export type Down =
   | Cancel
   | Stop
   | Superseded
+  | Moved
   | Ack
   | ToolResult
   | ModelHead
@@ -212,6 +217,7 @@ export const DOWN_TYPES = [
   "cancel",
   "stop",
   "superseded",
+  "moved",
   "ack",
   "tool_result",
   "model_head",

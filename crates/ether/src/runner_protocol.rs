@@ -10,8 +10,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The protocol version of this node.
-pub const VERSION: u64 = 1;
+/// The newest protocol version of this node.
+pub const VERSION: u64 = 2;
+/// The versions this node speaks; a connection uses the highest it shares
+/// with the runner. Version 2 adds `moved` and the epoch in `welcome`.
+pub const VERSIONS: &[u64] = &[1, 2];
 /// The schema, as the runner has it.
 pub const SCHEMA: &str = include_str!("../../../runner/protocol/v1.schema.json");
 
@@ -210,6 +213,9 @@ pub enum Down {
         version: u64,
         ops: Vec<String>,
         ack: u64,
+        /// Version 2: the run's lease epoch now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<u64>,
     },
     Refused {
         code: RefuseCode,
@@ -230,6 +236,10 @@ pub enum Down {
     Cancel,
     Stop,
     Superseded,
+    /// Version 2: dial the stable name again after `after_ms`.
+    Moved {
+        after_ms: u64,
+    },
     Ack {
         seq: u64,
     },
@@ -346,6 +356,7 @@ pub const DOWN_TYPES: &[&str] = &[
     "cancel",
     "stop",
     "superseded",
+    "moved",
     "ack",
     "tool_result",
     "model_head",
@@ -597,6 +608,13 @@ mod tests {
                 version: 1,
                 ops: DOWN_TYPES.iter().map(|s| s.to_string()).collect(),
                 ack: 0,
+                epoch: None,
+            },
+            Down::Welcome {
+                version: 2,
+                ops: vec![],
+                ack: 4,
+                epoch: Some(3),
             },
             Down::Refused {
                 code: RefuseCode::Fenced,
@@ -649,6 +667,7 @@ mod tests {
             Down::Cancel,
             Down::Stop,
             Down::Superseded,
+            Down::Moved { after_ms: 0 },
             Down::Ack { seq: 3 },
             Down::ToolResult {
                 call: "k1".into(),

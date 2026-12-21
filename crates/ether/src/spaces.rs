@@ -103,6 +103,9 @@ pub struct Spaces {
     observed: Mutex<HashMap<String, (String, Instant)>>,
     /// Runs before each open of a space (tests: a slow disk).
     open_hook: std::sync::OnceLock<OpenHook>,
+    /// The node stops: as a leader it takes no run for another node (see
+    /// [`Spaces::close_takes`]).
+    takes_closed: std::sync::atomic::AtomicBool,
 }
 
 /// Runs before each open of a space, on the thread of the open, with the
@@ -158,6 +161,7 @@ impl Spaces {
             personal: Mutex::new(HashMap::new()),
             observer: std::sync::OnceLock::new(),
             observed: Mutex::new(HashMap::new()),
+            takes_closed: Default::default(),
             open_hook: std::sync::OnceLock::new(),
         })
     }
@@ -704,6 +708,17 @@ impl Spaces {
 
     // ---- Typed helpers ----
 
+    /// From now on, a run take that another node forwards is unavailable
+    /// here. A node calls it when it starts to stop: its runs hand over,
+    /// and the next holder must take a run through the next leader, not
+    /// through this one, which leaves right after. Else the new holder's
+    /// first writes go to a leader that is gone, and the run is stuck on it
+    /// until its lease ends.
+    pub fn close_takes(&self) {
+        self.takes_closed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub async fn write(&self, space: &str, cmd: Cmd) -> Res<Value> {
         self.ask(space, Ask::Write(cmd)).await
     }
@@ -916,8 +931,25 @@ impl AppHandler for Forwarded {
         Box::pin(async move {
             let ask: Ask = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
             // Only answer for a space that this node leads: no second hop.
+            let take = matches!(
+                &ask,
+                Ask::Write(Cmd::RunTake { .. })
+                    | Ask::WriteOnce {
+                        cmd: Cmd::RunTake { .. },
+                        ..
+                    }
+            );
             let wire = if !self.0.leads(&space) {
                 Wire::Unavailable(format!("this node does not lead space {space} now"))
+            } else if take
+                && self
+                    .0
+                    .takes_closed
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                Wire::Unavailable(format!(
+                    "this node stops: take the run through the next leader of space {space}"
+                ))
             } else {
                 // `serve`, not `ask`: a write keeps the caller's request ID.
                 match self.0.serve(&space, ask).await {

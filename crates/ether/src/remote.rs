@@ -33,10 +33,20 @@
 //! - **A lost connection.** The runner reconnects by itself and replays what
 //!   the node did not ack. If its sandbox stopped, or it does not come back
 //!   within [`RECONNECT_GRACE`], the run ends with an error.
+//! - **Acks from the store.** With [`Acks::stored`], the node acks only what
+//!   a run commit holds (`runner_ack` in the run), so a new owner that
+//!   adopts the sandbox starts from the store and no frame is handed on
+//!   twice or lost.
+//! - **Adopt.** A run that moves to another gateway node while its sandbox
+//!   lives ([`RemoteSpec::adopt`]) registers the same sandbox at the new
+//!   epoch, with no create: the runner reconnects and replays. At a drain
+//!   the node releases the sandbox ([`Remote::release`]) in place of a
+//!   destroy.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -81,6 +91,14 @@ pub struct RemoteSpec {
     pub token_in_env: bool,
     /// The run's gateway token: model and Git calls on the connection use it.
     pub gateway_token: String,
+    /// The runner token of the sandbox: signed ([`crate::runner_token`]) so
+    /// that any gateway node can check it, or a plain random one.
+    pub runner_token: String,
+    /// The run's sandbox is there already: register it at this epoch with
+    /// no create (a reattach).
+    pub adopt: Option<Adopt>,
+    /// What is acked, shared with the run's commits.
+    pub acks: Arc<Acks>,
     pub stage: Stage,
     /// The egress layer of the sandbox, if its calls to ruled hosts go
     /// through it.
@@ -115,6 +133,46 @@ pub enum Trust {
 /// The ACA egress proxy's CA in a sandbox with traffic inspection.
 pub const ACA_EGRESS_CA_FILE: &str = "/etc/ssl/certs/adc-egress-proxy-ca.crt";
 
+/// A sandbox that a new owner takes over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Adopt {
+    pub sandbox: String,
+    /// The lease epoch that created it.
+    pub since: u64,
+}
+
+/// The acks of a remote run. With `stored`, the node acks the runner only
+/// up to `committed`: what a run commit holds as `runner_ack`. Without it
+/// (no store), it acks what the run took.
+#[derive(Debug, Default)]
+pub struct Acks {
+    /// The highest sequence handed to the run.
+    pub held: AtomicU64,
+    /// The highest sequence that a run commit holds.
+    pub committed: AtomicU64,
+    pub stored: AtomicBool,
+}
+
+impl Acks {
+    /// Acks that the store holds, from `acked` on.
+    pub fn stored(acked: u64) -> Arc<Acks> {
+        Arc::new(Acks {
+            held: AtomicU64::new(acked),
+            committed: AtomicU64::new(acked),
+            stored: AtomicBool::new(true),
+        })
+    }
+
+    pub fn held(&self) -> u64 {
+        self.held.load(Ordering::SeqCst)
+    }
+
+    /// A commit that holds `seq` is durable.
+    pub fn committed(&self, seq: u64) {
+        self.committed.fetch_max(seq, Ordering::SeqCst);
+    }
+}
+
 /// Where a sandbox reaches the node's sandbox listener.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Listener {
@@ -122,8 +180,8 @@ pub enum Listener {
     /// reaches it on loopback when it listens on all addresses).
     Local(SocketAddr),
     /// An address of the listener as the sandbox sees it: on Azure, the
-    /// environment's internal load balancer in the VNet.
-    At { host: String, port: u16 },
+    /// gateway app's FQDN in the VNet, with TLS on 443.
+    At { host: String, port: u16, tls: bool },
 }
 
 impl Listener {
@@ -131,8 +189,12 @@ impl Listener {
         match self {
             Listener::Local(a) if a.ip().is_unspecified() => ("127.0.0.1".into(), a.port()),
             Listener::Local(a) => (a.ip().to_string(), a.port()),
-            Listener::At { host, port } => (host.clone(), *port),
+            Listener::At { host, port, .. } => (host.clone(), *port),
         }
+    }
+
+    fn tls(&self) -> bool {
+        matches!(self, Listener::At { tls: true, .. })
     }
 }
 
@@ -296,8 +358,7 @@ pub struct Remote {
     group: Arc<dyn SandboxGroup>,
     sb: SandboxRef,
     keepalive: Keepalive,
-    /// The highest sequence handed to the run and not acked yet.
-    ack: Option<u64>,
+    acks: Arc<Acks>,
     /// The newest checkpoint.
     ckpt: Option<Checkpoint>,
     /// Events made from one frame, not handed to the run yet.
@@ -307,24 +368,62 @@ pub struct Remote {
     down_since: Option<tokio::time::Instant>,
     next_look: Option<tokio::time::Instant>,
     error: Option<String>,
+    /// The runner did not come back within the grace, and its sandbox
+    /// still runs.
+    gave_up: bool,
 }
 
 impl Remote {
     /// Registers the runner, then creates its sandbox (or finds the one of
-    /// this run and epoch).
+    /// this run and epoch). With [`RemoteSpec::adopt`], registers the
+    /// sandbox that is there at this epoch, with no create.
     pub async fn start(spec: RemoteSpec) -> Result<Remote, String> {
-        let runner_token = crate::app::random_hex(24);
+        let runner_token = spec.runner_token.clone();
+        let name = match &spec.adopt {
+            Some(a) => a.sandbox.clone(),
+            None => sandbox::sandbox_name(&spec.deployment, &spec.run, spec.epoch),
+        };
+        let signed = crate::runner_token::looks_signed(&runner_token);
         let conn = runner_conn::expect(Expect {
             run: spec.run.clone(),
             epoch: spec.epoch,
             runner_token: runner_token.clone(),
             gateway_token: Some(spec.gateway_token.clone()),
             pins: Pins::default(),
+            node: spec.node.clone(),
+            sandbox: signed.then(|| name.clone()),
+            since: spec.adopt.as_ref().map_or(spec.epoch, |a| a.since),
+            acked: spec.acks.committed.load(Ordering::SeqCst),
         });
+        // A reattached runner has its stage already and ignores this one.
         let (_, state) = folders(spec.kind);
         conn.send(&Down::Stage(Box::new(spec.stage)));
+        if spec.adopt.is_some() {
+            let sb = SandboxRef {
+                name,
+                kind: spec.kind,
+            };
+            let keepalive = Keepalive::start(spec.group.clone(), sb.clone());
+            return Ok(Remote {
+                conn,
+                group: spec.group,
+                sb,
+                keepalive,
+                acks: spec.acks,
+                ckpt: None,
+                queue: VecDeque::new(),
+                down_since: None,
+                next_look: None,
+                error: None,
+                gave_up: false,
+            });
+        }
         let (host, port) = spec.listener.host_port();
-        let route = Route::http(host.clone(), port);
+        let tls = spec.listener.tls();
+        let route = match tls {
+            true => Route::https(host.clone(), port),
+            false => Route::http(host.clone(), port),
+        };
         let egress = if spec.token_in_env {
             EgressPolicy::only(route)
         } else {
@@ -334,15 +433,16 @@ impl Remote {
                 Secret::new(format!("Bearer {runner_token}")),
             )
         };
-        let authority = if host.contains(':') {
-            format!("[{host}]:{port}")
-        } else {
-            format!("{host}:{port}")
+        let authority = match (host.contains(':'), tls && port == 443) {
+            (_, true) => host.clone(),
+            (true, false) => format!("[{host}]:{port}"),
+            (false, false) => format!("{host}:{port}"),
         };
+        let scheme = if tls { "wss" } else { "ws" };
         let mut env = BTreeMap::from([
             (
                 "ETHER_RUNNER_URL".to_string(),
-                format!("ws://{authority}/runner"),
+                format!("{scheme}://{authority}/runner"),
             ),
             ("ETHER_RUNNER_RUN".to_string(), spec.run.clone()),
             ("ETHER_RUNNER_EPOCH".to_string(), spec.epoch.to_string()),
@@ -422,12 +522,13 @@ impl Remote {
             group: spec.group,
             sb,
             keepalive,
-            ack: None,
+            acks: spec.acks,
             ckpt: None,
             queue: VecDeque::new(),
             down_since: None,
             next_look: None,
             error: None,
+            gave_up: false,
         })
     }
 
@@ -463,14 +564,20 @@ impl Remote {
         self.conn.send(&d);
     }
 
+    /// Acks what the run has: with acks from the store, what a commit
+    /// holds; else what the run took.
     fn ack_now(&mut self) {
-        if let Some(seq) = self.ack.take() {
+        let seq = match self.acks.stored.load(Ordering::SeqCst) {
+            true => self.acks.committed.load(Ordering::SeqCst),
+            false => self.acks.held(),
+        };
+        if seq > self.conn.acked() {
             self.conn.ack(seq);
         }
     }
 
     fn held(&mut self, seq: u64) {
-        self.ack = Some(self.ack.map_or(seq, |a| a.max(seq)));
+        self.acks.held.fetch_max(seq, Ordering::SeqCst);
     }
 
     /// Whether the sandbox no longer runs.
@@ -505,6 +612,7 @@ impl Remote {
                         return None;
                     }
                     if since.elapsed() >= RECONNECT_GRACE {
+                        self.gave_up = true;
                         self.error = Some(format!(
                             "the runner did not reconnect within {} s",
                             RECONNECT_GRACE.as_secs()
@@ -606,6 +714,12 @@ impl Remote {
         })
     }
 
+    /// Whether the runner did not reconnect within the grace while its
+    /// sandbox still ran: the run hands over in place of a failure.
+    pub fn gave_up_alive(&self) -> bool {
+        self.gave_up
+    }
+
     /// Why the runner is gone.
     pub fn exit_reason(&self) -> String {
         match &self.error {
@@ -700,6 +814,15 @@ impl Remote {
         r
     }
 
+    /// Lets the sandbox go with no stop and no destroy: another gateway
+    /// node adopts it. The handle comes back, for the `moved` that the run
+    /// sends once its lease is free ([`RunnerConn::moved`]).
+    pub fn release(mut self) -> RunnerConn {
+        self.ack_now();
+        self.keepalive.stop();
+        self.conn
+    }
+
     /// Stops the runner and destroys its sandbox.
     pub async fn stop(mut self) {
         self.keepalive.stop();
@@ -733,9 +856,13 @@ mod tests {
             listener: Listener::At {
                 host: "10.0.0.4".into(),
                 port: 8090,
+                tls: false,
             },
             token_in_env: false,
             gateway_token: "gw".into(),
+            runner_token: crate::app::random_hex(24),
+            adopt: None,
+            acks: Arc::new(Acks::default()),
             stage: Stage::default(),
             egress: None,
         }

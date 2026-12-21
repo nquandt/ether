@@ -16,9 +16,10 @@ flowchart LR
 
 ## Nodes
 
-- Every node can do everything: show the app, save data and run agents.
+- Every node can do everything: show the app, save data and run agents. In the cloud you can split the work: a **control** node shows the app, and a **gateway** node runs the agents. Both come from the same program.
 - Nodes find each other by themselves once the owner has added them.
 - If one node stops, another node takes over its work. A clean stop moves the work in a few seconds; a crash or a power cut takes about half a minute.
+- If a gateway node restarts but the agent's sandbox still runs, the next gateway picks up the same sandbox. The agent goes on where it was, with nothing set up again. If the whole computer stops, the sandbox stops too, and Ether starts the task again from its last saved step.
 - When no node is on, Ether is paused. The app still opens and shows the last copy of your data. New messages wait in the app and go out when a node is back.
 
 ## Storage

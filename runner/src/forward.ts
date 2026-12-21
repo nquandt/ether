@@ -9,7 +9,11 @@
 //   tools) goes instead to the node's gateway tool `ether/<route>` as a
 //   model_call: the node answers it with the run token bound to the
 //   connection, so the call acts as the run and sees only what the run may.
-//   Such a call is live, as a model call is: a broken connection fails it.
+//   Such a call is live, as a model call is.
+// - A broken connection: a model or routed call with no answer head yet is
+//   sent again once the runner is connected (to the same gateway or the one
+//   that adopted the sandbox); one that was already answering fails, and so
+//   does every Git call (Git and the harness retry or fail).
 // - `GET|POST /git/<any>/<host>/<owner>/<repo>.git/...`: Git smart HTTP for
 //   the work folder's clone, fetch and push. The call goes over the
 //   connection to the node's Git route, which adds the Git credential and
@@ -20,7 +24,7 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 
-import type { DurableNoSeq, Json, ModelBody, ModelEnd, ModelHead, Tool, ToolResult } from "./protocol.ts";
+import type { DurableNoSeq, Json, ModelBody, ModelCall, ModelEnd, ModelHead, Tool, ToolResult } from "./protocol.ts";
 
 /** The request headers of a Git call that go to the node's Git route. */
 const GIT_PASS = ["content-type", "content-encoding", "accept", "accept-encoding", "git-protocol"];
@@ -36,6 +40,8 @@ const PASS = ["content-type", "accept", "anthropic-version", "anthropic-beta"];
 interface ModelWait {
   res: ServerResponse;
   head: boolean;
+  /** The call, to send again after a break; none for a Git call. */
+  frame?: ModelCall;
 }
 
 interface ToolWait {
@@ -44,6 +50,7 @@ interface ToolWait {
 
 /** A routed tool call: the gateway's answer, gathered. */
 interface RoutedWait {
+  frame: ModelCall;
   status: number;
   parts: Buffer[];
   resolve: (r: { text: string; is_error: boolean }) => void;
@@ -159,16 +166,10 @@ export class Forward {
     }
     await this.conn.whenReady();
     const call = `m${++this.n}`;
-    this.models.set(call, { res, head: false });
+    const frame: ModelCall = { type: "model_call", call, path, query, headers, body: body.toString("base64") };
+    this.models.set(call, { res, head: false, frame });
     res.on("close", () => this.models.delete(call));
-    const sent = this.conn.sendLive({
-      type: "model_call",
-      call,
-      path,
-      query,
-      headers,
-      body: body.toString("base64"),
-    });
+    const sent = this.conn.sendLive(frame);
     if (!sent) {
       this.models.delete(call);
       res.writeHead(502, { "content-type": "text/plain" }).end("no connection to the node");
@@ -242,17 +243,18 @@ export class Forward {
   private async routedCall(route: string, args: Json): Promise<{ text: string; is_error: boolean }> {
     await this.conn.whenReady();
     const call = `r${++this.n}`;
-    const done = new Promise<{ text: string; is_error: boolean }>((resolve) =>
-      this.routed.set(call, { status: 0, parts: [], resolve }),
-    );
-    const sent = this.conn.sendLive({
+    const frame: ModelCall = {
       type: "model_call",
       call,
       path: `ether/${route}`,
       query: null,
       headers: { "content-type": "application/json" },
       body: Buffer.from(JSON.stringify(args ?? {})).toString("base64"),
-    });
+    };
+    const done = new Promise<{ text: string; is_error: boolean }>((resolve) =>
+      this.routed.set(call, { frame, status: 0, parts: [], resolve }),
+    );
+    const sent = this.conn.sendLive(frame);
     if (!sent) {
       this.routed.delete(call);
       return { text: "no connection to the node", is_error: true };
@@ -298,16 +300,57 @@ export class Forward {
     }
   }
 
-  /** The connection broke: model, Git and routed tool calls in flight fail (the harness and Git retry or fail). */
+  /**
+   * The connection broke. A model or routed call with no answer head yet
+   * waits and is sent again once connected; the rest fail (the harness and
+   * Git retry or fail).
+   */
   lost(): void {
+    const again: ModelCall[] = [];
     for (const [call, r] of this.routed) {
+      if (r.status === 0 && r.parts.length === 0) {
+        again.push(r.frame);
+        continue;
+      }
       this.routed.delete(call);
       r.resolve({ text: "the connection to the node broke", is_error: true });
     }
     for (const [call, w] of this.models) {
+      if (!w.head && w.frame) {
+        again.push(w.frame);
+        continue;
+      }
       this.models.delete(call);
       if (w.head) w.res.destroy();
       else w.res.writeHead(502, { "content-type": "text/plain" }).end("the connection to the node broke");
+    }
+    if (again.length === 0) return;
+    this.conn.whenReady().then(
+      () => {
+        for (const f of again) {
+          if (!this.routed.has(f.call) && !this.models.has(f.call)) continue;
+          // A second break before the send: the next lost() takes it.
+          this.conn.sendLive(f);
+        }
+      },
+      () => this.failAll(again),
+    );
+  }
+
+  /** The runner ends: the waiting calls fail. */
+  private failAll(calls: ModelCall[]): void {
+    for (const f of calls) {
+      const r = this.routed.get(f.call);
+      if (r) {
+        this.routed.delete(f.call);
+        r.resolve({ text: "the connection to the node broke", is_error: true });
+      }
+      const w = this.models.get(f.call);
+      if (w) {
+        this.models.delete(f.call);
+        if (!w.res.headersSent) w.res.writeHead(502, { "content-type": "text/plain" });
+        w.res.end("the connection to the node broke");
+      }
     }
   }
 }

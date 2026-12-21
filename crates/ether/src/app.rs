@@ -53,6 +53,20 @@ pub struct App {
     /// Enterprise sign-in with Microsoft Entra ID, if the deployment sets it:
     /// then claim codes and invites are off.
     pub entra: Option<Arc<crate::entra_sign_in::Entra>>,
+    /// The deployment's ID (from the node's membership).
+    pub deployment_id: String,
+    /// What this node does: control (web app, API), gateway (runs and the
+    /// sandbox routes), or both.
+    pub roles: crate::config::Roles,
+    /// Wakes the run placement at once, for example when a runner of a
+    /// sandbox that outlived its gateway connects here.
+    pub wake_runs: tokio::sync::Notify,
+    /// The node's sandbox group is shared (every gateway node reaches the
+    /// same sandboxes, as on ACA): a sandbox outlives its gateway, so a run
+    /// moves by reattach. Set by the group's probe.
+    pub group_shared: std::sync::atomic::AtomicBool,
+    /// The deployment's runner key, once read (see [`crate::runner_token::key`]).
+    pub runner_key: std::sync::OnceLock<Vec<u8>>,
 }
 
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;

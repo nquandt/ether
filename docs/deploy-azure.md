@@ -27,24 +27,27 @@ flowchart LR
   user[Browser, CLI] -->|HTTPS, ingress| app
   subgraph vnet[VNet]
     subgraph env[Container Apps environment]
-      app[ether-server<br/>one replica, one revision]
+      app[ether-server<br/>web app, one replica]
+      gw[ether-gateway<br/>runs, one replica<br/>optional]
     end
     sbx[sandbox subnet<br/>optional]
   end
+  app <-.->|mesh| gw
   app -->|managed identity| blob[(Blob container<br/>bucket and referee)]
-  app -->|managed identity, at start| kv[(Key Vault<br/>node key, membership)]
+  app -->|managed identity, at start| kv[(Key Vault<br/>node keys, memberships)]
   app --> logs[(Log Analytics)]
-  sbx -.->|port 4748, internal environment only| app
+  sbx -.->|HTTPS to the gateway's FQDN, VNet only| gw
 ```
 
 - **The app** `<prefix>-server`: the server image, one replica, single revision mode, ingress on port 4747 (the web app and the API), probes on `GET /api/v1/version`.
+- **The gateway app** `<prefix>-gateway`, only for runs on the sandbox group (an internal environment and the group): the same image with `ETHER_ROLES=gateway`, its own node key, ingress on port 4748 for the VNet only, and a private DNS zone for the environment's domain. See [Two apps: the web app and the gateway](#two-apps-the-web-app-and-the-gateway).
 - **A user-assigned managed identity** `<prefix>-node`, with Storage Blob Data Contributor on the blob container only and Key Vault Secrets User on the vault only.
 - **A storage account** with shared keys off, no public blobs, TLS 1.2, and one container (`ether`) for the bucket and the referee.
 - **A Key Vault** with RBAC (no access policies), soft delete and purge protection.
 - **A Log Analytics workspace** for the container's stdout and stderr.
 - **A VNet** with the environment's subnet (delegated to `Microsoft.App/environments`), and a second subnet only when the optional sandbox group is on.
 
-The template makes no DNS, no certificate, no private endpoints and no access proxy.
+The template makes no public DNS, no certificate, no private endpoints and no access proxy. The only DNS it makes is the private zone of the environment's domain, with the gateway app.
 
 ## Before you start
 
@@ -68,7 +71,7 @@ Then the checks that need a deployment (the [remote runner design](https://githu
 - [x] The node's managed identity reads its key from Key Vault (the node's log says `container: node key from Key Vault`). [verified]
 - [x] The node reads and writes the blob container with its managed identity (its spaces open and it leads them). [verified]
 - [ ] The app reaches the Git host and the model providers outbound from the VNet (no route or firewall in the way).
-- [x] Only with the sandbox listener: in an internal environment, a sandbox in the sandbox subnet reaches the listener's port at the environment's internal load balancer. [verified 2026-12-21] (Below: why an external environment cannot do it.) In an internal environment the web app, and so the claim page, is reachable only from the VNet: claim the node from a machine in the VNet or through a tunnel.
+- [x] Only for runs: in an internal environment, a sandbox in the sandbox subnet reaches a port at the environment's internal load balancer. [verified 2026-12-21, on the old single-app port 4748] The gateway app's HTTPS ingress by its FQDN is not tried live yet. (Below: why an external environment cannot do it.) In an internal environment the web app, and so the claim page, is reachable only from the VNet: claim the node from a machine in the VNet or through a tunnel.
 
 For the sandbox group (the driver and runs on the group are built; see [Runs on the sandbox group](#runs-on-the-sandbox-group)):
 
@@ -113,6 +116,8 @@ ether owner --dir <owner folder> sign --node <node ID> --name server-1
 
 The last command prints a membership (`ethermember1…`). The node key is `<key folder>/node.key`, 32 bytes.
 
+For runs on the sandbox group, make a second node key and membership the same way, for the gateway app (`--name gateway-1`, in another key folder). Two apps are two nodes.
+
 ## 3. Deploy the template
 
 Copy [main.example.bicepparam](../deploy/azure/main.example.bicepparam), set `serverImage` and the other values, then:
@@ -131,14 +136,13 @@ Parameters that matter:
 | `ingressAllowedCidrs` | Source ranges allowed at the ingress; empty means anyone (put an access proxy in front then). |
 | `internalEnvironment` | The environment gets no public address; the web app is reachable only in the VNet. [docs] |
 | `baseUrl` | The public URL when a proxy or a custom domain is in front; else the app's own address. |
-| `sandboxListener` | Off by default. Opens the sandbox listener on a second TCP port; only useful with `internalEnvironment=true` (below). |
 | `vaultAdminPrincipalId` | Optional: your object ID, to get Key Vault Secrets Officer on the vault so you can set the secrets. |
 | `dataPublicNetworkAccess` | `Disabled` needs private endpoints, which the template does not make. |
-| `deploySandboxGroup` | Optional: a sandbox group for runs (below). |
+| `deploySandboxGroup` | Optional: a sandbox group for runs (below). With `internalEnvironment=true` it adds the gateway app too. |
 | `sandboxImage` | The run image for the group: the sandbox image pinned by digest (`ghcr.io/<owner>/ether-sandbox@sha256:<digest>`), or `disk:<id>` of a group disk image. Empty: no runs (`ETHER_SLOTS=0`). |
 | `sandboxSlots` | Runs at once on the group (4), when runs are on. |
 
-The outputs name the app's URL, the vault and the identity's client ID.
+The outputs name the app's URL, the vault and the identity's client ID; with the gateway app, `gatewayName`, `gatewayUrl` and `runnerUrl`.
 
 The first start fails until the secrets are set (the node stops with "key vault: no secret ether-node-key"). The platform restarts it; set the secrets and it starts.
 
@@ -151,6 +155,15 @@ az keyvault secret set --vault-name <vault> --name ether-node-key \
   --encoding base64 --file <key folder>/node.key
 az keyvault secret set --vault-name <vault> --name ether-node-membership \
   --value '<membership from step 2>'
+```
+
+With the gateway app, set its own pair too (the template sets `ETHER_KEYVAULT_NODE_KEY` and `ETHER_KEYVAULT_MEMBERSHIP` on it):
+
+```
+az keyvault secret set --vault-name <vault> --name ether-gateway-node-key \
+  --encoding base64 --file <gateway key folder>/node.key
+az keyvault secret set --vault-name <vault> --name ether-gateway-membership \
+  --value '<the gateway's membership>'
 ```
 
 `--encoding base64` stores the file's bytes in base64, which is what the node reads [docs]. Then delete `<key folder>`: the vault is the only copy of the node key. Restart the revision (or wait for the next restart).
@@ -231,7 +244,7 @@ The app's ingress is public HTTPS by default. Choose one:
 - **An internal environment**: `internalEnvironment=true`; the web app is reachable in the VNet only, and you reach it over a VPN, a peering, or a tunnel connector in the VNet.
 - **An access proxy**: a sign-in proxy (for example Cloudflare Access with a tunnel, or Azure Front Door with your sign-in in front) at your own domain; set `baseUrl` to it and limit the ingress to the proxy. The web app handles an expired proxy session ([v1-progress.md](v1-progress.md#the-web-client-with-no-node-on)).
 
-The template builds none of the proxies.
+The template builds none of the proxies. With runs on the group the environment is internal (the gateway's ingress must be VNet only), so the web app is too. To give people the web app then, front it with a public environment in the same VNet (a second Container Apps environment, external, for the web app only; the template does not make it), or with Azure Front Door and Private Link to the internal environment. A Cloudflare tunnel in the VNet is fine for tests.
 
 ## Container mode
 
@@ -247,7 +260,8 @@ The template builds none of the proxies.
   | `ETHER_NETWORK` | `public` (or `direct`) |
   | `ETHER_HTTP` | `0.0.0.0:4747` |
   | `ETHER_BASE_URL` | none |
-  | `ETHER_GATEWAY_HTTP` | loopback; the template sets `0.0.0.0:4748` with `sandboxListener` |
+  | `ETHER_GATEWAY_HTTP` | loopback; the template sets `0.0.0.0:4748` on the gateway app |
+  | `ETHER_ROLES` | `control,gateway` (both). `control`: the web app and the API, no runs. `gateway`: owns the runs (`/runner`, `/gw`, `/git`), and its web port answers only `/api/v1/version` and the issuer's discovery. The template sets `control` on the web app and `gateway` on the gateway app |
   | `ETHER_SLOTS` | `0`; the template sets `sandboxSlots` when runs are on (below) |
   | `ETHER_KEYVAULT_URL` | none: the node key stays on the container's disk |
   | `ETHER_AZURE_CLIENT_ID` | the system identity |
@@ -261,13 +275,13 @@ The template builds none of the proxies.
   | `ETHER_ENTRA_TENANT` (or `ETHER_ENTRA_ISSUER`, `ETHER_ENTRA_AUTHORITY`), `ETHER_ENTRA_CLIENT_ID`, `ETHER_ENTRA_ADMIN_GROUP`, `ETHER_ENTRA_USERS_GROUP` | none: no Entra sign-in. All four together turn on [Sign-in with Microsoft Entra ID](#sign-in-with-microsoft-entra-id); one without the others stops the start with the reason |
   | `ETHER_ENTRA_CREDENTIAL` | `managed_identity` (the federated credential with `ETHER_AZURE_CLIENT_ID`'s identity); or `key_vault_secret`, with `ETHER_ENTRA_SECRET_NAME` in `ETHER_KEYVAULT_URL` |
   | `ETHER_ENTRA_GRAPH` | `https://graph.microsoft.com` (a national cloud sets its own) |
-  | `ETHER_ACA_NODE_URL` | none: the node's sandbox listener as a sandbox reaches it, `http://<address>:<port>` (an IPv4 address: the egress rule to it is a TCP rule). Runs on the group need it |
+  | `ETHER_ACA_NODE_URL` | none: the gateway's stable name as a sandbox reaches it: `https://<gateway app FQDN>` (port 443 by default; the egress rule is an HTTPS rule for the host), or `http://<IPv4 address>:<port>` (a TCP rule; it cannot sit next to the egress layer's HTTP rules). Runs on the group need it |
   | `ETHER_ACA_EGRESS_GATEWAY` | none: the egress layer's Rewrite rules for the ruled hosts go to this host name of the gateway (`https://<fqdn>`, `http://<fqdn>` or a bare FQDN; no IP address, no port) ([The egress layer on ACA](#the-egress-layer-on-aca)) |
   | `ETHER_ADO_ORG` | none: the Azure DevOps organization URL for a Microsoft Entra connection when the form leaves it empty; the template sets `adoOrgUrl` |
   | `ETHER_AGENT_ID_BLUEPRINT` | none: no team agent acts on Azure DevOps. The Agent ID blueprint's client ID; the template sets `agentIdBlueprint` |
   | `ETHER_ENTRA_TOKEN_KEY_SECRET` | none: no Microsoft account tokens are kept. The token key's secret name in `ETHER_KEYVAULT_URL`; the template sets `entraTokenKeySecretName` |
 
-  With `deploySandboxGroup=true` the template sets the four `ETHER_ACA_*` variables (group ID, endpoint, the node identity's client ID, VNet connection); without it, none. With an internal environment, the sandbox listener and `sandboxImage` as well, it also sets `ETHER_ACA_IMAGE`, `ETHER_ACA_NODE_URL` (the environment's internal load balancer address and port 4748) and `ETHER_SLOTS`. A node with a group but without the image, the address or the VNet connection starts with 0 slots and says which setting is missing. A container signs in to the group with its managed identity only. Another `ETHER_ACA_*` variable without `ETHER_ACA_GROUP`, or a group with neither a region nor an endpoint, stops the start with the reason.
+  With `deploySandboxGroup=true` the template sets the four `ETHER_ACA_*` variables (group ID, endpoint, the node identity's client ID, VNet connection); without it, none. With an internal environment and `sandboxImage` as well, it sets them on the gateway app with `ETHER_ACA_IMAGE`, `ETHER_ACA_NODE_URL` and `ETHER_ACA_EGRESS_GATEWAY` (both the gateway app's FQDN) and `ETHER_SLOTS`. A node with a group but without the image, the address or the VNet connection starts with 0 slots and says which setting is missing. A container signs in to the group with its managed identity only. Another `ETHER_ACA_*` variable without `ETHER_ACA_GROUP`, or a group with neither a region nor an endpoint, stops the start with the reason.
 
   A folder as the referee or the bucket is refused: it would be lost with the container. A storage move from the web app works, but the next start reads `ETHER_REFEREE` again: change the app's setting together with the move.
 - **No self-update.** The image tag is the version. The node never downloads or swaps itself; Settings, Updates shows each node's version and "updated by redeploy", or "<version> is available: redeploy with its image tag", and has no "Update now" for it. To update, deploy the template with the new tag. A rollback is the previous tag.
@@ -287,22 +301,31 @@ The app is in single revision mode with one replica: one copy holds the node key
 
 The two copies never take a lease from each other: a copy that reads its own node ID with another instance waits like any other node. Every write of the store is still conditional on the lease's version and epoch, so a copy that was paused past its lease is fenced. A lease record of an earlier Ether version has no instance ID; it counts as another process, so the first start after the upgrade waits for that lease to run out or be released. Peers on the mesh may reach either copy while both run, as both have one node ID [unverified].
 
+The gateway app follows the same steps. Its runs keep their sandboxes: on SIGTERM each run commits a free lease, the runner gets `moved`, and the new copy adopts the live sandbox at the next epoch (the runner reconnects to the same FQDN with the same token, and replays from the acked sequence in the store). A copy killed with no SIGTERM leaves its run leases until they run out; then the new copy adopts. A sandbox that is gone (a dead machine) restages from the checkpoint ([design/remote-runner.md](design/remote-runner.md), section 14).
+
 Keep `minReplicas` and `maxReplicas` at 1, and never use multiple revision mode: two live revisions would be two copies with one key for as long as both live. More server nodes are more apps, each with its own node key and membership (`ether owner sign` per node).
 
-## The sandbox listener and the sandbox group
+## Two apps: the web app and the gateway
 
-`sandboxListener` is **off** by default and in the example. With it on, the node also listens for sandboxes on `0.0.0.0:4748` (`ETHER_GATEWAY_HTTP`), and the app maps it as an additional TCP port. The listener serves `/gw` (and `/runner`); it must never be public. What we know:
+With `internalEnvironment=true` and `deploySandboxGroup=true` the template makes two apps from the same image ([design/remote-runner.md](design/remote-runner.md), section 14):
 
-- **Exposed port 80 breaks the app.** [verified] The first template mapped the listener as `exposedPort: 80, external: false` next to the HTTP ingress: the new revision was never made ("Failed to provision revision ... Operation expired", twice, no replica, no logs). Without the mapping the revision was healthy at once. The docs say an exposed port may not be 80 or 443 [docs]. The template now exposes the listener on its own port, 4748.
-- **`external: false` cannot reach a sandbox.** [docs] An additional port with `external: false` is reachable only from other apps in the same environment, not from the rest of the VNet. A sandbox in a sandbox group is not an app of the environment, so it cannot reach such a port.
-- **`external: true` in an external environment would be public.** [docs] So the template sets `external` only in an internal environment: `external: internalEnvironment`. In an external environment the port stays environment-only, which is no use to a sandbox; leave `sandboxListener` off there.
-- **The working design: an internal environment.** [verified 2026-12-21] With `internalEnvironment=true` the environment has no public endpoint; `external: true` publishes the web port and the listener port at the environment's internal load balancer, for the VNet only. The sandbox subnet is in that VNet: a sandbox of the group, with its VNet connection, reached `<internal load balancer IP>:4748/runner` and the node answered (401 for an unknown runner token). The node uses the IP (`ETHER_ACA_NODE_URL`): DNS for the environment's domain in the VNet is not in the template. People reach the web app through the access proxy or a tunnel (not built).
-- **The ingress allowlist covers the listener port.** [verified] With `ingressAllowedCidrs` set, a sandbox got 403 "RBAC: access denied" on the web port and a closed connection on 4748. So the template adds the sandbox subnet to the allowlist (`allow-sandboxes`) when the listener can reach the group; the subnet is private to the VNet, and the web app still asks for a sign-in.
-- **The egress to the node is a TCP rule.** [verified] The group's egress rules for HTTP match the host only, and only ports 80 and 443 go through its proxy: with `defaultAction: Deny` and an HTTP rule for the address, port 4748 was refused. With a TCP transport rule to `<address>/32` port 4748 the runner connected, and every other address and port was dropped (https to a public host, other ports of the load balancer). So the driver writes a transport rule for a route on another port; the proxy cannot add a header to that traffic, so the runner token goes in the sandbox's environment (`ETHER_RUNNER_TOKEN`, which the runner removes from the environment of what it starts).
-- **Why not public.** [verified] A sandbox's outbound address is a shared address of the platform, not of the group, so allowing it on the public ingress would open the listener to other tenants' sandboxes; in an external environment the replica's address is an overlay address that the VNet does not route to.
-- Other designs, not chosen: a second app in an internal environment that proxies to the node (one more hop and identity); the listener behind the main HTTPS ingress on a path (the same internal environment is needed, and a path on the web port mixes the two listeners).
+- **The web app** `<prefix>-server`: `ETHER_ROLES=control`. The web app and the API; it runs no runs and has no sandbox listener. It reaches the gateway over the mesh.
+- **The gateway app** `<prefix>-gateway`: `ETHER_ROLES=gateway`. It owns the runs, and serves `/runner`, `/gw` and `/git` on `0.0.0.0:4748` (`ETHER_GATEWAY_HTTP`). Its HTTP ingress targets 4748 on its own FQDN, `<prefix>-gateway.<environment domain>`; in an internal environment that is for the VNet only [docs]. Its IP rules allow only the sandbox subnet. Its web port answers only `/api/v1/version` (the probes) and the issuer's discovery.
+- **A private DNS zone** named for the environment's default domain, with `*` and `@` to the environment's static IP, linked to the VNet ([modules/private-dns.bicep](../deploy/azure/modules/private-dns.bicep)). A sandbox finds the gateway's FQDN by it.
+- **The runner's URL** is `https://<gateway FQDN>` (`ETHER_ACA_NODE_URL`, output `runnerUrl`), and the egress layer's Rewrite rules go to the same name (`ETHER_ACA_EGRESS_GATEWAY`). A sandbox's egress is deny with an HTTPS rule for that host. There is no TCP transport rule, so the HTTP rules of the egress layer work next to it.
 
-`deploySandboxGroup=true` adds [modules/sandbox-group.bicep](../deploy/azure/modules/sandbox-group.bicep): a sandbox group, its VNet connection to the sandbox subnet, and the node identity's SandboxGroup Data Owner role on the group only. The server gets the group as its `aca` setting: `ETHER_ACA_GROUP`, `ETHER_ACA_ENDPOINT` (the group's `managementEndpoint`), `ETHER_ACA_CLIENT_ID` (the node identity) and `ETHER_ACA_VNET_CONNECTION` (`default`). Runs use the group when the environment is internal, the listener is on and `sandboxImage` is set (next section).
+What we know from the earlier single-app layout (a second TCP port, 4748, on the web app):
+
+- **Exposed port 80 breaks the app.** [verified] An additional port mapping with `exposedPort: 80` next to the HTTP ingress: the new revision was never made. The two apps need no additional port.
+- **`external: false` cannot reach a sandbox.** [docs] It is reachable only from other apps in the same environment. A sandbox is not an app of the environment. So the gateway's ingress is `external: true` in an internal environment: the VNet only.
+- **An internal environment works.** [verified 2026-12-21] A sandbox of the group, with its VNet connection, reached `<internal load balancer IP>:4748/runner` and the node answered. The gateway app's HTTPS ingress by name, through the private DNS zone, is not tried live yet.
+- **The ingress allowlist counts.** [verified] With an allowlist, a sandbox's call was refused until the sandbox subnet was on it. The gateway's IP rules allow the sandbox subnet only.
+- **A TCP rule drops the HTTP rules.** [verified] With `defaultAction: Deny` HTTP rules match the host only, on ports 80 and 443. A TCP transport rule to another port works, but then the HTTP rules are dropped. So the runner's route is HTTPS on 443 by name. The runner token stays in the sandbox's environment (`ETHER_RUNNER_TOKEN`, which the runner removes from the environment of what it starts): a Transform on a WebSocket upgrade is not proven.
+- **Why not public.** [verified] A sandbox's outbound address is a shared address of the platform, so allowing it on a public ingress would open the gateway to other tenants' sandboxes.
+
+Without the internal environment the one app has both roles and `ETHER_SLOTS=0` (no runs).
+
+`deploySandboxGroup=true` adds [modules/sandbox-group.bicep](../deploy/azure/modules/sandbox-group.bicep): a sandbox group, its VNet connection to the sandbox subnet, and the node identity's SandboxGroup Data Owner role on the group only. The gateway app gets the group as its `aca` setting: `ETHER_ACA_GROUP`, `ETHER_ACA_ENDPOINT` (the group's `managementEndpoint`), `ETHER_ACA_CLIENT_ID` (the node identity) and `ETHER_ACA_VNET_CONNECTION` (`default`). Runs use the group when the environment is internal and `sandboxImage` is set (next section).
 
 - The resource type is `Microsoft.App/sandboxGroups@2026-07-01` (GA) with its child `vnetConnections`. A subscription's provider list (2026-12-21) shows both types at `2026-07-01` and `2026-02-01-preview`, with Central US among the regions. `Microsoft.ContainerInstance` has no sandbox types there. The preflight shows the API versions and regions of your subscription.
 - Bicep has no types for it yet (warning BCP081), so `bicep build` cannot check its properties.
@@ -312,7 +335,7 @@ Keep `minReplicas` and `maxReplicas` at 1, and never use multiple revision mode:
 
 ### Runs on the sandbox group
 
-Set `internalEnvironment=true`, `sandboxListener=true`, `deploySandboxGroup=true` and `sandboxImage`. Then:
+Set `internalEnvironment=true`, `deploySandboxGroup=true` and `sandboxImage`. Then:
 
 1. **The run image.** [.github/workflows/sandbox-image.yml](../.github/workflows/sandbox-image.yml) builds the sandbox image (Pi, Node, Git, `ether-runner`) in GitHub Actions and pushes it to GHCR as `pi-<version>` and `pi-<version>-<commit>` (on main), and also as `<version>` on a release tag `v<version>`; the job summary names it by digest. The package must be public: the group pulls it with no credential. Put `ghcr.io/<owner>/ether-sandbox@sha256:<digest>` in `sandboxImage`.
 2. **The group's disk image.** A sandbox cannot start from an OCI image, only from a disk image of the group (or a public one, or a snapshot). At its start (the probe) the node looks for the group's disk image named for the run image (`ether-sandbox-<first 12 digits of the digest>`), and makes it from the registry when there is none (`POST /diskimages`, then it waits until it is `Ready`, at most 15 minutes). The service deletes a disk image after 30 days by default; the node makes it again at the next start or create. [verified: a disk image from the GHCR digest was `Ready` at once; a sandbox from it ran in about 7 s; the node made it with its managed identity at start, and the start's sandbox check took 15 s]. To make it by hand instead, and set `sandboxImage` to `disk:<id>`:
@@ -325,7 +348,7 @@ Set `internalEnvironment=true`, `sandboxListener=true`, `deploySandboxGroup=true
      -d '{"name": "ether-sandbox-<digest12>", "source": {"kind": "registry", "imageUrl": "ghcr.io/<owner>/ether-sandbox@sha256:<digest>"}}'
    ```
 
-3. **The node.** The template sets `ETHER_ACA_IMAGE`, `ETHER_ACA_NODE_URL` (the internal load balancer's address, port 4748; also the output `sandboxListenerUrl`) and `ETHER_SLOTS` (`sandboxSlots`). Each run gets a sandbox of the group with the run image, the VNet connection, egress denied except a TCP rule to the node's listener, and `ether-runner` as its command; the runner dials `/runner`, and model and Git calls go over that connection ([architecture.md](architecture.md), section 8).
+3. **The gateway app.** The template sets `ETHER_ACA_IMAGE`, `ETHER_ACA_NODE_URL` (`https://<gateway FQDN>`, also the output `runnerUrl`), `ETHER_ACA_EGRESS_GATEWAY` and `ETHER_SLOTS` (`sandboxSlots`) on it. Each run gets a sandbox of the group with the run image, the VNet connection, egress denied except an HTTPS rule for the gateway's FQDN (and the egress layer's rules), and `ether-runner` as its command; the runner dials `wss://<gateway FQDN>/runner`, and model and Git calls go over that connection ([architecture.md](architecture.md), section 8). The runner token is signed: it names the run, the sandbox and the epoch, so a new copy of the gateway takes the same runner after a restart.
 
 Sources (read on 2026-12-21): the [sandbox quickstart with Bicep](https://sandboxes.azure.com/docs/sandboxes/quickstart/setup-bicep), [Container Apps sandboxes overview](https://learn.microsoft.com/en-us/azure/container-apps/sandboxes-overview).
 
@@ -333,7 +356,7 @@ Sources (read on 2026-12-21): the [sandbox quickstart with Bicep](https://sandbo
 
 A run's sandbox reaches GitHub and Azure DevOps at their real URLs, and the node adds the credential ([architecture.md, 3b](architecture.md#3b-the-egress-layer)). On the group, the platform's egress proxy does the TLS part: there is no Ether CA in the sandbox.
 
-**Off until the gateway is named.** Set `aca.egress_gateway` (`ETHER_ACA_EGRESS_GATEWAY`) to the gateway's host name: in Azure the node is two container apps from the same image, a web app and a gateway app that owns runs, `/runner`, `/gw` and `/git`, and the gateway app's internal FQDN resolves in the sandbox subnet through a private DNS zone. Give `https://<fqdn>` (the app's ingress on 443) or `http://<fqdn>` (80, with insecure connections allowed on the ingress). A Rewrite action names a host and a scheme, not a port, so an IP address and port is refused. A policy with a TCP transport rule (the single-app route to port 4748) drops the HTTP rules under Deny [verified, see the TCP rule above], so set it only once the runner also reaches the gateway app by name (the split removes the IP:port route). Unset, a run's Git goes over the runner connection as before (`/git/<run token>/...`).
+**On with the gateway app.** `aca.egress_gateway` (`ETHER_ACA_EGRESS_GATEWAY`) names the gateway's host name. The template sets it to the gateway app's FQDN, which resolves in the sandbox subnet through the private DNS zone ([Two apps](#two-apps-the-web-app-and-the-gateway)). By hand, give `https://<fqdn>` (the app's ingress on 443) or `http://<fqdn>` (80, with insecure connections allowed on the ingress). A Rewrite action names a host and a scheme, not a port, so an IP address and port is refused. A policy with a TCP transport rule drops the HTTP rules under Deny [verified], so the runner's route is the gateway's FQDN too, not an address and port. Unset, a run's Git goes over the runner connection as before (`/git/<run token>/...`).
 
 The egress policy that the driver writes with the setting on ([sandbox/aca.rs](../crates/ether/src/sandbox/aca.rs) `aca_egress`, checked by `set_egress_and_stage_file_send_what_the_service_reads` in [tests/aca_group.rs](../crates/ether/tests/aca_group.rs)):
 
@@ -409,7 +432,8 @@ On the Git route an Azure DevOps repository is `dev.azure.com/<org>/<project>/<r
 ## What is not built
 
 - **A full run on the ACA sandbox group.** Built and checked up to the runner's connection (above); a run end to end (stage, turns, Git through the route, the PR) on Azure needs a claimed node with a space. The node-kill proof of the design is not done.
-- **The egress layer's rewrite on ACA.** Built and tested against the fake data plane; it needs the gateway app with its internal FQDN (the web/gateway split, built in its own change), which the template does not have yet ([The egress layer on ACA](#the-egress-layer-on-aca)).
+- **The egress layer's rewrite on ACA.** Built and tested against the fake data plane; the template sets it to the gateway app's FQDN, but it is not tried live ([The egress layer on ACA](#the-egress-layer-on-aca)).
+- **The two apps on Azure.** The gateway app, its HTTPS ingress, the private DNS zone and a reattach after a gateway restart are tested in one process with a fake group ([tests/owner.rs](../crates/ether/tests/owner.rs)) and checked with `bicep build`; not deployed.
 - **Private endpoints** for Blob and Key Vault, and a NAT gateway or firewall for outbound traffic.
 - **The access proxy**, DNS and certificates.
 - **Azure DevOps with the node's identity against a real organization.** Tested with a fake identity endpoint and a fake Azure DevOps only.

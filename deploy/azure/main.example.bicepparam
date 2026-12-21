@@ -16,11 +16,11 @@ param ingressAllowedCidrs = [
 param baseUrl = ''
 param spaces = 'default'
 // Runs on the ACA sandbox group need all of: an internal environment (the
-// web app is then reachable in the VNet only), the sandbox listener, the
-// group, and the run image (docs/deploy-azure.md, "The sandbox listener and
-// the sandbox group"). Off here: a public web app and no runs.
+// web app is then reachable in the VNet only), the group, and the run image.
+// Then a second app, the gateway, owns the runs (docs/deploy-azure.md, "Two
+// apps: the web app and the gateway"). Off here: a public web app and no
+// runs.
 param internalEnvironment = false
-param sandboxListener = false
 param deploySandboxGroup = false
 // The run image of the same release: ghcr.io/OWNER/ether-sandbox:0.1.6
 // (each release tag v<version> pushes it), or better pinned by digest, which

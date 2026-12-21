@@ -52,7 +52,14 @@ use crate::types::{ActsAs, Backend, BackendKind, EgressCall, GatewayCall, GitCal
 /// its sandbox needs the caller's address.
 /// `egress` takes the calls that the ACA egress proxy rewrote from a ruled
 /// host (see [`crate::egress_gw::middleware`]).
+///
+/// A node with no gateway role runs no runs: every path is a 404.
 pub fn service(app: Arc<App>, egress: Option<Arc<crate::egress_gw::NodeEgress>>) -> axum::Router {
+    if !app.roles.gateway {
+        return axum::Router::new()
+            .fallback(|| async { StatusCode::NOT_FOUND })
+            .with_state(app);
+    }
     axum::Router::new()
         .route("/gw/{token}/{*rest}", axum::routing::post(handle))
         .route("/runner", axum::routing::get(crate::runner_conn::upgrade))

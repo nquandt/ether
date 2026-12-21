@@ -11,7 +11,7 @@ For how the code works, see [architecture.md](../architecture.md). For setup det
 | [How Ether is put together](how-ether-is-put-together.md) | Nodes, spaces, the store, and who acts, in plain words | written |
 | Who Ether is for | One person on one computer, a household, a small team, a company | to write |
 | Install | Install Ether in the user scope or the system scope, on Windows, macOS or Linux | to write |
-| Run Ether in the cloud | One server node on Azure Container Apps, its key in Key Vault, updates by redeploy (today: [deploy-azure.md](../deploy-azure.md)) | to write |
+| Run Ether in the cloud | Azure Container Apps: a web app (control) and a gateway app that runs the agents, keys in Key Vault, updates by redeploy (today: [deploy-azure.md](../deploy-azure.md)) | to write |
 | First run | Claim Ether (a personal install), or sign in with Microsoft Entra ID (a company's deployment: no claim, the Entra groups say who is an owner or a member; today: [deploy-azure.md](../deploy-azure.md#sign-in-with-microsoft-entra-id)); add a model, connect GitHub or Azure DevOps (a token, a GitHub App, or on Azure the server's managed identity), start the first thread | to write |
 | Sign in on a new device | Approve from a signed-in device, enter a code, sign in with the deployment's provider (with Microsoft Entra ID, no code: your groups decide), your devices | to write |
 | Projects | Make a project, add members, choose who it acts as, archive it | to write |
@@ -24,7 +24,7 @@ For how the code works, see [architecture.md](../architecture.md). For setup det
 | Schedules and triggers | Runs on a timer or on new issues and PRs; what happens when Ether was off | to write |
 | Search and history | Search across your space and your projects; archived projects | to write |
 | Models | Shared models, your own model login, which runs may use which | to write |
-| Nodes | Add a second computer, sandbox slots, what happens when a node stops | to write |
+| Nodes | Add a second computer, sandbox slots, control and gateway roles, what happens when a node stops | to write |
 | Storage | Where your data lives; move it to cloud storage; Entra with no secret | to write |
 | Reach your Ether | Localhost, LAN, Tailscale, a tunnel with an access proxy | to write |
 | Updates | Update policy, check now, roll back | to write |

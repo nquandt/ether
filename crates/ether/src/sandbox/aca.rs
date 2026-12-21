@@ -143,15 +143,18 @@ pub struct AcaRuns {
     /// Where the platform's egress proxy rewrites the ruled hosts' calls
     /// ([`AcaConfig::egress_gateway`]); none: no rewrite.
     pub egress_gateway: Option<Route>,
+    /// HTTPS: the gateway app's ingress on its FQDN (design, section 14).
+    pub tls: bool,
 }
 
 impl AcaRuns {
     /// The runner's URL of the node.
     pub fn runner_url(&self) -> String {
-        if self.host.contains(':') {
-            format!("ws://[{}]:{}/runner", self.host, self.port)
-        } else {
-            format!("ws://{}:{}/runner", self.host, self.port)
+        let scheme = if self.tls { "wss" } else { "ws" };
+        match (self.host.contains(':'), self.tls && self.port == 443) {
+            (_, true) => format!("{scheme}://{}/runner", self.host),
+            (true, false) => format!("{scheme}://[{}]:{}/runner", self.host, self.port),
+            (false, false) => format!("{scheme}://{}:{}/runner", self.host, self.port),
         }
     }
 }
@@ -197,12 +200,12 @@ impl AcaConfig {
         )?;
         check_image(&image).map_err(|e| e.to_string())?;
         let url = set(&self.node_url).ok_or(
-            "the ACA group has no address of the node for its sandboxes (aca.node_url, ETHER_ACA_NODE_URL: http://<address>:<port> of the sandbox listener, as a sandbox in the group's VNet reaches it)",
+            "the ACA group has no address of the node for its sandboxes (aca.node_url, ETHER_ACA_NODE_URL: https://<gateway app FQDN>, or http://<address>:<port> of the sandbox listener, as a sandbox in the group's VNet reaches it)",
         )?;
         if set(&self.vnet_connection).is_none() {
             return Err("the ACA group has no VNet connection (aca.vnet_connection, ETHER_ACA_VNET_CONNECTION): a sandbox reaches the node's private listener only through it".into());
         }
-        let (host, port) = node_address(&url)?;
+        let (host, port, tls) = node_address(&url)?;
         let egress_gateway = set(&self.egress_gateway)
             .map(|g| gateway_host(&g))
             .transpose()?;
@@ -211,6 +214,7 @@ impl AcaConfig {
             host,
             port,
             egress_gateway,
+            tls,
         })
     }
 
@@ -1009,29 +1013,43 @@ fn disk_state(d: &m::DiskImage) -> DiskState {
 
 /// The host and port of the node's address for sandboxes,
 /// `http://<host>:<port>` (no path).
-pub fn node_address(url: &str) -> Result<(String, u16), String> {
-    let bad =
-        || format!("the node's address for sandboxes is http://<address>:<port>, not {url:?}");
-    let rest = url.trim().strip_prefix("http://").ok_or_else(bad)?;
+pub fn node_address(url: &str) -> Result<(String, u16, bool), String> {
+    let bad = || {
+        format!(
+            "the node's address for sandboxes is https://<host>[:<port>] or http://<address>:<port>, not {url:?}"
+        )
+    };
+    let url = url.trim();
+    let (rest, tls) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(r), _) => (r, true),
+        (None, Some(r)) => (r, false),
+        _ => return Err(bad()),
+    };
     let rest = rest.strip_suffix('/').unwrap_or(rest);
     if rest.contains(['/', '?', '#', '@']) {
         return Err(bad());
     }
     let (host, port) = match rest.strip_prefix('[') {
-        Some(v6) => {
-            let (h, p) = v6.split_once("]:").ok_or_else(bad)?;
-            (h.to_string(), p)
-        }
-        None => {
-            let (h, p) = rest.rsplit_once(':').ok_or_else(bad)?;
-            (h.to_string(), p)
-        }
+        Some(v6) => match v6.split_once("]:") {
+            Some((h, p)) => (h.to_string(), Some(p)),
+            None if tls => (v6.strip_suffix(']').ok_or_else(bad)?.to_string(), None),
+            None => return Err(bad()),
+        },
+        None => match rest.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p)),
+            None if tls => (rest.to_string(), None),
+            None => return Err(bad()),
+        },
     };
-    let port: u16 = port.parse().map_err(|_| bad())?;
+    // HTTPS needs no port: 443.
+    let port: u16 = match port {
+        Some(p) => p.parse().map_err(|_| bad())?,
+        None => 443,
+    };
     if host.is_empty() || port == 0 {
         return Err(bad());
     }
-    Ok((host.to_ascii_lowercase(), port))
+    Ok((host.to_ascii_lowercase(), port, tls))
 }
 
 /// The egress gateway's host name (FQDN) for the ACA Rewrite rules:
@@ -1335,22 +1353,33 @@ mod tests {
     }
 
     #[test]
-    fn the_node_address_is_http_with_a_port() {
+    fn the_node_address_is_https_or_http_with_a_port() {
         assert_eq!(
             node_address("http://10.0.0.9:4748").unwrap(),
-            ("10.0.0.9".to_string(), 4748)
+            ("10.0.0.9".to_string(), 4748, false)
         );
         assert_eq!(
             node_address("http://Node.Internal:80/").unwrap(),
-            ("node.internal".to_string(), 80)
+            ("node.internal".to_string(), 80, false)
         );
         assert_eq!(
             node_address("http://[fd00::9]:4748").unwrap(),
-            ("fd00::9".to_string(), 4748)
+            ("fd00::9".to_string(), 4748, false)
+        );
+        // The gateway app's FQDN over HTTPS: 443 by default.
+        assert_eq!(
+            node_address("https://ether-gateway.example.internal").unwrap(),
+            ("ether-gateway.example.internal".to_string(), 443, true)
+        );
+        assert_eq!(
+            node_address("https://10.0.0.9:4748").unwrap(),
+            ("10.0.0.9".to_string(), 4748, true)
         );
         for bad in [
             "10.0.0.9:4748",
-            "https://10.0.0.9:4748",
+            "ftp://10.0.0.9:4748",
+            "https://",
+            "https://gw.example/runner",
             "http://10.0.0.9",
             "http://10.0.0.9:0",
             "http://10.0.0.9:4748/runner",
@@ -1407,6 +1436,13 @@ mod tests {
         c.vnet_connection = Some("default".into());
         let r = c.runs().unwrap();
         assert_eq!(r.runner_url(), "ws://10.0.0.9:4748/runner");
+        c.node_url = Some("https://ether-gateway.example.internal".into());
+        let r = c.runs().unwrap();
+        assert!(r.tls);
+        assert_eq!(
+            r.runner_url(),
+            "wss://ether-gateway.example.internal/runner"
+        );
         // The setting reads from config.json with the new fields left out.
         let old: AcaConfig =
             serde_json::from_value(json!({"group": c.group, "region": "centralus"})).unwrap();
