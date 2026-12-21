@@ -861,8 +861,16 @@ impl Inner {
             loop {
                 tokio::select! {
                     _ = timer.tick() => {
+                        let was = elector.role();
                         match elector.tick().await {
-                            Ok(role) => spaces.set_role(&space, role).await,
+                            Ok(role) => {
+                                if let (Role::Leader { epoch }, Role::Follower { .. }, Some(why)) =
+                                    (&role, &was, elector.took())
+                                {
+                                    println!("space {space}: lease taken, epoch {epoch}: {why}");
+                                }
+                                spaces.set_role(&space, role).await
+                            }
                             Err(e) => eprintln!("{space}: referee error: {e}"),
                         }
                         if let (Some(to), false) = (elector.moved_to(), told) {

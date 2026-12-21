@@ -273,8 +273,14 @@ impl Spaces {
                 };
                 if !same {
                     let path = self.local_path(space);
+                    let start = Instant::now();
                     match Store::open(self.bucket(), space, *epoch, &path).await {
                         Ok(store) => {
+                            println!(
+                                "space {space}: opened in {} ms ({})",
+                                start.elapsed().as_millis(),
+                                describe_restore(store.restored())
+                            );
                             self.led.lock().expect("lock").insert(
                                 space.to_string(),
                                 Arc::new(tokio::sync::Mutex::new(store)),
@@ -800,6 +806,15 @@ pub(crate) async fn shipper<F, Fut>(
         last = Some(Instant::now());
         ship(snapshot).await;
     }
+}
+
+/// What an open restored, for the log.
+fn describe_restore(r: &ether_store::Restored) -> String {
+    let snap = match r.snapshot_bytes {
+        Some(b) => format!("snapshot {} kB", b.div_ceil(1024)),
+        None => "no snapshot".into(),
+    };
+    format!("{snap}, {} segments, {} commands", r.segments, r.commands)
 }
 
 /// The log line for a new role of `space`, or none if nothing changed: the

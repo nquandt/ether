@@ -49,6 +49,30 @@ pub enum Role {
     Leader { epoch: u64 },
 }
 
+/// Why this node took the lease, at its last takeover (for the log).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Took {
+    /// There was no record yet.
+    First,
+    /// The leader gave the lease up.
+    Released,
+    /// The record named this node: an earlier process of it.
+    Mine,
+    /// The record did not change for this long on this node's clock.
+    Expired(Duration),
+}
+
+impl std::fmt::Display for Took {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Took::First => write!(f, "the first lease"),
+            Took::Released => write!(f, "the leader released it"),
+            Took::Mine => write!(f, "an earlier process of this node held it"),
+            Took::Expired(d) => write!(f, "no renewal seen for {:.1} s", d.as_secs_f64()),
+        }
+    }
+}
+
 enum State {
     Follower {
         /// The last record version seen, and when this node first saw it.
@@ -78,6 +102,8 @@ pub struct Elector<S, C> {
     state: State,
     /// The last record said the store moved there.
     moved: Option<String>,
+    /// Why this node took the lease the last time.
+    took: Option<Took>,
 }
 
 impl<S: ObjectStore, C: Clock> Elector<S, C> {
@@ -93,7 +119,13 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
                 leader: None,
             },
             moved: None,
+            took: None,
         }
+    }
+
+    /// Why this node took the lease, at its last takeover.
+    pub fn took(&self) -> Option<&Took> {
+        self.took.as_ref()
     }
 
     /// Where the store moved, if the lease record says it moved. The node
@@ -208,7 +240,7 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
                 released: false,
                 moved: None,
             };
-            return self.take(first, Cond::IfAbsent, now).await;
+            return self.take(first, Cond::IfAbsent, now, Took::First).await;
         };
         let record: LeaseRecord = decode(&raw)?;
         if let Some(to) = record.moved {
@@ -224,11 +256,21 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
             Some((v, at)) if *v == version => *at,
             _ => now,
         };
-        let expired = now.saturating_sub(since) >= self.cfg.ttl + self.cfg.grace;
+        let still = now.saturating_sub(since);
+        let expired = still >= self.cfg.ttl + self.cfg.grace;
         // A record with this node's own ID is from an earlier process of this
         // node, which stopped without a release: a node runs one process.
         let mine = record.holder == self.me;
-        if record.released || expired || mine {
+        let why = if record.released {
+            Some(Took::Released)
+        } else if mine {
+            Some(Took::Mine)
+        } else if expired {
+            Some(Took::Expired(still))
+        } else {
+            None
+        };
+        if let Some(why) = why {
             let next = LeaseRecord {
                 holder: self.me.clone(),
                 epoch: record.epoch + 1,
@@ -236,7 +278,7 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
                 released: false,
                 moved: None,
             };
-            return self.take(next, Cond::IfMatch(version), now).await;
+            return self.take(next, Cond::IfMatch(version), now, why).await;
         }
         self.state = State::Follower {
             seen: Some((version, since)),
@@ -250,9 +292,11 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
         record: LeaseRecord,
         cond: Cond,
         now: Duration,
+        why: Took,
     ) -> Result<(), StoreError> {
         match self.store.put(&self.key, &encode(&record), cond).await {
             Ok(version) => {
+                self.took = Some(why);
                 self.state = State::Leader {
                     record,
                     version,

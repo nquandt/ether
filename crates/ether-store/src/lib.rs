@@ -102,6 +102,17 @@ struct Entry {
     req: Option<String>,
 }
 
+/// What an open restored from the bucket (for the log).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Restored {
+    /// The size of the snapshot, if there was one.
+    pub snapshot_bytes: Option<usize>,
+    /// The segments replayed after the snapshot.
+    pub segments: usize,
+    /// The commands in those segments.
+    pub commands: u64,
+}
+
 /// What a ship or a snapshot did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shipped {
@@ -120,6 +131,7 @@ pub struct SpaceStore<M: Machine, S: ObjectStore + Clone> {
     pending: Vec<Entry>,
     fenced: Option<(u64, u64)>,
     req_keep: u64,
+    restored: Restored,
     _m: PhantomData<M>,
 }
 
@@ -170,11 +182,13 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
+        let mut restored = Restored::default();
         if let Some(snap) = &manifest.snapshot {
             let (data, _) = bucket
                 .get(&snap.key)
                 .await?
                 .ok_or_else(|| Error::Bucket(format!("missing snapshot {}", snap.key)))?;
+            restored.snapshot_bytes = Some(data.len());
             fs::write(path, data)?;
         }
         let mut conn = Connection::open(path)?;
@@ -193,6 +207,8 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
                 .await?
                 .ok_or_else(|| Error::Bucket(format!("missing segment {key}")))?;
             let entries: Vec<Entry> = serde_json::from_slice(&data)?;
+            restored.segments += 1;
+            restored.commands += entries.len() as u64;
             for e in entries {
                 if e.seq != seq + 1 {
                     return Err(Error::Bucket(format!(
@@ -230,8 +246,14 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
             pending: Vec::new(),
             fenced: None,
             req_keep,
+            restored,
             _m: PhantomData,
         })
+    }
+
+    /// What the open restored from the bucket.
+    pub fn restored(&self) -> &Restored {
+        &self.restored
     }
 
     pub fn epoch(&self) -> u64 {
