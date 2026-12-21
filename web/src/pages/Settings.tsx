@@ -250,6 +250,8 @@ function SpaceNodesPart() {
   const add = useAct((node: string) => call(api.PUT('/me/space-nodes/{node}', { params: { path: { node } } })));
   const remove = useAct((node: string) => call(api.DELETE('/me/space-nodes/{node}', { params: { path: { node } } })));
   const rows = spaceNodeRows(nodes.data?.nodes ?? [], me.person.space, me.person.space_nodes);
+  // With Entra sign-in the company's servers hold everyone's space: nothing to choose.
+  if (useOidc().data?.fixed !== false) return null;
   return (
     <Part title="Nodes that hold my personal space">
       <QueryState q={nodes} what="the nodes" />
@@ -281,6 +283,7 @@ function SpaceNodesPart() {
  */
 function DevicesPart() {
   const devices = useDevices();
+  const entra = useOidc().data?.fixed;
   const pairings = usePairings();
   const confirm = useConfirm<'others'>();
   const others = useAct(() => call(api.POST('/me/devices/sign-out-others')));
@@ -319,7 +322,7 @@ function DevicesPart() {
           <DeviceRow key={d.id} d={d} open={open === d.id} onToggle={() => setOpen(open === d.id ? null : d.id)} />
         ))}
       </div>
-      <EmptyLine>To sign in on a new device, open Ether there: this device gets a prompt to approve it. A device that is not used for 30 days is signed out.</EmptyLine>
+      <EmptyLine>To sign in on a new device, open Ether there{entra ? ' and sign in with Microsoft' : ': this device gets a prompt to approve it'}. A device that is not used for 30 days is signed out.</EmptyLine>
     </Part>
   );
 }

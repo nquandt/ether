@@ -213,6 +213,7 @@ As on any node ([v1-progress.md](v1-progress.md#sign-in-on-a-new-device)):
 For an enterprise deployment (owner decision 2026-12-21, [decisions.md](decisions.md#enterprise-sign-in-with-microsoft-entra-id-2026-12-21)). Two Entra groups say who gets in; Ether has no claim code and no invites:
 
 - A member of the **admin group** is an Ether owner.
+- **The servers hold each person's own space.** Nobody chooses a node for it, and nobody approves a new device: Microsoft signs each device in.
 - **The deployment is for a team**: new projects act as an agent, and the first owner is not asked who Ether is for. An owner can change it in Settings, This Ether.
 - A member of the **users group** is a member. The person is made at their first sign-in, with the name and email from the token; nobody invites them.
 - Anyone else is refused: "your Microsoft Entra account is in neither of this Ether's groups".

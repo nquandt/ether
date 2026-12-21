@@ -776,6 +776,18 @@ async fn entra_groups_make_owners_and_members_and_claims_are_off() {
     assert_eq!(me["person"]["owner"], false);
     assert_eq!(me["person"]["name"], "Ben");
     let ben_id = me["person"]["id"].clone();
+    // The company's servers hold his personal space: his own thread starts,
+    // and there is no node to choose.
+    let (s, v) = ben
+        .api("POST", "/threads", Some(json!({ "text": "hello" })))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["thread"]["space"], me["person"]["space"], "{v}");
+    let here = node.app().node_id.clone();
+    let (s, v) = ben
+        .api("PUT", &format!("/me/space-nodes/{here}"), None)
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     // The same account again: the same person.
     let mut ben2 = Browser::new(&base);
     ben2.oidc("").await.unwrap();
