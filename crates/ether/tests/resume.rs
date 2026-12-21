@@ -267,6 +267,19 @@ async fn resume_on_another_node(stop: StopKind) {
 
     // 2. Node B joins the deployment, then node A stops.
     let b = w.start("node-b").await;
+    // Ana opts B in to hold her personal space, so that B follows it. She
+    // asks through B: B always knows itself, and A knows B once B calls.
+    let b_id = b.app().node_id.clone();
+    let mut via_b = Client {
+        http: reqwest::Client::new(),
+        base: format!("http://{}", b.http()),
+        cookie: c.cookie.clone(),
+    };
+    let (s, v) = via_b
+        .send("PUT", &format!("/me/space-nodes/{b_id}"), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    b.sync_people().await.unwrap();
     match stop {
         StopKind::Clean => a.stop().await,
         StopKind::Hard => {
