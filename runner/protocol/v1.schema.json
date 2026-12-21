@@ -13,6 +13,7 @@
         { "$ref": "#/$defs/message" },
         { "$ref": "#/$defs/tool_start" },
         { "$ref": "#/$defs/tool_end" },
+        { "$ref": "#/$defs/setup" },
         { "$ref": "#/$defs/settled" },
         { "$ref": "#/$defs/error" },
         { "$ref": "#/$defs/parked" },
@@ -147,6 +148,19 @@
         "args": {},
         "result": { "type": "string" },
         "is_error": { "type": "boolean" }
+      }
+    },
+    "setup": {
+      "description": "A step of the runner's own setup, before the first turn: the install of the tools that the repository declares. `running` is what it does now; `done` and `failed` end it, with the time in the title. A failure does not end the run. A node that does not know this type answers `unknown` and the run goes on.",
+      "type": "object",
+      "required": ["type", "seq", "state", "title", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "setup" },
+        "seq": { "$ref": "#/$defs/seq" },
+        "state": { "enum": ["running", "done", "failed"] },
+        "title": { "type": "string" },
+        "detail": { "type": ["string", "null"] }
       }
     },
     "settled": {

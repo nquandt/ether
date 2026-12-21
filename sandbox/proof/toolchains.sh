@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Builds and runs a small project with one public package in Rust, Go, .NET
+# and Node, each with the tools that the runner's setup step installs from the
+# project's own version file. Runs in a container of the sandbox image; with
+# ETHER_EGRESS_PROXY and ETHER_EGRESS_CA it goes through Ether's egress
+# gateway (see the sandbox image workflow). Exits with 1 if one fails.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+node=${ETHER_PROOF_NODE:-/usr/local/bin/node}
+root=$(mktemp -d)
+trap 'chmod -R u+w "$root"; rm -rf "$root"' EXIT
+
+# project <name> <expected output> <command>: the files are in $root/<name>.
+project() {
+  echo "== $1"
+  local out
+  out=$(PATH="${ETHER_PROOF_MISE:+$(dirname "$ETHER_PROOF_MISE"):}$PATH" "$node" "$here/step.ts" "$root/$1" "$3" 2>&1) || { echo "$out"; echo "$1: failed"; exit 1; }
+  echo "$out"
+  case "$out" in *"$2"*) ;; *) echo "$1: no \"$2\" in the output"; exit 1 ;; esac
+}
+
+mkdir -p "$root"/{rust/src,go,dotnet,node,agent,plain,blocked}
+
+cat > "$root/rust/rust-toolchain.toml" <<'X'
+[toolchain]
+channel = "1.90.0"
+components = ["clippy", "rustfmt"]
+profile = "minimal"
+X
+cat > "$root/rust/Cargo.toml" <<'X'
+[package]
+name = "hello"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+itoa = "1"
+X
+echo 'fn main() { println!("hello from rust {}", itoa::Buffer::new().format(42)); }' > "$root/rust/src/main.rs"
+
+printf 'module example.com/hello\n\ngo 1.24.5\n\nrequire rsc.io/quote v1.5.2\n' > "$root/go/go.mod"
+cat > "$root/go/main.go" <<'X'
+package main
+
+import (
+	"fmt"
+
+	"rsc.io/quote"
+)
+
+func main() { fmt.Println("hello from go:", quote.Go()) }
+X
+
+echo '{"sdk":{"version":"9.0.100","rollForward":"latestFeature"}}' > "$root/dotnet/global.json"
+cat > "$root/dotnet/hello.csproj" <<'X'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net9.0</TargetFramework></PropertyGroup>
+  <ItemGroup><PackageReference Include="Newtonsoft.Json" Version="13.0.3" /></ItemGroup>
+</Project>
+X
+echo 'System.Console.WriteLine("hello from dotnet " + Newtonsoft.Json.JsonConvert.SerializeObject(new[] { 1 }));' > "$root/dotnet/Program.cs"
+
+echo '20.18.1' > "$root/node/.nvmrc"
+echo '{"name":"hello","version":"1.0.0","type":"module","dependencies":{"is-odd":"3.0.1"}}' > "$root/node/package.json"
+echo 'import odd from "is-odd"; console.log("hello from node", process.version, odd(3));' > "$root/node/main.js"
+
+project rust 'hello from rust 42' 'cargo run -q && cargo clippy -q && cargo fmt --version'
+# Then a newer Go than the installed one: `go` fetches it from the module proxy.
+project go 'hello from go' 'go mod tidy && go run . && GOTOOLCHAIN=go1.24.6 go version'
+project dotnet 'hello from dotnet [1]' 'export DOTNET_CLI_TELEMETRY_OPTOUT=1; dotnet run'
+# The install of Node must not change the Node of the runner and of Pi.
+project node 'hello from node v20.18.1 true' 'npm install --no-fund && node main.js'
+
+# What the agent installs itself, with nothing declared: each program must be
+# on PATH for the next command, and the repository must not change.
+project agent 'repository unchanged' '
+  set -e; git init -q .
+  quiet() { "$@" > ../log 2>&1 || { cat ../log; exit 1; }; }
+  quiet mise use -g node@20.18.1 go@1.24.5 rust@1.90.0 dotnet@9.0.100
+  node --version; go version; dotnet --version
+  npm install -g --silent cowsay@1.6.0; cowsay npm | head -2
+  cargo install -q --locked hexyl@0.16.0; hexyl --version
+  go install golang.org/x/example/hello@latest; hello
+  quiet dotnet tool install -g dotnetsay --version 2.1.7; command -v dotnetsay
+  test -z "$(git status --porcelain)" && echo "repository unchanged"'
+
+# No version file: no step, and the image's own Node and Python.
+project plain '[nothing to install]' 'command -v node python3'
+
+if [ -n "${ETHER_EGRESS_PROXY:-}" ]; then
+  # The hosts of pip, and a write to a feed.
+  project plain 'write: 405' 'curl -fsS -o /dev/null https://pypi.org/simple/six/ &&
+    curl -fsSI -o /dev/null https://files.pythonhosted.org/packages/source/s/six/six-1.16.0.tar.gz &&
+    curl -sS -o /dev/null -w "write: %{http_code}\n" -X PUT -d x https://registry.npmjs.org/x'
+  # A tool from GitHub releases is not in a preset: the step says so.
+  echo "== blocked"
+  echo 'ripgrep 14.1.1' > "$root/blocked/.tool-versions"
+  if out=$("$node" "$here/step.ts" "$root/blocked" true 2>&1); then
+    echo "$out"
+    echo "blocked: the install passed"
+    exit 1
+  fi
+  echo "$out"
+  case "$out" in *"Blocked: "*github.com*) ;; *) echo "blocked: the host is not named"; exit 1 ;; esac
+fi
+
+if [ -x /opt/ether-runner/bin/mise ]; then
+  # In the image, where this is root: Python and system packages.
+  project agent 'apt: hello from apt' 'set -e; id -un; pip install -q cowsay==6.1; cowsay -t pip | head -3
+    apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq hello; hello -g "apt: hello from apt"'
+fi
+echo "all passed"

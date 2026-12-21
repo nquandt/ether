@@ -86,6 +86,9 @@ param sandboxImage string = ''
 @description('Runs at a time on the sandbox group (the node\'s slots).')
 param sandboxSlots int = 4
 
+@description('The public package hosts that run sandboxes may read (GET and HEAD) through the egress gateway, so that runs can install toolchains and packages: presets (npm, nuget, crates, rust, go, dotnet, pypi, node, apt) and host names, comma-separated. Empty: none. A read can carry data out in its URL: remove what you do not need (docs/deploy-azure.md, "Package feeds").')
+param egressFeeds string = 'npm,nuget,crates,rust,go,dotnet,pypi,node,apt'
+
 @description('OPTIONAL: the Azure DevOps organization URL, https://dev.azure.com/<org>. A project run acts as its team agent\'s Agent ID agent user, a personal run as the person (their own Microsoft account); the deployment\'s identity is never an Azure DevOps identity. An owner connects it in Settings, Git, Azure DevOps, Microsoft Entra. It needs Entra sign-in (entraClientId) and, for team agents, agentIdBlueprint; the agent users need access in the organization first: deploy/azure/ado-grant.sh.')
 param adoOrgUrl string = ''
 
@@ -372,6 +375,7 @@ var acaRunEnv = acaRuns ? [
   { name: 'ETHER_ACA_IMAGE', value: sandboxImage }
   { name: 'ETHER_ACA_NODE_URL', value: 'https://${gatewayFqdn}' }
   { name: 'ETHER_ACA_EGRESS_GATEWAY', value: gatewayFqdn }
+  { name: 'ETHER_EGRESS_FEEDS', value: empty(egressFeeds) ? 'none' : egressFeeds }
 ] : []
 // The node setting `aca`: the sandbox group, its data-plane endpoint, the
 // node identity that has the data-plane role on it, and its VNet connection.

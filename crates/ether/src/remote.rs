@@ -738,6 +738,12 @@ impl Remote {
             } => json!({"type": "tool_execution_end", "toolCallId": id, "toolName": name,
                 "args": if args.is_null() { Value::Null } else { args },
                 "result": {"content": [{"type": "text", "text": result}]}, "isError": is_error}),
+            Up::Setup {
+                state,
+                title,
+                detail,
+                ..
+            } => json!({"type": "runner_setup", "state": state, "title": title, "detail": detail}),
             Up::Settled { aborted, .. } => json!({"type": "agent_settled", "aborted": aborted}),
             Up::Error { reason, .. } => {
                 self.error = Some(reason);

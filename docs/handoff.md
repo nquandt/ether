@@ -107,6 +107,7 @@ Copy `main.example.bicepparam` and set:
 | `deploySandboxGroup` | `true` |
 | `sandboxImage` | `ghcr.io/<owner>/ether-sandbox@sha256:<digest>` |
 | `sandboxSlots` | Runs at once (default 4) |
+| `egressFeeds` | The public package hosts that runs may read. All presets by default; cut it to what your projects use, `''` for none. Reads can carry data out in their URL ([deploy-azure.md, "Package feeds"](deploy-azure.md#package-feeds)) |
 | `ingressAllowedCidrs` | Your VNet or VPN ranges, for the web app. The gateway app's ingress allows the sandbox subnet only |
 | `vaultAdminPrincipalId` | The object ID of the person or group that sets the node secrets |
 | `tags` | Tags for every resource, for cost and cleanup |
@@ -244,6 +245,7 @@ Status:
 | Egress deny except the node's listener (TCP rule) | verified live | PR #88 (a public host was refused); PR #85 (public-side egress check) |
 | Egress layer, local: real Git URLs through the egress proxy, TLS ended with the deployment CA for ruled hosts only, the credential added at the node, push rules before the host, Host and SNI checks, other hosts undecrypted, one audit record per connection | verified in CI | `crates/ether/tests/egress.rs` |
 | Egress layer, ACA: a Rewrite rule per ruled host to the gateway's host name (FQDN), full inspection; the node adds the credential to a rewritten call | verified in CI (fake data plane); policy and Rewrite verified live with a test sandbox | `set_egress_and_stage_file_send_what_the_service_reads` (`tests/aca_group.rs`), `a_call_that_the_aca_egress_proxy_rewrote_gets_the_credential_at_the_node`; off until `ETHER_ACA_EGRESS_GATEWAY` is set ([deploy-azure.md](deploy-azure.md#the-egress-layer-on-aca)) |
+| Project toolchains: the runner installs the declared Rust, Go, .NET or Node and a project builds with public packages, through the egress gateway and the feed presets | verified in CI (a container of the sandbox image); not on Azure | `sandbox/proof/toolchains.sh` in [sandbox-image.yml](../.github/workflows/sandbox-image.yml); `runner/test/tools.test.ts` |
 | Sandbox cannot reach Blob, the identity endpoint or other VNet addresses | built, not verified | [design/remote-runner.md](design/remote-runner.md#work-team-hand-off), "Isolation checks" |
 | Run image as a group disk image, made by the node's identity | verified live | PR #88 (deployed node made it at start; sandbox from it ran in about 7 s) |
 | Runner connects to `/runner` | verified live (unknown token only); verified in CI | PR #88 (401 for an unknown token through the VNet); PR #78, `tests/runner.rs` |
@@ -283,6 +285,7 @@ From [deploy-azure.md, "What is not built"](deploy-azure.md#what-is-not-built), 
 - **The keepalive is not proven live.** The ACA service suspends an idle sandbox. Outbound traffic does not reset the idle timer; an exec does ([research/aca-sandboxes.md](research/aca-sandboxes.md)). Since PR #92 each create sets the auto-suspend (300 s unless `aca.auto_suspend_secs`), and the run calls `keepalive` every third of it until park or stop. This is tested on the fake group only. If a long turn still fails with "the runner's sandbox stopped", report it.
 - **The two apps are not deployed yet.** Check live: the sandbox resolves the gateway's FQDN through the private DNS zone; the runner's `wss://<gateway FQDN>/runner` passes the gateway's IP rules and the platform's egress proxy; a new revision of the gateway app hands its runs to the new copy (`moved`, then a reattach at the next epoch).
 - **The egress layer on ACA: what is left to check.** A test sandbox showed that the policy is accepted with `Full` inspection, that a ruled host reaches the gateway app through the Rewrite, that the platform's CA is trusted by `git`, `curl` and Node, and that other hosts are refused. Still to check: a pattern host such as `*.visualstudio.com`; a stale platform CA in a sandbox that lives long or resumes (issue #1749); the policy is sent inline (`egressPolicyId` issue #1865); a private feed's CA needs a `TrustBundle` at create (#1894). Details: [deploy-azure.md](deploy-azure.md#the-egress-layer-on-aca).
+- **Toolchains and package feeds on Azure: check live.** Run a task on a repository with a `rust-toolchain.toml` or a `global.json` and look for "Installed ..." in the thread. Not known: how the platform's proxy streams archives of 200 MB, how long an install takes there, and whether the sandbox's disk has room. Each new sandbox installs again; there is no cache.
 - **Sandbox isolation checks** are not done: Blob, the identity endpoint and other VNet addresses from inside a sandbox.
 - **Docker inside a run** is not built.
 - **Certificate renewal** is not built. Renew by hand: `ether owner sign` again and a new `ether-node-membership` secret.

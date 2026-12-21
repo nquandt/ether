@@ -16,7 +16,12 @@ on:
     paths: ["sandbox/**", "runner/**", ".github/workflows/sandbox-image.yml"]
     tags: ["v*"]
   pull_request:
-    paths: ["sandbox/**", "runner/**", ".github/workflows/sandbox-image.yml"]
+    paths:
+      - "sandbox/**"
+      - "runner/**"
+      - "crates/ether/src/feeds.rs"
+      - "crates/ether/src/egress_gw.rs"
+      - ".github/workflows/sandbox-image.yml"
   workflow_dispatch:
 
 permissions:
@@ -24,6 +29,38 @@ permissions:
   packages: write
 
 jobs:
+  # A container of the image installs Rust, Go, .NET and Node with the
+  # runner's own step and builds a small project in each. All of it goes
+  # through the node's egress gateway with the feed presets, so a preset that
+  # misses a host fails here. It calls the real package hosts; that is why it
+  # is not in the ci workflow.
+  toolchains:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: docker build -t ether-sandbox:proof -f sandbox/Dockerfile .
+      - name: The image size, next to the published image
+        run: |
+          pi=$(sed -n 's/^ARG PI_VERSION=//p' sandbox/Dockerfile)
+          old="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ether-sandbox:pi-$pi"
+          docker pull -q "$old" || echo "no published image to compare with"
+          docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | tee -a "$GITHUB_STEP_SUMMARY"
+          docker history --format '{{.Size}} {{.CreatedBy}}' ether-sandbox:proof
+      - name: Build a project of each kind through the egress gateway
+        env:
+          ETHER_FEEDS_PROOF: >-
+            docker run --rm --network host -e ETHER_EGRESS_PROXY -e ETHER_EGRESS_CA
+            -v ${{ github.workspace }}/sandbox/proof:/proof:ro ether-sandbox:proof bash /proof/toolchains.sh
+        run: >-
+          cargo test --locked -p ether --test it -- --ignored --nocapture
+          --exact egress::a_command_reaches_the_package_hosts_through_the_presets
+
   image:
     runs-on: ubuntu-latest
     steps:

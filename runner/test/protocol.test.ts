@@ -67,6 +67,8 @@ const UP: Up[] = [
   { type: "tool_start", seq: 3, id: "c1", name: "write", args: { path: "x" } },
   { type: "tool_end", seq: 4, id: "c1", name: "write", args: { path: "x" }, result: "ok", is_error: false },
   { type: "settled", seq: 5, aborted: false },
+  { type: "setup", seq: 11, state: "running", title: "Installing go 1.24.5", detail: null },
+  { type: "setup", seq: 12, state: "failed", title: "Could not install go 1.24.5 (3 s)", detail: "Blocked: dl.google.com" },
   { type: "error", seq: 6, reason: "boom" },
   { type: "parked", seq: 7, ckpt: 6 },
   { type: "shipped", seq: 8, head: "a".repeat(40), pushed: true, error: null },

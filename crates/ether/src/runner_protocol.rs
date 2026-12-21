@@ -51,6 +51,13 @@ pub enum Up {
         result: String,
         is_error: bool,
     },
+    /// A step of the runner's own setup (the project's tools).
+    Setup {
+        seq: u64,
+        state: SetupState,
+        title: String,
+        detail: Option<String>,
+    },
     Settled {
         seq: u64,
         aborted: bool,
@@ -126,6 +133,7 @@ impl Up {
             | Up::Message { seq, .. }
             | Up::ToolStart { seq, .. }
             | Up::ToolEnd { seq, .. }
+            | Up::Setup { seq, .. }
             | Up::Settled { seq, .. }
             | Up::Error { seq, .. }
             | Up::Parked { seq, .. }
@@ -142,6 +150,14 @@ impl Up {
             | Up::Unknown { .. } => None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupState {
+    Running,
+    Done,
+    Failed,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -331,6 +347,7 @@ pub const UP_TYPES: &[&str] = &[
     "message",
     "tool_start",
     "tool_end",
+    "setup",
     "settled",
     "error",
     "parked",
@@ -541,6 +558,12 @@ mod tests {
                 args: Value::Null,
                 result: "ok".into(),
                 is_error: false,
+            },
+            Up::Setup {
+                seq: 11,
+                state: SetupState::Failed,
+                title: "Could not install go 1.24.5 (3 s)".into(),
+                detail: None,
             },
             Up::Settled {
                 seq: 5,
