@@ -231,6 +231,10 @@ pub struct Deployment {
     /// The setup checklist on Threads home is hidden.
     #[serde(default)]
     pub checklist_done: bool,
+    /// The one-time upgrade to access checks ran: each project with an agent
+    /// is in that agent's `projects` list. New deployments start with it.
+    #[serde(default)]
+    pub agents_assigned: bool,
 }
 obj!(Deployment, "deployment", sort: created);
 

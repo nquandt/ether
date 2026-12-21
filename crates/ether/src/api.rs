@@ -479,6 +479,7 @@ async fn admit(
             team_space: crate::config::DEFAULT_SPACE.into(),
             created: now_ms(),
             checklist_done: false,
+            agents_assigned: true,
         };
         app.spaces.put(DEPLOYMENT, &d).await?;
     }

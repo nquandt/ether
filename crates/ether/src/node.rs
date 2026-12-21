@@ -26,7 +26,7 @@ use crate::local::{
 use crate::model::DEPLOYMENT;
 use crate::runner::Runner;
 use crate::spaces::{CAP_REQ, Forwarded, Spaces};
-use crate::types::Person;
+use crate::types::{ActsAs, Agent, Deployment, Person, Project};
 
 struct Inner {
     mesh: Arc<Mesh>,
@@ -324,27 +324,30 @@ impl Node {
             let (tx, mut wanted) = tokio::sync::mpsc::unbounded_channel();
             spaces.on_want(tx);
             let (inner, mut stopped) = (inner.clone(), stopped.clone());
-            tasks.push(("the personal-space leases", tokio::spawn(async move {
-                let mut timer = tokio::time::interval(Duration::from_secs(3));
-                loop {
-                    tokio::select! {
-                        Some(space) = wanted.recv() => {
-                            if inner.spaces.may_hold(&space) == Some(false) {
-                                continue;
+            tasks.push((
+                "the personal-space leases",
+                tokio::spawn(async move {
+                    let mut timer = tokio::time::interval(Duration::from_secs(3));
+                    loop {
+                        tokio::select! {
+                            Some(space) = wanted.recv() => {
+                                if inner.spaces.may_hold(&space) == Some(false) {
+                                    continue;
+                                }
+                                if let Err(e) = inner.lease(space.clone()).await {
+                                    eprintln!("{space}: lease failed: {e}");
+                                }
                             }
-                            if let Err(e) = inner.lease(space.clone()).await {
-                                eprintln!("{space}: lease failed: {e}");
+                            _ = timer.tick() => {
+                                if let Err(e) = inner.sync_people().await {
+                                    eprintln!("the personal spaces: {e}");
+                                }
                             }
+                            _ = stopped.changed() => return,
                         }
-                        _ = timer.tick() => {
-                            if let Err(e) = inner.sync_people().await {
-                                eprintln!("the personal spaces: {e}");
-                            }
-                        }
-                        _ = stopped.changed() => return,
                     }
-                }
-            })));
+                }),
+            ));
         }
         // Keep this node's issuer key in the deployment space, and the list of
         // published keys up to date, for the JWKS.
@@ -882,11 +885,56 @@ impl Inner {
     /// certificate allows it, and the person opted this node in); joins the
     /// lease of those, and leaves the others.
     ///
+    /// The one-time upgrade to access checks, on the node that leads the
+    /// deployment space: a run starts only for a project in its agent's
+    /// `projects` list, so each project that has an agent goes into that
+    /// list if it is missing. Then the deployment records that it ran, so
+    /// a project that an owner takes off an agent later stays off.
+    async fn assign_agents(&self) -> Result<(), Error> {
+        if !self.spaces.leads(DEPLOYMENT) {
+            return Ok(());
+        }
+        let Some(d) = self
+            .spaces
+            .get::<Deployment>(DEPLOYMENT, "deployment")
+            .await?
+        else {
+            return Ok(());
+        };
+        if d.agents_assigned {
+            return Ok(());
+        }
+        let team = d.team_space.as_str();
+        for p in self.spaces.list::<Project>(team, None).await? {
+            let ActsAs::Agent { agent } = &p.acts_as else {
+                continue;
+            };
+            let Some(mut a) = self.spaces.get::<Agent>(team, agent).await? else {
+                continue;
+            };
+            if a.projects.contains(&p.id) {
+                continue;
+            }
+            a.projects.push(p.id.clone());
+            self.spaces.put(team, &a).await?;
+            println!("project {}: assigned to agent {} (upgrade)", p.name, a.name);
+        }
+        self.spaces
+            .patch::<Deployment>(
+                DEPLOYMENT,
+                "deployment",
+                serde_json::json!({ "agents_assigned": true }),
+            )
+            .await?;
+        Ok(())
+    }
+
     /// The upgrade from before the opt-in: a person with no list yet keeps
     /// their space where it is. The node that leads it records itself as
     /// the opted-in node, once; until then any node that the certificate
     /// allows may hold it, as before.
     async fn sync_people(self: &Arc<Self>) -> Result<(), Error> {
+        self.assign_agents().await?;
         let people = self.spaces.list::<Person>(DEPLOYMENT, None).await?;
         let me = self.mesh.id().to_string();
         for p in people {
