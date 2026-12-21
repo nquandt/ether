@@ -173,6 +173,28 @@ Groups: 1 round-6 favourites without the node, re-balanced; 2 a detail from the 
 - **Dropped:** an a whose bowl and stem do not quite meet. With any gap it reads as "ol".
 - **Possible readings:** the joined-at-the-base marks can read as an underlined a.
 
+## Round 8
+
+Owner feedback on round 7: what about æ in a lot of these shapes? Each round-7 shape is drawn again as an æ, used as the first glyph of "æther", and the icon is that æ. Each entry shows its round-7 a next to it. No node or dot anywhere. Open [round-8/index.html](round-8/index.html). This round makes no picks.
+
+A round a with an e that touches its stem reads as "œ". The table says how each shape avoids it: **gap** (the e hangs on the stem by its bar, clear of it), **shared stem** (a two-storey a, the classic æ) or **top join** (handwriting).
+
+| Entry | œ fix | 16 px master | a vs æ |
+| --- | --- | --- | --- |
+| [æ, joined at the base, regular](round-8/base-regular/) | gap | yes | The entry line is shorter; the a is the clearer icon at 16 px |
+| [æ, joined at the base, heavy](round-8/base-heavy/) | gap | yes | The e counter closes first; the heavy a did not need a master |
+| [æ, thread](round-8/thread-a/) | gap | yes | The thread joins both bowls along the baseline |
+| [æ, counter](round-8/counter-a/) | gap | yes | A dark block at 16 px; the a is the stronger icon |
+| [æ, handover](round-8/handover-a/) | gap | yes | The gap in the a now faces the e |
+| [æ, room](round-8/room-a/) | gap | no | Two square rooms; square counters hold at 16 px |
+| [æ, overlap](round-8/overlap-a/) | gap | yes | The sliver past the stem sits between a and e; an overlapping e read as œ |
+| [æ, cut](round-8/cut-a/) | gap | yes | The cut stays on the a; it closes at 16 px, as in round 7 |
+| [æ, contrast](round-8/contrast-a/) | gap | yes | The heavy stem is the spine between two light bowls |
+| [æ, loose, heavy](round-8/loose-a/) | top join | yes | The loose a keeps its counter at 16 px; the æ needs a simpler loop |
+| [æ, clean](round-8/clean-aether/) | shared stem | yes | The quiet curve moves into the two-storey a |
+
+**16 px.** An æ puts two bowls in one square, so each bowl gets about half the pixels of an a. Only Room æ holds as drawn. The other ten have a 16 px master (`mark-16.svg`, with dark and one-color versions): a wider glyph that uses the full grid, with the gap and the entry line cut back. The page shows each master next to the scaled-down full mark; `favicon.svg` uses the master. Even with masters, Counter æ and both joined-at-the-base marks are dark at 16 px.
+
 ## Files in each concept folder
 
 | File | Use |
