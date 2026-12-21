@@ -23,6 +23,10 @@
 //!   the ref updates of a push, the bytes each way, the status and the
 //!   result, never a header or a body.
 //!
+//! A fetch from another repository, a public one on GitHub, comes only from
+//! the egress layer ([`serve_public`]): with no credential
+//! ([`GitCred::Anonymous`]) and with the limits and the audit of the run.
+//!
 //! The optional mirror cache keeps one bare mirror per repository on the
 //! node and serves fetches from it after a fetch from the host.
 
@@ -80,9 +84,30 @@ pub struct GitRoute {
     pub mirror: Option<PathBuf>,
 }
 
+impl GitRoute {
+    /// Reads of the public repository `name` at `upstream`: no credential,
+    /// no branch to push.
+    pub(crate) fn public_read(name: &str, upstream: &str) -> GitRoute {
+        GitRoute {
+            epoch: 0,
+            name: name.into(),
+            upstream: upstream.into(),
+            public: None,
+            branch: String::new(),
+            cred: GitCred::Anonymous,
+            guard: None,
+            protected: Vec::new(),
+            limits: GitLimits::default(),
+            mirror: None,
+        }
+    }
+}
+
 /// Where the credential of a Git call comes from.
 #[derive(Clone)]
 pub enum GitCred {
+    /// None: a public repository, as anyone reads it.
+    Anonymous,
     /// A fixed `Authorization` header value (tests, tools).
     Header(String),
     /// The identity that the run's sandbox acts as, and its Git connection,
@@ -100,6 +125,7 @@ pub enum GitCred {
 impl std::fmt::Debug for GitCred {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            GitCred::Anonymous => f.write_str("Anonymous"),
             GitCred::Header(_) => f.write_str("Header(…)"),
             GitCred::Conn { host, repo, .. } => write!(f, "Conn({host:?}, {repo})"),
         }
@@ -116,8 +142,8 @@ pub struct Guard {
 /// The Git side of a live run token.
 pub struct GitState {
     route: GitRoute,
-    open: AtomicU32,
-    seq: AtomicU64,
+    open: Arc<AtomicU32>,
+    seq: Arc<AtomicU64>,
     guard: tokio::sync::OnceCell<Guard>,
     audit: Option<(mpsc::UnboundedSender<Record>, String)>,
 }
@@ -140,10 +166,26 @@ impl GitState {
     ) -> GitState {
         GitState {
             route,
-            open: AtomicU32::new(0),
-            seq: AtomicU64::new(calls),
+            open: Arc::new(AtomicU32::new(0)),
+            seq: Arc::new(AtomicU64::new(calls)),
             guard: tokio::sync::OnceCell::new(),
             audit,
+        }
+    }
+
+    /// The same run's reads of a public repository: its limits and its
+    /// counts, and nothing else of its route.
+    pub(crate) fn public_read(&self, name: &str, upstream: &str) -> GitState {
+        GitState {
+            route: GitRoute {
+                epoch: self.route.epoch,
+                limits: self.route.limits,
+                ..GitRoute::public_read(name, upstream)
+            },
+            open: self.open.clone(),
+            seq: self.seq.clone(),
+            guard: tokio::sync::OnceCell::new(),
+            audit: self.audit.clone(),
         }
     }
 }
@@ -598,6 +640,30 @@ pub(crate) async fn serve_as(app: &App, caller: crate::gateway::Caller, req: Req
     resp
 }
 
+/// One read of a public repository, from the egress layer.
+pub(crate) async fn serve_public(
+    app: &App,
+    st: Arc<GitState>,
+    target: Target,
+    req: Request,
+) -> Response {
+    let call = match admit(&st, target) {
+        Ok(c) => Arc::new(c),
+        Err(r) => return r,
+    };
+    let resp = match target {
+        Target::RefsFetch | Target::Fetch => serve(app, &call, target, req).await,
+        Target::RefsPush | Target::Push => refuse(
+            &call,
+            StatusCode::FORBIDDEN,
+            "a run writes only to its own repository".into(),
+        ),
+    };
+    call.status
+        .store(resp.status().as_u16() as u32, Ordering::SeqCst);
+    resp
+}
+
 fn refuse(call: &Call, status: StatusCode, why: String) -> Response {
     call.set_result(format!("refused: {why}"));
     (status, why).into_response()
@@ -750,6 +816,7 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
 /// The `Authorization` header value that the node adds for the run.
 async fn credential(app: &App, st: &GitState) -> Result<String, String> {
     match &st.route.cred {
+        GitCred::Anonymous => Ok(String::new()),
         GitCred::Header(h) => Ok(h.clone()),
         GitCred::Conn {
             host,
@@ -812,7 +879,7 @@ async fn guard(app: &App, st: &GitState) -> Result<Guard, String> {
                         }
                     }
                 }
-                (None, GitCred::Header(_)) => {
+                (None, GitCred::Header(_) | GitCred::Anonymous) => {
                     return Err("the route has no branch policy".to_string());
                 }
             };
@@ -871,6 +938,31 @@ async fn forward(
         }
     };
     let status = resp.status().as_u16();
+    let public = matches!(call.st.route.cred, GitCred::Anonymous);
+    if public && matches!(status, 401 | 403 | 404) {
+        // GitHub asks for a credential for a private repository and for one
+        // that is not there: one answer for both, and no prompt.
+        call.set_result("refused: no such public repository");
+        return crate::github_public::not_found(false);
+    }
+    if public && (300..400).contains(&status) {
+        // A repository that moved: Git asks again at the new name, and that
+        // call is checked.
+        let to = resp.headers().get("location").and_then(|v| v.to_str().ok());
+        let from = reqwest::Url::parse("https://github.com/").expect("a URL");
+        return match to {
+            Some(to)
+                if crate::github_public::next(&from, to) == crate::github_public::Next::Back =>
+            {
+                (StatusCode::MOVED_PERMANENTLY, [("location", to)]).into_response()
+            }
+            _ => refuse(
+                call,
+                StatusCode::BAD_GATEWAY,
+                "GitHub redirects to a place that a run may not read".into(),
+            ),
+        };
+    }
     if matches!(status, 401 | 403 | 407) {
         // Never a credential prompt in the sandbox: the credential is the
         // node's.

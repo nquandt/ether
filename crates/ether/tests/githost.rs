@@ -1137,6 +1137,59 @@ async fn pr_loop(kind: Kind) {
         }
     }
 
+    // The token for reads of public repositories. From the app: made for the
+    // run's repository and for its metadata only, so it opens no other
+    // private one. From a person's connection: none.
+    if kind != Kind::Ado {
+        use ether::identity::{bind, public_read_token};
+        use ether::types::ActsAs;
+        let app = node.app().clone();
+        let person = app.spaces.list::<ether::types::Person>("deployment", None);
+        let person = person.await.unwrap()[0].id.clone();
+        bind(
+            &app,
+            "sb-ana",
+            "default",
+            "run-ana",
+            &ActsAs::Owner { person },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            public_read_token(&app, "sb-ana", "team/app").await.unwrap(),
+            None
+        );
+        if let (Kind::GithubApp, Fake::Github(s)) = (kind, &fake) {
+            let agents = app.spaces.list::<ether::types::Agent>("deployment", None);
+            let agents = agents.await.unwrap();
+            let agent = agents.iter().find(|a| a.name == "Rook").unwrap().id.clone();
+            bind(
+                &app,
+                "sb-rook",
+                "default",
+                "run-rook",
+                &ActsAs::Agent { agent },
+            )
+            .await
+            .unwrap();
+            let read = async || public_read_token(&app, "sb-rook", "team/app").await;
+            let token = read().await.unwrap();
+            assert_eq!(token.as_deref(), Some("ghs_installation_3"));
+            // The cache keeps it apart from the token of the repository.
+            assert_eq!(read().await.unwrap(), token);
+            assert_eq!(
+                s.lock().unwrap().minted[2..],
+                [(
+                    INSTALLATION,
+                    json!({"repositories": ["app"], "permissions": {"metadata": "read"}})
+                )]
+            );
+            // No repository, no token: GitHub would open all of them.
+            assert!(public_read_token(&app, "sb-rook", "").await.is_err());
+            assert_eq!(s.lock().unwrap().minted.len(), 3);
+        }
+    }
+
     node.stop().await;
 }
 

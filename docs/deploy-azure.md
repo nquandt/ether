@@ -143,6 +143,7 @@ Parameters that matter:
 | `sandboxImage` | The run image for the group: the sandbox image pinned by digest (`ghcr.io/<owner>/ether-sandbox@sha256:<digest>`), or `disk:<id>` of a group disk image. Empty: no runs (`ETHER_SLOTS=0`). |
 | `sandboxSlots` | Runs at once on the group (4), when runs are on. |
 | `egressFeeds` | The public package hosts that run sandboxes may read: presets and host names. All presets by default; `''` for none ([Package feeds](#package-feeds)). |
+| `egressGithub` | The public GitHub repositories that run sandboxes may read, besides the run's own: `on` (the default), `off`, or owners and repositories, comma-separated ([Public GitHub](#public-github)). |
 
 The outputs name the app's URL, the vault and the identity's client ID; with the gateway app, `gatewayName`, `gatewayUrl` and `runnerUrl`.
 
@@ -297,6 +298,7 @@ The template builds none of the proxies. With runs on the group the environment 
   | `ETHER_ACA_NODE_URL` | none: the gateway's stable name as a sandbox reaches it: `https://<gateway app FQDN>` (port 443 by default; the egress rule is an HTTPS rule for the host), or `http://<IPv4 address>:<port>` (a TCP rule; it cannot sit next to the egress layer's HTTP rules). Runs on the group need it |
   | `ETHER_ACA_EGRESS_GATEWAY` | none: the egress layer's Rewrite rules for the ruled hosts go to this host name of the gateway (`https://<fqdn>`, `http://<fqdn>` or a bare FQDN; no IP address, no port) ([The egress layer on ACA](#the-egress-layer-on-aca)) |
   | `ETHER_EGRESS_FEEDS` | none: a sandbox reaches no package host. Presets and host names, comma-separated; the template sets `egressFeeds`, all presets by default ([Package feeds](#package-feeds)). An unknown name stops the start with the reason |
+  | `ETHER_EGRESS_GITHUB` | `on`: a sandbox may read every public GitHub repository. `off`, or owners and repositories, comma-separated (`rust-lang,acme/app`); the template sets `egressGithub` ([Public GitHub](#public-github)). An entry that is not a name stops the start with the reason |
   | `ETHER_ADO_ORG` | none: the Azure DevOps organization URL for a Microsoft Entra connection when the form leaves it empty; the template sets `adoOrgUrl` |
   | `ETHER_AGENT_ID_BLUEPRINT` | none: no team agent acts on Azure DevOps. The Agent ID blueprint's client ID; the template sets `agentIdBlueprint` |
   | `ETHER_ENTRA_TOKEN_KEY_SECRET` | none: no Microsoft account tokens are kept. The token key's secret name in `ETHER_KEYVAULT_URL`; the template sets `entraTokenKeySecretName` |
@@ -397,7 +399,7 @@ The egress policy that the driver writes with the setting on ([sandbox/aca.rs](.
         ]
       }
     },
-    "... one rule per ruled host: api.github.com, dev.azure.com, *.visualstudio.com, feeds ...",
+    "... one rule per ruled host: api.github.com, dev.azure.com, *.visualstudio.com, raw.githubusercontent.com, codeload.github.com, feeds ...",
     {"name": "...", "match": {"host": "<gateway FQDN>", "scheme": "https"}, "action": {"type": "Allow"}}
   ]
 }
@@ -409,7 +411,7 @@ The egress policy that the driver writes with the setting on ([sandbox/aca.rs](.
 - **Labels.** The service refuses a label value over 63 characters [seen live]. The driver cuts a longer value (a node ID has 64) and ends it with a hash ([sandbox/mod.rs](../crates/ether/src/sandbox/mod.rs) `label_value`).
 - **Verified on Azure** (2026-12-21): a complete project run on GitHub. The gateway app made the sandbox, the real runner connected through the proxy, the repository was cloned, the agent called its model and answered, and the sandbox was deleted at the end. A second run changed a file, pushed and opened a PR, 21 s after the sandbox was created. A new sandbox's network needs 11 to 13 s: the proxy takes TCP and TLS at once, but holds every request until the VNet connection is ready; after that a request takes 35 ms. The first run's start took about 95 s: its first connection stayed dead, and the runner then had no limit for a dial. Why it stayed dead is not known.
 - **Verified on Azure** (2026-12-21, with a test sandbox in the group): the runner's WebSocket upgrade reaches the gateway app through the proxy; the group's identity gives the sandbox no token; a Rewrite to the gateway app's internal FQDN with `routingMode: Vnet` reaches the egress gateway with the two `x-ether-` headers, for `curl` and for `git`; a host with no rule gets a 403 from the platform.
-- **Not verified on Azure:** a pattern host such as `*.visualstudio.com` (the `Host` that the node gets); the package feeds and the install of a project's tools; a private feed.
+- **Not verified on Azure:** a pattern host such as `*.visualstudio.com` (the `Host` that the node gets); the package feeds and the install of a project's tools; the read of a public GitHub repository; a private feed.
 
 ### Package feeds
 
@@ -437,9 +439,27 @@ An entry with a dot is a host name: `npm,rust,crates,packages.example.com`.
 
 The agent may install tools itself during a run (`mise use -g`, `apt-get`, `npm`, `pip`, `cargo`, `go`, `dotnet`); the same feeds apply. `apt-get install` needs root. The sandbox image names no user, so its processes are root in Docker and microsandbox; on Azure this is not checked.
 
-**What does not work through the presets:** tools that mise takes from GitHub releases (Python versions, `ripgrep` and many others), because `github.com` is open only for the run's own repository; a .NET channel such as `LTS` (it needs `aka.ms`; pin the SDK in `global.json`); `npm audit` (a `POST`; `npm install` works without it); packages that download a binary from their own host at install; private feeds.
+**What does not work through the presets:** a .NET channel such as `LTS` (it needs `aka.ms`; pin the SDK in `global.json`); `npm audit` (a `POST`; `npm install` works without it); packages that download a binary from their own host at install; private feeds.
 
 **Verified:** the runner's step and a small project with one public package in Rust, Go, .NET and Node, and tools that the agent installs itself (`mise use -g`, `npm -g`, `cargo install`, `go install`, `dotnet tool install -g`, `pip`, `apt-get`), through a node's egress gateway with only the presets, in a container of the sandbox image, in the [sandbox image workflow](../.github/workflows/sandbox-image.yml). **Not verified on Azure yet:** the same through the platform's Rewrite rules, and whether a sandbox's disk has room for a large toolchain.
+
+### Public GitHub
+
+A run may read public GitHub repositories that are not its own. Builds need it: a Cargo or Go dependency from Git, a submodule, and the tools that mise takes from GitHub releases (Python, `trunk`, `ripgrep` and many others). `egressGithub` (`ETHER_EGRESS_GITHUB` on the gateway app; `egress.github` in `config.json` on another node) is `on` by default. It takes `off`, or a list of owners and repositories: `rust-lang,acme/app`.
+
+| A run may | Where |
+| --- | --- |
+| clone and fetch | `https://github.com/<owner>/<repo>` |
+| read release files, archives and raw files | `github.com/<owner>/<repo>/releases/...`, `/archive/...`, `/raw/...`, `raw.githubusercontent.com`, `codeload.github.com` |
+| `GET` and `HEAD` | `api.github.com/repos/<owner>/<repo>/...` |
+
+- **Writes stay closed.** A run pushes only to its own repository. A push to another one, and any other REST method, get a 403. GraphQL, search, `/user`, SSH, Git LFS files, gists and packages (GHCR) are not open.
+- **No private repository opens.** Git, files and archives go out with no credential, so GitHub answers as it answers anyone. A private repository and one that does not exist get the same 404. The credential of the run's own repository is used only for that repository.
+- **GitHub's limit for the REST API.** Without a credential GitHub takes 60 calls an hour from one address, and all runs of a deployment share it. If the run acts through a **GitHub App** connection, Ether sends REST reads with a token of the app that is made for the run's own repository and its metadata only. It opens no other private repository, and the limit is the app's (5,000 calls an hour or more). A personal token is never used for this, because it could open the person's private repositories. So with a personal token or Azure DevOps, the limit is 60 calls an hour. mise asks this API for most tools from GitHub releases. When the limit is used up, the run gets a 429 that says so. Clone, fetch, release files and raw files do not count.
+- **Redirects.** GitHub sends release files from a storage host with a signed URL. The gateway fetches the file itself, and only from GitHub's two storage hosts; the sandbox cannot call them. A redirect to any other host is refused.
+- **It widens egress**, as feeds do: the path of a `GET` can carry data out, to GitHub. Set `off`, or a list, if that is too much. An image upgrade to the first version with this setting turns it on, if the setting is not there.
+
+**Verified** in the [sandbox image workflow](../.github/workflows/sandbox-image.yml), against the real GitHub: Python and `trunk` through mise, a Cargo dependency from Git, a clone of another repository, and the refusals. **Not verified on Azure yet**, and not with a real GitHub App: the workflow uses its own token, which is one of the same kind.
 
 ## Azure DevOps with Microsoft Entra (Agent ID)
 

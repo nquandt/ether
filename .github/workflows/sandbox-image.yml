@@ -21,6 +21,8 @@ on:
       - "runner/**"
       - "crates/ether/src/feeds.rs"
       - "crates/ether/src/egress_gw.rs"
+      - "crates/ether/src/github_public.rs"
+      - "crates/ether/src/git_route.rs"
       - ".github/workflows/sandbox-image.yml"
   workflow_dispatch:
 
@@ -32,7 +34,8 @@ jobs:
   # A container of the image installs Rust, Go, .NET and Node with the
   # runner's own step and builds a small project in each. All of it goes
   # through the node's egress gateway with the feed presets, so a preset that
-  # misses a host fails here. It calls the real package hosts; that is why it
+  # misses a host fails here. It also reads public GitHub repositories and
+  # their releases through the gateway. It calls the real package hosts; that is why it
   # is not in the ci workflow.
   toolchains:
     runs-on: ubuntu-latest
@@ -54,6 +57,10 @@ jobs:
           docker history --format '{{.Size}} {{.CreatedBy}}' ether-sandbox:proof
       - name: Build a project of each kind through the egress gateway
         env:
+          # For the REST reads at the gateway, as the token of a GitHub App
+          # is: runners share addresses, so 60 calls an hour are not enough.
+          # The container does not get it.
+          ETHER_PROOF_GITHUB_TOKEN: ${{ github.token }}
           ETHER_FEEDS_PROOF: >-
             docker run --rm --network host -e ETHER_EGRESS_PROXY -e ETHER_EGRESS_CA
             -v ${{ github.workspace }}/sandbox/proof:/proof:ro ether-sandbox:proof bash /proof/toolchains.sh

@@ -346,7 +346,7 @@ impl CopilotHosts {
 /// The addresses of the Git hosts, for a test or a self-hosted host, and the
 /// Azure DevOps organization of a deployment. Each one falls back to its
 /// environment variable (`ETHER_GITHUB_API`, `ETHER_GITHUB_GIT`,
-/// `ETHER_ADO_GIT`, `ETHER_ADO_ORG`), then to the public host. Who signs in
+/// `ETHER_GITHUB_FILES`, `ETHER_ADO_GIT`, `ETHER_ADO_ORG`), then to the public host. Who signs in
 /// to Azure DevOps is not here: the run's acting identity decides (see
 /// [`crate::identity`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -362,6 +362,10 @@ pub struct GitHosts {
     /// organization URL.
     #[serde(default)]
     pub ado_git: Option<String>,
+    /// The base of GitHub's file hosts for public reads, in place of
+    /// `https://<host>`: `{base}/{host}/...` (a test, a mirror).
+    #[serde(default)]
+    pub github_files: Option<String>,
     /// The Azure DevOps organization URL of the deployment
     /// (`https://dev.azure.com/<org>`): the default of a Microsoft Entra
     /// connection.
@@ -385,6 +389,21 @@ impl GitHosts {
     pub fn github_git(&self) -> String {
         Self::pick(&self.github_git, "ETHER_GITHUB_GIT")
             .unwrap_or_else(|| "https://github.com".into())
+    }
+
+    /// Where the node calls a public URL of GitHub.
+    pub(crate) fn github_url(&self, public: &reqwest::Url) -> String {
+        let host = public.host_str().unwrap_or_default();
+        let base = match host {
+            crate::egress_gw::GITHUB => self.github_git(),
+            crate::egress_gw::GITHUB_API => self.github_api(),
+            _ => match Self::pick(&self.github_files, "ETHER_GITHUB_FILES") {
+                Some(b) => format!("{b}/{host}"),
+                None => format!("https://{host}"),
+            },
+        };
+        let q = public.query().map(|q| format!("?{q}")).unwrap_or_default();
+        format!("{base}{}{q}", public.path())
     }
 
     /// The clone base of Azure DevOps, if it is not the organization URL.
@@ -416,6 +435,11 @@ pub struct EgressConfig {
     /// sets them with `ETHER_EGRESS_FEEDS` (`crate::feeds`).
     #[serde(default)]
     pub feeds: Vec<FeedHost>,
+    /// The public GitHub repositories that a sandbox may read, besides its
+    /// run's own: `on` (the default), `off`, or a list of owners and
+    /// repositories. A container sets it with `ETHER_EGRESS_GITHUB`.
+    #[serde(default)]
+    pub github: crate::github_public::PublicGithub,
 }
 
 fn yes() -> bool {
@@ -428,6 +452,7 @@ impl Default for EgressConfig {
             intercept: true,
             bypass: Vec::new(),
             feeds: Vec::new(),
+            github: Default::default(),
         }
     }
 }

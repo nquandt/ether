@@ -14,6 +14,9 @@
 //!   gateway's listener with the sandbox's egress key (simulated: `git` sends
 //!   the headers that the Rewrite rule sets); the gateway adds the
 //!   credential.
+//! - **Public GitHub:** another public repository can be read and not
+//!   written, with no credential of the run; a private one looks like one
+//!   that does not exist.
 //! - **The CA:** made once per deployment and kept; one leaf per host.
 //!
 //! The fake Git host is `git http-backend` over a bare repository; it takes
@@ -26,14 +29,16 @@ use std::sync::{Arc, Mutex};
 use axum::extract::{Request, State};
 use ether::config::{EgressConfig, FeedHost};
 use ether::egress_gw::{self, NodeEgress};
+use ether::egress_gw::{Credential, CredentialSource, Purpose, RuledSandbox};
 use ether::gateway::{self, GatewayLimits, Route as GwRoute, RunAudit};
 use ether::git_route::{GitCred, GitLimits, GitRoute, Guard};
+use ether::github_public::PublicGithub;
 use ether::sandbox::Secret;
 use ether::sandbox::egress::{
     EgressHooks, EgressPolicy, EgressProxy, EgressRecord, Route, RuledCall,
 };
-use ether::types::{BackendKind, EgressCall, GitCall};
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::types::{BackendKind, EgressCall, GitCall, GitHost};
+use ether::{GitHosts, NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use tempfile::TempDir;
@@ -59,6 +64,10 @@ fn cred() -> String {
 }
 
 async fn start(tmp: &TempDir) -> Node {
+    start_with(tmp, GitHosts::default()).await
+}
+
+async fn start_with(tmp: &TempDir, hosts: GitHosts) -> Node {
     let owner = OwnerKey::generate();
     let trust = TrustRoot {
         deployment: "dep-1".into(),
@@ -78,6 +87,7 @@ async fn start(tmp: &TempDir) -> Node {
     );
     cfg.http = "127.0.0.1:0".into();
     cfg.slots = 0;
+    cfg.git_hosts = hosts;
     Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
         .await
         .expect("node starts")
@@ -214,6 +224,10 @@ async fn fake_host(tmp: &TempDir) -> Upstream {
 }
 
 fn open_run(node: &Node, token: &str, run: &str, up: &Upstream) {
+    open_run_as(node, token, run, up, GitCred::Header(cred()));
+}
+
+fn open_run_as(node: &Node, token: &str, run: &str, up: &Upstream, cred: GitCred) {
     gateway::open_run(
         token,
         GwRoute {
@@ -239,7 +253,7 @@ fn open_run(node: &Node, token: &str, run: &str, up: &Upstream) {
         upstream: format!("{}/acme/app.git", up.base),
         public: Some(PUBLIC.into()),
         branch: BRANCH.into(),
-        cred: GitCred::Header(cred()),
+        cred,
         guard: Some(Guard {
             default_branch: "main".into(),
             protected: vec!["release".into()],
@@ -378,7 +392,12 @@ async fn a_sandbox_reaches_github_with_no_token_and_the_node_adds_it() {
     assert!(gateway::bind_egress(token, &key, sandbox));
 
     // The node's egress gateway and a proxy with it, as a local group has.
-    let egress = NodeEgress::new(node.app().clone(), "dep-1", EgressConfig::default());
+    // This deployment opens no other repository.
+    let cfg = EgressConfig {
+        github: PublicGithub::Off,
+        ..Default::default()
+    };
+    let egress = NodeEgress::new(node.app().clone(), "dep-1", cfg.clone());
     let (tx, mut rx) = mpsc::unbounded_channel();
     let proxy = EgressProxy::new();
     assert!(proxy.set_hooks(Arc::new(Tap {
@@ -397,7 +416,7 @@ async fn a_sandbox_reaches_github_with_no_token_and_the_node_adds_it() {
         let _ = got_tx.send(b);
     });
     let policy = EgressPolicy::only(Route::https("127.0.0.1", plain_port)).with_ruled(
-        egress_gw::ruled_hosts(&EgressConfig::default()),
+        egress_gw::ruled_hosts(&cfg),
         vec![],
         Secret::new(key.clone()),
     );
@@ -750,9 +769,509 @@ async fn a_feed_is_read_only_and_its_redirects_go_back_to_the_sandbox() {
     assert!(seen.iter().all(|(_, a)| a.is_empty()), "{seen:?}");
 }
 
+// ---- Public GitHub ----
+
+/// The credentials of a run whose connection is a GitHub App: the token of
+/// its repository, and the one for public reads.
+struct FakeTokens {
+    api: String,
+}
+
+#[async_trait::async_trait]
+impl CredentialSource for FakeTokens {
+    async fn credential(
+        &self,
+        _: &RuledSandbox,
+        _: &str,
+        _: Purpose,
+    ) -> Result<Option<Credential>, String> {
+        Ok(Some(Credential {
+            authorization: "Bearer own-token".into(),
+            api: self.api.clone(),
+            public_api: "https://api.github.com".into(),
+        }))
+    }
+    async fn public_read(&self, s: &RuledSandbox) -> Option<String> {
+        assert_eq!(s.repo, "acme/app");
+        Some("public-token".into())
+    }
+}
+
+/// One call that the fake GitHub got: `<host> <method> <path>`, and every
+/// header value that could be a credential.
+type Seen = Arc<Mutex<Vec<(String, String)>>>;
+
+/// GitHub: `/git` is github.com, `/api` api.github.com, and `/files/<host>`
+/// each file host. `lib/tool` is public, `lib/secret` private, `lib/none`
+/// does not exist, `lib/old` was renamed to `lib/tool`.
+async fn fake_github(tmp: &TempDir) -> (GitHosts, Seen) {
+    use axum::http::StatusCode;
+    use axum::response::{IntoResponse, Response};
+    let root = tmp.path().join("github");
+    let bare = root.join("lib").join("tool.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    ok(&bare, &[], &["init", "--bare", "-q", "."]).await;
+    let seed = tmp.path().join("github-seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    ok(&seed, &[], &["init", "-q", "."]).await;
+    std::fs::write(seed.join("TOOL.md"), "a tool\n").unwrap();
+    ok(&seed, &[], &["add", "-A"]).await;
+    ok(&seed, &[], &["commit", "-q", "-m", "first"]).await;
+    let url = bare.to_string_lossy().into_owned();
+    ok(&seed, &[], &["push", "-q", &url, "HEAD:refs/heads/main"]).await;
+
+    fn git_hub(path: &str, authed: bool) -> Response {
+        let to = |l: &str| (StatusCode::FOUND, [("location", l.to_string())]).into_response();
+        let asset = "https://release-assets.githubusercontent.com/a.bin?sig=s1&token=t1";
+        match path {
+            "/git/lib/tool/releases/download/v1/a.bin" => to(asset),
+            "/git/lib/tool/releases/download/v1/inside" => to("http://169.254.169.254/metadata"),
+            "/git/lib/tool/releases/download/v1/ado" => to("https://dev.azure.com/acme/_git/x"),
+            "/git/lib/tool/releases/download/v1/loop" => {
+                to("https://objects.githubusercontent.com/loop")
+            }
+            "/files/objects.githubusercontent.com/loop" => {
+                to("https://objects.githubusercontent.com/loop")
+            }
+            "/git/lib/tool/archive/v1.tar.gz" => {
+                to("https://codeload.github.com/lib/tool/tar.gz/v1")
+            }
+            "/files/release-assets.githubusercontent.com/a.bin" => "the asset".into_response(),
+            "/files/codeload.github.com/lib/tool/tar.gz/v1" => "the archive".into_response(),
+            "/files/raw.githubusercontent.com/lib/tool/main/TOOL.md" => "a tool\n".into_response(),
+            "/api/repos/lib/tool" => (
+                [("set-cookie", "s=1"), ("x-oauth-scopes", "repo")],
+                "{\"full_name\":\"lib/tool\"}",
+            )
+                .into_response(),
+            "/api/repos/lib/old/releases" => to("https://api.github.com/repositories/42/releases"),
+            "/api/repositories/42/releases" => (
+                [(
+                    "link",
+                    "<https://api.github.com/repositories/42/releases?page=2>; rel=\"next\"",
+                )],
+                "[]",
+            )
+                .into_response(),
+            // The app's limit is used up; an address still has some.
+            "/api/repos/lib/tool/tags" if authed => {
+                (StatusCode::FORBIDDEN, [("x-ratelimit-remaining", "0")], "").into_response()
+            }
+            "/api/repos/lib/tool/tags" => "[1]".into_response(),
+            // Both are used up.
+            "/api/repos/lib/tool/commits" => (
+                StatusCode::FORBIDDEN,
+                [("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "99")],
+                "API rate limit exceeded for 203.0.113.7",
+            )
+                .into_response(),
+            "/api/repos/acme/app" => "{\"private\":true}".into_response(),
+            // GitHub's own texts differ from each other.
+            p if p.contains("secret") => {
+                (StatusCode::NOT_FOUND, "Not Found (secret)").into_response()
+            }
+            _ => (StatusCode::NOT_FOUND, "Not Found").into_response(),
+        }
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Seen::default();
+    let app = axum::Router::new()
+        .fallback(move |State(seen): State<Seen>, mut req: Request| {
+            let root = root.clone();
+            async move {
+                let creds: Vec<String> = req
+                    .headers()
+                    .iter()
+                    .filter(|(k, _)| {
+                        ["authorization", "cookie", "private-token"].contains(&k.as_str())
+                            || k.as_str().starts_with("x-forged")
+                    })
+                    .map(|(_, v)| v.to_str().unwrap().to_string())
+                    .collect();
+                let creds = creds.join("|");
+                let all = req.uri().path_and_query().unwrap().as_str().to_string();
+                let path = req.uri().path().to_string();
+                seen.lock()
+                    .unwrap()
+                    .push((format!("{} {all}", req.method()), creds.clone()));
+                if path.contains("/info/refs") || path.contains("/git-") {
+                    // As GitHub: it asks for a credential for what an
+                    // anonymous caller cannot see.
+                    if !path.starts_with("/git/lib/tool.git/") {
+                        let why = if path.contains("secret") { "a" } else { "b" };
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            [("www-authenticate", "Basic realm=\"GitHub\"")],
+                            why,
+                        )
+                            .into_response();
+                    }
+                    *req.uri_mut() = all.strip_prefix("/git").unwrap().parse().unwrap();
+                    return ether::git_route::serve_bare(&root, req, true).await;
+                }
+                git_hub(&path, !creds.is_empty())
+            }
+        })
+        .with_state(seen.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let hosts = GitHosts {
+        github_git: Some(format!("{base}/git")),
+        github_api: Some(format!("{base}/api")),
+        github_files: Some(format!("{base}/files")),
+        ..Default::default()
+    };
+    (hosts, seen)
+}
+
+/// Any other public repository can be read, never written; no call of it has
+/// a credential that opens something private; a private repository and one
+/// that does not exist get the same answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sandbox_reads_public_github_and_nothing_private() {
+    if !has_git() {
+        eprintln!("skipped: no git");
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let (hosts, seen) = fake_github(&tmp).await;
+    let github_api = hosts.github_api.clone().unwrap();
+    let node = start_with(&tmp, hosts).await;
+    let (token, run, sandbox) = ("egress-test-token-5", "run-egress-5", "sb-egress-5");
+    let up = fake_host(&tmp).await;
+    let conn = GitCred::Conn {
+        host: GitHost::Github,
+        sandbox: sandbox.into(),
+        repo: "acme/app".into(),
+    };
+    open_run_as(&node, token, run, &up, conn);
+    let key = egress_gw::new_key();
+    assert!(gateway::bind_egress(token, &key, sandbox));
+    let gw = |cfg: EgressConfig| {
+        let api = github_api.clone();
+        NodeEgress::with_source(
+            node.app().clone(),
+            "dep-1",
+            cfg,
+            Arc::new(FakeTokens { api }),
+        )
+    };
+    let egress = gw(EgressConfig::default());
+    let send_to = async |egress: &Arc<NodeEgress>, method: &str, host: &str, path: &str| {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", "Bearer from-the-sandbox")
+            .header("cookie", "from-the-sandbox")
+            .header("private-token", "from-the-sandbox")
+            .header("x-forged", "from-the-sandbox")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let call = RuledCall {
+            sandbox: sandbox.into(),
+            key: Some(Secret::new(key.clone())),
+            host: host.into(),
+        };
+        let (head, body) = egress.serve_ruled(call, req).await.into_parts();
+        let body = axum::body::to_bytes(body, 1 << 16).await.unwrap();
+        (head, String::from_utf8_lossy(&body).into_owned())
+    };
+    let send =
+        async |method: &str, host: &str, path: &str| send_to(&egress, method, host, path).await;
+    let take = || std::mem::take(&mut *seen.lock().unwrap());
+    let (web, api) = ("github.com", "api.github.com");
+    let raw = "raw.githubusercontent.com";
+
+    // A release file: the node follows the redirect to the signed URL, and
+    // no call has a credential.
+    let (h, body) = send("GET", web, "/lib/tool/releases/download/v1/a.bin").await;
+    assert_eq!((h.status.as_u16(), body.as_str()), (200, "the asset"));
+    let calls = take();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[1].0,
+        "GET /files/release-assets.githubusercontent.com/a.bin?sig=s1&token=t1"
+    );
+    assert!(calls.iter().all(|(_, c)| c.is_empty()), "{calls:?}");
+    // An archive: the sandbox may go there itself.
+    let (h, _) = send("GET", web, "/lib/tool/archive/v1.tar.gz").await;
+    let to = "https://codeload.github.com/lib/tool/tar.gz/v1";
+    assert_eq!(
+        (h.status.as_u16(), h.headers["location"].as_bytes()),
+        (302, to.as_bytes())
+    );
+    let (_, body) = send("GET", "codeload.github.com", "/lib/tool/tar.gz/v1").await;
+    assert_eq!(body, "the archive");
+    take();
+    let (_, body) = send("GET", raw, "/lib/tool/main/TOOL.md?token=secret").await;
+    assert_eq!(body, "a tool\n");
+    assert_eq!(
+        take(),
+        [(
+            "GET /files/raw.githubusercontent.com/lib/tool/main/TOOL.md".into(),
+            String::new()
+        )]
+    );
+
+    // A redirect to an internal address, to another ruled host, or without
+    // an end: refused, and nothing goes there.
+    for f in ["inside", "ado", "loop"] {
+        let path = format!("/lib/tool/releases/download/v1/{f}");
+        let (h, body) = send("GET", web, &path).await;
+        assert_eq!(h.status, 502, "{f}");
+        assert!(!h.headers.contains_key("location"));
+        assert!(body.contains("may not read"), "{body}");
+    }
+    let calls = take();
+    assert!(
+        calls
+            .iter()
+            .all(|(w, c)| !w.contains("metadata") && c.is_empty())
+    );
+    assert_eq!(calls.len(), 2 + 4, "{calls:?}");
+    // The storage hosts are not open to the sandbox itself.
+    let (h, _) = send(
+        "GET",
+        "release-assets.githubusercontent.com",
+        "/a.bin?sig=s1",
+    )
+    .await;
+    assert_eq!(h.status, 403);
+    assert!(take().is_empty());
+
+    // REST: with the token for public reads, and nothing that the sandbox sent.
+    let (h, body) = send("GET", api, "/repos/lib/tool").await;
+    assert_eq!((h.status.as_u16(), body.contains("lib/tool")), (200, true));
+    assert!(!h.headers.contains_key("set-cookie") && !h.headers.contains_key("x-oauth-scopes"));
+    assert_eq!(
+        take(),
+        [(
+            "GET /api/repos/lib/tool".into(),
+            "Bearer public-token".into()
+        )]
+    );
+    let (h, _) = send("HEAD", api, "/repos/lib/tool").await;
+    assert_eq!(h.status, 200);
+    // A renamed repository, and the next page of its list.
+    let (h, _) = send("GET", api, "/repos/lib/old/releases").await;
+    assert_eq!(h.status, 200);
+    assert_eq!(
+        h.headers["link"],
+        "<https://api.github.com/repos/lib/old/releases?page=2>; rel=\"next\""
+    );
+    take();
+    // The app's limit is used up: once more as anyone. That one too: said so,
+    // and not with the node's address.
+    let (_, body) = send("GET", api, "/repos/lib/tool/tags").await;
+    assert_eq!(body, "[1]");
+    let creds: Vec<String> = take().into_iter().map(|(_, c)| c).collect();
+    assert_eq!(creds, ["Bearer public-token", ""]);
+    let (h, body) = send("GET", api, "/repos/lib/tool/commits").await;
+    assert_eq!(h.status, 429);
+    assert_eq!(h.headers["x-ratelimit-reset"], "99");
+    assert!(
+        body.contains("rate limit") && !body.contains("203.0.113"),
+        "{body}"
+    );
+    take();
+
+    // The run's own repository: as before, with its own credential.
+    let (h, body) = send("GET", api, "/repos/acme/app").await;
+    assert_eq!((h.status.as_u16(), body.contains("private")), (200, true));
+    assert_eq!(
+        take(),
+        [("GET /api/repos/acme/app".into(), "Bearer own-token".into())]
+    );
+    let (h, _) = send("POST", api, "/repos/acme/app/issues").await;
+    assert_eq!(h.status, 403);
+
+    // A private repository and one that does not exist: the same answer, in
+    // each way to read one.
+    for (host, path) in [
+        (web, "/lib/{}.git/info/refs?service=git-upload-pack"),
+        (web, "/lib/{}/releases/download/v1/a.bin"),
+        (web, "/lib/{}/archive/v1.tar.gz"),
+        (raw, "/lib/{}/main/README.md"),
+        ("codeload.github.com", "/lib/{}/tar.gz/v1"),
+        (api, "/repos/lib/{}"),
+        (api, "/repos/lib/{}/contents/README.md"),
+    ] {
+        let mut answers = Vec::new();
+        for repo in ["secret", "none"] {
+            let (h, body) = send("GET", host, &path.replace("{}", repo)).await;
+            answers.push((h.status, h.headers, body));
+        }
+        assert_eq!(answers[0], answers[1], "{host}{path}");
+        assert_eq!(answers[0].0, 404, "{host}{path}");
+    }
+    let calls = take();
+    assert!(
+        calls
+            .iter()
+            .all(|(w, c)| c.is_empty() || (w.contains("/api/") && c == "Bearer public-token")),
+        "{calls:?}"
+    );
+
+    // Nothing that writes, and no other part of GitHub: nothing goes out.
+    for (m, host, path) in [
+        ("POST", web, "/lib/tool.git/git-receive-pack"),
+        (
+            "GET",
+            web,
+            "/lib/tool.git/info/refs?service=git-receive-pack",
+        ),
+        ("POST", api, "/repos/lib/tool/issues"),
+        ("PUT", api, "/repos/lib/tool/contents/a"),
+        ("PATCH", api, "/repos/lib/tool"),
+        ("DELETE", api, "/repos/lib/tool"),
+        ("POST", api, "/graphql"),
+        ("GET", api, "/user/repos"),
+        ("GET", api, "/repositories/42"),
+        ("GET", api, "/repos/lib/tool/%2e%2e/%2e%2e/%2e%2e/user"),
+        ("DELETE", raw, "/lib/tool/main/TOOL.md"),
+    ] {
+        let (h, _) = send(m, host, path).await;
+        assert_eq!(h.status, 403, "{m} {host}{path}");
+    }
+    assert!(take().is_empty());
+
+    // A list opens only what it names; off closes it all, the hosts too.
+    let list = gw(EgressConfig {
+        github: PublicGithub::parse("other,lib/tool").unwrap(),
+        ..Default::default()
+    });
+    let (h, _) = send_to(&list, "GET", api, "/repos/lib/tool").await;
+    assert_eq!(h.status, 200);
+    take();
+    let off = gw(EgressConfig {
+        github: PublicGithub::Off,
+        ..Default::default()
+    });
+    for (gw, host, path) in [
+        (&list, api, "/repos/lib/toolbox"),
+        (
+            &list,
+            web,
+            "/lib/secret.git/info/refs?service=git-upload-pack",
+        ),
+        (&off, api, "/repos/lib/tool"),
+        (&off, web, "/lib/tool.git/info/refs?service=git-upload-pack"),
+        (&off, web, "/lib/tool/releases/download/v1/a.bin"),
+        (&off, raw, "/lib/tool/main/TOOL.md"),
+    ] {
+        let (h, _) = send_to(gw, "GET", host, path).await;
+        assert_eq!(h.status, 403, "{host}{path}");
+    }
+    let (h, _) = send_to(&off, "GET", api, "/repos/acme/app").await;
+    assert_eq!(h.status, 200);
+    assert_eq!(take().len(), 1);
+}
+
+/// The real `git` through the proxy: it clones and fetches a public
+/// repository that is not the run's own, cannot push to it, and a private one
+/// is not found. The reads are in the audit of the run.
+#[tokio::test(flavor = "multi_thread")]
+async fn git_clones_another_public_repository_and_cannot_push_to_it() {
+    if !has_git() {
+        eprintln!("skipped: no git");
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let (hosts, seen) = fake_github(&tmp).await;
+    let node = start_with(&tmp, hosts).await;
+    let up = fake_host(&tmp).await;
+    let (token, run, sandbox) = ("egress-test-token-6", "run-egress-6", "sb-egress-6");
+    open_run(&node, token, run, &up);
+    let key = egress_gw::new_key();
+    assert!(gateway::bind_egress(token, &key, sandbox));
+    let cfg = EgressConfig::default();
+    let egress = NodeEgress::new(node.app().clone(), "dep-1", cfg.clone());
+    let proxy = EgressProxy::new();
+    assert!(proxy.set_hooks(egress.clone()));
+    let policy =
+        EgressPolicy::deny_all().with_ruled(egress_gw::ruled_hosts(&cfg), vec![], Secret::new(key));
+    let addr = proxy
+        .open(sandbox, policy, [127, 0, 0, 1].into())
+        .await
+        .unwrap();
+    let sb = tmp.path().join("sandbox");
+    std::fs::create_dir_all(&sb).unwrap();
+    let ca_file = sb.join("egress-ca.pem");
+    std::fs::write(&ca_file, egress.ca().await.unwrap().cert_pem()).unwrap();
+    let mut extra = vec![
+        format!("http.proxy=http://{addr}"),
+        format!(
+            "http.sslCAInfo={}",
+            ca_file.to_string_lossy().replace('\\', "/")
+        ),
+    ];
+    if cfg!(windows) {
+        extra.push("http.sslBackend=openssl".into());
+    }
+
+    ok(
+        &sb,
+        &extra,
+        &["clone", "-q", "https://github.com/lib/tool", "tool"],
+    )
+    .await;
+    let tool = sb.join("tool");
+    let text = std::fs::read_to_string(tool.join("TOOL.md")).unwrap();
+    assert_eq!(text.trim(), "a tool");
+    ok(&tool, &extra, &["fetch", "-q", "origin"]).await;
+    assert!(seen.lock().unwrap().iter().all(|(_, c)| c.is_empty()));
+
+    let n = seen.lock().unwrap().len();
+    let (good, text) = git(&tool, &extra, &["push", "origin", "HEAD:refs/heads/x"]).await;
+    assert!(!good && text.contains("403"), "{text}");
+    assert_eq!(seen.lock().unwrap().len(), n, "the push reached the host");
+
+    for repo in ["secret", "none"] {
+        let url = format!("https://github.com/lib/{repo}.git");
+        let (good, text) = git(&sb, &extra, &["ls-remote", &url]).await;
+        assert!(!good && text.contains("not found"), "{text}");
+    }
+
+    // The run's own repository, as before.
+    ok(&sb, &extra, &["clone", "-q", PUBLIC, "work"]).await;
+    assert!(up.calls().iter().all(|(_, a)| a == &cred()));
+
+    gateway::finish(token).await;
+    let calls = node
+        .app()
+        .spaces
+        .list::<GitCall>("default", Some(run))
+        .await
+        .unwrap();
+    let of = |repo: &str| calls.iter().filter(|c| c.repo == repo).count();
+    assert!(of("github.com/lib/tool") >= 4, "{calls:?}");
+    assert_eq!(of("github.com/lib/secret"), 1);
+    assert!(of("git.example/acme/app") >= 2);
+}
+
+/// For the proof: a token for the REST reads of public repositories, as a
+/// GitHub App connection gives one (`ETHER_PROOF_GITHUB_TOKEN`).
+struct ProofToken(Option<String>);
+
+#[async_trait::async_trait]
+impl CredentialSource for ProofToken {
+    async fn credential(
+        &self,
+        _: &RuledSandbox,
+        _: &str,
+        _: Purpose,
+    ) -> Result<Option<Credential>, String> {
+        Ok(None)
+    }
+    async fn public_read(&self, _: &RuledSandbox) -> Option<String> {
+        self.0.clone()
+    }
+}
+
 /// Runs a command with the proxy of a sandbox that may reach only the feeds
-/// of `ETHER_FEEDS_PROOF_LIST` (default: every preset), against the real
-/// package hosts. It needs the network, so it runs only when asked:
+/// of `ETHER_FEEDS_PROOF_LIST` (default: every preset) and public GitHub,
+/// against the real hosts. It needs the network, so it runs only when asked:
 /// the sandbox image workflow builds real projects with it
 /// (sandbox/proof/toolchains.sh).
 ///
@@ -778,10 +1297,21 @@ async fn a_command_reaches_the_package_hosts_through_the_presets() {
         root: tmp.path().into(),
         calls: Calls::default(),
     };
-    open_run(&node, token, run, &none);
+    let conn = GitCred::Conn {
+        host: GitHost::Github,
+        sandbox: sandbox.into(),
+        repo: "acme/app".into(),
+    };
+    open_run_as(&node, token, run, &none, conn);
     let key = egress_gw::new_key();
     assert!(gateway::bind_egress(token, &key, sandbox));
-    let egress = NodeEgress::new(node.app().clone(), "dep-1", cfg.clone());
+    let github = std::env::var("ETHER_PROOF_GITHUB_TOKEN").ok();
+    let egress = NodeEgress::with_source(
+        node.app().clone(),
+        "dep-1",
+        cfg.clone(),
+        Arc::new(ProofToken(github.filter(|t| !t.is_empty()))),
+    );
     let (tx, mut rx) = mpsc::unbounded_channel();
     let proxy = EgressProxy::new();
     assert!(proxy.set_hooks(Arc::new(Tap {

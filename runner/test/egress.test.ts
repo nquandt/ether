@@ -4,9 +4,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { BUNDLE_VARS, egressEnv } from "../src/egress.ts";
+import { BUNDLE_VARS, egressEnv, githubNote } from "../src/egress.ts";
 
 const PEM = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+
+test("the agent is told which of GitHub it may read and that it writes only to its own repository", () => {
+  assert.equal(githubNote({}), null);
+  const on = githubNote({ ETHER_EGRESS_GITHUB: "on" })!;
+  assert.match(on, /may read any public repository \(clone and fetch.*release files.*api\.github\.com/);
+  assert.match(on, /write only to this run's own repository/);
+  assert.match(on, /private repository answers as if it does not exist/);
+  const list = githubNote({ ETHER_EGRESS_GITHUB: "rust-lang,acme/app" })!;
+  assert.match(list, /of this list: rust-lang, acme\/app/);
+  assert.match(list, /write only to this run's own/);
+  const off = githubNote({ ETHER_EGRESS_GITHUB: "off" })!;
+  assert.match(off, /read and write only this run's own repository/);
+  assert.doesNotMatch(off, /any public/);
+});
 
 test("no egress layer: nothing changes", () => {
   const d = mkdtempSync(join(tmpdir(), "eg-"));

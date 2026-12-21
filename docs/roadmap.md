@@ -66,7 +66,6 @@ We read the shapes of real agent sessions of one project in another tool, to des
   - **Private feeds with credentials** (Azure DevOps Artifacts, GHCR, ACR, a private npm registry): the credential at the egress gateway through the `CredentialSource`, never in the sandbox.
   - **A cache of the installed tools** (and of packages), so that a new sandbox does not download them again.
   - **A setup command per project** (for example `dotnet restore`), after the install of the tools, on the same time limit, output and failure handling ([runner/src/setup.ts](../runner/src/setup.ts)).
-  - **Tools from GitHub releases** (mise takes Python and many small tools from there): a read-only rule for release files that does not open other repositories.
   - Note: `Project.needs.image` only selects the nodes that have that image. It does not choose the image of the sandbox: every project runs in the one base image ([decisions.md](decisions.md#egress-layer-2026-12-21)).
 - **Inference identity, V2 or V3** ([decisions.md](decisions.md#whose-quota-a-model-call-uses-owner-2026-12-21)). Not started; it waits for a team that needs it:
   - **An adapter per company gateway** (Azure AI Gateway, Foundry). Ether knows which run, and so which agent or person, a sandbox serves. The adapter gives the call that identity, so the gateway can apply the right quota.

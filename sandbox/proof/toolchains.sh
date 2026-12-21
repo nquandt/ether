@@ -3,7 +3,8 @@
 # and Node, each with the tools that the runner's setup step installs from the
 # project's own version file. Runs in a container of the sandbox image; with
 # ETHER_EGRESS_PROXY and ETHER_EGRESS_CA it goes through Ether's egress
-# gateway (see the sandbox image workflow). Exits with 1 if one fails.
+# gateway (see the sandbox image workflow), and it also reads public GitHub.
+# Exits with 1 if one fails.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -20,7 +21,7 @@ project() {
   case "$out" in *"$2"*) ;; *) echo "$1: no \"$2\" in the output"; exit 1 ;; esac
 }
 
-mkdir -p "$root"/{rust/src,go,dotnet,node,agent,plain,blocked}
+mkdir -p "$root"/{rust/src,go,dotnet,node,agent,plain,blocked,public/src,python}
 
 cat > "$root/rust/rust-toolchain.toml" <<'X'
 [toolchain]
@@ -92,16 +93,49 @@ if [ -n "${ETHER_EGRESS_PROXY:-}" ]; then
   project plain 'write: 405' 'curl -fsS -o /dev/null https://pypi.org/simple/six/ &&
     curl -fsSI -o /dev/null https://files.pythonhosted.org/packages/source/s/six/six-1.16.0.tar.gz &&
     curl -sS -o /dev/null -w "write: %{http_code}\n" -X PUT -d x https://registry.npmjs.org/x'
-  # A tool from GitHub releases is not in a preset: the step says so.
+
+  # Public GitHub, with no token here: repositories that are not the run's
+  # own. Python and trunk are GitHub release files; the two Git clients
+  # (Cargo's own and git) read other repositories.
+  echo '3.13.5' > "$root/python/.python-version"
+  printf '[tools]\npython = "3.13.5"\n"github:trunk-rs/trunk" = "0.21.14"\n' > "$root/python/mise.toml"
+  project python 'python 3.13.5, trunk 0.21.14' '
+    echo "python $(python -c "import platform; print(platform.python_version())"), $(trunk --version)"'
+  printf '[toolchain]\nchannel = "1.90.0"\nprofile = "minimal"\n' > "$root/public/rust-toolchain.toml"
+  cat > "$root/public/Cargo.toml" <<'X'
+[package]
+name = "public"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+itoa = { git = "https://github.com/dtolnay/itoa", tag = "1.0.15" }
+X
+  echo 'fn main() { println!("hello from a git dependency {}", itoa::Buffer::new().format(7)); }' > "$root/public/src/main.rs"
+  project public 'hello from a git dependency 7' 'cargo run -q'
+  project plain 'cloned: README' '
+    git clone -q --depth 1 https://github.com/octocat/Hello-World ../clone && echo "cloned: $(ls ../clone)"'
+  # And nothing else of GitHub: no write, no other API, no storage host; a
+  # repository that is not there is not found, with no password prompt.
+  project plain 'refused: 403 403 403 403 404 000' '
+    code() { curl -sS -o /dev/null -w "%{http_code} " "$@" 2>/dev/null || true; }
+    echo "refused: $(code -X POST -d {} https://api.github.com/repos/octocat/Hello-World/issues
+      code "https://github.com/octocat/Hello-World.git/info/refs?service=git-receive-pack"
+      code https://api.github.com/user
+      code https://api.github.com/graphql
+      code "https://github.com/octocat/no-such-repository-here.git/info/refs?service=git-upload-pack"
+      code https://release-assets.githubusercontent.com/x)"'
+  project plain 'error: 403' 'git -C ../clone push origin HEAD:refs/heads/x && echo "the push passed"; true'
+
+  # A tool from a host that no preset has: the step says so.
   echo "== blocked"
-  echo 'ripgrep 14.1.1' > "$root/blocked/.tool-versions"
+  echo 'java openjdk-21.0.2' > "$root/blocked/.tool-versions"
   if out=$("$node" "$here/step.ts" "$root/blocked" true 2>&1); then
     echo "$out"
     echo "blocked: the install passed"
     exit 1
   fi
   echo "$out"
-  case "$out" in *"Blocked: "*github.com*) ;; *) echo "blocked: the host is not named"; exit 1 ;; esac
+  case "$out" in *"Blocked: "*ETHER_EGRESS_FEEDS*) ;; *) echo "blocked: the host is not named"; exit 1 ;; esac
 fi
 
 if [ -x /opt/ether-runner/bin/mise ]; then

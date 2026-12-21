@@ -176,6 +176,8 @@ struct Entry {
     run: Option<String>,
     /// The Git route of the run, if it has one.
     git: Option<Arc<GitState>>,
+    /// The base of the public reads of a run with no repository.
+    public_git: Option<Arc<GitState>>,
     /// The sandbox's egress key and the sandbox, if its calls to ruled hosts
     /// come through the egress layer ([`crate::egress_gw`]).
     egress: Option<(String, String)>,
@@ -249,6 +251,7 @@ fn insert(
             audit,
             run,
             git: None,
+            public_git: None,
             egress: None,
             egress_seq: 0,
         },
@@ -329,6 +332,28 @@ pub fn open_git(token: &str, route: GitRoute, calls: u64) -> bool {
     let audit = e.audit.clone().zip(e.run.clone());
     e.git = Some(Arc::new(GitState::new(route, calls, audit)));
     true
+}
+
+/// The Git side of a run's reads of the public GitHub repository `name`, at
+/// `upstream`: with no credential, and with the limits, the count of open
+/// calls and the audit of the run. None if the token is not live.
+pub(crate) fn public_git(token: &str, name: &str, upstream: &str) -> Option<Arc<GitState>> {
+    let mut routes = ROUTES.lock().expect("lock");
+    let e = routes.get_mut(token)?;
+    let audit = e.audit.clone().zip(e.run.clone());
+    let base = e.git.clone().unwrap_or_else(|| {
+        e.public_git
+            .get_or_insert_with(|| {
+                // The time: a later token of the run counts on from it.
+                Arc::new(GitState::new(
+                    GitRoute::public_read(name, upstream),
+                    crate::app::now_ms(),
+                    audit,
+                ))
+            })
+            .clone()
+    });
+    Some(Arc::new(base.public_read(name, upstream)))
 }
 
 /// The Git route of a token for a caller at `peer`. An unknown token, or one

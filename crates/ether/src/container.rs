@@ -89,6 +89,7 @@ pub fn data_dir(env: &impl Env) -> Option<PathBuf> {
 /// | `ETHER_ACA_NODE_URL` | none: the gateway's stable name as a sandbox reaches it: `https://<gateway app FQDN>` (or `http://<address>:<port>`) |
 /// | `ETHER_ROLES` | `control,gateway`: `control` (web and API), `gateway` (owns runs), or both |
 /// | `ETHER_EGRESS_FEEDS` | none: the package hosts that sandboxes may read: presets and hosts, comma-separated (see [`crate::feeds`]) |
+/// | `ETHER_EGRESS_GITHUB` | `on`: the public GitHub repositories that sandboxes may read: `on`, `off`, or owners and repositories, comma-separated (see [`crate::github_public`]) |
 /// | `ETHER_ENTRA_*` | none: enterprise sign-in with Microsoft Entra ID (see [`crate::entra_sign_in::EntraConfig::from_env`]) |
 ///
 /// With an ACA group the node's sandbox kind is `aca`: its runs go to the
@@ -146,6 +147,10 @@ pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
     if let Some(f) = get(env, "ETHER_EGRESS_FEEDS") {
         cfg.egress.feeds =
             crate::feeds::parse(&f).map_err(|e| format!("ETHER_EGRESS_FEEDS: {e}"))?;
+    }
+    if let Some(g) = get(env, "ETHER_EGRESS_GITHUB") {
+        cfg.egress.github = crate::github_public::PublicGithub::parse(&g)
+            .map_err(|e| format!("ETHER_EGRESS_GITHUB: {e}"))?;
     }
     cfg.entra = crate::entra_sign_in::EntraConfig::from_env(env)?;
     if let Some(r) = get(env, "ETHER_ROLES") {
@@ -721,6 +726,27 @@ mod tests {
             err.starts_with("ETHER_EGRESS_FEEDS") && err.contains("npm"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn public_github_comes_from_the_environment() {
+        let ruled = |v: &[(&str, &str)]| {
+            let mut e = vec![("ETHER_REFEREE", REFEREE)];
+            e.extend_from_slice(v);
+            let c = config_from_env(&env_of(&e))?;
+            Ok::<_, String>((
+                crate::egress_gw::ruled_hosts(&c.egress)
+                    .iter()
+                    .any(|h| h == crate::github_public::RAW),
+                c.egress.github.to_string(),
+            ))
+        };
+        assert_eq!(ruled(&[]), Ok((true, "on".into())));
+        let with = |v| ruled(&[("ETHER_EGRESS_GITHUB", v)]);
+        assert_eq!(with("off"), Ok((false, "off".into())));
+        assert_eq!(with("Acme/app"), Ok((true, "acme/app".into())));
+        let err = with("https://github.com/acme").unwrap_err();
+        assert!(err.starts_with("ETHER_EGRESS_GITHUB"), "{err}");
     }
 
     #[test]

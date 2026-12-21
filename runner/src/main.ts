@@ -46,7 +46,7 @@ import { isDownType, UP_TYPES } from "./protocol.ts";
 import type { Down, Stage } from "./protocol.ts";
 import { SESSION_FORMAT, SESSION_FORMATS } from "./session.ts";
 import { DEFAULT_CAP, Spool } from "./spool.ts";
-import { egressEnv, installSystemCa } from "./egress.ts";
+import { egressEnv, githubNote, installSystemCa } from "./egress.ts";
 import { DEFAULT_SETUP_MS, Setup } from "./setup.ts";
 import { IMAGE_MISE, INSTALL_HINT, installTools, miseEnv } from "./tools.ts";
 import { change, checkpoint, prepare, ship } from "./workspace.ts";
@@ -183,10 +183,11 @@ export async function run(s: Settings): Promise<number> {
 
   /** Sets the project up in the sandbox: what the agent must know of it, or "". */
   const setUp = async (work: string): Promise<string> => {
-    if (!s.mise.length) return "";
+    const notes: (string | null)[] = [githubNote(process.env)];
+    const text = (): string => notes.filter(Boolean).map((n) => `\n\n${n}`).join("");
+    if (!s.mise.length) return text();
     Object.assign(process.env, miseEnv(process.env, work));
     const onStep = (step: Step): void => void conn.sendDurable({ type: "setup", ...step });
-    const notes: (string | null)[] = [];
     try {
       const setup = new Setup({ work, env: process.env, limitMs: s.setupMs, signal: stopSetup.signal, onStep });
       notes.push(await installTools(setup, s.mise));
@@ -196,7 +197,7 @@ export async function run(s: Settings): Promise<number> {
       notes.push(`The runner could not set up the project: ${why}`);
     }
     notes.push(INSTALL_HINT);
-    return notes.filter(Boolean).map((n) => `\n\n${n}`).join("");
+    return text();
   };
 
   const onPi = (e: PiEvent): void =>

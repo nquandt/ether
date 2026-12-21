@@ -29,6 +29,8 @@
 //! - **A feed**: reads only (GET and HEAD, else 405), forwarded, with the
 //!   feed's credential once a source has one. The gateway follows no
 //!   redirect of a feed: the sandbox does, and only to another ruled host.
+//! - **Any other public GitHub repository**: to read only, by the rules of
+//!   [`crate::github_public`].
 //! - anything else on a ruled host: 403.
 //!
 //! Each sandbox connection leaves an `egresscall` record
@@ -45,6 +47,7 @@ use crate::app::App;
 use crate::config::{EgressConfig, FeedHost};
 use crate::egress_ca::DeploymentCa;
 use crate::git_route::GitCred;
+use crate::github_public::{self, FILE_HOSTS, Kind};
 use crate::sandbox::egress::{EgressHooks, EgressRecord, RuledCall, host_matches};
 use crate::types::GitHost;
 
@@ -61,12 +64,16 @@ pub const KEY_HEADER: &str = "x-ether-egress";
 /// The ruled host of such a request.
 pub const HOST_HEADER: &str = "x-ether-host";
 
-/// The ruled hosts: the Git hosts and the configured feeds.
+/// The ruled hosts: the Git hosts, GitHub's file hosts when public
+/// repositories may be read, and the configured feeds.
 pub fn ruled_hosts(cfg: &EgressConfig) -> Vec<String> {
     let mut v: Vec<String> = [GITHUB, GITHUB_API, ADO, ADO_OLD]
         .iter()
         .map(|s| s.to_string())
         .collect();
+    if cfg.github.is_on() {
+        v.extend(FILE_HOSTS.map(String::from));
+    }
     for f in &cfg.feeds {
         let h = f.host.to_ascii_lowercase();
         if !v.contains(&h) {
@@ -85,7 +92,18 @@ pub enum RuledKind {
     GithubApi,
     /// `dev.azure.com`, `*.visualstudio.com`: Git and REST.
     Ado,
+    /// `raw.githubusercontent.com`, `codeload.github.com`: public files.
+    GithubFiles,
     Feed(FeedHost),
+}
+
+/// What `host` is for a deployment. A file host of GitHub that is a feed too
+/// stays a feed.
+fn kind_in(host: &str, cfg: &EgressConfig) -> Option<RuledKind> {
+    kind_of(host, &cfg.feeds).or_else(|| {
+        (cfg.github.is_on() && FILE_HOSTS.iter().any(|h| host_matches(h, host)))
+            .then_some(RuledKind::GithubFiles)
+    })
 }
 
 pub fn kind_of(host: &str, feeds: &[FeedHost]) -> Option<RuledKind> {
@@ -142,6 +160,27 @@ pub fn git_tail(public: &str, host: &str, path: &str) -> Result<Option<String>, 
     }
 }
 
+/// Whether `path` is `prefix` or under it, case ignored.
+fn under_path(path: &str, prefix: &str) -> bool {
+    path.get(..prefix.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+        && (path.len() == prefix.len() || path.as_bytes()[prefix.len()] == b'/')
+}
+
+/// Which of the run's own repositories (their public URLs) a Git or REST
+/// call is on, if any. Its rules hold then; any other repository on GitHub is
+/// a public read ([`crate::github_public`]).
+pub fn own_repo<'a>(own: &'a [String], host: &str, path: &str) -> Option<&'a String> {
+    own.iter().find(|public| {
+        matches!(git_tail(public, host, path), Ok(Some(_)))
+            || split_public(public).is_some_and(|(phost, ppath)| {
+                phost == GITHUB
+                    && host.eq_ignore_ascii_case(GITHUB_API)
+                    && under_path(path, &format!("/repos{ppath}"))
+            })
+    })
+}
+
 /// Whether a REST call on `host` + `path` reads the run's repository:
 /// `api.github.com/repos/<owner>/<repo>[/…]`, or on Azure DevOps
 /// `<org path>/<project>/_apis/git/repositories/<repo>[/…]`.
@@ -157,11 +196,7 @@ pub fn rest_allowed(public: &str, host: &str, method: &Method, path: &str) -> Re
     if path.split('/').any(|s| s == "." || s == "..") || path.contains('%') {
         return Err("the egress layer does not take this path".into());
     }
-    let under = |prefix: &str| {
-        path.len() >= prefix.len()
-            && path[..prefix.len()].eq_ignore_ascii_case(prefix)
-            && (path.len() == prefix.len() || path.as_bytes()[prefix.len()] == b'/')
-    };
+    let under = |prefix: &str| under_path(path, prefix);
     let ok = if phost == GITHUB {
         host.eq_ignore_ascii_case(GITHUB_API) && under(&format!("/repos{ppath}"))
     } else {
@@ -233,6 +268,13 @@ pub trait CredentialSource: Send + Sync {
         host: &str,
         purpose: Purpose,
     ) -> Result<Option<Credential>, String>;
+
+    /// A token for `sandbox`'s REST reads of public GitHub repositories. It
+    /// must open no private repository but the run's own; none when there is
+    /// no such token.
+    async fn public_read(&self, _sandbox: &RuledSandbox) -> Option<String> {
+        None
+    }
 }
 
 /// The Git connections of the deployment, as the run acts.
@@ -268,6 +310,21 @@ impl CredentialSource for GitConnections {
         )
         .await
         .map(Some)
+    }
+
+    async fn public_read(&self, sandbox: &RuledSandbox) -> Option<String> {
+        // Not for a run on Azure DevOps: a token of the app that is not
+        // narrowed to a repository would see all of them.
+        if sandbox.git_host != GitHost::Github {
+            return None;
+        }
+        // With none the read still goes out, as anyone's.
+        crate::identity::public_read_token(&self.app, &sandbox.sandbox, &sandbox.repo)
+            .await
+            .unwrap_or_else(|e| {
+                crate::log_line(&format!("egress: no token for public reads: {e}"));
+                None
+            })
     }
 }
 
@@ -406,7 +463,7 @@ pub struct NodeEgress {
     source: Arc<dyn CredentialSource>,
     filters: Filters,
     http: reqwest::Client,
-    /// For the feeds: a redirect goes back to the sandbox, so a feed cannot
+    /// For the feeds and public GitHub: a redirect goes back to the sandbox, so a feed cannot
     /// send the node to a host that is not allowed.
     feeds: reqwest::Client,
 }
@@ -414,6 +471,16 @@ pub struct NodeEgress {
 impl NodeEgress {
     pub fn new(app: Arc<App>, deployment: &str, cfg: EgressConfig) -> Arc<NodeEgress> {
         let source = Arc::new(GitConnections { app: app.clone() });
+        NodeEgress::with_source(app, deployment, cfg, source)
+    }
+
+    /// With another source of credentials than the Git connections.
+    pub fn with_source(
+        app: Arc<App>,
+        deployment: &str,
+        cfg: EgressConfig,
+        source: Arc<dyn CredentialSource>,
+    ) -> Arc<NodeEgress> {
         let http =
             || reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(10));
         Arc::new(NodeEgress {
@@ -486,7 +553,7 @@ impl NodeEgress {
                 "the egress key is not this sandbox's".into(),
             );
         }
-        let Some(kind) = kind_of(&call.host, &self.cfg.feeds) else {
+        let Some(kind) = kind_in(&call.host, &self.cfg) else {
             return refuse(StatusCode::FORBIDDEN, "not a ruled host".into());
         };
         let st = crate::gateway::git_state(&token, crate::gateway::Caller::Egress).ok();
@@ -501,7 +568,29 @@ impl NodeEgress {
             Ok(r) => r,
             Err(e) => return refuse(StatusCode::FORBIDDEN, format!("a filter: {e}")),
         };
+        // The repositories of the run (one today).
+        let own: Vec<String> = st.iter().filter_map(|s| s.route().public.clone()).collect();
+        let github = matches!(
+            kind,
+            RuledKind::GithubGit | RuledKind::GithubApi | RuledKind::GithubFiles
+        );
+        if github
+            && self.cfg.github.is_on()
+            && own_repo(&own, &call.host, req.uri().path()).is_none()
+        {
+            let resp = match self
+                .public_github(&token, &sandbox, st.as_deref(), &call.host, req)
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => refuse(StatusCode::FORBIDDEN, e),
+            };
+            return self.filters.response(&ctx, resp);
+        }
         let resp = match kind {
+            RuledKind::GithubFiles => {
+                return refuse(StatusCode::FORBIDDEN, "not a ruled host".into());
+            }
             RuledKind::Feed(feed) => self.feed(&sandbox, &call.host, &feed, req).await,
             RuledKind::GithubGit | RuledKind::GithubApi | RuledKind::Ado => {
                 let Some(st) = st else {
@@ -581,6 +670,53 @@ impl NodeEgress {
             }
         };
         self.filters.response(&ctx, resp)
+    }
+
+    /// A read of a public GitHub repository that is not the run's own.
+    async fn public_github(
+        &self,
+        token: &str,
+        sandbox: &str,
+        st: Option<&crate::git_route::GitState>,
+        host: &str,
+        req: Request,
+    ) -> Result<Response, String> {
+        let uri = req.uri();
+        let read = github_public::check(
+            &self.cfg.github,
+            host,
+            req.method(),
+            uri.path(),
+            uri.query(),
+        )?;
+        let hosts = &self.app.git_hosts;
+        let name = read.full_name();
+        if let Kind::Git(target) = read.kind {
+            let st = crate::gateway::public_git(
+                token,
+                &format!("{GITHUB}/{name}"),
+                &format!("{}/{name}.git", hosts.github_git()),
+            )
+            .ok_or("the run has ended")?;
+            return Ok(crate::git_route::serve_public(&self.app, st, target, req).await);
+        }
+        let public_token = match st.map(|s| &s.route().cred) {
+            Some(GitCred::Conn {
+                host,
+                sandbox: bound,
+                repo,
+            }) if read.kind == Kind::Rest && bound == sandbox => {
+                self.source
+                    .public_read(&RuledSandbox {
+                        sandbox: sandbox.into(),
+                        git_host: *host,
+                        repo: repo.clone(),
+                    })
+                    .await
+            }
+            _ => None,
+        };
+        Ok(github_public::read(&self.feeds, hosts, host, &read, req, public_token).await)
     }
 
     /// A REST read on the run's repository, with the credential.
@@ -702,7 +838,7 @@ fn under(url: &str, base: &str, only: &str) -> bool {
     }
 }
 
-fn hop_by_hop(k: &HeaderName) -> bool {
+pub(crate) fn hop_by_hop(k: &HeaderName) -> bool {
     matches!(
         k.as_str(),
         "connection"
@@ -846,6 +982,8 @@ mod tests {
                 "api.github.com",
                 "dev.azure.com",
                 "*.visualstudio.com",
+                "raw.githubusercontent.com",
+                "codeload.github.com",
                 "pkgs.example.test"
             ]
         );
@@ -867,6 +1005,58 @@ mod tests {
         ));
         assert_eq!(kind_of("example.com", &feeds), None);
         assert_eq!(kind_of("gist.github.com", &feeds), None);
+    }
+
+    #[test]
+    fn the_file_hosts_of_github_are_open_only_for_public_reads() {
+        let mut cfg = EgressConfig::default();
+        assert_eq!(
+            kind_in("raw.githubusercontent.com", &cfg),
+            Some(RuledKind::GithubFiles)
+        );
+        // Where the files of a release are: only the node goes there.
+        for h in crate::github_public::STORAGE {
+            assert_eq!(kind_in(h, &cfg), None);
+        }
+        cfg.github = crate::github_public::PublicGithub::Off;
+        for h in FILE_HOSTS {
+            assert_eq!(kind_in(h, &cfg), None);
+            assert!(!ruled_hosts(&cfg).iter().any(|r| r == h));
+        }
+        // A deployment that made it a feed keeps the feed.
+        cfg.feeds = crate::feeds::parse("raw.githubusercontent.com").unwrap();
+        cfg.github = Default::default();
+        assert!(matches!(
+            kind_in("raw.githubusercontent.com", &cfg),
+            Some(RuledKind::Feed(_))
+        ));
+        let hosts = ruled_hosts(&cfg);
+        assert_eq!(hosts.iter().filter(|h| h.starts_with("raw.")).count(), 1);
+    }
+
+    #[test]
+    fn a_call_is_on_one_of_the_runs_own_repositories_or_on_none() {
+        let own = [
+            "https://github.com/acme/app.git".to_string(),
+            "https://github.com/acme/lib.git".to_string(),
+        ];
+        let of = |host: &str, path: &str| own_repo(&own, host, path).map(|s| s.as_str());
+        assert_eq!(
+            of("github.com", "/acme/lib/git-receive-pack"),
+            Some(own[1].as_str())
+        );
+        assert_eq!(
+            of("api.github.com", "/repos/Acme/App/pulls"),
+            Some(own[0].as_str())
+        );
+        // The run's own rules refuse this one, not the public ones.
+        assert_eq!(
+            of("api.github.com", "/repos/acme/app/../other"),
+            Some(own[0].as_str())
+        );
+        assert_eq!(of("api.github.com", "/repos/acme/apple"), None);
+        assert_eq!(of("github.com", "/acme/other.git/info/refs"), None);
+        assert_eq!(own_repo(&[], "github.com", "/acme/app/info/refs"), None);
     }
 
     #[test]

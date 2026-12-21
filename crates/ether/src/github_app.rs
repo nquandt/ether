@@ -146,7 +146,43 @@ pub async fn installation_token(
     repo: Option<&str>,
     now_s: u64,
 ) -> Res<String> {
-    let key = format!("{conn_id}:{}:{}", auth.installation, repo.unwrap_or("*"));
+    minted(hosts, cache, conn_id, auth, repo, false, now_s).await
+}
+
+/// A token for the reads of public repositories
+/// ([`crate::github_public`]): of `auth`'s installation, but only for `repo`
+/// (the run's own) and only `metadata: read`. It opens no other private
+/// repository; what it gives is the app's rate limit.
+pub async fn public_token(
+    hosts: &GitHosts,
+    cache: &TokenCache,
+    conn_id: &str,
+    auth: &AppAuth,
+    repo: &str,
+    now_s: u64,
+) -> Res<String> {
+    // Without a repository, GitHub would give a token for all of them.
+    if !repo.split_once('/').is_some_and(|(_, n)| !n.is_empty()) {
+        return Err(GhError("a public token needs the run's repository".into()));
+    }
+    minted(hosts, cache, conn_id, auth, Some(repo), true, now_s).await
+}
+
+async fn minted(
+    hosts: &GitHosts,
+    cache: &TokenCache,
+    conn_id: &str,
+    auth: &AppAuth,
+    repo: Option<&str>,
+    metadata_only: bool,
+    now_s: u64,
+) -> Res<String> {
+    let key = format!(
+        "{conn_id}:{}:{}{}",
+        auth.installation,
+        repo.unwrap_or("*"),
+        if metadata_only { ":metadata" } else { "" }
+    );
     if let Some(t) = cache.get(&key, now_s) {
         return Ok(t);
     }
@@ -156,7 +192,11 @@ pub async fn installation_token(
         .map(|(_, n)| vec![n])
         .unwrap_or_default();
     let (token, expires_at) = Github::new(hosts, &jwt)
-        .create_installation_token(auth.installation, &names)
+        .create_installation_token(
+            auth.installation,
+            &names,
+            metadata_only.then(|| json!({"metadata": "read"})),
+        )
         .await?;
     // GitHub gives an hour; with no readable expiry, keep it for 10 minutes.
     let expires_s = ms_of_iso(&expires_at)

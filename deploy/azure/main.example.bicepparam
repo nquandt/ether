@@ -32,6 +32,10 @@ param sandboxSlots = 4
 // projects do not need, add your own host names, or '' for none. A read can
 // carry data out in its URL (docs/deploy-azure.md, "Package feeds").
 param egressFeeds = 'npm,nuget,crates,rust,go,dotnet,pypi,node,apt'
+// The public GitHub repositories that a run may read, besides its own: 'on'
+// (every public one), 'off', or a list such as 'rust-lang,acme/app'. A run
+// writes only to its own repository (docs/deploy-azure.md, "Public GitHub").
+param egressGithub = 'on'
 // Enterprise sign-in with Microsoft Entra ID: empty here (the first person
 // claims Ether with a code). deploy/azure/entra-setup.sh prints these values;
 // then the deployment's Entra groups own Ether and claim codes are off.
