@@ -208,10 +208,11 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
         // The segments come in parallel (at most FETCH_AHEAD at a time) and
         // are replayed in order: a new leader waits for one round trip to
         // the bucket for each FETCH_AHEAD segments, not for each segment.
-        let mut fetches = stream::iter(manifest.segments.iter().map(|key| {
-            let bucket = bucket.clone();
+        let from = bucket.clone();
+        let mut fetches = stream::iter(manifest.segments.clone().into_iter().map(move |key| {
+            let bucket = from.clone();
             async move {
-                let got = bucket.get(key).await?;
+                let got = bucket.get(&key).await?;
                 Ok::<_, Error>((key, got))
             }
         }))
