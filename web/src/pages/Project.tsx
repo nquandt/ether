@@ -14,6 +14,7 @@ import {
 } from '../api/hooks';
 import { ago, initials, useIsPhone } from '../lib/format';
 import { threadStateText, workGroups, workLine } from '../lib/work';
+import { everyText, lateText, missedText, nextText } from '../lib/schedule';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
 import { Dot, Empty, ErrorLine, Field, Seg, useEscape } from '../ui/bits';
@@ -483,26 +484,6 @@ function ProjectSettings({ p }: { p: Project }) {
   );
 }
 
-function missedText(m: MissedRun): string {
-  switch (m.kind) {
-    case 'run_once':
-      return 'missed: run once';
-    case 'skip':
-      return 'missed: skip';
-    case 'run_if_late':
-      return `missed: run if late by less than ${Math.round(m.within_ms / 60_000)} min`;
-    case 'run_each':
-      return `missed: run each, up to ${m.cap}`;
-  }
-}
-
-function everyText(ms: number): string {
-  const min = Math.round(ms / 60_000);
-  if (min % 1440 === 0) return `every ${min / 1440} d`;
-  if (min % 60 === 0) return `every ${min / 60} h`;
-  return `every ${min} min`;
-}
-
 /** Schedules: a new thread with a task at a fixed interval. */
 function ScheduleList({ p }: { p: Project }) {
   const list = useSchedules(p.id);
@@ -549,7 +530,7 @@ function ScheduleList({ p }: { p: Project }) {
           <div key={s.id} className="list-row" style={{ margin: 0, width: '100%' }}>
             <span className="t">{s.name}</span>
             <span className="d">
-              {everyText(s.every_ms)} · next {new Date(s.next).toLocaleString()} · {missedText(s.missed)}
+              {everyText(s.every_ms)} · next {nextText(s.next)} · {missedText(s.missed)}
             </span>
             <button type="button" className="f-ib" aria-label="Remove" onClick={() => remove.mutate(s.id)}>
               <Close />
@@ -639,9 +620,7 @@ function TriggerList({ p }: { p: Project }) {
             <span className="t">{t.name}</span>
             <span className="d">
               {t.on === 'issue' ? issue : 'New pull request'} ·{' '}
-              {t.late.kind === 'deliver_late'
-                ? 'late: deliver'
-                : `late: drop if older than ${Math.round(t.late.ms / 3_600_000)} h`}
+              {lateText(t.late)}
             </span>
             <button type="button" className="f-ib" aria-label="Remove" onClick={() => remove.mutate(t.id)}>
               <Close />
