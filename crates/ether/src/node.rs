@@ -368,6 +368,11 @@ impl Node {
 /// (`stop_runs_ms`).
 pub const STOP_RUNS: Duration = Duration::from_secs(10);
 
+/// How long `ether status` and the Nodes page wait for each peer (a store
+/// move keeps the full connect timeout: it must not miss a slow peer). The peers are called at the same time, so a peer that is off costs
+/// this once, not the network's connect timeout per peer.
+pub const PEER_PING_LIMIT: Duration = Duration::from_secs(3);
+
 /// How long each later phase of a stop gets, by default (`stop_drain_ms`).
 pub const STOP_DRAIN: Duration = Duration::from_secs(3);
 
@@ -757,15 +762,17 @@ impl Inner {
 
     async fn status(&self) -> Status {
         let cert = self.mesh.cert();
-        let mut peers = Vec::new();
-        for p in self.mesh.peers() {
-            let problem = self.mesh.ping(p.id).await.err().map(|e| e.to_string());
-            peers.push(PeerStatus {
+        let peers = self
+            .mesh
+            .ping_peers(PEER_PING_LIMIT)
+            .await
+            .into_iter()
+            .map(|(p, r)| PeerStatus {
                 id: p.id.to_string(),
                 name: p.name,
-                problem,
-            });
-        }
+                problem: r.err().map(|e| e.to_string()),
+            })
+            .collect();
         let leases = self
             .spaces
             .roles

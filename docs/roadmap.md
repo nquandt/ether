@@ -19,6 +19,7 @@ The personal setup must work smoothly before a team or work setup.
 - Works: a system install on Windows behind a tunnel and an access proxy; a run on a real GitHub repository through the GitHub App, with its PR and passing checks; Settings; the phone layout; sign-in on a new device by approval.
 - In review: the bounded node stop, the self-updater, web app updates and proxy re-sign-in, the PWA screen height and narrow-width fixes.
 - Checked on real Azure Blob: the bucket and referee contract suite (account key and SAS).
+- Checked on real Azure Blob: two nodes on one store, on two computers: failover on a clean stop (about 3 s) and on a kill (22 to 30 s), the stopped node back as a follower. See "Two nodes on a shared store" in [install.md](install.md).
 
 ## Next
 

@@ -119,6 +119,56 @@ sudo ether install --scope system
 
 The installer makes the system user `ether` (no shell, home `/var/lib/ether`), adds it to `kvm`, copies the program to `/opt/ether` (and links `/usr/local/bin/ether`), makes `/var/lib/ether` (mode 0700, owner `ether`), and writes `/etc/systemd/system/ether.service` (`User=ether`, `Restart=always`, `UMask=0077`). Logs: `journalctl -u ether`.
 
+## Two nodes on a shared store
+
+A second node needs a store that both nodes reach: Azure Blob, R2 or S3 (see "Bucket and referee" in [v1-progress.md](v1-progress.md)). The nodes elect one leader per space through leases in that store; every node serves the web app and forwards writes to the leader. When the leader stops, another node takes its leases.
+
+Checked on 2026-12-21 with two Linux nodes in containers on two computers and an Azure Blob container (a container SAS): reads and writes through either node, a clean stop, a hard kill, and the stopped node coming back as a follower. The steps, with placeholders:
+
+1. **The first node (A).** In one shell, with the credential in the environment (never on the command line):
+
+   ```
+   export ETHER_AZURE_SAS='<container SAS: read, create, write, list>'
+   ether --data <data A> up --http 0.0.0.0:4747 \
+     --referee azure+https://<account>.blob.core.windows.net/<container>/<prefix>
+   ```
+
+   Use a prefix of its own for each deployment. A container SAS cannot make the container, so the node prints a warning about it; make the container first. `up` makes the owner key in `<data A>/owner` (a try-out; for a real deployment the owner key stays on the owner's computer, see `ether owner`). It prints the recovery key one time and a claim link. The claim link uses `--base-url`, else `http://localhost:<port>`: behind a tunnel, a proxy or a port forward, pass `--base-url` or open the claim page on the address you use and enter the code. Claim, then add a model (Settings, Models).
+
+   A node with the store in a folder moves it first: `ether storage move <location>` (Settings, This Ether, Storage).
+
+2. **The second node (B)**, on another computer, with the same location and its own credential in the environment:
+
+   ```
+   export ETHER_AZURE_SAS='<container SAS>'
+   ether --data <data B> setup --http 0.0.0.0:4747 \
+     --referee azure+https://<account>.blob.core.windows.net/<container>/<prefix>
+   ```
+
+   It prints the node ID of B.
+
+3. **Sign B on the owner's device** (where the owner key is; for a try-out, node A's `<data A>/owner`):
+
+   ```
+   ether owner --dir <owner folder> sign --node <node ID of B> --name <name of B>
+   ```
+
+   It prints a membership (`ethermember1…`). Copy only the membership to B, never the owner folder.
+
+4. **Start B** with it: `ether --data <data B> run --member <membership>`. B saves the membership; later starts need no `--member`.
+
+5. **Join B to the mesh**: on A, `ether --data <data A> ticket`; on B, `ether --data <data B> join <ticket>`. Until the join, B logs "the leader of deployment: refused: not a known peer of this node": A does not know B yet.
+
+6. **Check**: `ether status` on each node shows each space as `leader, epoch N` on one node and `follower of <node ID>` on the other, and the peer `online`. Settings, Nodes shows the same. Sign in on either node's address: the session, the data and the writes are the same.
+
+What happens when a node goes away:
+
+- **A clean stop** (Ctrl+C, the service manager, a container stop): the node releases its leases, and another node leads within a few seconds (measured: a write through B worked 3 s after A was told to stop).
+- **A crash or a power cut**: the leases run out first (`space_lease_ms`, 15 s by default). Measured: a write through the other node worked 22 to 30 s after the kill. A write that a node forwards to a leader that is gone fails with 503 after the network timeout; the web app sends it again from its outbox.
+- **Writes of the last second**: the leader answers a write once it is in its local copy, and ships to the store about once a second. A crash can lose the writes of that last second, even though they were answered (checked: three answered writes just before a `kill -9` were not there after the failover). A clean stop ships them first.
+- **The node comes back**: it starts as a follower of the new leader (the lease epoch went up, so its old leases are fenced) and serves again at once. Each node logs `space <space>: leader, epoch N` or `space <space>: follower of <node ID>` when its role changes.
+- **No sandbox**: a node where neither microsandbox nor Docker runs starts with 0 slots: it serves and leads, and runs no agents. The other nodes take the runs.
+
 ## Move a user-scope node to the system scope
 
 `--from-user` copies your user-scope data folder (keys, config, membership, store, referee folder, owner folder) into the machine data folder. It leaves out the files of a running node (`local.json`, `local.token`, `node.lock`), the work folders of runs and build output. It rewrites the folder paths in `config.json` (`referee`, `bucket`, `web`, `msb_home`) that pointed into the old folder, keeps every other key, and sets the access list. The old folder stays as it was; delete it when the system node works.

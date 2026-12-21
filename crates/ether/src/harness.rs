@@ -427,6 +427,65 @@ async fn quiet(cmd: &mut Command) {
         .await;
 }
 
+/// The sandbox slots that a node starts with, from its setting and a probe
+/// of its sandbox driver (`Ok(true)`: ready; `Ok(false)`: the image is
+/// missing; `Err`: the driver does not run here), and what to tell the
+/// person. A node that cannot start a sandbox has 0 slots: it serves and
+/// leads, and takes no runs that would only fail.
+pub fn start_slots(
+    kind: SandboxKind,
+    configured: usize,
+    probe: Result<bool, String>,
+) -> (usize, Option<String>) {
+    match (kind, probe) {
+        (SandboxKind::Host, _) => (
+            configured,
+            Some(
+                "warning: runs use no sandbox (sandbox \"host\"). The agent can read and change this computer's files. Use this only for tests."
+                    .into(),
+            ),
+        ),
+        (_, Ok(true)) => (configured, None),
+        (_, Ok(false)) => (
+            0,
+            Some(
+                "This node cannot run sandboxes yet: the sandbox image is missing. Run `ether sandbox-image`, then restart the node. It serves and leads, and runs no agents."
+                    .into(),
+            ),
+        ),
+        (kind, Err(e)) => {
+            let fix = match kind {
+                SandboxKind::Docker => {
+                    "Start Docker (or Podman with a Docker-compatible socket), then restart the node"
+                }
+                _ => "Run `msb doctor`, or set \"sandbox\": \"docker\" in config.json",
+            };
+            (
+                0,
+                Some(format!(
+                    "This node cannot run sandboxes: {e}. It serves and leads, and runs no agents. {fix}."
+                )),
+            )
+        }
+    }
+}
+
+/// Probes the sandbox driver of `cfg` and sets its slots for this start (see
+/// [`start_slots`]). Returns what to tell the person.
+pub async fn check_slots(cfg: &mut crate::NodeConfig) -> Option<String> {
+    if cfg.slots == 0 {
+        return None;
+    }
+    let probe = match cfg.sandbox {
+        SandboxKind::Microsandbox => msb_state(cfg.msb_home.as_deref()).await,
+        SandboxKind::Docker => docker_state().await,
+        SandboxKind::Host => Ok(true),
+    };
+    let (slots, note) = start_slots(cfg.sandbox, cfg.slots, probe);
+    cfg.slots = slots;
+    note
+}
+
 /// Whether microsandbox runs here and has the sandbox image: `Err` when it
 /// cannot run sandboxes, `Ok(false)` when the image must be loaded.
 pub async fn msb_state(msb_home: Option<&Path>) -> Result<bool, String> {
@@ -558,6 +617,33 @@ pub async fn build_image(tmp: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_node_without_a_working_sandbox_starts_with_no_slots() {
+        let no_msb = Err("no `msb` command (No such file or directory)".to_string());
+        let (slots, note) = start_slots(SandboxKind::Microsandbox, 2, no_msb);
+        assert_eq!(slots, 0);
+        let note = note.unwrap();
+        assert!(note.contains("no `msb` command"), "{note}");
+        assert!(note.contains("runs no agents"), "{note}");
+
+        let no_docker = Err("the Docker engine does not answer".to_string());
+        let (slots, note) = start_slots(SandboxKind::Docker, 2, no_docker);
+        assert_eq!(slots, 0);
+        assert!(note.unwrap().contains("Start Docker"));
+
+        let (slots, note) = start_slots(SandboxKind::Docker, 2, Ok(false));
+        assert_eq!(slots, 0);
+        assert!(note.unwrap().contains("ether sandbox-image"));
+
+        assert_eq!(
+            start_slots(SandboxKind::Microsandbox, 2, Ok(true)),
+            (2, None)
+        );
+        let (slots, note) = start_slots(SandboxKind::Host, 3, Ok(true));
+        assert_eq!(slots, 3);
+        assert!(note.unwrap().starts_with("warning: runs use no sandbox"));
+    }
 
     #[test]
     fn the_image_names_follow_the_pi_version() {

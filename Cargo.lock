@@ -937,6 +937,7 @@ version = "0.1.0"
 dependencies = [
  "data-encoding",
  "ether-trust",
+ "futures-util",
  "iroh",
  "serde",
  "serde_json",

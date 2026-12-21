@@ -214,10 +214,14 @@ impl Spaces {
                 self.led.lock().expect("lock").remove(space);
             }
         }
-        self.roles
+        let old = self
+            .roles
             .lock()
             .expect("lock")
-            .insert(space.to_string(), role);
+            .insert(space.to_string(), role.clone());
+        if let Some(line) = role_change(space, old.as_ref(), &role) {
+            println!("{line}");
+        }
     }
 
     /// Ships each led space to the bucket. Call about once a second. A space
@@ -422,3 +426,46 @@ impl AppHandler for Forwarded {
 /// snapshots.
 pub const SHIP_EVERY: Duration = Duration::from_secs(1);
 pub const SNAPSHOT_EVERY: u32 = 600;
+
+/// The log line for a new role of `space`, or none if nothing changed: the
+/// node logs when it takes or loses a lease, so a failover shows in the log.
+pub fn role_change(space: &str, old: Option<&Role>, new: &Role) -> Option<String> {
+    if old == Some(new) {
+        return None;
+    }
+    // A follower that does not know the leader yet is not news.
+    if old.is_none() && *new == (Role::Follower { leader: None }) {
+        return None;
+    }
+    Some(format!("space {space}: {}", crate::node::describe(new)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_role_is_logged_once() {
+        let lead = |epoch| Role::Leader { epoch };
+        let follow = |l: &str| Role::Follower {
+            leader: Some(l.into()),
+        };
+        assert_eq!(
+            role_change("default", None, &lead(1)).as_deref(),
+            Some("space default: leader, epoch 1")
+        );
+        assert_eq!(role_change("default", Some(&lead(1)), &lead(1)), None);
+        assert_eq!(
+            role_change("default", Some(&lead(1)), &follow("n2")).as_deref(),
+            Some("space default: follower of n2")
+        );
+        assert_eq!(
+            role_change("default", Some(&follow("n2")), &lead(3)).as_deref(),
+            Some("space default: leader, epoch 3")
+        );
+        assert_eq!(
+            role_change("default", None, &Role::Follower { leader: None }),
+            None
+        );
+    }
+}
