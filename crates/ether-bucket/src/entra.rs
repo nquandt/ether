@@ -1,4 +1,6 @@
-//! Microsoft Entra tokens for Azure Blob, with no secret on the node:
+//! Microsoft Entra tokens, with no secret on the node. Azure Blob is the
+//! default audience; another service (the ACA sandbox data plane in
+//! `ether-aca`) sets its own resource or scope:
 //!
 //! - [`Managed`]: the managed identity of the Azure resource the node runs
 //!   on, from the instance metadata service (IMDS) or, on App Service and
@@ -64,13 +66,16 @@ pub struct Managed {
     pub http: reqwest::Client,
     pub endpoint: ManagedEndpoint,
     pub client_id: Option<String>,
+    /// The resource of the token. `None`: [`STORAGE_RESOURCE`].
+    pub resource: Option<String>,
     pub clock: Clock,
 }
 
 impl TokenSource for Managed {
     fn fetch(&self) -> BoxFut<'_, Result<Token, String>> {
         Box::pin(async move {
-            let mut q = vec![("resource", STORAGE_RESOURCE.to_string())];
+            let resource = self.resource.as_deref().unwrap_or(STORAGE_RESOURCE);
+            let mut q = vec![("resource", resource.to_string())];
             let (url, req) = match &self.endpoint {
                 ManagedEndpoint::Imds(url) => {
                     q.insert(0, ("api-version", "2018-02-01".into()));
@@ -116,6 +121,8 @@ pub struct Federated {
     pub subject: Option<String>,
     /// The `aud` of the assertion. Default: [`AZURE_AUDIENCE`].
     pub audience: Option<String>,
+    /// The scope of the token. `None`: [`STORAGE_SCOPE`].
+    pub scope: Option<String>,
     pub signer: Arc<dyn AssertionSigner>,
     pub clock: Clock,
 }
@@ -146,7 +153,10 @@ impl TokenSource for Federated {
                 .map_err(|e| format!("entra token: sign the assertion: {e}"))?;
             let body = form(&[
                 ("client_id", self.client_id.clone()),
-                ("scope", STORAGE_SCOPE.into()),
+                (
+                    "scope",
+                    self.scope.as_deref().unwrap_or(STORAGE_SCOPE).to_string(),
+                ),
                 ("grant_type", "client_credentials".into()),
                 (
                     "client_assertion_type",
@@ -182,7 +192,7 @@ fn form(pairs: &[(&str, String)]) -> String {
 
 /// The token of an answer: `access_token`, with `expires_on` (Unix seconds)
 /// or `expires_in` (seconds from `now`).
-fn parse_token(body: &str, now: u64) -> Result<Token, String> {
+pub fn parse_token(body: &str, now: u64) -> Result<Token, String> {
     let v: serde_json::Value =
         serde_json::from_str(body).map_err(|_| "the answer is not JSON".to_string())?;
     let value = v["access_token"]
@@ -198,7 +208,7 @@ fn parse_token(body: &str, now: u64) -> Result<Token, String> {
 
 /// The error code and the first line of the description of an OAuth error
 /// answer (`AADSTS…` codes say what is wrong), never the whole body.
-fn error_words(body: &str) -> String {
+pub fn error_words(body: &str) -> String {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
         return String::new();
     };
