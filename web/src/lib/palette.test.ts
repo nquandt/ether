@@ -5,13 +5,11 @@ import {
   flat,
   groups,
   hitEntry,
-  isMac,
-  isPaletteKey,
   itemEntry,
   mergeEntries,
   paletteKey,
-  paletteShortcut,
   projectEntry,
+  ranAction,
   rank,
   score,
   threadEntry,
@@ -79,7 +77,7 @@ describe('rank', () => {
 describe('groups', () => {
   it('shows the recent threads and items, then the actions, with nothing typed', () => {
     const gs = groups(entries, '', 'all');
-    expect(gs.map((g) => g.label)).toEqual(['Recent', 'Actions']);
+    expect(gs.map((g) => g.label)).toEqual(['Recent', 'Create', 'Go to', 'Run', 'Settings']);
     expect(titles(gs[0]!.entries)).toEqual([
       'Why do payouts fail on Mondays?',
       'Payout retries back off',
@@ -87,16 +85,39 @@ describe('groups', () => {
       'Nav links on the docs site',
       'Docs site nav cleanup',
     ]);
-    expect(titles(gs[1]!.entries)).toEqual(titles(actions));
+    expect(titles(flat(gs.slice(1)))).toEqual(titles(actions));
+  });
+
+  it('puts the actions that ran last first, then the rest in their groups', () => {
+    const recent = actionEntries({ offline: false, theme: 't-dark', recent: { 'go-inbox': 20, 'quick-chat': 30 } });
+    const gs = groups([...entries.filter((e) => e.tab !== 'actions'), ...recent], '', 'actions');
+    expect(gs.map((g) => g.label)).toEqual(['Recent actions', 'Create', 'Go to', 'Run', 'Settings']);
+    expect(titles(gs[0]!.entries)).toEqual(['Quick chat', 'Go to Inbox']);
+    expect(titles(gs[2]!.entries)).not.toContain('Go to Inbox');
+    // With text, the recent one wins a tie.
+    const typed = groups(recent, 'go to', 'actions');
+    expect(titles(typed[0]!.entries)[0]).toBe('Go to Inbox');
+  });
+
+  it('keeps the newest few recent actions', () => {
+    let r = {};
+    r = ranAction(r, 'go-inbox', 1);
+    r = ranAction(r, 'go-work', 2);
+    r = ranAction(r, 'search', 3);
+    r = ranAction(r, 'go-inbox', 4);
+    r = ranAction(r, 'quick-chat', 5);
+    expect(Object.keys(r).sort()).toEqual(['go-inbox', 'quick-chat', 'search']);
   });
 
   it('groups by kind in a fixed order in All, then offers the search page', () => {
     const gs = groups(entries, 'docs', 'all');
-    expect(gs.map((g) => g.label)).toEqual(['Threads', 'Projects', 'Items', '']);
+    // The actions follow in their groups ("Keyboard shortcuts" has the letters of "docs" in order).
+    expect(gs.map((g) => g.label)).toEqual(['Threads', 'Projects', 'Items', 'Run', '']);
     expect(titles(gs[0]!.entries)).toEqual(['Docs site nav cleanup']);
     expect(titles(gs[1]!.entries)).toEqual(['Docs']);
     expect(titles(gs[2]!.entries)).toEqual(['Nav links on the docs site']);
-    expect(gs[3]!.entries[0]!.target).toEqual({ kind: 'search', q: 'docs' });
+    expect(titles(gs[3]!.entries)).toEqual(['Keyboard shortcuts']);
+    expect(gs[4]!.entries[0]!.target).toEqual({ kind: 'search', q: 'docs' });
   });
 
   it('shows only its kind in a tab', () => {
@@ -107,7 +128,7 @@ describe('groups', () => {
   });
 
   it('has no search row in Actions, nor without a word', () => {
-    expect(groups(entries, 'theme', 'actions').map((g) => g.label)).toEqual(['Actions']);
+    expect(groups(entries, 'theme', 'actions').map((g) => g.label)).toEqual(['Settings']);
     expect(groups(entries, ' -- ', 'all').some((g) => g.label === '')).toBe(false);
   });
 
@@ -127,7 +148,7 @@ describe('groups', () => {
     });
     expect(flat(groups(entries, 'docs', 'all', { ask: true }))[0]!.key).toBe('ask');
     // In Actions it leads the matching actions, and stays when none match.
-    expect(titles(groups(entries, 'theme', 'actions', { ask: true })[0]!.entries)).toEqual([
+    expect(titles(flat(groups(entries, 'theme', 'actions', { ask: true })))).toEqual([
       'Ask the Assistant: theme',
       'Switch to the light theme',
     ]);
@@ -140,7 +161,7 @@ describe('groups', () => {
 
   it('lists the entries flat in screen order', () => {
     const gs = groups(entries, 'docs', 'all');
-    expect(flat(gs).map((e) => e.key)).toEqual(['thread:sp-1:t3', 'project:p2', 'item:prj-1:2', 'search']);
+    expect(flat(gs).map((e) => e.key)).toEqual(['thread:sp-1:t3', 'project:p2', 'item:prj-1:2', 'action:shortcuts', 'search']);
   });
 });
 
@@ -183,25 +204,66 @@ describe('search hits', () => {
 });
 
 describe('actions', () => {
-  it('has the places and the writes, and the theme that is not on', () => {
+  it('lists every command of the shortcuts list, grouped, with the theme that is not on', () => {
     expect(titles(actions)).toEqual([
-      'New thread',
+      'New chat',
       'New project',
+      'Go to Threads',
       'Go to Inbox',
+      'Go to Work',
+      'Go to Agents',
       'Go to Nodes',
       'Go to Settings',
+      'Search',
+      'Quick chat',
+      'Keyboard shortcuts',
       'Check for updates now',
       'Switch to the light theme',
+    ]);
+    expect(actions.map((a) => a.group)).toEqual([
+      'Create',
+      'Create',
+      'Go to',
+      'Go to',
+      'Go to',
+      'Go to',
+      'Go to',
+      'Go to',
+      'Go to',
+      'Run',
+      'Run',
+      'Settings',
+      'Settings',
     ]);
     expect(titles(actionEntries({ offline: false, theme: 't-light' }))).toContain('Switch to the dark theme');
   });
 
+  it('shows each shortcut, with Cmd on a Mac', () => {
+    const key = (es: Entry[], t: string) => es.find((e) => e.title === t)?.keys;
+    expect(key(actions, 'New chat')).toEqual(['N']);
+    expect(key(actions, 'Go to Inbox')).toEqual(['G', 'I']);
+    expect(key(actions, 'Quick chat')).toEqual(['Ctrl+J']);
+    expect(key(actionEntries({ offline: false, theme: 't-dark', mac: true }), 'Quick chat')).toEqual(['⌘J']);
+    expect(key(actions, 'New project')).toEqual([]);
+  });
+
+  it('finds an action by its letters in order', () => {
+    expect(titles(rank(actions, 'qc'))[0]).toBe('Quick chat');
+    expect(titles(rank(actions, 'kbd'))[0]).toBe('Keyboard shortcuts');
+  });
+
   it('leaves out the writes while no node answers', () => {
     expect(titles(actionEntries({ offline: true, theme: 't-dark' }))).toEqual([
-      'New thread',
+      'New chat',
+      'Go to Threads',
       'Go to Inbox',
+      'Go to Work',
+      'Go to Agents',
       'Go to Nodes',
       'Go to Settings',
+      'Search',
+      'Quick chat',
+      'Keyboard shortcuts',
     ]);
   });
 });
@@ -232,80 +294,5 @@ describe('paletteKey', () => {
   it('leaves the other keys to the field', () => {
     expect(paletteKey(s, { key: 'a' }, 2)).toEqual({ state: s, handled: false });
     expect(paletteKey(s, { key: 'ArrowLeft' }, 2).handled).toBe(false);
-  });
-});
-
-type Ev = {
-  key: string;
-  ctrlKey: boolean;
-  metaKey: boolean;
-  altKey: boolean;
-  shiftKey: boolean;
-  repeat: boolean;
-  defaultPrevented: boolean;
-  preventDefault: () => void;
-};
-
-function ev(p: Partial<Ev>): Ev {
-  const e: Ev = {
-    key: 'k',
-    ctrlKey: false,
-    metaKey: false,
-    altKey: false,
-    shiftKey: false,
-    repeat: false,
-    defaultPrevented: false,
-    preventDefault: () => {
-      e.defaultPrevented = true;
-    },
-    ...p,
-  };
-  return e;
-}
-
-describe('the palette key', () => {
-  it('is Ctrl+K, or Cmd+K on a Mac', () => {
-    expect(isPaletteKey(ev({ ctrlKey: true }), false)).toBe(true);
-    expect(isPaletteKey(ev({ ctrlKey: true, key: 'K' }), false)).toBe(true);
-    expect(isPaletteKey(ev({ metaKey: true }), false)).toBe(false);
-    expect(isPaletteKey(ev({ metaKey: true }), true)).toBe(true);
-    expect(isPaletteKey(ev({ ctrlKey: true }), true)).toBe(false);
-    expect(isPaletteKey(ev({ ctrlKey: true, shiftKey: true }), false)).toBe(false);
-    expect(isPaletteKey(ev({ ctrlKey: true, altKey: true }), false)).toBe(false);
-    expect(isPaletteKey(ev({}), false)).toBe(false);
-    expect(isMac('MacIntel')).toBe(true);
-    expect(isMac('iPhone')).toBe(true);
-    expect(isMac('Win32')).toBe(false);
-  });
-
-  it('toggles once for one press, even when two listeners see it', () => {
-    let n = 0;
-    const a = paletteShortcut(() => n++, false);
-    const b = paletteShortcut(() => n++, false);
-    const e = ev({ ctrlKey: true });
-    a(e);
-    b(e);
-    a(e);
-    expect(n).toBe(1);
-    expect(e.defaultPrevented).toBe(true);
-  });
-
-  it('does not repeat while the key is held, and keeps the browser from taking it', () => {
-    let n = 0;
-    const on = paletteShortcut(() => n++, false);
-    const held = ev({ ctrlKey: true, repeat: true });
-    on(held);
-    expect(n).toBe(0);
-    expect(held.defaultPrevented).toBe(true);
-  });
-
-  it('leaves other keys alone', () => {
-    let n = 0;
-    const on = paletteShortcut(() => n++, false);
-    const plain = ev({});
-    on(plain);
-    on(ev({ ctrlKey: true, key: 'n' }));
-    expect(n).toBe(0);
-    expect(plain.defaultPrevented).toBe(false);
   });
 });

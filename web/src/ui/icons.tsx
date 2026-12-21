@@ -31,6 +31,13 @@ export const Plus = ({ size }: P) => (
     <path d="M12 5v14M5 12h14" />
   </Svg>
 );
+/** New chat: a pencil on a page. */
+export const NewChatIc = ({ size }: P) => (
+  <Svg size={size}>
+    <path d="M11 4.5H6.5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V13" />
+    <path d="M17.6 3.9a1.9 1.9 0 0 1 2.7 2.7L12.5 14.4 9 15l.6-3.5z" />
+  </Svg>
+);
 export const ThreadsIc = ({ size }: P) => (
   <Svg size={size} w={1.7}>
     <path d="M4 5.5h16v10H9l-5 4z" />

@@ -9,67 +9,90 @@ import {
   flat,
   groups,
   hitEntry,
-  isMac,
   itemEntry,
   mergeEntries,
   paletteKey,
-  paletteShortcut,
   projectEntry,
+  ranAction,
   TABS,
   threadEntry,
+  type ActionId,
   type Entry,
   type PaletteState,
 } from '../lib/palette';
+import { isMac, sheet } from '../lib/shortcuts';
 import { afterNewProject } from '../lib/project';
 import { hasWords, splitArchived } from '../lib/search';
 import { setThemeChoice, useThemeChoice, type ThemeChoice } from '../lib/theme';
 import { ProjectForm } from '../ui/forms';
-import { AskIc, Close, Gear, InboxIc, NodeIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
+import { AgentIc, AskIc, Close, Gear, InboxIc, NewChatIc, NodeIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
 import { spaceName, useCtx } from './me';
-import { askQuick } from './Quick';
+import {
+  askQuick,
+  NEW_PROJECT_EVENT,
+  PALETTE_EVENT,
+  PALETTE_TOGGLE_EVENT,
+  runCommand,
+  SHORTCUTS_EVENT,
+} from './commands';
 import '../styles/palette.css';
 
-const PALETTE = 'ether:palette';
-const NEW_PROJECT = 'ether:new-project';
+const RECENT_KEY = 'ether-recent-actions';
 
-/** Opens the command palette (the search icon of the sidebar and the phone top bar). */
-export const openPalette = () => window.dispatchEvent(new Event(PALETTE));
-/** Opens the New project dialog (the sidebar +, the phone menu, the palette). */
-export const openNewProject = () => window.dispatchEvent(new Event(NEW_PROJECT));
-/** The palette key as this device names it. */
-export const paletteKeyName = () => (isMac(navigator.platform) ? '⌘K' : 'Ctrl+K');
+function recentActions(): Partial<Record<ActionId, number>> {
+  try {
+    const v = JSON.parse(window.localStorage.getItem(RECENT_KEY) ?? '{}') as unknown;
+    return v && typeof v === 'object' ? (v as Partial<Record<ActionId, number>>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveRecent(id: ActionId) {
+  try {
+    window.localStorage.setItem(RECENT_KEY, JSON.stringify(ranAction(recentActions(), id, Date.now())));
+  } catch {
+    // A browser without storage keeps no recent actions.
+  }
+}
 
 /**
- * The palette and the New project dialog, once in the shell: Ctrl+K (Cmd+K
- * on a Mac) from anywhere, text fields too, and the two events above.
+ * The palette, the New project dialog and the Keyboard shortcuts sheet,
+ * once in the shell. The keys (Ctrl+K, Cmd+K on a Mac, and ?) come from the
+ * shortcuts listener in Root.tsx as window events.
  */
 export function PaletteHost() {
   const [palette, setPalette] = useState(false);
   const [project, setProject] = useState(false);
+  const [keys, setKeys] = useState(false);
   const projectOpen = useRef(false);
   projectOpen.current = project;
 
   useEffect(() => {
-    const onKey = paletteShortcut(
-      () => {
-        // The dialog keeps what was typed in it: the key waits until it closes.
-        if (!projectOpen.current) setPalette((v) => !v);
-      },
-      isMac(navigator.platform),
-    );
+    const onToggle = () => {
+      // The dialog keeps what was typed in it: the key waits until it closes.
+      if (projectOpen.current) return;
+      setKeys(false);
+      setPalette((v) => !v);
+    };
     const onPalette = () => setPalette(true);
     const onProject = () => {
       setPalette(false);
       setProject(true);
     };
-    // Capture: a field that takes Ctrl+K for itself does not hide it.
-    window.addEventListener('keydown', onKey, true);
-    window.addEventListener(PALETTE, onPalette);
-    window.addEventListener(NEW_PROJECT, onProject);
+    const onKeys = () => {
+      setPalette(false);
+      setKeys((v) => !v);
+    };
+    window.addEventListener(PALETTE_TOGGLE_EVENT, onToggle);
+    window.addEventListener(PALETTE_EVENT, onPalette);
+    window.addEventListener(NEW_PROJECT_EVENT, onProject);
+    window.addEventListener(SHORTCUTS_EVENT, onKeys);
     return () => {
-      window.removeEventListener('keydown', onKey, true);
-      window.removeEventListener(PALETTE, onPalette);
-      window.removeEventListener(NEW_PROJECT, onProject);
+      window.removeEventListener(PALETTE_TOGGLE_EVENT, onToggle);
+      window.removeEventListener(PALETTE_EVENT, onPalette);
+      window.removeEventListener(NEW_PROJECT_EVENT, onProject);
+      window.removeEventListener(SHORTCUTS_EVENT, onKeys);
     };
   }, []);
 
@@ -77,6 +100,7 @@ export function PaletteHost() {
     <>
       {palette && <Palette close={() => setPalette(false)} />}
       {project && <NewProjectDialog close={() => setProject(false)} />}
+      {keys && <ShortcutsSheet close={() => setKeys(false)} />}
     </>
   );
 }
@@ -153,6 +177,7 @@ function Palette({ close }: { close: () => void }) {
   const projects = useProjects();
   const work = useWork();
   const [text, setText] = useState('');
+  const [recent] = useState(recentActions);
   const [st, setSt] = useState<PaletteState>({ tab: 'all', index: 0 });
   const listId = useId();
   const optId = (i: number) => `${listId}-o${i}`;
@@ -185,7 +210,7 @@ function Palette({ close }: { close: () => void }) {
     { key: 'space', tab: 'projects', title: own, target: { kind: 'space' } },
     ...[...split.active, ...split.archived].map(projectEntry),
     ...(work.data ?? []).map((i) => itemEntry(i, names.get(i.project))),
-    ...actionEntries({ offline, theme }),
+    ...actionEntries({ offline, theme, mac: isMac(navigator.platform), recent }),
   ];
   const hits = query && found.data ? found.data.hits.map(hitEntry).filter((e): e is Entry => e != null) : [];
   const gs = groups(mergeEntries(local, hits), text, st.tab, { ask: !offline });
@@ -199,9 +224,10 @@ function Palette({ close }: { close: () => void }) {
 
   const run = (e: Entry) => {
     const t = e.target;
-    if (t.kind === 'action' && t.action === 'new-project') {
-      // The host closes the palette and opens the dialog.
-      openNewProject();
+    if (t.kind === 'action') saveRecent(t.action);
+    if (t.kind === 'action' && (t.action === 'new-project' || t.action === 'shortcuts')) {
+      // The host closes the palette and opens the dialog or the sheet.
+      runCommand(t.action, navigate);
       return;
     }
     close();
@@ -225,30 +251,17 @@ function Palette({ close }: { close: () => void }) {
         askQuick(t.text);
         return;
       case 'action':
-        switch (t.action) {
-          case 'new-thread':
-            void navigate({ to: '/' }).then(() => window.dispatchEvent(new Event('ether:compose')));
-            return;
-          case 'inbox':
-            void navigate({ to: '/inbox' });
-            return;
-          case 'nodes':
-            void navigate({ to: '/nodes' });
-            return;
-          case 'settings':
-            void navigate({ to: '/settings' });
-            return;
-          case 'check-updates':
-            checkUpdates.mutate(undefined);
-            return;
-          case 'theme-light':
-          case 'theme-dark': {
-            const to = t.action === 'theme-light' ? 'light' : 'dark';
-            setThemeChoice(to);
-            saveTheme.mutate({ to, before: choice });
-            return;
-          }
+        if (t.action === 'check-updates') {
+          checkUpdates.mutate(undefined);
+          return;
         }
+        if (t.action === 'theme') {
+          const to = theme === 't-dark' ? 'light' : 'dark';
+          setThemeChoice(to);
+          saveTheme.mutate({ to, before: choice });
+          return;
+        }
+        runCommand(t.action, navigate);
     }
   };
 
@@ -332,7 +345,15 @@ function Palette({ close }: { close: () => void }) {
                     <EntryIcon e={e} />
                     <span className="t">{e.title}</span>
                     {e.hint && <span className="d">{e.hint}</span>}
-                    {e.key === 'action:new-thread' && !phone && <span className="f-kbd">N</span>}
+                    {!phone && e.keys && e.keys.length > 0 && (
+                      <span className="pal-keys" aria-label={`Shortcut ${e.keys.join(' then ')}`}>
+                        {e.keys.map((k) => (
+                          <span key={k} className="f-kbd">
+                            {k}
+                          </span>
+                        ))}
+                      </span>
+                    )}
                   </div>
                 );
               })}
@@ -374,12 +395,77 @@ function EntryIcon({ e }: { e: Entry }) {
       case 'ask':
         return <AskIc size={16} />;
       case 'action':
-        if (t.action === 'inbox') return <InboxIc size={16} />;
-        if (t.action === 'nodes') return <NodeIc size={16} />;
-        if (t.action === 'settings' || t.action === 'check-updates') return <Gear size={16} />;
-        if (t.action === 'theme-light' || t.action === 'theme-dark') return <span className="l">◐</span>;
-        return <Plus size={16} />;
+        switch (t.action) {
+          case 'new-chat':
+            return <NewChatIc size={16} />;
+          case 'go-threads':
+            return <ThreadsIc size={16} />;
+          case 'go-inbox':
+            return <InboxIc size={16} />;
+          case 'go-work':
+            return <WorkIc size={16} />;
+          case 'go-agents':
+            return <AgentIc size={16} />;
+          case 'go-nodes':
+            return <NodeIc size={16} />;
+          case 'go-settings':
+          case 'check-updates':
+            return <Gear size={16} />;
+          case 'search':
+            return <Search size={16} />;
+          case 'quick-chat':
+            return <AskIc size={16} />;
+          case 'shortcuts':
+            return <span className="l">?</span>;
+          case 'theme':
+            return <span className="l">◐</span>;
+          default:
+            return <Plus size={16} />;
+        }
     }
   })();
   return <span className="ic">{icon}</span>;
+}
+
+/** The Keyboard shortcuts sheet (? or the palette): every shortcut of the list, by group. */
+function ShortcutsSheet({ close }: { close: () => void }) {
+  const phone = useIsPhone();
+  const id = useId();
+  const groups = sheet(isMac(navigator.platform));
+  return (
+    <Modal label="Keyboard shortcuts" onClose={close}>
+      <div className={phone ? 'm-sheet' : 'dlg keys-dlg'} role="document" aria-labelledby={id}>
+        {phone && <span className="m-grab" />}
+        <div className="dlg-head">
+          <b id={id}>Keyboard shortcuts</b>
+          <button type="button" className="f-ib" aria-label="Close" onClick={close} autoFocus>
+            <Close />
+          </button>
+        </div>
+        <p className="muted">One-key shortcuts work when you are not typing. Ctrl and Cmd shortcuts work everywhere.</p>
+        <div className="keys-list">
+          {groups.map((g) => (
+            <section key={g.group} aria-label={g.group}>
+              <p className="pal-g">{g.group}</p>
+              <dl>
+                {g.rows.map((r) => (
+                  <div key={r.id} className="keys-row">
+                    <dt>{r.title}</dt>
+                    <dd>
+                      {r.caps.map((c, i) => (
+                        <span key={c}>
+                          {i > 0 && <span className="faint"> then </span>}
+                          <span className="f-kbd">{c}</span>
+                        </span>
+                      ))}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          ))}
+        </div>
+      </div>
+    </Modal>
+  );
 }

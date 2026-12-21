@@ -3,7 +3,6 @@
 // and the work items an answer names.
 
 import { plural } from './format';
-import { isMac } from './palette';
 
 /** What the shell knows about the data of the page; each part is optional. */
 export type PageData = {
@@ -145,13 +144,14 @@ export function refsOf<I extends { key: string }>(text: string, items: I[] | und
   return out;
 }
 
-type KeyLike = { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean };
-
-/** The Quick chat key: Cmd+J on a Mac, Ctrl+J elsewhere (Ctrl+K is the palette). */
-export function isQuickKey(e: KeyLike, mac: boolean): boolean {
-  if (e.key.toLowerCase() !== 'j' || e.altKey || e.shiftKey) return false;
-  return mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+/**
+ * Where the floating Quick chat button goes: hidden on a page whose composer
+ * sits at the bottom of the screen (a thread; on a phone also Threads home,
+ * with its one-line composer), so it never covers the field or Send; on a
+ * phone it sits above the tab bar; elsewhere at the bottom right.
+ */
+export function fabPlace(path: string, phone: boolean): 'hidden' | 'corner' | 'above-tabs' {
+  if (path.startsWith('/threads/')) return 'hidden';
+  if (phone) return path === '/' ? 'hidden' : 'above-tabs';
+  return 'corner';
 }
-
-/** The Quick chat key as this device names it. */
-export const quickKeyName = (platform: string) => (isMac(platform) ? '⌘J' : 'Ctrl+J');

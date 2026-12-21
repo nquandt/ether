@@ -317,7 +317,7 @@ flowchart LR
 
 A project that acts as its owner (single-member projects) runs like the Assistant but in the team space, with no recall tools. Its worker name is also "Assistant".
 
-**Planned:** one "Ether assistant" identity for all users and Entra Agent ID for agents beyond Azure DevOps ([decisions.md](decisions.md#vocabulary-and-identity)); quick chat in V2.
+**Planned:** one "Ether assistant" identity for all users and Entra Agent ID for agents beyond Azure DevOps ([decisions.md](decisions.md#vocabulary-and-identity)); quick chat is in V1 (see the code map).
 
 ## 5. A write
 
@@ -563,6 +563,8 @@ sequenceDiagram
 | Store, leases, bucket, trust, mesh | [ether-store](../crates/ether-store/src/lib.rs), [ether-lease](../crates/ether-lease/src/lib.rs), [ether-bucket](../crates/ether-bucket/src/lib.rs), [ether-trust](../crates/ether-trust/src/lib.rs), [ether-mesh](../crates/ether-mesh/src/lib.rs) |
 | ACA sandbox group client and driver, the run image as a disk image | [ether-aca](../crates/ether-aca/src/lib.rs), [crates/ether/src/sandbox/aca.rs](../crates/ether/src/sandbox/aca.rs) |
 | Web app routes | [web/src/router.tsx](../web/src/router.tsx) |
+| Web app shell: sidebar (New chat first), Quick chat and its floating (+) button | [web/src/shell/Shell.tsx](../web/src/shell/Shell.tsx), [web/src/shell/Quick.tsx](../web/src/shell/Quick.tsx), [web/src/lib/quick.ts](../web/src/lib/quick.ts) `fabPlace` |
+| Keyboard shortcuts, command palette, shortcuts sheet: one list for the keys, the palette rows and the tooltips | [web/src/lib/shortcuts.ts](../web/src/lib/shortcuts.ts), [web/src/shell/commands.ts](../web/src/shell/commands.ts), [web/src/lib/palette.ts](../web/src/lib/palette.ts), [web/src/shell/Palette.tsx](../web/src/shell/Palette.tsx) |
 | Demo data (`--allow-seed` only) | [crates/ether/src/seed.rs](../crates/ether/src/seed.rs), [scripts/seed-demo.mjs](../scripts/seed-demo.mjs) |
 
 ## Keep this page current

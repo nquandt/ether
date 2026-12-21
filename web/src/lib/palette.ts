@@ -4,6 +4,9 @@
  */
 
 import { hasWords } from './search';
+import { COMMANDS, GROUPS, keyCaps, type CommandId, type Group as CommandGroup } from './shortcuts';
+
+export { isMac } from './shortcuts';
 
 export const TABS = [
   { value: 'all', label: 'All' },
@@ -17,15 +20,8 @@ export type Tab = (typeof TABS)[number]['value'];
 /** The tab of one entry: every tab but All. */
 export type Kind = Exclude<Tab, 'all'>;
 
-export type ActionId =
-  | 'new-thread'
-  | 'new-project'
-  | 'inbox'
-  | 'nodes'
-  | 'settings'
-  | 'check-updates'
-  | 'theme-light'
-  | 'theme-dark';
+/** An action of the palette: a command of the shortcuts list. */
+export type ActionId = CommandId;
 
 export type Target =
   | { kind: 'thread'; space: string; id: string }
@@ -47,6 +43,10 @@ export type Entry = {
   at?: number;
   /** Found by the search API: its words may not be in the title. */
   found?: boolean;
+  /** An action: its group (Create, Go to, Run, Settings). */
+  group?: CommandGroup;
+  /** An action: its shortcut as key caps, shown at the right. */
+  keys?: string[];
   target: Target;
 };
 
@@ -124,26 +124,39 @@ export function hitEntry(h: HitIn): Entry | null {
 }
 
 /**
- * The actions. While no node answers, the ones that write (a new project,
- * Check now, the theme, which the node keeps) are left out.
+ * The actions: every command of the shortcuts list that is a palette row,
+ * with its group and its keys. While no node answers, the ones that write (a
+ * new project, Check now, the theme, which the node keeps) are left out.
+ * `recent` is when each action last ran: the newest come first.
  */
-export function actionEntries(o: { offline: boolean; theme: 't-light' | 't-dark' }): Entry[] {
-  const a = (action: ActionId, title: string): Entry => ({
-    key: `action:${action}`,
-    tab: 'actions',
-    title,
-    target: { kind: 'action', action },
-  });
-  const all: (Entry | false)[] = [
-    a('new-thread', 'New thread'),
-    !o.offline && a('new-project', 'New project'),
-    a('inbox', 'Go to Inbox'),
-    a('nodes', 'Go to Nodes'),
-    a('settings', 'Go to Settings'),
-    !o.offline && a('check-updates', 'Check for updates now'),
-    !o.offline && (o.theme === 't-dark' ? a('theme-light', 'Switch to the light theme') : a('theme-dark', 'Switch to the dark theme')),
-  ];
-  return all.filter((e): e is Entry => e !== false);
+export function actionEntries(o: {
+  offline: boolean;
+  theme: 't-light' | 't-dark';
+  mac?: boolean;
+  recent?: Partial<Record<ActionId, number>>;
+}): Entry[] {
+  return COMMANDS.filter((c) => !c.noPalette && !(o.offline && c.writes)).map((c) => ({
+    key: `action:${c.id}`,
+    tab: 'actions' as const,
+    title: c.id === 'theme' ? (o.theme === 't-dark' ? 'Switch to the light theme' : 'Switch to the dark theme') : c.title,
+    group: c.group,
+    keys: keyCaps(c.keys, o.mac ?? false),
+    at: o.recent?.[c.id],
+    target: { kind: 'action' as const, action: c.id },
+  }));
+}
+
+/** How many recent actions the palette keeps and shows. */
+export const RECENT_ACTIONS = 3;
+
+/** The recent actions after one more ran: the newest few, by id. */
+export function ranAction(
+  recent: Partial<Record<ActionId, number>>,
+  id: ActionId,
+  now: number,
+): Partial<Record<ActionId, number>> {
+  const all = Object.entries({ ...recent, [id]: now }) as [ActionId, number][];
+  return Object.fromEntries(all.sort((a, b) => b[1] - a[1]).slice(0, RECENT_ACTIONS));
 }
 
 /** The entries from the lists and from search, one per key; the list copy wins. */
@@ -220,33 +233,61 @@ export const TAB_LIMIT = 50;
 export const RECENT_LIMIT = 8;
 
 /**
+ * The actions in their groups (Create, Go to, Run, Settings), each ranked.
+ * With nothing typed, the few that ran last come first as "Recent actions".
+ */
+function actionGroups(ranked: Entry[], typed: boolean, limit: number): Group[] {
+  const out: Group[] = [];
+  let rest = ranked;
+  if (!typed) {
+    const recent = ranked
+      .filter((e) => e.at != null)
+      .sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
+      .slice(0, RECENT_ACTIONS);
+    if (recent.length) out.push({ label: 'Recent actions', entries: recent });
+    rest = ranked.filter((e) => !recent.includes(e));
+  }
+  for (const g of GROUPS) {
+    const list = rest.filter((e) => (e.group ?? 'Run') === g).slice(0, limit);
+    if (list.length) out.push({ label: g, entries: list });
+  }
+  return out;
+}
+
+/**
  * The groups of a tab. All with nothing typed: the recent threads and items,
- * then the actions. All with text: a group per kind, in a fixed order, a few
- * each. One tab: its entries. "See all results" ends every tab but Actions
- * when there are words to search for. With `ask` (a node answers) and text
- * typed, "Ask the Assistant: <text>" comes first in All and in Actions.
+ * then the actions in their groups. All with text: a group per kind, in a
+ * fixed order, a few each, the actions in their groups. One tab: its
+ * entries. "See all results" ends every tab but Actions when there are
+ * words to search for. With `ask` (a node answers) and text typed, "Ask the
+ * Assistant: <text>" comes first in All and in Actions.
  */
 export function groups(entries: Entry[], query: string, tab: Tab, opts: { ask?: boolean } = {}): Group[] {
   const ranked = (k: Kind) => rank(entries.filter((e) => e.tab === k), query);
   const typed = query.trim();
   const ask = opts.ask && typed ? askEntry(typed) : null;
-  const of = (k: Kind) => (k === 'actions' && ask && tab === 'actions' ? [ask, ...ranked(k)] : ranked(k));
   const out: Group[] = [];
-  if (tab === 'all' && !query.trim()) {
+  if (ask && (tab === 'all' || tab === 'actions')) out.push({ label: 'Assistant', entries: [ask] });
+  if (tab === 'all' && !typed) {
     const recent = entries
       .filter((e) => (e.tab === 'threads' || e.tab === 'items') && e.at != null)
       .sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
       .slice(0, RECENT_LIMIT);
     if (recent.length) out.push({ label: 'Recent', entries: recent });
-    out.push({ label: LABEL.actions, entries: of('actions') });
+    out.push(...actionGroups(ranked('actions'), false, TAB_LIMIT));
   } else if (tab === 'all') {
-    if (ask) out.push({ label: 'Assistant', entries: [ask] });
     for (const k of ORDER) {
-      const list = of(k).slice(0, ALL_LIMIT);
+      if (k === 'actions') {
+        out.push(...actionGroups(ranked(k), true, ALL_LIMIT));
+        continue;
+      }
+      const list = ranked(k).slice(0, ALL_LIMIT);
       if (list.length) out.push({ label: LABEL[k], entries: list });
     }
+  } else if (tab === 'actions') {
+    out.push(...actionGroups(ranked(tab), !!typed, TAB_LIMIT));
   } else {
-    const list = of(tab).slice(0, TAB_LIMIT);
+    const list = ranked(tab).slice(0, TAB_LIMIT);
     if (list.length) out.push({ label: LABEL[tab], entries: list });
   }
   if (tab !== 'actions' && hasWords(query)) {
@@ -290,40 +331,4 @@ export function paletteKey(s: PaletteState, key: { key: string; shiftKey?: boole
     default:
       return { state: s, handled: false };
   }
-}
-
-type KeyLike = {
-  key: string;
-  ctrlKey: boolean;
-  metaKey: boolean;
-  altKey: boolean;
-  shiftKey: boolean;
-  repeat?: boolean;
-  defaultPrevented?: boolean;
-  preventDefault: () => void;
-};
-
-/** Cmd+K on a Mac, Ctrl+K elsewhere. */
-export function isPaletteKey(e: KeyLike, mac: boolean): boolean {
-  if (e.key.toLowerCase() !== 'k' || e.altKey || e.shiftKey) return false;
-  return mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-}
-
-/**
- * The window's keydown listener for the palette key, from anywhere, text
- * fields too. A held key and a key that another listener has taken (the
- * same event seen twice) do nothing, so one press toggles once.
- */
-export function paletteShortcut(toggle: () => void, mac: boolean): (e: KeyLike) => void {
-  return (e) => {
-    if (e.defaultPrevented || !isPaletteKey(e, mac)) return;
-    e.preventDefault();
-    if (e.repeat) return;
-    toggle();
-  };
-}
-
-/** True on a Mac, iPhone or iPad, where the palette key is Cmd+K. */
-export function isMac(platform: string): boolean {
-  return /mac|iphone|ipad|ipod/i.test(platform);
 }

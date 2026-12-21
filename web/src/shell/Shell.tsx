@@ -7,11 +7,16 @@ import { initials, letter, useTheme } from '../lib/format';
 import { banner, copyTime, useReach, useUpdating } from '../lib/reach';
 import { PairBanners } from '../ui/pairing';
 import { LogoMark } from '../ui/Logo';
-import { AgentIc, AskIc, Gear, InboxIc, NodeIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
+import { AgentIc, AskIc, Gear, InboxIc, NewChatIc, NodeIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
 import { splitArchived } from '../lib/search';
-import { openNewProject, openPalette, paletteKeyName } from './Palette';
+import { isMac, withKeys, type CommandId } from '../lib/shortcuts';
+import { fabPlace } from '../lib/quick';
+import { newChat, openNewProject, openPalette, openQuick } from './commands';
 import { spaceName, useCtx } from './me';
-import { QuickChat, openQuick, quickKeys } from './Quick';
+import { QuickChat } from './Quick';
+
+/** A tooltip with the shortcut of its command: "Inbox (G then I)". */
+const tip = (title: string, id: CommandId) => withKeys(title, id, isMac(navigator.platform));
 
 function useCounts() {
   const inbox = useInbox();
@@ -65,7 +70,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
             type="button"
             onClick={openPalette}
             aria-label="Search"
-            title={`Search (${paletteKeyName()})`}
+            title={tip('Search', 'palette')}
             style={{
               color: path === '/search' ? 'var(--foreground)' : 'var(--faint)',
               display: 'inline-flex',
@@ -78,32 +83,28 @@ export function DesktopShell({ children }: { children: ReactNode }) {
           </button>
         </div>
         <a
-          className="f-new"
+          className="f-nav"
           href="/"
+          title={tip('New chat', 'new-chat')}
           onClick={(e) => {
             e.preventDefault();
-            void navigate({ to: '/' }).then(() => window.dispatchEvent(new Event('ether:compose')));
+            newChat(navigate);
           }}
         >
-          <Plus />
-          <span style={{ flex: 1 }}>New thread</span>
-          <span className="f-kbd">N</span>
+          <NewChatIc />
+          <span>New chat</span>
+          <span className="n">N</span>
         </a>
-        <button className="f-nav q-entry" onClick={openQuick} title="Ask about this page">
-          <AskIc />
-          <span>Quick chat</span>
-          <span className="n">{quickKeys()}</span>
-        </button>
-        <Link to="/" className={'f-nav' + on(path === '/' || path.startsWith('/threads'))}>
+        <Link to="/" title={tip('Threads', 'go-threads')} className={'f-nav' + on(path === '/' || path.startsWith('/threads'))}>
           <ThreadsIc />
           <span>Threads</span>
         </Link>
-        <Link to="/inbox" className={'f-nav' + on(path === '/inbox')}>
+        <Link to="/inbox" title={tip('Inbox', 'go-inbox')} className={'f-nav' + on(path === '/inbox')}>
           <InboxIc />
           <span>Inbox</span>
           {counts.inbox > 0 && <span className="n">{counts.inbox}</span>}
         </Link>
-        <Link to="/work" className={'f-nav' + on(workTab)}>
+        <Link to="/work" title={tip('Work', 'go-work')} className={'f-nav' + on(workTab)}>
           <WorkIc />
           <span>Work</span>
         </Link>
@@ -138,12 +139,12 @@ export function DesktopShell({ children }: { children: ReactNode }) {
           </Link>
         )}
         <span style={{ flex: 1 }} />
-        <Link to="/agents" className={'f-nav' + on(path.startsWith('/agents'))}>
+        <Link to="/agents" title={tip('Agents', 'go-agents')} className={'f-nav' + on(path.startsWith('/agents'))}>
           <AgentIc />
           <span>Agents</span>
           {counts.agentsRunning > 0 && <span className="n">{counts.agentsRunning} running</span>}
         </Link>
-        <Link to="/nodes" className={'f-nav' + on(path === '/nodes')}>
+        <Link to="/nodes" title={tip('Nodes', 'go-nodes')} className={'f-nav' + on(path === '/nodes')}>
           <NodeIc />
           <span>Nodes</span>
           <span className="n">{offline ? '0 online' : counts.online != null ? `${counts.online} online` : ''}</span>
@@ -218,7 +219,7 @@ function AccountMenu() {
       <button
         ref={button}
         className="s-me"
-        title="Settings"
+        title={tip('Settings', 'go-settings')}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
@@ -371,6 +372,9 @@ export function PhoneShell({
  */
 export function PhoneTop({ children, end }: { children?: ReactNode; end?: ReactNode }) {
   const { me, openMenu } = useCtx();
+  // Quick chat is the floating (+) button; where that is hidden (a composer
+  // at the bottom), it is here.
+  const quickHere = fabPlace(useLocation().pathname, true) === 'hidden';
   return (
     <div className="ph-top">
       <button className="c-me" style={{ border: 0, color: 'var(--foreground)' }} onClick={openMenu} aria-label="Menu">
@@ -378,9 +382,11 @@ export function PhoneTop({ children, end }: { children?: ReactNode; end?: ReactN
       </button>
       <span className="grow" />
       {children}
-      <button type="button" className="c-ic" onClick={openQuick} aria-label="Quick chat">
-        <AskIc size={22} />
-      </button>
+      {quickHere && (
+        <button type="button" className="c-ic" onClick={openQuick} aria-label="Quick chat">
+          <AskIc size={22} />
+        </button>
+      )}
       <button type="button" className="c-ic" aria-label="Search" onClick={openPalette}>
         <Search size={22} />
       </button>

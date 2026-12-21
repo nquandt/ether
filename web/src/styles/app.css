@@ -1983,12 +1983,16 @@ body {
   font-size: 11px;
   color: var(--primary);
 }
-.o .f-nav.q-entry {
-  border: 0;
-  background: none;
-  width: 100%;
-  cursor: pointer;
-  font-family: inherit;
+/* The floating (+) button of Quick chat: the launch button's look, at the
+   bottom right of the shell; on a phone above the tab bar, clear of the
+   home indicator and the rounded corners (safe-area insets). */
+.o.ph-app .q-fab.ph {
+  position: fixed;
+  right: calc(16px + var(--sar));
+  bottom: calc(64px + var(--sab) + 16px);
+  width: 52px;
+  height: 52px;
+  border-radius: 26px;
 }
 .o .q-pop.q-full {
   position: fixed;

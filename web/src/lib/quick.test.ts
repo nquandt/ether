@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { closedPanel, isQuickKey, pageContext, panel, quickKeyName, refsOf, shown, type Panel, type PanelAction } from './quick';
+import { closedPanel, fabPlace, pageContext, panel, refsOf, shown, type Panel, type PanelAction } from './quick';
 
 const data = {
   space: "Ana's space",
@@ -95,29 +95,18 @@ describe('refsOf', () => {
   });
 });
 
-describe('the Quick chat key', () => {
-  const key = (k: string, mods: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }>) => ({
-    key: k,
-    ctrlKey: false,
-    metaKey: false,
-    altKey: false,
-    shiftKey: false,
-    ...mods,
+describe('the floating Quick chat button', () => {
+  it('stays off a page whose composer is at the bottom', () => {
+    expect(fabPlace('/threads/sp-1/t1', false)).toBe('hidden');
+    expect(fabPlace('/threads/sp-1/t1', true)).toBe('hidden');
+    // Threads home on a phone has its one-line composer at the bottom.
+    expect(fabPlace('/', true)).toBe('hidden');
   });
 
-  it('is Ctrl+J, or Cmd+J on a Mac, and leaves Ctrl+K to the palette', () => {
-    expect(isQuickKey(key('j', { ctrlKey: true }), false)).toBe(true);
-    expect(isQuickKey(key('J', { ctrlKey: true }), false)).toBe(true);
-    expect(isQuickKey(key('j', { metaKey: true }), true)).toBe(true);
-    expect(isQuickKey(key('j', { metaKey: true }), false)).toBe(false);
-    expect(isQuickKey(key('j', { ctrlKey: true }), true)).toBe(false);
-    expect(isQuickKey(key('k', { ctrlKey: true }), false)).toBe(false);
-    expect(isQuickKey(key('j', { ctrlKey: true, shiftKey: true }), false)).toBe(false);
-    expect(isQuickKey(key('j', {}), false)).toBe(false);
-  });
-
-  it('is named for the device', () => {
-    expect(quickKeyName('MacIntel')).toBe('⌘J');
-    expect(quickKeyName('Win32')).toBe('Ctrl+J');
+  it('sits at the bottom right on a desktop, above the tab bar on a phone', () => {
+    expect(fabPlace('/', false)).toBe('corner');
+    expect(fabPlace('/projects/p1/work', false)).toBe('corner');
+    expect(fabPlace('/inbox', true)).toBe('above-tabs');
+    expect(fabPlace('/work', true)).toBe('above-tabs');
   });
 });

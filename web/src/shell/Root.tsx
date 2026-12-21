@@ -14,9 +14,8 @@ import { Paused } from '../pages/Paused';
 import { pairIdOf } from '../lib/pairing';
 import { MeContext } from './me';
 import { PaletteHost } from './Palette';
-import { openQuick } from './Quick';
-import { isMac } from '../lib/palette';
-import { isQuickKey } from '../lib/quick';
+import { runCommand } from './commands';
+import { isMac, isTyping, match, type Pending } from '../lib/shortcuts';
 import { DesktopShell, PhoneShell } from './Shell';
 
 export function Root() {
@@ -126,26 +125,35 @@ function useEvents(on: boolean) {
   }, [on, qc]);
 }
 
-/** N starts a new thread, from anywhere but a text field. Ctrl+K is in Palette.tsx; Ctrl+J opens Quick chat. */
+/**
+ * The keyboard shortcuts of lib/shortcuts.ts. Ctrl and Cmd chords (the
+ * palette, Quick chat) are taken in the capture phase, from any field too, so
+ * a field that wants the key does not hide them. One-key shortcuts and "G
+ * then …" come after the page had the key (bubble phase), and never while the
+ * person types or a dialog is open.
+ */
 function useShortcuts(on: boolean) {
   const navigate = useNavigate();
   useEffect(() => {
     if (!on) return;
-    const onKey = (e: KeyboardEvent) => {
-      // Ctrl+J (Cmd+J on a Mac) opens and closes Quick chat, from any field too.
-      if (isQuickKey(e, isMac(navigator.platform))) {
-        e.preventDefault();
-        if (!e.repeat) openQuick();
-        return;
-      }
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
-      if (e.key === 'n' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        e.preventDefault();
-        void navigate({ to: '/' }).then(() => window.dispatchEvent(new Event('ether:compose')));
-      }
+    const mac = isMac(navigator.platform);
+    let pending: Pending = null;
+    const handle = (e: KeyboardEvent, chords: boolean) => {
+      const mod = mac ? e.metaKey : e.ctrlKey;
+      if (chords !== mod) return;
+      const typing = isTyping(e.target as HTMLElement | null) || document.querySelector('dialog[open]') != null;
+      const m = match(pending, e, { mac, now: Date.now(), typing });
+      pending = m.pending;
+      if (m.prevent) e.preventDefault();
+      if (m.run) runCommand(m.run, navigate);
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const capture = (e: KeyboardEvent) => handle(e, true);
+    const bubble = (e: KeyboardEvent) => handle(e, false);
+    window.addEventListener('keydown', capture, true);
+    window.addEventListener('keydown', bubble);
+    return () => {
+      window.removeEventListener('keydown', capture, true);
+      window.removeEventListener('keydown', bubble);
+    };
   }, [on, navigate]);
 }
