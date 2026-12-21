@@ -9,6 +9,7 @@ pub mod config;
 pub mod copilot;
 pub mod forward;
 pub mod gateway;
+pub mod git_route;
 pub mod github;
 pub mod github_app;
 pub mod harness;

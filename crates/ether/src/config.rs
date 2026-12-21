@@ -46,6 +46,16 @@ pub struct NodeConfig {
     /// The limits of one run on the model gateway.
     #[serde(default)]
     pub gateway_limits: GatewayLimits,
+    /// The limits of one run on the Git route (`/git/<run token>/…` on the
+    /// gateway listener). A project can only narrow them.
+    #[serde(default)]
+    pub git_limits: GitLimits,
+    /// Keep a bare mirror of each repository that runs fetch, in
+    /// `git-mirror` in the data folder, and serve fetches from it after a
+    /// fetch from the host. An optimization: off by default, and everything
+    /// works with it off.
+    #[serde(default)]
+    pub git_mirror: bool,
     /// The public URL of the web app, for claim links. Default: from `http`.
     #[serde(default)]
     pub base_url: Option<String>,
@@ -157,6 +167,56 @@ impl Default for GatewayLimits {
             max_request_bytes: default_max_request_bytes(),
         }
     }
+}
+
+/// The limits of one run on the Git route. A call over a limit fails with
+/// the reason (413 or 429), and a stream over its cap is cut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct GitLimits {
+    /// The largest push request body, in bytes. Default 512 MiB.
+    #[serde(default = "default_max_push_bytes")]
+    pub max_push_bytes: u64,
+    /// The largest answer to one fetch, in bytes. Default 4 GiB.
+    #[serde(default = "default_max_fetch_bytes")]
+    pub max_fetch_bytes: u64,
+    /// The most Git calls of one run open at the same time. Default 4.
+    #[serde(default = "default_max_open")]
+    pub max_open: u32,
+}
+
+impl Default for GitLimits {
+    fn default() -> Self {
+        GitLimits {
+            max_push_bytes: default_max_push_bytes(),
+            max_fetch_bytes: default_max_fetch_bytes(),
+            max_open: default_max_open(),
+        }
+    }
+}
+
+impl GitLimits {
+    /// These limits, narrowed by `other`: the lower value of each. A setting
+    /// can only narrow, never widen.
+    pub fn narrow(self, other: Option<GitLimits>) -> GitLimits {
+        match other {
+            None => self,
+            Some(o) => GitLimits {
+                max_push_bytes: self.max_push_bytes.min(o.max_push_bytes),
+                max_fetch_bytes: self.max_fetch_bytes.min(o.max_fetch_bytes),
+                max_open: self.max_open.min(o.max_open),
+            },
+        }
+    }
+}
+
+fn default_max_push_bytes() -> u64 {
+    512 * 1024 * 1024
+}
+fn default_max_fetch_bytes() -> u64 {
+    4 * 1024 * 1024 * 1024
+}
+fn default_max_open() -> u32 {
+    4
 }
 
 fn default_max_calls() -> u64 {
@@ -291,6 +351,8 @@ impl NodeConfig {
             http: default_http(),
             gateway_http: None,
             gateway_limits: GatewayLimits::default(),
+            git_limits: GitLimits::default(),
+            git_mirror: false,
             base_url: None,
             slots: default_slots(),
             bucket: None,

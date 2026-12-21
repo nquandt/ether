@@ -109,6 +109,23 @@ impl Ado {
             .collect())
     }
 
+    /// The default branch of a repository (`project/repo`).
+    pub async fn default_branch(&self, repo: &str) -> Res<String> {
+        let (p, r) = Self::split(repo);
+        let v = self
+            .call(
+                reqwest::Method::GET,
+                &format!("{}/{p}/_apis/git/repositories/{r}?{V}", self.org),
+                None,
+            )
+            .await?;
+        Ok(v["defaultBranch"]
+            .as_str()
+            .unwrap_or("refs/heads/main")
+            .trim_start_matches("refs/heads/")
+            .into())
+    }
+
     fn api(&self, repo: &str, rest: &str) -> String {
         let (p, r) = Self::split(repo);
         format!("{}/{p}/_apis/git/repositories/{r}/{rest}", self.org)

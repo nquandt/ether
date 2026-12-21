@@ -2430,6 +2430,7 @@ async fn add_project(State(app): S, Me(p): Me, Json(b): Json<NewProject>) -> R<P
         next_item: 1,
         created: now_ms(),
         archived: None,
+        git: None,
     };
     app.spaces.put(&t, &project).await?;
     // The owner assigns the agent at once; for anyone else, an owner adds
@@ -3320,10 +3321,16 @@ pub struct GatewayCalls {
     pub count: u64,
     /// The last calls (at most 500), newest first.
     pub calls: Vec<crate::types::GatewayCall>,
+    /// The Git calls of the run on the Git route (`/git`), over all its
+    /// resumes.
+    pub git_count: u64,
+    /// The last Git calls (at most 500), newest first.
+    pub git: Vec<crate::types::GitCall>,
 }
 
-/// The audit records of a run's calls on the model gateway: path, size,
-/// status and time of each, never a header or a body.
+/// The audit records of a run's calls on the model gateway and on the Git
+/// route: what was called, sizes, status and time of each, never a header
+/// or a body.
 #[utoipa::path(get, path = "/s/{space}/runs/{id}/gateway", tag = "threads",
     params(("space" = String, Path), ("id" = String, Path)), responses((status = 200, body = GatewayCalls)))]
 async fn run_gateway(
@@ -3341,7 +3348,7 @@ async fn run_gateway(
             &space,
             Query::List {
                 kind: "gwcall".into(),
-                parent: Some(id),
+                parent: Some(id.clone()),
                 after: None,
                 limit: Some(500),
                 desc: true,
@@ -3349,9 +3356,25 @@ async fn run_gateway(
         )
         .await?;
     let calls: Vec<crate::types::GatewayCall> = serde_json::from_value(v).unwrap_or_default();
+    let v = app
+        .spaces
+        .query(
+            &space,
+            Query::List {
+                kind: "gitcall".into(),
+                parent: Some(id),
+                after: None,
+                limit: Some(500),
+                desc: true,
+            },
+        )
+        .await?;
+    let git: Vec<crate::types::GitCall> = serde_json::from_value(v).unwrap_or_default();
     Ok(Json(GatewayCalls {
         count: calls.first().map(|c| c.seq).unwrap_or(0),
         calls,
+        git_count: git.first().map(|c| c.seq).unwrap_or(0),
+        git,
     }))
 }
 
@@ -4249,6 +4272,8 @@ pub fn service(app: Arc<App>) -> axum::Router {
             "/runner/{*rest}",
             axum::routing::any(crate::gateway::not_here),
         )
+        .route("/git", axum::routing::any(crate::gateway::not_here))
+        .route("/git/{*rest}", axum::routing::any(crate::gateway::not_here))
         // The deployment's OpenID Connect issuer, for workload identity
         // federation. No session: Entra reads them.
         .route(
