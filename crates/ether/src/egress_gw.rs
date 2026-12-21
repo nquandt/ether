@@ -1,0 +1,979 @@
+//! The egress gateway: the node side of the egress layer. Credentials never
+//! enter a sandbox; the sandbox is the point of identity.
+//!
+//! Every call from a sandbox goes out through a proxy: the node's egress
+//! proxy for a local group ([`crate::sandbox::egress`]), the platform's
+//! egress proxy for the ACA group. A call to a **ruled host** (GitHub,
+//! Azure DevOps, a configured package feed: [`ruled_hosts`]) comes here
+//! decrypted, with the sandbox's egress key (never in the sandbox):
+//!
+//! - locally the proxy terminates TLS with a leaf of the deployment's egress
+//!   CA ([`crate::egress_ca`]) and hands each request to
+//!   [`NodeEgress::serve_ruled`];
+//! - on ACA an egress `Rewrite` rule sends it to the node's sandbox listener
+//!   with the key and the host in [`KEY_HEADER`] and [`HOST_HEADER`]
+//!   ([`rewritten`]).
+//!
+//! Per request the gateway finds the run by the key, drops whatever the
+//! sandbox sent as a credential (`Authorization`, a placeholder such as
+//! `GH_TOKEN=ether-managed`), runs the filters ([`EgressFilter`], none
+//! today), and then:
+//!
+//! - **Git** on the run's repository (its public URL, for example
+//!   `https://github.com/acme/app.git`): the Git route of the run
+//!   ([`crate::git_route`]): the repository, branch and push rules, the
+//!   credential of the run ([`CredentialSource`]) and a `gitcall` record. The
+//!   Git route is one case of this layer.
+//! - **REST** on the run's repository (`api.github.com/repos/<repo>…`,
+//!   `…/_apis/git/repositories/<repo>…`): reads only, with the credential.
+//! - **A feed**: forwarded, with the feed's credential once a source has one.
+//! - anything else on a ruled host: 403.
+//!
+//! Each sandbox connection leaves an `egresscall` record
+//! ([`crate::types::EgressCall`]).
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::{HeaderMap, HeaderName, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+
+use crate::app::App;
+use crate::config::{EgressConfig, FeedHost};
+use crate::egress_ca::DeploymentCa;
+use crate::git_route::GitCred;
+use crate::sandbox::egress::{EgressHooks, EgressRecord, RuledCall, host_matches};
+use crate::types::GitHost;
+
+/// GitHub: Git on `github.com`, REST on `api.github.com`.
+pub const GITHUB: &str = "github.com";
+pub const GITHUB_API: &str = "api.github.com";
+/// Azure DevOps: Git and REST on `dev.azure.com` and the older
+/// `<org>.visualstudio.com`.
+pub const ADO: &str = "dev.azure.com";
+pub const ADO_OLD: &str = "*.visualstudio.com";
+/// The sandbox's egress key on a request that the ACA egress proxy rewrote
+/// to the gateway's host name (the platform sets it; the sandbox never has it).
+pub const KEY_HEADER: &str = "x-ether-egress";
+/// The ruled host of such a request.
+pub const HOST_HEADER: &str = "x-ether-host";
+
+/// The ruled hosts: the Git hosts and the configured feeds.
+pub fn ruled_hosts(cfg: &EgressConfig) -> Vec<String> {
+    let mut v: Vec<String> = [GITHUB, GITHUB_API, ADO, ADO_OLD]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    for f in &cfg.feeds {
+        let h = f.host.to_ascii_lowercase();
+        if !v.contains(&h) {
+            v.push(h);
+        }
+    }
+    v
+}
+
+/// What a ruled host is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuledKind {
+    /// `github.com`: Git.
+    GithubGit,
+    /// `api.github.com`: REST.
+    GithubApi,
+    /// `dev.azure.com`, `*.visualstudio.com`: Git and REST.
+    Ado,
+    Feed(FeedHost),
+}
+
+pub fn kind_of(host: &str, feeds: &[FeedHost]) -> Option<RuledKind> {
+    if host.eq_ignore_ascii_case(GITHUB) {
+        Some(RuledKind::GithubGit)
+    } else if host.eq_ignore_ascii_case(GITHUB_API) {
+        Some(RuledKind::GithubApi)
+    } else if host_matches(ADO, host) || host_matches(ADO_OLD, host) {
+        Some(RuledKind::Ado)
+    } else {
+        feeds
+            .iter()
+            .find(|f| host_matches(&f.host, host))
+            .cloned()
+            .map(RuledKind::Feed)
+    }
+}
+
+/// The host and the path (no `.git`, no trailing `/`) of a public clone URL.
+fn split_public(public: &str) -> Option<(String, String)> {
+    let rest = public.strip_prefix("https://")?;
+    let (host, path) = rest.split_once('/')?;
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    Some((host.to_ascii_lowercase(), format!("/{path}")))
+}
+
+const GIT_TAILS: [&str; 3] = ["info/refs", "git-upload-pack", "git-receive-pack"];
+
+/// Where a Git request on a ruled host goes: `Ok(Some(tail))` for the run's
+/// repository (`public`), `Ok(None)` for a path that is not Git, `Err` for
+/// Git on another repository.
+pub fn git_tail(public: &str, host: &str, path: &str) -> Result<Option<String>, String> {
+    let tail = GIT_TAILS.iter().find(|t| {
+        path.len() > t.len() && path.ends_with(*t) && path[..path.len() - t.len()].ends_with('/')
+    });
+    let Some(tail) = tail else {
+        return Ok(None);
+    };
+    let repo = &path[..path.len() - tail.len() - 1];
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    if repo.trim_matches('/').is_empty() {
+        return Ok(None);
+    }
+    let Some((phost, ppath)) = split_public(public) else {
+        return Err("the run has no public clone URL".into());
+    };
+    if phost.eq_ignore_ascii_case(host.trim_end_matches('.')) && repo.eq_ignore_ascii_case(&ppath) {
+        Ok(Some(tail.to_string()))
+    } else {
+        Err(format!(
+            "{host}{repo} is not the repository of this run; it may reach only {phost}{ppath}"
+        ))
+    }
+}
+
+/// Whether a REST call on `host` + `path` reads the run's repository:
+/// `api.github.com/repos/<owner>/<repo>[/…]`, or on Azure DevOps
+/// `<org path>/<project>/_apis/git/repositories/<repo>[/…]`.
+pub fn rest_allowed(public: &str, host: &str, method: &Method, path: &str) -> Result<(), String> {
+    if method != Method::GET && method != Method::HEAD {
+        return Err(format!(
+            "the egress layer takes only reads (GET, HEAD) on a Git host's REST API, not {method}"
+        ));
+    }
+    let Some((phost, ppath)) = split_public(public) else {
+        return Err("the run has no public clone URL".into());
+    };
+    if path.split('/').any(|s| s == "." || s == "..") || path.contains('%') {
+        return Err("the egress layer does not take this path".into());
+    }
+    let under = |prefix: &str| {
+        path.len() >= prefix.len()
+            && path[..prefix.len()].eq_ignore_ascii_case(prefix)
+            && (path.len() == prefix.len() || path.as_bytes()[prefix.len()] == b'/')
+    };
+    let ok = if phost == GITHUB {
+        host.eq_ignore_ascii_case(GITHUB_API) && under(&format!("/repos{ppath}"))
+    } else {
+        // `/<org>/<project>/_git/<repo>` → `/<org>/<project>/_apis/git/repositories/<repo>`.
+        match ppath.rsplit_once("/_git/") {
+            Some((pp, repo)) => {
+                phost.eq_ignore_ascii_case(host)
+                    && under(&format!("{pp}/_apis/git/repositories/{repo}"))
+            }
+            None => false,
+        }
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "{host}{path} is not the REST API of this run's repository"
+        ))
+    }
+}
+
+/// The sandbox of a ruled call, its run's Git host and its repository. The
+/// identity is the sandbox's own: the one bound to it at its create
+/// ([`crate::types::SandboxIdentity`], found by
+/// [`crate::identity::token_for_sandbox`]); never the node's.
+#[derive(Clone, Debug)]
+pub struct RuledSandbox {
+    pub sandbox: String,
+    pub git_host: GitHost,
+    pub repo: String,
+}
+
+/// A credential for one call: the `Authorization` value, and the REST base
+/// that the node calls (`https://api.github.com`, the organization URL) in
+/// place of the one the sandbox named (`public_api`).
+#[derive(Clone)]
+pub struct Credential {
+    pub authorization: String,
+    pub api: String,
+    pub public_api: String,
+}
+
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Credential {{ api: {}, .. }}", self.api)
+    }
+}
+
+/// What a call is for: Git (clone, fetch, push) or the REST API.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    Git,
+    Rest,
+}
+
+/// Where the credential of a ruled call comes from. Today:
+/// [`GitConnections`], on [`crate::identity::token_for_sandbox`]: the
+/// identity that the sandbox acts as picks the connection (the GitHub App
+/// installation token narrowed to the run's repository, a personal access
+/// token, Azure DevOps by the managed identity or by Entra: the agent
+/// user's or the person's token).
+#[async_trait::async_trait]
+pub trait CredentialSource: Send + Sync {
+    /// The credential of `sandbox` for `host`; none when the source has none
+    /// for it (a feed, today).
+    async fn credential(
+        &self,
+        sandbox: &RuledSandbox,
+        host: &str,
+        purpose: Purpose,
+    ) -> Result<Option<Credential>, String>;
+}
+
+/// The Git connections of the deployment, as the run acts.
+pub struct GitConnections {
+    pub app: Arc<App>,
+}
+
+#[async_trait::async_trait]
+impl CredentialSource for GitConnections {
+    async fn credential(
+        &self,
+        sandbox: &RuledSandbox,
+        host: &str,
+        purpose: Purpose,
+    ) -> Result<Option<Credential>, String> {
+        let kind = kind_of(host, &[]);
+        let ours = matches!(
+            (sandbox.git_host, &kind),
+            (
+                GitHost::Github,
+                Some(RuledKind::GithubGit | RuledKind::GithubApi)
+            ) | (GitHost::AzureDevops, Some(RuledKind::Ado))
+        );
+        if !ours {
+            return Ok(None);
+        }
+        conn_credential(
+            &self.app,
+            sandbox.git_host,
+            &sandbox.sandbox,
+            &sandbox.repo,
+            purpose,
+        )
+        .await
+        .map(Some)
+    }
+}
+
+/// The credential of `sandbox` for its run's Git host (also the Git
+/// route's), as the identity bound to the sandbox acts.
+pub(crate) async fn conn_credential(
+    app: &App,
+    host: GitHost,
+    sandbox: &str,
+    repo: &str,
+    purpose: Purpose,
+) -> Result<Credential, String> {
+    let (_, token, h) = crate::identity::token_for_sandbox(app, sandbox, host, Some(repo))
+        .await
+        .map_err(|e| e.to_string())?;
+    let git_header = |header: String| {
+        header
+            .split_once("Authorization: ")
+            .map(|(_, v)| v.to_string())
+            .unwrap_or_default()
+    };
+    Ok(match &h {
+        crate::runner::Host::Github(gh) => Credential {
+            authorization: match purpose {
+                Purpose::Git => git_header(gh.git_auth(repo, &token).1),
+                Purpose::Rest => format!("Bearer {token}"),
+            },
+            api: app.git_hosts.github_api(),
+            public_api: format!("https://{GITHUB_API}"),
+        },
+        crate::runner::Host::Ado(a) => Credential {
+            authorization: git_header(a.git_auth(repo, &token).1),
+            api: a.org_url().trim_end_matches('/').to_string(),
+            public_api: crate::ado::public_org(a.org_url()),
+        },
+    })
+}
+
+/// The side of a call that a filter sees.
+#[derive(Clone, Debug)]
+pub struct FilterCtx {
+    pub sandbox: String,
+    pub run: Option<String>,
+    pub host: String,
+}
+
+/// A hook on the calls to ruled hosts (and, later, on model calls): sees and
+/// may change a request's head before the credential is added, a response's
+/// head, and each body chunk as it streams (a filter never buffers a whole
+/// body). Every method does nothing by default. None is set today: planned
+/// are redaction, HMAC tokenization of secrets and a team's own hooks
+/// (V2/V3).
+pub trait EgressFilter: Send + Sync {
+    /// Before the call goes out; an error refuses it (403).
+    fn request(
+        &self,
+        _ctx: &FilterCtx,
+        _head: &mut axum::http::request::Parts,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    /// One chunk of the request body.
+    fn request_chunk(&self, _ctx: &FilterCtx, chunk: axum::body::Bytes) -> axum::body::Bytes {
+        chunk
+    }
+    /// The response head.
+    fn response(&self, _ctx: &FilterCtx, _head: &mut axum::http::response::Parts) {}
+    /// One chunk of the response body.
+    fn response_chunk(&self, _ctx: &FilterCtx, chunk: axum::body::Bytes) -> axum::body::Bytes {
+        chunk
+    }
+}
+
+/// A filter that changes nothing.
+pub struct NoFilter;
+impl EgressFilter for NoFilter {}
+
+/// A chain of filters, in order.
+#[derive(Clone, Default)]
+pub struct Filters(pub Vec<Arc<dyn EgressFilter>>);
+
+impl Filters {
+    pub fn request(&self, ctx: &FilterCtx, req: Request) -> Result<Request, String> {
+        if self.0.is_empty() {
+            return Ok(req);
+        }
+        let (mut head, body) = req.into_parts();
+        for f in &self.0 {
+            f.request(ctx, &mut head)?;
+        }
+        let (fs, ctx2) = (self.0.clone(), ctx.clone());
+        let body = Body::from_stream(futures_util::StreamExt::map(
+            body.into_data_stream(),
+            move |c| {
+                c.map(|mut b| {
+                    for f in &fs {
+                        b = f.request_chunk(&ctx2, b);
+                    }
+                    b
+                })
+            },
+        ));
+        Ok(Request::from_parts(head, body))
+    }
+
+    pub fn response(&self, ctx: &FilterCtx, resp: Response) -> Response {
+        if self.0.is_empty() {
+            return resp;
+        }
+        let (mut head, body) = resp.into_parts();
+        for f in &self.0 {
+            f.response(ctx, &mut head);
+        }
+        let (fs, ctx2) = (self.0.clone(), ctx.clone());
+        let body = Body::from_stream(futures_util::StreamExt::map(
+            body.into_data_stream(),
+            move |c| {
+                c.map(|mut b| {
+                    for f in &fs {
+                        b = f.response_chunk(&ctx2, b);
+                    }
+                    b
+                })
+            },
+        ));
+        Response::from_parts(head, body)
+    }
+}
+
+/// The node's egress gateway.
+pub struct NodeEgress {
+    app: Arc<App>,
+    deployment: String,
+    cfg: EgressConfig,
+    ca: tokio::sync::OnceCell<Arc<DeploymentCa>>,
+    source: Arc<dyn CredentialSource>,
+    filters: Filters,
+    http: reqwest::Client,
+}
+
+impl NodeEgress {
+    pub fn new(app: Arc<App>, deployment: &str, cfg: EgressConfig) -> Arc<NodeEgress> {
+        let source = Arc::new(GitConnections { app: app.clone() });
+        Arc::new(NodeEgress {
+            app,
+            deployment: deployment.to_string(),
+            cfg,
+            ca: tokio::sync::OnceCell::new(),
+            source,
+            filters: Filters::default(),
+            http: reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .build()
+                .expect("the HTTP client builds"),
+        })
+    }
+
+    pub fn config(&self) -> &EgressConfig {
+        &self.cfg
+    }
+
+    /// The deployment's egress CA: made once, then kept (see
+    /// [`crate::egress_ca::load`]).
+    pub async fn ca(&self) -> Result<Arc<DeploymentCa>, String> {
+        self.ca
+            .get_or_try_init(|| async {
+                let vault =
+                    crate::container::KeyVaultSettings::from_env(&|k: &str| std::env::var(k).ok())?
+                        .map(|s| {
+                            crate::container::KeyVault::managed(&s.url, &|k: &str| {
+                                std::env::var(k).ok()
+                            })
+                        });
+                let ca = crate::egress_ca::load(
+                    &self.app,
+                    &self.deployment,
+                    vault
+                        .as_ref()
+                        .map(|v| v as &dyn crate::container::SecretStore),
+                )
+                .await?;
+                Ok::<_, String>(Arc::new(ca))
+            })
+            .await
+            .cloned()
+    }
+
+    /// Serves one decrypted request to a ruled host from the sandbox whose
+    /// egress key `call` holds.
+    pub async fn serve_ruled(&self, call: RuledCall, req: Request) -> Response {
+        let refuse = |status: StatusCode, why: String| {
+            crate::log_line(&format!("egress: {} refused: {why}", call.host));
+            (status, format!("egress: {why}\n")).into_response()
+        };
+        let Some(key) = call.key.as_ref().map(|k| k.expose().to_string()) else {
+            return refuse(
+                StatusCode::FORBIDDEN,
+                "the sandbox has no egress key".into(),
+            );
+        };
+        let Some((token, sandbox)) = crate::gateway::token_of_egress(&key) else {
+            return refuse(
+                StatusCode::FORBIDDEN,
+                "no live run has this sandbox's egress key".into(),
+            );
+        };
+        if !call.sandbox.is_empty() && call.sandbox != sandbox {
+            return refuse(
+                StatusCode::FORBIDDEN,
+                "the egress key is not this sandbox's".into(),
+            );
+        }
+        let Some(kind) = kind_of(&call.host, &self.cfg.feeds) else {
+            return refuse(StatusCode::FORBIDDEN, "not a ruled host".into());
+        };
+        let st = crate::gateway::git_state(&token, crate::gateway::Caller::Egress).ok();
+        let ctx = FilterCtx {
+            sandbox: sandbox.clone(),
+            run: st.as_ref().and_then(|s| s.run()),
+            host: call.host.clone(),
+        };
+        let mut req = req;
+        strip_credentials(req.headers_mut());
+        let req = match self.filters.request(&ctx, req) {
+            Ok(r) => r,
+            Err(e) => return refuse(StatusCode::FORBIDDEN, format!("a filter: {e}")),
+        };
+        let resp = match kind {
+            RuledKind::Feed(feed) => self.feed(&sandbox, &call.host, &feed, req).await,
+            RuledKind::GithubGit | RuledKind::GithubApi | RuledKind::Ado => {
+                let Some(st) = st else {
+                    return refuse(StatusCode::FORBIDDEN, "this run has no Git route".into());
+                };
+                let Some(public) = st.route().public.clone() else {
+                    return refuse(
+                        StatusCode::FORBIDDEN,
+                        "this run's Git route has no public URL".into(),
+                    );
+                };
+                let path = req.uri().path().to_string();
+                match git_tail(&public, &call.host, &path) {
+                    Ok(Some(tail)) => {
+                        let q = req
+                            .uri()
+                            .query()
+                            .map(|q| format!("?{q}"))
+                            .unwrap_or_default();
+                        let to = format!("/git/{token}/{}.git/{tail}{q}", st.route().name);
+                        let (mut head, body) = req.into_parts();
+                        head.uri = match to.parse() {
+                            Ok(u) => u,
+                            Err(_) => {
+                                return refuse(StatusCode::BAD_REQUEST, "a bad path".into());
+                            }
+                        };
+                        crate::git_route::serve_as(
+                            &self.app,
+                            crate::gateway::Caller::Egress,
+                            Request::from_parts(head, body),
+                        )
+                        .await
+                    }
+                    Err(e) => return refuse(StatusCode::FORBIDDEN, e),
+                    Ok(None) => {
+                        if let Err(e) = rest_allowed(&public, &call.host, req.method(), &path) {
+                            return refuse(StatusCode::FORBIDDEN, e);
+                        }
+                        let GitCred::Conn {
+                            host,
+                            sandbox: bound,
+                            repo,
+                        } = &st.route().cred
+                        else {
+                            return refuse(
+                                StatusCode::FORBIDDEN,
+                                "this run's Git route has no connection for the REST API".into(),
+                            );
+                        };
+                        // The route's sandbox is the one of the egress key.
+                        if *bound != sandbox {
+                            return refuse(
+                                StatusCode::FORBIDDEN,
+                                "this run's Git route belongs to another sandbox".into(),
+                            );
+                        }
+                        let id = RuledSandbox {
+                            sandbox: sandbox.clone(),
+                            git_host: *host,
+                            repo: repo.clone(),
+                        };
+                        let cred =
+                            match self.source.credential(&id, &call.host, Purpose::Rest).await {
+                                Ok(Some(c)) => c,
+                                Ok(None) => {
+                                    return refuse(
+                                        StatusCode::FORBIDDEN,
+                                        "no credential for this host".into(),
+                                    );
+                                }
+                                Err(e) => return refuse(StatusCode::BAD_GATEWAY, e),
+                            };
+                        self.rest(&call.host, &cred, req).await
+                    }
+                }
+            }
+        };
+        self.filters.response(&ctx, resp)
+    }
+
+    /// A REST read on the run's repository, with the credential.
+    async fn rest(&self, host: &str, cred: &Credential, req: Request) -> Response {
+        let pq = req
+            .uri()
+            .path_and_query()
+            .map(|p| p.as_str().to_string())
+            .unwrap_or_else(|| "/".into());
+        // The path under the public base (`https://dev.azure.com/<org>` has
+        // the org in its path) goes under the node's base.
+        let public_path = cred
+            .public_api
+            .strip_prefix("https://")
+            .and_then(|r| r.split_once('/').map(|(_, p)| format!("/{p}")))
+            .unwrap_or_default();
+        let rest = if public_path.is_empty() {
+            Some(pq.as_str())
+        } else {
+            pq.strip_prefix(&public_path)
+        };
+        let Some(rest) = rest else {
+            return (
+                StatusCode::FORBIDDEN,
+                format!("egress: {host}{pq} is not under {}\n", cred.public_api),
+            )
+                .into_response();
+        };
+        let url = format!("{}{rest}", cred.api);
+        self.forward(req, &url, Some(&cred.authorization)).await
+    }
+
+    /// A call to a package feed: forwarded, with the feed's credential once
+    /// a source has one.
+    async fn feed(&self, _sandbox: &str, host: &str, feed: &FeedHost, req: Request) -> Response {
+        let base = feed
+            .upstream
+            .clone()
+            .unwrap_or_else(|| format!("https://{host}"));
+        let pq = req
+            .uri()
+            .path_and_query()
+            .map(|p| p.as_str().to_string())
+            .unwrap_or_else(|| "/".into());
+        let url = format!("{}{pq}", base.trim_end_matches('/'));
+        self.forward(req, &url, None).await
+    }
+
+    async fn forward(&self, req: Request, url: &str, authorization: Option<&str>) -> Response {
+        let (head, body) = req.into_parts();
+        let mut out = self.http.request(head.method.clone(), url);
+        for (k, v) in head.headers.iter() {
+            if !hop_by_hop(k) && k != axum::http::header::HOST {
+                out = out.header(k, v);
+            }
+        }
+        if let Some(a) = authorization {
+            out = out.header(axum::http::header::AUTHORIZATION, a);
+        }
+        if head.method != Method::GET && head.method != Method::HEAD {
+            out = out.body(reqwest::Body::wrap_stream(body.into_data_stream()));
+        }
+        match out.send().await {
+            Ok(r) => {
+                let status = r.status();
+                let mut h = HeaderMap::new();
+                for (k, v) in r.headers() {
+                    if !hop_by_hop(k) {
+                        h.append(k.clone(), v.clone());
+                    }
+                }
+                (status, h, Body::from_stream(r.bytes_stream())).into_response()
+            }
+            Err(e) => (
+                StatusCode::BAD_GATEWAY,
+                format!("egress: the host does not answer: {}\n", e.without_url()),
+            )
+                .into_response(),
+        }
+    }
+}
+
+fn hop_by_hop(k: &HeaderName) -> bool {
+    matches!(
+        k.as_str(),
+        "connection"
+            | "keep-alive"
+            | "proxy-connection"
+            | "transfer-encoding"
+            | "te"
+            | "trailer"
+            | "upgrade"
+            | "content-length"
+    )
+}
+
+/// Drops what a sandbox sent as a credential: `Authorization` (a
+/// placeholder such as `GH_TOKEN=ether-managed`, `SYSTEM_ACCESSTOKEN`, or a
+/// token that leaked in), `Proxy-Authorization`, `Cookie`, and the egress
+/// layer's own headers.
+pub fn strip_credentials(h: &mut HeaderMap) {
+    let drop: Vec<HeaderName> = h
+        .keys()
+        .filter(|k| {
+            let n = k.as_str();
+            n == "authorization"
+                || n == "proxy-authorization"
+                || n == "cookie"
+                || n.starts_with("x-ether-")
+        })
+        .cloned()
+        .collect();
+    for k in drop {
+        h.remove(k);
+    }
+}
+
+#[async_trait::async_trait]
+impl EgressHooks for NodeEgress {
+    async fn tls_for(&self, host: &str) -> Result<Arc<rustls::ServerConfig>, String> {
+        self.ca()
+            .await?
+            .server_config(host, time::OffsetDateTime::now_utc())
+    }
+
+    async fn serve(&self, call: RuledCall, req: Request) -> Response {
+        self.serve_ruled(call, req).await
+    }
+
+    fn audit(&self, rec: EgressRecord) {
+        if rec.result.starts_with("refused") {
+            crate::log_line(&format!(
+                "egress: {} {}:{} {}",
+                rec.sandbox, rec.host, rec.port, rec.result
+            ));
+        }
+        let sandbox = rec.sandbox.clone();
+        crate::gateway::audit_egress(&sandbox, rec);
+    }
+}
+
+/// A request that the ACA egress proxy rewrote to the gateway: the
+/// key and the ruled host from [`KEY_HEADER`] and [`HOST_HEADER`]. None for
+/// any other request.
+pub fn rewritten(req: &Request) -> Option<RuledCall> {
+    let key = req.headers().get(KEY_HEADER)?.to_str().ok()?.to_string();
+    let h = |name: &str| {
+        req.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.trim().to_ascii_lowercase())
+    };
+    let ruled = h(HOST_HEADER).unwrap_or_default();
+    // A rule on a pattern (`*.visualstudio.com`) cannot name the host: the
+    // request's own host then, which must match the pattern.
+    let host = if ruled.starts_with("*.") {
+        h("x-forwarded-host")
+            .or_else(|| h("host"))
+            .map(|v| v.split(':').next().unwrap_or_default().to_string())
+            .filter(|v| host_matches(&ruled, v))
+            .unwrap_or_default()
+    } else {
+        ruled
+    };
+    Some(RuledCall {
+        sandbox: String::new(),
+        key: Some(crate::sandbox::Secret::new(key)),
+        host,
+    })
+}
+
+/// The gateway listener's middleware: a request that the ACA egress proxy
+/// rewrote goes to the egress gateway; everything else goes on.
+pub async fn middleware(
+    axum::extract::State(egress): axum::extract::State<Option<Arc<NodeEgress>>>,
+    req: Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let Some(call) = rewritten(&req) else {
+        return next.run(req).await;
+    };
+    let Some(node) = egress else {
+        return (
+            StatusCode::NOT_FOUND,
+            "egress: this node has no egress gateway\n",
+        )
+            .into_response();
+    };
+    node.serve_ruled(call, req).await
+}
+
+/// A random egress key for a sandbox.
+pub fn new_key() -> String {
+    format!("egk_{}", crate::app::random_hex(24))
+}
+
+/// The CA certificate as the sandbox's environment carries it (base64 of
+/// the PEM: one line).
+pub fn ca_env(pem: &str) -> String {
+    data_encoding::BASE64.encode(pem.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn the_ruled_hosts_and_their_kinds() {
+        let feeds = vec![FeedHost {
+            host: "pkgs.example.test".into(),
+            upstream: None,
+        }];
+        let cfg = EgressConfig {
+            feeds: feeds.clone(),
+            ..Default::default()
+        };
+        let hosts = ruled_hosts(&cfg);
+        assert_eq!(
+            hosts,
+            vec![
+                "github.com",
+                "api.github.com",
+                "dev.azure.com",
+                "*.visualstudio.com",
+                "pkgs.example.test"
+            ]
+        );
+        assert_eq!(kind_of("GitHub.com", &feeds), Some(RuledKind::GithubGit));
+        assert_eq!(
+            kind_of("api.github.com", &feeds),
+            Some(RuledKind::GithubApi)
+        );
+        assert_eq!(kind_of("dev.azure.com", &feeds), Some(RuledKind::Ado));
+        assert_eq!(
+            kind_of("acme.visualstudio.com", &feeds),
+            Some(RuledKind::Ado)
+        );
+        assert_eq!(kind_of("visualstudio.com", &feeds), None);
+        assert_eq!(kind_of("evilvisualstudio.com", &feeds), None);
+        assert!(matches!(
+            kind_of("pkgs.example.test", &feeds),
+            Some(RuledKind::Feed(_))
+        ));
+        assert_eq!(kind_of("example.com", &feeds), None);
+        assert_eq!(kind_of("gist.github.com", &feeds), None);
+    }
+
+    #[test]
+    fn git_paths_map_to_the_runs_repository_only() {
+        let gh = "https://github.com/acme/app.git";
+        for p in [
+            "/acme/app.git/info/refs",
+            "/acme/app/info/refs",
+            "/Acme/App.git/info/refs",
+        ] {
+            assert_eq!(
+                git_tail(gh, "github.com", p),
+                Ok(Some("info/refs".into())),
+                "{p}"
+            );
+        }
+        assert_eq!(
+            git_tail(gh, "github.com", "/acme/app.git/git-receive-pack"),
+            Ok(Some("git-receive-pack".into()))
+        );
+        assert!(git_tail(gh, "github.com", "/acme/other.git/info/refs").is_err());
+        assert!(git_tail(gh, "github.com", "/acme/app/x.git/info/refs").is_err());
+        assert!(git_tail(gh, "evil.example", "/acme/app.git/info/refs").is_err());
+        assert_eq!(git_tail(gh, "github.com", "/acme/app"), Ok(None));
+        assert_eq!(git_tail(gh, "github.com", "/info/refs"), Ok(None));
+
+        let ado = "https://dev.azure.com/org/proj/_git/app";
+        assert_eq!(
+            git_tail(ado, "dev.azure.com", "/org/proj/_git/app/info/refs"),
+            Ok(Some("info/refs".into()))
+        );
+        assert!(git_tail(ado, "dev.azure.com", "/org/proj/_git/other/info/refs").is_err());
+        assert!(git_tail(ado, "acme.visualstudio.com", "/proj/_git/app/info/refs").is_err());
+        let old = "https://acme.visualstudio.com/proj/_git/app";
+        assert_eq!(
+            git_tail(
+                old,
+                "acme.visualstudio.com",
+                "/proj/_git/app/git-upload-pack"
+            ),
+            Ok(Some("git-upload-pack".into()))
+        );
+    }
+
+    #[test]
+    fn rest_reads_only_the_runs_repository() {
+        let gh = "https://github.com/acme/app.git";
+        let ok = |m: Method, h: &str, p: &str| rest_allowed(gh, h, &m, p).is_ok();
+        assert!(ok(Method::GET, "api.github.com", "/repos/acme/app"));
+        assert!(ok(Method::GET, "api.github.com", "/repos/acme/app/pulls"));
+        assert!(ok(
+            Method::HEAD,
+            "api.github.com",
+            "/repos/acme/app/contents/README.md"
+        ));
+        assert!(!ok(Method::POST, "api.github.com", "/repos/acme/app/pulls"));
+        assert!(!ok(Method::GET, "api.github.com", "/repos/acme/apple"));
+        assert!(!ok(Method::GET, "api.github.com", "/repos/acme/other"));
+        assert!(!ok(Method::GET, "api.github.com", "/user"));
+        assert!(!ok(
+            Method::GET,
+            "api.github.com",
+            "/repos/acme/app/../other"
+        ));
+        assert!(!ok(Method::GET, "github.com", "/repos/acme/app"));
+
+        let ado = "https://dev.azure.com/org/proj/_git/app";
+        let ok = |m: Method, p: &str| rest_allowed(ado, "dev.azure.com", &m, p).is_ok();
+        assert!(ok(Method::GET, "/org/proj/_apis/git/repositories/app"));
+        assert!(ok(
+            Method::GET,
+            "/org/proj/_apis/git/repositories/app/pullrequests"
+        ));
+        assert!(!ok(Method::GET, "/org/proj/_apis/git/repositories/other"));
+        assert!(!ok(Method::GET, "/org/proj/_apis/projects"));
+        assert!(!ok(Method::PATCH, "/org/proj/_apis/git/repositories/app"));
+    }
+
+    #[test]
+    fn a_sandbox_credential_never_passes() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            "authorization",
+            HeaderValue::from_static("token ether-managed"),
+        );
+        h.insert(
+            "proxy-authorization",
+            HeaderValue::from_static("Basic eA=="),
+        );
+        h.insert("cookie", HeaderValue::from_static("a=b"));
+        h.insert("x-ether-egress", HeaderValue::from_static("forged"));
+        h.insert("accept", HeaderValue::from_static("*/*"));
+        strip_credentials(&mut h);
+        assert_eq!(h.len(), 1);
+        assert!(h.contains_key("accept"));
+    }
+
+    #[tokio::test]
+    async fn no_filter_changes_nothing() {
+        let ctx = FilterCtx {
+            sandbox: "s".into(),
+            run: None,
+            host: "github.com".into(),
+        };
+        for filters in [Filters::default(), Filters(vec![Arc::new(NoFilter)])] {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/acme/app.git/git-upload-pack")
+                .header("content-type", "application/x-git-upload-pack-request")
+                .body(Body::from("0000"))
+                .unwrap();
+            let req = filters.request(&ctx, req).unwrap();
+            assert_eq!(req.uri().path(), "/acme/app.git/git-upload-pack");
+            assert_eq!(req.headers().len(), 1);
+            let body = axum::body::to_bytes(req.into_body(), 1024).await.unwrap();
+            assert_eq!(&body[..], b"0000");
+            let resp = (StatusCode::OK, "pack").into_response();
+            let resp = filters.response(&ctx, resp);
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+            assert_eq!(&body[..], b"pack");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_filter_sees_the_stream_and_may_refuse() {
+        struct Upper;
+        impl EgressFilter for Upper {
+            fn request(
+                &self,
+                _: &FilterCtx,
+                head: &mut axum::http::request::Parts,
+            ) -> Result<(), String> {
+                if head.uri.path().contains("secret") {
+                    return Err("no".into());
+                }
+                Ok(())
+            }
+            fn response_chunk(&self, _: &FilterCtx, c: axum::body::Bytes) -> axum::body::Bytes {
+                axum::body::Bytes::from(c.to_ascii_uppercase())
+            }
+        }
+        let f = Filters(vec![Arc::new(Upper)]);
+        let ctx = FilterCtx {
+            sandbox: "s".into(),
+            run: None,
+            host: "h".into(),
+        };
+        let bad = Request::builder()
+            .uri("/secret")
+            .body(Body::empty())
+            .unwrap();
+        assert!(f.request(&ctx, bad).is_err());
+        let resp = f.response(&ctx, (StatusCode::OK, "pack").into_response());
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"PACK");
+    }
+}

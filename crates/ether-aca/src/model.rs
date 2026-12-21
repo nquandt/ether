@@ -331,11 +331,47 @@ pub enum Scheme {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuleAction {
     #[serde(rename = "type")]
     pub kind: ActionKind,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub headers: Vec<HeaderOp>,
+    /// Rewrite: the new host of the request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// Rewrite: the new path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Rewrite: the new scheme.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheme: Option<Scheme>,
+    /// Rewrite: how the rewritten request leaves (`Vnet`: through the
+    /// group's VNet connection, to a private address).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routing_mode: Option<RoutingMode>,
+}
+
+impl RuleAction {
+    /// An action of `kind` with these headers and no rewrite.
+    pub fn new(kind: ActionKind, headers: Vec<HeaderOp>) -> RuleAction {
+        RuleAction {
+            kind,
+            headers,
+            host: None,
+            path: None,
+            scheme: None,
+            routing_mode: None,
+        }
+    }
+}
+
+/// Where a rewritten request leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum RoutingMode {
+    Default,
+    Platform,
+    Vnet,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -668,9 +704,9 @@ mod tests {
                         scheme: Some(Scheme::Http),
                         ..Default::default()
                     },
-                    action: RuleAction {
-                        kind: ActionKind::Transform,
-                        headers: vec![HeaderOp {
+                    action: RuleAction::new(
+                        ActionKind::Transform,
+                        vec![HeaderOp {
                             operation: HeaderOperation::Set,
                             name: "Authorization".into(),
                             value: None,
@@ -682,7 +718,7 @@ mod tests {
                                 },
                             }),
                         }],
-                    },
+                    ),
                 }],
                 ..Default::default()
             }),

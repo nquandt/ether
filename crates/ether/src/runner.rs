@@ -560,6 +560,11 @@ pub struct Runner {
     /// The image and the node's address for runs on the ACA sandbox group,
     /// from the node setting `aca`; none: no runs on it.
     pub aca_runs: Option<crate::sandbox::aca::AcaRuns>,
+    /// The node's egress gateway (see [`crate::egress_gw`]).
+    pub egress: Option<Arc<crate::egress_gw::NodeEgress>>,
+    /// The local group's egress proxy sends the ruled hosts' calls to the
+    /// egress gateway.
+    pub egress_local: bool,
 }
 
 /// The harness of a run: Pi over stdio on this node, or `ether-runner` in a
@@ -1384,10 +1389,15 @@ impl GitCtx {
             Host::Github(_) => format!("{host}/{repo}"),
             Host::Ado(a) => a.route_name(repo),
         };
+        let public = match &self.host {
+            Host::Github(_) => format!("https://github.com/{repo}.git"),
+            Host::Ado(a) => a.public_url(repo),
+        };
         crate::git_route::GitRoute {
             epoch: run.lease_epoch,
             name,
             upstream,
+            public: Some(public),
             branch: branch.into(),
             cred: crate::git_route::GitCred::Conn {
                 host: match self.host {
@@ -1893,6 +1903,10 @@ impl Job {
         // The Git route of the run on the same token: the runner's clone,
         // fetch and push go through it (the stdio path still clones here).
         let mut git_block = None;
+        let sandbox_egress = match &remote {
+            Some((_, kind, _)) => self.sandbox_egress(*kind).await?,
+            None => None,
+        };
         if let (Some(g), Some(repo), Some(branch)) = (
             &git_ctx,
             self.run.repo.as_deref(),
@@ -1927,8 +1941,15 @@ impl Job {
                 self.r.git_limits,
                 self.r.git_mirror.clone(),
             );
+            // Through the egress layer the sandbox clones the real URL and
+            // the egress gateway maps it to the route; else the route's
+            // `/git/<run token>/` form on the runner's local forward.
+            let remote_name = match (&sandbox_egress, &route.public) {
+                (Some(_), Some(public)) => public.clone(),
+                _ => route.name.clone(),
+            };
             git_block = Some(json!({
-                "remote": route.name,
+                "remote": remote_name,
                 "base": self.run.base,
                 "branch": branch,
                 "author": {"name": g.author.0, "email": g.author.1},
@@ -1968,6 +1989,7 @@ impl Job {
                     // The ACA egress cannot add a header to the upgrade.
                     token_in_env: kind == SandboxKind::Aca,
                     gateway_token: self.token.clone(),
+                    egress: sandbox_egress.clone(),
                     stage: crate::runner_protocol::Stage {
                         work: work.into(),
                         instructions,
@@ -2085,6 +2107,51 @@ impl Job {
             self.ship(&g, &ws).await?;
         }
         Ok(End::Done)
+    }
+
+    /// The egress layer of the run's sandbox: on a local group when the
+    /// node's proxy sends the ruled hosts to the egress gateway (with the
+    /// deployment CA), on the ACA group when `aca.egress_gateway` names the gateway.
+    async fn sandbox_egress(
+        &self,
+        kind: SandboxKind,
+    ) -> Result<Option<crate::remote::SandboxEgress>, String> {
+        let Some(eg) = &self.r.egress else {
+            return Ok(None);
+        };
+        let cfg = eg.config();
+        let mut rewrite_to = None;
+        let trust = match kind {
+            SandboxKind::Aca => {
+                let Some(to) = self
+                    .r
+                    .aca_runs
+                    .as_ref()
+                    .and_then(|a| a.egress_gateway.clone())
+                else {
+                    return Ok(None);
+                };
+                rewrite_to = Some(to);
+                crate::remote::Trust::File(crate::remote::ACA_EGRESS_CA_FILE.into())
+            }
+            _ => {
+                if !(self.r.egress_local && cfg.intercept) {
+                    return Ok(None);
+                }
+                let ca = eg
+                    .ca()
+                    .await
+                    .map_err(|e| format!("the deployment's egress CA: {e}"))?;
+                crate::remote::Trust::Pem(ca.cert_pem().to_string())
+            }
+        };
+        Ok(Some(crate::remote::SandboxEgress {
+            ruled: crate::egress_gw::ruled_hosts(cfg),
+            bypass: cfg.bypass.clone(),
+            key: crate::sandbox::Secret::new(crate::egress_gw::new_key()),
+            trust,
+            rewrite_to,
+        }))
     }
 
     /// The sandbox group, kind and runner command for a run through the

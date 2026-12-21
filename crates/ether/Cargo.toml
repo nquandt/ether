@@ -45,6 +45,11 @@ tower-http = { version = "0.7.1", features = ["fs", "cors"] }
 utoipa = { version = "6", features = ["axum_extras"] }
 utoipa-axum = "0.3.0"
 zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 
 [lints]
 workspace = true

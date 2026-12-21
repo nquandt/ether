@@ -119,6 +119,18 @@ pub struct AcaConfig {
     /// group.
     #[serde(default)]
     pub node_url: Option<String>,
+    /// The egress layer on the group: the host name (FQDN) of the
+    /// deployment's gateway, as `https://<fqdn>`, `http://<fqdn>` or a bare
+    /// `<fqdn>` (https). The platform's egress proxy rewrites each call to a
+    /// ruled host (GitHub, Azure DevOps) to it, in the VNet, where the
+    /// egress gateway adds the credential; the sandbox clones the real host
+    /// URL. A name, not an address: in Azure the gateway is its own
+    /// container app with an internal FQDN (a private DNS zone resolves it
+    /// in the sandbox subnet), and a Rewrite rule has no port. None (the
+    /// default, until it is verified live, see docs/deploy-azure.md): the
+    /// sandbox reaches its Git host on the `/git/<run token>/` route.
+    #[serde(default)]
+    pub egress_gateway: Option<String>,
 }
 
 /// What runs on the group need from the setting ([`AcaConfig::runs`]).
@@ -128,6 +140,9 @@ pub struct AcaRuns {
     /// The listener's host and port as a sandbox reaches them.
     pub host: String,
     pub port: u16,
+    /// Where the platform's egress proxy rewrites the ruled hosts' calls
+    /// ([`AcaConfig::egress_gateway`]); none: no rewrite.
+    pub egress_gateway: Option<Route>,
 }
 
 impl AcaRuns {
@@ -164,6 +179,7 @@ impl AcaConfig {
             auto_suspend_secs: None,
             image: None,
             node_url: None,
+            egress_gateway: None,
         }
     }
 
@@ -187,7 +203,15 @@ impl AcaConfig {
             return Err("the ACA group has no VNet connection (aca.vnet_connection, ETHER_ACA_VNET_CONNECTION): a sandbox reaches the node's private listener only through it".into());
         }
         let (host, port) = node_address(&url)?;
-        Ok(AcaRuns { image, host, port })
+        let egress_gateway = set(&self.egress_gateway)
+            .map(|g| gateway_host(&g))
+            .transpose()?;
+        Ok(AcaRuns {
+            image,
+            host,
+            port,
+            egress_gateway,
+        })
     }
 
     /// The data-plane host.
@@ -1010,6 +1034,48 @@ pub fn node_address(url: &str) -> Result<(String, u16), String> {
     Ok((host.to_ascii_lowercase(), port))
 }
 
+/// The egress gateway's host name (FQDN) for the ACA Rewrite rules:
+/// `https://<fqdn>`, `http://<fqdn>` or a bare `<fqdn>` (https), on the
+/// scheme's own port. No IP address and no port: a Rewrite rule names a host
+/// only, and the gateway is found by name in the VNet.
+pub fn gateway_host(v: &str) -> Result<Route, String> {
+    let bad = || {
+        format!(
+            "the egress gateway is the host name (FQDN) of the deployment's gateway, such as https://gateway.internal.example, not {v:?}"
+        )
+    };
+    let v = v.trim();
+    let (scheme, rest) = match v.split_once("://") {
+        Some(("https", r)) => (Scheme::Https, r),
+        Some(("http", r)) => (Scheme::Http, r),
+        Some(_) => return Err(bad()),
+        None => (Scheme::Https, v),
+    };
+    let host = rest.strip_suffix('/').unwrap_or(rest).to_ascii_lowercase();
+    let label_ok = |l: &str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    let labels: Vec<&str> = host.split('.').collect();
+    if host.len() > 253
+        || labels.len() < 2
+        || !labels.iter().all(|l| label_ok(l))
+        || host.parse::<std::net::Ipv4Addr>().is_ok()
+        || labels
+            .last()
+            .is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(bad());
+    }
+    Ok(match scheme {
+        Scheme::Https => Route::https(host, 443),
+        Scheme::Http => Route::http(host, 80),
+    })
+}
+
 /// The image of a sandbox's `sourcesRef`, in the form of [`source_of`].
 fn image_of(v: &serde_json::Value) -> Option<String> {
     let d = &v["diskImage"];
@@ -1131,14 +1197,69 @@ pub fn aca_egress(p: &EgressPolicy) -> Result<m::EgressPolicy, GroupError> {
         }
     }
     let mut rules = Vec::new();
+    // The ruled hosts: a Rewrite rule each, to the gateway's host name, with the
+    // sandbox's egress key and the host set by the platform (a value that
+    // the sandbox sent under these names is overwritten), and the
+    // sandbox's own `Authorization` removed. The node's egress gateway adds
+    // the credential (see `crate::egress_gw`).
+    if let Some(to) = &p.ruled_to {
+        let key = p.key.as_ref().ok_or(GroupError::Other(
+            "ruled hosts need the sandbox's egress key".into(),
+        ))?;
+        if !standard(to) || gateway_host(&to.host).is_err() {
+            return Err(GroupError::Unsupported(
+                "the ACA egress rewrite goes to the gateway's host name (FQDN) on the scheme's own port (aca.egress_gateway, ETHER_ACA_EGRESS_GATEWAY)",
+            ));
+        }
+        for (i, host) in p
+            .ruled
+            .iter()
+            .filter(|h| !p.bypass.iter().any(|b| b.eq_ignore_ascii_case(h)))
+            .enumerate()
+        {
+            let set = |name: &str, value: &str| HeaderOp {
+                operation: HeaderOperation::Set,
+                name: name.into(),
+                value: Some(m::Secret::new(value)),
+                value_ref: None,
+            };
+            let mut action = RuleAction::new(
+                ActionKind::Rewrite,
+                vec![
+                    set(crate::egress_gw::KEY_HEADER, key.expose()),
+                    // A pattern (`*.visualstudio.com`) as it is: the
+                    // gateway takes the host from the request then.
+                    set(crate::egress_gw::HOST_HEADER, host),
+                    HeaderOp {
+                        operation: HeaderOperation::Remove,
+                        name: "Authorization".into(),
+                        value: None,
+                        value_ref: None,
+                    },
+                ],
+            );
+            action.host = Some(to.host.clone());
+            action.scheme = Some(match to.scheme {
+                Scheme::Http => m::Scheme::Http,
+                Scheme::Https => m::Scheme::Https,
+            });
+            action.routing_mode = Some(m::RoutingMode::Vnet);
+            rules.push(EgressRule {
+                name: format!("ether-ruled-{i}"),
+                matches: RuleMatch {
+                    host: host.to_ascii_lowercase(),
+                    scheme: Some(m::Scheme::Https),
+                    ..Default::default()
+                },
+                action,
+            });
+        }
+    }
     for (i, (route, headers)) in transforms.iter().enumerate() {
         rules.push(EgressRule {
             name: format!("ether-transform-{i}"),
             matches: matcher(route),
-            action: RuleAction {
-                kind: ActionKind::Transform,
-                headers: headers.clone(),
-            },
+            action: RuleAction::new(ActionKind::Transform, headers.clone()),
         });
     }
     let mut n = 0;
@@ -1149,10 +1270,7 @@ pub fn aca_egress(p: &EgressPolicy) -> Result<m::EgressPolicy, GroupError> {
         rules.push(EgressRule {
             name: format!("ether-allow-{n}"),
             matches: matcher(route),
-            action: RuleAction {
-                kind: ActionKind::Allow,
-                headers: Vec::new(),
-            },
+            action: RuleAction::new(ActionKind::Allow, Vec::new()),
         });
         n += 1;
     }
@@ -1165,6 +1283,12 @@ pub fn aca_egress(p: &EgressPolicy) -> Result<m::EgressPolicy, GroupError> {
             Action::Allow => Decision::Allow,
             Action::Deny => Decision::Deny,
         }),
+        // A Rewrite needs the request: the platform inspects the calls that
+        // match a rule (and passes the rest undecrypted).
+        traffic_inspection: p
+            .ruled_to
+            .is_some()
+            .then_some(m::TrafficInspection::Partial),
         rules,
         transport_rules: (!transport.is_empty()).then_some(m::TransportPolicy {
             default_action: default,
@@ -1233,6 +1357,36 @@ mod tests {
             "http://u@10.0.0.9:4748",
         ] {
             assert!(node_address(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_egress_gateway_is_a_host_name_without_a_port() {
+        assert_eq!(
+            gateway_host("gateway.internal.example").unwrap(),
+            Route::https("gateway.internal.example", 443)
+        );
+        assert_eq!(
+            gateway_host("https://GW.Internal.Example/").unwrap(),
+            Route::https("gw.internal.example", 443)
+        );
+        assert_eq!(
+            gateway_host("http://gw.internal.example").unwrap(),
+            Route::http("gw.internal.example", 80)
+        );
+        for bad in [
+            "10.0.0.4",
+            "http://10.0.0.4",
+            "http://10.0.0.4:80",
+            "gw.internal.example:4748",
+            "https://gw.internal.example/gw",
+            "[fd00::4]",
+            "gateway",
+            "ws://gw.internal.example",
+            "u@gw.internal.example",
+            "",
+        ] {
+            assert!(gateway_host(bad).is_err(), "{bad}");
         }
     }
 

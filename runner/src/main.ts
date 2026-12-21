@@ -18,6 +18,9 @@
 //   ETHER_EGRESS_PROXY   the sandbox's egress proxy (`http://host:port`), set
 //                        by the sandbox group: the connection goes through
 //                        it (see relay.ts), and the proxy adds the token
+//   ETHER_EGRESS_CA, ETHER_EGRESS_CA_FILE   the egress layer's CA: the tools
+//                        the runner starts trust it and use the proxy (see
+//                        egress.ts)
 //
 // Exit codes: 0 stopped by the node, 1 a failure, 2 refused, 3 superseded,
 // 4 no connection to the node for too long.
@@ -37,6 +40,7 @@ import { isDownType, UP_TYPES } from "./protocol.ts";
 import type { Down, Stage } from "./protocol.ts";
 import { SESSION_FORMAT, SESSION_FORMATS } from "./session.ts";
 import { DEFAULT_CAP, Spool } from "./spool.ts";
+import { egressEnv, installSystemCa } from "./egress.ts";
 import { change, checkpoint, prepare, ship } from "./workspace.ts";
 import type { Points } from "./workspace.ts";
 
@@ -112,6 +116,13 @@ function log(s: string): void {
 /** Runs until the node stops the runner; the exit code. */
 export async function run(s: Settings): Promise<number> {
   mkdirSync(s.state, { recursive: true });
+  // The egress layer: git, Pi and the agent's tools use the proxy and trust
+  // its CA. No credential: the node adds it outside the sandbox.
+  const egress = egressEnv(process.env, s.state);
+  Object.assign(process.env, egress);
+  if (egress.NODE_EXTRA_CA_CERTS && !installSystemCa(egress.NODE_EXTRA_CA_CERTS)) {
+    log("the egress CA is not in the system store (not root): the tools take it from the environment");
+  }
   const agentDir = join(s.state, "agent");
   const spool = new Spool(join(s.state, "spool"), s.spoolMax);
   const piVersion = await harnessVersion(s.pi);

@@ -506,17 +506,19 @@ pub fn configured_capacity(cfg: &crate::NodeConfig) -> Option<Capacity> {
 /// The local group of this machine for the node config's kind, with the ACA
 /// sandbox group of the config's `aca` as a second backend (kind `aca`), or
 /// none for a node with no slots.
+/// `proxy` is the egress proxy of the local backend.
 pub fn local_group(
     cfg: &crate::NodeConfig,
     data_dir: &std::path::Path,
     deployment: &str,
     node: &str,
+    proxy: Arc<egress::EgressProxy>,
 ) -> Option<Arc<LocalGroup>> {
     if cfg.slots == 0 {
         return None;
     }
     let mut backends: Vec<(SandboxKind, Arc<dyn SandboxGroup>)> = Vec::new();
-    if let Some(b) = local_backend(cfg, data_dir, deployment, node) {
+    if let Some(b) = local_backend(cfg, data_dir, deployment, node, proxy) {
         backends.push((cfg.sandbox, b));
     }
     if let Some(a) = &cfg.aca {
@@ -538,8 +540,8 @@ fn local_backend(
     data_dir: &std::path::Path,
     deployment: &str,
     node: &str,
+    proxy: Arc<egress::EgressProxy>,
 ) -> Option<Arc<dyn SandboxGroup>> {
-    let proxy = egress::EgressProxy::new();
     let backend: Arc<dyn SandboxGroup> = match cfg.sandbox {
         SandboxKind::Host => Arc::new(host::HostGroup::new(
             data_dir.join("sandboxes"),

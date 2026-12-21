@@ -575,6 +575,76 @@ async fn set_egress_and_stage_file_send_what_the_service_reads() {
         .unwrap_err();
     assert!(matches!(e, GroupError::Unsupported(_)), "{e:?}");
 
+    // The egress layer: a Rewrite rule per ruled host to the gateway's host
+    // name in the VNet, with the sandbox's key and the host set and the
+    // sandbox's Authorization removed; partial inspection; a bypassed host
+    // gets no rule; the node's own route stays an allow rule after them.
+    let node = Route::http("10.0.0.4", 80);
+    let mut p = EgressPolicy::only(node.clone()).with_ruled(
+        vec![
+            "github.com".into(),
+            "*.visualstudio.com".into(),
+            "pkgs.example".into(),
+        ],
+        vec!["pkgs.example".into()],
+        Secret::new("egk_test"),
+    );
+    p.ruled_to = Some(Route::https("gateway.internal.example", 443));
+    g.set_egress(&sb, &p).await.unwrap();
+    let bodies = f.bodies.lock().unwrap().clone();
+    let (_, body) = bodies
+        .iter()
+        .rfind(|(r, _)| r.ends_with("/egresspolicy"))
+        .unwrap();
+    assert_eq!(body["defaultAction"], "Deny");
+    assert_eq!(body["trafficInspection"], "Partial");
+    let rules = body["rules"].as_array().unwrap();
+    assert_eq!(rules.len(), 3, "{body:#}");
+    assert_eq!(
+        rules[0],
+        json!({
+            "name": "ether-ruled-0",
+            "match": {"host": "github.com", "scheme": "https"},
+            "action": {
+                "type": "Rewrite",
+                "host": "gateway.internal.example",
+                "scheme": "https",
+                "routingMode": "Vnet",
+                "headers": [
+                    {"operation": "Set", "name": "x-ether-egress", "value": "egk_test"},
+                    {"operation": "Set", "name": "x-ether-host", "value": "github.com"},
+                    {"operation": "Remove", "name": "Authorization"}
+                ]
+            }
+        })
+    );
+    assert_eq!(rules[1]["match"]["host"], "*.visualstudio.com");
+    assert_eq!(
+        rules[1]["action"]["headers"][1]["value"],
+        "*.visualstudio.com"
+    );
+    assert_eq!(
+        rules[2]["match"],
+        json!({"host": "10.0.0.4", "scheme": "http"})
+    );
+    assert_eq!(rules[2]["action"]["type"], "Allow");
+    // The rewrite goes to a host name on the scheme's own port: never an
+    // IP address and port (a Rewrite rule has no port).
+    for to in [
+        Route::http("10.0.0.4", 4748),
+        Route::http("10.0.0.4", 80),
+        Route::https("gateway.internal.example", 8443),
+    ] {
+        let mut p = EgressPolicy::only(Route::http("10.0.0.4", 4748)).with_ruled(
+            vec!["github.com".into()],
+            vec![],
+            Secret::new("egk_test"),
+        );
+        p.ruled_to = Some(to.clone());
+        let e = g.set_egress(&sb, &p).await.unwrap_err();
+        assert!(matches!(e, GroupError::Unsupported(_)), "{to:?}: {e:?}");
+    }
+
     g.stage_file(&sb, "/tmp/a.txt", b"bytes").await.unwrap();
     let out = g.exec(&sb, &["cat", "/tmp/a.txt"]).await.unwrap();
     assert_eq!(out.stdout, b"bytes");

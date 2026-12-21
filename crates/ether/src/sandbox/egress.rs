@@ -27,6 +27,15 @@
 //! listener per sandbox: microsandbox, host, the fake group), or by a line
 //! that the Docker group's forwarder sends first, with a secret and the
 //! sandbox's address on the internal network ([`EgressProxy::open_shared`]).
+//!
+//! **Ruled hosts** ([`EgressPolicy::ruled`]): a `CONNECT` to a ruled host on
+//! port 443 is not tunnelled. The proxy answers it, terminates TLS itself with
+//! a leaf certificate of the deployment's egress CA (only when the client's
+//! SNI is the `CONNECT` host), reads each HTTP/1 request (its `Host` must be
+//! the same host) and hands it to the node's egress gateway
+//! ([`EgressHooks::serve`]), which adds the credential outside the sandbox.
+//! Every other allowed `CONNECT` is a plain tunnel: no decryption. Each
+//! connection leaves one [`EgressRecord`] ([`EgressHooks::audit`]).
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -122,6 +131,19 @@ pub struct EgressPolicy {
     pub default: Action,
     pub allow: Vec<Route>,
     pub transform: Vec<HeaderTransform>,
+    /// Ruled hosts (HTTPS, port 443): a credential or a policy rule applies,
+    /// so their calls go to the node's egress gateway. A pattern is a host
+    /// (`github.com`) or `*.<suffix>` (any name under it, not the suffix).
+    pub ruled: Vec<String>,
+    /// Ruled hosts that still pass through undecrypted (clients that pin a
+    /// certificate or use mTLS); they need an allow route then.
+    pub bypass: Vec<String>,
+    /// The sandbox's egress key: the gateway finds the sandbox's run by it.
+    /// Never in the sandbox.
+    pub key: Option<Secret>,
+    /// A platform proxy (ACA): where it rewrites the ruled hosts' calls to
+    /// (the gateway's host name). None for the node's own proxy.
+    pub ruled_to: Option<Route>,
 }
 
 impl Default for EgressPolicy {
@@ -137,15 +159,18 @@ impl EgressPolicy {
             default: Action::Deny,
             allow: Vec::new(),
             transform: Vec::new(),
+            ruled: Vec::new(),
+            bypass: Vec::new(),
+            key: None,
+            ruled_to: None,
         }
     }
 
     /// Deny, except `route`.
     pub fn only(route: Route) -> EgressPolicy {
         EgressPolicy {
-            default: Action::Deny,
             allow: vec![route],
-            transform: Vec::new(),
+            ..EgressPolicy::deny_all()
         }
     }
 
@@ -157,6 +182,29 @@ impl EgressPolicy {
             value,
         });
         self
+    }
+
+    /// Sends calls to `hosts` (HTTPS) to the egress gateway, with the
+    /// sandbox's egress `key`.
+    pub fn with_ruled(
+        mut self,
+        hosts: Vec<String>,
+        bypass: Vec<String>,
+        key: Secret,
+    ) -> EgressPolicy {
+        self.ruled = hosts;
+        self.bypass = bypass;
+        self.key = Some(key);
+        self
+    }
+
+    /// Whether `host:port` is a ruled host that the gateway takes (not on
+    /// the bypass list).
+    pub fn is_ruled(&self, host: &str, port: u16) -> bool {
+        let host = host.trim_matches(['[', ']']);
+        port == 443
+            && self.ruled.iter().any(|p| host_matches(p, host))
+            && !self.bypass.iter().any(|p| host_matches(p, host))
     }
 
     /// Whether a call to `host:port` over `scheme` may go out.
@@ -197,13 +245,84 @@ impl EgressPolicy {
                 return Err("a header value has a line break".into());
             }
         }
+        for p in self.ruled.iter().chain(&self.bypass) {
+            let name = p.strip_prefix("*.").unwrap_or(p);
+            if name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+            {
+                return Err(format!("not a host pattern: {p:?}"));
+            }
+        }
+        if !self.ruled.is_empty() && self.key.is_none() {
+            return Err("ruled hosts need the sandbox's egress key".into());
+        }
         Ok(())
     }
+}
+
+/// Whether `host` matches `pattern`: the same name (case ignored), or for
+/// `*.<suffix>` any name under the suffix (not the suffix itself).
+pub fn host_matches(pattern: &str, host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    match pattern.strip_prefix("*.") {
+        Some(suffix) => {
+            host.len() > suffix.len() + 1
+                && host[host.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+                && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+        }
+        None => pattern.eq_ignore_ascii_case(host),
+    }
+}
+
+/// One sandbox connection through the proxy, for the audit: the target, how
+/// it went (`pass`: a tunnel, not decrypted; `ruled`: TLS terminated and
+/// handed to the gateway; `http`: a plain HTTP request; `refused`) and the
+/// bytes each way. Never a header or a body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EgressRecord {
+    pub sandbox: String,
+    pub host: String,
+    pub port: u16,
+    pub mode: &'static str,
+    pub result: String,
+    pub bytes_up: u64,
+    pub bytes_down: u64,
+}
+
+/// A request to a ruled host, as the proxy hands it to the gateway.
+#[derive(Clone, Debug)]
+pub struct RuledCall {
+    /// The sandbox, as the proxy knows it.
+    pub sandbox: String,
+    /// The sandbox's egress key (from its policy).
+    pub key: Option<Secret>,
+    /// The ruled host (the `CONNECT` host, the SNI and the `Host`).
+    pub host: String,
+}
+
+/// What the node gives the proxy for ruled hosts and the audit.
+#[async_trait::async_trait]
+pub trait EgressHooks: Send + Sync {
+    /// The TLS server configuration for `host`: a leaf certificate of the
+    /// deployment's egress CA.
+    async fn tls_for(&self, host: &str) -> Result<Arc<rustls::ServerConfig>, String>;
+    /// Serves one decrypted request to a ruled host.
+    async fn serve(
+        &self,
+        call: RuledCall,
+        req: axum::http::Request<axum::body::Body>,
+    ) -> axum::response::Response;
+    /// One record per connection.
+    fn audit(&self, rec: EgressRecord);
 }
 
 /// The local groups' egress proxy. One per group; cheap to share.
 pub struct EgressProxy {
     state: Mutex<State>,
+    /// The node's egress gateway and audit, once the node sets them.
+    hooks: std::sync::OnceLock<Arc<dyn EgressHooks>>,
 }
 
 #[derive(Default)]
@@ -234,7 +353,18 @@ impl EgressProxy {
     pub fn new() -> Arc<EgressProxy> {
         Arc::new(EgressProxy {
             state: Mutex::new(State::default()),
+            hooks: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Sets the node's egress gateway and audit (once; false if set).
+    pub fn set_hooks(&self, hooks: Arc<dyn EgressHooks>) -> bool {
+        self.hooks.set(hooks).is_ok()
+    }
+
+    /// Whether the node set its egress gateway.
+    pub fn has_hooks(&self) -> bool {
+        self.hooks.get().is_some()
     }
 
     fn policy(&self, sandbox: &str) -> Option<EgressPolicy> {
@@ -381,12 +511,27 @@ impl EgressProxy {
             .as_deref()
             .and_then(|s| self.policy(s))
             .unwrap_or_else(EgressPolicy::deny_all);
-        handle(c, rest, &policy).await;
+        self.handle_audited(c, rest, &policy, sandbox.as_deref().unwrap_or(""))
+            .await;
     }
 
     async fn serve(&self, c: TcpStream, sandbox: &str) {
         let policy = self.policy(sandbox).unwrap_or_else(EgressPolicy::deny_all);
-        handle(c, Vec::new(), &policy).await;
+        self.handle_audited(c, Vec::new(), &policy, sandbox).await;
+    }
+
+    async fn handle_audited(
+        &self,
+        c: TcpStream,
+        pre: Vec<u8>,
+        policy: &EgressPolicy,
+        sandbox: &str,
+    ) {
+        let hooks = self.hooks.get().cloned();
+        let rec = handle(c, pre, policy, sandbox, hooks.as_ref()).await;
+        if let (Some(rec), Some(h)) = (rec, hooks) {
+            h.audit(rec);
+        }
     }
 }
 
@@ -504,44 +649,92 @@ impl Head {
 }
 
 /// Serves one connection from a sandbox under `policy`. `pre` holds bytes
-/// already read from it.
-async fn handle(mut c: TcpStream, mut buf: Vec<u8>, policy: &EgressPolicy) {
+/// already read from it. The record of the connection, once it has a target.
+async fn handle(
+    mut c: TcpStream,
+    mut buf: Vec<u8>,
+    policy: &EgressPolicy,
+    sandbox: &str,
+    hooks: Option<&Arc<dyn EgressHooks>>,
+) -> Option<EgressRecord> {
     let Some(end) = read_until(&mut c, &mut buf, b"\r\n\r\n", HEAD_MAX).await else {
         if buf.len() >= HEAD_MAX {
             refuse(c, 431, "the request head is too large").await;
         }
-        return;
+        return None;
     };
     let Some(head) = std::str::from_utf8(&buf[..end]).ok().and_then(parse_head) else {
         refuse(c, 400, "not an HTTP/1 request").await;
-        return;
+        return None;
     };
     let rest = buf[end + 4..].to_vec();
 
     if head.method.eq_ignore_ascii_case("CONNECT") {
         let Some((host, port)) = split_authority(&head.target, 443) else {
             refuse(c, 400, "no target").await;
-            return;
+            return None;
         };
+        let mut rec = EgressRecord {
+            sandbox: sandbox.to_string(),
+            host: host.to_ascii_lowercase(),
+            port,
+            mode: "pass",
+            result: String::new(),
+            bytes_up: 0,
+            bytes_down: 0,
+        };
+        if let Some(h) = hooks
+            && policy.is_ruled(&host, port)
+        {
+            rec.mode = "ruled";
+            if !rest.is_empty() {
+                // A client sends nothing before the proxy's answer.
+                refuse(c, 400, "data before the tunnel was open").await;
+                rec.result = "refused: data before the tunnel".into();
+                return Some(rec);
+            }
+            let call = RuledCall {
+                sandbox: sandbox.to_string(),
+                key: policy.key.clone(),
+                host: rec.host.clone(),
+            };
+            let (result, up, down) = intercept(c, call, h.clone()).await;
+            rec.result = result;
+            rec.bytes_up = up;
+            rec.bytes_down = down;
+            return Some(rec);
+        }
         if !policy.allows(&host, port, Scheme::Https) {
             refuse(c, 403, "this route is not allowed").await;
-            return;
+            rec.result = "refused: not allowed".into();
+            return Some(rec);
         }
         let Ok(mut up) = TcpStream::connect((host.as_str(), port)).await else {
             refuse(c, 502, "the target does not answer").await;
-            return;
+            rec.result = "refused: the target does not answer".into();
+            return Some(rec);
         };
         if c.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
             .await
             .is_err()
         {
-            return;
+            rec.result = "cut".into();
+            return Some(rec);
         }
         if !rest.is_empty() && up.write_all(&rest).await.is_err() {
-            return;
+            rec.result = "cut".into();
+            return Some(rec);
         }
-        let _ = tokio::io::copy_bidirectional(&mut c, &mut up).await;
-        return;
+        rec.bytes_up = rest.len() as u64;
+        match tokio::io::copy_bidirectional(&mut c, &mut up).await {
+            Ok((a, b)) => {
+                rec.bytes_up += a;
+                rec.bytes_down = b;
+                rec.result = "ok".into();
+            }
+            Err(e) => rec.result = format!("cut: {e}"),
+        }
+        return Some(rec);
     }
 
     // The target: absolute form, else the Host header.
@@ -555,20 +748,30 @@ async fn handle(mut c: TcpStream, mut buf: Vec<u8>, policy: &EgressPolicy) {
             Some(h) => (h.to_string(), head.target.clone()),
             None => {
                 refuse(c, 400, "no Host header").await;
-                return;
+                return None;
             }
         }
     } else {
         refuse(c, 400, "this target form is not served").await;
-        return;
+        return None;
     };
     let Some((host, port)) = split_authority(&authority, 80) else {
         refuse(c, 400, "a bad target").await;
-        return;
+        return None;
+    };
+    let mut rec = EgressRecord {
+        sandbox: sandbox.to_string(),
+        host: host.to_ascii_lowercase(),
+        port,
+        mode: "http",
+        result: String::new(),
+        bytes_up: 0,
+        bytes_down: 0,
     };
     if !policy.allows(&host, port, Scheme::Http) {
         refuse(c, 403, "this route is not allowed").await;
-        return;
+        rec.result = "refused: not allowed".into();
+        return Some(rec);
     }
     let set = policy.headers_for(&host, port, Scheme::Http);
     let upgrade = head.is_upgrade();
@@ -593,20 +796,241 @@ async fn handle(mut c: TcpStream, mut buf: Vec<u8>, policy: &EgressPolicy) {
     out.push_str("\r\n");
     let Ok(mut up) = TcpStream::connect((host.as_str(), port)).await else {
         refuse(c, 502, "the target does not answer").await;
-        return;
+        rec.result = "refused: the target does not answer".into();
+        return Some(rec);
     };
-    if up.write_all(out.as_bytes()).await.is_err() {
-        return;
+    if up.write_all(out.as_bytes()).await.is_err()
+        || (!rest.is_empty() && up.write_all(&rest).await.is_err())
+    {
+        rec.result = "cut".into();
+        return Some(rec);
     }
-    if !rest.is_empty() && up.write_all(&rest).await.is_err() {
-        return;
+    rec.bytes_up = (out.len() + rest.len()) as u64;
+    match tokio::io::copy_bidirectional(&mut c, &mut up).await {
+        Ok((a, b)) => {
+            rec.bytes_up += a;
+            rec.bytes_down = b;
+            rec.result = "ok".into();
+        }
+        Err(e) => rec.result = format!("cut: {e}"),
     }
-    let _ = tokio::io::copy_bidirectional(&mut c, &mut up).await;
+    Some(rec)
+}
+
+/// Counts the bytes read from and written to a stream.
+struct Counted<S> {
+    inner: S,
+    read: Arc<std::sync::atomic::AtomicU64>,
+    written: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Counted<S> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let r = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        let n = (buf.filled().len() - before) as u64;
+        self.read.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+        r
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Counted<S> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let r = std::pin::Pin::new(&mut self.inner).poll_write(cx, buf);
+        if let std::task::Poll::Ready(Ok(n)) = &r {
+            self.written
+                .fetch_add(*n as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        r
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Whether a request's `Host` (or its absolute target) names `host` (port
+/// 443 or none).
+fn host_is(req: &axum::http::Request<hyper::body::Incoming>, host: &str) -> bool {
+    let named = req
+        .headers()
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| req.uri().authority().map(|a| a.to_string()));
+    let Some(named) = named else {
+        return false;
+    };
+    let Some((h, port)) = split_authority(&named, 443) else {
+        return false;
+    };
+    port == 443 && h.trim_end_matches('.').eq_ignore_ascii_case(host)
+}
+
+/// A ruled host's tunnel: answers the `CONNECT`, terminates TLS with the
+/// host's leaf (only when the SNI is the host), and serves each HTTP/1
+/// request through `hooks` (only when its `Host` is the host). The result and
+/// the bytes each way (on the wire, TLS included).
+async fn intercept(
+    mut c: TcpStream,
+    call: RuledCall,
+    hooks: Arc<dyn EgressHooks>,
+) -> (String, u64, u64) {
+    let cfg = match hooks.tls_for(&call.host).await {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            refuse(c, 502, "no certificate for this host").await;
+            return (format!("refused: no certificate: {e}"), 0, 0);
+        }
+    };
+    if c.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        .await
+        .is_err()
+    {
+        return ("cut".into(), 0, 0);
+    }
+    let read = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let written = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let io = Counted {
+        inner: c,
+        read: read.clone(),
+        written: written.clone(),
+    };
+    let counts = || {
+        (
+            read.load(std::sync::atomic::Ordering::Relaxed),
+            written.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    };
+    let acceptor = tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), io);
+    let start = match acceptor.await {
+        Ok(s) => s,
+        Err(e) => {
+            let (u, d) = counts();
+            return (format!("refused: tls: {e}"), u, d);
+        }
+    };
+    let sni = start.client_hello().server_name().map(str::to_string);
+    if !sni
+        .as_deref()
+        .is_some_and(|n| n.trim_end_matches('.').eq_ignore_ascii_case(&call.host))
+    {
+        // The SNI must be the host of the CONNECT: no certificate, no
+        // handshake for another name.
+        let (u, d) = counts();
+        return (
+            format!(
+                "refused: SNI {} is not the host",
+                sni.as_deref().unwrap_or("(none)")
+            ),
+            u,
+            d,
+        );
+    }
+    let tls = match start.into_stream(cfg).await {
+        Ok(t) => t,
+        Err(e) => {
+            let (u, d) = counts();
+            return (format!("refused: tls: {e}"), u, d);
+        }
+    };
+    let served = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let misdirected = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let svc = {
+        let served = served.clone();
+        let misdirected = misdirected.clone();
+        hyper::service::service_fn(move |req: axum::http::Request<hyper::body::Incoming>| {
+            let hooks = hooks.clone();
+            let call = call.clone();
+            let served = served.clone();
+            let misdirected = misdirected.clone();
+            async move {
+                if !host_is(&req, &call.host) {
+                    misdirected.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let mut resp = axum::response::Response::new(axum::body::Body::from(
+                        "egress: the Host header is not the TLS server name\n",
+                    ));
+                    *resp.status_mut() = axum::http::StatusCode::MISDIRECTED_REQUEST;
+                    return Ok::<_, std::convert::Infallible>(resp);
+                }
+                served.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let req = req.map(axum::body::Body::new);
+                Ok(hooks.serve(call, req).await)
+            }
+        })
+    };
+    let res = hyper::server::conn::http1::Builder::new()
+        .serve_connection(hyper_util::rt::TokioIo::new(tls), svc)
+        .await;
+    let (u, d) = counts();
+    let n = served.load(std::sync::atomic::Ordering::Relaxed);
+    let m = misdirected.load(std::sync::atomic::Ordering::Relaxed);
+    let mut result = match res {
+        Ok(()) => format!("ok: {n} requests"),
+        // Every answer was written and the client went away before the
+        // close (Git over OpenSSL or Schannel sends no close_notify).
+        Err(e) if e.is_shutdown() => format!("ok: {n} requests"),
+        Err(e) => format!("cut: {e} after {n} requests"),
+    };
+    if m > 0 {
+        result = format!("{result}; refused {m}: Host is not the SNI");
+    }
+    (result, u, d)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ruled_hosts_match_by_name_and_suffix_and_bypass_wins() {
+        assert!(host_matches("github.com", "GitHub.com"));
+        assert!(host_matches("github.com", "github.com."));
+        assert!(!host_matches("github.com", "api.github.com"));
+        assert!(host_matches("*.visualstudio.com", "acme.visualstudio.com"));
+        assert!(!host_matches("*.visualstudio.com", "visualstudio.com"));
+        assert!(!host_matches("*.visualstudio.com", "evilvisualstudio.com"));
+        let p = EgressPolicy::deny_all().with_ruled(
+            vec!["github.com".into(), "*.visualstudio.com".into()],
+            vec!["cdn.visualstudio.com".into()],
+            Secret::new("egk_1"),
+        );
+        assert!(p.validate().is_ok());
+        assert!(p.is_ruled("github.com", 443));
+        assert!(!p.is_ruled("github.com", 80));
+        assert!(p.is_ruled("acme.visualstudio.com", 443));
+        assert!(!p.is_ruled("cdn.visualstudio.com", 443));
+        assert!(!p.is_ruled("example.invalid", 443));
+        // Ruled is not allowed: a ruled host goes to the gateway only.
+        assert!(!p.allows("github.com", 443, Scheme::Https));
+        let mut no_key = p.clone();
+        no_key.key = None;
+        assert!(no_key.validate().is_err());
+        let bad = EgressPolicy::deny_all().with_ruled(
+            vec!["git hub.com".into()],
+            vec![],
+            Secret::new("egk_1"),
+        );
+        assert!(bad.validate().is_err());
+    }
 
     #[test]
     fn deny_by_default_and_allow_by_route() {

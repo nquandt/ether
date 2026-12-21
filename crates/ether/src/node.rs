@@ -245,6 +245,14 @@ impl Node {
         }
         mesh.set_http(Arc::new(crate::forward::Leader::new(app.clone())));
         app.storage.set_issuer(issuer.clone(), wall_now);
+        // The egress gateway: the local group's proxy hands it the calls to
+        // the ruled hosts, and the gateway listener the ones that the ACA
+        // egress proxy rewrote (see `crate::egress_gw`).
+        let egress = crate::egress_gw::NodeEgress::new(
+            app.clone(),
+            &mesh.cert().deployment,
+            cfg.egress.clone(),
+        );
 
         let inner = Arc::new(Inner {
             mesh: mesh.clone(),
@@ -284,7 +292,7 @@ impl Node {
         let gateway_tasks: Vec<JoinHandle<()>> = gateway_listeners
             .into_iter()
             .map(|listener| {
-                let router = crate::gateway::service(app.clone())
+                let router = crate::gateway::service(app.clone(), Some(egress.clone()))
                     .into_make_service_with_connect_info::<std::net::SocketAddr>();
                 let mut stopped = stopped.clone();
                 tokio::spawn(async move {
@@ -454,10 +462,24 @@ impl Node {
         // capacity (dispatch and the node record), and the orphan sweep. A
         // run whose kind can run `ether-runner` creates its sandbox through
         // the same group (see `crate::remote`).
-        let local_group = group.or_else(|| {
-            crate::sandbox::local_group(cfg, dir, &mesh.cert().deployment, &mesh.id().to_string())
+        let mut egress_local = false;
+        let local_group = match group {
+            Some(g) => Some(g),
+            None => {
+                let proxy = crate::sandbox::egress::EgressProxy::new();
+                if cfg.egress.intercept {
+                    egress_local = proxy.set_hooks(egress.clone());
+                }
+                crate::sandbox::local_group(
+                    cfg,
+                    dir,
+                    &mesh.cert().deployment,
+                    &mesh.id().to_string(),
+                    proxy,
+                )
                 .map(|g| g as Arc<dyn crate::sandbox::SandboxGroup>)
-        });
+            }
+        };
         if let Some(group) = local_group.clone() {
             let (inner, mut stopped) = (inner.clone(), stopped.clone());
             let deployment = mesh.cert().deployment.clone();
@@ -497,6 +519,8 @@ impl Node {
                 node_id: mesh.id().to_string(),
                 listener: gateway,
                 aca_runs: cfg.aca.as_ref().and_then(|a| a.runs().ok()),
+                egress: Some(egress),
+                egress_local,
             });
             let (tx, rx) = watch::channel(false);
             (tx, runner.spawn(rx))

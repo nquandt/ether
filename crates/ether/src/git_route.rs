@@ -62,6 +62,11 @@ pub struct GitRoute {
     pub name: String,
     /// The real remote, for example `https://github.com/acme/app.git`.
     pub upstream: String,
+    /// The URL that the sandbox clones when its calls to the Git host go
+    /// through the egress layer (`https://github.com/acme/app.git`,
+    /// `https://dev.azure.com/acme/proj/_git/app`); the layer maps a call on
+    /// it to this route. None: only the `/git/<run token>/` form.
+    pub public: Option<String>,
     /// The run branch, the only branch that a push may update.
     pub branch: String,
     pub cred: GitCred,
@@ -118,6 +123,16 @@ pub struct GitState {
 }
 
 impl GitState {
+    /// The route.
+    pub(crate) fn route(&self) -> &GitRoute {
+        &self.route
+    }
+
+    /// The run of the route, if it has an audit.
+    pub(crate) fn run(&self) -> Option<String> {
+        self.audit.as_ref().map(|(_, r)| r.clone())
+    }
+
     pub(crate) fn new(
         route: GitRoute,
         calls: u64,
@@ -741,17 +756,18 @@ async fn credential(app: &App, st: &GitState) -> Result<String, String> {
             sandbox,
             repo,
         } => {
-            let (_, token, h) = crate::identity::token_for_sandbox(app, sandbox, *host, Some(repo))
-                .await
-                .map_err(|e| e.to_string())?;
-            let (_, header) = match &h {
-                crate::runner::Host::Github(gh) => gh.git_auth(repo, &token),
-                crate::runner::Host::Ado(a) => a.git_auth(repo, &token),
-            };
-            Ok(header
-                .split_once("Authorization: ")
-                .map(|(_, v)| v.to_string())
-                .unwrap_or_default())
+            // The same credential source as every ruled call of the egress
+            // layer: the identity that the sandbox acts as
+            // (`identity::token_for_sandbox`); the Git route is one case.
+            crate::egress_gw::conn_credential(
+                app,
+                *host,
+                sandbox,
+                repo,
+                crate::egress_gw::Purpose::Git,
+            )
+            .await
+            .map(|c| c.authorization)
         }
     }
 }
@@ -1607,6 +1623,7 @@ mod tests {
             epoch: 1,
             name: "h/o/r".into(),
             upstream: "http://127.0.0.1:9/r.git".into(),
+            public: None,
             branch: "b".into(),
             cred: GitCred::Header(String::new()),
             guard: None,

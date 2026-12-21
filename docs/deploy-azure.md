@@ -262,6 +262,7 @@ The template builds none of the proxies.
   | `ETHER_ENTRA_CREDENTIAL` | `managed_identity` (the federated credential with `ETHER_AZURE_CLIENT_ID`'s identity); or `key_vault_secret`, with `ETHER_ENTRA_SECRET_NAME` in `ETHER_KEYVAULT_URL` |
   | `ETHER_ENTRA_GRAPH` | `https://graph.microsoft.com` (a national cloud sets its own) |
   | `ETHER_ACA_NODE_URL` | none: the node's sandbox listener as a sandbox reaches it, `http://<address>:<port>` (an IPv4 address: the egress rule to it is a TCP rule). Runs on the group need it |
+  | `ETHER_ACA_EGRESS_GATEWAY` | none: the egress layer's Rewrite rules for the ruled hosts go to this host name of the gateway (`https://<fqdn>`, `http://<fqdn>` or a bare FQDN; no IP address, no port) ([The egress layer on ACA](#the-egress-layer-on-aca)) |
   | `ETHER_ADO_ORG` | none: the Azure DevOps organization URL for a Microsoft Entra connection when the form leaves it empty; the template sets `adoOrgUrl` |
   | `ETHER_AGENT_ID_BLUEPRINT` | none: no team agent acts on Azure DevOps. The Agent ID blueprint's client ID; the template sets `agentIdBlueprint` |
   | `ETHER_ENTRA_TOKEN_KEY_SECRET` | none: no Microsoft account tokens are kept. The token key's secret name in `ETHER_KEYVAULT_URL`; the template sets `entraTokenKeySecretName` |
@@ -328,6 +329,42 @@ Set `internalEnvironment=true`, `sandboxListener=true`, `deploySandboxGroup=true
 
 Sources (read on 2026-12-21): the [sandbox quickstart with Bicep](https://sandboxes.azure.com/docs/sandboxes/quickstart/setup-bicep), [Container Apps sandboxes overview](https://learn.microsoft.com/en-us/azure/container-apps/sandboxes-overview).
 
+## The egress layer on ACA
+
+A run's sandbox reaches GitHub and Azure DevOps at their real URLs, and the node adds the credential ([architecture.md, 3b](architecture.md#3b-the-egress-layer)). On the group, the platform's egress proxy does the TLS part: there is no Ether CA in the sandbox.
+
+**Off until the gateway is named.** Set `aca.egress_gateway` (`ETHER_ACA_EGRESS_GATEWAY`) to the gateway's host name: in Azure the node is two container apps from the same image, a web app and a gateway app that owns runs, `/runner`, `/gw` and `/git`, and the gateway app's internal FQDN resolves in the sandbox subnet through a private DNS zone. Give `https://<fqdn>` (the app's ingress on 443) or `http://<fqdn>` (80, with insecure connections allowed on the ingress). A Rewrite action names a host and a scheme, not a port, so an IP address and port is refused. A policy with a TCP transport rule (the single-app route to port 4748) drops the HTTP rules under Deny [verified, see the TCP rule above], so set it only once the runner also reaches the gateway app by name (the split removes the IP:port route). Unset, a run's Git goes over the runner connection as before (`/git/<run token>/...`).
+
+The egress policy that the driver writes with the setting on ([sandbox/aca.rs](../crates/ether/src/sandbox/aca.rs) `aca_egress`, checked by `set_egress_and_stage_file_send_what_the_service_reads` in [tests/aca_group.rs](../crates/ether/tests/aca_group.rs)):
+
+```json
+{
+  "defaultAction": "Deny",
+  "trafficInspection": "Partial",
+  "rules": [
+    {
+      "name": "ether-ruled-0",
+      "match": {"host": "github.com", "scheme": "https"},
+      "action": {
+        "type": "Rewrite", "host": "<gateway FQDN>", "scheme": "https", "routingMode": "Vnet",
+        "headers": [
+          {"operation": "Set", "name": "x-ether-egress", "value": "<the sandbox's egress key>"},
+          {"operation": "Set", "name": "x-ether-host", "value": "github.com"},
+          {"operation": "Remove", "name": "Authorization"}
+        ]
+      }
+    },
+    "... one rule per ruled host: api.github.com, dev.azure.com, *.visualstudio.com, feeds ...",
+    {"name": "...", "match": {"host": "<gateway FQDN>", "scheme": "https"}, "action": {"type": "Allow"}}
+  ]
+}
+```
+
+- **Inspection.** `Partial`: only the hosts with a rule are inspected; any other allowed host is not decrypted [docs]. The sandbox trusts the platform's CA at `/etc/ssl/certs/adc-egress-proxy-ca.crt`; the runner points the CA variables at that file (`ETHER_EGRESS_CA_FILE`) [docs; not seen].
+- **The gateway's side.** A request with `x-ether-egress` on the gateway app goes to the egress gateway: the key finds the run (it is bound at the sandbox's create and ends with the run), the sandbox's `Authorization` is dropped, the run's Git rules apply, and the node adds the credential. A wrong or old key is 403.
+- **Open ACA issues** ([microsoft/azure-container-apps](https://github.com/microsoft/azure-container-apps/issues)): a long-lived sandbox can keep a stale platform CA after the platform rotates it (#1749; a run's sandbox is short-lived, and a parked run gets a new one); a named policy by `egressPolicyId` was not applied (#1865; the driver sends the policy inline); a private upstream's CA is not trusted on static rules (#1894; set a certificates `TrustBundle` at create if a feed has a private CA).
+- **Not verified on Azure** (the work team checks these live): a Rewrite to the gateway app's internal FQDN with `routingMode: Vnet` (the name resolved by the private DNS zone from the platform's proxy); that the rewritten request keeps the path and query and the `Host` the node expects (`x-ether-host` covers a pattern such as `*.visualstudio.com`); that `Partial` inspection leaves other hosts undecrypted; the platform CA path inside a sandbox; the runner's WebSocket to the gateway app's name through the proxy with inspection on.
+
 ## Azure DevOps with Microsoft Entra (Agent ID)
 
 On Azure DevOps nobody stores a PAT. Who acts depends on the run:
@@ -372,6 +409,7 @@ On the Git route an Azure DevOps repository is `dev.azure.com/<org>/<project>/<r
 ## What is not built
 
 - **A full run on the ACA sandbox group.** Built and checked up to the runner's connection (above); a run end to end (stage, turns, Git through the route, the PR) on Azure needs a claimed node with a space. The node-kill proof of the design is not done.
+- **The egress layer's rewrite on ACA.** Built and tested against the fake data plane; it needs the gateway app with its internal FQDN (the web/gateway split, built in its own change), which the template does not have yet ([The egress layer on ACA](#the-egress-layer-on-aca)).
 - **Private endpoints** for Blob and Key Vault, and a NAT gateway or firewall for outbound traffic.
 - **The access proxy**, DNS and certificates.
 - **Azure DevOps with the node's identity against a real organization.** Tested with a fake identity endpoint and a fake Azure DevOps only.
