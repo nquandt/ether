@@ -1,6 +1,6 @@
 # Remote sandbox runner
 
-Status: design, 2026-12-20. Not built. Decided (see "Runner in the sandbox" in [decisions.md](../decisions.md#runner-in-the-sandbox-2026-12-20)):
+Status: design, 2026-12-20; section 14 (run owners, reattach, drain) built 2026-12-21. Decided (see "Runner in the sandbox" in [decisions.md](../decisions.md#runner-in-the-sandbox-2026-12-20)):
 
 - the in-sandbox runner, which owns the workspace;
 - Git through the node's Git proxy;
@@ -127,7 +127,7 @@ The runner:
 6. **Ships**: on `ship` it commits and pushes the run branch through the Git proxy (section 5).
 7. **Serves Ether's tools** (`ask_person`, the recall tools, later the tool registry) as the adapter's tools (section 3). A call goes up the connection as a tool call; the node runs it with its own checks and sends the result down. A tool with a `route` in the stage (the recall tools: `recall`, `thread`) goes up instead as a `model_call` on `ether/<route>`: the node serves it through the gateway's tool route with the run token bound to the connection, so it reads only what the run's person can read now (built: PR "Recall runs on the runner").
 8. **Carries model calls and Git calls** to the run-scoped gateway and Git proxy (sections 6 and 7).
-9. **Ends itself** when the node says so. It also ends when it cannot reach its node for 60 s: it cancels the harness and exits. The node or the sweep deletes the sandbox (section 5); the runner never does.
+9. **Ends itself** when the node says so, or when the node refuses it (another sandbox serves the run now). While its sandbox lives it keeps trying to reach a gateway; a gateway restart does not end it (section 14). The node or the sweep deletes the sandbox (section 5); the runner never does.
 
 ### The protocol is Ether's own and harness-neutral
 
@@ -141,7 +141,8 @@ The node speaks one protocol to every runner; Pi's shapes stay inside the Pi ada
 | down | `park` | Checkpoint now, stop the harness cleanly, answer `parked`; the node then destroys or suspends the sandbox |
 | down | `ship` | Commit with this message and push the run branch |
 | down | `cancel`, `stop` | Abort the turn; end the harness and close |
-| down | `superseded` | This connection is replaced by a newer one of the same run and epoch; close it |
+| down | `superseded` | This connection is replaced by a newer one of the same sandbox; close it |
+| down | `moved` | Protocol 2. This gateway does not serve the run now (it drains, or another gateway holds the run): close and dial the stable name again after `after_ms` (section 14) |
 | up | `text`, `message`, `tool_start`, `tool_end`, `settled`, `error` | Harness events in neutral form (see below) |
 | up | `parked`, `shipped` | Parking is done, with the last checkpoint's sequence; the head commit of the run branch and whether a push happened, or the push's error |
 | up / down | `tool_call` / `tool_result` | A call of an Ether tool, and its result from the node |
@@ -166,11 +167,11 @@ The harness events in neutral form:
 
 **The connection:**
 
-- **One WebSocket**, opened by the runner, to `/runner` on the sandbox listener: plain HTTP with an upgrade, on one host and one port. On ACA, deny-mode egress with a TCP transport rule to the listener's address and port carries it [seen on Azure, 2026-12-21: the runner reached `/runner` at the internal load balancer on port 4748].
-- **Refusals.** The node refuses a wrong token and an older epoch (a fenced run).
-- **Supersede.** A second connection with the same token, run and epoch replaces the first: the node sends `superseded` on the old one and closes it. A runner that reconnects after a network break therefore always wins over its own dead socket. The token is scoped to the run and epoch, and is not visible inside the sandbox where the group's egress adds it (section 8); on ACA it is in the runner's environment, which the runner clears.
+- **One WebSocket**, opened by the runner, to `/runner` on the sandbox listener: HTTP with an upgrade, on one host and one port. The runner dials a stable name, never one node's address. On ACA it is `wss://<gateway app FQDN>/runner`, through the environment's ingress (section 14).
+- **Refusals.** The node refuses a token that is forged, expired or for another run, and a sandbox that is no longer the run's sandbox (a fenced run).
+- **Supersede.** A second connection of the same sandbox replaces the first: the node sends `superseded` on the old one and closes it. A runner that reconnects after a network break therefore always wins over its own dead socket. The token is signed by the deployment and names the run, the sandbox and its epoch (section 14), and is not visible inside the sandbox where the group's egress adds it (section 8); on ACA it is in the runner's environment, which the runner clears.
 - **Spool.** The runner keeps a durable spool of unacked events and checkpoints, in a file in the sandbox, with a cap (64 MiB to start). When the spool is full, the runner pauses the harness: it stops reading Pi's output, and the pipe holds Pi back. The harness goes on when acks free room.
-- **Reconnect.** After a break, the runner reconnects with backoff (1 s doubling to 15 s), sends its last ack in `hello`, and replays the rest. A break longer than 60 s ends the run on that sandbox, and the run resumes from the store.
+- **Reconnect.** After a break, the runner reconnects with backoff (1 s doubling to 15 s), sends its last ack in `hello`, and replays the rest. It keeps trying while its sandbox lives. A `moved` frame makes it reconnect at once (after `after_ms`). The wait ends with a `welcome` (from the same or another gateway), `superseded` or `refused`. A model call that has no answer head yet is sent again after the reconnect; a call that was already answering, and a Git call, fail, and the harness or Git retries it.
 - **Fallback transport.** Server-sent events down plus HTTP POST up, on the same listener with the same token and acks. It is documented and kept in the protocol tests. It is used only if a platform breaks WebSocket upgrades.
 - **Additive changes only**, as on the supervisor channel: both sides list their operations in `hello`, and an unknown operation gets "unknown".
 
@@ -491,7 +492,8 @@ The agent's own `git` in `bash` uses the same remote, so it is under the same po
 ### Recovery
 
 - **Out, at each checkpoint:** the session and the diff go over the connection into the store with the step. A node that dies loses at most the steps after the last commit, as today.
-- **Resume elsewhere:** the next node to take the run (lease expired, `RunTake` with a new epoch) opens a new run token. It stages a new sandbox from the store, with a restore note for the tool calls after the checkpoint. The runner clones through the proxy and applies the saved diff, and the adapter opens the saved session. Nothing is read back from the old sandbox. A run that ended its turns but lost its sandbox before ship is resumed the same way, only to ship.
+- **Reattach first:** if the run's sandbox still lives (a gateway restarted, not the machine), the next gateway takes the lease and adopts that sandbox; nothing is staged again (section 14).
+- **Resume elsewhere:** when the sandbox is gone (its machine stopped), the next node to take the run (lease expired, `RunTake` with a new epoch) opens a new run token. It stages a new sandbox from the store, with a restore note for the tool calls after the checkpoint. The runner clones through the proxy and applies the saved diff, and the adapter opens the saved session. Nothing is read back from the old sandbox. A run that ended its turns but lost its sandbox before ship is resumed the same way, only to ship.
 - **Exactly one PR.**
   - **Push.** Only the runner pushes, only on `ship`, only to the run branch (the proxy refuses every other ref, and the default and protected branches always), with a lease on the head it last saw. The old epoch's run token is closed when the run is taken, so a sandbox of an old epoch can no longer push.
   - **Push step.** The node records the Push step from the proxy's audit of that receive-pack (old and new head), marked "rewrote history" when the new head does not contain the old one.
@@ -500,10 +502,10 @@ The agent's own `git` in `bash` uses the same remote, so it is under the same po
 - **What the node does here is orchestration, not workspace work:** the leases, the store, the checkpoints it receives, the PR and comment effects, and checks of the branch head through the host API. None of it needs a working tree.
 - **The orphan sweep.** The leader of the deployment space runs it every few minutes, under its lease, for every kind, the local ones too: a node crash can leave microsandbox VMs and Docker containers today.
   - It lists the deployment's sandboxes by the `ether.deployment` label.
-  - It deletes each sandbox whose run is not running, whose epoch is older than the run's, or that is parked past its cap.
+  - It deletes each sandbox whose run is not running, that is not the run's current sandbox and has an older epoch than the run's, or that is parked past its cap. The run's current sandbox is kept after a reattach, though its epoch is then older than the lease's.
   - A sandbox in state `Unknown` is left for the next pass, never treated as stopped.
   - Before it creates a sandbox, the node also deletes the run's sandboxes of an older epoch.
-  - A dead node's runner has already exited, 60 s after it lost the node.
+  - At start a node deletes the sandboxes it made itself, except the current sandbox of a live run: another gateway (or this one) may adopt it.
   - On ACA, the platform's auto-suspend is the backstop, and the sweep deletes suspended sandboxes past the park cap.
 
 ## 6. The Git proxy
@@ -557,7 +559,7 @@ Every other path is a 404. The dumb HTTP protocol, other services and Git LFS ar
 - `/gw/<run token>/...`: models;
 - `/git/<run token>/...`: Git.
 
-On ACA the listener is plain HTTP on port 4748 at the environment's internal load balancer, and the sandbox's egress allows it with a TCP transport rule to that address and port [seen on Azure, 2026-12-21: the group's HTTP rules match the host only and cover only ports 80 and 443; a transport rule opened 4748 and dropped every other address and port]. An exposed port of 80 on the app breaks the revision, so port 80 is out. The public listener answers 404 for all three routes.
+On ACA the listener is the gateway app's HTTP ingress, on its own FQDN with HTTPS on port 443, reachable only from the VNet (section 14). The sandbox's egress allows that host with an HTTP rule. A private DNS zone in the VNet resolves the FQDN to the environment's static IP. The web app's listener answers 404 for all three routes.
 
 **Model calls and Git calls go through the runner connection.** The runner listens on `127.0.0.1` inside the sandbox:
 
@@ -573,7 +575,7 @@ Decided: model calls over the runner connection, with the token bound to the con
 
 - **The private route.** The sandbox group is connected to a subnet of the deployment's VNet, and the Ether app's environment is in the same VNet. A sandbox's VNet connection is chosen when it is made and cannot change. Its address in the subnet is a NAT that may change on suspend and resume [seen on Azure by an earlier internal project].
 - **Deny mode, one rule.** Each sandbox's egress policy denies everything except the sandbox listener. The Git host, the model providers and package feeds are not allowed. There is no inbound to a sandbox at all [seen on Azure by an earlier internal project].
-- **A header added on the route.** A Transform egress rule can add a header to requests on the allowed route [docs], but only on ports 80 and 443 through the group's proxy. The route to the listener is a TCP rule, which the proxy does not see, so on ACA the runner token is in the runner's environment (section 8, the fallback).
+- **A header added on the route.** A Transform egress rule can add a header to requests on the allowed route [docs], only on ports 80 and 443 through the group's proxy. Whether it reaches a WebSocket upgrade over HTTPS is not checked [unverified], so on ACA the runner token stays in the runner's environment (section 8, the fallback).
 
 **Egress locally (the first build): the local group's egress proxy** (section 5) applies the same `EgressPolicy` as ACA, instead of today's `--net public,host` and the default Docker bridge:
 
@@ -588,11 +590,11 @@ Model keys and Git credentials stay on the node on every kind.
 
 **The runner token is added outside the sandbox, on every kind.** It is a header transform in the sandbox's `EgressPolicy`, on the route to the sandbox listener:
 
-- **On ACA,** the route to the listener is a TCP rule on port 4748, so no Transform rule can add it: ACA uses the fallback below (`transform_on_upgrade` false).
+- **On ACA,** a Transform rule on a WebSocket upgrade over HTTPS is not proven, so ACA uses the fallback below (`transform_on_upgrade` false).
 - **On the local group,** the egress proxy adds it.
 - **Inside the sandbox,** the runner holds only a placeholder, so the agent cannot read the token at all.
 - **Fallback, where a transform cannot reach an upgrade** (`transform_on_upgrade` false): the token is in the runner's environment at start. The runner reads it and removes it from its environment before it starts the harness, so the agent's `bash`, a child of the runner, does not inherit it.
-- **The token's scope.** It is made per sandbox, works only for that run and epoch, and dies with the run. It cannot call a model or Git by itself: the run token works only on its connection.
+- **The token's scope.** It is made per sandbox and signed with the deployment's runner key (section 14). It names the run, the sandbox and the sandbox's epoch, and has an end time. It works only while that sandbox is the run's sandbox. It cannot call a model or Git by itself: the run token works only on its connection.
 
 **ACA identity (the work team's group):**
 
@@ -654,13 +656,14 @@ The local group's backends and the ACA group, behind the same interface:
 
 ### b. The cloud: a server container and an ACA sandbox group (the work team, later)
 
-- **The node.** One Ether server container app (section 12) in a VNet, or a few; dispatch is always the one sandbox group. Its sandbox listener is plain HTTP on port 80 at a private address. The web and the API have the public ingress.
+- **The node.** One Ether server container app (section 12) in a VNet, or a few; dispatch is always the one sandbox group. Two apps from one image: the web app (control role) has the web and the API; the gateway app (gateway role) has the sandbox listener on its own FQDN, VNet only (section 14).
 - **Outbound from the server container:** the Git host, the model providers, the bucket, Key Vault, and the sandbox group's data-plane API. This is the only place that talks to the Git host.
 - **The sandboxes.** The node creates each run attempt's sandbox in the sandbox group, connected to a subnet of the same VNet. Each has identity lifecycle `none` and deny-mode egress with one rule, to the listener; the Git host is not allowed.
 - **A run.** The runner dials `/runner`, clones `/work` through the proxy over the connection, runs Pi, and sends checkpoints. It pushes on `ship`, and the node opens the PR. While a turn runs, the node keeps the sandbox awake with a no-op exec every 4 min.
 - **Between turns.** The sandbox is parked: suspended up to the cap, then destroyed.
 - **The mirror cache** lives on the container's local disk. A restart or a new revision loses it, which is fine: the first run of each repository after it fetches from the host again. There are no read-only references in the cloud (no shared disk), so the runner clones with `--filter=blob:none` when the repository is large.
-- **A node that dies.** Its runners exit after 60 s. Another node takes the runs and stages new sandboxes from the store; the sweep deletes the old ones.
+- **A gateway that restarts.** Its runners keep dialing the gateway FQDN. A clean stop sends them `moved` and frees the leases at once; a crash frees them when they expire. The new gateway adopts each sandbox that still lives (section 14).
+- **A machine that dies.** Its sandboxes die with it. Another node takes the runs and stages new sandboxes from the store; the sweep deletes the old ones.
 
 ## 11. Proof tests, milestones and the preflight
 
@@ -732,10 +735,10 @@ No VM sizing and no quota work.
 - **An Ether server image**: the `ether` binary and the web files, running the node in the foreground. Built by CI and pushed to a public registry, like the sandbox image; never built by a cloud build task.
 - **The node key from a secret store**: Key Vault, read with the node's managed identity at start (decided). The certificate and config come in the same way or as app settings.
 - **SQLite on local disk.** SQLite stays on the container's local disk with the store in the bucket, as today; never on a network share (file locks on SMB are not safe for SQLite). The space files come back from the bucket at start, as after a failover. The Git mirror cache is also on local disk, and is lost on restart (section 6).
-- **One replica per app.** More nodes means more apps, each with its own node key. During a revision change two copies may overlap for a moment; the leases fence the old one, and its runs hand over as in a clean stop.
+- **One replica per app.** More nodes means more apps, each with its own node key. During a revision change two copies may overlap for a moment; the leases fence the old one, and its runs hand over as in a clean stop: the runners get `moved` and the new copy adopts their sandboxes (section 14).
 - **Updates by image tag.** A new update policy, "managed by the image": the node never downloads or swaps itself, and the Updates page shows the version and says that the image tag decides it.
 - **No supervisor in a container.** The supervisor swaps programs, repairs service settings and holds listeners on a computer. In a container the platform starts and restarts the app, the image is the version, and a rollback is the previous tag. The app is the container's main process; the supervisor decision applies to installs on a computer only.
-- **Ingress**: the web app and API as the public ingress (behind an access proxy, as today), and the sandbox listener on a second port reachable only inside the VNet. Whether the platform keeps one port internal while the main one is public, or the whole environment must be internal with the web through a tunnel, is a preflight check.
+- **Ingress**: two container apps from the same image (section 14). The web app (control role) has the web and the API. The gateway app (gateway role) has the sandbox listener on its own FQDN, reachable only inside the VNet.
 
 ## Work team hand-off
 
@@ -749,7 +752,7 @@ The work team listed what blocks an ACA deployment for them. Each item, what the
    - The node opens the PR and writes comments through the outbox. A checkpoint is the session and the diff, sent to the store.
    - The milestone has the kill-and-resume test, with exactly one PR (section 11).
 3. **Gateway reachability and isolation.** They assumed private HTTPS.
-   - **In the design:** one private host serves `/runner`, `/gw` and `/git` (section 7). Deny-mode egress was seen to allow only plain HTTP on port 80 [seen on Azure by an earlier internal project], so TLS on the private route is a preflight item.
+   - **In the design:** one private host, the gateway app's FQDN, serves `/runner`, `/gw` and `/git` over HTTPS (sections 7 and 14).
    - **Added to the preflight below:** a sandbox cannot reach Blob storage, the identity endpoint (identity lifecycle `none`), or any other private service in the VNet.
    - One replica first (section 12).
 4. **Lifecycle and fencing.**
@@ -775,7 +778,7 @@ The work team listed what blocks an ACA deployment for them. Each item, what the
 - [ ] From a sandbox: Blob storage of the deployment is not reachable (by name and by private address).
 - [ ] From a sandbox: the identity endpoint gives no token (identity lifecycle `none`).
 - [ ] From a sandbox: no other private address in the VNet answers, only the sandbox listener.
-- [ ] TLS on the private route to the listener, if deny mode allows it; else plain HTTP on port 80 inside the VNet, with the runner token as a header added outside the sandbox.
+- [ ] HTTPS to the gateway app's FQDN through deny-mode egress with an HTTP rule for that host, a WebSocket upgrade included.
 
 ## Build steps after the design is agreed
 
@@ -806,3 +809,75 @@ The owner delegated these runner and Pi choices; the answers are recorded in [de
 1. **V1 scope.** The local part is V1: the runner, the Git route, local egress deny, local sandbox groups and dispatch. The ACA group comes after V1, built by the work team, with the server image and container mode.
 2. **Force push on the run branch.** It is allowed, with the ref check only. It is Ether's own branch, and agents rebase. The Push step records the old and the new head and shows "rewrote history" in the run. A force push is never allowed on any other branch.
 3. **Local parking.** A local sandbox stays up for an idle window after a turn: 10 min by default, a setting. An answer or a new turn within the window reuses it. The window's end, or a node restart, parks it (checkpoint, then delete). The cloud keeps park after each turn, with the optional suspend fast path.
+
+## 14. Run owners: control and gateway roles, reattach, drain
+
+Status: built (2026-12-21). A run must live through a gateway restart, and the control plane stays mostly stateless. The pattern: one owner per run at a time, routing by a stable name, the state in the store, and clients that reconnect after a deploy.
+
+**Two roles, one image.** A node has the `control` role, the `gateway` role, or both (`roles` in the config, `ETHER_ROLES` in a container, for example `control` or `control,gateway`).
+
+- **Control** serves the web app and the API. It keeps no run state: it reads the space store and writes run commands (a message, an answer, Stop) into the run record.
+- **Gateway** owns runs. It takes the run lease and serves `/runner`, `/gw` and `/git`: the credentials, the repository and branch rules, and the `gwcall` and `gitcall` audit.
+- **Both** is the default, so a computer or a single-node deploy works as before.
+- A control-only node takes no run and answers 404 on the sandbox routes. A gateway-only node serves no web app or API on its HTTP listener (the issuer documents stay).
+
+**The owner rule.** The owner of a run is the gateway node on the same machine as the run's sandbox group. For ACA, the gateway app owns the runs of the ACA group. Only gateway nodes place runs (`RunTake`), so the lease is always on a gateway node that serves the run's group.
+
+**Run commands go through the store.** Control writes Stop, an answer or a message into the run record. The owner reads it at its next check, each second. This is the path for a control node too: the write goes to the space's leader over the mesh, and the owner sees it. A command written this way also reaches a new owner after a move, which a call to one node would not.
+
+**The stable name.** The runner dials one name for the gateway, set in the node config: `aca.node_url` (`ETHER_ACA_NODE_URL`), on Azure `https://<gateway app FQDN>`. It never dials one node's IP. Locally the name is the node's own sandbox listener.
+
+**A self-verifying runner token.** The runner token is signed with the deployment's runner key (HMAC-SHA256; the key is a secret record in the deployment space, made on first use). It names the deployment, the space, the run, the sandbox and the sandbox's epoch, and has an end time (7 days). Any gateway node can check it with no memory of the sandbox. The run's gateway token stays bound to the connection, as before.
+
+**The store holds the sandbox and the ack.** The run record has two more fields, written in the run's fenced commits:
+
+- `runner_sandbox`: the name of the run's current sandbox;
+- `runner_ack`: the highest runner sequence that the run has committed.
+
+The node acks a frame to the runner only after a commit holds it, so the runner drops only what the store has. A new owner starts its dedup at `runner_ack`. No frame is handed on twice, and none is lost.
+
+**What a gateway does with a `/runner` connection.** It checks the token, then reads the run:
+
+1. **It holds the lease** (it has the slot): it serves the connection.
+2. **The run's sandbox is another one, or the run is not running:** `refused` (`fenced`). The runner exits.
+3. **The lease is free or expired:** it takes the lease with a new epoch and adopts the same sandbox. Nothing is created or staged again (a second `stage` and a turn the runner has seen are ignored). `welcome` carries the new epoch and `runner_ack`; the runner replays what is after it.
+4. **Another live node holds the lease:** `moved`, with `after_ms` until that lease ends (at most 5 s). The runner dials the stable name again.
+
+**Why `moved`, not a forward over the mesh.** In deny-mode egress the sandbox reaches only the stable name, so a redirect to a node address would be refused. A forward would put every model and Git stream through two nodes. The case is short: it happens while two copies overlap in a revision change, and the old copy drains (below) or its lease expires. A holder that lost its runner frees the lease when its reconnect window ends, if the sandbox still lives, so the wait always ends.
+
+**Placement prefers a live sandbox.** When a gateway places a run whose lease ended, it looks at `runner_sandbox` in its group. If that sandbox runs, it adopts it, with the same steps as above. If the sandbox is gone, it stages a new one from the last checkpoint (`CONTINUE_MOVED`), as before.
+
+**Drain.** On SIGTERM or a clean stop, each run of the node hands over. For a run through the runner on a shared group (ACA), the node sends `moved` (`after_ms` 0), keeps the sandbox, commits the last ack, and frees the lease at once. The runner dials the stable name again, and the next gateway adopts the sandbox. The move does not wait for the lease to expire. On a machine's own group the sandbox stops with the node, as before.
+
+**A machine that stops takes its sandboxes with it.** Another node then restages the run from the last checkpoint, as before. That path stays.
+
+**Protocol 2.** `moved` and the `epoch` in `welcome` are protocol version 2. Both sides speak 1 and 2 and use the highest they share. A version-1 runner gets no `moved` and keeps its epoch.
+
+**On Azure: two apps** ([deploy/azure/main.bicep](../../deploy/azure/main.bicep), [deploy-azure.md](../deploy-azure.md)):
+
+- **The web app** has the control role. Its ingress is public, or internal with a front door before it. The app uses `ETHER_BASE_URL` for its own redirects, so Easy Auth in front of it works.
+- **The gateway app** has the gateway role and HTTP ingress on its own FQDN. In the internal environment, ingress `external` means reachable in the VNet only. Ingress IP rules allow only the sandbox subnet.
+- **Private DNS.** A private DNS zone for the environment's default domain, with a wildcard and an apex A record to the environment's static IP, linked to the VNet. So a sandbox resolves the gateway FQDN.
+- `ETHER_ACA_NODE_URL` is `https://<gateway app FQDN>`. The egress rule is an HTTP rule for that host. No extra port and no TCP transport rule.
+- The environment stays internal. For a real project, front the web app with a public VNet environment or Azure Front Door with Private Link. A Cloudflare tunnel is fine for tests.
+
+```mermaid
+flowchart LR
+  P["People"] --> W["Web app<br/>(control role)"]
+  W -- "reads, writes run commands" --> S[("Space store")]
+  G["Gateway app<br/>(gateway role)"] -- "run lease, commits, runner_ack" --> S
+  G -- "create, inspect" --> AG["ACA sandbox group"]
+  AG --> SB["sandbox: runner + Pi"]
+  SB -. "wss://gateway FQDN/runner<br/>(private DNS, VNet only)" .-> G
+  G2["New gateway copy"] -. "adopts after moved<br/>or lease expiry" .-> SB
+```
+
+**Proof tests** ([tests/owner.rs](../../crates/ether/tests/owner.rs): two nodes in one process and mesh, with a shared fake sandbox group; the runner is played by the test):
+
+- a gateway that crashes: the same sandbox reattaches to the other gateway with the next epoch, and no frame is handed on twice or lost;
+- a drain sends `moved`, and the other gateway takes the run before the lease would expire;
+- a control-only node's Stop ends the run on its owner;
+- a forged, expired or other-run token is refused;
+- a sandbox that is gone (its machine died) is restaged from the checkpoint.
+
+The runner's tests cover the reconnect while the sandbox lives and `moved` ([runner/test](../../runner/test)).
