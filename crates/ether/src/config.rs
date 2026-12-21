@@ -410,9 +410,10 @@ pub struct EgressConfig {
     /// pin a certificate or use mTLS), as `host` or `*.suffix`.
     #[serde(default)]
     pub bypass: Vec<String>,
-    /// Package feeds: ruled hosts whose calls the gateway forwards (to
-    /// `upstream` if set, else `https://<host>`), with the credential of a
-    /// feed once a credential source has one.
+    /// Package feeds: ruled hosts whose reads (GET and HEAD) the gateway
+    /// forwards (to `upstream` if set, else `https://<host>`), with the
+    /// credential of a feed once a credential source has one. A container
+    /// sets them with `ETHER_EGRESS_FEEDS` (`crate::feeds`).
     #[serde(default)]
     pub feeds: Vec<FeedHost>,
 }
@@ -436,6 +437,10 @@ impl Default for EgressConfig {
 pub struct FeedHost {
     /// The host the sandbox calls, for example `pkgs.dev.azure.com`.
     pub host: String,
+    /// Only paths that start with this (`/bucket/`), for a host that many
+    /// share. None: every path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Where the gateway sends its calls, in place of `https://<host>` (a
     /// mirror, a test).
     #[serde(default)]

@@ -88,6 +88,7 @@ pub fn data_dir(env: &impl Env) -> Option<PathBuf> {
 /// | `ETHER_ACA_IMAGE` | none: the sandbox image of runs (an OCI image with `ether-runner`, pinned by digest) |
 /// | `ETHER_ACA_NODE_URL` | none: the gateway's stable name as a sandbox reaches it: `https://<gateway app FQDN>` (or `http://<address>:<port>`) |
 /// | `ETHER_ROLES` | `control,gateway`: `control` (web and API), `gateway` (owns runs), or both |
+/// | `ETHER_EGRESS_FEEDS` | none: the package hosts that sandboxes may read: presets and hosts, comma-separated (see [`crate::feeds`]) |
 /// | `ETHER_ENTRA_*` | none: enterprise sign-in with Microsoft Entra ID (see [`crate::entra_sign_in::EntraConfig::from_env`]) |
 ///
 /// With an ACA group the node's sandbox kind is `aca`: its runs go to the
@@ -142,6 +143,10 @@ pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
     };
     cfg.web = get(env, "ETHER_WEB").map(PathBuf::from);
     cfg.aca = aca_from_env(env)?;
+    if let Some(f) = get(env, "ETHER_EGRESS_FEEDS") {
+        cfg.egress.feeds =
+            crate::feeds::parse(&f).map_err(|e| format!("ETHER_EGRESS_FEEDS: {e}"))?;
+    }
     cfg.entra = crate::entra_sign_in::EntraConfig::from_env(env)?;
     if let Some(r) = get(env, "ETHER_ROLES") {
         cfg.roles = crate::config::Roles::parse(&r).map_err(|e| format!("ETHER_ROLES: {e}"))?;
@@ -686,6 +691,36 @@ mod tests {
         ]))
         .unwrap_err();
         assert!(err.contains("ETHER_ACA_GROUP"), "{err}");
+    }
+
+    #[test]
+    fn the_egress_feeds_come_from_the_environment() {
+        let with = |v: &str| {
+            config_from_env(&env_of(&[
+                ("ETHER_REFEREE", REFEREE),
+                ("ETHER_EGRESS_FEEDS", v),
+            ]))
+        };
+        // An image upgrade opens no host: with no setting there is no feed.
+        let c = config_from_env(&env_of(&[("ETHER_REFEREE", REFEREE)])).unwrap();
+        assert_eq!(c.egress, crate::config::EgressConfig::default());
+        assert!(with("none").unwrap().egress.feeds.is_empty());
+
+        let c = with("node, npm, packages.example.com").unwrap();
+        let ruled = crate::egress_gw::ruled_hosts(&c.egress);
+        for h in ["nodejs.org", "registry.npmjs.org", "packages.example.com"] {
+            assert!(ruled.iter().any(|r| r == h), "{h}: {ruled:?}");
+        }
+        assert!(c.egress.intercept);
+        // The written config.json carries them.
+        let back: NodeConfig = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.egress, c.egress);
+
+        let err = with("nmp").unwrap_err();
+        assert!(
+            err.starts_with("ETHER_EGRESS_FEEDS") && err.contains("npm"),
+            "{err}"
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@ pub mod dispatch;
 pub mod egress_ca;
 pub mod egress_gw;
 pub mod entra_sign_in;
+pub mod feeds;
 pub mod forward;
 pub mod gateway;
 pub mod git_route;

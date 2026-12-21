@@ -26,7 +26,9 @@
 //!   Git route is one case of this layer.
 //! - **REST** on the run's repository (`api.github.com/repos/<repo>…`,
 //!   `…/_apis/git/repositories/<repo>…`): reads only, with the credential.
-//! - **A feed**: forwarded, with the feed's credential once a source has one.
+//! - **A feed**: reads only (GET and HEAD, else 405), forwarded, with the
+//!   feed's credential once a source has one. The gateway follows no
+//!   redirect of a feed: the sandbox does, and only to another ruled host.
 //! - anything else on a ruled host: 403.
 //!
 //! Each sandbox connection leaves an `egresscall` record
@@ -404,11 +406,16 @@ pub struct NodeEgress {
     source: Arc<dyn CredentialSource>,
     filters: Filters,
     http: reqwest::Client,
+    /// For the feeds: a redirect goes back to the sandbox, so a feed cannot
+    /// send the node to a host that is not allowed.
+    feeds: reqwest::Client,
 }
 
 impl NodeEgress {
     pub fn new(app: Arc<App>, deployment: &str, cfg: EgressConfig) -> Arc<NodeEgress> {
         let source = Arc::new(GitConnections { app: app.clone() });
+        let http =
+            || reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(10));
         Arc::new(NodeEgress {
             app,
             deployment: deployment.to_string(),
@@ -416,8 +423,9 @@ impl NodeEgress {
             ca: tokio::sync::OnceCell::new(),
             source,
             filters: Filters::default(),
-            http: reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(10))
+            http: http().build().expect("the HTTP client builds"),
+            feeds: http()
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("the HTTP client builds"),
         })
@@ -602,12 +610,25 @@ impl NodeEgress {
                 .into_response();
         };
         let url = format!("{}{rest}", cred.api);
-        self.forward(req, &url, Some(&cred.authorization)).await
+        self.forward(&self.http, req, &url, Some(&cred.authorization))
+            .await
     }
 
-    /// A call to a package feed: forwarded, with the feed's credential once
-    /// a source has one.
+    /// A read of a package feed: forwarded, with the feed's credential once
+    /// a source has one. A sandbox never writes to a feed.
     async fn feed(&self, _sandbox: &str, host: &str, feed: &FeedHost, req: Request) -> Response {
+        if req.method() != Method::GET && req.method() != Method::HEAD {
+            crate::log_line(&format!(
+                "egress: {host} refused: {} on a feed",
+                req.method()
+            ));
+            return (
+                StatusCode::METHOD_NOT_ALLOWED,
+                [(axum::http::header::ALLOW, "GET, HEAD")],
+                format!("egress: {host} is a package feed: it is read only (GET and HEAD)\n"),
+            )
+                .into_response();
+        }
         let base = feed
             .upstream
             .clone()
@@ -618,12 +639,28 @@ impl NodeEgress {
             .map(|p| p.as_str().to_string())
             .unwrap_or_else(|| "/".into());
         let url = format!("{}{pq}", base.trim_end_matches('/'));
-        self.forward(req, &url, None).await
+        if let Some(only) = &feed.path
+            && !under(&url, base.trim_end_matches('/'), only)
+        {
+            crate::log_line(&format!("egress: {host} refused: a path not under {only}"));
+            return (
+                StatusCode::FORBIDDEN,
+                format!("egress: only {only} is allowed on {host}\n"),
+            )
+                .into_response();
+        }
+        self.forward(&self.feeds, req, &url, None).await
     }
 
-    async fn forward(&self, req: Request, url: &str, authorization: Option<&str>) -> Response {
+    async fn forward(
+        &self,
+        http: &reqwest::Client,
+        req: Request,
+        url: &str,
+        authorization: Option<&str>,
+    ) -> Response {
         let (head, body) = req.into_parts();
-        let mut out = self.http.request(head.method.clone(), url);
+        let mut out = http.request(head.method.clone(), url);
         for (k, v) in head.headers.iter() {
             if !hop_by_hop(k) && k != axum::http::header::HOST {
                 out = out.header(k, v);
@@ -652,6 +689,16 @@ impl NodeEgress {
             )
                 .into_response(),
         }
+    }
+}
+
+/// Whether `url` is under the path `only` of `base`, as the client sends it
+/// (`..`, also as `%2e%2e`, is resolved first).
+fn under(url: &str, base: &str, only: &str) -> bool {
+    let parsed = |u: &str| reqwest::Url::parse(u).ok();
+    match (parsed(url), parsed(&format!("{base}{only}"))) {
+        (Some(u), Some(b)) => u.origin() == b.origin() && u.path().starts_with(b.path()),
+        _ => false,
     }
 }
 
@@ -784,6 +831,7 @@ mod tests {
     fn the_ruled_hosts_and_their_kinds() {
         let feeds = vec![FeedHost {
             host: "pkgs.example.test".into(),
+            path: None,
             upstream: None,
         }];
         let cfg = EgressConfig {
@@ -819,6 +867,22 @@ mod tests {
         ));
         assert_eq!(kind_of("example.com", &feeds), None);
         assert_eq!(kind_of("gist.github.com", &feeds), None);
+    }
+
+    #[test]
+    fn a_feeds_path_limit_holds_after_dots_are_resolved() {
+        let base = "https://storage.example.test";
+        let ok = |p: &str| under(&format!("{base}{p}"), base, "/bucket/");
+        assert!(ok("/bucket/a.zip?Signature=x"));
+        for p in [
+            "/other/a.zip",
+            "/bucket",
+            "/",
+            "/bucket/../other/a",
+            "/bucket/%2e%2e/other/a",
+        ] {
+            assert!(!ok(p), "{p}");
+        }
     }
 
     #[test]

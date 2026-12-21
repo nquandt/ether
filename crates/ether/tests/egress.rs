@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Request, State};
-use ether::config::EgressConfig;
+use ether::config::{EgressConfig, FeedHost};
 use ether::egress_gw::{self, NodeEgress};
 use ether::gateway::{self, GatewayLimits, Route as GwRoute, RunAudit};
 use ether::git_route::{GitCred, GitLimits, GitRoute, Guard};
@@ -636,4 +636,184 @@ async fn a_call_that_the_aca_egress_proxy_rewrote_gets_the_credential_at_the_nod
         .await
         .unwrap();
     assert_eq!(r.status(), 404);
+}
+
+/// A package host that records each call and answers by the path.
+async fn fake_feed() -> (String, Calls) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let calls: Calls = Arc::default();
+    let app = axum::Router::new()
+        .fallback(|State(calls): State<Calls>, req: Request| async move {
+            let auth = req
+                .headers()
+                .get("authorization")
+                .map(|v| v.to_str().unwrap().to_string())
+                .unwrap_or_default();
+            let path = req.uri().path().to_string();
+            calls
+                .lock()
+                .unwrap()
+                .push((format!("{} {path}", req.method()), auth));
+            let r = axum::response::Response::builder();
+            if path == "/moved" {
+                r.status(302)
+                    .header("location", "http://169.254.169.254/metadata")
+                    .body(axum::body::Body::empty())
+            } else {
+                r.body(axum::body::Body::from("a package"))
+            }
+            .unwrap()
+        })
+        .with_state(calls.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, calls)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feed_is_read_only_and_its_redirects_go_back_to_the_sandbox() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let (base, calls) = fake_feed().await;
+    let (token, run, sandbox) = ("egress-test-token-3", "run-egress-3", "sb-egress-3");
+    let none = Upstream {
+        base: "http://127.0.0.1:9".into(),
+        root: tmp.path().into(),
+        calls: Calls::default(),
+    };
+    open_run(&node, token, run, &none);
+    let key = egress_gw::new_key();
+    assert!(gateway::bind_egress(token, &key, sandbox));
+    let feed = |host: &str, path: Option<&str>| FeedHost {
+        host: host.into(),
+        path: path.map(String::from),
+        upstream: Some(base.clone()),
+    };
+    let egress = NodeEgress::new(
+        node.app().clone(),
+        "dep-1",
+        EgressConfig {
+            feeds: vec![
+                feed("packages.example.test", None),
+                feed("shared.example.test", Some("/bucket/")),
+            ],
+            ..Default::default()
+        },
+    );
+    let send = async |method: &str, host: &str, path: &str| {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", "Bearer from-the-sandbox")
+            .body(axum::body::Body::from("up"))
+            .unwrap();
+        let call = RuledCall {
+            sandbox: sandbox.into(),
+            key: Some(Secret::new(key.clone())),
+            host: host.into(),
+        };
+        let r = egress.serve_ruled(call, req).await;
+        let (head, body) = r.into_parts();
+        let body = axum::body::to_bytes(body, 1 << 16).await.unwrap();
+        (head, String::from_utf8_lossy(&body).into_owned())
+    };
+
+    // Reads pass, without the credential that the sandbox sent.
+    let (h, body) = send("GET", "packages.example.test", "/a").await;
+    assert_eq!((h.status.as_u16(), body.as_str()), (200, "a package"));
+    let (h, _) = send("HEAD", "packages.example.test", "/a").await;
+    assert_eq!(h.status, 200);
+    // Anything else is refused, and nothing goes out.
+    for m in ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
+        let (h, body) = send(m, "packages.example.test", "/a").await;
+        assert_eq!(h.status, 405, "{m}");
+        assert_eq!(h.headers["allow"], "GET, HEAD");
+        assert!(body.contains("read only"), "{body}");
+    }
+    // The node does not follow the redirect; the sandbox gets it.
+    let (h, _) = send("GET", "packages.example.test", "/moved").await;
+    assert_eq!(h.status, 302);
+    assert_eq!(h.headers["location"], "http://169.254.169.254/metadata");
+    // A host with a path limit.
+    let (h, _) = send("GET", "shared.example.test", "/bucket/a").await;
+    assert_eq!(h.status, 200);
+    let (h, body) = send("GET", "shared.example.test", "/bucket/%2e%2e/other").await;
+    assert_eq!(h.status, 403);
+    assert!(body.contains("/bucket/"), "{body}");
+    // A host that no setting names.
+    let (h, _) = send("GET", "other.example.test", "/a").await;
+    assert_eq!(h.status, 403);
+
+    let seen = calls.lock().unwrap().clone();
+    let what: Vec<&str> = seen.iter().map(|(w, _)| w.as_str()).collect();
+    assert_eq!(what, ["GET /a", "HEAD /a", "GET /moved", "GET /bucket/a"]);
+    assert!(seen.iter().all(|(_, a)| a.is_empty()), "{seen:?}");
+}
+
+/// Runs a command with the proxy of a sandbox that may reach only the feeds
+/// of `ETHER_FEEDS_PROOF_LIST` (default: every preset), against the real
+/// package hosts. It needs the network, so it runs only when asked:
+/// the sandbox image workflow builds real projects with it
+/// (sandbox/proof/toolchains.sh).
+///
+/// The command is `ETHER_FEEDS_PROOF` (for `sh -c`); it gets the proxy and
+/// the CA as a runner does (`ETHER_EGRESS_PROXY`, `ETHER_EGRESS_CA`).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the network and a command in ETHER_FEEDS_PROOF"]
+async fn a_command_reaches_the_package_hosts_through_the_presets() {
+    let command = std::env::var("ETHER_FEEDS_PROOF").expect("ETHER_FEEDS_PROOF is set");
+    let list = std::env::var("ETHER_FEEDS_PROOF_LIST").unwrap_or_else(|_| {
+        let names: Vec<_> = ether::feeds::PRESETS.iter().map(|p| p.name).collect();
+        names.join(",")
+    });
+    let cfg = EgressConfig {
+        feeds: ether::feeds::parse(&list).unwrap(),
+        ..Default::default()
+    };
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let (token, run, sandbox) = ("egress-test-token-4", "run-egress-4", "sb-egress-4");
+    let none = Upstream {
+        base: "http://127.0.0.1:9".into(),
+        root: tmp.path().into(),
+        calls: Calls::default(),
+    };
+    open_run(&node, token, run, &none);
+    let key = egress_gw::new_key();
+    assert!(gateway::bind_egress(token, &key, sandbox));
+    let egress = NodeEgress::new(node.app().clone(), "dep-1", cfg.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let proxy = EgressProxy::new();
+    assert!(proxy.set_hooks(Arc::new(Tap {
+        inner: egress.clone(),
+        tx,
+    })));
+    let policy =
+        EgressPolicy::deny_all().with_ruled(egress_gw::ruled_hosts(&cfg), vec![], Secret::new(key));
+    let addr = proxy
+        .open(sandbox, policy, [127, 0, 0, 1].into())
+        .await
+        .unwrap();
+    let ca = egress.ca().await.unwrap();
+    let status = tokio::process::Command::new("sh")
+        .args(["-c", &command])
+        .env("ETHER_EGRESS_PROXY", format!("http://{addr}"))
+        .env("ETHER_EGRESS_CA", egress_gw::ca_env(ca.cert_pem()))
+        .status()
+        .await
+        .unwrap();
+    // The hosts it used, and the ones it was refused.
+    let mut hosts = std::collections::BTreeMap::<String, usize>::new();
+    while let Ok(r) = rx.try_recv() {
+        let how = if r.result.starts_with("refused") {
+            r.result.as_str()
+        } else {
+            r.mode
+        };
+        *hosts.entry(format!("{} ({how})", r.host)).or_default() += 1;
+    }
+    for (h, n) in hosts {
+        println!("egress: {n} x {h}");
+    }
+    assert!(status.success(), "the command failed: {status}");
 }
