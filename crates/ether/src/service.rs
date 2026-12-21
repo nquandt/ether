@@ -110,11 +110,14 @@ pub mod windows {
         let mut watch = Some(watch);
         let rt = tokio::runtime::Runtime::new()?;
         let res = rt.block_on(async {
-            let cfg = crate::NodeConfig::load(&data)?;
+            let mut cfg = crate::NodeConfig::load(&data)?;
             // The earlier version is back in place: stop with an error so
             // that the recovery actions start it.
             if crate::update::startup(&cfg, crate::update::Supervisor::Scm) {
                 return Ok(true);
+            }
+            if let Some(note) = crate::harness::check_slots(&mut cfg).await {
+                eprintln!("{note}");
             }
             let node = crate::Node::start(&data, &cfg, None, ether_trust::SystemWall).await?;
             handle.set_service_status(status(

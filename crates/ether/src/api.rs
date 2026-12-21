@@ -3184,8 +3184,8 @@ async fn nodes(State(app): S, _me: Me) -> R<NodesView> {
         slots: Some(app.slots),
         running: Some(crate::runner::running_count(&app)),
     }];
-    for p in mesh.peers() {
-        let problem = mesh.ping(p.id).await.err().map(|e| e.to_string());
+    for (p, r) in mesh.ping_peers(crate::node::PEER_PING_LIMIT).await {
+        let problem = r.err().map(|e| e.to_string());
         let id = p.id.to_string();
         nodes.push(NodeInfo {
             leads: leads_of(&id),

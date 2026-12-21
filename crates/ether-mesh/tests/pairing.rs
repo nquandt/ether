@@ -8,6 +8,7 @@
 
 use ether_mesh::{Mesh, MeshConfig, MeshError, Network, node_id};
 use ether_trust::{CertBody, MAX_CERT_LIFE, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
+use std::time::Duration;
 use tempfile::TempDir;
 
 const T0: u64 = 1_800_000_000;
@@ -171,6 +172,52 @@ async fn a_removal_spreads_and_the_removed_node_is_refused() {
     for n in [a, b, lost] {
         n.shutdown().await;
     }
+}
+
+/// `ether status` and the Nodes page call every peer: a peer that is off
+/// gives a problem within the limit, and does not hold the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn ping_peers_calls_each_peer_within_a_limit() {
+    let dir = TempDir::new().unwrap();
+    let wall = ManualWall::new(T0);
+    let owner = Owner::new();
+    let a = node(&dir, &owner, "a", &wall).await;
+    let b = node(&dir, &owner, "b", &wall).await;
+    let c = node(&dir, &owner, "c", &wall).await;
+    b.join(&a.ticket()).await.unwrap();
+    c.join(&a.ticket()).await.unwrap();
+
+    let mut answers: Vec<(String, String)> = a
+        .ping_peers(Duration::from_secs(30))
+        .await
+        .into_iter()
+        .map(|(p, r)| (p.name, r.unwrap()))
+        .collect();
+    answers.sort();
+    assert_eq!(
+        answers,
+        vec![("b".into(), "b".into()), ("c".into(), "c".into())]
+    );
+
+    // No time at all: no call can answer, and each peer says so.
+    for (_, r) in a.ping_peers(Duration::ZERO).await {
+        assert!(
+            matches!(&r, Err(MeshError::Net(m)) if m == "no answer within 0 ms"),
+            "{r:?}"
+        );
+    }
+
+    // c is off: it has a problem, b still answers.
+    c.shutdown().await;
+    for (p, r) in a.ping_peers(Duration::from_secs(5)).await {
+        match p.name.as_str() {
+            "b" => assert_eq!(r.unwrap(), "b"),
+            _ => assert!(r.is_err(), "{r:?}"),
+        }
+    }
+
+    a.shutdown().await;
+    b.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

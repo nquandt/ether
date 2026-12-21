@@ -57,6 +57,14 @@ enum Cmd {
         /// How to reach other nodes.
         #[arg(long, value_enum, default_value_t = Net::Public)]
         network: Net,
+        /// The address of the web app and the API (default 127.0.0.1:4747).
+        /// Use `0.0.0.0:<port>` when a tunnel or proxy on another computer
+        /// (or a container port) leads to this node.
+        #[arg(long)]
+        http: Option<String>,
+        /// The public address of the web app, as in `ether up --base-url`.
+        #[arg(long)]
+        base_url: Option<String>,
     },
     /// Run the node until Ctrl+C (or until the service manager stops it).
     Run {
@@ -412,7 +420,9 @@ async fn run_cli(cli: Cli) -> Res {
             bucket,
             space,
             network,
-        } => setup(&data, referee, bucket, space, network),
+            http,
+            base_url,
+        } => setup(&data, referee, bucket, space, network, http, base_url),
         Cmd::Run {
             member,
             service,
@@ -808,6 +818,8 @@ fn setup(
     bucket: Option<Location>,
     spaces: Vec<String>,
     network: Net,
+    http: Option<String>,
+    base_url: Option<String>,
 ) -> Res {
     if let Some(warning) = secure_dir(data)? {
         eprintln!("warning: {warning}");
@@ -819,6 +831,10 @@ fn setup(
     let referee = keep_credential(data, referee)?;
     let mut cfg = NodeConfig::new(referee, spaces, network);
     cfg.bucket = bucket;
+    if let Some(h) = http {
+        cfg.http = h;
+    }
+    cfg.base_url = base_url.map(|u| u.trim_end_matches('/').to_string());
     cfg.save(data)?;
     let id = node_id(data)?;
     println!("Data folder: {}", data.display());
@@ -836,9 +852,12 @@ fn setup(
 }
 
 async fn run(data: &Path, member: Option<String>, sup: Supervisor) -> Res {
-    let cfg = NodeConfig::load(data)?;
+    let mut cfg = NodeConfig::load(data)?;
     if ether::update::startup(&cfg, sup) {
         ether::update::exit_for_restart(&cfg, sup);
+    }
+    if let Some(note) = ether::harness::check_slots(&mut cfg).await {
+        eprintln!("{note}");
     }
     let member = member.map(|m| m.parse::<Membership>()).transpose()?;
     let node = Node::start(data, &cfg, member, SystemWall).await?;

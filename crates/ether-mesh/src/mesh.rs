@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use ether_trust::{CertBody, Membership, Removal, Removals, TrustError, Wall};
 use iroh::endpoint::{Connection, presets};
@@ -269,6 +270,25 @@ impl Mesh {
         };
         let (peer, _) = self.call(peer.addr, Request::Ping).await?;
         Ok(peer.name)
+    }
+
+    /// Calls every known peer at the same time, each for at most `limit`, and
+    /// returns each peer with its name or the problem. A peer that is off
+    /// would otherwise hold the caller for the whole connect timeout of the
+    /// network (about 30 s), once per peer.
+    pub async fn ping_peers(&self, limit: Duration) -> Vec<(Peer, Result<String, MeshError>)> {
+        let peers = self.peers();
+        let calls = peers.iter().map(|p| async move {
+            match tokio::time::timeout(limit, self.ping(p.id)).await {
+                Ok(r) => r,
+                Err(_) => Err(MeshError::Net(format!(
+                    "no answer within {} ms",
+                    limit.as_millis()
+                ))),
+            }
+        });
+        let answers = futures_util::future::join_all(calls).await;
+        peers.into_iter().zip(answers).collect()
     }
 
     /// Sets the handler of forwarded space requests. Only the first call counts.
