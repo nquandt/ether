@@ -65,6 +65,30 @@ jobs:
         env:
           ETHER_TEST_HOST_GROUP: "1"
 
+  runner:
+    # ether-runner (runner/): the typecheck and its tests, then the end-to-end
+    # test with the node, the runner as a plain process and a fake Pi
+    # (crates/ether/tests/runner.rs). Node 22, as in the sandbox image.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: runner/package-lock.json
+      - run: npm ci
+        working-directory: runner
+      - run: npm run typecheck
+        working-directory: runner
+      - run: npm test
+        working-directory: runner
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p ether --test runner -- --nocapture
+        env:
+          ETHER_TEST_RUNNER: "1"
+
   bucket:
     # The bucket and referee contract (crates/ether-bucket/tests/contract.rs)
     # against Azurite (Azure Blob) and MinIO (S3). Credentials are random per

@@ -698,11 +698,64 @@ pub async fn docker_state() -> Result<bool, String> {
     Ok(out.status.success())
 }
 
-/// Builds the sandbox image with Docker.
+/// The files of ether-runner (`runner/`) that go into the sandbox image,
+/// by their path in the repository. A test checks that the list has every
+/// file of `runner/src` and `runner/assets`.
+pub const RUNNER_FILES: &[(&str, &str)] = &[
+    (
+        "runner/package.json",
+        include_str!("../../../runner/package.json"),
+    ),
+    (
+        "runner/src/conn.ts",
+        include_str!("../../../runner/src/conn.ts"),
+    ),
+    (
+        "runner/src/forward.ts",
+        include_str!("../../../runner/src/forward.ts"),
+    ),
+    (
+        "runner/src/main.ts",
+        include_str!("../../../runner/src/main.ts"),
+    ),
+    (
+        "runner/src/pi.ts",
+        include_str!("../../../runner/src/pi.ts"),
+    ),
+    (
+        "runner/src/protocol.ts",
+        include_str!("../../../runner/src/protocol.ts"),
+    ),
+    (
+        "runner/src/session.ts",
+        include_str!("../../../runner/src/session.ts"),
+    ),
+    (
+        "runner/src/spool.ts",
+        include_str!("../../../runner/src/spool.ts"),
+    ),
+    (
+        "runner/src/workspace.ts",
+        include_str!("../../../runner/src/workspace.ts"),
+    ),
+    (
+        "runner/assets/ether-tools.ts",
+        include_str!("../../../runner/assets/ether-tools.ts"),
+    ),
+];
+
+/// Builds the sandbox image with Docker, from a copy of the files it takes
+/// laid out as in the repository (the image's build context is the root).
 pub async fn build_image(tmp: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
+    let files = [("sandbox/ask.ts", ASK_EXTENSION)];
+    for (path, text) in files.iter().chain(RUNNER_FILES) {
+        let p = tmp.join(path);
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(p, text).map_err(|e| e.to_string())?;
+    }
     std::fs::write(tmp.join("Dockerfile"), DOCKERFILE).map_err(|e| e.to_string())?;
-    std::fs::write(tmp.join("ask.ts"), ASK_EXTENSION).map_err(|e| e.to_string())?;
     let st = Command::new("docker")
         .args(["build", "-t", IMAGE])
         .arg(tmp)
@@ -798,6 +851,28 @@ mod tests {
         assert!(DOCKERFILE.contains(&format!("ARG PI_VERSION={PI_VERSION}\n")));
         assert!(IMAGE.ends_with(&format!(":pi-{PI_VERSION}")));
         assert!(IMAGE_REGISTRY.ends_with(IMAGE));
+    }
+
+    /// The image takes every file of the runner, and the runner pins the
+    /// Pi version of the image.
+    #[test]
+    fn the_image_takes_the_whole_runner() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut on_disk = Vec::new();
+        for dir in ["runner/src", "runner/assets"] {
+            for e in std::fs::read_dir(root.join(dir)).unwrap() {
+                let name = e.unwrap().file_name().into_string().unwrap();
+                on_disk.push(format!("{dir}/{name}"));
+            }
+        }
+        on_disk.push("runner/package.json".into());
+        on_disk.sort();
+        let mut listed: Vec<String> = RUNNER_FILES.iter().map(|(p, _)| p.to_string()).collect();
+        listed.sort();
+        assert_eq!(listed, on_disk);
+        let pkg: Value = serde_json::from_str(RUNNER_FILES[0].1).unwrap();
+        assert_eq!(pkg["ether"]["piVersion"], PI_VERSION);
+        assert!(DOCKERFILE.contains("COPY runner/src /opt/ether-runner/src"));
     }
 
     #[test]

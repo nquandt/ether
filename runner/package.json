@@ -1,0 +1,26 @@
+{
+  "name": "ether-runner",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Ether's runner inside a run sandbox: dials the node, runs the harness (Pi in RPC mode), and carries events, checkpoints, tool calls and model calls over one WebSocket.",
+  "license": "SEE LICENSE IN ../LICENSE.md",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "ether-runner": "src/main.ts"
+  },
+  "ether": {
+    "piVersion": "1.5.2"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "typecheck": "tsc -p .",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3"
+  }
+}

@@ -11,7 +11,7 @@ name = "ether"
 path = "src/main.rs"
 
 [dependencies]
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 axum-extra = { version = "0.12.6", features = ["cookie"] }
 async-trait = "0.1"
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
@@ -52,6 +52,7 @@ ether-mesh = { path = "../ether-mesh" }
 ether-trust = { path = "../ether-trust" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+tokio-tungstenite = "0.29"
 
 [target."cfg(windows)".dependencies]
 windows-service = "0.8.1"

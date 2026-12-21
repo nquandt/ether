@@ -1,0 +1,287 @@
+#!/usr/bin/env node
+// ether-runner: the program inside a run sandbox. It dials the node, takes
+// the stage, runs the harness (Pi in RPC mode) as its child, and carries the
+// run over one WebSocket: turns down, events and checkpoints up, Ether tool
+// calls and model calls both ways. See docs/architecture.md, "The runner
+// protocol".
+//
+// Start settings (environment):
+//   ETHER_RUNNER_URL     the node's `/runner` address (ws://host:port/runner)
+//   ETHER_RUNNER_TOKEN   the runner token, only where the sandbox's egress
+//                        does not add it; removed from the environment at once
+//   ETHER_RUNNER_RUN, ETHER_RUNNER_EPOCH   the run and its lease epoch
+//   ETHER_RUNNER_STATE   a folder for the spool and Pi's agent folder
+//   ETHER_RUNNER_PI      the Pi command as a JSON array (default ["pi"])
+//   ETHER_RUNNER_SPOOL_MAX, ETHER_RUNNER_BACKOFF_MS, ETHER_RUNNER_BREAK_MS,
+//   ETHER_RUNNER_PING_MS  limits (bytes, ms)
+//   ETHER_IMAGE_DIGEST   the sandbox image digest, for hello
+//
+// Exit codes: 0 stopped by the node, 1 a failure, 2 refused, 3 superseded,
+// 4 no connection to the node for too long.
+
+import { spawn } from "node:child_process";
+import { mkdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+import { Conn } from "./conn.ts";
+import { Forward } from "./forward.ts";
+import { HARNESS, newestJsonl, Pi } from "./pi.ts";
+import type { PiEvent } from "./pi.ts";
+import { isDownType, UP_TYPES } from "./protocol.ts";
+import type { Down, Stage } from "./protocol.ts";
+import { SESSION_FORMAT, SESSION_FORMATS } from "./session.ts";
+import { DEFAULT_CAP, Spool } from "./spool.ts";
+import { change, checkpoint, prepare, ship } from "./workspace.ts";
+import type { Points } from "./workspace.ts";
+
+const PKG = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+  version: string;
+  ether: { piVersion: string };
+};
+export const RUNNER_VERSION = PKG.version;
+export const PI_VERSION = PKG.ether.piVersion;
+
+export interface Settings {
+  url: string;
+  token: string | null;
+  run: string;
+  epoch: number;
+  state: string;
+  pi: string[];
+  image: string | null;
+  spoolMax: number;
+  backoffMs: number;
+  breakMs: number;
+  pingMs: number;
+}
+
+/** The start settings from the environment. The token leaves the environment, so no child inherits it. */
+export function settingsFromEnv(env: NodeJS.ProcessEnv = process.env): Settings {
+  const need = (k: string): string => {
+    const v = env[k];
+    if (!v) throw new Error(`${k} is not set`);
+    return v;
+  };
+  const num = (k: string, d: number): number => (env[k] ? Number(env[k]) : d);
+  const token = env.ETHER_RUNNER_TOKEN ?? null;
+  delete env.ETHER_RUNNER_TOKEN;
+  return {
+    url: need("ETHER_RUNNER_URL"),
+    token,
+    run: need("ETHER_RUNNER_RUN"),
+    epoch: Number(need("ETHER_RUNNER_EPOCH")),
+    state: env.ETHER_RUNNER_STATE ?? join(tmpdir(), "ether-runner"),
+    pi: env.ETHER_RUNNER_PI ? (JSON.parse(env.ETHER_RUNNER_PI) as string[]) : ["pi"],
+    image: env.ETHER_IMAGE_DIGEST ?? null,
+    spoolMax: num("ETHER_RUNNER_SPOOL_MAX", DEFAULT_CAP),
+    backoffMs: num("ETHER_RUNNER_BACKOFF_MS", 1000),
+    breakMs: num("ETHER_RUNNER_BREAK_MS", 60000),
+    pingMs: num("ETHER_RUNNER_PING_MS", 15000),
+  };
+}
+
+/** The harness's version: `pi --version`, else the pinned one. */
+function harnessVersion(argv: string[]): Promise<string> {
+  return new Promise((resolve) => {
+    const [cmd, ...pre] = argv;
+    let out = "";
+    const p = spawn(cmd, [...pre, "--version"], { stdio: ["ignore", "pipe", "ignore"] });
+    p.stdout.on("data", (b: Buffer) => (out += b.toString("utf8")));
+    p.on("error", () => resolve(PI_VERSION));
+    p.on("close", (code) => {
+      const v = out.trim().split(/\s+/).pop();
+      resolve(code === 0 && v ? v : PI_VERSION);
+    });
+  });
+}
+
+function log(s: string): void {
+  process.stderr.write(`ether-runner: ${s}\n`);
+}
+
+/** Runs until the node stops the runner; the exit code. */
+export async function run(s: Settings): Promise<number> {
+  mkdirSync(s.state, { recursive: true });
+  const agentDir = join(s.state, "agent");
+  const spool = new Spool(join(s.state, "spool"), s.spoolMax);
+  const piVersion = await harnessVersion(s.pi);
+
+  let stage: Stage | null = null;
+  let pi: Pi | null = null;
+  let points: Points = { base: null, start: null };
+  let turn: string | null = null;
+  const turns = new Set<string>();
+  let parked = false;
+  let ended = false;
+  let finish: (code: number) => void = () => {};
+  const finished = new Promise<number>((r) => (finish = r));
+
+  // Pi's events, park, ship and stop run one at a time, in order.
+  let queue: Promise<void> = Promise.resolve();
+  const serial = (f: () => void | Promise<void>): void => {
+    queue = queue.then(f).catch((e: Error) => {
+      log(e.message);
+      conn.sendDurable({ type: "error", reason: e.message });
+    });
+  };
+
+  const end = async (code: number): Promise<void> => {
+    if (ended) return;
+    ended = true;
+    conn.close();
+    forward.close();
+    await pi?.stop();
+    finish(code);
+  };
+
+  const sendCkpt = async (reason: "message" | "tool" | "park"): Promise<number | null> => {
+    if (!stage) return null;
+    const c = await change(stage.work, join(s.state, "ckpt-index"), points);
+    const p = newestJsonl(join(agentDir, "sessions"));
+    const session = p ? readFileSync(p, "utf8") : null;
+    return conn.sendCkpt(JSON.stringify(checkpoint(HARNESS, SESSION_FORMAT, reason, session, points, c)));
+  };
+
+  const onPi = (e: PiEvent): void =>
+    serial(async () => {
+      if (e.ckpt) await sendCkpt(e.ckpt);
+      conn.sendDurable(e.frame);
+      if (e.frame.type === "settled") turn = null;
+      // A full spool holds the harness back until acks free room.
+      if (spool.full && pi) {
+        const p = pi;
+        p.pause();
+        void spool.room().then(() => p.resume());
+      }
+    });
+
+  const onDown = (d: Down): void => {
+    if (!isDownType(d.type)) {
+      conn.sendLive({ type: "unknown", op: String((d as { type: unknown }).type) });
+      return;
+    }
+    switch (d.type) {
+      case "stage":
+        serial(async () => {
+          if (stage) return;
+          stage = d;
+          points = await prepare(d.work, d);
+          pi = new Pi({
+            argv: s.pi,
+            agentDir,
+            stage: d,
+            forward: forward.url,
+            onEvent: onPi,
+            onExit: (reason, expected) => {
+              if (expected || ended) return;
+              turn = null;
+              serial(() => void conn.sendDurable({ type: "error", reason }));
+            },
+          });
+          pi.start();
+        });
+        return;
+      case "turn":
+        serial(() => {
+          if (turns.has(d.id)) return;
+          if (!pi?.running) throw new Error("a turn before the stage, or after the harness stopped");
+          turns.add(d.id);
+          turn = d.id;
+          pi.prompt(d.id, d.text);
+        });
+        return;
+      case "steer":
+        serial(() => pi?.steer(d.text));
+        return;
+      case "cancel":
+        serial(() => pi?.abort());
+        return;
+      case "park":
+        serial(async () => {
+          if (parked) return;
+          const seq = await sendCkpt("park");
+          await pi?.stop();
+          parked = true;
+          turn = null;
+          conn.sendDurable({ type: "parked", ckpt: seq });
+        });
+        return;
+      case "ship":
+        serial(async () => {
+          const r = stage
+            ? await ship(stage.work, d.message, stage.git)
+            : { head: null, pushed: false, error: "nothing staged" };
+          conn.sendDurable({ type: "shipped", ...r });
+        });
+        return;
+      case "stop":
+        serial(() => end(0));
+        return;
+      case "tool_result":
+      case "model_head":
+      case "model_body":
+      case "model_end":
+        forward.onDown(d);
+        return;
+      case "unknown":
+        log(`the node does not know \`${d.op}\``);
+        return;
+      default:
+        return;
+    }
+  };
+
+  const conn: Conn = new Conn({
+    url: s.url,
+    token: s.token,
+    spool,
+    hello: () => ({
+      run: s.run,
+      epoch: s.epoch,
+      runner: { version: RUNNER_VERSION },
+      harness: { name: HARNESS, version: piVersion, session_formats: SESSION_FORMATS },
+      image: s.image,
+      ops: [...UP_TYPES],
+    }),
+    state: () => ({
+      staged: pi?.running ?? false,
+      turn,
+      pending_tools: forward.pendingTools(),
+      parked,
+    }),
+    onDown,
+    onLost: () => forward.lost(),
+    onEnd: (code, reason) => {
+      log(reason);
+      void end(code);
+    },
+    backoffMs: s.backoffMs,
+    breakMs: s.breakMs,
+    pingMs: s.pingMs,
+    log,
+  });
+  // An Ether tool call goes up after the harness's events before it.
+  const forward = new Forward(conn, (f) => serial(() => void conn.sendDurable(f)));
+  await forward.listen();
+  conn.start();
+  return finished;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  let s: Settings;
+  try {
+    s = settingsFromEnv();
+  } catch (e) {
+    log((e as Error).message);
+    process.exit(1);
+  }
+  run(s).then(
+    (code) => process.exit(code),
+    (e: Error) => {
+      log(e.stack ?? e.message);
+      process.exit(1);
+    },
+  );
+}

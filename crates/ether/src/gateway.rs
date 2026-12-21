@@ -17,6 +17,9 @@
 //!   requests of at most [`GatewayLimits::max_request_bytes`] (413).
 //! - A run in Docker on Linux: only from its container's address
 //!   ([`source_ok`]).
+//! - A run with a runner in its sandbox: only over that runner's connection
+//!   ([`bind_conn`], `/runner` in [`crate::runner_conn`]); a plain `/gw`
+//!   call with the token is refused.
 //! - Each call of a run leaves an audit record ([`GatewayCall`]): the path,
 //!   the request size, the status and the time, never a header or a body.
 
@@ -38,13 +41,15 @@ use crate::app::App;
 pub use crate::config::GatewayLimits;
 use crate::types::{ActsAs, Backend, BackendKind, GatewayCall};
 
-/// The service of the gateway listener: `/gw/<run token>/...` and nothing
-/// else (no web app, no API). Serve it with
+/// The service of the gateway listener (the sandbox listener):
+/// `/gw/<run token>/...` and the runner's WebSocket `/runner`, nothing else
+/// (no web app, no API). Serve it with
 /// `into_make_service_with_connect_info::<SocketAddr>()`: a token bound to
 /// its sandbox needs the caller's address.
 pub fn service(app: Arc<App>) -> axum::Router {
     axum::Router::new()
         .route("/gw/{token}/{*rest}", axum::routing::post(handle))
+        .route("/runner", axum::routing::get(crate::runner_conn::upgrade))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .with_state(app)
 }
@@ -135,6 +140,8 @@ struct Entry {
     calls: u64,
     /// The only address that may use the token, if bound.
     source: Option<IpAddr>,
+    /// The only runner connection that may use the token, if bound.
+    conn: Option<u64>,
     /// Where the audit records of the calls go.
     audit: Option<mpsc::UnboundedSender<GatewayCall>>,
     run: Option<String>,
@@ -197,6 +204,7 @@ fn insert(
             limits,
             calls,
             source: None,
+            conn: None,
             audit,
             run,
         },
@@ -209,6 +217,24 @@ pub fn bind_source(token: &str, ip: IpAddr) {
     if let Some(e) = ROUTES.lock().expect("lock").get_mut(token) {
         e.source = Some(ip);
     }
+}
+
+/// Binds a run token to a runner connection (its slot in
+/// [`crate::runner_conn`]): from now on the gateway takes it only from the
+/// model calls of that connection, never from a plain `/gw` call.
+pub fn bind_conn(token: &str, conn: u64) {
+    if let Some(e) = ROUTES.lock().expect("lock").get_mut(token) {
+        e.conn = Some(conn);
+    }
+}
+
+/// Who calls the gateway.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caller {
+    /// A plain HTTP call on the gateway listener, from this address.
+    Http(Option<IpAddr>),
+    /// A model call over a runner connection (its slot).
+    Conn(u64),
 }
 
 /// Ends a run token at once. Its last audit records are still written.
@@ -427,12 +453,30 @@ struct Admitted {
 
 /// Looks up a token for a caller at `peer` and counts the call. A wrong
 /// caller or a run over its calls is not counted (and leaves no record).
-fn admit(token: &str, peer: Option<IpAddr>) -> Result<Admitted, Response> {
+fn admit(token: &str, caller: Caller) -> Result<Admitted, Response> {
     let mut routes = ROUTES.lock().expect("lock");
     let Some(e) = routes.get_mut(token) else {
         return Err((StatusCode::UNAUTHORIZED, "unknown run token").into_response());
     };
-    if !source_ok(e.source, peer) {
+    match (e.conn, caller) {
+        (Some(bound), Caller::Conn(c)) if bound == c => {}
+        (None, Caller::Conn(_)) | (Some(_), _) => {
+            eprintln!(
+                "gateway: a call for a run token refused: the token is bound to another runner connection, or to none"
+            );
+            return Err((
+                StatusCode::FORBIDDEN,
+                "this run token works only over its own runner connection",
+            )
+                .into_response());
+        }
+        (None, Caller::Http(_)) => {}
+    }
+    let peer = match caller {
+        Caller::Http(p) => p,
+        Caller::Conn(_) => None,
+    };
+    if e.conn.is_none() && !source_ok(e.source, peer) {
         eprintln!(
             "gateway: a call for a run token from {} refused: the token is bound to its sandbox",
             peer.map(|p| p.to_string())
@@ -464,11 +508,18 @@ fn admit(token: &str, peer: Option<IpAddr>) -> Result<Admitted, Response> {
 }
 
 pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
-    let started = Instant::now();
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
+    serve(&app, Caller::Http(peer), req).await
+}
+
+/// One gateway call, from the listener or from a runner connection: `req`
+/// is a POST to `/gw/<run token>/<rest>`. The token check, the path
+/// allowlist, the limits and the audit are the same for both.
+pub async fn serve(app: &App, caller: Caller, req: Request) -> Response {
+    let started = Instant::now();
     // The raw path, not decoded: an encoded path is refused, never decoded
     // into another endpoint.
     let raw = req.uri().path().to_string();
@@ -476,12 +527,12 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let Some((token, rest)) = raw.strip_prefix("/gw/").and_then(|r| r.split_once('/')) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let a = match admit(token, peer) {
+    let a = match admit(token, caller) {
         Ok(a) => a,
         Err(r) => return r,
     };
     let mut request_bytes = 0u64;
-    let resp = call(&app, &a, rest, query.as_deref(), req, &mut request_bytes).await;
+    let resp = call(app, &a, rest, query.as_deref(), req, &mut request_bytes).await;
     if let Some((tx, run)) = &a.audit {
         let now = crate::app::now_ms();
         let _ = tx.send(GatewayCall {
@@ -1030,15 +1081,50 @@ mod tests {
         );
         let container: IpAddr = [172, 17, 0, 5].into();
         bind_source(token, container);
-        let r = admit(token, Some([127, 0, 0, 1].into())).err().unwrap();
+        let http = |ip: IpAddr| Caller::Http(Some(ip));
+        let r = admit(token, http([127, 0, 0, 1].into())).err().unwrap();
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
-        assert_eq!(admit(token, Some(container)).ok().unwrap().seq, 1);
-        assert_eq!(admit(token, Some(container)).ok().unwrap().seq, 2);
-        let r = admit(token, Some(container)).err().unwrap();
+        assert_eq!(admit(token, http(container)).ok().unwrap().seq, 1);
+        // A runner connection may not use a token that is not bound to it.
+        let r = admit(token, Caller::Conn(7)).err().unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        assert_eq!(admit(token, http(container)).ok().unwrap().seq, 2);
+        let r = admit(token, http(container)).err().unwrap();
         assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
         close(token);
-        let r = admit(token, Some(container)).err().unwrap();
+        let r = admit(token, http(container)).err().unwrap();
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn a_token_bound_to_a_runner_connection_works_only_over_it() {
+        let token = "unit-conn-token";
+        insert(
+            token,
+            Route {
+                kind: BackendKind::Echo,
+                upstream: String::new(),
+                secret: None,
+                provider: None,
+                backend: "be".into(),
+                person: None,
+                recall: None,
+            },
+            GatewayLimits::default(),
+            0,
+            None,
+        );
+        bind_conn(token, 11);
+        for c in [
+            Caller::Http(Some([127, 0, 0, 1].into())),
+            Caller::Http(None),
+            Caller::Conn(12),
+        ] {
+            let r = admit(token, c).err().unwrap();
+            assert_eq!(r.status(), StatusCode::FORBIDDEN, "{c:?}");
+        }
+        assert_eq!(admit(token, Caller::Conn(11)).ok().unwrap().seq, 1);
+        close(token);
     }
 
     #[tokio::test]

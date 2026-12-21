@@ -1,0 +1,212 @@
+// The frames of the runner protocol. The source is the JSON Schema in
+// ../protocol/v1.schema.json; test/protocol.test.ts checks these types
+// against it, and the node checks its Rust types against the same file.
+
+export const PROTOCOL_VERSION = 1;
+
+export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
+
+export interface RunnerState {
+  staged: boolean;
+  turn: string | null;
+  pending_tools: string[];
+  parked: boolean;
+}
+
+export interface Hello {
+  type: "hello";
+  versions: number[];
+  run: string;
+  epoch: number;
+  runner: { version: string };
+  harness: { name: string; version: string; session_formats: number[] };
+  image: string | null;
+  ack: number;
+  ops: string[];
+  state: RunnerState;
+}
+
+export interface TextEv { type: "text"; seq: number; delta: string }
+export interface MessageEv {
+  type: "message";
+  seq: number;
+  text: string;
+  tokens: number;
+  cost: number;
+  stop_reason: string;
+  error: string | null;
+}
+export interface ToolStartEv { type: "tool_start"; seq: number; id: string; name: string; args: Json }
+export interface ToolEndEv {
+  type: "tool_end";
+  seq: number;
+  id: string;
+  name: string;
+  args: Json;
+  result: string;
+  is_error: boolean;
+}
+export interface SettledEv { type: "settled"; seq: number; aborted: boolean }
+export interface ErrorEv { type: "error"; seq: number; reason: string }
+export interface ParkedEv { type: "parked"; seq: number; ckpt: number | null }
+export interface ShippedEv { type: "shipped"; seq: number; head: string | null; pushed: boolean; error: string | null }
+export interface ToolCallEv { type: "tool_call"; seq: number; call: string; name: string; args: Json }
+export interface CkptPart { type: "ckpt"; seq: number; part: number; parts: number; sha256: string; data: string }
+export interface ModelCall {
+  type: "model_call";
+  call: string;
+  path: string;
+  query: string | null;
+  headers: Record<string, string>;
+  body: string;
+}
+export interface Ping { type: "ping" }
+export interface Pong { type: "pong" }
+export interface Unknown { type: "unknown"; op: string }
+
+export type Up =
+  | Hello
+  | TextEv
+  | MessageEv
+  | ToolStartEv
+  | ToolEndEv
+  | SettledEv
+  | ErrorEv
+  | ParkedEv
+  | ShippedEv
+  | ToolCallEv
+  | CkptPart
+  | ModelCall
+  | Ping
+  | Pong
+  | Unknown;
+
+/// The durable frames: kept in the spool until the node acks them.
+export type Durable = TextEv | MessageEv | ToolStartEv | ToolEndEv | SettledEv | ErrorEv | ParkedEv | ShippedEv | ToolCallEv;
+/// A durable frame before the spool gives it its sequence.
+export type DurableNoSeq = Durable extends infer D ? (D extends { seq: number } ? Omit<D, "seq"> : never) : never;
+
+export interface Checkpoint {
+  harness: string;
+  format: number;
+  reason: "message" | "tool" | "park";
+  session: string | null;
+  base: string | null;
+  start: string | null;
+  diff_base: string;
+  diff_start: string;
+  numstat: string;
+  sha_session: string;
+  sha_diff_base: string;
+  sha_diff_start: string;
+}
+
+export interface Tool { name: string; description: string; parameters: { [k: string]: Json } }
+
+export interface GitBlock {
+  remote: string;
+  base: string;
+  branch: string;
+  author: { name: string; email: string };
+  partial?: boolean;
+  reference?: string | null;
+}
+
+export interface Stage {
+  type: "stage";
+  work: string;
+  instructions: string;
+  model: string;
+  api: string;
+  tools: Tool[];
+  session: { harness: string; format: number; data: string } | null;
+  answer: string | null;
+  restore: string | null;
+  git: GitBlock | null;
+  diff: { base: string; start: string; patch: string } | null;
+}
+
+export interface Welcome { type: "welcome"; version: number; ops: string[]; ack: number }
+export interface Refused { type: "refused"; code: "version" | "fenced" | "run" | "hello"; reason: string }
+export interface Turn { type: "turn"; id: string; text: string }
+export interface Steer { type: "steer"; text: string }
+export interface Park { type: "park" }
+export interface Ship { type: "ship"; message: string }
+export interface Cancel { type: "cancel" }
+export interface Stop { type: "stop" }
+export interface Superseded { type: "superseded" }
+export interface Ack { type: "ack"; seq: number }
+export interface ToolResult { type: "tool_result"; call: string; text: string; is_error: boolean }
+export interface ModelHead { type: "model_head"; call: string; status: number; content_type: string | null }
+export interface ModelBody { type: "model_body"; call: string; data: string }
+export interface ModelEnd { type: "model_end"; call: string; error: string | null }
+
+export type Down =
+  | Welcome
+  | Refused
+  | Stage
+  | Turn
+  | Steer
+  | Park
+  | Ship
+  | Cancel
+  | Stop
+  | Superseded
+  | Ack
+  | ToolResult
+  | ModelHead
+  | ModelBody
+  | ModelEnd
+  | Ping
+  | Pong
+  | Unknown;
+
+export const UP_TYPES = [
+  "hello",
+  "text",
+  "message",
+  "tool_start",
+  "tool_end",
+  "settled",
+  "error",
+  "parked",
+  "shipped",
+  "tool_call",
+  "ckpt",
+  "model_call",
+  "ping",
+  "pong",
+  "unknown",
+] as const satisfies readonly Up["type"][];
+
+export const DOWN_TYPES = [
+  "welcome",
+  "refused",
+  "stage",
+  "turn",
+  "steer",
+  "park",
+  "ship",
+  "cancel",
+  "stop",
+  "superseded",
+  "ack",
+  "tool_result",
+  "model_head",
+  "model_body",
+  "model_end",
+  "ping",
+  "pong",
+  "unknown",
+] as const satisfies readonly Down["type"][];
+
+// Each list names every type of its union (and the `satisfies` above: no
+// other): a missing one is a type error here.
+type Missing<U, L extends readonly string[]> = Exclude<U, L[number]>;
+const _upComplete: [Missing<Up["type"], typeof UP_TYPES>] extends [never] ? true : never = true;
+const _downComplete: [Missing<Down["type"], typeof DOWN_TYPES>] extends [never] ? true : never = true;
+export const _complete = _upComplete && _downComplete;
+
+export function isDownType(t: string): t is Down["type"] {
+  return (DOWN_TYPES as readonly string[]).includes(t);
+}
