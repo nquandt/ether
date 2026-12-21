@@ -71,7 +71,7 @@ ether storage move <location> [--no-wait]
 - `--print` shows every change (files with their text, commands, access lists) and changes nothing. Use it first.
 - `--base-url` is the public address of the web app when a tunnel or a proxy is in front of the node (as in `ether up --base-url`). `--http` is the address the node listens on. Both are written into `config.json`.
 - `--data DIR` (before the command: `ether --data DIR install ...`) installs another data folder than the scope's default.
-- A data folder with no node gets a one-node deployment, as `ether up` makes it: the config, an owner key in `owner/` and a membership. The install prints the recovery key one time. Then `ether --data <data> claim` prints a claim link.
+- A data folder with no node gets a one-node deployment, as `ether up` makes it: the config, an owner key in `owner/` and a membership. The install shows the recovery key one time: on a terminal it prints it; else (a script, a service, a job whose output a log keeps) it writes it to `recovery-key-<deployment>.txt` in the data folder, readable only by the user that runs the install, and prints only that path. Move that file somewhere safe and delete it. Then `ether --data <data> claim` prints a claim link.
 - `--member` saves a membership from `ether owner sign` (a node of an existing deployment).
 - `ether uninstall` removes the start of the node (and in the system scope the program folder). The data folder stays unless `--purge`.
 - `ether doctor` shows which scopes are installed, the data folder, whether a node runs, the `msb` in use, whether `msb doctor` passes, whether the sandbox image is there, Docker, and on Linux KVM access. It ends with what is missing and the command that fixes it.
@@ -173,7 +173,9 @@ Checked on 2026-12-21 with two Linux nodes in containers on two computers and an
      --referee azure+https://<account>.blob.core.windows.net/<container>/<prefix>
    ```
 
-   Use a prefix of its own for each deployment. A container SAS cannot make the container, so the node prints a warning about it; make the container first. `up` makes the owner key in `<data A>/owner` (a try-out; for a real deployment the owner key stays on the owner's computer, see `ether owner`). It prints the recovery key one time and a claim link. The claim link uses `--base-url`, else `http://localhost:<port>`: behind a tunnel, a proxy or a port forward, pass `--base-url` or open the claim page on the address you use and enter the code. Claim, then add a model (Settings, Models).
+   Use a prefix of its own for each deployment. Make the container first: a container SAS cannot make it. At start the node checks that the container is there (a list of at most one blob) and makes it only when it is missing; when it is missing and the credential cannot make it, the node prints one warning. `up` makes the owner key in `<data A>/owner` (a try-out; for a real deployment the owner key stays on the owner's computer, see `ether owner`). It shows the recovery key one time: on a terminal it prints it; else (a container, a job, a service, whose output a log keeps) it writes it to `<data A>/recovery-key-<deployment>.txt`, readable only by the user that runs the node, and prints only that path: move the file somewhere safe and delete it. Then it prints a claim link. The claim link uses `--base-url`, else the port the node listens on (`http://localhost:<port>` for `0.0.0.0`), with a note that it is this computer's own address: behind a tunnel, a proxy or a port forward, pass `--base-url`, or open the same path at your base URL. Claim, then add a model (Settings, Models).
+
+   **Node names.** A node is signed with a name: `--name`, else the computer's name (`COMPUTERNAME`, else `HOSTNAME`). In a container `HOSTNAME` is the container ID, so give `--name` there (`up --name node-a`, `setup --name node-b`). `up --name` on a node that already has a membership signs it again with the new name when the owner key is in the data folder; else it prints the `ether owner sign` command for the owner's device.
 
    A node with the store in a folder moves it first: `ether storage move <location>` (Settings, This Ether, Storage).
 
@@ -181,11 +183,11 @@ Checked on 2026-12-21 with two Linux nodes in containers on two computers and an
 
    ```
    export ETHER_AZURE_SAS='<container SAS>'
-   ether --data <data B> setup --http 0.0.0.0:4747 \
+   ether --data <data B> setup --http 0.0.0.0:4747 --name <name of B> \
      --referee azure+https://<account>.blob.core.windows.net/<container>/<prefix>
    ```
 
-   It prints the node ID of B.
+   It prints the node ID of B and the `ether owner sign` command with its name.
 
 3. **Sign B on the owner's device** (where the owner key is; for a try-out, node A's `<data A>/owner`):
 
@@ -201,12 +203,12 @@ Checked on 2026-12-21 with two Linux nodes in containers on two computers and an
 
 6. **Check**: `ether --data <data> node status` on each node shows each space as `leader, epoch N` on one node and `follower of <node ID>` on the other, and the peer `online`. Settings, Nodes shows the same. Sign in on either node's address: the session, the data and the writes are the same.
 
-A follower forwards every read and write of a space to its leader. Each forwarded request opens a new connection to the leader, so it takes about 1 s (measured between two computers on one LAN through containers), while the leader answers its own requests in well under 0.1 s. Point a tunnel or a proxy at the node that usually leads when you can.
+A follower forwards every read and write of a space to its leader. Each node keeps one connection to each peer and sends each call on a new stream of it; a node of an older version still answers, one call per connection. Each read or write of the store costs one round trip to the leader, and one page request makes several of them (the session, the person, then the data; a thread view makes more as the thread grows). Measured between two computers on one LAN through containers, with about 50 to 60 ms per round trip: `/me` took 0.3 s through the follower; a thread took 1.1 to 2.4 s to read and 2.2 to 4.8 s to write, more for a longer thread; the leader answered the same requests in under 0.04 s. Point a tunnel or a proxy at the node that usually leads when you can.
 
 What happens when a node goes away:
 
 - **A clean stop** (Ctrl+C, the service manager, a container stop): the node releases its leases, and another node leads within a few seconds (measured: a write through B worked 3 s after A was told to stop).
-- **A crash or a power cut**: the leases run out first (`space_lease_ms`, 15 s by default). Measured: a write through the other node worked 22 to 30 s after the kill. A write that a node forwards to a leader that is gone fails with 503 after the network timeout; the web app sends it again from its outbox.
+- **A crash or a power cut**: the leases run out first (`space_lease_ms`, 15 s by default). Measured with this release, the leader frozen (`SIGSTOP`) or killed (`kill -9`) while a write went through the other node: that write ended with 503 and `Retry-After` after 12 s, the next ones got 503 at once, and writes worked again 20 s (frozen) and 24 s (killed) after the leader stopped. Before, the waiting write took 31 s to fail and writes worked again after 30 s. A request that a follower forwards waits at most 10 s for the leader. When the lease changes hands while it waits, the request goes to the new leader, or this node serves it when it took the lease itself. Else it ends with 503 and `Retry-After: 2`, and for 5 s more requests for that leader fail at once with 503 instead of waiting again; a space with no leader at all is a 503 at once. The web app sends a failed write again from its outbox. A node applies a write only while it holds the lease of the space with the current epoch. A write that the old leader applied and shipped just before it died, but never answered, can be applied a second time by the new leader when it is sent again.
 - **Writes of the last second**: the leader answers a write once it is in its local copy, and ships to the store about once a second. A crash can lose the writes of that last second, even though they were answered (checked: three answered writes just before a `kill -9` were not there after the failover). A clean stop ships them first.
 - **The node comes back**: it starts as a follower of the new leader (the lease epoch went up, so its old leases are fenced) and serves again at once. Each node logs `space <space>: leader, epoch N` or `space <space>: follower of <node ID>` when its role changes.
 - **No sandbox**: a node where neither microsandbox nor Docker runs starts with 0 slots: it serves and leads, and runs no agents. The other nodes take the runs.

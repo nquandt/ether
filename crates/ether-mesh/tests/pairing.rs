@@ -341,3 +341,132 @@ async fn proof_the_leader_checks_the_space_of_a_forwarded_request() {
         n.shutdown().await;
     }
 }
+
+/// A node keeps one connection per peer: calls, also at the same time, use
+/// new streams on it. After the peer restarts, the next call connects again.
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_to_a_peer_share_one_connection() {
+    let dir = TempDir::new().unwrap();
+    let wall = ManualWall::new(T0);
+    let owner = Owner::new();
+    let leader = node(&dir, &owner, "leader", &wall).await;
+    leader.set_app(std::sync::Arc::new(Echo));
+    let b = node(&dir, &owner, "b", &wall).await;
+    b.join(&leader.ticket()).await.unwrap();
+
+    for i in 0..5 {
+        let out = b
+            .app_call(leader.id(), "team", format!("{i}").into_bytes())
+            .await
+            .unwrap();
+        assert_eq!(out, format!("b/team/{i}").into_bytes());
+    }
+    let calls = (0..10).map(|i| b.app_call(leader.id(), "team", vec![b'a' + i]));
+    for (i, out) in futures_util::future::join_all(calls)
+        .await
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(
+            out.unwrap(),
+            [b"b/team/".as_slice(), &[b'a' + i as u8]].concat()
+        );
+    }
+    assert_eq!(b.connects(), 1, "the join's connection serves every call");
+
+    // The leader restarts (same key, new process): its connections closed.
+    let id = leader.id();
+    leader.shutdown().await;
+    let leader = Mesh::start(cfg(&dir, "leader"), None, wall.clone())
+        .await
+        .unwrap();
+    leader.set_app(std::sync::Arc::new(Echo));
+    assert_eq!(leader.id(), id);
+    // Its first call tells b its new address.
+    assert_eq!(leader.ping(b.id()).await.unwrap(), "b");
+    assert_eq!(b.ping(id).await.unwrap(), "leader");
+    assert_eq!(
+        b.app_call(id, "team", b"x".to_vec()).await.unwrap(),
+        b"b/team/x"
+    );
+    assert_eq!(b.connects(), 2, "one new connection after the restart");
+
+    leader.shutdown().await;
+    b.shutdown().await;
+}
+
+/// Answers like [`Echo`], but holds each call for the space "hang" until
+/// `release` fires, and says so on `held`.
+struct Hang {
+    held: tokio::sync::mpsc::UnboundedSender<()>,
+    release: tokio::sync::watch::Receiver<bool>,
+}
+
+impl ether_mesh::AppHandler for Hang {
+    fn handle(
+        &self,
+        caller: CertBody,
+        space: String,
+        body: Vec<u8>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + Send + '_>>
+    {
+        Box::pin(async move {
+            if space == "hang" {
+                let _ = self.held.send(());
+                let mut release = self.release.clone();
+                let _ = release.wait_for(|r| *r).await;
+            }
+            let text = format!("{}/{space}/{}", caller.name, String::from_utf8_lossy(&body));
+            Ok(text.into_bytes())
+        })
+    }
+}
+
+/// A call that its caller gives up on (here: dropped while the leader
+/// holds it) takes the connection out of the pool, so the next call does
+/// not wait on a connection to a peer that may be gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_given_up_on_does_not_keep_its_connection() {
+    let dir = TempDir::new().unwrap();
+    let wall = ManualWall::new(T0);
+    let owner = Owner::new();
+    let leader = node(&dir, &owner, "leader", &wall).await;
+    let (held_tx, mut held) = tokio::sync::mpsc::unbounded_channel();
+    let (release, release_rx) = tokio::sync::watch::channel(false);
+    leader.set_app(std::sync::Arc::new(Hang {
+        held: held_tx,
+        release: release_rx,
+    }));
+    let b = node(&dir, &owner, "b", &wall).await;
+    b.join(&leader.ticket()).await.unwrap();
+    assert_eq!(
+        b.app_call(leader.id(), "team", b"1".to_vec())
+            .await
+            .unwrap(),
+        b"b/team/1"
+    );
+    assert_eq!(b.connects(), 1);
+
+    tokio::select! {
+        _ = b.app_call(leader.id(), "hang", b"x".to_vec()) => panic!("the leader holds this call"),
+        _ = held.recv() => {}
+    }
+    assert_eq!(
+        b.app_call(leader.id(), "team", b"2".to_vec())
+            .await
+            .unwrap(),
+        b"b/team/2"
+    );
+    assert_eq!(b.connects(), 2, "a new connection after the dropped call");
+    assert_eq!(
+        b.app_call(leader.id(), "team", b"3".to_vec())
+            .await
+            .unwrap(),
+        b"b/team/3"
+    );
+    assert_eq!(b.connects(), 2, "and that one is kept");
+
+    release.send(true).unwrap();
+    leader.shutdown().await;
+    b.shutdown().await;
+}

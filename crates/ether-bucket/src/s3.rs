@@ -83,6 +83,18 @@ impl S3 {
         }
     }
 
+    /// Whether the bucket is there: a list of at most one key.
+    pub async fn bucket_exists(&self) -> Result<bool, StoreError> {
+        let path = format!("/{}", self.bucket);
+        let q = [("list-type", "2".to_string()), ("max-keys", "1".into())];
+        let (s, body) = self.send(Method::GET, &path, &q, vec![], vec![]).await?;
+        match s {
+            StatusCode::OK => Ok(true),
+            StatusCode::NOT_FOUND if body.contains("NoSuchBucket") => Ok(false),
+            s => Err(fail("list", s, &body)),
+        }
+    }
+
     pub async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Version)>, StoreError> {
         check_key(key)?;
         let r = self

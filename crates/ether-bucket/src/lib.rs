@@ -300,6 +300,15 @@ impl<'de> serde::Deserialize<'de> for Location {
     }
 }
 
+/// What [`Bucket::ensure_container`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Container {
+    /// It was there.
+    There,
+    /// It was missing (or could not be listed) and is made now.
+    Made,
+}
+
 /// An open bucket or referee.
 #[derive(Clone)]
 pub enum Bucket {
@@ -309,6 +318,22 @@ pub enum Bucket {
 }
 
 impl Bucket {
+    /// Makes the container or the bucket only if it is not there: it looks
+    /// first, so a credential for one container (which may list it, not
+    /// make it) gives no error when the container is there. A credential
+    /// that cannot list tries to make it, as [`Bucket::create_if_missing`].
+    pub async fn ensure_container(&self) -> Result<Container, StoreError> {
+        let there = match self {
+            Bucket::Folder(_) => return Ok(Container::There),
+            Bucket::Azure(a) => a.container_exists().await,
+            Bucket::S3(s) => s.bucket_exists().await,
+        };
+        if let Ok(true) = there {
+            return Ok(Container::There);
+        }
+        self.create_if_missing().await.map(|()| Container::Made)
+    }
+
     /// Makes the container or the bucket if it does not exist. For tests and
     /// try-outs; a deployment's owner usually makes it.
     pub async fn create_if_missing(&self) -> Result<(), StoreError> {

@@ -190,9 +190,7 @@ fn bootstrap(data: &Path) -> Result<(), Error> {
     write_new(&owner.join("owner.key"), &key.to_bytes())?;
     fs::write(owner.join("trust.json"), serde_json::to_vec_pretty(&trust)?)?;
     let id = ether_mesh::node_id(data)?;
-    let host = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "this computer".into());
+    let host = crate::node::node_name(None, |k| std::env::var(k).ok());
     let body = CertBody::new(
         &trust.deployment,
         &id.to_string(),
@@ -206,8 +204,12 @@ fn bootstrap(data: &Path) -> Result<(), Error> {
     };
     ether_mesh::adopt_membership(data, member, &SystemWall)?;
     println!("    new deployment {}", trust.deployment);
-    println!("    Save this recovery key now. Ether shows it one time only:");
-    println!("    {}", Recovery::new(trust, &recovery));
+    let deployment = trust.deployment.clone();
+    let text = Recovery::new(trust, &recovery).to_string();
+    let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
+    for line in crate::node::show_recovery(&text, &deployment, data, terminal)?.lines() {
+        println!("    {line}");
+    }
     Ok(())
 }
 

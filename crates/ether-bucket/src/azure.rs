@@ -74,6 +74,22 @@ impl AzureBlob {
         }
     }
 
+    /// Whether the container is there: a list of at most one key, which a
+    /// SAS for the container may do (it may not make the container).
+    pub async fn container_exists(&self) -> Result<bool, StoreError> {
+        let q = [
+            ("comp", "list".to_string()),
+            ("maxresults", "1".into()),
+            ("restype", "container".into()),
+        ];
+        let r = self.send(Method::GET, None, &q, vec![], vec![]).await?;
+        match r.status() {
+            StatusCode::OK => Ok(true),
+            StatusCode::NOT_FOUND if code(&r) == "ContainerNotFound" => Ok(false),
+            s => Err(fail("list", s, &r)),
+        }
+    }
+
     pub async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Version)>, StoreError> {
         check_key(key)?;
         let r = self

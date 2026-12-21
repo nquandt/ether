@@ -9,6 +9,9 @@
 //! - Each call also carries the removal entries that the node knows, so a
 //!   removal spreads to every node that is called.
 //! - A join ticket is only the address of a member node.
+//! - A node keeps one connection per peer and opens a new stream for each
+//!   call, so a call costs one round trip, not a new handshake. A connection
+//!   that fails is dropped, and the next call connects again.
 
 mod mesh;
 mod peers;
@@ -20,5 +23,10 @@ pub use mesh::{AppHandler, Mesh, MeshConfig, MeshError, Network, adopt_membershi
 pub use peers::Peer;
 pub use ticket::{BadTicket, Ticket};
 
-/// Calls between member nodes.
+/// Calls between member nodes, one call per connection (the first form).
+/// A node still answers it, for nodes of earlier versions.
 pub const NODE_ALPN: &[u8] = b"ether/node/1";
+
+/// Calls between member nodes, many per connection: one stream per call on
+/// a connection that the caller keeps per peer.
+pub const NODE_ALPN_2: &[u8] = b"ether/node/2";

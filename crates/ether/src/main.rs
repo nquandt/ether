@@ -14,7 +14,7 @@
 //!   on a shared node); `ether release` and `ether openapi` are for builds.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -170,6 +170,11 @@ enum NodeCmd {
         /// The public address of the web app, as in `ether up --base-url`.
         #[arg(long)]
         base_url: Option<String>,
+        /// The node name to sign (it goes in the `ether owner sign` line
+        /// that setup prints). Default: this computer's name. In a container
+        /// give one: the host name there is the container ID.
+        #[arg(long)]
+        name: Option<String>,
     },
     /// Run the node until Ctrl+C (or until the service manager stops it).
     Run {
@@ -273,6 +278,13 @@ enum NodeCmd {
         /// 127.0.0.1:4747. Without this flag the node keeps its setting.
         #[arg(long)]
         http: Option<String>,
+        /// The name of this node, as other nodes and the Nodes page show it.
+        /// Default: this computer's name. In a container give one: the host
+        /// name there is the container ID. Given for a node that has a name
+        /// already, the node signs itself a certificate with the new name
+        /// (only with the owner key in the data folder, as `ether up` makes).
+        #[arg(long)]
+        name: Option<String>,
         /// Where runs run. Without this flag the node keeps its setting; a
         /// new data folder uses microsandbox if it runs here, else Docker.
         #[arg(long, value_enum)]
@@ -542,7 +554,8 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             network,
             http,
             base_url,
-        } => setup(&data, referee, bucket, space, network, http, base_url),
+            name,
+        } => setup(&data, referee, bucket, space, network, http, base_url, name),
         NodeCmd::Run {
             member,
             service,
@@ -665,7 +678,18 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             referee,
             bucket,
             base_url,
-        } => up(&data, http, sandbox, referee, bucket, base_url).await,
+            name,
+        } => {
+            let o = UpOptions {
+                http,
+                sandbox,
+                referee,
+                bucket,
+                base_url,
+                name,
+            };
+            up(&data, o).await
+        }
         NodeCmd::SandboxImage => {
             let msb_home = NodeConfig::load(&data).ok().and_then(|c| c.msb_home);
             let msb_home = msb_home.as_deref();
@@ -690,19 +714,27 @@ fn answer(resp: LocalResponse) -> Res {
             code,
             link,
             sign_in: false,
+            local_link,
         } => {
             println!("Claim this Ether. The first person who claims it is the owner.");
             println!("Code: {code}");
             println!("Open: {link}");
+            if local_link {
+                println!("{}", ether::node::LOCAL_LINK_NOTE);
+            }
             println!("The code works one time, for 10 minutes.");
         }
         LocalResponse::Claim {
             code,
             link,
             sign_in: true,
+            local_link,
         } => {
             println!("Sign-in code for the owner: {code}");
             println!("Open: {link}");
+            if local_link {
+                println!("{}", ether::node::LOCAL_LINK_NOTE);
+            }
             println!("Or on the sign-in page choose \"Enter a code\".");
             println!("The code works one time, for 10 minutes.");
             println!(
@@ -1118,6 +1150,7 @@ async fn install(o: Options, print: bool) -> Res {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)] // one per flag of `ether setup`
 fn setup(
     data: &Path,
     referee: Location,
@@ -1126,10 +1159,12 @@ fn setup(
     network: Net,
     http: Option<String>,
     base_url: Option<String>,
+    name: Option<String>,
 ) -> Res {
     if let Some(warning) = secure_dir(data)? {
         eprintln!("warning: {warning}");
     }
+    let name = ether::node::node_name(name, |k| std::env::var(k).ok());
     let network = match network {
         Net::Public => NetworkKind::Public,
         Net::Direct => NetworkKind::Direct,
@@ -1148,7 +1183,7 @@ fn setup(
     println!();
     println!("Next steps:");
     println!("1. On the owner's computer, sign a certificate for this node:");
-    println!("   ether owner --dir <owner folder> sign --node {id} --name <node name>");
+    println!("   ether owner --dir <owner folder> sign --node {id} --name {name}");
     println!("2. On this computer, start the node with the membership that step 1 prints:");
     println!("   ether run --member <membership>");
     println!(
@@ -1237,14 +1272,25 @@ fn apply_up_flags(cfg: &mut NodeConfig, f: UpFlags) -> Vec<String> {
     changed
 }
 
-async fn up(
-    data: &Path,
+/// The flags of `ether up`.
+struct UpOptions {
     http: Option<String>,
     sandbox: Option<Sandbox>,
     referee: Option<Location>,
     bucket: Option<Location>,
     base_url: Option<String>,
-) -> Res {
+    name: Option<String>,
+}
+
+async fn up(data: &Path, o: UpOptions) -> Res {
+    let UpOptions {
+        http,
+        sandbox,
+        referee,
+        bucket,
+        base_url,
+        name,
+    } = o;
     if let Some(warning) = secure_dir(data)? {
         eprintln!("warning: {warning}");
     }
@@ -1288,42 +1334,53 @@ async fn up(
             cfg
         }
     };
+    // A try-out may start with no container. Each container is checked
+    // once (the bucket is the referee by default): one that is there is
+    // fine; one that is missing is made if the credential can. A SAS for
+    // one container cannot make it; the node then reports what is missing.
+    let mut seen = Vec::new();
     for loc in [&cfg.referee, cfg.bucket()] {
         match loc {
             Location::Folder(dir) => fs::create_dir_all(dir)?,
-            // A try-out may start with no container. A SAS for one container
-            // cannot make it; the node then reports what is missing.
+            _ if seen.contains(&loc.public()) => {}
             _ => {
-                if let Err(e) = loc.open()?.create_if_missing().await {
-                    eprintln!("warning: could not make the container of {loc:?}: {e}");
+                seen.push(loc.public());
+                match loc.open()?.ensure_container().await {
+                    Ok(_) => {}
+                    Err(e) => eprintln!(
+                        "warning: the container of {} is not there and this node could not make it: {e}",
+                        loc.public()
+                    ),
                 }
             }
         }
     }
-    let member = if !data.join("member.json").exists() {
+    let member_path = data.join("member.json");
+    let member = if !member_path.exists() {
         if !owner_dir.join("owner.key").exists() {
-            owner(&owner_dir, OwnerCmd::Init)?;
+            owner_init(&owner_dir, data, std::io::stdout().is_terminal())?;
             println!(
                 "The owner key is in {}. For a real deployment, keep it on your own computer only.",
                 owner_dir.display()
             );
         }
-        let (key, trust) = load_owner(&owner_dir)?;
-        let id = node_id(data)?;
-        let host = std::env::var("COMPUTERNAME")
-            .or_else(|_| std::env::var("HOSTNAME"))
-            .unwrap_or_else(|_| "this computer".into());
-        let body = CertBody::new(
-            &trust.deployment,
-            &id.to_string(),
-            &host,
-            Spaces::All,
-            SystemWall.unix(),
-        );
-        Some(Membership {
-            cert: key.certify(&body),
-            trust,
-        })
+        let name = ether::node::node_name(name, |k| std::env::var(k).ok());
+        Some(self_sign(&owner_dir, data, &name, Spaces::All)?)
+    } else if let Some(name) = name {
+        let current: Membership = serde_json::from_slice(&fs::read(&member_path)?)?;
+        let body = current.cert.body_unchecked()?;
+        if body.name == name {
+            None
+        } else if owner_dir.join("owner.key").exists() {
+            println!("{}: renamed to {name}", body.name);
+            Some(self_sign(&owner_dir, data, &name, body.spaces)?)
+        } else {
+            eprintln!(
+                "note: this node is {} in its certificate; to rename it, the owner signs a new one: `ether owner sign --node {} --name {name}`",
+                body.name, body.node
+            );
+            None
+        }
     } else {
         None
     };
@@ -1374,6 +1431,7 @@ async fn up(
     let node = Node::start(data, &cfg, member, SystemWall).await?;
     let name = node.mesh().name().to_string();
     println!("{name}: running at {}", node.app().base_url);
+    let note = (!node.app().base_url_set).then_some(ether::node::LOCAL_LINK_NOTE);
     // Wait for the deployment space, then print a claim link if nobody owns
     // the deployment yet.
     for _ in 0..50 {
@@ -1382,6 +1440,9 @@ async fn up(
             Ok(None) => {
                 let (code, link) = node.app().new_claim(true).await?;
                 println!("Claim this deployment: open {link}");
+                if let Some(note) = note {
+                    println!("{note}");
+                }
                 println!("(code {code}, one time, 10 minutes; `ether claim` makes a new one)");
                 break;
             }
@@ -1397,20 +1458,7 @@ async fn up(
 fn owner(dir: &Path, cmd: OwnerCmd) -> Res {
     let wall = SystemWall;
     match cmd {
-        OwnerCmd::Init => {
-            fs::create_dir_all(dir)?;
-            let key = OwnerKey::generate();
-            let recovery = OwnerKey::generate();
-            let trust = TrustRoot {
-                deployment: ether_trust::new_deployment_id(),
-                owners: vec![key.id(), recovery.id()],
-            };
-            write_private(&dir.join("owner.key"), &key.to_bytes())?;
-            fs::write(dir.join("trust.json"), serde_json::to_vec_pretty(&trust)?)?;
-            println!("deployment {}", trust.deployment);
-            println!("Save this recovery key now. Ether shows it one time only:");
-            println!("{}", Recovery::new(trust, &recovery));
-        }
+        OwnerCmd::Init => owner_init(dir, dir, std::io::stdout().is_terminal())?,
         OwnerCmd::Recover { recovery } => {
             fs::create_dir_all(dir)?;
             write_private(&dir.join("owner.key"), &recovery.key()?.to_bytes())?;
@@ -1598,6 +1646,47 @@ fn sig_path(manifest: &Path) -> PathBuf {
     let mut s = manifest.as_os_str().to_owned();
     s.push(".sig");
     PathBuf::from(s)
+}
+
+/// Makes the owner key in `dir`, and a recovery key. On a terminal the
+/// recovery key is printed. Else the output goes to a log (a service, a
+/// container, a job), which would keep it: the key goes to a file in `keep`
+/// that only this user can read, and only its path is printed.
+fn owner_init(dir: &Path, keep: &Path, terminal: bool) -> Res {
+    fs::create_dir_all(dir)?;
+    let key = OwnerKey::generate();
+    let recovery = OwnerKey::generate();
+    let trust = TrustRoot {
+        deployment: ether_trust::new_deployment_id(),
+        owners: vec![key.id(), recovery.id()],
+    };
+    write_private(&dir.join("owner.key"), &key.to_bytes())?;
+    fs::write(dir.join("trust.json"), serde_json::to_vec_pretty(&trust)?)?;
+    println!("deployment {}", trust.deployment);
+    let text = Recovery::new(trust.clone(), &recovery).to_string();
+    print!(
+        "{}",
+        ether::node::show_recovery(&text, &trust.deployment, keep, terminal)?
+    );
+    Ok(())
+}
+
+/// A membership for the node in `data`, signed with the owner key in
+/// `owner_dir` (the try-out of `ether up`).
+fn self_sign(owner_dir: &Path, data: &Path, name: &str, spaces: Spaces) -> Res<Membership> {
+    let (key, trust) = load_owner(owner_dir)?;
+    let id = node_id(data)?;
+    let body = CertBody::new(
+        &trust.deployment,
+        &id.to_string(),
+        name,
+        spaces,
+        SystemWall.unix(),
+    );
+    Ok(Membership {
+        cert: key.certify(&body),
+        trust,
+    })
 }
 
 fn load_owner(dir: &Path) -> Res<(OwnerKey, TrustRoot)> {

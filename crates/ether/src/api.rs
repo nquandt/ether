@@ -100,10 +100,21 @@ impl From<SpaceError> for Fail {
     }
 }
 
+/// The `Retry-After` of a 503: no node can answer for a space now, for
+/// example while a lease changes hands. A new request is routed again.
+pub const RETRY_AFTER_SECS: u64 = 2;
+
 impl IntoResponse for Fail {
     fn into_response(self) -> Response {
+        let retry = (self.0 == StatusCode::SERVICE_UNAVAILABLE).then(|| {
+            [(
+                axum::http::header::RETRY_AFTER,
+                RETRY_AFTER_SECS.to_string(),
+            )]
+        });
         (
             self.0,
+            retry,
             Json(ApiError {
                 code: self.1,
                 message: self.2,
