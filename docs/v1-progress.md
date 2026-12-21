@@ -115,11 +115,25 @@ The node pulls the sandbox image (`ghcr.io/nquandt/ether-sandbox`, built by CI f
 
 `ether up` makes a one-node deployment in the data folder: the referee, the bucket and (for a try-out only) the owner key. It prints a claim link. Open it, then add a model in Settings. The **Echo** model needs no account: it writes one file and asks one question when the task says "ask me".
 
+### Demo data
+
+`scripts/seed-demo.mjs` fills a test or demo deployment, so every page has data: a project "Ether Test" with work items in every board state, threads with long and short histories (a question that waits, an answered question, a plan, a failed run, PR cards with checks running, checks failed, review requested, changes requested, approved and merged), an Inbox item of each kind, a schedule and a trigger, two agents, two members and personal Assistant threads.
+
+```
+target/debug/ether up --http 127.0.0.1:4850 --allow-seed   # prints a claim code
+ETHER_URL=http://127.0.0.1:4850 ETHER_CLAIM_CODE=<code> node scripts/seed-demo.mjs <owner>/<repo>
+ETHER_URL=http://127.0.0.1:4850 ETHER_SESSION=<cookie> node scripts/seed-demo.mjs --remove
+```
+
+Sign-in comes from the environment: `ETHER_SESSION` (the `ether_session` cookie of an owner) or `ETHER_CLAIM_CODE` (a one-time owner code; `ether node claim` on the node prints a new one, also to sign in again). The script uses the public API where it can make a state honestly (agents, the project, members through invites, work items) and the seed-only path `POST /api/seed` for what only a real run makes (threads, messages, steps, runs, PR cards, Inbox items). That path is not in the OpenAPI document; it answers 404 unless the node runs with `--allow-seed` (`ether up` or `ether node run`; not saved in the config), and only an owner may call it. Every object that the script makes is marked as seeded, and `DELETE /api/seed` (`--remove`) deletes exactly the marked objects, with the messages of a seeded thread and the steps of a seeded run. A project "Ether Test" that existed before is reused and kept.
+
+Seeded objects (IDs that start with `seed-`) are for display only: no node runs a seeded run, the PR loop never asks the Git host about a seeded PR card, seeded schedules and triggers never fire, and a seeded thread cannot start a new run. PR cards use demo numbers (9001 and up) and say "(demo)"; the script never calls GitHub.
+
 Runs use Pi (`@earendil-works/pi-coding-agent` 1.5.2) in RPC mode. Pi calls models only through the node's gateway at `/gw/<run token>/`, on its own loopback listener (`gateway_http`, port 4748 by default), so no model key or Git token is in the sandbox and a tunnel to the web app never reaches the gateway. The node clones, commits and pushes outside the sandbox.
 
 ## Not in V1 yet
 
-From the locked boards, the web client does not have these yet: the GitHub App user token for a person ("via Ether"; a person connects a token), creating the GitHub App from Ether (the manifest flow), the Terminal and Preview tabs, comments on a line, "Ask the project", the Overview tab, the bench score, node standby and node events, QR pairing of a node (`ether pair`; the QR sign-in of a new device is done), the store-degraded banner and voice input. In Quick chat: the box "Start a thread with <agent>" that hands the chat and its findings to an agent, and action buttons that the answer proposes (such as "Ask Rook to fix BIL-210").
+From the locked boards, the web client does not have these yet: the GitHub App user token for a person ("via Ether"; a person connects a token), creating the GitHub App from Ether (the manifest flow), the Terminal and Preview tabs, comments on a line, the bench score, node standby and node events, QR pairing of a node (`ether pair`; the QR sign-in of a new device is done), the store-degraded banner and voice input. In Quick chat: the box "Start a thread with <agent>" that hands the chat and its findings to an agent, and action buttons that the answer proposes (such as "Ask Rook to fix BIL-210"). The board audit ([board-audit.md](board-audit.md)) lists every board element that differs.
 
 ## The web client with no node on
 

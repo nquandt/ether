@@ -188,6 +188,10 @@ enum NodeCmd {
         /// `launchd` or `task`. `ether install` sets this.
         #[arg(long, hide = true)]
         supervisor: Option<String>,
+        /// Test and demo deployments only: turn on `/api/seed`, which
+        /// writes and removes demo data (`scripts/seed-demo.mjs`). Not saved.
+        #[arg(long)]
+        allow_seed: bool,
     },
     /// Install the node to start by itself: for you, at your sign-in (user
     /// scope), or for the whole computer, at boot (system scope; admin once).
@@ -307,6 +311,10 @@ enum NodeCmd {
         /// Secure. Without this flag the node keeps its setting.
         #[arg(long)]
         base_url: Option<String>,
+        /// Test and demo deployments only: turn on `/api/seed`, which
+        /// writes and removes demo data (`scripts/seed-demo.mjs`). Not saved.
+        #[arg(long)]
+        allow_seed: bool,
     },
     /// Build the sandbox image with Docker, and load it into microsandbox.
     SandboxImage,
@@ -568,7 +576,9 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             member,
             service,
             supervisor,
+            allow_seed,
         } => {
+            ether::seed::allow(allow_seed);
             if service {
                 ether::update::set_supervisor(Supervisor::Scm);
                 return run_service(data);
@@ -691,7 +701,9 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             bucket,
             base_url,
             name,
+            allow_seed,
         } => {
+            ether::seed::allow(allow_seed);
             let o = UpOptions {
                 http,
                 sandbox,
@@ -1837,6 +1849,7 @@ mod tests {
                             supervisor,
                             service,
                             member: None,
+                            allow_seed: false,
                         },
                 } => {
                     assert_eq!(supervisor.as_deref(), sup, "{args:?}");

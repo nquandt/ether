@@ -3817,6 +3817,11 @@ pub fn service(app: Arc<App>) -> axum::Router {
             axum::routing::get(openid_configuration),
         )
         .route(crate::issuer::JWKS_PATH, axum::routing::get(jwks))
+        // Demo data, only with `--allow-seed` (see `crate::seed`).
+        .route(
+            "/api/seed",
+            axum::routing::post(crate::seed::put).delete(crate::seed::remove),
+        )
         .route(
             "/api/openapi.json",
             axum::routing::get(move || {

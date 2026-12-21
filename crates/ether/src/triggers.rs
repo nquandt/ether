@@ -157,8 +157,21 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
         .into_iter()
         .filter(|p| p.archived.is_none())
         .collect();
-    let schedules = app.spaces.list::<Schedule>(&team, None).await?;
-    let triggers = app.spaces.list::<Trigger>(&team, None).await?;
+    // Seeded schedules and triggers are for display only.
+    let schedules: Vec<Schedule> = app
+        .spaces
+        .list::<Schedule>(&team, None)
+        .await?
+        .into_iter()
+        .filter(|s| !crate::seed::is_seed(&s.id))
+        .collect();
+    let triggers: Vec<Trigger> = app
+        .spaces
+        .list::<Trigger>(&team, None)
+        .await?
+        .into_iter()
+        .filter(|t| !crate::seed::is_seed(&t.id))
+        .collect();
 
     for s in &schedules {
         let Some(p) = projects.iter().find(|p| p.id == s.project) else {

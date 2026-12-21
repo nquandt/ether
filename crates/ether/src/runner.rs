@@ -202,6 +202,11 @@ async fn start_run_as(
     model: Option<String>,
     key: Option<String>,
 ) -> Res<Run> {
+    if crate::seed::is_seed(thread_id) {
+        return Err(refused(
+            "this is a demo thread (seed data): start a new thread to run work",
+        ));
+    }
     let thread = app
         .spaces
         .get::<Thread>(space, thread_id)
@@ -357,6 +362,22 @@ async fn put_diff(app: &App, space: &str, run: &str, data: Value) -> Res<()> {
 }
 
 pub async fn answer(app: &App, space: &str, run: &str, text: &str) -> Res<()> {
+    // No node runs a seeded run: the answer ends its question at once.
+    if crate::seed::is_seed(run)
+        && let Some(r) = app.spaces.get::<Run>(space, run).await?
+    {
+        app.spaces
+            .patch::<Run>(
+                space,
+                run,
+                json!({"answer": text, "question": null, "state": RunState::Done, "activity": null}),
+            )
+            .await?;
+        return app
+            .spaces
+            .patch::<Thread>(space, &r.thread, json!({"state": ThreadState::Idle}))
+            .await;
+    }
     app.spaces
         .patch::<Run>(space, run, json!({"answer": text}))
         .await
@@ -368,7 +389,8 @@ pub async fn request_stop(app: &App, space: &str, run: &str) -> Res<()> {
         .get::<Run>(space, run)
         .await?
         .ok_or_else(|| refused("no such run"))?;
-    if r.state == RunState::Queued {
+    // No node runs a seeded run: it stops at once.
+    if r.state == RunState::Queued || crate::seed::is_seed(&r.id) {
         app.spaces
             .patch::<Run>(
                 space,
@@ -392,6 +414,11 @@ pub async fn retry(app: &App, space: &str, run: &str) -> Res<()> {
         .get::<Run>(space, run)
         .await?
         .ok_or_else(|| refused("no such run"))?;
+    if crate::seed::is_seed(&r.id) {
+        return Err(refused(
+            "this is a demo run (seed data): start a new thread to run work",
+        ));
+    }
     if let (Some(p), Some(d)) = (&r.project, app.deployment().await?)
         && app
             .spaces
@@ -531,6 +558,10 @@ impl Runner {
                 if running_count(&self.app) >= self.app.slots {
                     return Ok(());
                 }
+                // A seeded run is for display only (see `crate::seed`).
+                if crate::seed::is_seed(&r.id) {
+                    continue;
+                }
                 let free = match r.state {
                     RunState::Queued => true,
                     // The node that ran it stopped: resume here.
@@ -594,6 +625,10 @@ impl Runner {
                     continue;
                 };
                 let Some(pr) = run.pr.clone() else { continue };
+                // A seeded PR card has a demo number: never ask the Git host.
+                if crate::seed::is_seed(&run.id) {
+                    continue;
+                }
                 if pr.state != "open" || !matches!(run.state, RunState::Done) {
                     continue;
                 }
