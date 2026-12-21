@@ -35,6 +35,28 @@ Owner feedback on round 1: Relay and Thread are liked, Cairn is a maybe, Arch an
 
 Each round-2 folder has the same files as round 1 (below). `round-2/build.cjs` writes them.
 
+## Round 3
+
+The owner asked for two new directions before choosing. Open [round-3/index.html](round-3/index.html). Its comparison row shows all eight round-3 marks at 16 and 32 px, with Relay bold and Thread bold from round 2 at the right for reference. Rounds 1 and 2 are kept as they were.
+
+| Mark | Family | The idea |
+| --- | --- | --- |
+| [Cursive upright](round-3/cursive-upright/) | Cursive | An upright hand-written e in one line, handing off to a node. **Runner-up.** |
+| [Cursive 12°](round-3/cursive-12/) | Cursive | Slanted 12°, a small upward flick at the exit before the node |
+| [Cursive 20°](round-3/cursive-20/) | Cursive | Slanted 20°, a larger loop, the node joined to the end of the line |
+| [Cursive italic](round-3/cursive-italic/) | Cursive | A steep 28° italic, a narrow loop, a long exit to the node |
+| [Cursive rising](round-3/cursive-rising/) | Cursive | A long rising entry stroke from the baseline into a round loop, slanted 8° |
+| [Dot, gap](round-3/dot-gap/) | Dot first | A node, a small gap, then the line becomes the bar of the e |
+| [Dot, joined](round-3/dot-joined/) | Dot first | A larger node with the line attached, running into the bar |
+| [Dot, rising](round-3/dot-rising/) | Dot first | The node sits low at the left and the line climbs from it into the bar. **Top pick.** |
+
+- **Top pick, Dot, rising:** it joins Relay's node and Thread's running line, and the e stays clear at 16 px.
+- **Runner-up, Cursive upright:** it is the most legible cursive mark at 16 px.
+- **Small sizes:** all round-3 marks are drawn at 3.9 to 4 units, which holds at 16 px, except Cursive italic. Its narrow loop fills in, so if it is picked, its favicon needs a 16 px master at 4.5 units.
+- **Dropped:** a dot-first e whose line runs into the bowl rather than the bar. A one-stroke e that enters the bowl from the left has to open at the lower left, so it reads as a mirrored e.
+
+The cursive marks are drawn upright with curves only and slanted in `round-3/build.cjs`, so each slant is an exact shear of the same drawing.
+
 ## Files in each concept folder
 
 | File | Use |
