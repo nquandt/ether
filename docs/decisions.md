@@ -404,7 +404,7 @@ So it is not enough, and not worth it as a step in between.
 
 ## Failover under 20 s (2026-12-21)
 
-Asked by the owner: after a hard kill of the leader, writes through the other node must work again in under 20 s, each time (they took 24–30 s). Measured first on two Linux nodes with an Azure Blob store; the timelines are in PR #@@PR@@.
+Asked by the owner: after a hard kill of the leader, writes through the other node must work again in under 20 s, each time (they took 24–30 s). Measured first on two Linux nodes with an Azure Blob store; the timelines are in PR #68.
 
 Where the time went (a `kill -9` of the leader, writes every 0.5 s through the follower, three runs): the follower read the lease every 5 s and took it 18 s after it first saw the last renewal, so 19–22 s after the kill; opening a space took 0.15–0.36 s (1.1 s for a space with 44 segments, fetched one after the other); and a write that was waiting at the old leader stayed there until its 10 s limit even after the lease moved, so writes worked again 28.5–29.9 s after the kill.
 
