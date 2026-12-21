@@ -515,7 +515,7 @@ Git follows the same rule as models: the sandbox gets a run token and a path on 
 - `GET info/refs?service=git-upload-pack` and `POST git-upload-pack` (fetch, clone, `ls-remote`);
 - `GET info/refs?service=git-receive-pack` and `POST git-receive-pack` (push).
 
-Every other path is a 404. The dumb HTTP protocol, other services and Git LFS are refused for now. The node sends the request to the real remote of the run's Git connection. It drops any `Authorization` header from the sandbox and adds the credential that `git_conn` and `GitCtx::auth` pick today: a GitHub app or personal token, an ADO token, or on Azure the node's managed identity for ADO (built: [ado.rs](../../crates/ether/src/ado.rs) `managed_token`). The `Git-Protocol` header passes through, so protocol v2 works for fetch.
+Every other path is a 404. The dumb HTTP protocol, other services and Git LFS are refused for now. The node sends the request to the real remote of the run's Git connection. It drops any `Authorization` header from the sandbox and adds the credential that `git_conn` and `GitCtx::auth` pick today: a GitHub app or personal token, an ADO token, or on an Entra connection the token of the sandbox's acting identity (an Agent ID agent user or the person; built: [identity.rs](../../crates/ether/src/identity.rs) `token_for_sandbox`, minted from the deployment's identity). The `Git-Protocol` header passes through, so protocol v2 works for fetch.
 
 **Policy, per run token:**
 

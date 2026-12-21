@@ -325,9 +325,13 @@ pub enum GitAuth {
     App,
     /// A personal access token.
     Pat,
-    /// Azure DevOps with the node's managed identity: an Entra token, no
-    /// stored secret.
-    Managed,
+    /// Azure DevOps with Microsoft Entra: no stored secret. Each call uses
+    /// an Entra token of the run's acting identity: an agent's Agent ID
+    /// agent user for a project run of the agent, the person (their
+    /// delegated token) for a personal run. Never the deployment's own
+    /// identity. `managed` is the old name (release 0.1.6 had none).
+    #[serde(alias = "managed")]
+    Entra,
 }
 
 /// A Git host connection. The token is a separate secret.
@@ -460,8 +464,58 @@ pub struct Agent {
     /// 409 `changed` with the current object.
     #[serde(default)]
     pub version: u64,
+    /// The agent's Microsoft Entra Agent ID (preview), set by an owner: its
+    /// project runs act as its agent user on Azure DevOps. None: such a run
+    /// stops and says to set it up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<AgentIdSetup>,
 }
 obj!(Agent, "agent", sort: created);
+
+/// An agent's Microsoft Entra Agent ID: the agent identity of the
+/// deployment's blueprint, and the agent user tied to it (one to one). No
+/// secret: the deployment's identity proves the blueprint, the blueprint the
+/// agent identity, and the agent identity the agent user.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AgentIdSetup {
+    /// The client (app) ID of the agent identity.
+    pub identity_client_id: String,
+    /// The agent user: its object ID (a GUID) or its user principal name.
+    pub user: String,
+}
+
+/// Who a sandbox acts as: bound when a run makes its sandbox, kept by the
+/// deployment (never in the sandbox), so that any node can look up the
+/// identity of sandbox S and mint its token from the deployment's identity
+/// (see [`crate::identity`]). The ID is the sandbox name.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SandboxIdentity {
+    pub id: String,
+    pub run: String,
+    pub space: String,
+    pub acts_as: ActsAs,
+    pub created: u64,
+}
+obj!(SandboxIdentity, "sandboxid", sort: created);
+
+/// A person's Microsoft account for delegated calls (Azure DevOps): the
+/// refresh token of their last Entra sign-in, sealed (AES-256-GCM with the
+/// deployment's token key, bound to the person). Kept in the deployment
+/// space under the person's ID, because every node holds that space (a
+/// member's own space may be held by no node); the API never returns this
+/// kind.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MsAccount {
+    /// The person's ID.
+    pub id: String,
+    pub person: String,
+    /// The sealed refresh token (base64 of nonce and ciphertext).
+    pub sealed: String,
+    /// The account's name, for Settings.
+    pub account: Option<String>,
+    pub updated: u64,
+}
+obj!(MsAccount, "msaccount", sort: updated);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

@@ -22,19 +22,31 @@
 //! the groups from the token again.
 //!
 //! The client credential: by default no secret at all. A federated
-//! credential on the app registration trusts the node's managed identity;
-//! the node sends its managed identity token (audience
+//! credential on the app registration trusts the deployment's identity (on
+//! Azure its user-assigned managed identity, which every node of the
+//! deployment has); a node sends that identity's token (audience
 //! `api://AzureADTokenExchange`) as the client assertion. The fallback is a
-//! client secret that the node reads from Key Vault with its managed
+//! client secret that the node reads from Key Vault with the deployment's
 //! identity.
+//!
+//! The same deployment identity is the root of the acting identities (see
+//! [`crate::identity`]): it proves the Agent ID blueprint
+//! ([`crate::agent_id`]), and it is the client assertion when a person's
+//! refresh token is redeemed for their delegated Azure DevOps token. The
+//! sign-in asks for `offline_access` for that refresh token, which Ether
+//! keeps sealed with the deployment's token key ([`TokenKeySource`]).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
+use data_encoding::BASE64;
 use ether_bucket::entra::{self as az, ManagedEndpoint};
 use ether_bucket::token::{CachedToken, Clock, Token, system_clock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::agent_id::{AgentId, DeploymentAssertion, ManagedIdentityAssertion};
 use crate::container::{Env, KeyVault, SecretStore};
 use crate::oidc::ClientAuth;
 
@@ -71,20 +83,40 @@ pub struct EntraConfig {
     /// tests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_endpoint: Option<String>,
+    /// The client ID of the deployment's Agent ID blueprint
+    /// (`ETHER_AGENT_ID_BLUEPRINT`). None: no agent acts on Azure DevOps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id_blueprint: Option<String>,
+    /// The key that seals people's refresh tokens. None: Ether keeps no
+    /// refresh token, so personal runs cannot reach Azure DevOps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_key: Option<TokenKeySource>,
 }
 
-/// How the node proves itself as the app registration.
+/// Where the deployment's token key is: 32 random bytes, base64, outside
+/// the store. It seals people's refresh tokens (AES-256-GCM).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TokenKeySource {
+    /// A Key Vault secret, read with the deployment's identity.
+    KeyVault { vault: String, secret: String },
+    /// The value itself (a local deployment or a test).
+    Value { base64: String },
+}
+
+/// How the deployment proves itself as the app registration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EntraCredential {
-    /// A federated credential on the app registration trusts the node's
-    /// managed identity: no secret anywhere.
+    /// A federated credential on the app registration trusts the
+    /// deployment's identity (its user-assigned managed identity): no secret
+    /// anywhere.
     ManagedIdentity {
         /// The client ID of a user-assigned identity. None: the system one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         identity_client_id: Option<String>,
     },
-    /// A client secret in Key Vault, read with the managed identity.
+    /// A client secret in Key Vault, read with the deployment's identity.
     KeyVaultSecret {
         /// `https://<vault>.vault.azure.net`.
         vault: String,
@@ -151,6 +183,24 @@ impl EntraConfig {
         if let Some(g) = &self.graph {
             crate::oidc::check_issuer_url(g).map_err(|e| format!("entra graph: {e}"))?;
         }
+        if let Some(b) = &self.agent_id_blueprint
+            && !(b.len() == 36 && b.chars().all(|c| c.is_ascii_hexdigit() || c == '-'))
+        {
+            return Err(format!(
+                "ETHER_AGENT_ID_BLUEPRINT is {b:?}: give the blueprint's client ID (a GUID)"
+            ));
+        }
+        match &self.token_key {
+            Some(TokenKeySource::KeyVault { vault, secret }) => {
+                crate::container::check_vault_url(vault)?;
+                crate::container::check_secret_name(secret)
+                    .map_err(|e| format!("the token key's name: {e}"))?;
+            }
+            Some(TokenKeySource::Value { base64 }) => {
+                key_of(base64)?;
+            }
+            None => {}
+        }
         Ok(())
     }
 
@@ -175,6 +225,8 @@ impl EntraConfig {
     /// | `ETHER_ENTRA_CREDENTIAL` | `managed_identity` (default) or `key_vault_secret` |
     /// | `ETHER_ENTRA_SECRET_NAME` | with `key_vault_secret`: the secret in `ETHER_KEYVAULT_URL` |
     /// | `ETHER_ENTRA_GRAPH` | default `https://graph.microsoft.com` |
+    /// | `ETHER_ENTRA_TOKEN_KEY_SECRET` | the token key: a secret in `ETHER_KEYVAULT_URL` |
+    /// | `ETHER_AGENT_ID_BLUEPRINT` | the Agent ID blueprint's client ID |
     ///
     /// The identity is `ETHER_AZURE_CLIENT_ID` (a user-assigned one). None
     /// when no `ETHER_ENTRA_*` variable is set.
@@ -184,7 +236,7 @@ impl EntraConfig {
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
         };
-        const ALL: [&str; 9] = [
+        const ALL: [&str; 10] = [
             "ETHER_ENTRA_TENANT",
             "ETHER_ENTRA_ISSUER",
             "ETHER_ENTRA_AUTHORITY",
@@ -194,6 +246,7 @@ impl EntraConfig {
             "ETHER_ENTRA_CREDENTIAL",
             "ETHER_ENTRA_SECRET_NAME",
             "ETHER_ENTRA_GRAPH",
+            "ETHER_ENTRA_TOKEN_KEY_SECRET",
         ];
         if ALL.iter().all(|k| get(k).is_none()) {
             return Ok(None);
@@ -242,6 +295,16 @@ impl EntraConfig {
             credential,
             graph: get("ETHER_ENTRA_GRAPH"),
             identity_endpoint: None,
+            agent_id_blueprint: get("ETHER_AGENT_ID_BLUEPRINT"),
+            token_key: match get("ETHER_ENTRA_TOKEN_KEY_SECRET") {
+                Some(secret) => Some(TokenKeySource::KeyVault {
+                    vault: need("ETHER_KEYVAULT_URL", "the vault of the token key")?
+                        .trim_end_matches('/')
+                        .to_string(),
+                    secret,
+                }),
+                None => None,
+            },
         };
         cfg.check()?;
         Ok(Some(cfg))
@@ -291,25 +354,40 @@ impl GraphError {
     }
 }
 
-/// Entra sign-in at run time: the settings, the node's managed identity, and
+/// Entra sign-in at run time: the settings, the deployment's identity, and
 /// a Graph token.
 pub struct Entra {
     pub cfg: EntraConfig,
     http: reqwest::Client,
     clock: Clock,
-    /// The managed identity token that is the client assertion.
-    assertion: Option<CachedToken>,
+    /// The deployment's identity as a client assertion (audience
+    /// `api://AzureADTokenExchange`): the sign-in app's federated
+    /// credential, and the Agent ID blueprint's.
+    deployment: Arc<dyn DeploymentAssertion>,
     /// The vault of the client secret.
     vault: Option<KeyVault>,
     graph_token: tokio::sync::Mutex<Option<Token>>,
+    /// The Agent ID adapter, when the deployment has a blueprint.
+    pub agent_id: Option<AgentId>,
+    /// The vault of the token key, and the key once read.
+    key_vault: Option<KeyVault>,
+    token_key: tokio::sync::OnceCell<[u8; 32]>,
+    /// People's delegated Azure DevOps tokens, by person: redeemed from the
+    /// sealed refresh token, kept until five minutes before they expire.
+    delegated: tokio::sync::Mutex<HashMap<String, Token>>,
+    token_endpoint: tokio::sync::OnceCell<String>,
 }
 
 impl Entra {
     /// The run-time state of `cfg`. `env` gives the managed identity
     /// endpoint when the config names none.
     pub fn new(cfg: EntraConfig, env: &impl Env) -> Result<Self, String> {
+        Self::with_clock(cfg, env, system_clock())
+    }
+
+    /// [`Entra::new`] with a clock (Unix seconds) for the token caches.
+    pub fn with_clock(cfg: EntraConfig, env: &impl Env, clock: Clock) -> Result<Self, String> {
         cfg.check()?;
-        let clock = system_clock();
         let http = crate::oidc::http();
         let endpoint = match &cfg.identity_endpoint {
             Some(u) => ManagedEndpoint::Imds(u.clone()),
@@ -322,41 +400,50 @@ impl Entra {
             resource: Some(resource.into()),
             clock: clock.clone(),
         };
-        let (assertion, vault) = match &cfg.credential {
-            EntraCredential::ManagedIdentity { .. } => (
-                Some(CachedToken::new(managed(az::AZURE_AUDIENCE), clock.clone())),
-                None,
-            ),
-            EntraCredential::KeyVaultSecret { vault, .. } => (
-                None,
-                Some(KeyVault::new(
-                    vault,
-                    managed(az::KEY_VAULT_RESOURCE),
-                    clock.clone(),
-                )),
-            ),
+        let deployment: Arc<dyn DeploymentAssertion> = Arc::new(ManagedIdentityAssertion(
+            CachedToken::new(managed(az::AZURE_AUDIENCE), clock.clone()),
+        ));
+        let vault = match &cfg.credential {
+            EntraCredential::ManagedIdentity { .. } => None,
+            EntraCredential::KeyVaultSecret { vault, .. } => Some(KeyVault::new(
+                vault,
+                managed(az::KEY_VAULT_RESOURCE),
+                clock.clone(),
+            )),
         };
+        let key_vault = match &cfg.token_key {
+            Some(TokenKeySource::KeyVault { vault, .. }) => Some(KeyVault::new(
+                vault,
+                managed(az::KEY_VAULT_RESOURCE),
+                clock.clone(),
+            )),
+            _ => None,
+        };
+        let agent_id = cfg
+            .agent_id_blueprint
+            .as_deref()
+            .map(|b| AgentId::new(b, &cfg.issuer, deployment.clone(), clock.clone()));
         Ok(Entra {
             cfg,
             http,
             clock,
-            assertion,
+            deployment,
             vault,
             graph_token: tokio::sync::Mutex::new(None),
+            agent_id,
+            key_vault,
+            token_key: tokio::sync::OnceCell::new(),
+            delegated: tokio::sync::Mutex::new(HashMap::new()),
+            token_endpoint: tokio::sync::OnceCell::new(),
         })
     }
 
     /// The client credential for the token endpoint.
     pub async fn client_auth(&self) -> Result<ClientAuth, String> {
-        if let Some(a) = &self.assertion {
-            return a.get().await.map(ClientAuth::Assertion).map_err(|e| {
-                format!("the node has no managed identity token for its federated credential: {e}")
-            });
-        }
         let (Some(vault), EntraCredential::KeyVaultSecret { secret, .. }) =
             (&self.vault, &self.cfg.credential)
         else {
-            return Err("the Entra credential is not set up".into());
+            return self.deployment.assertion().await.map(ClientAuth::Assertion);
         };
         match vault.secret(secret).await {
             Ok(Some(s)) => Ok(ClientAuth::Secret(s)),
@@ -365,6 +452,111 @@ impl Entra {
             )),
             Err(e) => Err(format!("the client secret could not be read: {e}")),
         }
+    }
+
+    // ---- People's refresh tokens ----
+
+    /// The deployment's token key.
+    async fn key(&self) -> Result<&[u8; 32], String> {
+        self.token_key
+            .get_or_try_init(|| async {
+                match &self.cfg.token_key {
+                    None => Err(NO_TOKEN_KEY.to_string()),
+                    Some(TokenKeySource::Value { base64 }) => key_of(base64),
+                    Some(TokenKeySource::KeyVault { secret, .. }) => {
+                        let vault = self.key_vault.as_ref().ok_or(NO_TOKEN_KEY)?;
+                        match vault.secret(secret).await {
+                            Ok(Some(v)) => key_of(&v),
+                            Ok(None) => Err(format!(
+                                "the token key {secret} is not in the Key Vault: deploy/azure/entra-setup.sh makes it"
+                            )),
+                            Err(e) => Err(format!("the token key could not be read: {e}")),
+                        }
+                    }
+                }
+            })
+            .await
+    }
+
+    /// Whether this deployment keeps people's refresh tokens.
+    pub fn keeps_refresh_tokens(&self) -> bool {
+        self.cfg.token_key.is_some()
+    }
+
+    /// Seals a refresh token of `person`.
+    pub async fn seal(&self, person: &str, token: &str) -> Result<String, String> {
+        seal(self.key().await?, person, token)
+    }
+
+    /// Opens a refresh token of `person`.
+    pub async fn open(&self, person: &str, sealed: &str) -> Result<String, String> {
+        open(self.key().await?, person, sealed)
+    }
+
+    /// The person's delegated token for `scope` from their refresh token,
+    /// with the sign-in app's credential, at `token_endpoint`: the token,
+    /// and the new refresh token if Entra rotated it.
+    pub async fn redeem(
+        &self,
+        token_endpoint: &str,
+        refresh_token: &str,
+        scope: &str,
+    ) -> Result<(Token, Option<String>), String> {
+        let now = (self.clock)();
+        let auth = self.client_auth().await?;
+        let scope = format!("{scope} offline_access");
+        let mut form = vec![
+            ("grant_type", "refresh_token"),
+            ("client_id", self.cfg.client_id.as_str()),
+            ("refresh_token", refresh_token),
+            ("scope", scope.as_str()),
+        ];
+        auth.add_to_form(&mut form);
+        let r = self
+            .http
+            .post(token_endpoint)
+            .header("accept", "application/json")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(crate::oidc::form_body(&form))
+            .send()
+            .await
+            .map_err(|e| format!("Entra did not answer: {}", e.without_url()))?;
+        let status = r.status();
+        let body = r.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!(
+                "Entra did not renew your Microsoft account's token ({}): sign in again to connect it",
+                az::error_words(&body)
+            ));
+        }
+        let t = az::parse_token(&body, now).map_err(|e| format!("Entra's token answer: {e}"))?;
+        let rotated = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|v| v["refresh_token"].as_str().map(str::to_string))
+            .filter(|r| !r.is_empty());
+        Ok((t, rotated))
+    }
+
+    /// People's delegated tokens, by person (see [`crate::identity`]).
+    pub(crate) fn delegated(&self) -> &tokio::sync::Mutex<HashMap<String, Token>> {
+        &self.delegated
+    }
+
+    /// The tenant's token endpoint, from its discovery document (read once).
+    pub async fn token_endpoint(&self) -> Result<String, String> {
+        self.token_endpoint
+            .get_or_try_init(|| async {
+                crate::oidc::discover(&self.http, &self.cfg.issuer)
+                    .await
+                    .map(|d| d.token_endpoint)
+            })
+            .await
+            .cloned()
+    }
+
+    /// Now, in Unix seconds, on the token clock.
+    pub(crate) fn now_s(&self) -> u64 {
+        (self.clock)()
     }
 
     /// An app-only token for Graph, from `token_endpoint` (the tenant's).
@@ -458,6 +650,53 @@ impl Entra {
             .filter_map(|g| g.as_str().map(str::to_string))
             .collect())
     }
+}
+
+/// Why a person's refresh token cannot be kept.
+pub const NO_TOKEN_KEY: &str = "this deployment keeps no Microsoft account tokens: an admin sets ETHER_ENTRA_TOKEN_KEY_SECRET (deploy/azure/entra-setup.sh makes the key in the Key Vault)";
+
+/// The 32-byte key of a base64 value.
+fn key_of(base64: &str) -> Result<[u8; 32], String> {
+    let b = BASE64
+        .decode(base64.trim().as_bytes())
+        .map_err(|_| "the token key is not base64".to_string())?;
+    b.try_into()
+        .map_err(|_| "the token key must be 32 bytes (base64 of 32 random bytes)".to_string())
+}
+
+/// AES-256-GCM with a random nonce; the additional data binds the sealed
+/// token to its person, so it cannot be moved to another. Base64 of nonce
+/// and ciphertext.
+fn seal(key: &[u8; 32], person: &str, token: &str) -> Result<String, String> {
+    let k = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).map_err(|_| "the token key")?);
+    let mut nonce = [0u8; NONCE_LEN];
+    getrandom::fill(&mut nonce).map_err(|_| "no random source")?;
+    let mut data = token.as_bytes().to_vec();
+    k.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce),
+        Aad::from(person.as_bytes()),
+        &mut data,
+    )
+    .map_err(|_| "the token could not be sealed")?;
+    let mut out = nonce.to_vec();
+    out.extend(data);
+    Ok(BASE64.encode(&out))
+}
+
+fn open(key: &[u8; 32], person: &str, sealed: &str) -> Result<String, String> {
+    let bad = "the kept Microsoft account token does not open (the token key changed?): sign in again to connect it";
+    let b = BASE64.decode(sealed.as_bytes()).map_err(|_| bad)?;
+    if b.len() < NONCE_LEN {
+        return Err(bad.into());
+    }
+    let (n, c) = b.split_at(NONCE_LEN);
+    let k = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).map_err(|_| bad)?);
+    let nonce = Nonce::try_assume_unique_for_key(n).map_err(|_| bad)?;
+    let mut data = c.to_vec();
+    let plain = k
+        .open_in_place(nonce, Aad::from(person.as_bytes()), &mut data)
+        .map_err(|_| bad)?;
+    String::from_utf8(plain.to_vec()).map_err(|_| bad.into())
 }
 
 /// The deployment's Entra sign-in, if the config sets one.
@@ -570,6 +809,61 @@ mod tests {
     }
 
     #[test]
+    fn a_sealed_token_opens_only_for_its_person_and_key() {
+        let key = [7u8; 32];
+        let s = seal(&key, "p-ana", "rt-secret-value").unwrap();
+        assert!(!s.contains("rt-secret-value"));
+        assert_ne!(
+            s,
+            seal(&key, "p-ana", "rt-secret-value").unwrap(),
+            "a fresh nonce"
+        );
+        assert_eq!(open(&key, "p-ana", &s).unwrap(), "rt-secret-value");
+        assert!(open(&key, "p-ben", &s).is_err(), "bound to the person");
+        assert!(open(&[8u8; 32], "p-ana", &s).is_err(), "another key");
+        assert!(key_of(&BASE64.encode(&[1u8; 16])).is_err());
+        assert_eq!(key_of(&BASE64.encode(&key)).unwrap(), key);
+    }
+
+    #[test]
+    fn the_blueprint_and_token_key_come_from_the_environment() {
+        let c = EntraConfig::from_env(&env_of(&[
+            ("ETHER_ENTRA_TENANT", "tenant-1"),
+            ("ETHER_ENTRA_CLIENT_ID", "client-1"),
+            ("ETHER_ENTRA_ADMIN_GROUP", ADMIN),
+            ("ETHER_ENTRA_USERS_GROUP", USERS),
+            (
+                "ETHER_AGENT_ID_BLUEPRINT",
+                "00000000-0000-0000-0000-0000000000bb",
+            ),
+            ("ETHER_ENTRA_TOKEN_KEY_SECRET", "ether-token-key"),
+            ("ETHER_KEYVAULT_URL", "https://vault.example.test/"),
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            c.agent_id_blueprint.as_deref(),
+            Some("00000000-0000-0000-0000-0000000000bb")
+        );
+        assert_eq!(
+            c.token_key,
+            Some(TokenKeySource::KeyVault {
+                vault: "https://vault.example.test".into(),
+                secret: "ether-token-key".into(),
+            })
+        );
+        let e = EntraConfig::from_env(&env_of(&[
+            ("ETHER_ENTRA_TENANT", "tenant-1"),
+            ("ETHER_ENTRA_CLIENT_ID", "client-1"),
+            ("ETHER_ENTRA_ADMIN_GROUP", ADMIN),
+            ("ETHER_ENTRA_USERS_GROUP", USERS),
+            ("ETHER_AGENT_ID_BLUEPRINT", "my-blueprint"),
+        ]))
+        .unwrap_err();
+        assert!(e.contains("ETHER_AGENT_ID_BLUEPRINT"), "{e}");
+    }
+
+    #[test]
     fn the_admin_group_wins() {
         let c = EntraConfig {
             issuer: "https://id.example.test".into(),
@@ -581,6 +875,8 @@ mod tests {
             },
             graph: None,
             identity_endpoint: None,
+            agent_id_blueprint: None,
+            token_key: None,
         };
         let g = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(role_of(&c, &g(&[USERS, ADMIN])), Some(Role::Owner));

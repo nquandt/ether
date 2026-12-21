@@ -496,9 +496,22 @@ Decided by the owner, for a deployment run by a company (the Azure template).
 - **Owners are the members of an Entra admin group**, set at deploy time. **Members are the members of an Entra users group**: they join at their first sign-in, with no invite. Anyone in neither group is refused.
 - **The groups are checked again at each sign-in and at each session renewal**, so a removal from a group takes effect (a renewal is at most a day apart).
 - **Claim codes stay for personal installs only.** With Entra set, `ether node claim`, the claim page and invites refuse with the reason.
-- **No secret by default.** The node proves itself as the app registration with its managed identity (a federated credential on the app registration); a client secret in Key Vault is the fallback.
+- **No secret by default.** The node proves itself as the app registration with the deployment's identity (on Azure the deployment's managed identity, a federated credential on the app registration); a client secret in Key Vault is the fallback.
 - **The template makes no Entra objects.** A script with names as arguments makes the app registration, its redirect URI, the groups claim and the federated credential, and prints the IDs for the template.
 - **Groups that do not fit in the token** (more than 200, or none of those the app sends) are read from Microsoft Graph with the app's own token (`GroupMember.Read.All`, `User.ReadBasic.All`, admin consent). Without that grant such a sign-in is refused with the reason, and a session ends at its renewal (the person signs in again).
+
+## Agent ID for Azure DevOps (2026-12-21)
+
+Decided by the owner. It replaces the node's managed identity as the Azure DevOps identity (PR #97).
+
+- **Who acts is decided by the run.** A project run acts as its team agent's Microsoft Entra Agent ID agent user (preview): one blueprint per deployment, one agent identity per team agent, one agent user tied to each identity. The Azure DevOps seat, the PR author and the audit belong to the agent user. A personal run acts as the person, with a delegated Azure DevOps token from their own Microsoft account.
+- **The credential root is the deployment, not a node.** The deployment's workload identity (on Azure the shared user-assigned managed identity that every node has; later Ether's own OIDC issuer) is the federated credential of the blueprint and of the sign-in app. It sits behind a "deployment assertion" seam. Any node that serves the run can mint the token. It is never an Azure DevOps identity.
+- **The sandbox is the point of identity.** When a run creates its sandbox, the acting identity is bound to that sandbox in the deployment's records (and on a remote sandbox's labels), never in the sandbox env. `token_for_sandbox(sandbox)` finds the identity and its token, kept until 5 minutes before expiry.
+- **Tokens never enter the sandbox.** The sandbox has only the run token. The Entra token is added on the Git route (and later on an egress layer), because an Azure DevOps token cannot be narrowed to one repository or branch and the route enforces that.
+- **No fallback.** A missing Agent ID, consent or refresh token stops the run with a clear message: the owner is told to set up the agent; a person is told to connect their Microsoft account.
+- **The person's refresh token** is sealed with the deployment's token key (Key Vault), bound to the person, and kept in the deployment space (every node holds it). Without the key no refresh tokens are kept, and personal runs on Azure DevOps ask the person to connect.
+- **Planned, not built:** an egress layer that strips `Authorization` to identity hosts (dev.azure.com and the like) and adds the sandbox identity's fresh token through the same `token_for_sandbox`, with TLS terminated only for those hosts.
+- **Unchanged:** GitHub (tokens and the GitHub App), and tokens (PATs) for personal installs.
 
 ## Outbox, markers and version checks (2026-12-21)
 

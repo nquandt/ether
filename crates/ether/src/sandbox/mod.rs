@@ -59,6 +59,10 @@ pub const LABEL_EPOCH: &str = "ether.epoch";
 pub const LABEL_NODE: &str = "ether.node";
 /// The backend: `microsandbox`, `docker`, `host` or `aca`.
 pub const LABEL_KIND: &str = "ether.kind";
+/// Who the sandbox acts as: `agent:<id>` or `person:<id>` (see
+/// [`crate::identity`]). The deployment's record of the binding is the
+/// source of truth; the label shows it on the sandbox itself.
+pub const LABEL_IDENTITY: &str = "ether.identity";
 
 /// The longest sandbox name, on every group: a DNS label (63 bytes), which
 /// fits Docker, microsandbox (128) and the cloud platforms.

@@ -45,7 +45,7 @@ use tokio::sync::mpsc;
 use crate::app::App;
 pub use crate::config::GitLimits;
 use crate::gateway::Record;
-use crate::types::{ActsAs, GitCall, GitHost};
+use crate::types::{GitCall, GitHost};
 
 /// The most bytes of a push read before its ref-update commands end.
 pub const MAX_COMMANDS: usize = 64 * 1024;
@@ -80,12 +80,14 @@ pub struct GitRoute {
 pub enum GitCred {
     /// A fixed `Authorization` header value (tests, tools).
     Header(String),
-    /// The Git connection that the run acts with, looked up at each call, so
-    /// a GitHub App installation token is renewed and a removed connection
-    /// ends the route.
+    /// The identity that the run's sandbox acts as, and its Git connection,
+    /// looked up at each call ([`crate::identity::token_for_sandbox`]), so a
+    /// token is renewed (an Entra token five minutes before it expires), a
+    /// removed connection ends the route, and any node of the deployment
+    /// can serve the call.
     Conn {
         host: GitHost,
-        acts_as: ActsAs,
+        sandbox: String,
         repo: String,
     },
 }
@@ -736,10 +738,10 @@ async fn credential(app: &App, st: &GitState) -> Result<String, String> {
         GitCred::Header(h) => Ok(h.clone()),
         GitCred::Conn {
             host,
-            acts_as,
+            sandbox,
             repo,
         } => {
-            let (_, token, h) = crate::runner::git_conn(app, *host, acts_as, Some(repo))
+            let (_, token, h) = crate::identity::token_for_sandbox(app, sandbox, *host, Some(repo))
                 .await
                 .map_err(|e| e.to_string())?;
             let (_, header) = match &h {
@@ -765,13 +767,14 @@ async fn guard(app: &App, st: &GitState) -> Result<Guard, String> {
                     None,
                     GitCred::Conn {
                         host,
-                        acts_as,
+                        sandbox,
                         repo,
                     },
                 ) => {
-                    let (_, _, h) = crate::runner::git_conn(app, *host, acts_as, Some(repo))
-                        .await
-                        .map_err(|e| e.to_string())?;
+                    let (_, _, h) =
+                        crate::identity::token_for_sandbox(app, sandbox, *host, Some(repo))
+                            .await
+                            .map_err(|e| e.to_string())?;
                     match h {
                         crate::runner::Host::Github(gh) => Guard {
                             default_branch: gh

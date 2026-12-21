@@ -1,11 +1,11 @@
 import { useId, useState, type ReactNode } from 'react';
-import type { Backend, Device, GitConn, Mode } from '../api/client';
+import type { Backend, Device, GitConn, MeInfo, Mode } from '../api/client';
 import { api, call } from '../api/client';
 import { useAct, useAgents, useBackends, useDevices, useGit, useNodes, useOidc, usePairings, usePeople, useStorage, useVersion } from '../api/hooks';
 import { agoWords, capital, initials, useIsPhone } from '../lib/format';
 import { deviceRow } from '../lib/pairing';
 import { text } from '../lib/changed';
-import { backendRow, gitAuthLabel, joined, removeModelEffect, spaceNodeRows } from '../lib/settings';
+import { backendRow, entraActsAs, gitAuthLabel, joined, microsoftLine, removeModelEffect, spaceNodeRows } from '../lib/settings';
 import {
   credentialLine,
   emptyForm,
@@ -153,6 +153,8 @@ function YouSection() {
           </div>
         ))}
 
+      {me.microsoft && <MicrosoftPart m={me.microsoft} />}
+
       <Part title="My model logins">
         <QueryState q={backends} what="your logins" />
         {copilot.panel}
@@ -197,6 +199,43 @@ function YouSection() {
       <DevicesPart />
       <SpaceNodesPart />
     </Section>
+  );
+}
+
+/**
+ * Your Microsoft account: connected (your own threads act as you on Azure
+ * DevOps), or how to connect it (sign in again with Microsoft).
+ */
+function MicrosoftPart({ m }: { m: NonNullable<MeInfo['microsoft']> }) {
+  const confirm = useConfirm<'forget'>();
+  const forget = useAct(() => call(api.DELETE('/me/microsoft')));
+  return (
+    <Part title="My Microsoft account">
+      <p className="s-note">{microsoftLine(m)}</p>
+      {m.keeps_accounts && (
+        <div className="acts">
+          {m.connected ? (
+            <button type="button" className="f-btn" disabled={forget.blocked} onClick={() => confirm.ask('forget')}>
+              Disconnect
+            </button>
+          ) : (
+            <a className="f-btn" href={oidcStart()}>
+              Sign in again with Microsoft
+            </a>
+          )}
+        </div>
+      )}
+      <Confirm
+        open={confirm.is('forget')}
+        title="Disconnect your Microsoft account?"
+        effect="Ether forgets your Microsoft sign-in. Your own threads on Azure DevOps stop until you sign in again with Microsoft."
+        action="Disconnect"
+        busy={forget.blocked}
+        onConfirm={() => forget.mutate(undefined, { onSettled: confirm.close })}
+        onCancel={confirm.close}
+      />
+      <ErrorLine error={forget.error} />
+    </Part>
   );
 }
 
@@ -516,7 +555,7 @@ function LoginRow({ b, onSignInAgain, signInBlocked }: { b: Backend; onSignInAga
 function gitDetail(g: GitConn, me: string): { title: string; detail: string } {
   const parts = [g.host === 'github' ? 'GitHub' : 'Azure DevOps'];
   if (g.org) parts.push(g.org);
-  parts.push(gitAuthLabel(g.auth));
+  parts.push(g.auth === 'entra' ? entraActsAs() : gitAuthLabel(g.auth));
   if (g.person) parts.push(g.person === me ? 'Personal · you' : 'Personal');
   return { title: g.login, detail: parts.join(' · ') };
 }
@@ -800,7 +839,7 @@ function SignInSection() {
 function EntraSection() {
   const info = useOidc().data;
   if (!info) return null;
-  const how = info.credential === 'key_vault_secret' ? 'a client secret in Key Vault' : 'a federated credential for the node\'s managed identity (no secret)';
+  const how = info.credential === 'key_vault_secret' ? 'a client secret in Key Vault' : 'a federated credential for the deployment\'s identity (no secret)';
   return (
     <Section title="How people sign in">
       <div className="list-row" style={{ margin: 0, width: '100%' }}>

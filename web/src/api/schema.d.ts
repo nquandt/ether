@@ -482,6 +482,27 @@ export interface paths {
         patch: operations["name_device"];
         trace?: never;
     };
+    "/me/microsoft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Disconnects the person's Microsoft account: Ether forgets its token, and
+         *     their personal runs no longer reach Azure DevOps until they sign in
+         *     again.
+         */
+        delete: operations["forget_microsoft"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/me/space-nodes/{node}": {
         parameters: {
             query?: never;
@@ -1228,6 +1249,7 @@ export interface components {
             kind: "agent";
         };
         Agent: {
+            agent_id?: components["schemas"]["AgentIdSetup"] | null;
             backend: string;
             /** Format: int64 */
             budget_cents: number;
@@ -1257,7 +1279,20 @@ export interface components {
             /** @description The month in which the 80% warning went to the Inbox. */
             warned?: string | null;
         };
+        /**
+         * @description An agent's Microsoft Entra Agent ID: the agent identity of the
+         *     deployment's blueprint, and the agent user tied to it (one to one). No
+         *     secret: the deployment's identity proves the blueprint, the blueprint the
+         *     agent identity, and the agent identity the agent user.
+         */
+        AgentIdSetup: {
+            /** @description The client (app) ID of the agent identity. */
+            identity_client_id: string;
+            /** @description The agent user: its object ID (a GUID) or its user principal name. */
+            user: string;
+        };
         AgentPatch: {
+            agent_id?: components["schemas"]["AgentIdSetup"] | null;
             backend?: string | null;
             /** Format: int64 */
             budget_cents?: number | null;
@@ -1625,7 +1660,7 @@ export interface components {
             git_count: number;
         };
         /** @enum {string} */
-        GitAuth: "app" | "pat" | "managed";
+        GitAuth: "app" | "pat" | "entra";
         /**
          * @description The audit record of one call on the Git route (see
          *     [`crate::git_route`]). Never a header or a body: the service, the ref
@@ -1822,6 +1857,7 @@ export interface components {
         };
         MeInfo: {
             deployment: components["schemas"]["Deployment"];
+            microsoft?: components["schemas"]["MicrosoftInfo"] | null;
             /** @description The person can sign in with the deployment's OIDC provider. */
             oidc_linked: boolean;
             person: components["schemas"]["Person"];
@@ -1859,6 +1895,26 @@ export interface components {
             from?: string | null;
             id: string;
             thread: string;
+        };
+        /** @description The Microsoft Entra state of a person and of the deployment. */
+        MicrosoftInfo: {
+            /** @description The connected account's name. */
+            account?: string | null;
+            /**
+             * @description The deployment has an Agent ID blueprint: an owner can give agents
+             *     an Agent ID.
+             */
+            agent_id: boolean;
+            /**
+             * @description The person's Microsoft account is connected: Ether can act as them
+             *     on Azure DevOps. False: sign in again with Microsoft to connect it.
+             */
+            connected: boolean;
+            /**
+             * @description The deployment keeps people's Microsoft account tokens (it has a
+             *     token key). False: personal runs cannot reach Azure DevOps.
+             */
+            keeps_accounts: boolean;
         };
         /** @description What a schedule does when Ether was paused at one or more of its times. */
         MissedRun: {
@@ -1946,8 +2002,8 @@ export interface components {
              */
             installation_id?: number | null;
             /**
-             * @description For Azure DevOps: the organization URL. With `managed`, the node's
-             *     `ETHER_ADO_ORG` when not given.
+             * @description For Azure DevOps: the organization URL. With `entra`, the
+             *     deployment's `ETHER_ADO_ORG` when not given.
              */
             org?: string | null;
             /** @description A personal connection of the signed-in person; else a shared one. */
@@ -3675,6 +3731,24 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ApiError"];
                 };
+            };
+        };
+    };
+    forget_microsoft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Forgotten */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

@@ -76,14 +76,14 @@ export function looksLikeCode(code: string): boolean {
   return /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code);
 }
 
-export type GitAuth = 'app' | 'pat' | 'managed';
+export type GitAuth = 'app' | 'pat' | 'entra';
 export type GitHostName = 'github' | 'azure_devops';
 
 /**
  * The way the Git form opens on. On GitHub the GitHub App is the main path
  * (row 9, FirstRunSetup); on Azure DevOps a token, which works on every
- * install (the node's managed identity only on Azure). Only an owner can
- * connect an app or the managed identity, so anyone else gets a token.
+ * install (Microsoft Entra only with Entra sign-in). Only an owner can
+ * connect an app or Microsoft Entra, so anyone else gets a token.
  */
 export function defaultGitAuth(owner: boolean, host: GitHostName = 'github'): GitAuth {
   return owner && host === 'github' ? 'app' : 'pat';
@@ -98,13 +98,28 @@ export function gitAuthOptions(host: GitHostName): { value: GitAuth; label: stri
       ]
     : [
         { value: 'pat', label: gitAuthLabel('pat') },
-        { value: 'managed', label: gitAuthLabel('managed') },
+        { value: 'entra', label: gitAuthLabel('entra') },
       ];
 }
 
 /** How a Git connection signs in, in words. */
 export function gitAuthLabel(auth: GitAuth): string {
-  return auth === 'app' ? 'GitHub App' : auth === 'managed' ? 'Managed identity' : 'Token';
+  return auth === 'app' ? 'GitHub App' : auth === 'entra' ? 'Microsoft Entra' : 'Token';
+}
+
+/**
+ * Who acts on a Microsoft Entra connection: a project run as its agent's
+ * Agent ID agent user, a personal run as the person.
+ */
+export function entraActsAs(): string {
+  return 'Projects: Agent ID · Personal: your Microsoft account';
+}
+
+/** The Microsoft account line of "You": connected, or how to connect. */
+export function microsoftLine(m: { keeps_accounts: boolean; connected: boolean; account?: string | null }): string {
+  if (!m.keeps_accounts) return 'This Ether keeps no Microsoft sign-in, so your own threads cannot act as you on Azure DevOps.';
+  if (m.connected) return `Connected${m.account ? ` as ${m.account}` : ''}: your own threads act as you on Azure DevOps.`;
+  return 'Not connected: sign in again with Microsoft so that your own threads can act as you on Azure DevOps.';
 }
 
 /** A node row of "Nodes that hold my personal space". */

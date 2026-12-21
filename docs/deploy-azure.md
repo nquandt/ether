@@ -200,7 +200,7 @@ For an enterprise deployment (owner decision 2026-12-21, [decisions.md](decision
      --identity-principal-id <nodeIdentityPrincipalId> [--groups-claim SecurityGroup] [--grant-graph]
    ```
 
-   It makes (or finds) the two security groups, the app registration (single tenant, a Web redirect URI, the groups claim `SecurityGroup` or `ApplicationGroup` in the ID token, the optional `email` claim), its service principal, and a **federated credential** on the app registration that trusts the node's managed identity: issuer `https://login.microsoftonline.com/<tenant>/v2.0`, subject the identity's principal ID, audience `api://AzureADTokenExchange`. With `ApplicationGroup` it assigns both groups to the app (then the token lists only those two).
+   It makes (or finds) the two security groups, the app registration (single tenant, a Web redirect URI, the groups claim `SecurityGroup` or `ApplicationGroup` in the ID token, the optional `email` claim), its service principal, and a **federated credential** on the app registration that trusts the deployment's identity (the managed identity every node has): issuer `https://login.microsoftonline.com/<tenant>/v2.0`, subject the identity's principal ID, audience `api://AzureADTokenExchange`. With `ApplicationGroup` it assigns both groups to the app (then the token lists only those two).
 3. Set the parameters it prints and deploy again:
 
    | Parameter | Value |
@@ -262,8 +262,9 @@ The template builds none of the proxies.
   | `ETHER_ENTRA_CREDENTIAL` | `managed_identity` (the federated credential with `ETHER_AZURE_CLIENT_ID`'s identity); or `key_vault_secret`, with `ETHER_ENTRA_SECRET_NAME` in `ETHER_KEYVAULT_URL` |
   | `ETHER_ENTRA_GRAPH` | `https://graph.microsoft.com` (a national cloud sets its own) |
   | `ETHER_ACA_NODE_URL` | none: the node's sandbox listener as a sandbox reaches it, `http://<address>:<port>` (an IPv4 address: the egress rule to it is a TCP rule). Runs on the group need it |
-  | `ETHER_ADO_ORG` | none: the Azure DevOps organization URL for a managed identity connection when the form leaves it empty; the template sets `adoOrgUrl` |
-  | `ETHER_ADO_CLIENT_ID` | `ETHER_AZURE_CLIENT_ID`, else `ETHER_ACA_CLIENT_ID`, else the system identity: the managed identity that signs in to Azure DevOps; the template sets the node identity with `adoOrgUrl` |
+  | `ETHER_ADO_ORG` | none: the Azure DevOps organization URL for a Microsoft Entra connection when the form leaves it empty; the template sets `adoOrgUrl` |
+  | `ETHER_AGENT_ID_BLUEPRINT` | none: no team agent acts on Azure DevOps. The Agent ID blueprint's client ID; the template sets `agentIdBlueprint` |
+  | `ETHER_ENTRA_TOKEN_KEY_SECRET` | none: no Microsoft account tokens are kept. The token key's secret name in `ETHER_KEYVAULT_URL`; the template sets `entraTokenKeySecretName` |
 
   With `deploySandboxGroup=true` the template sets the four `ETHER_ACA_*` variables (group ID, endpoint, the node identity's client ID, VNet connection); without it, none. With an internal environment, the sandbox listener and `sandboxImage` as well, it also sets `ETHER_ACA_IMAGE`, `ETHER_ACA_NODE_URL` (the environment's internal load balancer address and port 4748) and `ETHER_SLOTS`. A node with a group but without the image, the address or the VNet connection starts with 0 slots and says which setting is missing. A container signs in to the group with its managed identity only. Another `ETHER_ACA_*` variable without `ETHER_ACA_GROUP`, or a group with neither a region nor an endpoint, stops the start with the reason.
 
@@ -327,20 +328,44 @@ Set `internalEnvironment=true`, `sandboxListener=true`, `deploySandboxGroup=true
 
 Sources (read on 2026-12-21): the [sandbox quickstart with Bicep](https://sandboxes.azure.com/docs/sandboxes/quickstart/setup-bicep), [Container Apps sandboxes overview](https://learn.microsoft.com/en-us/azure/container-apps/sandboxes-overview).
 
-## Azure DevOps with the node's identity
+## Azure DevOps with Microsoft Entra (Agent ID)
 
-Agents can work on Azure DevOps repositories with the node's user-assigned identity: no PAT, nothing stored. The node asks the identity endpoint for a token for Azure DevOps, renews it 5 minutes before it expires, and adds it as a bearer token to Azure DevOps REST calls and to Git through the Git route. The sandbox never gets it. Agents push and open PRs as the identity. GitHub can be connected next to it.
+On Azure DevOps nobody stores a PAT. Who acts depends on the run:
 
-1. Deploy with `adoOrgUrl=https://dev.azure.com/<org>` (the template then sets `ETHER_ADO_ORG` and `ETHER_ADO_CLIENT_ID`). The output `nodeIdentityPrincipalId` is the identity's object ID.
-2. As an Azure DevOps organization admin, signed in with `az login` in the organization's tenant, give the identity access ([deploy/azure/ado-grant.sh](../deploy/azure/ado-grant.sh)):
+- **A project run acts as its team agent's agent user** (Microsoft Entra Agent ID, preview). The deployment has one agent identity blueprint; each team agent has one agent identity and one agent user tied to it. The Azure DevOps seat, the pushes, the PR author and the Azure DevOps audit are the agent user's.
+- **A personal run acts as the person**, with a delegated Azure DevOps token from their own Microsoft account (the refresh token of their Ether sign-in, sealed with the deployment's token key and kept in the deployment space).
+- **The deployment's identity** (the shared user-assigned managed identity that every node has) is only the federated credential of the blueprint and of the sign-in app. It is never added to Azure DevOps.
+
+There is no fallback: a team agent with no Agent ID stops its run with "set up the agent"; a person with no Microsoft account token is asked to connect it. The token is added on the Git route and to Azure DevOps REST calls, never in the sandbox: an Azure DevOps token cannot be narrowed to one repository or branch, and the route enforces that. It is kept until 5 minutes before it expires. GitHub can be connected next to it.
+
+1. Sign-in with Entra ([above](#sign-in-with-microsoft-entra-id)), with two more options on `entra-setup.sh`:
 
    ```bash
-   deploy/azure/ado-grant.sh https://dev.azure.com/<org> "<project>" <nodeIdentityPrincipalId> <repo> [<repo> ...]
+   deploy/azure/entra-setup.sh ... --grant-ado --ado-admin-consent --token-key-vault <vault name>
    ```
 
-   It adds the identity to the organization as a service principal with **Basic** access (Stakeholder has no Code; Basic is a paid seat) and to the project's **Readers** group (the project, its builds and branch policies, so Ether reads build validation as checks), then on each repository allows **Contribute**, **Create branch** and **Contribute to pull requests**. Running it again changes nothing that is in place. To do it by hand: Organization settings, Users, Add, the identity's name, Basic; then on each repository, Security, add the identity with those three permissions.
-3. In Ether, as an owner: Settings, Git, Azure DevOps, **Managed identity** (the organization URL is optional when `ETHER_ADO_ORG` is set). Ether checks the sign-in at once; Settings shows the connection as "Managed identity".
-4. New project: pick an Azure DevOps repository.
+   `--grant-ado` adds the delegated Azure DevOps permission `user_impersonation` to the sign-in app (people's sign-in then asks for it and for `offline_access`); `--ado-admin-consent` consents for the tenant. `--token-key-vault` makes the token key (a random 32-byte secret, `ether-entra-token-key` unless `--token-key-name` says otherwise) in the vault if it is not there; it is never printed. Deploy with `entraTokenKeySecretName` set to its name (`ETHER_ENTRA_TOKEN_KEY_SECRET`). Without it the deployment keeps no Microsoft account tokens and personal runs on Azure DevOps refuse.
+2. Make the Agent ID objects ([deploy/azure/agent-id-setup.sh](../deploy/azure/agent-id-setup.sh)), as an Agent ID Administrator who may also consent for the tenant:
+
+   ```bash
+   deploy/azure/agent-id-setup.sh --blueprint-name "<name>" \
+     --identity-principal-id <nodeIdentityPrincipalId> --user-domain <verified domain> \
+     [--sponsor <user object ID>] <agent name> [<agent name> ...]
+   ```
+
+   It makes or finds the blueprint, its federated credential on the deployment's identity, its principal and its Graph permission `AgentIdUser.ReadWrite.IdentityParentedBy`; then per agent the agent identity, its agent user (`<agent name>@<domain>`) and the Azure DevOps `user_impersonation` grant for that agent user only. It prints MADE or FOUND for each object, and the values for Ether. It can run again. It uses a blueprint client secret that ends in one hour and removes it when it ends. If the Azure CLI's Graph token lacks the Agent ID permissions, set `GRAPH_TOKEN` to a token of a management app that has them.
+3. Deploy with `adoOrgUrl=https://dev.azure.com/<org>` and `agentIdBlueprint=<the blueprint's client ID>` (`ETHER_ADO_ORG`, `ETHER_AGENT_ID_BLUEPRINT`).
+4. As an Azure DevOps organization admin, signed in with `az login` in the organization's tenant, give the agent users access ([deploy/azure/ado-grant.sh](../deploy/azure/ado-grant.sh)):
+
+   ```bash
+   deploy/azure/ado-grant.sh https://dev.azure.com/<org> "<project>" <agent user IDs, comma separated> <repo> [<repo> ...]
+   ```
+
+   It adds each agent user to the organization with **Basic** access (Stakeholder has no Code; Basic is a paid seat, one per agent user) and to the project's **Readers** group (the project, its builds and branch policies, so Ether reads build validation as checks), then on each repository allows **Contribute**, **Create branch** and **Contribute to pull requests**. Running it again changes nothing that is in place.
+5. In Ether, as an owner: Settings, Git, Azure DevOps, **Microsoft Entra** (the organization URL is optional when `ETHER_ADO_ORG` is set). Ether checks it with the owner's own Microsoft account token at once.
+6. Agents, each team agent, **Agent ID**: the identity client ID and the agent user printed in step 2.
+7. People who start personal runs: Settings, You, **My Microsoft account** shows whether their account is connected; "Sign in again with Microsoft" connects it.
+8. New project: pick an Azure DevOps repository and the team agent.
 
 On the Git route an Azure DevOps repository is `dev.azure.com/<org>/<project>/<repo>` (the organization URL without the scheme, then the project and the repository, percent-encoded as in the URL). The push policy is the same as on GitHub: only the run branch; never the default branch or a branch with an enabled, blocking branch policy (a prefix policy covers each branch under it); the size caps. A PAT connection works the same way on any install, as the token's owner.
 

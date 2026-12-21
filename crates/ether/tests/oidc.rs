@@ -654,6 +654,8 @@ fn entra_config(issuer: &str, credential: EntraCredential) -> EntraConfig {
         credential,
         graph: Some(issuer.into()),
         identity_endpoint: Some(format!("{issuer}/msi")),
+        agent_id_blueprint: None,
+        token_key: None,
     }
 }
 
