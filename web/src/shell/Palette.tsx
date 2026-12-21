@@ -88,12 +88,13 @@ export function PaletteHost() {
  */
 function Modal({ label, onClose, scrim = true, children }: { label: string; onClose: () => void; scrim?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
+  // Read in the first render: by the effect, the field in the dialog has the focus.
+  const [before] = useState(() => document.activeElement as HTMLElement | null);
   useEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
     const d = ref.current;
     if (d && !d.open) d.showModal();
     return () => before?.focus?.();
-  }, []);
+  }, [before]);
   return (
     <dialog
       ref={ref}
