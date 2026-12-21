@@ -1387,3 +1387,19 @@ body {
   font-size: 22px;
   line-height: 28px;
 }
+
+/* "All threads" under Recent, as on the Start board. */
+.o .f-more {
+  display: block;
+  padding: 12px 16px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  text-align: left;
+}
+.o .f-more:hover {
+  color: var(--foreground);
+}

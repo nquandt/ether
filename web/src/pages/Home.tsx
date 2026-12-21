@@ -13,6 +13,9 @@ import { Check, ChevRight, InboxIc } from '../ui/icons';
 import { ThreadRow } from '../ui/rows';
 import { PausedView } from './Paused';
 
+/** How many done threads Threads home lists before "All threads". */
+const RECENT = 12;
+
 /** Threads home: the start composer, then what needs you and what runs. */
 export function Home() {
   const { me, offline } = useCtx();
@@ -24,7 +27,9 @@ export function Home() {
   const waiting = needsYou(inbox.data).length;
   const list = threads.data ?? [];
   const running = list.filter(isActive);
-  const recent = list.filter((t) => !isActive(t)).slice(0, 12);
+  const [all, setAll] = useState(false);
+  const done = list.filter((t) => !isActive(t));
+  const recent = all ? done : done.slice(0, RECENT);
   const checklist = me.person.owner && setup.data && !setup.data.checklist_done;
 
   if (offline && !threads.data) return <PausedView />;
@@ -56,6 +61,11 @@ export function Home() {
           {recent.map((t) => (
             <ThreadRow key={t.id} t={t} projects={projects.data} phone={phone} />
           ))}
+          {done.length > RECENT && (
+            <button type="button" className="f-more" onClick={() => setAll(!all)}>
+              {all ? 'Fewer threads' : 'All threads'}
+            </button>
+          )}
         </>
       )}
     </>
