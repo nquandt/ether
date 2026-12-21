@@ -290,7 +290,7 @@ async fn logout_ends_the_session_on_the_node() {
 
     let api = Api::of(&ana, HOST).unwrap();
     assert!(matches!(
-        api.me().await.unwrap_err(),
+        api.me().await.err().expect("signed out"),
         ClientError::SignedOut(u) if u == w.base
     ));
     assert!(matches!(
