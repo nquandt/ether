@@ -216,7 +216,7 @@ function Conversation({
           ) : (
             <StepList steps={v.steps} />
           )}
-          {run.plan.length > 0 && <PlanList plan={run.plan} failed={run.state === 'failed'} />}
+          {run.plan.length > 0 && <PlanList plan={run.plan} runState={run.state} />}
           {run.changes && run.changes.files.length > 0 && (
             <button className="f-fold" style={{ background: 'none', cursor: 'pointer' }} onClick={openDiff}>
               <FileIc />
