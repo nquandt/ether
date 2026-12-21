@@ -130,7 +130,7 @@ class Gateway {
   }
 }
 
-function setup(g: Gateway, extra: { breakMs?: number; dialMs?: number } = {}) {
+function setup(g: Gateway, extra: { breakMs?: number; dialMs?: number; welcomeMs?: number } = {}) {
   const spool = new Spool(mkdtempSync(join(tmpdir(), "conn-")));
   const ends: [number, string][] = [];
   const ended = new Queue<number>();
@@ -285,7 +285,7 @@ test("a dial that gets no answer is cut, and the runner dials again", async () =
 test("a connection with no welcome is cut, and the runner dials again", async () => {
   const g = new Gateway();
   await g.listen();
-  const { conn } = setup(g, { dialMs: 50 });
+  const { conn } = setup(g, { welcomeMs: 1 });
   try {
     conn.start();
     await g.peers.next();

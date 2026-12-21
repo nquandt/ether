@@ -32,8 +32,10 @@ export interface ConnOptions {
   maxBackoffMs?: number;
   /** End the runner after a break this long; 0: never (the default). */
   breakMs?: number;
-  /** A dial with no `welcome` in this time is cut, and the runner dials again. */
+  /** A dial that does not open in this time is cut, and the runner dials again. */
   dialMs?: number;
+  /** An open connection with no `welcome` in this time is cut likewise. */
+  welcomeMs?: number;
   /** A ping each interval; no frame for 3 intervals counts as a break. */
   pingMs?: number;
   log?: (s: string) => void;
@@ -76,7 +78,8 @@ export class Conn {
       backoffMs: 1000,
       maxBackoffMs: 15000,
       breakMs: 0,
-      dialMs: 15000,
+      dialMs: 5000,
+      welcomeMs: 15000,
       pingMs: 15000,
       log: (s) => process.stderr.write(`ether-runner: ${s}\n`),
       ...o,
@@ -185,13 +188,20 @@ export class Conn {
       return;
     }
     this.ws = ws;
-    // A new sandbox's proxy can take the connection and never answer.
-    this.dialer = setTimeout(() => {
-      if (this.ws === ws && !this.ready) this.lost(`no answer from the node in ${this.o.dialMs} ms`);
-    }, this.o.dialMs);
+    // While a new sandbox's network starts, its proxy takes a connection and
+    // answers nothing, and such a connection can stay dead after that. So a
+    // dial is short, and the next one follows with no longer wait.
+    const limit = (ms: number, what: string): void => {
+      this.stopDialer();
+      this.dialer = setTimeout(() => {
+        if (this.ws === ws && !this.ready) this.lost(`${what} in ${ms} ms`, this.o.backoffMs);
+      }, ms);
+    };
+    limit(this.o.dialMs, "no answer to the dial");
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.lastFrame = Date.now();
+      limit(this.o.welcomeMs, "no welcome");
       const hello: Hello = {
         type: "hello",
         versions: [...PROTOCOL_VERSIONS],
@@ -313,7 +323,8 @@ export class Conn {
     }
     let wait: number;
     if (after !== undefined) {
-      // `moved`: the wait the node asked for, and the backoff starts over.
+      // `moved` or a dial cut by its limit: this wait, and the backoff
+      // starts over.
       wait = after;
       this.backoff = this.o.backoffMs;
     } else {

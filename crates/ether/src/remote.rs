@@ -371,6 +371,8 @@ pub struct Remote {
     /// The runner did not come back within the grace, and its sandbox
     /// still runs.
     gave_up: bool,
+    /// Whether the runner of this sandbox has connected once.
+    seen: bool,
 }
 
 impl Remote {
@@ -416,6 +418,7 @@ impl Remote {
                 next_look: None,
                 error: None,
                 gave_up: false,
+                seen: true,
             });
         }
         let (host, port) = spec.listener.host_port();
@@ -525,10 +528,13 @@ impl Remote {
             acks: spec.acks,
             ckpt: None,
             queue: VecDeque::new(),
-            down_since: None,
+            // Down until the runner's first connection, so a runner that
+            // never comes ends the run after the grace.
+            down_since: Some(tokio::time::Instant::now()),
             next_look: None,
             error: None,
             gave_up: false,
+            seen: false,
         })
     }
 
@@ -589,6 +595,20 @@ impl Remote {
         }
     }
 
+    /// The runner is there: the grace ends.
+    fn connected(&mut self) {
+        let down = self.down_since.take();
+        if !std::mem::replace(&mut self.seen, true)
+            && let Some(since) = down
+        {
+            crate::log_line(&format!(
+                "[{}] the runner connected {} ms after the create",
+                self.sb.name,
+                since.elapsed().as_millis()
+            ));
+        }
+    }
+
     /// The next thing from the runner. While the connection is down it
     /// looks at the sandbox each second: a stopped sandbox, or no reconnect
     /// within the grace, is an error (none). Cancel safe: `drive` races it
@@ -612,9 +632,12 @@ impl Remote {
                         return None;
                     }
                     if since.elapsed() >= RECONNECT_GRACE {
-                        self.gave_up = true;
+                        // A runner that never came is a failed start: no
+                        // other gateway can do more with its sandbox.
+                        self.gave_up = self.seen;
                         self.error = Some(format!(
-                            "the runner did not reconnect within {} s",
+                            "the runner did not {} within {} s",
+                            if self.seen { "reconnect" } else { "connect" },
                             RECONNECT_GRACE.as_secs()
                         ));
                         return None;
@@ -637,7 +660,7 @@ impl Remote {
             }
             self.ack_now();
             match self.incoming().await? {
-                Incoming::Connected(_) => self.down_since = None,
+                Incoming::Connected(_) => self.connected(),
                 Incoming::Disconnected { reason } => {
                     eprintln!("[{}] the runner connection broke: {reason}", self.sb.name);
                     self.down_since = Some(tokio::time::Instant::now());
@@ -757,7 +780,7 @@ impl Remote {
                 return Err(self.exit_reason());
             };
             match i {
-                Incoming::Connected(_) => self.down_since = None,
+                Incoming::Connected(_) => self.connected(),
                 Incoming::Disconnected { .. } => {
                     self.down_since = Some(tokio::time::Instant::now())
                 }
