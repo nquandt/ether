@@ -3694,7 +3694,8 @@ pub fn openapi_json() -> String {
         .expect("the document serializes")
 }
 
-/// The whole HTTP service: `/api/v1`, `/api/openapi.json`, and the web client.
+/// The whole HTTP service: `/api/v1`, `/api/openapi.json`, and the web
+/// client. The model gateway is not part of it (see [`crate::gateway::service`]).
 pub fn service(app: Arc<App>) -> axum::Router {
     let (api, doc) = router_and_doc();
     let doc = Arc::new(doc.to_pretty_json().expect("the document serializes"));
@@ -3705,10 +3706,11 @@ pub fn service(app: Arc<App>) -> axum::Router {
     ));
     let mut r = axum::Router::new()
         .nest("/api/v1", api)
-        .route(
-            "/gw/{token}/{*rest}",
-            axum::routing::post(crate::gateway::handle),
-        )
+        // The model gateway has a listener of its own (`gateway_http`), never
+        // this one, which a tunnel may serve. Here `/gw` is 404, not the web
+        // app's page.
+        .route("/gw", axum::routing::any(crate::gateway::not_here))
+        .route("/gw/{*rest}", axum::routing::any(crate::gateway::not_here))
         // The deployment's OpenID Connect issuer, for workload identity
         // federation. No session: Entra reads them.
         .route(

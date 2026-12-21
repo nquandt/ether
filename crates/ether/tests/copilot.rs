@@ -286,6 +286,7 @@ async fn a_person_signs_in_to_copilot_and_only_their_runs_use_it() {
     app.copilot.set_clock(move || c2.load(Ordering::SeqCst));
     app.copilot.set_poll_unit(Duration::ZERO);
     let base = format!("http://{}", node.http());
+    let gw = format!("http://{}", node.gateway());
 
     // Ana is the owner; Ben is a member.
     let mut ana = Client::new(&base);
@@ -453,9 +454,9 @@ async fn a_person_signs_in_to_copilot_and_only_their_runs_use_it() {
     let run_token = "copilot-test-run-token";
     ether::gateway::open(run_token, route);
 
-    let (s, text) = chat_call(&base, run_token, "user").await;
+    let (s, text) = chat_call(&gw, run_token, "user").await;
     assert_eq!(s, StatusCode::OK, "{text}");
-    let (s, text) = chat_call(&base, run_token, "tool").await;
+    let (s, text) = chat_call(&gw, run_token, "tool").await;
     assert_eq!(s, StatusCode::OK, "{text}");
     // The token from the sign-in is still valid: no new exchange.
     assert_eq!(fake.exchanges.load(Ordering::SeqCst), 1);
@@ -478,14 +479,14 @@ async fn a_person_signs_in_to_copilot_and_only_their_runs_use_it() {
     // 26 minutes later the token is within 5 minutes of its expiry: the
     // gateway gets a new one.
     clock.store(T0_MS + 26 * 60 * 1000, Ordering::SeqCst);
-    let (s, text) = chat_call(&base, run_token, "user").await;
+    let (s, text) = chat_call(&gw, run_token, "user").await;
     assert_eq!(s, StatusCode::OK, "{text}");
     assert_eq!(fake.exchanges.load(Ordering::SeqCst), 2);
     assert_eq!(
         fake.chats.lock().unwrap()[2].0["authorization"],
         "Bearer cop-2;exp=1;proxy-ep=proxy.example.invalid"
     );
-    let (s, _) = chat_call(&base, run_token, "user").await;
+    let (s, _) = chat_call(&gw, run_token, "user").await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(fake.exchanges.load(Ordering::SeqCst), 2);
 
@@ -517,7 +518,7 @@ async fn a_person_signs_in_to_copilot_and_only_their_runs_use_it() {
         "{backends}"
     );
     assert_eq!(app.secret(&be_id).await.unwrap(), None);
-    let (s, _) = chat_call(&base, run_token, "user").await;
+    let (s, _) = chat_call(&gw, run_token, "user").await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     ether::gateway::close(run_token);
 

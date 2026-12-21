@@ -54,6 +54,10 @@ pub struct Node {
     /// The HTTP server (the web app and the API).
     http_task: JoinHandle<()>,
     http: std::net::SocketAddr,
+    /// The model gateway's listeners (`/gw`), apart from the HTTP server.
+    gateway_tasks: Vec<JoinHandle<()>>,
+    /// The first address of the gateway.
+    gateway: std::net::SocketAddr,
     /// The bounds of a stop (see [`Node::stop`]).
     stop_runs: Duration,
     stop_drain: Duration,
@@ -92,6 +96,20 @@ impl Node {
         }
         let listener = tokio::net::TcpListener::bind(&cfg.http).await?;
         let http = listener.local_addr()?;
+        // The model gateway: a listener of its own, loopback by default (see
+        // `gateway_http` in the config), so a tunnel to `http` never serves
+        // it. With the Docker sandbox on Linux it also listens on the bridge
+        // gateway, where `host-gateway` points.
+        let bridge = if cfg.gateway_http.is_none()
+            && cfg.sandbox == SandboxKind::Docker
+            && cfg!(target_os = "linux")
+        {
+            crate::harness::docker_bridge().await
+        } else {
+            None
+        };
+        let gateway_listeners = crate::gateway::bind(&cfg.gateway_addrs(bridge), bridge).await?;
+        let gateway = gateway_listeners[0].local_addr()?;
         let base_url = match &cfg.base_url {
             Some(u) => u.clone(),
             None => local_base_url(http),
@@ -181,6 +199,25 @@ impl Node {
                 }
             })
         };
+        // The model gateway, on its own listeners. It stops with the HTTP
+        // server, after the runs have handed over.
+        let gateway_tasks: Vec<JoinHandle<()>> = gateway_listeners
+            .into_iter()
+            .map(|listener| {
+                let router = crate::gateway::service(app.clone());
+                let mut stopped = stopped.clone();
+                tokio::spawn(async move {
+                    let res = axum::serve(listener, router)
+                        .with_graceful_shutdown(async move {
+                            let _ = stopped.wait_for(|s| *s).await;
+                        })
+                        .await;
+                    if let Err(e) = res {
+                        eprintln!("gateway: {e}");
+                    }
+                })
+            })
+            .collect();
         // A new node on a store with Entra federation: its key must be in the
         // JWKS before it can reach the store. Send it to the leader of the
         // deployment space through a peer, if it knows one.
@@ -297,17 +334,10 @@ impl Node {
         }
         // The runner.
         let (runner_stop, runner) = {
-            let gateway = match cfg.sandbox {
-                SandboxKind::Docker => format!("http://host.docker.internal:{}", http.port()),
-                SandboxKind::Microsandbox => {
-                    format!("http://host.microsandbox.internal:{}", http.port())
-                }
-                SandboxKind::Host => format!("http://127.0.0.1:{}", http.port()),
-            };
             let runner = Arc::new(Runner {
                 app: app.clone(),
                 sandbox: cfg.sandbox,
-                gateway,
+                gateway: crate::harness::gateway_base(cfg.sandbox, gateway.port()),
                 run_lease: Duration::from_millis(cfg.run_lease_ms),
                 scheduler: cfg.scheduler,
                 pr_poll: Duration::from_millis(cfg.pr_poll_ms),
@@ -357,6 +387,8 @@ impl Node {
             server,
             http_task,
             http,
+            gateway_tasks,
+            gateway,
             stop_runs: Duration::from_millis(cfg.stop_runs_ms),
             stop_drain: Duration::from_millis(cfg.stop_drain_ms),
             _lock: lock,
@@ -383,6 +415,12 @@ impl Node {
         self.http
     }
 
+    /// The address of the model gateway (`/gw/<run token>/...`): loopback
+    /// by default, never the address of the web app and the API.
+    pub fn gateway(&self) -> std::net::SocketAddr {
+        self.gateway
+    }
+
     /// Hands the runs over, releases the leases, closes the socket and stops
     /// the mesh. Each phase is bounded, so a stop always ends, within
     /// [`NodeConfig::stop_bound`]:
@@ -407,6 +445,9 @@ impl Node {
         let _ = self.stop.send(true);
         let deadline = Instant::now() + self.stop_drain;
         finish("the HTTP server", self.http_task, deadline).await;
+        for t in self.gateway_tasks {
+            finish("the model gateway", t, deadline).await;
+        }
         for t in self.tasks {
             finish("a background task", t, deadline).await;
         }
@@ -527,7 +568,10 @@ impl Node {
             t.abort();
             let _ = t.await;
         }
-        for t in [self.server, self.http_task] {
+        for t in [self.server, self.http_task]
+            .into_iter()
+            .chain(self.gateway_tasks)
+        {
             t.abort();
             let _ = t.await;
         }

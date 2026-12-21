@@ -101,6 +101,19 @@ What each OS needs:
 
 Docker is the fallback. In the Linux system scope, `sudo usermod -aG docker ether` lets the node use it (the `docker` group is as strong as root, so the installer only prints this).
 
+### The model gateway port
+
+Sandboxes call models through the node's gateway (`/gw/<run token>/...`). It has a listener of its own, apart from `--http`, so a tunnel or a proxy in front of the web app never serves it:
+
+| Sandbox | The node listens on (default) | The sandbox calls |
+| --- | --- | --- |
+| microsandbox | `127.0.0.1:4748` | `host.microsandbox.internal:4748` (microsandbox sends it to the host's loopback) |
+| Docker Desktop (Windows, macOS) | `127.0.0.1:4748` | `host.docker.internal:4748` (Docker Desktop sends it to the host's loopback) |
+| Docker on Linux | `127.0.0.1:4748` and the Docker bridge gateway (`docker network inspect bridge`, often `172.17.0.1`) at port 4748 | `host.docker.internal:4748` (`host-gateway`, the bridge gateway) |
+| host (tests only) | `127.0.0.1:4748` | `127.0.0.1:4748` |
+
+To change it, set `gateway_http` in `config.json` to a list of addresses on one port, for example `["127.0.0.1:4758"]` (add the bridge gateway for Docker on Linux, or the address of a Docker network that your engine uses for `host-gateway`). Keep these addresses off any tunnel, proxy, port forward or public interface: a run token works on the gateway while its run lives. No firewall rule is needed for it; a host firewall that blocks the Docker bridge must let the containers reach port 4748 on it. If the port is in use, the node does not start and says so.
+
 ## Windows
 
 User scope (a normal terminal):
@@ -280,6 +293,6 @@ It refuses while a node runs on the old folder. Stop it first and keep it from s
 
 With `sudo` on Linux and macOS, `--from-user` with no folder would mean root's folder: give the folder.
 
-A tunnel or proxy (for example cloudflared) that points at the node's address keeps working when `--http` stays the same; it is not part of Ether.
+A tunnel or proxy (for example cloudflared) that points at the node's address keeps working when `--http` stays the same; it is not part of Ether. Point it at `--http` only, never at the model gateway port (see "The model gateway port").
 
 With Cloudflare Access (or another sign-in proxy) in front of the node, the web app and the installed app (PWA) tell an expired Access session from a node that is off: they show "Your sign-in to <host> expired · Sign in again", and Sign in again goes through the Access login and back to the same page. Keep `/version.json` and `/sw.js` behind the same Access application as the app (no bypass rule is needed). A longer Access session duration means fewer sign-ins on a phone. See "The web client with no node on" in `docs/v1-progress.md`.
