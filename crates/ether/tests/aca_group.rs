@@ -545,9 +545,22 @@ async fn set_egress_and_stage_file_send_what_the_service_reads() {
         json!({"host": "10.0.0.4", "scheme": "http"})
     );
     assert_eq!(body["rules"][0]["action"]["type"], "Transform");
-    // A port the platform cannot match is refused before any call.
+    // Another port is a TCP transport rule to the address.
+    g.set_egress(&sb, &EgressPolicy::only(Route::http("10.0.0.4", 4748)))
+        .await
+        .unwrap();
+    let bodies = f.bodies.lock().unwrap().clone();
+    let (_, body) = bodies
+        .iter()
+        .rfind(|(r, _)| r.ends_with("/egresspolicy"))
+        .unwrap();
+    assert_eq!(
+        body["transportRules"]["rules"][0],
+        json!({"action": "Allow", "protocol": "Tcp", "destination": "10.0.0.4/32", "port": 4748})
+    );
+    // A host name on another port cannot be one, and is refused before any call.
     let e = g
-        .set_egress(&sb, &EgressPolicy::only(Route::http("10.0.0.4", 4748)))
+        .set_egress(&sb, &EgressPolicy::only(Route::http("node.internal", 4748)))
         .await
         .unwrap_err();
     assert!(matches!(e, GroupError::Unsupported(_)), "{e:?}");

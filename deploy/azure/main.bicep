@@ -281,7 +281,19 @@ var baseEnv = [
 var listenerEnv = sandboxListener ? [{ name: 'ETHER_GATEWAY_HTTP', value: '0.0.0.0:${sandboxPort}' }] : []
 // Runs on the sandbox group need the group, the image and the runner's route
 // to the node: the listener at the internal load balancer (VNet only).
-var acaRuns = deploySandboxGroup && sandboxListener && internalEnvironment && !empty(sandboxImage)
+// The sandbox subnet reaches the listener at the internal load balancer.
+var sandboxReach = deploySandboxGroup && sandboxListener && internalEnvironment
+var acaRuns = sandboxReach && !empty(sandboxImage)
+// The ingress allowlist covers the additional TCP port too: with an allowlist,
+// a sandbox's connection to the listener is closed unless the sandbox subnet
+// is on it [verified 2026-12-21: 403 "RBAC: access denied" on the web port and
+// a closed connection on the listener port from a sandbox, before the rule].
+// The subnet is private to the VNet; the web app still asks for a sign-in.
+var allowedRules = [for (cidr, i) in ingressAllowedCidrs: { name: 'allow-${i}', action: 'Allow', ipAddressRange: cidr }]
+var ingressRules = concat(
+  allowedRules,
+  sandboxReach && !empty(ingressAllowedCidrs) ? [{ name: 'allow-sandboxes', action: 'Allow', ipAddressRange: sandboxSubnetPrefix }] : []
+)
 var slotsEnv = [{ name: 'ETHER_SLOTS', value: acaRuns ? string(sandboxSlots) : '0' }]
 var acaRunEnv = acaRuns ? [
   { name: 'ETHER_ACA_IMAGE', value: sandboxImage }
@@ -321,11 +333,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
         targetPort: webPort
         transport: 'http'
         allowInsecure: false
-        ipSecurityRestrictions: [for (cidr, i) in ingressAllowedCidrs: {
-          name: 'allow-${i}'
-          action: 'Allow'
-          ipAddressRange: cidr
-        }]
+        ipSecurityRestrictions: ingressRules
         // The sandbox listener as an additional TCP port (docs/deploy-azure.md,
         // "The sandbox listener").
         // - [verified 2026-12-21] exposedPort 80 on an HTTP ingress: the
@@ -337,7 +345,10 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
         //   at the internal load balancer, for the VNet only; in an external
         //   environment it would be public, so it stays false there.
         // - [verified 2026-12-21] a sandbox of the group, through its VNet
-        //   connection, reaches the internal load balancer on this port.
+        //   connection, reaches the internal load balancer on this port
+        //   (the node answers /runner), once the sandbox subnet is on the
+        //   ingress allowlist (ingressRules) and the sandbox's egress has a
+        //   TCP transport rule to this address and port.
         additionalPortMappings: sandboxListener ? [
           {
             external: internalEnvironment
@@ -400,4 +411,4 @@ output keyVaultUrl string = vault.properties.vaultUri
 output storageAccountName string = storage.name
 output storeLocation string = location_
 output sandboxGroupEndpoint string = deploySandboxGroup ? sandboxes!.outputs.managementEndpoint : ''
-output sandboxListenerUrl string = acaRuns ? 'http://${env.properties.staticIp}:${sandboxPort}' : ''
+output sandboxListenerUrl string = sandboxReach ? 'http://${env.properties.staticIp}:${sandboxPort}' : ''

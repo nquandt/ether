@@ -1039,25 +1039,58 @@ fn mib(v: &str) -> Option<u64> {
 /// The ACA egress policy of an [`EgressPolicy`]: the default action, a
 /// Transform rule per header transform, then an Allow rule per route that
 /// no transform covers. Each rule names its scheme: with none the service
-/// matches https only, and the node's listener is plain HTTP.
+/// matches https only.
+///
+/// The service's HTTP rules match the host, not the port, and only ports 80
+/// and 443 go through its proxy. A route on another port (the node's
+/// sandbox listener, 4748) becomes a TCP transport rule to its IPv4 address
+/// instead [seen live, 2026-12-21: with `defaultAction: Deny` and no
+/// transport rule the port is refused; with a transport rule it connects,
+/// and every other address and port is dropped, 80 and 443 included]. So a
+/// transport route takes no header (the proxy does not see the traffic), a
+/// deny policy cannot mix it with HTTP routes, and its host must be an IPv4
+/// address.
 pub fn aca_egress(p: &EgressPolicy) -> Result<m::EgressPolicy, GroupError> {
     p.validate().map_err(GroupError::Other)?;
-    let matcher = |r: &Route| -> Result<RuleMatch, GroupError> {
-        let (scheme, port) = match r.scheme {
-            Scheme::Http => (m::Scheme::Http, 80),
-            Scheme::Https => (m::Scheme::Https, 443),
-        };
-        if r.port != port {
-            return Err(GroupError::Unsupported(
-                "an ACA egress route on another port than 80 (http) or 443 (https)",
-            ));
-        }
-        Ok(RuleMatch {
-            host: r.host.trim_matches(['[', ']']).to_ascii_lowercase(),
-            scheme: Some(scheme),
-            ..Default::default()
-        })
+    let standard = |r: &Route| {
+        matches!(
+            (r.scheme, r.port),
+            (Scheme::Http, 80) | (Scheme::Https, 443)
+        )
     };
+    let matcher = |r: &Route| RuleMatch {
+        host: r.host.trim_matches(['[', ']']).to_ascii_lowercase(),
+        scheme: Some(match r.scheme {
+            Scheme::Http => m::Scheme::Http,
+            Scheme::Https => m::Scheme::Https,
+        }),
+        ..Default::default()
+    };
+    if p.transform.iter().any(|t| !standard(&t.route)) {
+        return Err(GroupError::Unsupported(
+            "a header on an ACA egress route on another port than 80 (http) or 443 (https)",
+        ));
+    }
+    let mut transport = Vec::new();
+    for r in p.allow.iter().filter(|r| !standard(r)) {
+        let ip: std::net::Ipv4Addr = r.host.parse().map_err(|_| {
+            GroupError::Unsupported(
+                "an ACA egress route on another port than 80 or 443 needs an IPv4 address",
+            )
+        })?;
+        transport.push(m::TransportRule {
+            action: ActionKind::Allow,
+            protocol: m::Protocol::Tcp,
+            destination: format!("{ip}/32"),
+            port: r.port,
+        });
+    }
+    let http_routes = p.allow.iter().any(standard) || !p.transform.is_empty();
+    if !transport.is_empty() && http_routes && p.default == Action::Deny {
+        return Err(GroupError::Unsupported(
+            "an ACA deny policy with routes on ports 80 or 443 and on other ports",
+        ));
+    }
     // One Transform rule per route, with all its headers: the first rule
     // that matches wins on the service.
     let mut transforms: Vec<(&Route, Vec<HeaderOp>)> = Vec::new();
@@ -1077,7 +1110,7 @@ pub fn aca_egress(p: &EgressPolicy) -> Result<m::EgressPolicy, GroupError> {
     for (i, (route, headers)) in transforms.iter().enumerate() {
         rules.push(EgressRule {
             name: format!("ether-transform-{i}"),
-            matches: matcher(route)?,
+            matches: matcher(route),
             action: RuleAction {
                 kind: ActionKind::Transform,
                 headers: headers.clone(),
@@ -1085,13 +1118,13 @@ pub fn aca_egress(p: &EgressPolicy) -> Result<m::EgressPolicy, GroupError> {
         });
     }
     let mut n = 0;
-    for route in &p.allow {
+    for route in p.allow.iter().filter(|r| standard(r)) {
         if transforms.iter().any(|(r, _)| *r == route) {
             continue;
         }
         rules.push(EgressRule {
             name: format!("ether-allow-{n}"),
-            matches: matcher(route)?,
+            matches: matcher(route),
             action: RuleAction {
                 kind: ActionKind::Allow,
                 headers: Vec::new(),
@@ -1099,12 +1132,20 @@ pub fn aca_egress(p: &EgressPolicy) -> Result<m::EgressPolicy, GroupError> {
         });
         n += 1;
     }
+    let default = match p.default {
+        Action::Allow => ActionKind::Allow,
+        Action::Deny => ActionKind::Deny,
+    };
     Ok(m::EgressPolicy {
         default_action: Some(match p.default {
             Action::Allow => Decision::Allow,
             Action::Deny => Decision::Deny,
         }),
         rules,
+        transport_rules: (!transport.is_empty()).then_some(m::TransportPolicy {
+            default_action: default,
+            rules: transport,
+        }),
         ..Default::default()
     })
 }
@@ -1228,10 +1269,28 @@ mod tests {
     }
 
     #[test]
-    fn a_route_on_another_port_is_refused() {
+    fn a_route_on_another_port_is_a_transport_rule() {
         let p = EgressPolicy::only(Route::http("10.0.0.4", 4748));
-        assert!(matches!(aca_egress(&p), Err(GroupError::Unsupported(_))));
+        let body = serde_json::to_value(aca_egress(&p).unwrap()).unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "defaultAction": "Deny",
+                "transportRules": {
+                    "defaultAction": "Deny",
+                    "rules": [{"action": "Allow", "protocol": "Tcp", "destination": "10.0.0.4/32", "port": 4748}]
+                }
+            })
+        );
+        // A name, a header, or a mix with HTTP routes under deny: refused.
         let p = EgressPolicy::only(Route::https("x.example", 80));
+        assert!(matches!(aca_egress(&p), Err(GroupError::Unsupported(_))));
+        let r = Route::http("10.0.0.4", 4748);
+        let p =
+            EgressPolicy::only(r.clone()).with_header(r, "Authorization", Secret::new("Bearer t"));
+        assert!(matches!(aca_egress(&p), Err(GroupError::Unsupported(_))));
+        let mut p = EgressPolicy::only(Route::http("10.0.0.4", 4748));
+        p.allow.push(Route::https("x.example", 443));
         assert!(matches!(aca_egress(&p), Err(GroupError::Unsupported(_))));
     }
 

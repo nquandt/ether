@@ -174,7 +174,7 @@ async fn the_aca_group_conforms() {
         // The image's own command: a public disk image runs its own init.
         command: Vec::new(),
         egress_skip: Some(if g.has_vnet() {
-            "the suite's listener is on this machine's loopback; a VNet group needs a listener on a private address of its VNet (not built)".into()
+            "the suite's listener is on this machine's loopback; the node's listener in the VNet is checked by the_runner_in_an_aca_sandbox_reaches_the_node".into()
         } else {
             "the group has no VNet connection, so a sandbox cannot reach a listener of the node; the public egress check below covers the policy".into()
         }),
