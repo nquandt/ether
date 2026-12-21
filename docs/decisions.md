@@ -509,7 +509,7 @@ Decided by the owner. It replaces the node's managed identity as the Azure DevOp
 - **The sandbox is the point of identity.** When a run creates its sandbox, the acting identity is bound to that sandbox in the deployment's records (and on a remote sandbox's labels), never in the sandbox env. `token_for_sandbox(sandbox)` finds the identity and its token, kept until 5 minutes before expiry.
 - **Tokens never enter the sandbox.** The sandbox has only the run token. The Entra token is added on the Git route (and later on an egress layer), because an Azure DevOps token cannot be narrowed to one repository or branch and the route enforces that.
 - **No fallback.** A missing Agent ID, consent or refresh token stops the run with a clear message: the owner is told to set up the agent; a person is told to connect their Microsoft account.
-- **The person's refresh token** is sealed with the deployment's token key (Key Vault) in their own space. Without the key no refresh tokens are kept, and personal runs on Azure DevOps ask the person to connect.
+- **The person's refresh token** is sealed with the deployment's token key (Key Vault), bound to the person, and kept in the deployment space (every node holds it). Without the key no refresh tokens are kept, and personal runs on Azure DevOps ask the person to connect.
 - **Planned, not built:** an egress layer that strips `Authorization` to identity hosts (dev.azure.com and the like) and adds the sandbox identity's fresh token through the same `token_for_sandbox`, with TLS terminated only for those hosts.
 - **Unchanged:** GitHub (tokens and the GitHub App), and tokens (PATs) for personal installs.
 

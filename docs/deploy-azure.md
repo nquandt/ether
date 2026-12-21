@@ -333,7 +333,7 @@ Sources (read on 2026-12-21): the [sandbox quickstart with Bicep](https://sandbo
 On Azure DevOps nobody stores a PAT. Who acts depends on the run:
 
 - **A project run acts as its team agent's agent user** (Microsoft Entra Agent ID, preview). The deployment has one agent identity blueprint; each team agent has one agent identity and one agent user tied to it. The Azure DevOps seat, the pushes, the PR author and the Azure DevOps audit are the agent user's.
-- **A personal run acts as the person**, with a delegated Azure DevOps token from their own Microsoft account (the refresh token of their Ether sign-in, sealed with the deployment's token key in their own space).
+- **A personal run acts as the person**, with a delegated Azure DevOps token from their own Microsoft account (the refresh token of their Ether sign-in, sealed with the deployment's token key and kept in the deployment space).
 - **The deployment's identity** (the shared user-assigned managed identity that every node has) is only the federated credential of the blueprint and of the sign-in app. It is never added to Azure DevOps.
 
 There is no fallback: a team agent with no Agent ID stops its run with "set up the agent"; a person with no Microsoft account token is asked to connect it. The token is added on the Git route and to Azure DevOps REST calls, never in the sandbox: an Azure DevOps token cannot be narrowed to one repository or branch, and the route enforces that. It is kept until 5 minutes before it expires. GitHub can be connected next to it.

@@ -2017,7 +2017,7 @@ async fn entra_login(
         .map_err(fail)?;
     }
     // The person's Microsoft account, for their delegated Azure DevOps
-    // calls: the refresh token, sealed in their own space. A sign-in still
+    // calls: the refresh token, sealed, in the deployment space. A sign-in still
     // works without it; Settings then says to connect again.
     if let Some(rt) = refresh_token
         && entra.keeps_refresh_tokens()

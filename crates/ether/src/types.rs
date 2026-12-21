@@ -500,11 +500,13 @@ obj!(SandboxIdentity, "sandboxid", sort: created);
 
 /// A person's Microsoft account for delegated calls (Azure DevOps): the
 /// refresh token of their last Entra sign-in, sealed (AES-256-GCM with the
-/// deployment's token key, bound to the person). Kept in the person's own
-/// space; the API never returns this kind.
+/// deployment's token key, bound to the person). Kept in the deployment
+/// space under the person's ID, because every node holds that space (a
+/// member's own space may be held by no node); the API never returns this
+/// kind.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MsAccount {
-    /// Always [`MsAccount::ID`].
+    /// The person's ID.
     pub id: String,
     pub person: String,
     /// The sealed refresh token (base64 of nonce and ciphertext).
@@ -514,10 +516,6 @@ pub struct MsAccount {
     pub updated: u64,
 }
 obj!(MsAccount, "msaccount", sort: updated);
-
-impl MsAccount {
-    pub const ID: &'static str = "entra";
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

@@ -19,7 +19,7 @@
 //! - An agent: its agent user's token, from [`crate::agent_id`]. No Agent ID
 //!   set up: the run stops, "set up the agent".
 //! - A person: their delegated token, from the refresh token of their last
-//!   Entra sign-in (kept sealed in their own space). None: the run stops,
+//!   Entra sign-in (kept sealed in the deployment space). None: the run stops,
 //!   "connect your Microsoft account".
 //!
 //! There is no fallback to the deployment's own identity: it is never an
@@ -147,7 +147,7 @@ async fn person_token(
         .ok_or_else(|| refused("the person is gone"))?;
     let acct = app
         .spaces
-        .get::<MsAccount>(&p.space, MsAccount::ID)
+        .get::<MsAccount>(DEPLOYMENT, &p.id)
         .await?
         .ok_or_else(|| refused(CONNECT_ACCOUNT))?;
     let rt = entra
@@ -176,7 +176,7 @@ async fn person_token(
     Ok(v)
 }
 
-/// Keeps `refresh_token` of `person`, sealed, in their own space, and
+/// Keeps `refresh_token` of `person`, sealed, and
 /// drops their cached tokens (a new sign-in).
 pub async fn store(
     app: &App,
@@ -194,7 +194,8 @@ pub async fn store(
     Ok(())
 }
 
-/// Writes the sealed `refresh_token` of `person` to their own space.
+/// Writes the sealed `refresh_token` of `person` to the deployment space
+/// (every node holds it; a member's own space may be held by no node).
 async fn keep(
     app: &App,
     entra: &crate::entra_sign_in::Entra,
@@ -207,13 +208,13 @@ async fn keep(
         .await
         .map_err(refused)?;
     let a = MsAccount {
-        id: MsAccount::ID.into(),
+        id: person.id.clone(),
         person: person.id.clone(),
         sealed,
         account,
         updated: app.now(),
     };
-    app.spaces.put(&person.space, &a).await?;
+    app.spaces.put(DEPLOYMENT, &a).await?;
     Ok(())
 }
 
@@ -222,7 +223,7 @@ pub async fn forget(app: &App, person: &Person) -> Res<()> {
     use crate::model::Obj;
     if app
         .spaces
-        .get::<MsAccount>(&person.space, MsAccount::ID)
+        .get::<MsAccount>(DEPLOYMENT, &person.id)
         .await?
         .is_none()
     {
@@ -230,10 +231,10 @@ pub async fn forget(app: &App, person: &Person) -> Res<()> {
     }
     app.spaces
         .write(
-            &person.space,
+            DEPLOYMENT,
             crate::model::Cmd::Delete {
                 kind: MsAccount::KIND.into(),
-                id: MsAccount::ID.into(),
+                id: person.id.clone(),
             },
         )
         .await
@@ -245,7 +246,5 @@ pub async fn account(app: &App, person: &Person) -> Res<Option<MsAccount>> {
     if app.entra.is_none() {
         return Ok(None);
     }
-    app.spaces
-        .get::<MsAccount>(&person.space, MsAccount::ID)
-        .await
+    app.spaces.get::<MsAccount>(DEPLOYMENT, &person.id).await
 }

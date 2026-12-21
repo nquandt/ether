@@ -40,6 +40,7 @@ use ether::ado::Ado;
 use ether::agent_id::{AgentId, DeploymentAssertion};
 use ether::gateway::{self, GatewayLimits, Route, RunAudit};
 use ether::git_route::{GitCred, GitLimits, GitRoute};
+use ether::model::DEPLOYMENT;
 use ether::types::{
     ActsAs, Agent, AgentIdSetup, BackendKind, GitAuth, GitCall, GitHost, MsAccount,
 };
@@ -481,7 +482,6 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
     assert_eq!(me["microsoft"]["agent_id"], true);
     assert_eq!(me["microsoft"]["account"], "ana@example.test");
     let ana_id = me["person"]["id"].as_str().unwrap().to_string();
-    let ana_space = me["person"]["space"].as_str().unwrap().to_string();
     let team = app.deployment().await.unwrap().unwrap().team_space;
 
     // ---- The connection: Microsoft Entra, no token ----
@@ -824,7 +824,7 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
     assert_eq!(rt_before.len(), 1);
     let sealed_before = app
         .spaces
-        .get::<MsAccount>(&ana_space, MsAccount::ID)
+        .get::<MsAccount>(DEPLOYMENT, &ana_id)
         .await
         .unwrap()
         .unwrap()
@@ -857,7 +857,7 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
     assert!(!f.lock().unwrap().refresh.contains_key(&rt_before[0]));
     let sealed = app
         .spaces
-        .get::<MsAccount>(&ana_space, MsAccount::ID)
+        .get::<MsAccount>(DEPLOYMENT, &ana_id)
         .await
         .unwrap()
         .unwrap()
@@ -898,6 +898,8 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
     assert_eq!(me["microsoft"]["connected"], true, "{me}");
 
     // ---- A member's personal run also acts as the member ----
+    // A member has opted no node in, so no node need hold their own space:
+    // the account is kept in the deployment space, and /me reads it there.
     fake_entra::next_person(
         &f,
         "sub-ben",
@@ -908,7 +910,16 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
     let mut ben = Browser::new(&base);
     ben.sign_in().await.unwrap();
     let (_, me) = ben.api("GET", "/me", None).await;
+    let ben_space = me["person"]["space"].as_str().unwrap().to_string();
+    // As the node does for a person who opted it out: it may not hold the
+    // space. The next sign-in still keeps the account.
+    app.spaces.set_personal(&ben_space, false);
+    ben.sign_in().await.unwrap();
+    let (s, me) = ben.api("GET", "/me", None).await;
+    assert_eq!(s, 200, "{me}");
     assert_eq!(me["person"]["owner"], false);
+    assert_eq!(me["person"]["space_nodes"], json!([]), "{me}");
+    assert_eq!(me["microsoft"]["connected"], true, "{me}");
     let ben_id = me["person"]["id"].as_str().unwrap().to_string();
     bind("sbx-ben", "run-ben", ActsAs::Owner { person: ben_id }).await;
     let (_, t, _) = ether::identity::token_for_sandbox(
