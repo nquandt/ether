@@ -264,6 +264,9 @@ async fn start_run_as(
         .map(|p| p.repo.clone())
         .or(thread.repo.clone());
     let base = project.as_ref().map(|p| p.default_branch.clone());
+    // A merged or closed PR, or a deleted branch, is finished work: the run
+    // starts a new branch from the base and opens a new PR.
+    let carry = prev.as_ref().filter(|p| continues_pr(p));
     let now = now_ms();
     let run = Run {
         id: key.clone().unwrap_or_else(|| new_id("run")),
@@ -282,10 +285,10 @@ async fn start_run_as(
         lease_epoch: 0,
         lease_until: 0,
         repo,
-        base: prev.as_ref().and_then(|p| p.base.clone()).or(base),
-        branch: prev.as_ref().and_then(|p| p.branch.clone()),
-        pr: prev.as_ref().and_then(|p| p.pr.clone()),
-        changes: prev.as_ref().and_then(|p| p.changes.clone()),
+        base: carry.and_then(|p| p.base.clone()).or(base),
+        branch: carry.and_then(|p| p.branch.clone()),
+        pr: carry.and_then(|p| p.pr.clone()),
+        changes: carry.and_then(|p| p.changes.clone()),
         spent_cents: 0,
         tokens: 0,
         question: None,
@@ -298,8 +301,8 @@ async fn start_run_as(
         ui_request: None,
         seen_message: prev.as_ref().map(|p| p.seen_message).unwrap_or(0),
         retries: 0,
-        fixed_sha: prev.as_ref().and_then(|p| p.fixed_sha.clone()),
-        seen_comment: prev.as_ref().map(|p| p.seen_comment).unwrap_or(0),
+        fixed_sha: carry.and_then(|p| p.fixed_sha.clone()),
+        seen_comment: carry.map(|p| p.seen_comment).unwrap_or(0),
         fix_runs: prev.as_ref().map(|p| p.fix_runs).unwrap_or(0),
     };
     if key.is_some() {
@@ -343,7 +346,7 @@ async fn start_run_as(
                 },
             )
             .await?;
-        if !diff.is_null() {
+        if !diff.is_null() && carry.is_some() {
             put_diff(app, space, &run.id, diff).await?;
         }
     }
@@ -355,6 +358,15 @@ async fn start_run_as(
         )
         .await?;
     Ok(run)
+}
+
+/// A later run goes on with the branch and the PR of `prev`: no PR yet, or
+/// one that is open on a branch that is still there.
+pub fn continues_pr(prev: &Run) -> bool {
+    match &prev.pr {
+        None => true,
+        Some(pr) => pr.state == "open" && !pr.branch_deleted,
+    }
 }
 
 /// The diff object of a run: `text` is the whole change against the base
@@ -500,6 +512,9 @@ impl Runner {
             loop {
                 tokio::select! {
                     _ = tick.tick() => {}
+                    _ = self.app.wake_prs.notified() => {
+                        next_pr = tokio::time::Instant::now();
+                    }
                     _ = stop.changed() => {
                         while jobs.join_next().await.is_some() {}
                         return;
@@ -538,21 +553,7 @@ impl Runner {
     }
 
     async fn spaces(&self) -> Res<Vec<String>> {
-        let app = &self.app;
-        let Some(d) = app.deployment().await? else {
-            return Ok(Vec::new());
-        };
-        let mut out = vec![d.team_space];
-        // A personal space only on a node that its person opted in.
-        let me = &app.node_id;
-        for p in app.spaces.list::<Person>(DEPLOYMENT, None).await? {
-            if p.opted_in(me) {
-                out.push(p.space);
-            }
-        }
-        let mesh = app.spaces.mesh();
-        out.retain(|s| mesh.allows(s));
-        Ok(out)
+        spaces_of(&self.app).await
     }
 
     async fn place(
@@ -621,7 +622,7 @@ impl Runner {
         Ok(())
     }
 
-    /// The PR loop: on the leader of a space, watch the open PRs of finished
+    /// The PR loop: on the leader of a space, watch the PRs of finished
     /// runs. A failed check or a new review comment goes back to the thread,
     /// and a new run in the same thread pushes a fix to the same PR.
     async fn pr_loop(&self) -> Res<()> {
@@ -653,7 +654,7 @@ impl Runner {
                 if crate::seed::is_seed(&run.id) {
                     continue;
                 }
-                if pr.state != "open" || !matches!(run.state, RunState::Done) {
+                if !watched(&run, &pr) {
                     continue;
                 }
                 if let Err(e) = self.watch_pr(&space, &t, &run, &pr).await {
@@ -664,31 +665,74 @@ impl Runner {
         Ok(())
     }
 
+    /// Reads the PR of a finished run again, now: its state (merged, closed,
+    /// reopened), its head (a push from outside) and its branch, then its
+    /// checks and reviews. For tests and for a PR event.
+    pub async fn check_pr(&self, space: &str, thread: &str) -> Result<(), String> {
+        let app = &self.app;
+        let t = app
+            .spaces
+            .get::<Thread>(space, thread)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("no such thread")?;
+        let Some(run_id) = &t.run else { return Ok(()) };
+        let Some(run) = app
+            .spaces
+            .get::<Run>(space, run_id)
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(());
+        };
+        match run.pr.clone() {
+            Some(pr) if watched(&run, &pr) => self.watch_pr(space, &t, &run, &pr).await,
+            _ => Ok(()),
+        }
+    }
+
     async fn watch_pr(&self, space: &str, t: &Thread, run: &Run, pr: &PrRef) -> Result<(), String> {
         let app = &self.app;
         let repo = run.repo.clone().unwrap_or_default();
         let git = GitCtx::for_run(app, run).await.map_err(|e| e.to_string())?;
-        let (pull, checks, reviews) = match &git.host {
+        let (pull, checks, reviews, branch) = match &git.host {
             Host::Github(gh) => {
                 let pull = gh.pull(&repo, pr.number).await.map_err(|e| e.0)?;
                 let checks = gh.checks(&repo, &pull.head.sha).await.map_err(|e| e.0)?;
                 let reviews = gh.reviews(&repo, pr.number).await.map_err(|e| e.0)?;
-                (pull, checks, reviews)
+                let branch = gh.branch_exists(&repo, &pr.branch).await.map_err(|e| e.0)?;
+                (pull, checks, reviews, branch)
             }
             Host::Ado(a) => {
                 let pull = a.pull(&repo, pr.number).await.map_err(|e| e.0)?;
                 let checks = a.checks(&repo, pr.number).await.map_err(|e| e.0)?;
                 let reviews = a.reviews(&repo, pr.number).await.map_err(|e| e.0)?;
-                (pull, checks, reviews)
+                let branch = a.branch_exists(&repo, &pr.branch).await.map_err(|e| e.0)?;
+                (pull, checks, reviews, branch)
             }
         };
-        let comments = reviews.comments;
+        // Ether's own comments carry a marker: they are not review comments.
+        let comments: Vec<_> = reviews
+            .comments
+            .into_iter()
+            .filter(|c| !c.body.contains("<!-- ether:"))
+            .collect();
         let mut next = pr.clone();
         next.state = if pull.merged_at.is_some() {
             "merged".into()
         } else {
             pull.state.clone()
         };
+        next.branch_deleted = !branch;
+        if !pull.head.sha.is_empty() {
+            // A head that Ether did not push: someone pushed or force-pushed
+            // to the branch. The next run starts from it (it fetches the
+            // branch), and a fix for the old head is not needed.
+            if pr.head.as_ref().is_some_and(|h| *h != pull.head.sha) {
+                next.outside_push = true;
+            }
+            next.head = Some(pull.head.sha.clone());
+        }
         next.checks = if !checks.failed.is_empty() {
             Checks::Failed
         } else if checks.pending > 0 {
@@ -713,6 +757,9 @@ impl Runner {
             || next.checks != pr.checks
             || next.review_comments != pr.review_comments
             || next.review != pr.review
+            || next.head != pr.head
+            || next.outside_push != pr.outside_push
+            || next.branch_deleted != pr.branch_deleted
         {
             app.spaces
                 .patch::<Run>(space, &run.id, json!({"pr": next}))
@@ -741,7 +788,11 @@ impl Runner {
                     .await;
             }
         }
-        if next.state != "open" || !pr.auto_fix || run.fix_runs >= MAX_FIX_RUNS {
+        if next.state != "open"
+            || next.branch_deleted
+            || !pr.auto_fix
+            || run.fix_runs >= MAX_FIX_RUNS
+        {
             return Ok(());
         }
         let starter = app
@@ -809,6 +860,36 @@ impl Runner {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
+}
+
+/// The spaces with runs that this node may serve: the team space and each
+/// person's space.
+pub(crate) async fn spaces_of(app: &App) -> Res<Vec<String>> {
+    let Some(d) = app.deployment().await? else {
+        return Ok(Vec::new());
+    };
+    let mut out = vec![d.team_space];
+    // A personal space only on a node that its person opted in.
+    let me = &app.node_id;
+    for p in app.spaces.list::<Person>(DEPLOYMENT, None).await? {
+        if p.opted_in(me) {
+            out.push(p.space);
+        }
+    }
+    let mesh = app.spaces.mesh();
+    out.retain(|s| mesh.allows(s));
+    Ok(out)
+}
+
+/// The PR loop reads this PR: the run is finished and the PR is not merged.
+/// A closed PR is read too, so a reopen is seen.
+fn watched(run: &Run, pr: &PrRef) -> bool {
+    pr.state != "merged"
+        && !(pr.state == "closed" && pr.branch_deleted)
+        && !matches!(
+            run.state,
+            RunState::Queued | RunState::Running | RunState::NeedsInput
+        )
 }
 
 // ---- Git ----
@@ -882,7 +963,7 @@ pub(crate) async fn git_conn(
     Ok((conn, token, host))
 }
 
-pub(crate) enum Host {
+pub enum Host {
     Github(crate::github::Github),
     Ado(crate::ado::Ado),
 }
@@ -1035,6 +1116,18 @@ impl Job {
         patch: Value,
         state: Option<Value>,
     ) -> Result<(), String> {
+        self.commit_with(step, patch, state, Vec::new()).await
+    }
+
+    /// [`Job::commit`] with outside effects for the outbox, in the same
+    /// write: they are carried out once the commit is durable.
+    async fn commit_with(
+        &mut self,
+        step: Option<(StepKind, String, Option<String>)>,
+        patch: Value,
+        state: Option<Value>,
+        effects: Vec<crate::model::NewEffect>,
+    ) -> Result<(), String> {
         let now = now_ms();
         let mut patch = patch;
         let (step_v, sid, seq) = match step {
@@ -1068,14 +1161,19 @@ impl Job {
             step_id: sid,
             patch: patch.clone(),
             state,
+            effects,
         };
-        self.app()
+        let out = self
+            .app()
             .spaces
             .write(&self.space, cmd)
             .await
             .map_err(|e| e.to_string())?;
+        // The store may number the step after one that the leader added.
+        let seq = out.as_u64().unwrap_or(seq);
         if seq > 0 {
             self.run.step = seq;
+            patch["step"] = json!(seq);
         }
         // Keep the local copy in step with what was committed.
         let mut v = serde_json::to_value(&self.run).expect("runs serialize");
@@ -1906,6 +2004,7 @@ impl Job {
             .await
             .map_err(|e| e.to_string())?;
         let item = InboxItem {
+            effect: None,
             id: key_id("ib", &[&self.run.id, "question", &id, &text]),
             space: self.space.clone(),
             kind: InboxKind::Question,
@@ -2016,7 +2115,8 @@ impl Job {
         )
         .await
         .unwrap_or_default();
-        if !remote.starts_with(&head) {
+        let pushed = !remote.starts_with(&head);
+        if pushed {
             git(
                 ws,
                 &[
@@ -2029,7 +2129,83 @@ impl Job {
                 ],
             )
             .await?;
-            self.commit(
+        }
+        let now = now_ms();
+        let space = self.space.clone();
+        let host = match &g.host {
+            Host::Github(_) => GitHost::Github,
+            Host::Ado(_) => GitHost::AzureDevops,
+        };
+        let pr_open = self.run.pr.clone().filter(|p| p.state == "open");
+        // The PR is an outside effect: it goes into the outbox in the same
+        // commit as the push step, and the leader of the space opens it (or
+        // finds the one that an earlier try opened).
+        let mut effects = Vec::new();
+        let step = match &pr_open {
+            Some(pr) => {
+                if pushed {
+                    let c = crate::outbox::AddComment {
+                        host,
+                        acts_as: self.run.acts_as.clone(),
+                        repo: repo.clone(),
+                        on: crate::outbox::CommentOn::Pr { number: pr.number },
+                        body: format!(
+                            "{} pushed `{}` to this PR (run `{}`).",
+                            self.run.worker,
+                            &head[..head.len().min(12)],
+                            self.run.id
+                        ),
+                    };
+                    effects.push(crate::outbox::comment(
+                        &c,
+                        &space,
+                        format!("pr:{repo}:{branch}"),
+                        &head,
+                        now,
+                    ));
+                }
+                Some((
+                    StepKind::Pr,
+                    format!("Updated PR #{}", pr.number),
+                    Some(pr.url.clone()),
+                ))
+            }
+            None => {
+                let team = self
+                    .app()
+                    .deployment()
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|d| d.team_space);
+                let body = format!(
+                    "{title}\n\n---\nOpened by {} in Ether (run `{}`).",
+                    self.run.worker, self.run.id
+                );
+                let p = crate::outbox::OpenPr {
+                    host,
+                    acts_as: self.run.acts_as.clone(),
+                    repo: repo.clone(),
+                    branch: branch.clone(),
+                    base: base.clone(),
+                    title: title.clone(),
+                    body,
+                    run: self.run.id.clone(),
+                    thread: self.run.thread.clone(),
+                    worker: self.run.worker.clone(),
+                    project: self.run.project.clone(),
+                    agent: agent_of(&self.run),
+                    person: thread.as_ref().map(|t| t.created_by.clone()),
+                    team,
+                    work_item: thread.as_ref().and_then(|t| t.work_item.clone()),
+                    source: thread.as_ref().and_then(|t| t.source.clone()),
+                };
+                effects.push(crate::outbox::open_pr(&p, &space, now));
+                None
+            }
+        };
+        if pushed {
+            self.commit_with(
                 Some((
                     StepKind::Push,
                     format!("Pushed {branch}"),
@@ -2037,97 +2213,21 @@ impl Job {
                 )),
                 json!({"changes": changes}),
                 None,
+                effects,
             )
             .await?;
+        } else if !effects.is_empty() {
+            self.commit_with(None, json!({"changes": changes}), None, effects)
+                .await?;
         }
-        let body = format!(
-            "{}\n\n---\nOpened by {} in Ether (run `{}`).",
-            thread.as_ref().map(|t| t.title.clone()).unwrap_or_default(),
-            self.run.worker,
-            self.run.id
-        );
-        let pull = match &g.host {
-            Host::Github(gh) => gh
-                .open_pull(&repo, &branch, &base, &title, &body)
-                .await
-                .map_err(|e| e.0)?,
-            Host::Ado(a) => a
-                .open_pull(&repo, &branch, &base, &title, &body)
-                .await
-                .map_err(|e| e.0)?,
-        };
-        let had = self.run.pr.is_some();
-        let pr = PrRef {
-            number: pull.number,
-            url: pull.html_url.clone(),
-            title: pull.title.clone(),
-            branch: branch.clone(),
-            state: "open".into(),
-            checks: Checks::Pending,
-            failed_checks: Vec::new(),
-            review_comments: self.run.pr.as_ref().map(|p| p.review_comments).unwrap_or(0),
-            review: self.run.pr.as_ref().map(|p| p.review).unwrap_or_default(),
-            auto_fix: self.run.pr.as_ref().map(|p| p.auto_fix).unwrap_or(true),
-        };
-        let step = if had {
-            (
-                StepKind::Pr,
-                format!("Updated PR #{}", pr.number),
-                Some(pr.url.clone()),
-            )
-        } else {
-            (
-                StepKind::Pr,
-                format!("Opened PR #{}", pr.number),
-                Some(pr.url.clone()),
-            )
-        };
-        self.commit(Some(step), json!({"pr": pr}), None).await?;
-        self.thread_patch(json!({"pr": pr})).await;
-        if let Some(t) = &thread {
-            if let Some(w) = &t.work_item {
-                let team = self
-                    .app()
-                    .deployment()
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|d| d.team_space)
-                    .unwrap_or_default();
-                let _ = self
-                    .app()
-                    .spaces
-                    .patch::<WorkItem>(
-                        &team,
-                        w,
-                        json!({"pr": pr, "state": ItemState::Review, "updated": now_ms()}),
-                    )
-                    .await;
-            }
-            if !had {
-                let item = InboxItem {
-                    id: key_id("ib", &[&self.space, "review", &pr.url]),
-                    space: self.space.clone(),
-                    kind: InboxKind::Review,
-                    project: self.run.project.clone(),
-                    thread: Some(t.id.clone()),
-                    run: Some(self.run.id.clone()),
-                    agent: agent_of(&self.run),
-                    person: Some(t.created_by.clone()),
-                    title: format!("Review PR #{}: {}", pr.number, pr.title),
-                    body: format!(
-                        "{} opened it. Review and merge it on the Git host.",
-                        self.run.worker
-                    ),
-                    options: Vec::new(),
-                    answer: None,
-                    resolved: None,
-                    snoozed_until: None,
-                    created: now_ms(),
-                };
-                let _ = self.app().inbox(item).await;
-            }
+        if let Some(step) = step {
+            let mut pr = pr_open.expect("an open PR");
+            pr.head = Some(head.clone());
+            pr.outside_push = false;
+            self.commit(Some(step), json!({"pr": pr}), None).await?;
+            self.thread_patch(json!({"pr": pr})).await;
         }
+        self.app().outbox.kick.notify_one();
         Ok(())
     }
 
@@ -2211,6 +2311,7 @@ impl Job {
                     None => format!("Saved: {steps}. No PR yet."),
                 };
                 let item = InboxItem {
+                    effect: None,
                     id: key_id("ib", &[&self.run.id, "failed", &self.run.step.to_string()]),
                     space: self.space.clone(),
                     kind: InboxKind::Failed,
@@ -2272,6 +2373,7 @@ fn budget_item(a: &Agent, pct: u32, run: &Run, month: &str) -> InboxItem {
         )
     };
     InboxItem {
+        effect: None,
         id: key_id(
             "ib",
             &[

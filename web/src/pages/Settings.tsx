@@ -4,6 +4,7 @@ import { api, call } from '../api/client';
 import { useAct, useAgents, useBackends, useDevices, useGit, useNodes, useOidc, usePairings, usePeople, useStorage, useVersion } from '../api/hooks';
 import { agoWords, capital, initials, useIsPhone } from '../lib/format';
 import { deviceRow } from '../lib/pairing';
+import { text } from '../lib/changed';
 import { backendRow, joined, removeModelEffect, spaceNodeRows } from '../lib/settings';
 import {
   credentialLine,
@@ -27,6 +28,7 @@ import { oidcStart } from './SignIn';
 import { UpdatesSection } from './Updates';
 import { Confirm, ErrorLine, Field, Group, QueryState, Seg, useConfirm } from '../ui/bits';
 import { Picker } from '../ui/Picker';
+import { Changed, useEdit } from '../ui/changed';
 import { GitForm, kindName, ModelForm, useCopilotSignIn } from '../ui/forms';
 import { ChevDown, ChevRight, Copy, Plus } from '../ui/icons';
 import { PairRequestRow } from '../ui/pairing';
@@ -330,14 +332,24 @@ function AccountForm() {
   const { me } = useCtx();
   const [name, setName] = useState(me.person.name);
   const [email, setEmail] = useState(me.person.email ?? '');
-  const save = useAct(() => call(api.PATCH('/me', { body: { name: name.trim(), email: email.trim() } })));
+  const save = useEdit(me.person.version, (version) =>
+    call(api.PATCH('/me', { body: { name: name.trim(), email: email.trim(), version } })),
+  );
   const changed = name.trim() !== me.person.name || email.trim() !== (me.person.email ?? '');
+  const fields = [
+    { label: 'Your name', mine: name, of: text('name') },
+    { label: 'Email', mine: email, of: text('email') },
+  ];
+  const load = (c: Record<string, unknown>) => {
+    setName(text('name')(c));
+    setEmail(text('email')(c));
+  };
   return (
     <form
       className="form"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(undefined);
+        save.save();
       }}
     >
       <div className="two">
@@ -354,7 +366,7 @@ function AccountForm() {
         </button>
         <span className="s-note">{me.person.owner ? 'Owner' : 'Member'} of this Ether.</span>
       </div>
-      <ErrorLine error={save.error} />
+      <Changed edit={save} fields={fields} load={load} />
     </form>
   );
 }
@@ -790,7 +802,11 @@ function DeploymentSection() {
   const { me } = useCtx();
   const [name, setName] = useState(me.deployment.name);
   const [pending, setPending] = useState<Mode | null>(null);
-  const save = useAct((body: { name?: string; mode?: Mode; checklist_done?: boolean }) => call(api.PATCH('/deployment', { body })));
+  const save = useAct((body: { mode?: Mode; checklist_done?: boolean }) => call(api.PATCH('/deployment', { body })));
+  const rename = useEdit(me.deployment.version, (version) =>
+    call(api.PATCH('/deployment', { body: { name: name.trim(), version } })),
+  );
+  const fields = [{ label: 'Name', mine: name, of: text('name') }];
   const mode = me.deployment.mode ?? 'just_me';
   return (
     <Section title="This Ether">
@@ -798,17 +814,18 @@ function DeploymentSection() {
         className="form"
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate({ name: name.trim() });
+          rename.save();
         }}
       >
         <Field label="Name">
           <input className="inp" value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
         <div className="acts">
-          <button className="f-btn" disabled={save.blocked || !name.trim() || name.trim() === me.deployment.name}>
+          <button className="f-btn" disabled={rename.blocked || !name.trim() || name.trim() === me.deployment.name}>
             Save the name
           </button>
         </div>
+        <Changed edit={rename} fields={fields} load={(c) => setName(text('name')(c))} />
       </form>
       <Group label="Who it is for" hint="Sets who new projects act as. Projects keep their own setting.">
         <span>
@@ -1112,20 +1129,33 @@ function OidcForm({ onDone }: { onDone: () => void }) {
   const [issuer, setIssuer] = useState(info?.issuer ?? '');
   const [clientId, setClientId] = useState(info?.client_id ?? '');
   const [secret, setSecret] = useState('');
-  const save = useAct(() =>
-    call(
-      api.PUT('/oidc', {
-        body: { name: name.trim(), issuer: issuer.trim(), client_id: clientId.trim(), client_secret: secret.trim() || null },
-      }),
-    ),
+  const save = useEdit(
+    info?.version,
+    (version) =>
+      call(
+        api.PUT('/oidc', {
+          body: { name: name.trim(), issuer: issuer.trim(), client_id: clientId.trim(), client_secret: secret.trim() || null, version },
+        }),
+      ),
+    onDone,
   );
+  const fields = [
+    { label: 'Name on the button', mine: name, of: text('name') },
+    { label: 'Issuer URL', mine: issuer, of: text('issuer') },
+    { label: 'Client ID', mine: clientId, of: text('client_id') },
+  ];
+  const load = (c: Record<string, unknown>) => {
+    setName(text('name')(c));
+    setIssuer(text('issuer')(c));
+    setClientId(text('client_id')(c));
+  };
   const redirect = info ? new URL(info.redirect_url, window.location.origin).toString() : '';
   return (
     <form
       className="form"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(undefined, { onSuccess: onDone });
+        save.save();
       }}
     >
       <Field label="Name on the button" hint="For example Google or Microsoft.">
@@ -1151,7 +1181,7 @@ function OidcForm({ onDone }: { onDone: () => void }) {
           </button>
         </span>
       </Group>
-      <ErrorLine error={save.error} />
+      <Changed edit={save} fields={fields} load={load} />
       <div className="acts">
         <button className="f-btn pri" disabled={save.blocked || !name.trim() || !issuer.trim() || !clientId.trim()}>
           Save

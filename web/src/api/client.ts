@@ -64,6 +64,8 @@ export class ApiError extends Error {
     public status: number,
     public code: string,
     message: string,
+    /** With 409 `changed`: the object as it is now. */
+    public current?: unknown,
   ) {
     super(message);
   }
@@ -88,11 +90,12 @@ type Result<T> = { data?: T; error?: unknown; response: Response };
 export async function call<T>(p: Promise<Result<T>>): Promise<T> {
   const { data, error, response } = await p;
   if (!response.ok) {
-    const body = (error ?? {}) as { code?: string; message?: string };
+    const body = (error ?? {}) as { code?: string; message?: string; current?: unknown };
     throw new ApiError(
       response.status,
       body.code ?? 'error',
       body.message ?? `${response.status} ${response.statusText}`,
+      body.current,
     );
   }
   return data as T;

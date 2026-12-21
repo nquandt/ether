@@ -416,6 +416,29 @@ fn fake_github(state: GhS) -> Router {
     async fn issue_comments(State(s): State<GhS>) -> Json<Value> {
         Json(json!(s.lock().unwrap().issue_comments))
     }
+    /// Ether's comment on the PR after a fix push.
+    async fn add_comment(State(s): State<GhS>, Json(b): Json<Value>) -> Json<Value> {
+        let mut g = s.lock().unwrap();
+        let (login, kind) = g.own.clone();
+        let c = json!({"id": 1000 + g.issue_comments.len(), "body": b["body"],
+            "user": {"login": login, "type": kind}});
+        g.issue_comments.push(c.clone());
+        Json(c)
+    }
+    async fn branch(
+        State(s): State<GhS>,
+        UrlPath((_, _, b)): UrlPath<(String, String, String)>,
+    ) -> Response {
+        let g = s.lock().unwrap();
+        match head_of(&g.bare, &b) {
+            Some(sha) => Json(json!({"name": b, "commit": {"sha": sha}})).into_response(),
+            None => (
+                StatusCode::NOT_FOUND,
+                Json(json!({"message": "Branch not found"})),
+            )
+                .into_response(),
+        }
+    }
     Router::new()
         .route("/user", get(user))
         .route("/app", get(app_info))
@@ -428,7 +451,11 @@ fn fake_github(state: GhS) -> Router {
         .route("/repos/{o}/{r}/commits/{sha}/check-runs", get(check_runs))
         .route("/repos/{o}/{r}/pulls/{n}/comments", get(comments))
         .route("/repos/{o}/{r}/pulls/{n}/reviews", get(reviews))
-        .route("/repos/{o}/{r}/issues/{n}/comments", get(issue_comments))
+        .route(
+            "/repos/{o}/{r}/issues/{n}/comments",
+            get(issue_comments).post(add_comment),
+        )
+        .route("/repos/{o}/{r}/branches/{*b}", get(branch))
         .layer(axum::middleware::from_fn_with_state(state.clone(), record))
         .with_state(state)
 }
@@ -543,6 +570,25 @@ fn fake_ado(state: AdoS) -> Router {
         let a = s.lock().unwrap();
         Json(json!({"count": a.threads.len(), "value": a.threads}))
     }
+    /// Ether's comment on the PR after a fix push: a thread.
+    async fn add_thread(State(s): State<AdoS>, Json(b): Json<Value>) -> Json<Value> {
+        let mut a = s.lock().unwrap();
+        let mut t = b.clone();
+        t["id"] = json!(100 + a.threads.len());
+        t["comments"][0]["id"] = json!(1);
+        t["comments"][0]["author"] = json!({"displayName": "Ether Bot"});
+        a.threads.push(t.clone());
+        Json(t)
+    }
+    async fn refs(State(s): State<AdoS>, Query(q): Query<HashMap<String, String>>) -> Json<Value> {
+        let a = s.lock().unwrap();
+        let b = q["filter"].strip_prefix("heads/").unwrap().to_string();
+        let list: Vec<Value> = head_of(&a.bare, &b)
+            .map(|sha| json!({"name": format!("refs/heads/{b}"), "objectId": sha}))
+            .into_iter()
+            .collect();
+        Json(json!({"count": list.len(), "value": list}))
+    }
     async fn evaluations(
         State(s): State<AdoS>,
         Query(q): Query<HashMap<String, String>>,
@@ -566,7 +612,11 @@ fn fake_ado(state: AdoS) -> Router {
         .route(&format!("{PRS}/{{n}}"), get(pull))
         .route(&format!("{PRS}/{{n}}/iterations"), get(iterations))
         .route(&format!("{PRS}/{{n}}/statuses"), get(statuses))
-        .route(&format!("{PRS}/{{n}}/threads"), get(threads))
+        .route(
+            &format!("{PRS}/{{n}}/threads"),
+            get(threads).post(add_thread),
+        )
+        .route("/org/{p}/_apis/git/repositories/{r}/refs", get(refs))
         .route(&format!("{PRS}/{{n}}/reviewers"), get(reviewers))
         .route("/org/{p}/_apis/policy/evaluations", get(evaluations))
         .with_state(state)

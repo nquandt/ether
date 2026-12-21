@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::api::Repo;
 use crate::config::GitHosts;
-use crate::github::{CheckSummary, GhError, Pull, PullHead, ReviewComment, Reviews, User};
+use crate::github::{CheckSummary, Comment, GhError, Pull, PullHead, ReviewComment, Reviews, User};
 use crate::triggers::{HostEvent, iso_of, ms_of_iso};
 use crate::types::{EventKind, ReviewState};
 
@@ -20,6 +20,12 @@ pub struct Ado {
 type Res<T> = Result<T, GhError>;
 
 const V: &str = "api-version=7.1";
+
+/// Work item comments are a preview API in 7.1.
+const WIT_COMMENTS: &str = "api-version=7.1-preview.4";
+
+/// The PR thread property that holds the key of an Ether comment.
+pub const ETHER_KEY: &str = "ether.key";
 
 impl Ado {
     /// `org` is the organization URL, for example `https://dev.azure.com/acme`.
@@ -133,6 +139,7 @@ impl Ado {
                     .trim_start_matches("refs/heads/")
                     .into(),
             },
+            body: v["description"].as_str().map(String::from),
         }
     }
 
@@ -146,6 +153,147 @@ impl Ado {
             .as_array()
             .and_then(|a| a.first())
             .map(|p| self.to_pull(repo, p)))
+    }
+
+    /// Every PR of a branch, open or not, newest first.
+    pub async fn pulls_for(&self, repo: &str, branch: &str) -> Res<Vec<Pull>> {
+        let url = self.api(
+            repo,
+            &format!("pullrequests?searchCriteria.sourceRefName=refs/heads/{branch}&searchCriteria.status=all&{V}"),
+        );
+        let v = self.call(reqwest::Method::GET, &url, None).await?;
+        Ok(v["value"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .map(|p| self.to_pull(repo, p))
+            .collect())
+    }
+
+    /// Opens a PR (no lookup first: see [`crate::outbox`]).
+    pub async fn create_pull(
+        &self,
+        repo: &str,
+        branch: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> Res<Pull> {
+        let url = self.api(repo, &format!("pullrequests?{V}"));
+        let v = self
+            .call(
+                reqwest::Method::POST,
+                &url,
+                Some(json!({
+                    "sourceRefName": format!("refs/heads/{branch}"),
+                    "targetRefName": format!("refs/heads/{base}"),
+                    "title": title,
+                    "description": body,
+                })),
+            )
+            .await?;
+        Ok(self.to_pull(repo, &v))
+    }
+
+    /// The Ether comments of a PR: the threads that carry the property
+    /// `ether.key` (`key` is its value), and every comment text.
+    pub async fn pr_comments(
+        &self,
+        repo: &str,
+        number: u64,
+    ) -> Res<Vec<(Option<String>, Comment)>> {
+        let url = self.api(repo, &format!("pullrequests/{number}/threads?{V}"));
+        let v = self.call(reqwest::Method::GET, &url, None).await?;
+        let mut out = Vec::new();
+        for t in v["value"].as_array().map(Vec::as_slice).unwrap_or_default() {
+            let p = &t["properties"][ETHER_KEY];
+            let key = p["$value"].as_str().or(p.as_str()).map(String::from);
+            for c in t["comments"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+            {
+                out.push((
+                    key.clone(),
+                    Comment {
+                        id: t["id"].as_u64().unwrap_or(0),
+                        body: c["content"].as_str().unwrap_or_default().into(),
+                    },
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Adds a comment to a PR, as a closed thread (nothing to resolve) with
+    /// the property `ether.key`, which the API keeps.
+    pub async fn pr_comment(&self, repo: &str, number: u64, key: &str, body: &str) -> Res<Comment> {
+        let url = self.api(repo, &format!("pullrequests/{number}/threads?{V}"));
+        let v = self
+            .call(
+                reqwest::Method::POST,
+                &url,
+                Some(json!({
+                    "comments": [{"parentCommentId": 0, "content": body, "commentType": 1}],
+                    "status": "closed",
+                    "properties": {ETHER_KEY: {"$type": "System.String", "$value": key}},
+                })),
+            )
+            .await?;
+        Ok(Comment {
+            id: v["id"].as_u64().unwrap_or(0),
+            body: body.into(),
+        })
+    }
+
+    /// The comments of a work item.
+    pub async fn work_item_comments(&self, repo: &str, id: u64) -> Res<Vec<Comment>> {
+        let (p, _) = Self::split(repo);
+        let url = format!(
+            "{}/{p}/_apis/wit/workItems/{id}/comments?$top=200&{WIT_COMMENTS}",
+            self.org
+        );
+        let v = self.call(reqwest::Method::GET, &url, None).await?;
+        Ok(v["comments"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .map(|c| Comment {
+                id: c["id"].as_u64().unwrap_or(0),
+                body: c["text"].as_str().unwrap_or_default().into(),
+            })
+            .collect())
+    }
+
+    /// Adds a comment to a work item.
+    pub async fn work_item_comment(&self, repo: &str, id: u64, body: &str) -> Res<Comment> {
+        let (p, _) = Self::split(repo);
+        let url = format!(
+            "{}/{p}/_apis/wit/workItems/{id}/comments?{WIT_COMMENTS}",
+            self.org
+        );
+        let v = self
+            .call(reqwest::Method::POST, &url, Some(json!({"text": body})))
+            .await?;
+        Ok(Comment {
+            id: v["id"].as_u64().unwrap_or(0),
+            body: v["text"].as_str().unwrap_or(body).into(),
+        })
+    }
+
+    /// The branch is on the host.
+    pub async fn branch_exists(&self, repo: &str, branch: &str) -> Res<bool> {
+        let url = self.api(repo, &format!("refs?filter=heads/{branch}&{V}"));
+        let v = self.call(reqwest::Method::GET, &url, None).await?;
+        let want = format!("refs/heads/{branch}");
+        Ok(v["value"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .any(|r| r["name"].as_str() == Some(want.as_str())))
     }
 
     pub async fn pull(&self, repo: &str, number: u64) -> Res<Pull> {

@@ -42,11 +42,101 @@ pub struct ApiError {
     pub message: String,
 }
 
-pub struct Fail(StatusCode, String, String);
+/// The answer to a save with an old `version` (409 `changed`): the object
+/// as it is now, so the form can show what changed.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct ChangedError {
+    /// `changed`.
+    pub code: String,
+    pub message: String,
+    /// The current object, with its current `version`.
+    #[schema(value_type = Object)]
+    pub current: Value,
+}
+
+pub struct Fail(StatusCode, String, String, Option<Value>);
 
 impl Fail {
     fn new(status: StatusCode, code: &str, msg: impl Into<String>) -> Self {
-        Fail(status, code.into(), msg.into())
+        Fail(status, code.into(), msg.into(), None)
+    }
+}
+
+/// 409 `changed`, with the current object.
+fn changed(current: Value) -> Fail {
+    Fail(
+        StatusCode::CONFLICT,
+        "changed".into(),
+        "This changed since you opened it.".into(),
+        Some(current),
+    )
+}
+
+/// The fields of `after` that differ from `before`, as a merge patch.
+fn changed_fields<T: Serialize>(before: &T, after: &T) -> Value {
+    let (b, a) = (
+        serde_json::to_value(before).expect("objects serialize"),
+        serde_json::to_value(after).expect("objects serialize"),
+    );
+    let mut patch = serde_json::Map::new();
+    if let Some(a) = a.as_object() {
+        for (k, v) in a {
+            if k != "version" && b.get(k) != Some(v) {
+                patch.insert(k.clone(), v.clone());
+            }
+        }
+        // A field that the form cleared (an `Option` that is no longer
+        // serialized) is cleared in the store too.
+        for k in b.as_object().map(|b| b.keys()).into_iter().flatten() {
+            if k != "version" && !a.contains_key(k) {
+                patch.insert(k.clone(), Value::Null);
+            }
+        }
+    }
+    Value::Object(patch)
+}
+
+/// Saves an edit form: only the fields that the form changed, and the
+/// object's `version` goes up. With `version` (what the form opened at), an
+/// object that changed since is not saved: 409 `changed` with the current
+/// object. Without one (an older client) the last write wins.
+async fn save_edit<T: crate::model::Obj>(
+    app: &App,
+    space: &str,
+    before: &T,
+    after: &T,
+    version: Option<u64>,
+) -> Result<T, Fail> {
+    use crate::model::Cmd;
+    let cmd = Cmd::Batch {
+        cmds: vec![
+            // An object that is not stored yet (its defaults) is stored first.
+            Cmd::Ensure {
+                kind: T::KIND.into(),
+                id: before.id().into(),
+                parent: before.parent().map(String::from),
+                sort: before.sort(),
+                data: serde_json::to_value(before).expect("objects serialize"),
+            },
+            Cmd::Edit {
+                kind: T::KIND.into(),
+                id: before.id().into(),
+                patch: changed_fields(before, after),
+                version,
+            },
+        ],
+        effects: Vec::new(),
+    };
+    match app.spaces.write(space, cmd).await {
+        Ok(v) => serde_json::from_value(v[1].clone()).map_err(|e| bad(e.to_string())),
+        Err(SpaceError::Refused(w)) if w.contains(crate::model::CHANGED) => {
+            let now = app
+                .spaces
+                .query(space, crate::model::get_q::<T>(before.id()))
+                .await?;
+            Err(changed(now))
+        }
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -113,6 +203,17 @@ impl IntoResponse for Fail {
                 RETRY_AFTER_SECS.to_string(),
             )]
         });
+        if let Some(current) = self.3 {
+            return (
+                self.0,
+                Json(ChangedError {
+                    code: self.1,
+                    message: self.2,
+                    current,
+                }),
+            )
+                .into_response();
+        }
         (
             self.0,
             retry,
@@ -454,6 +555,7 @@ async fn admit(
     }
     let id = new_id("p");
     let person = Person {
+        version: 0,
         space: format!("me-{}", &id[2..]),
         id,
         name: name.into(),
@@ -473,6 +575,7 @@ async fn admit(
     app.spaces.put(DEPLOYMENT, &person).await?;
     if first {
         let d = Deployment {
+            version: 0,
             id: "deployment".into(),
             name: "Ether".into(),
             mode: None,
@@ -542,12 +645,17 @@ pub struct MePatch {
     pub storage_nudge_dismissed: Option<bool>,
     /// The theme of the web client: `system`, `light` or `dark`.
     pub theme: Option<Theme>,
+    /// The `version` of the object when the form opened. If it changed
+    /// since, nothing is saved: 409 `changed` with the current object. Leave
+    /// it out to save anyway (the last write wins).
+    pub version: Option<u64>,
 }
 
 /// Changes the signed-in person's own name, email or settings.
 #[utoipa::path(patch, path = "/me", tag = "setup", request_body = MePatch,
-    responses((status = 200, body = Person), (status = 400, body = ApiError)))]
+    responses((status = 200, body = Person), (status = 400, body = ApiError), (status = 409, body = ChangedError)))]
 async fn patch_me(State(app): S, Me(mut p): Me, Json(b): Json<MePatch>) -> R<Person> {
+    let before = p.clone();
     if let Some(n) = b.name {
         let n = n.trim();
         if n.is_empty() {
@@ -565,8 +673,9 @@ async fn patch_me(State(app): S, Me(mut p): Me, Json(b): Json<MePatch>) -> R<Per
     if let Some(t) = b.theme {
         p.theme = t;
     }
-    app.spaces.put(DEPLOYMENT, &p).await?;
-    Ok(Json(p))
+    Ok(Json(
+        save_edit(&app, DEPLOYMENT, &before, &p, b.version).await?,
+    ))
 }
 
 /// The nodes that the person opted in to hold their personal space, as a
@@ -637,10 +746,14 @@ pub struct DeploymentPatch {
     pub mode: Option<Mode>,
     pub checklist_done: Option<bool>,
     pub name: Option<String>,
+    /// The `version` of the object when the form opened. If it changed
+    /// since, nothing is saved: 409 `changed` with the current object. Leave
+    /// it out to save anyway (the last write wins).
+    pub version: Option<u64>,
 }
 
 #[utoipa::path(patch, path = "/deployment", tag = "setup", request_body = DeploymentPatch,
-    responses((status = 200, body = Deployment)))]
+    responses((status = 200, body = Deployment), (status = 409, body = ChangedError)))]
 async fn patch_deployment(
     State(app): S,
     Me(p): Me,
@@ -649,23 +762,22 @@ async fn patch_deployment(
     if !p.owner {
         return Err(forbidden("only an owner can change the deployment"));
     }
-    let mut patch = serde_json::Map::new();
+    let before = app
+        .deployment()
+        .await?
+        .ok_or_else(|| not_found("deployment"))?;
+    let mut d = before.clone();
     if let Some(m) = b.mode {
-        patch.insert("mode".into(), json!(m));
+        d.mode = Some(m);
     }
     if let Some(c) = b.checklist_done {
-        patch.insert("checklist_done".into(), json!(c));
+        d.checklist_done = c;
     }
     if let Some(n) = b.name {
-        patch.insert("name".into(), json!(n));
+        d.name = n;
     }
-    app.spaces
-        .patch::<Deployment>(DEPLOYMENT, "deployment", Value::Object(patch))
-        .await?;
     Ok(Json(
-        app.deployment()
-            .await?
-            .ok_or_else(|| not_found("deployment"))?,
+        save_edit(&app, DEPLOYMENT, &before, &d, b.version).await?,
     ))
 }
 
@@ -1239,6 +1351,8 @@ pub struct OidcInfo {
     pub has_secret: bool,
     /// The redirect URL to register at the provider.
     pub redirect_url: String,
+    /// The version of the provider settings: send it back in `PUT /oidc`.
+    pub version: u64,
 }
 
 fn oidc_redirect_url(app: &App) -> String {
@@ -1253,14 +1367,24 @@ fn oidc_redirect_url(app: &App) -> String {
 #[utoipa::path(get, path = "/oidc", tag = "setup", responses((status = 200, body = OidcInfo)))]
 async fn oidc_info(State(app): S) -> R<OidcInfo> {
     let p = app.spaces.get::<OidcProvider>(DEPLOYMENT, OIDC_ID).await?;
-    Ok(Json(OidcInfo {
+    Ok(Json(oidc_view(&app, p.as_ref())))
+}
+
+fn oidc_view(app: &App, p: Option<&OidcProvider>) -> OidcInfo {
+    OidcInfo {
         configured: p.is_some(),
-        has_secret: p.as_ref().is_some_and(|p| p.has_secret),
-        name: p.as_ref().map(|p| p.name.clone()),
-        issuer: p.as_ref().map(|p| p.issuer.clone()),
-        client_id: p.map(|p| p.client_id),
-        redirect_url: oidc_redirect_url(&app),
-    }))
+        has_secret: p.is_some_and(|p| p.has_secret),
+        name: p.map(|p| p.name.clone()),
+        issuer: p.map(|p| p.issuer.clone()),
+        client_id: p.map(|p| p.client_id.clone()),
+        redirect_url: oidc_redirect_url(app),
+        version: p.map(|p| p.version).unwrap_or(0),
+    }
+}
+
+/// The current OIDC settings as `GET /oidc` gives them, for a 409.
+fn oidc_value(app: &App, p: &OidcProvider) -> Value {
+    serde_json::to_value(oidc_view(app, Some(p))).expect("views serialize")
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -1273,12 +1397,16 @@ pub struct OidcSettings {
     /// The client secret, stored as a secret and never returned. Leave it out
     /// to keep the stored one; an empty value removes it (a public client).
     pub client_secret: Option<String>,
+    /// The `version` of the object when the form opened. If it changed
+    /// since, nothing is saved: 409 `changed` with the current object. Leave
+    /// it out to save anyway (the last write wins).
+    pub version: Option<u64>,
 }
 
 /// Sets the OIDC provider (owners only). Ether reads the provider's
 /// discovery document first.
 #[utoipa::path(put, path = "/oidc", tag = "setup", request_body = OidcSettings,
-    responses((status = 200, body = OidcInfo), (status = 400, body = ApiError)))]
+    responses((status = 200, body = OidcInfo), (status = 400, body = ApiError), (status = 409, body = ChangedError)))]
 async fn set_oidc(State(app): S, Me(p): Me, Json(b): Json<OidcSettings>) -> R<OidcInfo> {
     if !p.owner {
         return Err(forbidden("only an owner can set the sign-in provider"));
@@ -1287,10 +1415,15 @@ async fn set_oidc(State(app): S, Me(p): Me, Json(b): Json<OidcSettings>) -> R<Oi
     if name.is_empty() || issuer.is_empty() || client_id.is_empty() {
         return Err(bad("enter the name, the issuer URL and the client ID"));
     }
+    let old = app.spaces.get::<OidcProvider>(DEPLOYMENT, OIDC_ID).await?;
+    if let (Some(v), Some(o)) = (b.version, &old)
+        && v != o.version
+    {
+        return Err(changed(oidc_value(&app, o)));
+    }
     crate::oidc::discover(&crate::oidc::http(), issuer)
         .await
         .map_err(bad)?;
-    let old = app.spaces.get::<OidcProvider>(DEPLOYMENT, OIDC_ID).await?;
     let has_secret = match b.client_secret.as_deref().map(str::trim) {
         Some("") => {
             app.spaces
@@ -1311,14 +1444,26 @@ async fn set_oidc(State(app): S, Me(p): Me, Json(b): Json<OidcSettings>) -> R<Oi
         None => old.as_ref().is_some_and(|o| o.has_secret),
     };
     let provider = OidcProvider {
+        version: old.as_ref().map(|o| o.version).unwrap_or(0),
         id: OIDC_ID.into(),
         name: name.into(),
         issuer: issuer.into(),
         client_id: client_id.into(),
         has_secret,
-        created: old.map(|o| o.created).unwrap_or_else(now_ms),
+        created: old.as_ref().map(|o| o.created).unwrap_or_else(now_ms),
     };
-    app.spaces.put(DEPLOYMENT, &provider).await?;
+    let before = old.unwrap_or_else(|| provider.clone());
+    // The check of the version is in the write too: a save in between
+    // (while the discovery document loaded) is not overwritten.
+    let version = b.version.or(Some(before.version));
+    match save_edit(&app, DEPLOYMENT, &before, &provider, version).await {
+        Ok(_) => {}
+        Err(Fail(_, code, _, Some(_))) if code == "changed" => {
+            let now = app.spaces.get::<OidcProvider>(DEPLOYMENT, OIDC_ID).await?;
+            return Err(changed(oidc_value(&app, now.as_ref().unwrap_or(&before))));
+        }
+        Err(e) => return Err(e),
+    }
     oidc_info(State(app)).await
 }
 
@@ -1721,6 +1866,7 @@ async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<B
         app.set_secret(&id, s.trim()).await?;
     }
     let backend = Backend {
+        version: 0,
         id,
         name: b.name,
         kind: b.kind,
@@ -1781,13 +1927,17 @@ async fn remove_backend(app: &App, id: &str) -> Result<(), Fail> {
 pub struct BackendPatch {
     /// The default model; one of the backend's models.
     pub default_model: Option<String>,
+    /// The `version` of the object when the form opened. If it changed
+    /// since, nothing is saved: 409 `changed` with the current object. Leave
+    /// it out to save anyway (the last write wins).
+    pub version: Option<u64>,
 }
 
 /// Changes a backend: its default model. A shared model: an owner. A
 /// personal login: its person only (an owner too cannot).
 #[utoipa::path(patch, path = "/backends/{id}", tag = "models", params(("id" = String, Path)),
     request_body = BackendPatch,
-    responses((status = 200, body = Backend), (status = 400, body = ApiError)))]
+    responses((status = 200, body = Backend), (status = 400, body = ApiError), (status = 409, body = ChangedError)))]
 async fn patch_backend(
     State(app): S,
     Me(p): Me,
@@ -1800,14 +1950,16 @@ async fn patch_backend(
         .await?
         .ok_or_else(|| not_found("model"))?;
     may_change_backend(&be, &p)?;
+    let before = be.clone();
     if let Some(m) = b.default_model {
         if !be.models.contains(&m) {
             return Err(bad(format!("{m} is not one of the models of {}", be.name)));
         }
         be.default_model = m;
     }
-    app.spaces.put(DEPLOYMENT, &be).await?;
-    Ok(Json(be))
+    Ok(Json(
+        save_edit(&app, DEPLOYMENT, &before, &be, b.version).await?,
+    ))
 }
 
 // ---- GitHub Copilot sign-in ----
@@ -2265,6 +2417,7 @@ async fn add_project(State(app): S, Me(p): Me, Json(b): Json<NewProject>) -> R<P
         })
         .to_uppercase();
     let project = Project {
+        version: 0,
         id: new_id("prj"),
         space: t.clone(),
         name: b.name.trim().into(),
@@ -2300,11 +2453,15 @@ pub struct ProjectPatch {
     /// member stays.
     pub remove_member: Option<String>,
     pub default_branch: Option<String>,
+    /// The `version` of the object when the form opened. If it changed
+    /// since, nothing is saved: 409 `changed` with the current object. Leave
+    /// it out to save anyway (the last write wins).
+    pub version: Option<u64>,
 }
 
 /// Changes a project. Only a member, or the owner of the deployment.
 #[utoipa::path(patch, path = "/projects/{id}", tag = "projects", params(("id" = String, Path)),
-    request_body = ProjectPatch, responses((status = 200, body = Project), (status = 403, body = ApiError)))]
+    request_body = ProjectPatch, responses((status = 200, body = Project), (status = 403, body = ApiError), (status = 409, body = ChangedError)))]
 async fn patch_project(
     State(app): S,
     Me(p): Me,
@@ -2313,6 +2470,7 @@ async fn patch_project(
 ) -> R<Project> {
     let (t, mut pr) = readable_project(&app, &p, &id).await?;
     writable(&pr)?;
+    let before = pr.clone();
     if let Some(n) = b.name {
         pr.name = n;
     }
@@ -2368,8 +2526,7 @@ async fn patch_project(
         }
         pr.members.retain(|x| *x != m);
     }
-    app.spaces.put(&t, &pr).await?;
-    Ok(Json(pr))
+    Ok(Json(save_edit(&app, &t, &before, &pr, b.version).await?))
 }
 
 /// The owner of the deployment, or the person who made the project.
@@ -2486,6 +2643,7 @@ async fn add_agent(State(app): S, Me(p): Me, Json(b): Json<NewAgent>) -> R<Agent
         ));
     }
     let a = Agent {
+        version: 0,
         id: new_id("ag"),
         space: t.clone(),
         name: b.name.trim().into(),
@@ -2513,10 +2671,14 @@ pub struct AgentPatch {
     pub budget_cents: Option<i64>,
     /// The kill switch: true stops every run of the agent.
     pub stopped: Option<bool>,
+    /// The `version` of the object when the form opened. If it changed
+    /// since, nothing is saved: 409 `changed` with the current object. Leave
+    /// it out to save anyway (the last write wins).
+    pub version: Option<u64>,
 }
 
 #[utoipa::path(patch, path = "/agents/{id}", tag = "agents", params(("id" = String, Path)),
-    request_body = AgentPatch, responses((status = 200, body = Agent)))]
+    request_body = AgentPatch, responses((status = 200, body = Agent), (status = 409, body = ChangedError)))]
 async fn patch_agent(
     State(app): S,
     Me(p): Me,
@@ -2532,6 +2694,7 @@ async fn patch_agent(
         .get::<Agent>(&t, &id)
         .await?
         .ok_or_else(|| not_found("agent"))?;
+    let before = a.clone();
     if let Some(x) = b.persona {
         a.persona = x;
     }
@@ -2560,8 +2723,7 @@ async fn patch_agent(
     if let Some(x) = b.stopped {
         a.stopped = x;
     }
-    app.spaces.put(&t, &a).await?;
-    Ok(Json(a))
+    Ok(Json(save_edit(&app, &t, &before, &a, b.version).await?))
 }
 
 /// The most runs that `GET /agents/{id}/runs` returns.
@@ -2854,6 +3016,7 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
     let title = crate::runner::title_of(text);
     let now = now_ms();
     let thread = Thread {
+        source: None,
         id: new_id("th"),
         space: space.clone(),
         project: project.as_ref().map(|x| x.id.clone()),
@@ -3075,6 +3238,7 @@ async fn new_quick_chat(State(app): S, Me(p): Me, Json(b): Json<NewQuickChat>) -
         pr: None,
         created: now,
         updated: now,
+        source: None,
         quick: true,
         expires: Some(crate::quick::expires_after(now)),
         context: crate::quick::clean_context(b.context.as_deref()),
@@ -3324,6 +3488,7 @@ async fn add_work(State(app): S, Me(p): Me, Json(b): Json<NewWorkItem>) -> R<Wor
     app.spaces.put(&t, &pr).await?;
     let now = now_ms();
     let item = WorkItem {
+        version: 0,
         id: new_id("wi"),
         project: pr.id.clone(),
         key: format!("{}-{n}", pr.key),
@@ -3361,6 +3526,7 @@ async fn start_item(
         format!("{}\n\n{}\n\nWork item {}.", item.title, item.body, item.key)
     };
     let thread = Thread {
+        source: None,
         id: new_id("th"),
         space: t.into(),
         project: Some(item.project.clone()),
@@ -3418,10 +3584,14 @@ pub struct WorkPatch {
     pub title: Option<String>,
     pub body: Option<String>,
     pub state: Option<ItemState>,
+    /// The `version` of the object when the form opened. If it changed
+    /// since, nothing is saved: 409 `changed` with the current object. Leave
+    /// it out to save anyway (the last write wins).
+    pub version: Option<u64>,
 }
 
 #[utoipa::path(patch, path = "/work/{id}", tag = "work", params(("id" = String, Path)),
-    request_body = WorkPatch, responses((status = 200, body = WorkItem)))]
+    request_body = WorkPatch, responses((status = 200, body = WorkItem), (status = 409, body = ChangedError)))]
 async fn patch_work(
     State(app): S,
     Me(p): Me,
@@ -3436,6 +3606,7 @@ async fn patch_work(
         .ok_or_else(|| not_found("work item"))?;
     may_read(&app, &p, Some(&item.project)).await?;
     writable_thread(&app, Some(&item.project)).await?;
+    let before = item.clone();
     if let Some(x) = b.title {
         item.title = x;
     }
@@ -3446,8 +3617,7 @@ async fn patch_work(
         item.state = x;
     }
     item.updated = now_ms();
-    app.spaces.put(&t, &item).await?;
-    Ok(Json(item))
+    Ok(Json(save_edit(&app, &t, &before, &item, b.version).await?))
 }
 
 // ---- Inbox ----
@@ -3522,6 +3692,11 @@ async fn answer_inbox(
                 }
                 _ => {}
             }
+        }
+        if let (InboxKind::Problem, Some(key), Some("Retry")) =
+            (item.kind, &item.effect, b.answer.as_deref())
+        {
+            crate::outbox::retry(&app, &space, key).await?;
         }
     }
     app.spaces.put(&space, &item).await?;
@@ -3668,6 +3843,10 @@ pub struct UpdateSettingsPatch {
     pub channel: Option<crate::release::Channel>,
     /// Extra trusted public keys (base64): the whole list.
     pub keys: Option<Vec<String>>,
+    /// The `version` of the object when the form opened. If it changed
+    /// since, nothing is saved: 409 `changed` with the current object. Leave
+    /// it out to save anyway (the last write wins).
+    pub version: Option<u64>,
 }
 
 /// The update settings of the deployment.
@@ -3679,7 +3858,7 @@ async fn update_settings(State(app): S, _me: Me) -> R<crate::update::UpdateSetti
 
 /// Changes the update settings (owner).
 #[utoipa::path(patch, path = "/deployment/updates", tag = "updates", request_body = UpdateSettingsPatch,
-    responses((status = 200, body = crate::update::UpdateSettings), (status = 403, body = ApiError)))]
+    responses((status = 200, body = crate::update::UpdateSettings), (status = 403, body = ApiError), (status = 409, body = ChangedError)))]
 async fn patch_update_settings(
     State(app): S,
     Me(p): Me,
@@ -3689,6 +3868,7 @@ async fn patch_update_settings(
         return Err(forbidden("only an owner can change how Ether updates"));
     }
     let mut s = app.updater.settings(&app).await?;
+    let before = s.clone();
     if let Some(src) = b.source {
         s.source = src;
     }
@@ -3706,7 +3886,7 @@ async fn patch_update_settings(
     }
     s.check().map_err(bad)?;
     s.updated = now_ms();
-    app.spaces.put(DEPLOYMENT, &s).await?;
+    let s = save_edit(&app, DEPLOYMENT, &before, &s, b.version).await?;
     app.updater.wake.notify_one();
     Ok(Json(s))
 }

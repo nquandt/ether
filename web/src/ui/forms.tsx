@@ -4,9 +4,11 @@ import type { Agent, BackendKind, GitConn, Project } from '../api/client';
 import { api, call } from '../api/client';
 import { keys, useAct, useAgents, useBackends, useGit, usePiLogins, useRepos } from '../api/hooks';
 import { addProject } from '../lib/project';
+import { text } from '../lib/changed';
 import { defaultGitAuth, type GitAuth } from '../lib/settings';
 import { useCtx } from '../shell/me';
 import { ErrorLine, Field, Seg } from './bits';
+import { Changed, useEdit } from './changed';
 import { Copy } from './icons';
 import { Picker } from './Picker';
 
@@ -514,29 +516,53 @@ export function AgentForm({ agent, projects, onDone }: { agent?: Agent; projects
   const [chosen, setChosen] = useState<string[]>(agent?.projects ?? []);
   const be = usable.find((b) => b.id === (backend || usable[0]?.id));
 
-  const save = useAct(() => {
-    const cents = Math.round(parseFloat(budget || '0') * 100);
-    if (agent) {
+  const save = useEdit(
+    agent?.version,
+    (version) => {
+      const cents = Math.round(parseFloat(budget || '0') * 100);
+      if (agent) {
+        return call(
+          api.PATCH('/agents/{id}', {
+            params: { path: { id: agent.id } },
+            body: { persona, backend: be?.id ?? null, model: model || null, budget_cents: cents, projects: chosen, version },
+          }),
+        );
+      }
       return call(
-        api.PATCH('/agents/{id}', {
-          params: { path: { id: agent.id } },
-          body: { persona, backend: be?.id ?? null, model: model || null, budget_cents: cents, projects: chosen },
+        api.POST('/agents', {
+          body: {
+            name: name.trim(),
+            backend: be?.id ?? '',
+            model: model || null,
+            persona: persona || null,
+            budget_cents: cents,
+            projects: chosen,
+          },
         }),
       );
-    }
-    return call(
-      api.POST('/agents', {
-        body: {
-          name: name.trim(),
-          backend: be?.id ?? '',
-          model: model || null,
-          persona: persona || null,
-          budget_cents: cents,
-          projects: chosen,
-        },
-      }),
-    );
-  });
+    },
+    (a) => onDone?.(a),
+  );
+  const projectNames = (ids: string[]) =>
+    projects
+      .filter((p) => ids.includes(p.id))
+      .map((p) => p.name)
+      .join(', ');
+  const money = (c: Record<string, unknown>) => String(Number(c.budget_cents ?? 0) / 100);
+  const fields = [
+    { label: 'Model backend', mine: be?.name ?? '', of: (c: Record<string, unknown>) => usable.find((b) => b.id === c.backend)?.name ?? '' },
+    { label: 'Model', mine: model, of: text('model') },
+    { label: 'Budget per month ($)', mine: budget, of: money },
+    { label: 'Instructions', mine: persona, of: text('persona') },
+    { label: 'Projects', mine: projectNames(chosen), of: (c: Record<string, unknown>) => projectNames((c.projects as string[] | undefined) ?? []) },
+  ];
+  const load = (c: Record<string, unknown>) => {
+    setBackend(text('backend')(c));
+    setModel(text('model')(c));
+    setBudget(money(c));
+    setPersona(text('persona')(c));
+    setChosen((c.projects as string[] | undefined) ?? []);
+  };
 
   if (backends.data && usable.length === 0) {
     return <p className="muted">An agent needs a model with an API key or an endpoint. A personal login is only for its person.</p>;
@@ -547,7 +573,7 @@ export function AgentForm({ agent, projects, onDone }: { agent?: Agent; projects
       className="form"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(undefined, { onSuccess: (a) => onDone?.(a) });
+        save.save();
       }}
     >
       {!agent && (
@@ -599,7 +625,7 @@ export function AgentForm({ agent, projects, onDone }: { agent?: Agent; projects
           </div>
         </Field>
       )}
-      <ErrorLine error={save.error} />
+      <Changed edit={save} fields={fields} load={load} />
       <div className="acts">
         <button className="f-btn pri" disabled={(!agent && !name.trim()) || !be || save.blocked}>
           {agent ? 'Save' : 'Add the agent'}

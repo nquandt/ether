@@ -567,6 +567,7 @@ async fn store(app: &App, person: &str, github_token: &str) -> Result<(String, S
         .or_else(|| models.iter().find(|m| m.contains("sonnet")).cloned())
         .unwrap_or_else(|| models[0].clone());
     let b = Backend {
+        version: 0,
         id: mine
             .as_ref()
             .map(|b| b.id.clone())

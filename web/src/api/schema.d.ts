@@ -1242,6 +1242,13 @@ export interface components {
             spent_cents: number;
             /** @description The kill switch. */
             stopped: boolean;
+            /**
+             * Format: int64
+             * @description Goes up by one with each save from an edit form. Send it back as
+             *     `version` in the PATCH: if the object changed since, the answer is
+             *     409 `changed` with the current object.
+             */
+            version?: number;
             /** @description The month in which the 80% warning went to the Inbox. */
             warned?: string | null;
         };
@@ -1254,6 +1261,13 @@ export interface components {
             projects?: string[] | null;
             /** @description The kill switch: true stops every run of the agent. */
             stopped?: boolean | null;
+            /**
+             * Format: int64
+             * @description The `version` of the object when the form opened. If it changed
+             *     since, nothing is saved: 409 `changed` with the current object. Leave
+             *     it out to save anyway (the last write wins).
+             */
+            version?: number | null;
         };
         ApiError: {
             /**
@@ -1299,12 +1313,26 @@ export interface components {
             person?: string | null;
             /** @description For `pi_login`: the Pi provider name (for example `anthropic`). */
             provider?: string | null;
+            /**
+             * Format: int64
+             * @description Goes up by one with each save from an edit form. Send it back as
+             *     `version` in the PATCH: if the object changed since, the answer is
+             *     409 `changed` with the current object.
+             */
+            version?: number;
         };
         /** @enum {string} */
         BackendKind: "anthropic" | "openai" | "openai_compatible" | "pi_login" | "github_copilot" | "echo";
         BackendPatch: {
             /** @description The default model; one of the backend's models. */
             default_model?: string | null;
+            /**
+             * Format: int64
+             * @description The `version` of the object when the form opened. If it changed
+             *     since, nothing is saved: 409 `changed` with the current object. Leave
+             *     it out to save anyway (the last write wins).
+             */
+            version?: number | null;
         };
         /** @description A location to test or move to, with its credential. */
         Candidate: {
@@ -1319,6 +1347,17 @@ export interface components {
             /** Format: int64 */
             seq: number;
             space: string;
+        };
+        /**
+         * @description The answer to a save with an old `version` (409 `changed`): the object
+         *     as it is now, so the form can show what changed.
+         */
+        ChangedError: {
+            /** @description `changed`. */
+            code: string;
+            /** @description The current object, with its current `version`. */
+            current: Record<string, never>;
+            message: string;
         };
         Changes: {
             /** Format: int64 */
@@ -1432,11 +1471,25 @@ export interface components {
             name: string;
             /** @description The team space where new projects go. */
             team_space: string;
+            /**
+             * Format: int64
+             * @description Goes up by one with each save from an edit form. Send it back as
+             *     `version` in the PATCH: if the object changed since, the answer is
+             *     409 `changed` with the current object.
+             */
+            version?: number;
         };
         DeploymentPatch: {
             checklist_done?: boolean | null;
             mode?: components["schemas"]["Mode"] | null;
             name?: string | null;
+            /**
+             * Format: int64
+             * @description The `version` of the object when the form opened. If it changed
+             *     since, nothing is saved: 409 `changed` with the current object. Leave
+             *     it out to save anyway (the last write wins).
+             */
+            version?: number | null;
         };
         /**
          * @description A device where the person is signed in: one session. The ID is not the
@@ -1630,6 +1683,8 @@ export interface components {
             body: string;
             /** Format: int64 */
             created: number;
+            /** @description For a problem: the key of the effect in the outbox of the space. */
+            effect?: string | null;
             id: string;
             kind: components["schemas"]["InboxKind"];
             options: string[];
@@ -1646,7 +1701,7 @@ export interface components {
             title: string;
         };
         /** @enum {string} */
-        InboxKind: "question" | "review" | "failed" | "budget" | "paused" | "certificate";
+        InboxKind: "question" | "review" | "failed" | "budget" | "paused" | "certificate" | "problem";
         Invite: {
             code: string;
             /** Format: int64 */
@@ -1688,6 +1743,13 @@ export interface components {
             /** @description Hide (or show again) the nudge to add cloud storage. */
             storage_nudge_dismissed?: boolean | null;
             theme?: components["schemas"]["Theme"] | null;
+            /**
+             * Format: int64
+             * @description The `version` of the object when the form opened. If it changed
+             *     since, nothing is saved: 409 `changed` with the current object. Leave
+             *     it out to save anyway (the last write wins).
+             */
+            version?: number | null;
         };
         Message: {
             author: components["schemas"]["AuthorKind"];
@@ -1931,6 +1993,11 @@ export interface components {
             name?: string | null;
             /** @description The redirect URL to register at the provider. */
             redirect_url: string;
+            /**
+             * Format: int64
+             * @description The version of the provider settings: send it back in `PUT /oidc`.
+             */
+            version: number;
         };
         OidcSettings: {
             client_id: string;
@@ -1943,6 +2010,13 @@ export interface components {
             issuer: string;
             /** @description The name on the sign-in button, for example `Google`. */
             name: string;
+            /**
+             * Format: int64
+             * @description The `version` of the object when the form opened. If it changed
+             *     since, nothing is saved: 409 `changed` with the current object. Leave
+             *     it out to save anyway (the last write wins).
+             */
+            version?: number | null;
         };
         PairAnswer: {
             approve: boolean;
@@ -2018,6 +2092,13 @@ export interface components {
             storage_nudge_dismissed?: boolean;
             /** @description The person's theme for the web client: the system setting, light or dark. */
             theme?: components["schemas"]["Theme"];
+            /**
+             * Format: int64
+             * @description Goes up by one with each save from an edit form. Send it back as
+             *     `version` in the PATCH: if the object changed since, the answer is
+             *     409 `changed` with the current object.
+             */
+            version?: number;
         };
         PiLogin: {
             provider: string;
@@ -2035,10 +2116,19 @@ export interface components {
             /** @description Ether fixes failed checks and review comments by itself. */
             auto_fix: boolean;
             branch: string;
+            /** @description The branch is gone from the host: the next run makes a new branch. */
+            branch_deleted?: boolean;
             checks: components["schemas"]["Checks"];
             failed_checks: string[];
+            /** @description The head commit of the PR when Ether last read it. */
+            head?: string | null;
             /** Format: int64 */
             number: number;
+            /**
+             * @description Someone else pushed to the branch (a force push or a new commit that
+             *     Ether did not make): the next run starts from the new head.
+             */
+            outside_push?: boolean;
             review?: components["schemas"]["ReviewState"];
             /** Format: int64 */
             review_comments: number;
@@ -2069,6 +2159,13 @@ export interface components {
             /** @description `owner/name` on GitHub, `project/repo` on Azure DevOps. */
             repo: string;
             space: string;
+            /**
+             * Format: int64
+             * @description Goes up by one with each save from an edit form. Send it back as
+             *     `version` in the PATCH: if the object changed since, the answer is
+             *     409 `changed` with the current object.
+             */
+            version?: number;
         };
         ProjectPatch: {
             /** @description Acts as the signed-in owner (only while the project has one member). */
@@ -2084,6 +2181,13 @@ export interface components {
              *     member stays.
              */
             remove_member?: string | null;
+            /**
+             * Format: int64
+             * @description The `version` of the object when the form opened. If it changed
+             *     since, nothing is saved: 409 `changed` with the current object. Leave
+             *     it out to save anyway (the last write wins).
+             */
+            version?: number | null;
         };
         Question: {
             options: string[];
@@ -2223,6 +2327,19 @@ export interface components {
             /** @description How many devices were signed out. */
             count: number;
         };
+        /** @description An issue, work item or PR on a Git host. */
+        SourceRef: {
+            host: components["schemas"]["GitHost"];
+            kind: components["schemas"]["EventKind"];
+            /** Format: int64 */
+            number: number;
+            /**
+             * @description The repository of the project (`owner/name`, or `project/repo` on
+             *     Azure DevOps).
+             */
+            repo: string;
+            url: string;
+        };
         Step: {
             /** Format: int64 */
             created: number;
@@ -2301,6 +2418,7 @@ export interface components {
             /** @description For a personal thread: a repository to work on (`owner/name`). */
             repo?: string | null;
             run?: string | null;
+            source?: components["schemas"]["SourceRef"] | null;
             space: string;
             state: components["schemas"]["ThreadState"];
             title: string;
@@ -2376,6 +2494,13 @@ export interface components {
             source: components["schemas"]["UpdateSource"];
             /** Format: int64 */
             updated?: number;
+            /**
+             * Format: int64
+             * @description Goes up by one with each save from an edit form. Send it back as
+             *     `version` in the PATCH: if the object changed since, the answer is
+             *     409 `changed` with the current object.
+             */
+            version?: number;
         };
         /** @description A change to the update settings; fields left out stay. */
         UpdateSettingsPatch: {
@@ -2384,6 +2509,13 @@ export interface components {
             keys?: string[] | null;
             policy?: components["schemas"]["UpdatePolicy"] | null;
             source?: components["schemas"]["UpdateSource"] | null;
+            /**
+             * Format: int64
+             * @description The `version` of the object when the form opened. If it changed
+             *     since, nothing is saved: 409 `changed` with the current object. Leave
+             *     it out to save anyway (the last write wins).
+             */
+            version?: number | null;
         };
         UpdateSource: {
             /** @enum {string} */
@@ -2419,11 +2551,25 @@ export interface components {
             title: string;
             /** Format: int64 */
             updated: number;
+            /**
+             * Format: int64
+             * @description Goes up by one with each save from an edit form. Send it back as
+             *     `version` in the PATCH: if the object changed since, the answer is
+             *     409 `changed` with the current object.
+             */
+            version?: number;
         };
         WorkPatch: {
             body?: string | null;
             state?: components["schemas"]["ItemState"] | null;
             title?: string | null;
+            /**
+             * Format: int64
+             * @description The `version` of the object when the form opened. If it changed
+             *     since, nothing is saved: 409 `changed` with the current object. Leave
+             *     it out to save anyway (the last write wins).
+             */
+            version?: number | null;
         };
     };
     responses: never;
@@ -2497,6 +2643,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Agent"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangedError"];
                 };
             };
         };
@@ -2628,6 +2782,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangedError"];
                 };
             };
         };
@@ -2801,6 +2963,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Deployment"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangedError"];
                 };
             };
         };
@@ -2995,6 +3165,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangedError"];
                 };
             };
         };
@@ -3201,6 +3379,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangedError"];
                 };
             };
         };
@@ -3440,6 +3626,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangedError"];
                 };
             };
         };
@@ -3785,6 +3979,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangedError"];
                 };
             };
         };
@@ -4541,6 +4743,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkItem"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangedError"];
                 };
             };
         };

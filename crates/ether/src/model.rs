@@ -86,6 +86,62 @@ pub enum Cmd {
         /// The harness state to resume from (kind `runstate`, same ID).
         #[serde(default)]
         state: Option<Value>,
+        /// Outside effects of this step, added to the outbox in the same
+        /// write (see [`crate::outbox`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        effects: Vec<NewEffect>,
+    },
+    /// Several commands in one transaction, and outside effects for the
+    /// outbox: all of it is applied, or none.
+    Batch {
+        cmds: Vec<Cmd>,
+        #[serde(default)]
+        effects: Vec<NewEffect>,
+    },
+    /// Inserts an object if it is missing; an object that exists stays as
+    /// it is.
+    Ensure {
+        kind: String,
+        id: String,
+        parent: Option<String>,
+        sort: i64,
+        data: Value,
+    },
+    /// A save from an edit form: merges `patch` and adds one to the
+    /// object's `version`. With `version`, it is refused with [`CHANGED`]
+    /// unless the object is at that version (optimistic concurrency); with
+    /// none, the last write wins (a client of an earlier version).
+    Edit {
+        kind: String,
+        id: String,
+        patch: Value,
+        version: Option<u64>,
+    },
+    /// Adds a step to a run as its next step and merges `patch` into the
+    /// run. Not fenced: the leader writes the result of an outside effect.
+    RunStep {
+        id: String,
+        step: Value,
+        patch: Value,
+    },
+    /// The effect `key` is done: its result is kept in the row.
+    OutboxDone {
+        key: String,
+        result: Value,
+        now: u64,
+    },
+    /// A try of the effect `key` failed. With `next_try` it is tried again
+    /// then; with none it gave up (`failed`), until a person retries it.
+    OutboxFailed {
+        key: String,
+        error: String,
+        now: u64,
+        next_try: Option<u64>,
+    },
+    /// A person retries the failed effect `key`.
+    OutboxRetry {
+        key: String,
+        now: u64,
     },
     /// Uses a one-time claim code. Refused if it is used or expired.
     UseClaim {
@@ -145,6 +201,46 @@ pub enum Cmd {
 /// What a write returns: for `RunTake`, the new lease epoch.
 pub type Out = Value;
 
+/// The start of the refusal of an [`Cmd::Edit`] whose version is old: the
+/// API answers 409 `changed` with the current object.
+pub const CHANGED: &str = "changed since you opened it";
+
+/// An outside effect to add to the outbox of the space (see
+/// [`crate::outbox`]). A key that is in the outbox already adds nothing: the
+/// same effect is carried out once.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NewEffect {
+    /// Stable: made from what the effect does, never random.
+    pub key: String,
+    /// For example `open_pr` or `comment`.
+    pub kind: String,
+    /// The effects of one target (a PR, an issue) are carried out in order.
+    pub target: String,
+    pub payload: Value,
+    pub now: u64,
+}
+
+/// The outbox table of a space file.
+const OUTBOX: &str = "CREATE TABLE IF NOT EXISTS outbox (
+    n INTEGER PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    target TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    state TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_try INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    result TEXT,
+    created INTEGER NOT NULL,
+    updated INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS outbox_todo ON outbox (state, target, n);";
+
+/// Done effects are kept this long (ms), then a later `OutboxDone` removes
+/// them. The time comes from the command, so every node keeps the same rows.
+pub const OUTBOX_KEEP_MS: u64 = 30 * 24 * 3600 * 1000;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "q", rename_all = "snake_case")]
 pub enum Query {
@@ -176,6 +272,15 @@ pub enum Query {
         projects: Option<Vec<String>>,
         limit: i64,
     },
+    /// The rows of the outbox, newest first. With `due`, only the effects
+    /// to carry out at that time: the first `to_do` row of each target
+    /// whose next try has come, oldest first.
+    Outbox {
+        due: Option<u64>,
+        state: Option<String>,
+        key: Option<String>,
+        limit: Option<i64>,
+    },
 }
 
 pub struct Model;
@@ -197,10 +302,14 @@ impl ether_store::Machine for Model {
             CREATE INDEX obj_list ON obj (kind, parent, sort);
             CREATE INDEX obj_kind ON obj (kind, sort);",
         )?;
+        conn.execute_batch(OUTBOX)?;
         crate::recall::migrate(conn)
     }
 
     fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+        // A space file from before the outbox gets the empty table; the log
+        // then fills it like on every other node.
+        conn.execute_batch(OUTBOX)?;
         crate::recall::migrate(conn)
     }
 
@@ -291,7 +400,20 @@ fn apply(tx: &Transaction<'_>, cmd: &Cmd) -> Result<Out, Refuse> {
             parent,
             sort,
             data,
-        } => put(tx, kind, id, parent, *sort, data, false)?,
+        } => {
+            // A whole object written from an older copy keeps the version of
+            // the stored one: the version only goes up (see `Cmd::Edit`).
+            let stored = get_raw(tx, kind, id)?
+                .and_then(|o| o["version"].as_u64())
+                .unwrap_or(0);
+            if data.is_object() && stored > data["version"].as_u64().unwrap_or(0) {
+                let mut data = data.clone();
+                data["version"] = Value::from(stored);
+                put(tx, kind, id, parent, *sort, &data, false)?
+            } else {
+                put(tx, kind, id, parent, *sort, data, false)?
+            }
+        }
         Cmd::Insert {
             kind,
             id,
@@ -352,16 +474,128 @@ fn apply(tx: &Transaction<'_>, cmd: &Cmd) -> Result<Out, Refuse> {
             step_id,
             patch,
             state,
+            effects,
         } => {
             let mut run = fenced(tx, id, *epoch)?;
-            if let (Some(step), Some(sid)) = (step, step_id) {
-                put(tx, "step", sid, &Some(id.clone()), *sort, step, false)?;
+            let mut patch = patch.clone();
+            let mut seq = 0;
+            if let (Some(step), Some(_)) = (step, step_id) {
+                // The leader may have added a step since (the result of an
+                // outside effect): this one goes after it.
+                seq = next_step(&run, *sort);
+                add_step(tx, id, step, seq)?;
+                patch["step"] = Value::from(seq);
             }
             if let Some(state) = state {
                 put(tx, "runstate", id, &None, 0, state, false)?;
             }
-            merge(&mut run, patch);
+            merge(&mut run, &patch);
             set_data(tx, "run", id, &run)?;
+            for e in effects {
+                enqueue(tx, e)?;
+            }
+            return Ok(Value::from(seq));
+        }
+        Cmd::Batch { cmds, effects } => {
+            let mut out = Vec::with_capacity(cmds.len());
+            for c in cmds {
+                out.push(apply(tx, c)?);
+            }
+            for e in effects {
+                enqueue(tx, e)?;
+            }
+            return Ok(Value::Array(out));
+        }
+        Cmd::Ensure {
+            kind,
+            id,
+            parent,
+            sort,
+            data,
+        } => {
+            if get_raw(tx, kind, id)?.is_none() {
+                put(tx, kind, id, parent, *sort, data, true)?;
+                return Ok(Value::Bool(true));
+            }
+            return Ok(Value::Bool(false));
+        }
+        Cmd::Edit {
+            kind,
+            id,
+            patch,
+            version,
+        } => {
+            let Some(mut data) = get_raw(tx, kind, id)? else {
+                return refuse(format!("no {kind} {id}"));
+            };
+            let now = data["version"].as_u64().unwrap_or(0);
+            if let Some(v) = version
+                && *v != now
+            {
+                return refuse(format!(
+                    "{CHANGED}: {kind} {id} is at version {now}, not {v}"
+                ));
+            }
+            merge(&mut data, patch);
+            data["version"] = Value::from(now + 1);
+            set_data(tx, kind, id, &data)?;
+            return Ok(data);
+        }
+        Cmd::RunStep { id, step, patch } => {
+            let Some(mut run) = get_raw(tx, "run", id)? else {
+                return refuse(format!("no run {id}"));
+            };
+            let seq = next_step(&run, 0);
+            add_step(tx, id, step, seq)?;
+            let mut patch = patch.clone();
+            patch["step"] = Value::from(seq);
+            merge(&mut run, &patch);
+            set_data(tx, "run", id, &run)?;
+            return Ok(Value::from(seq));
+        }
+        Cmd::OutboxDone { key, result, now } => {
+            if outbox_row(tx, key)?["state"].as_str() == Some("done") {
+                return refuse(format!("effect {key} {}", crate::outbox::ALREADY_DONE));
+            }
+            tx.execute(
+                "UPDATE outbox SET state = 'done', result = ?2, updated = ?3, last_error = NULL
+                 WHERE key = ?1",
+                params![key, result.to_string(), *now as i64],
+            )?;
+            // Done rows are kept a while to show what was done, then go.
+            tx.execute(
+                "DELETE FROM outbox WHERE state = 'done' AND updated < ?1",
+                params![now.saturating_sub(OUTBOX_KEEP_MS) as i64],
+            )?;
+        }
+        Cmd::OutboxFailed {
+            key,
+            error,
+            now,
+            next_try,
+        } => {
+            outbox_row(tx, key)?;
+            let (state, next) = match next_try {
+                Some(t) => ("to_do", *t),
+                None => ("failed", 0),
+            };
+            tx.execute(
+                "UPDATE outbox SET state = ?2, attempts = attempts + 1, next_try = ?3,
+                 last_error = ?4, updated = ?5 WHERE key = ?1",
+                params![key, state, next as i64, error, *now as i64],
+            )?;
+        }
+        Cmd::OutboxRetry { key, now } => {
+            let row = outbox_row(tx, key)?;
+            if row["state"].as_str() != Some("failed") {
+                return Ok(Value::Bool(false));
+            }
+            tx.execute(
+                "UPDATE outbox SET state = 'to_do', attempts = 0, next_try = ?2, updated = ?2
+                 WHERE key = ?1",
+                params![key, *now as i64],
+            )?;
+            return Ok(Value::Bool(true));
         }
         Cmd::UseClaim { code_hash, now } => {
             let Some(mut c) = get_raw(tx, "claim", code_hash)? else {
@@ -498,6 +732,72 @@ fn apply(tx: &Transaction<'_>, cmd: &Cmd) -> Result<Out, Refuse> {
     Ok(Value::Null)
 }
 
+/// The number of a new step of `run`: `want`, or the one after the run's
+/// last step if that is taken.
+fn next_step(run: &Value, want: i64) -> u64 {
+    let last = run["step"].as_u64().unwrap_or(0);
+    (want.max(0) as u64).max(last + 1)
+}
+
+fn add_step(tx: &Connection, run: &str, step: &Value, seq: u64) -> Result<(), Refuse> {
+    let mut step = step.clone();
+    let sid = format!("{run}-{seq:06}");
+    step["id"] = Value::from(sid.as_str());
+    step["seq"] = Value::from(seq);
+    step["run"] = Value::from(run);
+    put(
+        tx,
+        "step",
+        &sid,
+        &Some(run.into()),
+        seq as i64,
+        &step,
+        false,
+    )
+}
+
+/// Adds an effect to the outbox; a key that is there adds nothing.
+fn enqueue(tx: &Connection, e: &NewEffect) -> Result<(), Refuse> {
+    tx.execute(
+        "INSERT INTO outbox (key, kind, target, payload, state, created, updated, next_try)
+         VALUES (?1, ?2, ?3, ?4, 'to_do', ?5, ?5, ?5) ON CONFLICT (key) DO NOTHING",
+        params![e.key, e.kind, e.target, e.payload.to_string(), e.now as i64],
+    )?;
+    Ok(())
+}
+
+fn outbox_row(tx: &Connection, key: &str) -> Result<Value, Refuse> {
+    let mut st = tx.prepare_cached(&format!("SELECT {ROW_COLS} FROM outbox WHERE key = ?1"))?;
+    let row = st.query_row(params![key], row_json).optional()?;
+    match row {
+        Some(r) => Ok(r),
+        None => refuse(format!("no effect {key} in the outbox")),
+    }
+}
+
+const ROW_COLS: &str = "n, key, kind, target, payload, state, attempts, next_try, last_error, result, created, updated";
+
+fn row_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    let parse = |s: Option<String>| {
+        s.and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .unwrap_or(Value::Null)
+    };
+    Ok(serde_json::json!({
+        "n": r.get::<_, i64>(0)?,
+        "key": r.get::<_, String>(1)?,
+        "kind": r.get::<_, String>(2)?,
+        "target": r.get::<_, String>(3)?,
+        "payload": parse(r.get(4)?),
+        "state": r.get::<_, String>(5)?,
+        "attempts": r.get::<_, i64>(6)?,
+        "next_try": r.get::<_, i64>(7)?,
+        "last_error": r.get::<_, Option<String>>(8)?,
+        "result": parse(r.get(9)?),
+        "created": r.get::<_, i64>(10)?,
+        "updated": r.get::<_, i64>(11)?,
+    }))
+}
+
 fn fenced(tx: &Connection, id: &str, epoch: u64) -> Result<Value, Refuse> {
     let Some(run) = get_raw(tx, "run", id)? else {
         return refuse(format!("no run {id}"));
@@ -556,6 +856,31 @@ pub fn query(conn: &Connection, q: &Query, seq: u64) -> Result<Value, String> {
                 out.push(serde_json::from_str(&raw?).unwrap_or(Value::Null));
             }
             Ok(Value::Array(out))
+        }
+        Query::Outbox {
+            due,
+            state,
+            key,
+            limit,
+        } => {
+            let limit = limit.unwrap_or(200).clamp(1, 1000);
+            let sql = match due {
+                // The head of each target: its oldest effect still to do.
+                // A failed effect does not hold up the ones after it.
+                Some(_) => format!(
+                    "SELECT {ROW_COLS} FROM outbox o WHERE state = 'to_do' AND next_try <= ?1
+                     AND n = (SELECT min(n) FROM outbox p WHERE p.target = o.target
+                              AND p.state = 'to_do')
+                     ORDER BY n LIMIT ?4"
+                ),
+                None => format!(
+                    "SELECT {ROW_COLS} FROM outbox WHERE (?2 IS NULL OR state = ?2)
+                     AND (?3 IS NULL OR key = ?3) AND ?1 IS NULL ORDER BY n DESC LIMIT ?4"
+                ),
+            };
+            let mut st = conn.prepare_cached(&sql)?;
+            let rows = st.query_map(params![due.map(|d| d as i64), state, key, limit], row_json)?;
+            Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
         }
     })();
     r.map_err(|e| e.to_string())

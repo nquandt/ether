@@ -109,6 +109,7 @@ async fn ana_and_ben(node: &Node) -> (Client, String, Client, String) {
 
 fn personal(id: &str, kind: BackendKind, person: &str) -> Backend {
     Backend {
+        version: 0,
         id: id.into(),
         name: "login".into(),
         kind,
@@ -415,6 +416,83 @@ async fn the_model_step_counts_a_personal_login_only_for_just_me() {
     )
     .await;
     assert!(has_model(&ana.ok("GET", "/setup", None).await));
+
+    node.stop().await;
+}
+
+/// A form sends the `version` it opened at: a save over a newer change is
+/// refused with 409 `changed` and the current object; a form without a
+/// version (an older client) saves over it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_form_gets_409_changed_with_the_current_object() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let (mut ana, _, _, _) = ana_and_ben(&node).await;
+
+    let opened = ana.ok("GET", "/me", None).await["person"].clone();
+    let v0 = opened["version"].as_u64().unwrap();
+    // Another tab saves first.
+    let v = ana
+        .ok(
+            "PATCH",
+            "/me",
+            Some(json!({"name": "Ana B", "version": v0})),
+        )
+        .await;
+    assert_eq!(v["version"], v0 + 1);
+    // The first form saves with the version it opened at.
+    let (s, body) = ana
+        .send(
+            "PATCH",
+            "/me",
+            Some(json!({"name": "Ana C", "version": v0})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "changed");
+    assert_eq!(body["current"]["name"], "Ana B");
+    assert_eq!(body["current"]["version"], v0 + 1);
+    assert_eq!(ana.ok("GET", "/me", None).await["person"]["name"], "Ana B");
+    // "Save mine anyway": the form sends the current version.
+    let v = ana
+        .ok(
+            "PATCH",
+            "/me",
+            Some(json!({"name": "Ana C", "version": v0 + 1})),
+        )
+        .await;
+    assert_eq!(v["name"], "Ana C");
+    assert_eq!(v["version"], v0 + 2);
+    // An older client sends no version: the last write wins.
+    let v = ana.ok("PATCH", "/me", Some(json!({"name": "Ana D"}))).await;
+    assert_eq!(v["name"], "Ana D");
+    assert_eq!(v["version"], v0 + 3);
+
+    // The same on a project.
+    let p = ana
+        .ok(
+            "POST",
+            "/projects",
+            Some(json!({"name": "App", "host": "github", "repo": "team/app"})),
+        )
+        .await;
+    let path = format!("/projects/{}", p["id"].as_str().unwrap());
+    let pv = p["version"].as_u64().unwrap();
+    ana.ok(
+        "PATCH",
+        &path,
+        Some(json!({"name": "App 2", "version": pv})),
+    )
+    .await;
+    let (s, body) = ana
+        .send(
+            "PATCH",
+            &path,
+            Some(json!({"name": "App 3", "version": pv})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert_eq!(body["current"]["name"], "App 2");
 
     node.stop().await;
 }

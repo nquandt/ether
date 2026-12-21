@@ -3,7 +3,9 @@ import { useQuery } from '@tanstack/react-query';
 import { api, call } from '../api/client';
 import { useAct } from '../api/hooks';
 import { newestAvailable, nodeLine, policyText, type UpdatePolicy, type UpdateSettings } from '../lib/updates';
+import { text } from '../lib/changed';
 import { useCtx } from '../shell/me';
+import { Changed, useEdit } from '../ui/changed';
 import { ErrorLine, Field, Group, QueryState, Seg } from '../ui/bits';
 
 const useUpdates = () => useQuery({ queryKey: ['updates'], queryFn: () => call(api.GET('/updates')), refetchInterval: 30_000 });
@@ -93,33 +95,59 @@ function UpdateForm({ current, onDone }: { current: UpdateSettings; onDone: () =
   const [pin, setPin] = useState(p.kind === 'pinned' ? p.version : '');
   const [channel, setChannel] = useState(current.channel);
   const [keys, setKeys] = useState((current.keys ?? []).join('\n'));
-  const save = useAct(() => {
-    const pol: UpdatePolicy =
-      policy === 'pinned'
-        ? { kind: 'pinned', version: pin.trim() }
-        : policy === 'auto'
-          ? { kind: 'auto', window: start.trim() && end.trim() ? { start: start.trim(), end: end.trim() } : null }
-          : { kind: 'notify' };
-    return call(
-      api.PATCH('/deployment/updates', {
-        body: {
-          source: source === 'mirror' ? { kind: 'mirror', url: url.trim() } : { kind: 'upstream' },
-          policy: pol,
-          channel,
-          keys: keys
-            .split('\n')
-            .map((k) => k.trim())
-            .filter(Boolean),
-        },
-      }),
-    );
-  });
+  const pol: UpdatePolicy =
+    policy === 'pinned'
+      ? { kind: 'pinned', version: pin.trim() }
+      : policy === 'auto'
+        ? { kind: 'auto', window: start.trim() && end.trim() ? { start: start.trim(), end: end.trim() } : null }
+        : { kind: 'notify' };
+  const keyList = keys
+    .split('\n')
+    .map((k) => k.trim())
+    .filter(Boolean);
+  const save = useEdit(
+    current.version,
+    (version) =>
+      call(
+        api.PATCH('/deployment/updates', {
+          body: {
+            source: source === 'mirror' ? { kind: 'mirror', url: url.trim() } : { kind: 'upstream' },
+            policy: pol,
+            channel,
+            keys: keyList,
+            version,
+          },
+        }),
+      ),
+    onDone,
+  );
+  const sourceText = (c: Record<string, unknown>) => {
+    const s = c.source as { kind?: string; url?: string } | undefined;
+    return s?.kind === 'mirror' ? (s.url ?? '') : 'Ether releases';
+  };
+  const fields = [
+    { label: 'From', mine: source === 'mirror' ? url : 'Ether releases', of: sourceText },
+    { label: 'When', mine: policyText(pol), of: (c: Record<string, unknown>) => policyText(c.policy as UpdatePolicy) },
+    { label: 'Channel', mine: channel, of: text('channel') },
+    { label: 'Extra trusted keys', mine: keyList.join(', '), of: (c: Record<string, unknown>) => ((c.keys as string[] | undefined) ?? []).join(', ') },
+  ];
+  const load = (c: Record<string, unknown>) => {
+    const u = c as unknown as UpdateSettings;
+    setSource(u.source.kind);
+    setUrl(u.source.kind === 'mirror' ? u.source.url : '');
+    setPolicy(u.policy.kind);
+    setStart(u.policy.kind === 'auto' && u.policy.window ? u.policy.window.start : '');
+    setEnd(u.policy.kind === 'auto' && u.policy.window ? u.policy.window.end : '');
+    setPin(u.policy.kind === 'pinned' ? u.policy.version : '');
+    setChannel(u.channel);
+    setKeys((u.keys ?? []).join('\n'));
+  };
   return (
     <form
       className="form"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate(undefined, { onSuccess: onDone });
+        save.save();
       }}
     >
       <Group label="From">
@@ -188,7 +216,7 @@ function UpdateForm({ current, onDone }: { current: UpdateSettings; onDone: () =
           Save
         </button>
       </div>
-      <ErrorLine error={save.error} />
+      <Changed edit={save} fields={fields} load={load} />
     </form>
   );
 }

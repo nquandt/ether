@@ -486,6 +486,16 @@ Owner: "we could change to apache with a custom license note or message", then "
 - **Contributions:** the contributor grant in CONTRIBUTING.md stays, so the owner can still offer commercial terms.
 - **No custom restrictions** go on top of the license text, so license scanners and legal teams can read it as the standard FSL.
 
+## Outbox, markers and version checks (2026-12-21)
+
+Decided by the owner after the durability work (PR #54), on what keeps Ether right when a node crashes, a lease changes hands or two people edit the same thing.
+
+- **The store needs no merge logic.** Each space has one leader, fenced by its epoch: a write is applied by one node in one order, so there is never a second copy to merge.
+- **Outside effects go through one transactional outbox per space.** The command that changes the space also adds the effect (a row of the `outbox` table in the space file, so it is in the log, the snapshots and a restore). Only the leader of the space carries the effects out, in order per target, with backoff; a new leader goes on with the queue after a takeover. Each effect has a stable key: before it creates something, it looks for what an earlier try made (a PR by its head branch and marker, a comment by its marker) and records the result in the same row. An effect that keeps failing shows in the Inbox as a problem with Retry.
+- **Comments carry a hidden marker.** Every PR or work-item comment that Ether posts carries `<!-- ether:<key> -->` (on Azure DevOps PR threads also a thread property), so a retry finds the earlier comment instead of posting a second one.
+- **Long edit forms have a version check** (optimistic concurrency). A save sends the version that the form was opened at; if the object changed since, the answer is 409 `changed` with the current object, and the person chooses to review the changes or save theirs anyway. A second save never silently overwrites the first. A client that sends no version still works (last write wins), because deploys are independent.
+- **Reconciliation with GitHub and Azure DevOps is a regular read of the truth**, not a one-time check: the PR loop reads each PR again on a schedule and after events (merged, closed, reopened, a force-pushed head, a deleted branch) and brings the space in line.
+
 ## UI v1 (locked 2026-12-19)
 
 See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/first-run-failures-2026-12-19](../design/first-run-failures-2026-12-19/README.md).

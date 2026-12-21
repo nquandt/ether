@@ -188,6 +188,8 @@ impl Node {
                 crate::app::now_ms(),
             ),
             storage: crate::storage::Ctl::new(cfg.referee.clone(), cfg.bucket().clone()),
+            outbox: Default::default(),
+            wake_prs: Default::default(),
         });
         mesh.set_http(Arc::new(crate::forward::Leader::new(app.clone())));
         app.storage.set_issuer(issuer.clone(), wall_now);
@@ -339,13 +341,17 @@ impl Node {
                     let mut timer = tokio::time::interval(Duration::from_secs(3));
                     loop {
                         tokio::select! {
-                            Some(space) = wanted.recv() => {
+                            Some((space, done)) = wanted.recv() => {
+                                // `done` tells the request that waits: the
+                                // first turn ran, or the join failed or was
+                                // not made (dropped).
                                 if inner.spaces.may_hold(&space) == Some(false) {
                                     continue;
                                 }
                                 if let Err(e) = inner.lease(space.clone()).await {
                                     eprintln!("{space}: lease failed: {e}");
                                 }
+                                let _ = done.send(());
                             }
                             _ = timer.tick() => {
                                 if let Err(e) = inner.sync_people().await {
@@ -409,6 +415,13 @@ impl Node {
                 tokio::spawn(async move {
                     sandbox_group_loop(inner, group, deployment, node, labels, &mut stopped).await
                 }),
+            ));
+        }
+        // The outbox: the outside effects of the spaces that this node leads.
+        if cfg.outbox {
+            tasks.push((
+                "the outbox",
+                crate::outbox::spawn(app.clone(), stopped.clone()),
             ));
         }
         // The runner.
@@ -1296,7 +1309,29 @@ impl Inner {
         }
         let referee = self.referee.lock().expect("lock").clone();
         let me = self.mesh.id().to_string();
-        let leased: Vec<String> = self.leased.lock().expect("lock").iter().cloned().collect();
+        // Wait for the joins under way (a new person's space): a space is in
+        // `leased` only while its join gate is held or after its first turn,
+        // so after taking each gate every leased space has its role. The
+        // gates stay held until the move is over, so these spaces do not
+        // join again on the old store meanwhile.
+        let mut joins = BTreeMap::new();
+        let leased: Vec<String> = loop {
+            let leased = self.leased.lock().expect("lock").clone();
+            let gates: Vec<_> = {
+                let joining = self.joining.lock().expect("lock");
+                leased
+                    .iter()
+                    .filter(|s| !joins.contains_key(*s))
+                    .filter_map(|s| Some((s.clone(), joining.get(s)?.clone())))
+                    .collect()
+            };
+            if gates.is_empty() {
+                break leased.into_iter().collect();
+            }
+            for (space, gate) in gates {
+                joins.insert(space, gate.lock_owned().await);
+            }
+        };
         let roles = self.spaces.roles.lock().expect("lock").clone();
         for space in &leased {
             if !matches!(roles.get(space), Some(Role::Leader { .. })) {
@@ -1399,6 +1434,7 @@ impl Inner {
         *self.referee.lock().expect("lock") = new.clone();
         self.spaces.switch_bucket(new);
         self.leased.lock().expect("lock").clear();
+        drop(joins);
         self.app
             .storage
             .set_locations(job.to.clone(), job.to.clone());
