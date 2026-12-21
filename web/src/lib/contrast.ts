@@ -49,13 +49,13 @@ export const PAIRS: Pair[] = [
     min: TEXT,
     what: 'text',
   })),
-  ...['background', 'card', 'field', 'selection', 'accent', 'segment-on'].map((bg) => ({
+  ...['background', 'card', 'popover', 'field', 'selection', 'accent', 'segment-on'].map((bg) => ({
     fg: 'muted-foreground',
     bg,
     min: TEXT,
     what: 'second line',
   })),
-  ...['background', 'card', 'field', 'selection', 'accent'].map((bg) => ({
+  ...['background', 'card', 'popover', 'field', 'selection', 'accent'].map((bg) => ({
     fg: 'faint',
     bg,
     min: TEXT,

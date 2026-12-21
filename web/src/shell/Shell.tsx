@@ -8,6 +8,7 @@ import { banner, copyTime, useReach } from '../lib/reach';
 import { PairBanners } from '../ui/pairing';
 import { AgentIc, Gear, InboxIc, NodeIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
 import { splitArchived } from '../lib/search';
+import { openNewProject, openPalette, paletteKeyName } from './Palette';
 import { spaceName, useCtx } from './me';
 
 function useCounts() {
@@ -56,15 +57,21 @@ export function DesktopShell({ children }: { children: ReactNode }) {
         <div className="f-brand">
           <span className="f-mark">e</span>
           <span style={{ flex: 1 }}>{me.deployment.name}</span>
-          <Link
-            to="/search"
-            search={{}}
+          <button
+            type="button"
+            onClick={openPalette}
             aria-label="Search"
-            title="Search"
-            style={{ color: path === '/search' ? 'var(--foreground)' : 'var(--faint)', display: 'inline-flex' }}
+            title={`Search (${paletteKeyName()})`}
+            style={{
+              color: path === '/search' ? 'var(--foreground)' : 'var(--faint)',
+              display: 'inline-flex',
+              border: 0,
+              background: 'none',
+              padding: 0,
+            }}
           >
             <Search />
-          </Link>
+          </button>
         </div>
         <a
           className="f-new"
@@ -91,7 +98,14 @@ export function DesktopShell({ children }: { children: ReactNode }) {
           <WorkIc />
           <span>Work</span>
         </Link>
-        <p className="f-label">Projects</p>
+        <p className="f-label">
+          Projects
+          {!offline && (
+            <button type="button" className="f-add" aria-label="New project" title="New project" onClick={openNewProject}>
+              <Plus size={14} />
+            </button>
+          )}
+        </p>
         <Link to="/space" className={'f-proj' + on(path === '/space')}>
           <span className="l">{letter(me.person.name)}</span>
           <span className="n">{spaceName(me.person.name)}</span>
@@ -296,6 +310,14 @@ export function PhoneShell({
               </span>
             </div>
             <div>
+              {!offline && (
+                <button className="c-row" style={{ minHeight: 54, padding: '0 4px' }} onClick={openNewProject}>
+                  <Plus />
+                  <span className="tx">
+                    <span className="t">New project</span>
+                  </span>
+                </button>
+              )}
               <Link to="/agents" className="c-row" style={{ minHeight: 54, padding: '0 4px' }}>
                 <AgentIc />
                 <span className="tx">
@@ -344,9 +366,9 @@ export function PhoneTop({ children, end }: { children?: ReactNode; end?: ReactN
       </button>
       <span className="grow" />
       {children}
-      <Link to="/search" search={{}} className="c-ic" aria-label="Search">
+      <button type="button" className="c-ic" aria-label="Search" onClick={openPalette}>
         <Search size={22} />
-      </Link>
+      </button>
       {end}
     </div>
   );

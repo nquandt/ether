@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Agent, BackendKind, GitConn, Project } from '../api/client';
 import { api, call } from '../api/client';
 import { keys, useAct, useAgents, useBackends, useGit, usePiLogins, useRepos } from '../api/hooks';
+import { addProject } from '../lib/project';
 import { defaultGitAuth, type GitAuth } from '../lib/settings';
 import { useCtx } from '../shell/me';
 import { ErrorLine, Field, Seg } from './bits';
@@ -406,26 +407,19 @@ export function ProjectForm({ onDone }: { onDone?: (p: Project) => void }) {
 
   const add = useAct(async () => {
     const agentId = agent || (team ? agents.data?.[0]?.id : undefined) || null;
-    const p = await call(
-      api.POST('/projects', {
-        body: {
-          name: name.trim() || shortName(repo),
-          key: key.trim() || null,
-          host: current?.host ?? 'github',
-          repo,
-          default_branch: picked?.default_branch ?? null,
-          agent: agentId,
-        },
-      }),
+    return addProject(
+      api,
+      {
+        name: name.trim() || shortName(repo),
+        key: key.trim() || null,
+        host: current?.host ?? 'github',
+        repo,
+        default_branch: picked?.default_branch ?? null,
+        agent: agentId,
+      },
+      // The agent may work on the new project.
+      agents.data?.find((x) => x.id === agentId),
     );
-    // The agent may work on the new project.
-    const a = agents.data?.find((x) => x.id === agentId);
-    if (a && !a.projects.includes(p.id)) {
-      await call(
-        api.PATCH('/agents/{id}', { params: { path: { id: a.id } }, body: { projects: [...a.projects, p.id] } }),
-      ).catch(() => undefined);
-    }
-    return p;
   });
 
   if (conns.length === 0) return <p className="muted">Connect a Git host first.</p>;

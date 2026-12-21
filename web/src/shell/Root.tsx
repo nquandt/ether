@@ -13,6 +13,7 @@ import { Who } from '../pages/Who';
 import { Paused } from '../pages/Paused';
 import { pairIdOf } from '../lib/pairing';
 import { MeContext } from './me';
+import { PaletteHost } from './Palette';
 import { DesktopShell, PhoneShell } from './Shell';
 
 export function Root() {
@@ -67,10 +68,12 @@ function Gate() {
       {phone ? (
         <PhoneShell menu={menu} closeMenu={() => setMenu(false)}>
           <Outlet />
+          <PaletteHost />
         </PhoneShell>
       ) : (
         <DesktopShell>
           <Outlet />
+          <PaletteHost />
         </DesktopShell>
       )}
     </MeContext.Provider>
@@ -99,7 +102,7 @@ function useEvents(on: boolean) {
   }, [on, qc]);
 }
 
-/** N starts a new thread, from anywhere but a text field. */
+/** N starts a new thread, from anywhere but a text field. Ctrl+K is in Palette.tsx. */
 function useShortcuts(on: boolean) {
   const navigate = useNavigate();
   useEffect(() => {
