@@ -5,7 +5,21 @@ import { useAct, useAgents, useBackends, useDevices, useGit, useOidc, usePairing
 import { agoWords, capital, initials, useIsPhone } from '../lib/format';
 import { deviceRow } from '../lib/pairing';
 import { backendRow, joined, removeModelEffect } from '../lib/settings';
-import { emptyForm, formKey, moveEffect, moveLine, providerName, showNudge, toCandidate, type CheckReport, type Provider, type StorageForm } from '../lib/storage';
+import {
+  credentialLine,
+  emptyForm,
+  entraModeName,
+  formKey,
+  moveEffect,
+  moveLine,
+  providerName,
+  showNudge,
+  toCandidate,
+  type CheckReport,
+  type EntraMode,
+  type Provider,
+  type StorageForm,
+} from '../lib/storage';
 import { setThemeChoice, useThemeChoice, type ThemeChoice } from '../lib/theme';
 import { useCtx } from '../shell/me';
 import { PhoneTop, useSignOut } from '../shell/Shell';
@@ -824,6 +838,20 @@ function StorageGroup() {
             <span className="mono" title={d.location} style={{ fontSize: 13 }}>
               {d.location}
             </span>
+            {credentialLine(d) && (
+              <>
+                <span>Sign-in</span>
+                <span>{credentialLine(d)}</span>
+              </>
+            )}
+            {d.entra?.issuer && (
+              <>
+                <span>Federation</span>
+                <span className="mono" style={{ fontSize: 13 }}>
+                  issuer {d.entra.issuer} · subject {d.entra.subject} · audience {d.entra.audience}
+                </span>
+              </>
+            )}
             <span>Last saved</span>
             <span>{d.in_sync ? 'Up to date' : d.last_ship ? capital(agoWords(d.last_ship)) : 'Not yet'}</span>
           </div>
@@ -902,6 +930,7 @@ function StorageMoveForm({ onDone, busy, onlyHere, current }: { onDone: () => vo
               <Seg
                 value={f.azureAuth}
                 options={[
+                  { value: 'entra', label: 'Microsoft Entra' },
                   { value: 'sas', label: 'SAS token' },
                   { value: 'key', label: 'Account key' },
                 ]}
@@ -909,7 +938,31 @@ function StorageMoveForm({ onDone, busy, onlyHere, current }: { onDone: () => vo
               />
             </span>
           </Group>
-          {f.azureAuth === 'sas' ? (
+          {f.azureAuth === 'entra' ? (
+            <>
+              <Field label="Identity" hint="No secret is stored. Give the identity the Storage Blob Data Contributor role on the container.">
+                <Picker<EntraMode>
+                  label="Identity"
+                  value={f.entraMode}
+                  onChange={(m) => set({ entraMode: m })}
+                  options={(['federated', 'managed'] as const).map((m) => ({ value: m, label: entraModeName[m] }))}
+                />
+              </Field>
+              <Field label="Tenant ID" hint={f.entraMode === 'managed' ? 'Not needed for a managed identity.' : 'The directory (tenant) ID.'}>
+                <input className="inp mono" value={f.tenantId} onChange={(e) => set({ tenantId: e.target.value })} autoComplete="off" />
+              </Field>
+              <Field
+                label="Client ID"
+                hint={
+                  f.entraMode === 'managed'
+                    ? 'Only for a user-assigned identity; empty for the system-assigned one.'
+                    : 'The application (client) ID of the app registration with the federated credential.'
+                }
+              >
+                <input className="inp mono" value={f.clientId} onChange={(e) => set({ clientId: e.target.value })} autoComplete="off" />
+              </Field>
+            </>
+          ) : f.azureAuth === 'sas' ? (
             <Field label="SAS token" hint="A container SAS with read, add, create, write, delete and list. Stored as a secret.">
               <input className="inp mono" type="password" value={f.sas} onChange={(e) => set({ sas: e.target.value })} autoComplete="off" />
             </Field>

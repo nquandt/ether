@@ -486,6 +486,54 @@
         }
       }
     },
+    "/deployment/storage/issuer-keys": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Publishes the issuer key of a node that could not publish it itself (a\nnew node that knew no peer). The key must be signed by a member of this\ndeployment. Needed only for a store with Entra federation.",
+        "operationId": "storage_trust_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrustKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrustedKey"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/deployment/storage/move": {
       "post": {
         "tags": [
@@ -2708,6 +2756,14 @@
           "system"
         ]
       },
+      "AzureAuthMode": {
+        "type": "string",
+        "description": "How a node signs in to Azure with Entra.",
+        "enum": [
+          "managed",
+          "federated"
+        ]
+      },
       "Backend": {
         "type": "object",
         "description": "A model backend of the inference layer.",
@@ -3101,6 +3157,39 @@
                 "type": "string"
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Microsoft Entra, with no secret: a managed identity of the Azure\nresource that the node runs on, or workload identity federation with\nthe deployment's own issuer. The IDs are not secret; they go into the\nlocation URL (`?auth=…&tenant=…&client=…`).",
+            "required": [
+              "mode",
+              "kind"
+            ],
+            "properties": {
+              "client_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The application (client) ID of the app registration\n(`federated`), or of a user-assigned managed identity."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "entra"
+                ]
+              },
+              "mode": {
+                "$ref": "#/components/schemas/AzureAuthMode"
+              },
+              "tenant_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The directory (tenant) ID. Needed for `federated`."
+              }
+            }
           }
         ],
         "description": "The secret part of a cloud location."
@@ -3274,6 +3363,50 @@
         "properties": {
           "text": {
             "type": "string"
+          }
+        }
+      },
+      "EntraView": {
+        "type": "object",
+        "description": "The Entra sign-in of the store, for the view.",
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "audience": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "issuer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For `federated`: the issuer, subject and audience that the federated\ncredential in Entra must name."
+          },
+          "mode": {
+            "type": "string",
+            "description": "`managed` or `federated`."
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tenant_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -5431,6 +5564,24 @@
           "move"
         ],
         "properties": {
+          "credential": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How the node signs in to the bucket: `entra`, `sas`, `account_key`,\n`access_key`, `environment` (a credential from the node's\nenvironment), or none for a folder."
+          },
+          "entra": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EntraView",
+                "description": "The Entra settings, when the credential is `entra`. No secret."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "in_sync": {
             "type": "boolean",
             "description": "Every write of the spaces that this node leads is in the bucket."
@@ -5676,6 +5827,30 @@
             "type": "string"
           },
           "task": {
+            "type": "string"
+          }
+        }
+      },
+      "TrustKey": {
+        "type": "object",
+        "description": "The issuer key of a node, as `ether node issuer-key` prints it.",
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          }
+        }
+      },
+      "TrustedKey": {
+        "type": "object",
+        "description": "The node whose issuer key is now published.",
+        "required": [
+          "node"
+        ],
+        "properties": {
+          "node": {
             "type": "string"
           }
         }

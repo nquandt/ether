@@ -13,6 +13,7 @@ pub mod github;
 pub mod github_app;
 pub mod harness;
 pub mod install;
+pub mod issuer;
 pub mod local;
 pub mod model;
 pub mod node;

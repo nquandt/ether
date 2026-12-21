@@ -6,17 +6,20 @@
 //! The credential of a cloud location is a secret. It is kept in
 //! `storage.key` in the data folder (only the node's user can read it), never
 //! in `config.json`, never in an API answer and never in a log: the types
-//! that hold it print `<redacted>`.
+//! that hold it print `<redacted>`. Azure Blob with Microsoft Entra needs no
+//! secret: the location URL holds the tenant and client IDs, and the node
+//! gets its token from a managed identity or with its own issuer key
+//! ([`crate::issuer`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use ether_bucket::{Bucket, Location};
+use ether_bucket::{Bucket, EntraMode, Location, OpenCtx};
 use ether_lease::{Cond, Elector, ElectorConfig, ManualClock, ObjectStore, Role, StoreError};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
@@ -48,6 +51,37 @@ pub enum Credential {
         access_key_id: String,
         secret_access_key: String,
     },
+    /// Microsoft Entra, with no secret: a managed identity of the Azure
+    /// resource that the node runs on, or workload identity federation with
+    /// the deployment's own issuer. The IDs are not secret; they go into the
+    /// location URL (`?auth=…&tenant=…&client=…`).
+    Entra {
+        mode: AzureAuthMode,
+        /// The directory (tenant) ID. Needed for `federated`.
+        #[serde(default)]
+        tenant_id: Option<String>,
+        /// The application (client) ID of the app registration
+        /// (`federated`), or of a user-assigned managed identity.
+        #[serde(default)]
+        client_id: Option<String>,
+    },
+}
+
+/// How a node signs in to Azure with Entra.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AzureAuthMode {
+    Managed,
+    Federated,
+}
+
+impl AzureAuthMode {
+    fn as_str(&self) -> &'static str {
+        match self {
+            AzureAuthMode::Managed => "managed",
+            AzureAuthMode::Federated => "federated",
+        }
+    }
 }
 
 impl fmt::Debug for Credential {
@@ -56,6 +90,7 @@ impl fmt::Debug for Credential {
             Credential::AzureSas { .. } => "azure_sas",
             Credential::AzureKey { .. } => "azure_key",
             Credential::S3 { .. } => "s3",
+            Credential::Entra { .. } => "entra",
         };
         write!(f, "Credential({kind}, <redacted>)")
     }
@@ -75,6 +110,8 @@ impl Credential {
                 ("ETHER_S3_ACCESS_KEY_ID", access_key_id.as_str()),
                 ("ETHER_S3_SECRET_ACCESS_KEY", secret_access_key.as_str()),
             ],
+            // No secret: the settings go into the location URL.
+            Credential::Entra { .. } => vec![],
         };
         pairs
             .into_iter()
@@ -86,7 +123,7 @@ impl Credential {
         matches!(
             (self, loc),
             (
-                Credential::AzureSas { .. } | Credential::AzureKey { .. },
+                Credential::AzureSas { .. } | Credential::AzureKey { .. } | Credential::Entra { .. },
                 Location::Azure(_)
             ) | (Credential::S3 { .. }, Location::S3(_))
         )
@@ -131,10 +168,37 @@ impl Candidate {
         {
             return Err("a folder needs its full path".into());
         }
-        let (bare, sas) = loc.split_secret();
+        let (mut bare, sas) = loc.split_secret();
         let mut env = BTreeMap::new();
         if let Some(s) = sas {
             env.insert("ETHER_AZURE_SAS".to_string(), s);
+        }
+        if let (
+            Some(Credential::Entra {
+                mode,
+                tenant_id,
+                client_id,
+            }),
+            Location::Azure(u),
+        ) = (&self.credential, &bare)
+        {
+            if !env.is_empty() {
+                return Err("give a SAS or Entra, not both".into());
+            }
+            let id = |v: &Option<String>| v.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(String::from);
+            let (tenant, client) = (id(tenant_id), id(client_id));
+            let plain = |v: &Option<String>| {
+                v.as_deref().is_none_or(|v| {
+                    v.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+                })
+            };
+            if !plain(&tenant) || !plain(&client) {
+                return Err("a tenant or client ID has only letters, digits, '-', '.' and '_'".into());
+            }
+            if *mode == AzureAuthMode::Federated && (tenant.is_none() || client.is_none()) {
+                return Err("federated sign-in needs the tenant ID and the client ID".into());
+            }
+            bare = Location::Azure(with_entra(u, *mode, tenant.as_deref(), client.as_deref()));
         }
         if let Some(c) = &self.credential {
             if !c.fits(&bare) {
@@ -148,9 +212,9 @@ impl Candidate {
         if env.values().any(|v| v.is_empty()) {
             return Err("fill in every part of the credential".into());
         }
-        if !bare.is_folder() && env.is_empty() {
+        if !bare.is_folder() && env.is_empty() && bare.azure_entra().is_none() {
             return Err(match bare {
-                Location::Azure(_) => "Azure Blob needs a SAS or an account key".into(),
+                Location::Azure(_) => "Azure Blob needs Entra, a SAS or an account key".into(),
                 _ => "S3 needs an access key ID and a secret".into(),
             });
         }
@@ -161,6 +225,38 @@ impl Candidate {
         Ok((bare, keys))
     }
 }
+
+/// The Azure URL `u` with these Entra settings in place of any it had.
+fn with_entra(u: &str, mode: AzureAuthMode, tenant: Option<&str>, client: Option<&str>) -> String {
+    let (base, q) = u.split_once('?').unwrap_or((u, ""));
+    let mut pairs: Vec<String> = q
+        .split('&')
+        .filter(|p| {
+            let k = p.split('=').next().unwrap_or_default();
+            !p.is_empty() && !["auth", "tenant", "client"].contains(&k)
+        })
+        .map(String::from)
+        .collect();
+    let mut head = vec![format!("auth={}", mode.as_str())];
+    if let Some(t) = tenant {
+        head.push(format!("tenant={t}"));
+    }
+    if let Some(c) = client {
+        head.push(format!("client={c}"));
+    }
+    head.append(&mut pairs);
+    format!("{base}?{}", head.join("&"))
+}
+
+/// The settings that a node takes from its own environment even when the
+/// credential comes from `storage.key`: none is a secret (the App Service
+/// identity header is local to the machine, like IMDS).
+const NODE_ENV: &[&str] = &[
+    "IDENTITY_ENDPOINT",
+    "IDENTITY_HEADER",
+    "ETHER_AZURE_AUTHORITY",
+    "ETHER_AZURE_IMDS",
+];
 
 /// The stored credential of the store's location (`storage.key`).
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,9 +279,20 @@ impl fmt::Debug for Keys {
 }
 
 impl Keys {
-    /// Opens `loc` with these keys only.
-    pub fn open(&self, loc: &Location) -> io::Result<Bucket> {
-        loc.open_with(|k| self.env.get(k).cloned())
+    /// Opens `loc` with these keys only (and the node's own non-secret
+    /// settings, [`NODE_ENV`]).
+    pub fn open(&self, loc: &Location, ctx: &OpenCtx) -> io::Result<Bucket> {
+        loc.open_ctx(
+            |k| {
+                self.env.get(k).cloned().or_else(|| {
+                    NODE_ENV
+                        .contains(&k)
+                        .then(|| std::env::var(k).ok().filter(|v| !v.is_empty()))
+                        .flatten()
+                })
+            },
+            ctx,
+        )
     }
 
     /// The keys of `loc` from environment variables, for `ether setup`.
@@ -236,10 +343,34 @@ pub fn save_keys(dir: &Path, keys: &Keys) -> io::Result<()> {
 
 /// Opens a location of the node config: with the stored keys when they are
 /// for this location, else with the environment ([`Location::open`]).
-pub fn open(dir: &Path, loc: &Location) -> io::Result<Bucket> {
+pub fn open(dir: &Path, loc: &Location, ctx: &OpenCtx) -> io::Result<Bucket> {
     match load_keys(dir).filter(|k| k.location == loc.to_string()) {
-        Some(k) => k.open(loc),
-        None => loc.open(),
+        Some(k) => k.open(loc, ctx),
+        None => loc.open_ctx(|k| std::env::var(k).ok().filter(|v| !v.is_empty()), ctx),
+    }
+}
+
+/// The kind of credential, for the words of an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredKind {
+    Sas,
+    Entra,
+    Other,
+}
+
+impl CredKind {
+    pub fn of(loc: &Location, keys: &Keys) -> CredKind {
+        if keys.env.contains_key("ETHER_AZURE_SAS") {
+            CredKind::Sas
+        } else if loc.azure_entra().is_some()
+            || (matches!(loc, Location::Azure(_))
+                && keys.env.is_empty()
+                && std::env::var("ETHER_AZURE_AUTH").is_ok_and(|v| !v.is_empty()))
+        {
+            CredKind::Entra
+        } else {
+            CredKind::Other
+        }
     }
 }
 
@@ -261,8 +392,9 @@ pub struct CheckReport {
 }
 
 /// Tests a candidate location. `Err` only for a candidate that is not a
-/// location at all; a failed test is a report with `ok: false`.
-pub async fn test(c: &Candidate) -> Result<CheckReport, String> {
+/// location at all; a failed test is a report with `ok: false`. `ctx` holds
+/// the node's issuer, for Entra federation.
+pub async fn test(c: &Candidate, ctx: &OpenCtx) -> Result<CheckReport, String> {
     let (loc, keys) = c.resolve()?;
     let mut report = CheckReport {
         ok: false,
@@ -272,15 +404,33 @@ pub async fn test(c: &Candidate) -> Result<CheckReport, String> {
         passed: Vec::new(),
         notes: Vec::new(),
     };
-    let bucket = match keys.open(&loc) {
+    if let Some(e) = loc.azure_entra()
+        && e.mode == EntraMode::Federated
+        && let Some(s) = &ctx.signer
+    {
+        let iss = s.issuer();
+        if !iss.starts_with("https://") {
+            report.notes.push(format!(
+                "the issuer is {iss}: Entra reads it from the internet, over HTTPS; set the base URL (base_url) to the public https address of the deployment"
+            ));
+        }
+        report.notes.push(format!(
+            "federated credential: issuer {iss}, subject {}, audience {}",
+            e.subject.clone().unwrap_or_else(|| s.subject()),
+            e.audience
+                .clone()
+                .unwrap_or_else(|| ether_bucket::entra::AZURE_AUDIENCE.into())
+        ));
+    }
+    let bucket = match keys.open(&loc, ctx) {
         Ok(b) => b,
         Err(e) => {
             report.error = Some(e.to_string());
             return Ok(report);
         }
     };
-    let sas = keys.env.contains_key("ETHER_AZURE_SAS");
-    match check(&bucket, sas, &mut report.passed, &mut report.notes).await {
+    let cred = CredKind::of(&loc, &keys);
+    match check(&bucket, cred, &mut report.passed, &mut report.notes).await {
         Ok(()) => report.ok = true,
         Err(e) => report.error = Some(e),
     }
@@ -300,11 +450,11 @@ enum Step {
 /// new prefix `ether-check-<random>/`, which it deletes again.
 pub async fn check(
     b: &Bucket,
-    sas: bool,
+    cred: CredKind,
     passed: &mut Vec<String>,
     notes: &mut Vec<String>,
 ) -> Result<(), String> {
-    let why = |s: Step, e: StoreError| explain(s, &e, sas);
+    let why = |s: Step, e: StoreError| explain(s, &e, cred);
     if let Some(t) = b.server_time().await.map_err(|e| why(Step::Reach, e))? {
         let skew = t - (now_ms() / 1000) as i64;
         if skew.abs() > MAX_SKEW_S {
@@ -375,7 +525,7 @@ pub async fn check(
             if left == 0 {
                 notes.push(format!(
                     "{}: the test left small objects under {p}/; Ether does not need to delete",
-                    explain(Step::Delete, &e, sas)
+                    explain(Step::Delete, &e, cred)
                 ));
             }
             left += 1;
@@ -417,7 +567,7 @@ async fn lease_check(b: &Bucket, key: &str) -> Result<(), String> {
 
 /// An error of the storage service in words. The raw error (a status and an
 /// error code, never a URL) follows in brackets.
-fn explain(step: Step, e: &StoreError, sas: bool) -> String {
+fn explain(step: Step, e: &StoreError, cred: CredKind) -> String {
     let raw = e.to_string();
     let has = |c: &str| raw.contains(c);
     let (perm, verb) = match step {
@@ -427,7 +577,19 @@ fn explain(step: Step, e: &StoreError, sas: bool) -> String {
         Step::List => ("list", "list"),
         Step::Delete => ("delete", "delete"),
     };
-    let words = if has("ContainerNotFound") {
+    let words = if has("entra token:") {
+        if has("AADSTS700211") || has("AADSTS700213") || has("AADSTS70021") {
+            "Entra found no federated credential that matches: check its issuer (the base URL), subject and audience".to_string()
+        } else if has("AADSTS50027") || has("AADSTS5002738") || has("AADSTS700024") || has("AADSTS700027") {
+            "Entra could not check the assertion: the issuer documents must be reachable from the internet at the base URL, and the node's clock must be right".to_string()
+        } else if has("AADSTS700016") || has("AADSTS90002") || has("AADSTS900023") {
+            "Entra does not know the tenant ID or the client ID: check both".to_string()
+        } else {
+            "Entra did not give a token: check the tenant ID, the client ID and the federated credential".to_string()
+        }
+    } else if has("managed identity:") {
+        "no managed identity token: the node must run on Azure with a managed identity (for a user-assigned one, give its client ID)".to_string()
+    } else if has("ContainerNotFound") {
         "container not found: create the container first, or check its name".to_string()
     } else if has("NoSuchBucket") {
         "bucket not found: create the bucket first, or check its name".to_string()
@@ -436,7 +598,9 @@ fn explain(step: Step, e: &StoreError, sas: bool) -> String {
     } else if has("AuthorizationFailure") {
         "the credential was refused, or the account does not let this network in: check the key or SAS, and the account's firewall".to_string()
     } else if has("AuthorizationPermissionMismatch") || has("AccessDenied") || has(" 403 ") {
-        if sas {
+        if cred == CredKind::Entra {
+            "the identity has no role on the container: assign Storage Blob Data Contributor on the container (a new role can take some minutes)".to_string()
+        } else if cred == CredKind::Sas {
             format!("the SAS has no {perm} permission")
         } else {
             format!("the credential may not {verb}")
@@ -506,6 +670,7 @@ pub struct Ctl {
     at: Mutex<(Location, Location)>,
     state: watch::Sender<MoveState>,
     jobs: OnceLock<mpsc::UnboundedSender<Job>>,
+    issuer: OnceLock<(Arc<crate::issuer::Issuer>, Arc<dyn ether_trust::Wall>)>,
 }
 
 impl Ctl {
@@ -514,6 +679,34 @@ impl Ctl {
             at: Mutex::new((referee, bucket)),
             state: watch::Sender::new(MoveState::default()),
             jobs: OnceLock::new(),
+            issuer: OnceLock::new(),
+        }
+    }
+
+    /// The node's issuer, for Entra federation.
+    pub fn issuer(&self) -> Option<Arc<crate::issuer::Issuer>> {
+        self.issuer.get().map(|(i, _)| i.clone())
+    }
+
+    /// Wall time in unix seconds, as the certificates of the mesh use it.
+    pub fn wall(&self) -> u64 {
+        match self.issuer.get() {
+            Some((_, w)) => w.unix(),
+            None => crate::app::now_ms() / 1000,
+        }
+    }
+
+    pub(crate) fn set_issuer(&self, i: Arc<crate::issuer::Issuer>, wall: Arc<dyn ether_trust::Wall>) {
+        let _ = self.issuer.set((i, wall));
+    }
+
+    /// What opening a location needs besides its credential.
+    pub fn ctx(&self) -> OpenCtx {
+        OpenCtx {
+            signer: self
+                .issuer()
+                .map(|i| i as Arc<dyn ether_bucket::AssertionSigner>),
+            clock: None,
         }
     }
 
@@ -625,6 +818,12 @@ pub(crate) async fn copy(
 pub struct StorageInfo {
     /// `folder`, `azure` or `s3`: the bucket of the space stores.
     pub kind: String,
+    /// How the node signs in to the bucket: `entra`, `sas`, `account_key`,
+    /// `access_key`, `environment` (a credential from the node's
+    /// environment), or none for a folder.
+    pub credential: Option<String>,
+    /// The Entra settings, when the credential is `entra`. No secret.
+    pub entra: Option<EntraView>,
     /// The bucket, without a secret.
     pub location: String,
     pub referee_kind: String,
@@ -646,10 +845,79 @@ pub struct StorageInfo {
     pub moving: MoveState,
 }
 
+/// The Entra sign-in of the store, for the view.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct EntraView {
+    /// `managed` or `federated`.
+    pub mode: String,
+    pub tenant_id: Option<String>,
+    pub client_id: Option<String>,
+    /// For `federated`: the issuer, subject and audience that the federated
+    /// credential in Entra must name.
+    pub issuer: Option<String>,
+    pub subject: Option<String>,
+    pub audience: Option<String>,
+}
+
+/// How the node signs in to `loc`, and the Entra settings.
+pub fn credential_view(
+    dir: &Path,
+    loc: &Location,
+    ctl: &Ctl,
+) -> (Option<String>, Option<EntraView>) {
+    if loc.is_folder() {
+        return (None, None);
+    }
+    let env_auth = || std::env::var("ETHER_AZURE_AUTH").ok().filter(|v| !v.is_empty());
+    let keys = load_keys(dir).filter(|k| k.location == loc.to_string());
+    let has = |k: &str| keys.as_ref().is_some_and(|x| x.env.contains_key(k));
+    let entra = loc.azure_entra().or_else(|| {
+        let mode = EntraMode::parse(&env_auth()?)?;
+        (matches!(loc, Location::Azure(_)) && keys.is_none()).then(|| ether_bucket::EntraInfo {
+            mode,
+            tenant: std::env::var("ETHER_AZURE_TENANT_ID").ok(),
+            client: std::env::var("ETHER_AZURE_CLIENT_ID").ok(),
+            subject: None,
+            audience: None,
+        })
+    });
+    if let Some(e) = entra {
+        let signer = ctl.issuer();
+        let federated = e.mode == EntraMode::Federated;
+        let view = EntraView {
+            mode: e.mode.as_str().into(),
+            tenant_id: e.tenant,
+            client_id: e.client,
+            issuer: signer.as_ref().filter(|_| federated).map(|s| s.url().to_string()),
+            subject: federated
+                .then(|| e.subject.or_else(|| signer.as_ref().map(|s| ether_bucket::AssertionSigner::subject(&**s))))
+                .flatten(),
+            audience: federated.then(|| {
+                e.audience
+                    .unwrap_or_else(|| ether_bucket::entra::AZURE_AUDIENCE.into())
+            }),
+        };
+        return (Some("entra".into()), Some(view));
+    }
+    let kind = if has("ETHER_AZURE_SAS") {
+        "sas"
+    } else if has("ETHER_AZURE_ACCOUNT_KEY") {
+        "account_key"
+    } else if has("ETHER_S3_ACCESS_KEY_ID") {
+        "access_key"
+    } else {
+        "environment"
+    };
+    (Some(kind.into()), None)
+}
+
 pub async fn info(app: &App) -> StorageInfo {
     let (referee, bucket) = app.storage.locations();
     let health = app.spaces.health();
+    let (credential, entra) = credential_view(&app.data_dir, &bucket, &app.storage);
     StorageInfo {
+        credential,
+        entra,
         kind: bucket.kind().into(),
         location: bucket.public(),
         referee_kind: referee.kind().into(),
@@ -721,14 +989,55 @@ mod tests {
         let e = StoreError::Io(io::Error::other(
             "azure list: 403 Forbidden AuthorizationPermissionMismatch",
         ));
-        assert!(explain(Step::List, &e, true).starts_with("the SAS has no list permission"));
+        assert!(explain(Step::List, &e, CredKind::Sas).starts_with("the SAS has no list permission"));
+        assert!(explain(Step::List, &e, CredKind::Entra).contains("Storage Blob Data Contributor"));
+        let e = StoreError::Io(io::Error::other(
+            "entra token: 400 Bad Request invalid_client: AADSTS700211: No matching federated identity record found",
+        ));
+        assert!(explain(Step::Reach, &e, CredKind::Entra).contains("issuer (the base URL), subject and audience"));
         let e = StoreError::Io(io::Error::other(
             "azure put: 404 Not Found ContainerNotFound",
         ));
-        assert!(explain(Step::Write, &e, false).starts_with("container not found"));
+        assert!(explain(Step::Write, &e, CredKind::Other).starts_with("container not found"));
         let e = StoreError::Io(io::Error::other(
             "s3 put: 403 Forbidden RequestTimeTooSkewed",
         ));
-        assert!(explain(Step::Write, &e, false).starts_with("clock skew"));
+        assert!(explain(Step::Write, &e, CredKind::Other).starts_with("clock skew"));
+    }
+
+    #[test]
+    fn an_entra_credential_goes_into_the_location() {
+        let c = |mode, tenant: Option<&str>, client: Option<&str>| Candidate {
+            location: "azure+https://acct.blob.core.windows.net/c/p".into(),
+            credential: Some(Credential::Entra {
+                mode,
+                tenant_id: tenant.map(String::from),
+                client_id: client.map(String::from),
+            }),
+        };
+        let (loc, keys) = c(AzureAuthMode::Federated, Some("t-1"), Some("c-1"))
+            .resolve()
+            .unwrap();
+        assert_eq!(
+            loc.to_string(),
+            "azure+https://acct.blob.core.windows.net/c/p?auth=federated&tenant=t-1&client=c-1"
+        );
+        assert!(keys.env.is_empty(), "no secret to keep");
+        assert_eq!(keys.location, loc.to_string());
+        let e = c(AzureAuthMode::Federated, Some("t-1"), None).resolve().unwrap_err();
+        assert!(e.contains("client ID"), "{e}");
+        let (m, _) = c(AzureAuthMode::Managed, None, None).resolve().unwrap();
+        assert_eq!(m.to_string(), "azure+https://acct.blob.core.windows.net/c/p?auth=managed");
+        // The URL alone is enough.
+        let url = Candidate {
+            location: "azure+https://acct.blob.core.windows.net/c?auth=managed".into(),
+            credential: None,
+        };
+        assert!(url.resolve().is_ok());
+        let s3 = Candidate {
+            location: "s3+https://x.r2.cloudflarestorage.com/b".into(),
+            credential: c(AzureAuthMode::Managed, None, None).credential,
+        };
+        assert!(s3.resolve().unwrap_err().contains("not for"));
     }
 }

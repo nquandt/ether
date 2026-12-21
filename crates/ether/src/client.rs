@@ -413,7 +413,19 @@ impl Api {
             .await
     }
 
-    /// Ends this session on the node: the device leaves Your devices.
+    /// Publishes the issuer key of a new node. Returns the node ID.
+    pub async fn storage_trust_key(&self, key: &str) -> Result<String> {
+        let v: serde_json::Value = self
+            .json(
+                Method::POST,
+                "/deployment/storage/issuer-keys",
+                Some(&serde_json::json!({ "key": key })),
+            )
+            .await?;
+        Ok(v["node"].as_str().unwrap_or_default().to_string())
+    }
+
+        /// Ends this session on the node: the device leaves Your devices.
     pub async fn sign_out(&self) -> Result<()> {
         self.raw::<()>(Method::POST, "/sign-out", None, None)
             .await?;

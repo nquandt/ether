@@ -76,7 +76,7 @@ ether storage move <location> [--no-wait]
 - `ether uninstall` removes the start of the node (and in the system scope the program folder). The data folder stays unless `--purge`.
 - `ether doctor` shows which scopes are installed, the data folder, whether a node runs, the `msb` in use, whether `msb doctor` passes, whether the sandbox image is there, Docker, and on Linux KVM access. It ends with what is missing and the command that fixes it.
 - `ether storage show` says where the data of the deployment lives (as the signed-in owner over the API, or over the local socket of the node; see "Which way a client command goes"). With a folder it says that the data is only on this computer.
-- `ether storage test <location>` tests a cloud location and `ether storage move <location>` moves the store there (see "Cloud storage" in [v1-progress.md](v1-progress.md)). Only an owner may. The credential comes from the environment, never from the command line, and goes to the node in the request body; the CLI never prints or logs it: `ETHER_AZURE_SAS` or `ETHER_AZURE_ACCOUNT_KEY` for Azure Blob, `ETHER_S3_ACCESS_KEY_ID` and `ETHER_S3_SECRET_ACCESS_KEY` for R2 and S3. The node keeps it in `storage.key` in its data folder. Locations: `azure+https://<account>.blob.core.windows.net/<container>[/<prefix>]`, `s3+https://<account id>.r2.cloudflarestorage.com/<bucket>?region=auto`, `s3+https://<endpoint>/<bucket>?region=<region>`. Stop the other nodes first; afterwards set them up with `ether setup --referee <location>` and the same environment.
+- `ether storage test <location>` tests a cloud location and `ether storage move <location>` moves the store there (see "Cloud storage" in [v1-progress.md](v1-progress.md)). Only an owner may. The credential comes from the environment, never from the command line, and goes to the node in the request body; the CLI never prints or logs it: `ETHER_AZURE_SAS` or `ETHER_AZURE_ACCOUNT_KEY` for Azure Blob (or no secret with Entra: `ETHER_AZURE_AUTH`, see "Azure Blob with Microsoft Entra" below), `ETHER_S3_ACCESS_KEY_ID` and `ETHER_S3_SECRET_ACCESS_KEY` for R2 and S3. The node keeps it in `storage.key` in its data folder. Locations: `azure+https://<account>.blob.core.windows.net/<container>[/<prefix>]`, `s3+https://<account id>.r2.cloudflarestorage.com/<bucket>?region=auto`, `s3+https://<endpoint>/<bucket>?region=<region>`. Stop the other nodes first; afterwards set them up with `ether setup --referee <location>` and the same environment.
 - `ether service install` and `ether service uninstall` still work: the system scope on Windows, the user scope on Linux and macOS.
 
 Only one node runs on a data folder: the node holds a lock on `node.lock` in it.
@@ -212,6 +212,61 @@ What happens when a node goes away:
 - **No answered write is lost**: the leader answers a write only once it is shipped to the store (the bucket, or the local folder). Writes that come within 200 ms of each other share one ship (`ship_group_ms` in `config.json`). A write that cannot be shipped within 10 s, or whose leader lost the lease before the ship, ends with 503 and `Retry-After`: it was not saved. Measured on one Windows computer with a folder store (release builds, 100 writes one after the other, then 20 writes after 0.5 s with none, then 10 writes at once, five times): a read is the same (0.7 ms); a write one after the other went from 3.7 ms to 201 ms (each waits for the next ship); a lone write from 15 ms to 28 ms; 10 writes at once from 33 ms to 202 ms in all (one ship). On two Linux nodes with an Azure Blob store, a write on the leader takes 0.04–0.2 s, and a request through the follower 0.13 s for a read and 0.18–0.39 s for a write (before whole requests: 0.31 s and 0.2 s). A leader killed with `kill -9` while writes went through the other node: writes worked again 26–30 s later. Before, a crash could lose the writes of the last second, even though they were answered.
 - **The node comes back**: it starts as a follower of the new leader (the lease epoch went up, so its old leases are fenced) and serves again at once. Each node logs `space <space>: leader, epoch N` or `space <space>: follower of <node ID>` when its role changes.
 - **No sandbox**: a node where neither microsandbox nor Docker runs starts with 0 slots: it serves and leads, and runs no agents. The other nodes take the runs.
+
+## Azure Blob with Microsoft Entra (no secret)
+
+A SAS runs out and an account key is a secret on every node. With Entra the nodes keep no storage secret: the identity belongs to the deployment's nodes, and a role on one container is all it can do. Two ways (see "Storage identity" in [decisions.md](decisions.md)):
+
+- **Federated**: the deployment is its own OpenID Connect issuer at its base URL. Each node signs a short assertion (5 minutes) with its own issuer key, and Entra trades it for a storage token. Works on any computer; needs a base URL that Entra can reach over HTTPS.
+- **Managed**: the node runs on Azure (a VM, App Service, Container Apps) with a managed identity, and takes its token from the platform (IMDS, or `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`).
+
+The location says which: `azure+https://<account>.blob.core.windows.net/<container>[/<prefix>]?auth=federated&tenant=<tenant-id>&client=<client-id>`, or `?auth=managed` (add `&client=<client-id>` for a user-assigned identity). From the CLI, `ether storage test|move <location without ?auth>` with `ETHER_AZURE_AUTH=federated` (or `managed`), `ETHER_AZURE_TENANT_ID` and `ETHER_AZURE_CLIENT_ID` does the same. In the web app: Settings, Storage, Move to other storage, Azure Blob, Sign in with Microsoft Entra. Other nodes need nothing but the location.
+
+### Federated: set up once
+
+Placeholders: `<base-url>` is the deployment's public `https://` address (`--base-url`, no trailing slash), `<deployment-id>` is the deployment ID (`ether node status`), and the rest are your Azure names.
+
+```sh
+# 1. An app registration and its service principal.
+az ad app create --display-name ether-storage-<deployment-id> --query appId -o tsv   # <client-id>
+az ad sp create --id <client-id>
+
+# 2. The federated credential: this deployment's issuer and subject.
+az ad app federated-credential create --id <client-id> --parameters '{
+  "name": "ether-<deployment-id>",
+  "issuer": "<base-url>",
+  "subject": "ether:<deployment-id>:storage",
+  "audiences": ["api://AzureADTokenExchange"]
+}'
+
+# 3. The role, on the container only.
+az role assignment create \
+  --assignee <client-id> \
+  --role "Storage Blob Data Contributor" \
+  --scope /subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.Storage/storageAccounts/<account>/blobServices/default/containers/<container>
+
+# 4. Test and move (the tenant ID: az account show --query tenantId -o tsv).
+ETHER_AZURE_AUTH=federated ETHER_AZURE_TENANT_ID=<tenant-id> ETHER_AZURE_CLIENT_ID=<client-id> \
+  ether storage test azure+https://<account>.blob.core.windows.net/<container>/<prefix>
+```
+
+`ether storage show` and Settings, Storage print the issuer, subject and audience that the federated credential must name. A new role can take a few minutes to work.
+
+The issuer documents are `<base-url>/.well-known/openid-configuration` and `<base-url>/.well-known/jwks.json`. They hold only public keys and are served with no session (cached 5 minutes). Behind Cloudflare Access or another sign-in proxy, add a bypass for exactly these two paths and nothing else (in Cloudflare Access: an application for each path with a Bypass policy for Everyone); else Entra cannot read them and the token request fails. Do not bypass the rest of the site.
+
+Each node has its own issuer key (`issuer.key` in its data folder, never copied), signed by its node key; the JWKS lists the key of every member node that the owner has not removed. A new node publishes its key through a peer before it takes its leases. A new node that knows no peer yet (on a federated store it cannot read the node records in the store before its key is published) prints a hint: run `ether issuer-key` on it, and as the owner `ether storage trust-key <text>`. Entra may take a few minutes to see a new key.
+
+### Managed identity
+
+```sh
+# A system-assigned identity on the VM (or: az webapp identity assign, az containerapp identity assign).
+az vm identity assign --resource-group <resource-group> --name <vm-name> --query systemAssignedIdentity -o tsv   # <principal-id>
+az role assignment create \
+  --assignee-object-id <principal-id> --assignee-principal-type ServicePrincipal \
+  --role "Storage Blob Data Contributor" \
+  --scope /subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.Storage/storageAccounts/<account>/blobServices/default/containers/<container>
+ether storage test 'azure+https://<account>.blob.core.windows.net/<container>/<prefix>?auth=managed'
+```
 
 ## Move a user-scope node to the system scope
 
