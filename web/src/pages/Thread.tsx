@@ -12,6 +12,7 @@ import { TextBox } from '../ui/Composer';
 import { Markdown } from '../ui/Markdown';
 import { answeredQuestions } from '../lib/answers';
 import { readableError, safeLine } from '../lib/failure';
+import { hostName } from '../lib/host';
 import { ArrowUp, Back, Close, DetailsIc, External, FileIc, Retry, StopIc } from '../ui/icons';
 
 type Pane = 'diff' | 'details' | null;
@@ -109,8 +110,8 @@ export function ThreadPage() {
                 title="Changes"
               >
                 <FileIc />
-                <span className="hd-label">Changes ·</span>
-                <span>{files}</span>
+                <span className="hd-label">Changes</span>
+                <span className="muted">{files}</span>
               </button>
             )}
             {run && isLive(run) && <StopButton v={v} />}
@@ -324,18 +325,25 @@ function PrCard({ v, pr, run }: { v: ThreadView; pr: PrRef; run: Run }) {
           PR #{pr.number} · {pr.title}
         </span>
         <a className="f-btn" href={pr.url} target="_blank" rel="noreferrer">
-          Open on host
+          Open on {hostName(pr.url)}
           <External />
         </a>
       </div>
       <div className="bs" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <Dot tone={tone} />
-        {checkText[pr.checks]}
-        {pr.failed_checks.length > 0 && <span>· {pr.failed_checks.join(', ')}</span>}
-        <span>· {pr.state}</span>
-        <span className="mono">· {pr.branch}</span>
-        {pr.review_comments > 0 && <span>· {plural(pr.review_comments, 'review comment')}</span>}
-        {review && <span>· {review}</span>}
+        <span>
+          {[
+            checkText[pr.checks] + (pr.failed_checks.length > 0 ? `: ${pr.failed_checks.join(', ')}` : ''),
+            pr.state.charAt(0).toUpperCase() + pr.state.slice(1),
+            pr.review_comments > 0 ? plural(pr.review_comments, 'review comment') : null,
+            review,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </span>
+        <span className="mono" style={{ fontSize: 12 }}>
+          {pr.branch}
+        </span>
       </div>
       <label className="switch">
         <input type="checkbox" checked={pr.auto_fix} disabled={fix.blocked} onChange={(e) => fix.mutate(e.target.checked)} />
