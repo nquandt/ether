@@ -123,6 +123,17 @@ See [roadmap.md](roadmap.md).
 - **Updates**: signed releases, an upstream or mirror source, and an `auto`, `notify` or `pinned` policy per deployment. See [updates.md](updates.md).
 - **Sign-in**: "claim" is only the first setup; a new device signs in by approval from a signed-in device or with a code; sessions renew on use. See "Sign in on a new device" in [v1-progress.md](v1-progress.md).
 
+## CLI client and daemon (2026-12-20)
+
+See "The CLI: client and node" in [install.md](install.md).
+
+- **One program, two roles.** "The ether CLI client is not necessarily the same as the daemon: one is the server and one is the client." `ether` stays one program (one install, one self-update); the roles split by command and by sign-in.
+- **Client**: `ether login [<url>]` signs in as a person with device pairing (the CLI shows a code, a signed-in browser approves it). The CLI is then a device of that person, "CLI on <host>" in Your devices, and can be signed out there or with `ether logout`; `ether whoami` shows who and where. The session token is kept per OS user (Windows `%APPDATA%\ether\client.json`, else `~/.config/ether/client.json`, owner-only), never in the node's data folder. Client commands (`ether status`, `ether storage show|test|move`, `ether ticket`) go over the HTTP API with that person's rights, so owner-only rules apply as in the web. Storage credentials still come only from the environment and go to the node in the request body.
+- **Node (daemon)**: `ether node setup|run|install|uninstall|doctor|claim|join|remove|id|up|sandbox-image|status` works on the node of this computer through its data folder and local socket, with the admin-only token. The earlier names (`ether run`, `ether install`, …) stay as aliases: installed services call `ether --data <dir> run …`, and a self-update must not break them.
+- **Fallback**: a client command with no login uses the local socket when this user can read the node's `local.token` (a user-scope install, or an admin), as before.
+- Why: on a system install the data folder is admin-only, so a normal user could run no client command; signing in as a person also gives the CLI the same rights as that person in the web, not the machine's.
+- Behind Cloudflare Access, the CLI sends an Access service token from `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. Nothing more for proxies.
+
 ## UI v1 (locked 2026-12-19)
 
 See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/first-run-failures-2026-12-19](../design/first-run-failures-2026-12-19/README.md).

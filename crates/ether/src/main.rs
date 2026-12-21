@@ -526,6 +526,11 @@ async fn run_cli(cli: Cli) -> Res {
                 },
         } => release_mirror(version, to, from, sign_key, key).await,
         Cmd::Release { cmd } => release(cmd),
+        Cmd::Owner { dir, cmd } => owner(&dir, cmd),
+        Cmd::Openapi => {
+            println!("{}", ether::api::openapi_json());
+            Ok(())
+        }
     }
 }
 
@@ -649,15 +654,12 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
                 }
             }
         }
-        NodeCmd::Storage { cmd } => storage(&data, cmd).await,
-        NodeCmd::Ticket => answer(call(&data, LocalRequest::Ticket).await?),
         NodeCmd::Join { ticket } => answer(call(&data, LocalRequest::Join(ticket)).await?),
         NodeCmd::Remove { entry } => answer(call(&data, LocalRequest::Remove(entry)).await?),
         NodeCmd::Id => {
             println!("{}", node_id(&data)?);
             Ok(())
         }
-        NodeCmd::Owner { dir, cmd } => owner(&dir, cmd),
         NodeCmd::Claim => answer(call(&data, LocalRequest::Claim).await?),
         NodeCmd::Up {
             http,
@@ -675,10 +677,6 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
                 ether::harness::load_image_into_msb(&data.join("sandbox-build"), msb_home).await?;
                 println!("loaded {} into microsandbox", ether::harness::IMAGE);
             }
-            Ok(())
-        }
-        NodeCmd::Openapi => {
-            println!("{}", ether::api::openapi_json());
             Ok(())
         }
     }
@@ -1629,6 +1627,129 @@ mod tests {
         );
         cfg.sandbox = SandboxKind::Docker;
         cfg
+    }
+
+    fn parse(args: &[&str]) -> Cli {
+        let args = args.iter().map(std::ffi::OsString::from).collect();
+        Cli::try_parse_from(with_node_group(args)).expect("parses")
+    }
+
+    #[test]
+    fn the_command_lines_of_installed_services_still_parse() {
+        // Windows service (sc.exe binPath), Task Scheduler, systemd, launchd.
+        let cases: [(&[&str], Option<&str>, bool); 4] = [
+            (
+                &["ether", "--data", r"C:\ProgramData\ether", "run", "--service"],
+                None,
+                true,
+            ),
+            (
+                &["ether", "--data", "/x", "run", "--supervisor", "task"],
+                Some("task"),
+                false,
+            ),
+            (
+                &["ether", "--data", "/var/lib/ether", "run", "--supervisor", "systemd"],
+                Some("systemd"),
+                false,
+            ),
+            (
+                &["ether", "--data=/d", "run", "--supervisor", "launchd"],
+                Some("launchd"),
+                false,
+            ),
+        ];
+        for (args, sup, svc) in cases {
+            let cli = parse(args);
+            assert!(cli.data.is_some(), "{args:?}");
+            match cli.cmd {
+                Cmd::Node {
+                    cmd:
+                        NodeCmd::Run {
+                            supervisor,
+                            service,
+                            member: None,
+                        },
+                } => {
+                    assert_eq!(supervisor.as_deref(), sup, "{args:?}");
+                    assert_eq!(service, svc, "{args:?}");
+                }
+                _ => panic!("{args:?} is not `node run`"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_earlier_node_command_names_still_parse() {
+        let node = |args: &[&str]| match parse(args).cmd {
+            Cmd::Node { cmd } => cmd,
+            _ => panic!("{args:?} is not a node command"),
+        };
+        assert!(matches!(
+            node(&["ether", "install", "--scope", "system"]),
+            NodeCmd::Install { .. }
+        ));
+        assert!(matches!(
+            node(&["ether", "uninstall", "--scope", "user", "--purge"]),
+            NodeCmd::Uninstall { purge: true, .. }
+        ));
+        assert!(matches!(node(&["ether", "doctor"]), NodeCmd::Doctor { .. }));
+        assert!(matches!(node(&["ether", "claim"]), NodeCmd::Claim));
+        assert!(matches!(node(&["ether", "id"]), NodeCmd::Id));
+        assert!(matches!(node(&["ether", "join", "t"]), NodeCmd::Join { .. }));
+        assert!(matches!(
+            node(&["ether", "remove", "e"]),
+            NodeCmd::Remove { .. }
+        ));
+        assert!(matches!(
+            node(&["ether", "up", "--http", "127.0.0.1:4850"]),
+            NodeCmd::Up { .. }
+        ));
+        assert!(matches!(
+            node(&["ether", "sandbox-image"]),
+            NodeCmd::SandboxImage
+        ));
+        assert!(matches!(
+            node(&["ether", "service", "install"]),
+            NodeCmd::Service { .. }
+        ));
+        assert!(matches!(
+            node(&["ether", "setup", "--referee", "/r"]),
+            NodeCmd::Setup { .. }
+        ));
+        // The new form is the same command.
+        assert!(matches!(
+            node(&["ether", "node", "run"]),
+            NodeCmd::Run { .. }
+        ));
+        assert!(matches!(node(&["ether", "node", "status"]), NodeCmd::Status));
+    }
+
+    #[test]
+    fn client_commands_stay_client_commands() {
+        let cli = parse(&["ether", "--url", "https://e.example", "storage", "show"]);
+        assert_eq!(cli.url.as_deref(), Some("https://e.example"));
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Storage {
+                cmd: StorageCmd::Show
+            }
+        ));
+        assert!(matches!(parse(&["ether", "status"]).cmd, Cmd::Status));
+        assert!(matches!(parse(&["ether", "ticket"]).cmd, Cmd::Ticket));
+        assert!(matches!(parse(&["ether", "whoami"]).cmd, Cmd::Whoami));
+        assert!(matches!(parse(&["ether", "logout"]).cmd, Cmd::Logout));
+        assert!(matches!(
+            parse(&["ether", "login", "http://h:1"]).cmd,
+            Cmd::Login { url: Some(_) }
+        ));
+        // A value that looks like a command name is not one.
+        let cli = parse(&["ether", "--url", "run", "status"]);
+        assert!(matches!(cli.cmd, Cmd::Status));
+        assert!(matches!(
+            parse(&["ether", "owner", "--dir", "o", "init"]).cmd,
+            Cmd::Owner { .. }
+        ));
     }
 
     #[test]
