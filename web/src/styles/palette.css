@@ -1,0 +1,243 @@
+/* The command palette, the New project dialog, and the + beside "Projects"
+   in the sidebar (shell/Palette.tsx). Theme tokens only. */
+
+/* A <dialog> over the whole window. Its scrim (.m-scrim) and its panel are
+   inside it, so it is transparent itself. */
+.o .o-modal {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  overflow: hidden;
+}
+.o .o-modal::backdrop {
+  background: transparent;
+}
+.o .o-modal .m-scrim {
+  position: fixed;
+}
+
+/* The New project dialog on a desktop (on a phone it is the .m-sheet). */
+.o .dlg {
+  position: absolute;
+  top: 10vh;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(560px, calc(100% - 32px));
+  max-height: 80vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--popover);
+  border: 1px solid var(--input);
+  border-radius: 12px;
+  box-shadow: var(--shadow-pop);
+  padding: 16px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  z-index: 3;
+}
+.o .dlg-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.o .dlg-head b {
+  flex: 1;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+/* The palette: near the top on a desktop, the whole screen on a phone. */
+.o .pal {
+  position: absolute;
+  top: 12vh;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(640px, calc(100% - 32px));
+  max-height: 70vh;
+  background: var(--popover);
+  border: 1px solid var(--input);
+  border-radius: 12px;
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 3;
+  font-size: 14px;
+}
+.o .pal.full {
+  inset: 0;
+  transform: none;
+  width: 100%;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--background);
+  padding: var(--sat) var(--sar) var(--sab) var(--sal);
+}
+.o .pal-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 52px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+.o .pal-top input {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+}
+.o .pal-cancel {
+  border: 0;
+  background: none;
+  padding: 0 2px;
+  color: var(--link);
+  font-size: 16px;
+}
+.o .pal-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 8px 10px;
+  flex: none;
+  overflow-x: auto;
+}
+.o .pal-tabs button {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.o .pal-tabs button:hover {
+  color: var(--foreground);
+}
+.o .pal-tabs button.on {
+  background: var(--selection);
+  color: var(--foreground);
+}
+.o .pal-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 6px 8px;
+}
+.o .pal-g {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--faint);
+  padding: 10px 10px 4px;
+}
+.o .pal-o {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  color: var(--foreground);
+}
+.o .pal-o.on {
+  background: var(--selection);
+}
+.o .pal-o .ic {
+  width: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--muted-foreground);
+}
+.o .pal-o .ic .l {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--accent);
+  color: var(--muted-foreground);
+  font-size: 10px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.o .pal-o .t {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.o .pal-o .d {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.o .pal-o .f-kbd {
+  margin-left: auto;
+}
+.o .pal-none {
+  padding: 16px 10px;
+  color: var(--muted-foreground);
+}
+.o .pal-foot {
+  display: flex;
+  gap: 16px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  color: var(--faint);
+  font-size: 12px;
+  flex: none;
+}
+.o .pal.full .pal-o {
+  min-height: 48px;
+  font-size: 16px;
+}
+
+/* The + beside "Projects": quiet until the sidebar is pointed at or it has focus. */
+.o .f-label .f-add {
+  margin-left: auto;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--faint);
+  opacity: 0;
+}
+.o .f-side:hover .f-add,
+.o .f-label .f-add:focus-visible {
+  opacity: 1;
+}
+.o .f-label .f-add:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+@media (hover: none) {
+  .o .f-label .f-add {
+    opacity: 1;
+  }
+}
