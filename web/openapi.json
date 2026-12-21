@@ -2255,7 +2255,7 @@
         "tags": [
           "threads"
         ],
-        "summary": "The audit records of a run's calls on the model gateway: path, size,\nstatus and time of each, never a header or a body.",
+        "summary": "The audit records of a run's calls on the model gateway and on the Git\nroute: what was called, sizes, status and time of each, never a header\nor a body.",
         "operationId": "run_gateway",
         "parameters": [
           {
@@ -3881,7 +3881,9 @@
         "type": "object",
         "required": [
           "count",
-          "calls"
+          "calls",
+          "git_count",
+          "git"
         ],
         "properties": {
           "calls": {
@@ -3896,6 +3898,19 @@
             "format": "int64",
             "description": "The calls of the run on the model gateway, over all its resumes.",
             "minimum": 0
+          },
+          "git": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GitCall"
+            },
+            "description": "The last Git calls (at most 500), newest first."
+          },
+          "git_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The Git calls of the run on the Git route (`/git`), over all its\nresumes.",
+            "minimum": 0
           }
         }
       },
@@ -3905,6 +3920,97 @@
           "app",
           "pat"
         ]
+      },
+      "GitCall": {
+        "type": "object",
+        "description": "The audit record of one call on the Git route (see\n[`crate::git_route`]). Never a header or a body: the service, the ref\nupdates of a push, the bytes each way and how it ended.",
+        "required": [
+          "id",
+          "run",
+          "epoch",
+          "seq",
+          "op",
+          "service",
+          "repo",
+          "bytes_in",
+          "bytes_out",
+          "status",
+          "result",
+          "ms",
+          "created"
+        ],
+        "properties": {
+          "bytes_in": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The request body, as far as it was read.",
+            "minimum": 0
+          },
+          "bytes_out": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The answer body, as far as it was sent.",
+            "minimum": 0
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "epoch": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The lease epoch of the run that opened the route.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "From the call to the end of the answer's stream.",
+            "minimum": 0
+          },
+          "op": {
+            "type": "string",
+            "description": "`refs` (the ref list, `info/refs`), `fetch` (`git-upload-pack`) or\n`push` (`git-receive-pack`)."
+          },
+          "refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For a push: each ref update as `<old> <new> <ref>`."
+          },
+          "repo": {
+            "type": "string",
+            "description": "The repository as the sandbox names it: `<host>/<owner>/<repo>`."
+          },
+          "result": {
+            "type": "string",
+            "description": "How it ended: `ok`; for a push the report of the host (`ok <ref>`,\n`ng <ref> <why>`); `refused: <why>` when the route refused it; `cut:\n<why>` when a stream went over its cap or broke."
+          },
+          "run": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The number of the Git call in its run, from 1.",
+            "minimum": 0
+          },
+          "service": {
+            "type": "string",
+            "description": "`upload-pack` or `receive-pack`."
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The HTTP status of the answer.",
+            "minimum": 0
+          }
+        }
       },
       "GitConn": {
         "type": "object",
@@ -3973,6 +4079,30 @@
           "github",
           "azure_devops"
         ]
+      },
+      "GitLimits": {
+        "type": "object",
+        "description": "The limits of one run on the Git route. A call over a limit fails with\nthe reason (413 or 429), and a stream over its cap is cut.",
+        "properties": {
+          "max_fetch_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The largest answer to one fetch, in bytes. Default 4 GiB.",
+            "minimum": 0
+          },
+          "max_open": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The most Git calls of one run open at the same time. Default 4.",
+            "minimum": 0
+          },
+          "max_push_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The largest push request body, in bytes. Default 512 MiB.",
+            "minimum": 0
+          }
+        }
       },
       "Hit": {
         "type": "object",
@@ -5556,6 +5686,17 @@
           "default_branch": {
             "type": "string"
           },
+          "git": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProjectGit",
+                "description": "The project's Git route policy. It can only narrow the deployment's."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "host": {
             "$ref": "#/components/schemas/GitHost"
           },
@@ -5592,6 +5733,30 @@
             "format": "int64",
             "description": "Goes up by one with each save from an edit form. Send it back as\n`version` in the PATCH: if the object changed since, the answer is\n409 `changed` with the current object.",
             "minimum": 0
+          }
+        }
+      },
+      "ProjectGit": {
+        "type": "object",
+        "description": "What a project narrows on the Git route of its runs (see\n[`crate::git_route`]). Nothing here can widen the deployment's policy.",
+        "properties": {
+          "limits": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GitLimits",
+                "description": "Lower caps than the node's `git_limits`; a higher value has no effect."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "protected": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "More branches that a run may never push, besides the default branch\nand the host's protected branches."
           }
         }
       },
