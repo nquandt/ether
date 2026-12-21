@@ -2,12 +2,15 @@
 
 Ether is a distributed environment for agentic project and product work. People and team agents work together on threads, work items and pull requests. One daemon runs on one computer, on several home computers, or as replicas in the cloud.
 
-**Status: the design is done (2026-12-19).** There is no code yet. The build starts with step 1 in [docs/v1-build-spec.md](docs/v1-build-spec.md).
+**Status: V1 is being built.** The design was done on 2026-12-19. [docs/v1-progress.md](docs/v1-progress.md) lists the built slices, and [docs/architecture.md](docs/architecture.md) shows how the code works today.
 
 ## What is here
 
 | Path | What it is |
 | --- | --- |
+| [docs/architecture.md](docs/architecture.md) | The architecture as built on main, with diagrams and links to the code |
+| [docs/architecture-drift.md](docs/architecture-drift.md) | Design vs code, one row per area: on track, changed on purpose, drift, not built yet |
+| [docs/guide/](docs/guide/README.md) | The user guide: its outline, and "How Ether is put together" |
 | [docs/decisions.md](docs/decisions.md) | The owner's decisions and the open questions, in one list |
 | [docs/install.md](docs/install.md) | Install a node in the user scope or the system scope, on Windows, macOS and Linux |
 | [docs/v1-build-spec.md](docs/v1-build-spec.md) | The V1 build spec: scope, adapters and the build order |

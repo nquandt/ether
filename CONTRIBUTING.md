@@ -17,3 +17,10 @@ When you open a pull request, you agree to these terms.
 
 - Do not commit private information: no email addresses, tenant or subscription IDs, keys, tokens, internal host names or names of real people.
 - Do not commit screenshots of real systems unless you checked that they show no private data.
+
+## Architecture changes
+
+- A pull request that changes how a part works updates [docs/architecture.md](docs/architecture.md) and the table in [docs/architecture-drift.md](docs/architecture-drift.md) in the same pull request.
+- A pull request that moves away from a decision adds or changes the decision in [docs/decisions.md](docs/decisions.md) first. The drift row then says `changed on purpose` and links the decision.
+- Write "today" in these pages only for what you checked in the code.
+- A pull request that changes what a person sees or does also updates the [user guide](docs/guide/README.md), once its page exists.

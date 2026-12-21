@@ -1,0 +1,39 @@
+# Ether user guide
+
+This guide explains how to use Ether. It is for people who run Ether and people who work in it. We write it when Ether is stable; until then most pages are only planned.
+
+For how the code works, see [architecture.md](../architecture.md). For setup details today, see [install.md](../install.md).
+
+## Pages
+
+| Page | What it covers | Status |
+| --- | --- | --- |
+| [How Ether is put together](how-ether-is-put-together.md) | Nodes, spaces, the store, and who acts, in plain words | written |
+| Who Ether is for | One person on one computer, a household, a small team, a company | to write |
+| Install | Install Ether in the user scope or the system scope, on Windows, macOS or Linux | to write |
+| First run | Claim Ether, add a model, connect GitHub, start the first thread | to write |
+| Sign in on a new device | Approve from a signed-in device, enter a code, your devices | to write |
+| Projects | Make a project, add members, choose who it acts as, archive it | to write |
+| Threads | Start a thread, steer a run, read the steps and the changes, stop and retry | to write |
+| Work items and pull requests | Start work from an item, the PR card, auto-fix of checks and review comments | to write |
+| Inbox | Questions, reviews, failures, budgets, "While Ether was paused"; answer and snooze | to write |
+| Agents | Make an agent, its model, budget and kill switch, which projects it works on | to write |
+| The Assistant | Your own space, what the Assistant can see and do, asking about past work | to write |
+| Quick chat | Short chats that go to history (V2) | to write |
+| Schedules and triggers | Runs on a timer or on new issues and PRs; what happens when Ether was off | to write |
+| Search and history | Search across your space and your projects; archived projects | to write |
+| Models | Shared models, your own model login, which runs may use which | to write |
+| Nodes | Add a second computer, sandbox slots, what happens when a node stops | to write |
+| Storage | Where your data lives; move it to cloud storage; Entra with no secret | to write |
+| Reach your Ether | Localhost, LAN, Tailscale, a tunnel with an access proxy | to write |
+| Updates | Update policy, check now, roll back | to write |
+| Security model | Who can read what, where secrets live, what a sandbox can reach | to write |
+| The CLI | `ether login`, client commands, node commands | to write |
+| Troubleshooting | `ether doctor`, paused, offline, a failed run | to write |
+
+## How to write a page
+
+- Plain words, short sentences, active voice. The reader is a user, not a developer.
+- Describe what Ether does on a released version, not on main.
+- One simple picture per page at most.
+- When a pull request changes what a person sees or does, it updates the page in the same pull request.
