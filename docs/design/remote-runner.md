@@ -8,7 +8,13 @@ Status: design, 2026-12-20. Not built. Decided (see "Runner in the sandbox" in [
 - Ether's own harness-neutral protocol;
 - one execution model for every kind.
 
-Also decided: model calls and Git calls go over the runner connection, and in the cloud the node key comes from a secret store. The rest of this page is a draft until the owner answers the open questions at the end.
+Also decided: model calls and Git calls go over the runner connection, and in the cloud the node key comes from a secret store. The last open questions were answered on 2026-12-20 (section 13):
+
+- the local part is V1, and the ACA group comes after V1;
+- force push on the run branch is allowed, with the ref check only;
+- a local sandbox stays up for an idle window after a turn.
+
+The page is the design; details may still change in the build.
 
 **Scope.** The focus is the owner's personal deployment and local nodes. The runner, the Git route and egress deny come first for the local kinds (Docker, microsandbox, Host). The Azure Container Apps (ACA) sandbox group is built later by the work team. For ACA, this page is the design and the preflight list, and the sandbox-group interface (section 5) is the contract they build against; the local group implements the same interface first.
 
@@ -190,13 +196,20 @@ With the neutral protocol the node stores the session as opaque bytes. `stage` c
 
 ### Park: between turns and while a person answers
 
-A run that has no turn running does not keep a sandbox.
+**Parking** means: the node sends `park`, the runner checkpoints, stops the harness and answers `parked`, and the node deletes the sandbox. The next turn, or an answer, then stages a new sandbox from the store; the answer goes into `stage`, and the adapter adds it to the session.
 
-- **At the end of a turn,** and when a run waits on `ask_person` past a short grace (2 min to start), the node sends `park`. The runner checkpoints, stops the harness and answers `parked`, and the node destroys the sandbox.
-- **The next turn, or the answer,** stages a new sandbox from the store. The answer goes into `stage`, and the adapter adds it to the session.
-- **Suspend instead of destroy** is an optional fast path for groups with the `suspend` capability, with a cap (30 min to start), after which the sandbox is destroyed. It is never needed for correctness.
-- **Locally,** the sandbox is destroyed after each turn. There is no warm pool in V1.
-- **An answer within the grace** goes down as `tool_result` to the living sandbox, as today.
+**Locally: an idle window, then park** (decided 2026-12-20).
+
+- After a turn ends, or while a run waits on `ask_person`, the local sandbox stays up for an idle window: 10 min by default, the setting `sandbox_idle_ms`.
+- A new turn or an answer within the window reuses the living sandbox: the turn goes down as `turn`, the answer as `tool_result`. Tools that the agent installed and files that Git ignores (`node_modules`, build output) are still there.
+- At the end of the window the node parks the run.
+- A node restart, or a stop of the node, parks it too. Nothing depends on the window: the checkpoint is the state, and a parked run resumes the same way.
+- An idle sandbox holds its slot. A node that is out of slots parks its oldest idle sandbox first, before a queued run waits.
+- There is no warm pool of empty sandboxes in V1.
+
+**In the cloud: park after each turn,** and when a run waits on `ask_person` past a short grace (2 min to start). Suspend instead of delete is an optional fast path for groups with the `suspend` capability, with a cap (30 min to start), after which the sandbox is deleted. It is never needed for correctness.
+
+After a park, only what Git sees in `/work` comes back. The restore note (section 2) tells the agent that tools it installed outside `/work`, and ignored files, may be gone.
 
 ### The platform exec stream: a note
 
@@ -468,7 +481,7 @@ The runner makes `/work` in the sandbox. The node holds no working clone.
 5. **Checkpoints** make the change with a temporary index (section 2), so the agent's index and refs stay untouched.
 6. **Ship.** On `ship`, the runner:
    - runs `git add -A` and commits with the given message and the author, if anything changed;
-   - pushes `HEAD:refs/heads/<run branch>` through the proxy, with no force;
+   - pushes `HEAD:refs/heads/<run branch>` through the proxy, with `--force-with-lease` against the head it last fetched or pushed (so an agent's rebase ships, and a concurrent change is not overwritten);
    - answers `shipped` with the head commit and whether a push happened.
 
    A push that finds the remote at the same commit sends nothing.
@@ -480,8 +493,8 @@ The agent's own `git` in `bash` uses the same remote, so it is under the same po
 - **Out, at each checkpoint:** the session and the diff go over the connection into the store with the step. A node that dies loses at most the steps after the last commit, as today.
 - **Resume elsewhere:** the next node to take the run (lease expired, `RunTake` with a new epoch) opens a new run token. It stages a new sandbox from the store, with a restore note for the tool calls after the checkpoint. The runner clones through the proxy and applies the saved diff, and the adapter opens the saved session. Nothing is read back from the old sandbox. A run that ended its turns but lost its sandbox before ship is resumed the same way, only to ship.
 - **Exactly one PR.**
-  - **Push.** Only the runner pushes, only on `ship`, only to the run branch (the proxy refuses every other ref, and the default and protected branches always), and with no force. The old epoch's run token is closed when the run is taken, so a sandbox of an old epoch can no longer push.
-  - **Push step.** The node records the Push step from the proxy's audit of that receive-pack (old and new commit).
+  - **Push.** Only the runner pushes, only on `ship`, only to the run branch (the proxy refuses every other ref, and the default and protected branches always), with a lease on the head it last saw. The old epoch's run token is closed when the run is taken, so a sandbox of an old epoch can no longer push.
+  - **Push step.** The node records the Push step from the proxy's audit of that receive-pack (old and new head), marked "rewrote history" when the new head does not contain the old one.
   - **PR.** The node checks the run branch's head through the host API: it must equal the commit in `shipped`. It then opens the PR as an effect in the outbox of PR #65 (open). The effect is idempotent: `open_pull` returns the open PR of the branch if there is one, and a marker in the PR body names the run, so a retry from any node finds the same PR. The run keeps its `pr`, and Inbox items keep their `key_id` IDs.
   - **A node that dies during ship** leaves nothing, a pushed branch, or a PR. The next node resumes, ships again (a push is then a no-op or a fast-forward), and the effect finds the PR. No new idempotency key is needed.
 - **What the node does here is orchestration, not workspace work:** the leases, the store, the checkpoints it receives, the PR and comment effects, and checks of the branch head through the host API. None of it needs a working tree.
@@ -512,7 +525,11 @@ Every other path is a 404. The dumb HTTP protocol, other services and Git LFS ar
   - Refused: a push to the repository's default branch or a protected branch (from the host API, cached per run), even if a run branch were named so; any other branch; any tag; a delete (new commit all zeros); and push options.
   - The proxy forwards the commands unchanged, so the host applies them as compare-and-swap on the old commit.
 - **Policy can only narrow.** A project or deployment setting may make the policy stricter (for example fetch only the base and the run branch, or a lower size cap). No setting widens it beyond the above.
-- **Force push on the run branch.** The runner never force-pushes. The proxy does not check ancestry, because that needs the whole pack before forwarding. So a push that rewrites the run branch (from the agent's `bash`) reaches the host. The branch belongs to the run, the rewrite shows in the Push step (old and new commit), and the PR shows the result. Fast-forward only is possible: the proxy would spool the pack to disk, check it, then forward it. This is an open question for the owner.
+- **Force push on the run branch: allowed, with the ref check only** (decided 2026-12-20).
+  - The run branch is Ether's own branch, and agents rebase.
+  - The proxy does not check ancestry; a forced update of the run branch is forwarded like any other.
+  - The Push step records the old and the new head. After the push the node asks the host API whether the new head contains the old one (a compare call); if not, the run shows "rewrote history" on the step.
+  - A forced update of any other ref is refused, like every push to another ref.
 - **Streaming and caps.** Packs stream both ways and are never held in memory; the gateway's 64 MiB body limit does not apply to `/git`. The caps are counted while the bytes stream:
   - a push request body at most 512 MiB;
   - one fetch response at most 4 GiB;
@@ -629,7 +646,7 @@ The local group's backends and the ACA group, behind the same interface:
   - a full clone costs the repository's size per sandbox;
   - a partial clone (`--filter=blob:none`) costs the history's commits and trees plus the blobs of the checked-out files;
   - a reference to the read-only mirror costs about the working tree plus the objects the run makes. The local group mounts the mirror read-only; the runner clones with `--reference`.
-- **Between turns.** The sandbox is parked and destroyed after each turn. The next turn boots a new one (under 100 ms for microsandbox [docs]) and clones from the mirror.
+- **Between turns.** The sandbox stays up for the idle window (10 min by default), and a turn or an answer within it reuses the sandbox. After the window, or on a node restart, the run is parked. The next turn then boots a new sandbox (under 100 ms for microsandbox [docs]) and clones from the mirror.
 - **Runs stay apart.** Each run token reaches only its run's repository and pushes only its run's branch. Two runs of the same repository share the mirror but never a working tree, and neither can push the other's branch.
 - **A crash.** A node that crashes leaves sandboxes behind. The next leader's sweep removes them by label.
 - **Host kind (tests).** The runner is a plain process on the computer. Its `/work` is a folder of its own under the node's work folder, and it dials the node on loopback. The flow is the same, and it can use the mirror folder as a reference directly. Host gives no isolation and stays for tests only.
@@ -659,7 +676,8 @@ The local group's backends and the ACA group, behind the same interface:
 - **Git, against a local test Git host:**
   - a clone, full and partial;
   - a push of the run branch;
-  - a refused push of another branch, the default branch, a tag and a delete;
+  - a forced update of the run branch passes and is marked "rewrote history";
+  - a refused push (forced or not) of another branch, the default branch, a tag and a delete;
   - a pack larger than 64 MiB streams through;
   - no credential appears in the sandbox (its environment and `/work/.git/config`);
   - the same checks pass with the mirror cache on and off.
@@ -668,7 +686,7 @@ The local group's backends and the ACA group, behind the same interface:
   - A checkpoint leaves the repository's index and refs untouched.
   - A checkpoint cut short is not committed.
   - A resume carries the restore note.
-- **A run.** One Echo-model run through the Pi adapter (`pi --mode rpc -na` in the container) checkpoints, parks after its turn, takes a second turn in a new sandbox, is killed, and resumes in a new container from the saved session.
+- **A run.** One Echo-model run through the Pi adapter (`pi --mode rpc -na` in the container) checkpoints; takes a second turn within the idle window in the same sandbox; parks at the window's end (set short in the test); takes a third turn in a new sandbox; is killed, and resumes in a new container from the saved session.
 
 **Milestone 1 (local, the first build): one real run on the owner's node against a disposable test repository.** microsandbox (or Docker) with the runner, the Git proxy, egress deny, and a real model through the gateway.
 
@@ -726,7 +744,7 @@ Local kinds first (the owner's deployment and local nodes):
 1. The protocol schema; `ether-runner` with the Pi RPC adapter (`-na`), the workspace in the runner, the spool, park, supersede, checkpoints with a temporary index and the restore note; Ether tools through the adapter.
 2. The sandbox-group interface, the `EgressPolicy` object, the fake group and the conformance suite; the local group on Docker with its egress proxy (deny, allow, header transform), the runner behind a setting; the local proof in CI.
 3. The Git proxy (routes, policy, streaming, caps, `gitcall`) and the binding per connection for `/gw` and `/git`; Ether tools as `tool_call`.
-4. microsandbox and Host in the local group (egress deny, labels, the sweep for every kind, the slot defaults and limits); dispatch across local nodes (capacity in the node record, the claim rule, the queued reason in the UI); milestone 1.
+4. microsandbox and Host in the local group (egress deny, labels, the sweep for every kind, the slot defaults and limits, the idle window); dispatch across local nodes (capacity in the node record, the claim rule, the queued reason in the UI); milestone 1.
 5. The mirror cache (fetch-through, then the read-only reference in the local group).
 6. The node-side clone, the bind mounts, the stdio path and the node's Pi session edits are removed once every local kind passes the same tests.
 
@@ -741,8 +759,10 @@ Follow-ups:
 - Package feed routes (section 6).
 - Snapshot or fork for a faster start, never for correctness.
 
-## Open questions for the owner
+## 13. Answered questions (2026-12-20)
 
-- Where does this go: V1 (as a deployment option) or right after V1? The local part (runner, Git proxy, egress deny) could land in V1 on its own.
-- Force push on the run branch: allow it, as designed (the proxy checks the ref but not ancestry, and the Push step shows the rewrite)? Or fast-forward only, which costs one copy of each pushed pack on the node's disk before it is forwarded?
-- Park after every turn locally: this destroys the sandbox between turns, so tools that the agent installed with `bash` outside `/work`, and files that Git ignores (`node_modules`, build output), are gone at the next turn; the checkpoint carries only what Git sees. Is that acceptable for V1, or should a local sandbox live until a short idle timeout (for example 10 min) first?
+The owner delegated these runner and Pi choices; the answers are recorded in [decisions.md](../decisions.md#runner-in-the-sandbox-2026-12-20).
+
+1. **V1 scope.** The local part is V1: the runner, the Git route, local egress deny, local sandbox groups and dispatch. The ACA group comes after V1, built by the work team, with the server image and container mode.
+2. **Force push on the run branch.** It is allowed, with the ref check only. It is Ether's own branch, and agents rebase. The Push step records the old and the new head and shows "rewrote history" in the run. A force push is never allowed on any other branch.
+3. **Local parking.** A local sandbox stays up for an idle window after a turn: 10 min by default, a setting. An answer or a new turn within the window reuses it. The window's end, or a node restart, parks it (checkpoint, then delete). The cloud keeps park after each turn, with the optional suspend fast path.
