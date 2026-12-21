@@ -112,16 +112,24 @@ GRAPH_APP=00000003-0000-0000-c000-000000000000
 json_get() { "$PY" -c 'import json,sys; r=json.load(sys.stdin); v=eval(sys.argv[1]); print("" if v is None else v)' "$1"; }
 urlenc() { "$PY" -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"; }
 
-# Graph as the person who runs the script: GRAPH_TOKEN, or the Azure CLI.
+# Graph as the person who runs the script, through the Azure CLI.
 admin() {
+  local method="$1" url="$2" body="${3:-}"
+  az rest --only-show-errors --method "$method" --url "$url" \
+    --headers "OData-Version=4.0" "Content-Type=application/json" ${body:+--body "$body"}
+}
+# Graph as the person, for the calls that need the Agent ID permissions
+# (make the blueprint, its principal and its credentials): GRAPH_TOKEN when
+# it is set, else the Azure CLI. A management app's token often has only
+# those permissions, so every other call goes through admin.
+agent_admin() {
   local method="$1" url="$2" body="${3:-}"
   if [ -n "${GRAPH_TOKEN:-}" ]; then
     curl -sS --fail-with-body -X "$method" "$url" \
       -H "Authorization: Bearer $GRAPH_TOKEN" -H "OData-Version: 4.0" \
       -H "Content-Type: application/json" ${body:+--data "$body"}
   else
-    az rest --only-show-errors --method "$method" --url "$url" \
-      --headers "OData-Version=4.0" "Content-Type=application/json" ${body:+--body "$body"}
+    admin "$method" "$url" "$body"
   fi
 }
 # Graph as the blueprint (its token from the temporary secret).
@@ -148,11 +156,17 @@ bp_app=$(printf '%s' "$bp_json" | json_get '(r["value"] or [{}])[0].get("appId")
 if [ -z "$bp_id" ]; then
   body=$(printf '{"@odata.type":"Microsoft.Graph.AgentIdentityBlueprint","displayName":"%s","sponsors@odata.bind":["%s/v1.0/users/%s"],"owners@odata.bind":["%s/v1.0/users/%s"]}' \
     "$blueprint_name" "$GRAPH" "$sponsor" "$GRAPH" "$sponsor")
-  made=$(admin POST "$GRAPH/v1.0/applications/" "$body")
+  made=$(agent_admin POST "$GRAPH/v1.0/applications/" "$body")
   bp_id=$(printf '%s' "$made" | json_get 'r["id"]')
   bp_app=$(printf '%s' "$made" | json_get 'r["appId"]')
   say "MADE  the blueprint $blueprint_name (client ID $bp_app)"
 else
+  # An ordinary app registration can have the same name (the sign-in app,
+  # for example): never treat it as the blueprint.
+  if ! admin GET "$GRAPH/v1.0/applications/$bp_id/microsoft.graph.agentIdentityBlueprint?\$select=id" >/dev/null 2>&1; then
+    say "The app registration $blueprint_name (client ID $bp_app) is not an agent identity blueprint. Give --blueprint-name a name of its own."
+    exit 1
+  fi
   say "FOUND the blueprint $blueprint_name (client ID $bp_app)"
 fi
 
@@ -163,7 +177,7 @@ fc_subject=$(printf '%s' "$fcs" | json_get "next((c['subject'] for c in r['value
 if [ -z "$fc_subject" ]; then
   body=$(printf '{"name":"%s","issuer":"https://login.microsoftonline.com/%s/v2.0","subject":"%s","audiences":["api://AzureADTokenExchange"],"description":"Ether deployment identity"}' \
     "$fc_name" "$tenant" "$principal")
-  admin POST "$GRAPH/v1.0/applications/$bp_id/federatedIdentityCredentials" "$body" >/dev/null
+  agent_admin POST "$GRAPH/v1.0/applications/$bp_id/federatedIdentityCredentials" "$body" >/dev/null
   say "MADE  the blueprint's federated credential for the deployment identity $principal"
 elif [ "$fc_subject" != "$principal" ]; then
   echo "the blueprint's federated credential $fc_name trusts $fc_subject, not $principal: fix it by hand" >&2
@@ -175,7 +189,7 @@ fi
 # Its blueprint principal.
 bp_sp=$(admin GET "$GRAPH/v1.0/servicePrincipals?\$filter=$(q "appId eq '$bp_app'")&\$select=id" | json_get '(r["value"] or [{}])[0].get("id")')
 if [ -z "$bp_sp" ]; then
-  bp_sp=$(admin POST "$GRAPH/v1.0/serviceprincipals/microsoft.graph.agentIdentityBlueprintPrincipal" \
+  bp_sp=$(agent_admin POST "$GRAPH/v1.0/serviceprincipals/microsoft.graph.agentIdentityBlueprintPrincipal" \
     "$(printf '{"appId":"%s"}' "$bp_app")" | json_get 'r["id"]')
   say "MADE  the blueprint principal"
 else
@@ -199,12 +213,12 @@ esac
 # ---- A blueprint token, from a secret that ends in an hour ----
 
 end=$("$PY" -c 'import datetime as d; print((d.datetime.now(d.timezone.utc)+d.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
-pw=$(admin POST "$GRAPH/v1.0/applications/$bp_id/addPassword" \
+pw=$(agent_admin POST "$GRAPH/v1.0/applications/$bp_id/addPassword" \
   "$(printf '{"passwordCredential":{"displayName":"ether-agent-id-setup","endDateTime":"%s"}}' "$end")")
 pw_key=$(printf '%s' "$pw" | json_get 'r["keyId"]')
 pw_secret=$(printf '%s' "$pw" | json_get 'r["secretText"]')
 cleanup() {
-  admin POST "$GRAPH/v1.0/applications/$bp_id/removePassword" "$(printf '{"keyId":"%s"}' "$pw_key")" >/dev/null \
+  agent_admin POST "$GRAPH/v1.0/applications/$bp_id/removePassword" "$(printf '{"keyId":"%s"}' "$pw_key")" >/dev/null \
     && say "Removed the temporary blueprint secret" \
     || say "REMOVE BY HAND: the temporary secret $pw_key on the blueprint (it ends at $end)"
 }
