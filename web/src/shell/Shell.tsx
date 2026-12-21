@@ -6,6 +6,7 @@ import { needsYou, useAgents, useInbox, useNodes, useProjects, useThreads } from
 import { initials, letter, useTheme } from '../lib/format';
 import { banner, copyTime, useReach, useUpdating } from '../lib/reach';
 import { PairBanners } from '../ui/pairing';
+import { LogoMark } from '../ui/Logo';
 import { AgentIc, AskIc, Gear, InboxIc, NodeIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
 import { splitArchived } from '../lib/search';
 import { openNewProject, openPalette, paletteKeyName } from './Palette';
@@ -56,7 +57,9 @@ export function DesktopShell({ children }: { children: ReactNode }) {
     <div className={`o f-desk ${theme}`}>
       <aside className="f-side" aria-label="Ether">
         <div className="f-brand">
-          <span className="f-mark">e</span>
+          <span className="f-mark">
+            <LogoMark size={20} />
+          </span>
           <span style={{ flex: 1 }}>{me.deployment.name}</span>
           <button
             type="button"
