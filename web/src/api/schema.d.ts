@@ -43,7 +43,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The recent runs of an agent, newest first (at most 50). */
+        /**
+         * The recent runs of an agent, newest first (at most 50).
+         *     Only the runs of projects that the signed-in person may read.
+         */
         get: operations["agent_runs"];
         put?: never;
         post?: never;
@@ -479,6 +482,30 @@ export interface paths {
         patch: operations["name_device"];
         trace?: never;
     };
+    "/me/space-nodes/{node}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Opts a node in to hold the signed-in person's personal space: it may
+         *     lead or follow it (if its certificate allows the space too).
+         */
+        put: operations["add_space_node"];
+        post?: never;
+        /**
+         * Takes a node's opt-in back: it no longer leads or follows the signed-in
+         *     person's personal space. The last node stays.
+         */
+        delete: operations["remove_space_node"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes": {
         parameters: {
             query?: never;
@@ -686,6 +713,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /**
+         * The projects that the signed-in person is a member of (all of them for
+         *     the owner of the deployment).
+         */
         get: operations["projects"];
         put?: never;
         post: operations["add_project"];
@@ -708,6 +739,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
+        /** Changes a project. Only a member, or the owner of the deployment. */
         patch: operations["patch_project"];
         trace?: never;
     };
@@ -1133,6 +1165,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** The work items of the projects that the signed-in person may read. */
         get: operations["work"];
         put?: never;
         post: operations["add_work"];
@@ -1385,6 +1418,11 @@ export interface components {
         };
         /** @description The settings of the deployment (one object, ID `deployment`). */
         Deployment: {
+            /**
+             * @description The one-time upgrade to access checks ran: each project with an agent
+             *     is in that agent's `projects` list. New deployments start with it.
+             */
+            agents_assigned?: boolean;
             /** @description The setup checklist on Threads home is hidden. */
             checklist_done?: boolean;
             /** Format: int64 */
@@ -1969,6 +2007,13 @@ export interface components {
             owner: boolean;
             /** @description The person's own space. */
             space: string;
+            /**
+             * @description The nodes that the person opted in to hold their personal space: only
+             *     these nodes lead or follow it (and only if their certificate allows
+             *     the space). None for a person from before the opt-in: the node that
+             *     leads the space then records itself here, once.
+             */
+            space_nodes?: string[] | null;
             /** @description The person hid the nudge to add cloud storage. */
             storage_nudge_dismissed?: boolean;
             /** @description The person's theme for the web client: the system setting, light or dark. */
@@ -2028,6 +2073,7 @@ export interface components {
         ProjectPatch: {
             /** @description Acts as the signed-in owner (only while the project has one member). */
             acts_as_owner?: boolean | null;
+            /** @description Adds a person (by ID) as a member. Any member, or the owner, adds. */
             add_member?: string | null;
             agent?: string | null;
             default_branch?: string | null;
@@ -3271,6 +3317,64 @@ export interface operations {
             };
         };
     };
+    add_space_node: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Person"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    remove_space_node: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Person"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     nodes: {
         parameters: {
             query?: never;
@@ -3675,6 +3779,14 @@ export interface operations {
                     "application/json": components["schemas"]["Project"];
                 };
             };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     archive_project: {
@@ -3731,6 +3843,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Schedule"][];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -3805,6 +3925,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Trigger"][];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

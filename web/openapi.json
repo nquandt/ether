@@ -107,7 +107,7 @@
         "tags": [
           "agents"
         ],
-        "summary": "The recent runs of an agent, newest first (at most 50).",
+        "summary": "The recent runs of an agent, newest first (at most 50).\nOnly the runs of projects that the signed-in person may read.",
         "operationId": "agent_runs",
         "parameters": [
           {
@@ -1058,6 +1058,82 @@
         }
       }
     },
+    "/me/space-nodes/{node}": {
+      "put": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Opts a node in to hold the signed-in person's personal space: it may\nlead or follow it (if its certificate allows the space too).",
+        "operationId": "add_space_node",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Person"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Takes a node's opt-in back: it no longer leads or follows the signed-in\nperson's personal space. The last node stays.",
+        "operationId": "remove_space_node",
+        "parameters": [
+          {
+            "name": "node",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Person"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/nodes": {
       "get": {
         "tags": [
@@ -1475,6 +1551,7 @@
         "tags": [
           "projects"
         ],
+        "summary": "The projects that the signed-in person is a member of (all of them for\nthe owner of the deployment).",
         "operationId": "projects",
         "responses": {
           "200": {
@@ -1524,6 +1601,7 @@
         "tags": [
           "projects"
         ],
+        "summary": "Changes a project. Only a member, or the owner of the deployment.",
         "operationId": "patch_project",
         "parameters": [
           {
@@ -1551,6 +1629,15 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1631,6 +1718,15 @@
                   "items": {
                     "$ref": "#/components/schemas/Schedule"
                   }
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -1739,6 +1835,15 @@
                   "items": {
                     "$ref": "#/components/schemas/Trigger"
                   }
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -2536,6 +2641,7 @@
         "tags": [
           "work"
         ],
+        "summary": "The work items of the projects that the signed-in person may read.",
         "operationId": "work",
         "parameters": [
           {
@@ -3332,6 +3438,10 @@
           "created"
         ],
         "properties": {
+          "agents_assigned": {
+            "type": "boolean",
+            "description": "The one-time upgrade to access checks ran: each project with an agent\nis in that agent's `projects` list. New deployments start with it."
+          },
           "checklist_done": {
             "type": "boolean",
             "description": "The setup checklist on Threads home is hidden."
@@ -5100,6 +5210,16 @@
             "type": "string",
             "description": "The person's own space."
           },
+          "space_nodes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The nodes that the person opted in to hold their personal space: only\nthese nodes lead or follow it (and only if their certificate allows\nthe space). None for a person from before the opt-in: the node that\nleads the space then records itself here, once."
+          },
           "storage_nudge_dismissed": {
             "type": "boolean",
             "description": "The person hid the nudge to add cloud storage."
@@ -5290,7 +5410,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Adds a person (by ID) as a member. Any member, or the owner, adds."
           },
           "agent": {
             "type": [
