@@ -6,7 +6,7 @@
     "license": {
       "name": ""
     },
-    "version": "0.1.1"
+    "version": "0.1.2"
   },
   "servers": [
     {
@@ -4623,6 +4623,13 @@
           "label": {
             "type": "string",
             "description": "This device, as approvers see it."
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The approval link with the deployment's public base URL\n(`--base-url`), `<base>/pair/<id>`. None when the node has no base URL\nset: the client then uses the address it reached the node at. A\nbrowser is signed in at the public address, not at the node's local\none."
           }
         }
       },

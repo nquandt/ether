@@ -14,7 +14,7 @@ import {
 } from '../api/hooks';
 import { ago, initials, plural, useIsPhone } from '../lib/format';
 import { canArchive } from '../lib/search';
-import { threadStateText, workGroups, workLine } from '../lib/work';
+import { foldedOnPhone, phoneWorkLine, threadStateText, workGroups, workLine } from '../lib/work';
 import { everyText, lateText, missedText, nextText } from '../lib/schedule';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
@@ -126,7 +126,16 @@ export function ProjectPage() {
   if (phone) {
     return (
       <>
-        <PhoneTop />
+        <PhoneTop
+          end={
+            tab === 'work' &&
+            p.archived == null && (
+              <button className="c-ic" onClick={newItem} aria-label="New item" title="New item">
+                <Plus size={24} />
+              </button>
+            )
+          }
+        />
         <h1 className="c-title" style={{ padding: '4px 16px 2px' }}>
           {p.name}
         </h1>
@@ -395,6 +404,17 @@ function WorkBoard({ p }: { p: Project }) {
     );
   };
 
+  if (phone) {
+    return (
+      <>
+        {adding && <NewItem p={p} close={() => setAdding(false)} />}
+        <PhoneWorkList items={items} threadOf={tOf} onOpen={(id) => setSearch({ item: id })} />
+        {work.data && all.length === 0 && !adding && <Empty title="No work items yet" />}
+        {sel && <Peek i={sel} t={tOf(sel)} close={() => setSearch({ item: undefined })} />}
+      </>
+    );
+  }
+
   return (
     <>
       <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
@@ -429,23 +449,16 @@ function WorkBoard({ p }: { p: Project }) {
             </span>
           )}
           <span className="grow" />
-          {phone && p.archived == null && (
-            <button className="f-btn pri" onClick={() => setAdding(true)} aria-label="New item">
-              <Plus size={16} />
-            </button>
-          )}
-          {!phone && (
-            // The repo and the count. The boards show "Synced with GitHub"
-            // here; work items are Ether's own for now, with no issue sync.
-            <span className="faint w-count" title={p.repo}>
-              <span className="mono">{p.repo}</span> · {plural(items.length, 'item')}
-            </span>
-          )}
+          {/* The repo and the count. The boards show "Synced with GitHub"
+              here; work items are Ether's own for now, with no issue sync. */}
+          <span className="faint w-count" title={p.repo}>
+            <span className="mono">{p.repo}</span> · {plural(items.length, 'item')}
+          </span>
         </div>
         {adding && <NewItem p={p} close={() => setAdding(false)} />}
         <div className="scroll">
           {view === 'board' ? (
-            <div className="board" style={phone ? undefined : { gridTemplateColumns: 'repeat(4, minmax(0, 220px))' }}>
+            <div className="board" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 220px))' }}>
               {cols.map((c) => {
                 const here = items.filter((i) => i.state === c.state);
                 return (
@@ -506,6 +519,66 @@ function WorkBoard({ p }: { p: Project }) {
       </div>
       {sel && <Peek i={sel} t={tOf(sel)} close={() => setSearch({ item: undefined })} />}
     </>
+  );
+}
+
+/**
+ * The Work list on the phone, as on the ProjectPhone board: plain rows in
+ * groups (Needs you, In review, In progress), with Todo and Done folded
+ * into a link each. An amber or red dot leads an item that needs you; a
+ * blue dot marks a run.
+ */
+function PhoneWorkList({
+  items,
+  threadOf: tOf,
+  onOpen,
+}: {
+  items: WorkItem[];
+  threadOf: (i: WorkItem) => Thread | undefined;
+  onOpen: (id: string) => void;
+}) {
+  const [open, setOpen] = useState<string[]>([]);
+  return (
+    <div className="scroll ph-work">
+      {workGroups(items, tOf).map((g) => {
+        if (g.items.length === 0) return null;
+        if (foldedOnPhone.includes(g.key) && !open.includes(g.key)) {
+          return (
+            <button key={g.key} className="ph-fold" onClick={() => setOpen([...open, g.key])}>
+              {g.label} · {g.items.length}
+            </button>
+          );
+        }
+        return (
+          <div key={g.key}>
+            <p className="c-h">{g.label}</p>
+            {g.items.map((i) => {
+              const t = tOf(i);
+              const needs = g.key === 'needs';
+              return (
+                <button key={i.id} className="c-row" onClick={() => onOpen(i.id)}>
+                  {needs && (
+                    <span
+                      className="c-dot"
+                      style={{ background: t?.state === 'needs_you' ? 'var(--warn)' : 'var(--danger)' }}
+                    />
+                  )}
+                  <span className="tx">
+                    <span className="t" style={needs ? { fontWeight: 600 } : undefined}>
+                      {i.title}
+                    </span>
+                    <span className="d" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      {t?.state === 'running' && <span className="c-live" />}
+                      {phoneWorkLine(i, t)}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 

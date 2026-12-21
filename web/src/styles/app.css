@@ -1069,44 +1069,6 @@ body {
   left: 4px;
   top: 22px;
 }
-.o .cards {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
-  padding: 18px 28px;
-  align-content: start;
-}
-.o .pcard {
-  border-radius: 12px;
-  padding: 14px 16px;
-  border: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.o .pcard.danger {
-  background: var(--danger-bg);
-}
-.o .pcard.warn {
-  background: var(--warn-bg);
-}
-.o .pcard .pt {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 14px;
-  font-weight: 600;
-}
-.o .pcard .pt .where {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--faint);
-}
-.o .pcard .pb {
-  font-size: 13px;
-  line-height: 19px;
-  white-space: pre-wrap;
-}
 .o .menu {
   position: absolute;
   left: 12px;
@@ -1310,10 +1272,6 @@ body {
   padding: 16px 16px 12px;
   font-size: 16px;
 }
-.o.ph-app .cards {
-  grid-template-columns: 1fr;
-  padding: 12px 16px;
-}
 .o.ph-app .board {
   grid-template-columns: 1fr;
   padding: 8px 16px 24px;
@@ -1488,6 +1446,62 @@ body {
 }
 .o.f-desk .f-col:has(~ .side-pane, ~ .peek) {
   min-width: 360px;
+}
+/* The Inbox list, as on the Inbox boards: a large title, "N need you",
+   the items that need you, then Updates. */
+.o .ib-list {
+  padding-bottom: 12px;
+}
+.o .ib-list .f-row {
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  width: calc(100% - 16px);
+}
+.o .ib-list .f-row.on {
+  background: var(--selection);
+}
+.o .ib-list .f-h + .f-row::before {
+  display: none;
+}
+.o .f-more.ib-more {
+  padding: 12px 24px;
+}
+/* A question on the phone: its text and its choices in the row. */
+.o.ph-app .c-row.ib-q .ib-open {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.o.ph-app .ib-snip {
+  font-size: 15px;
+  line-height: 21px;
+  color: var(--muted-foreground);
+  padding-top: 4px;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.o.ph-app .ib-acts {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 20px;
+  padding-top: 6px;
+}
+.o.ph-app .ib-acts .c-tb {
+  cursor: pointer;
 }
 /* An inbox item, as on the Inbox board */
 .o .ib-item {
@@ -1884,4 +1898,23 @@ body {
 }
 .o.t-light .f-head .p-chip .l {
   background: var(--accent);
+}
+/* The Work list on the phone (ProjectPhone board): groups of plain rows,
+   Todo and Done folded into a link. */
+.o.ph-app .ph-work {
+  padding-bottom: 16px;
+}
+.o.ph-app .ph-work > div:first-child .c-h {
+  padding-top: 14px;
+}
+.o.ph-app .ph-fold {
+  display: block;
+  padding: 14px 20px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 15px;
+  color: var(--link);
+  text-align: left;
+  cursor: pointer;
 }

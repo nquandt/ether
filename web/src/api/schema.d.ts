@@ -1757,6 +1757,14 @@ export interface components {
             id: string;
             /** @description This device, as approvers see it. */
             label: string;
+            /**
+             * @description The approval link with the deployment's public base URL
+             *     (`--base-url`), `<base>/pair/<id>`. None when the node has no base URL
+             *     set: the client then uses the address it reached the node at. A
+             *     browser is signed in at the public address, not at the node's local
+             *     one.
+             */
+            link?: string | null;
         };
         /**
          * @description The state of a device pairing request.

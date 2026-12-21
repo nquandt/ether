@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { needsYou, workGroups, workLine } from './work';
+import { needsYou, phoneWorkLine, workGroups, workLine } from './work';
 
 const th = (state: string) => ({ state, worker: 'Rook' });
 const pr = (checks: string, review: string | null = null) => ({ number: 7, checks, review });
@@ -36,5 +36,16 @@ describe('workGroups', () => {
   });
   it('a done item never needs you', () => {
     expect(needsYou({ state: 'done', pr: pr('failed') }, th('failed'))).toBe(false);
+  });
+});
+
+describe('phoneWorkLine', () => {
+  it('puts the key first, then what goes on or who works on it', () => {
+    expect(phoneWorkLine({ key: 'BIL-220', state: 'doing' }, th('needs_you'))).toBe('BIL-220 · Rook asks you');
+    expect(phoneWorkLine({ key: 'BIL-217', state: 'doing' }, th('done'))).toBe('BIL-217 · Rook');
+    expect(phoneWorkLine({ key: 'BIL-212', state: 'review', pr: pr('passed', 'approved') }, undefined)).toBe(
+      'BIL-212 · Approved · PR #7',
+    );
+    expect(phoneWorkLine({ key: 'BIL-230', state: 'todo' }, undefined)).toBe('BIL-230');
   });
 });

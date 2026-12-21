@@ -331,8 +331,11 @@ export function PhoneShell({
   );
 }
 
-/** The top bar of a phone page: the avatar menu and page actions. */
-export function PhoneTop({ children }: { children?: ReactNode }) {
+/**
+ * The top bar of a phone page: the avatar menu and page actions, then
+ * search, then `end` (the New item button of the ProjectPhone board).
+ */
+export function PhoneTop({ children, end }: { children?: ReactNode; end?: ReactNode }) {
   const { me, openMenu } = useCtx();
   return (
     <div className="ph-top">
@@ -344,6 +347,7 @@ export function PhoneTop({ children }: { children?: ReactNode }) {
       <Link to="/search" search={{}} className="c-ic" aria-label="Search">
         <Search size={22} />
       </Link>
+      {end}
     </div>
   );
 }

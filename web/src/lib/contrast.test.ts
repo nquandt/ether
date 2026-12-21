@@ -37,4 +37,11 @@ describe.each(['t-dark', 't-light'])('the %s palette', (theme) => {
     expect(ratio(t.user!, t.background!)).toBeGreaterThanOrEqual(1.2);
     expect(ratio(t.foreground!, t.user!)).toBeGreaterThanOrEqual(4.5);
   });
+
+  it('draws the selected segment with tokens, not a color of its own', () => {
+    // The light ring was #D6D8DD, the old --input, and stayed when --input
+    // changed.
+    const shadow = t['segment-shadow'] ?? '';
+    expect(shadow).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
+  });
 });

@@ -37,7 +37,7 @@ ether whoami
 ether logout
 ```
 
-1. `ether login` asks the node for a sign-in request (`POST /api/v1/pair`, the same device pairing as a new browser) and prints a code (`K7F-29Q`) and a link (`<url>/pair/<id>`).
+1. `ether login` asks the node for a sign-in request (`POST /api/v1/pair`, the same device pairing as a new browser) and prints a code (`K7F-29Q`) and a link (`<base>/pair/<id>`). The link uses the deployment's public base URL (`--base-url`), where your browser is signed in, also when the CLI reaches the node at its local address; with no base URL set, it uses the address the CLI reached the node at.
 2. In a browser where you are signed in to Ether, open the link, or answer the prompt "A new device wants to sign in as you · CLI on <host>". Approve only if the browser shows the same code.
 3. The CLI waits (`POST /api/v1/pair/status`, a long poll) and picks up the session. It is now a device of yours: "CLI on <host>" in Settings → You → Your devices. Sign it out there, or with `ether logout`.
 
