@@ -370,6 +370,9 @@ async fn fire(
         pr: None,
         created: now,
         updated: now,
+        quick: false,
+        expires: None,
+        context: None,
     };
     match app.spaces.insert(team, &thread).await {
         Ok(()) => {}
