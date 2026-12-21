@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { api, call } from '../api/client';
-import { isActive, needsYou, useAct, useAgents, useBackends, useInbox, useProjects, useSetup, useThreads } from '../api/hooks';
+import { isActive, needsYou, useAct, useAgents, useBackends, useInbox, useProjects, useSetup, useStorage, useThreads } from '../api/hooks';
 import { plural, useIsPhone } from '../lib/format';
+import { showNudge } from '../lib/storage';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
 import { Dot, ErrorLine } from '../ui/bits';
@@ -103,6 +104,10 @@ function Checklist({ done }: { done: Done }) {
   const hasAgent = (agents.data?.length ?? 0) > 0;
   const [open, setOpen] = useState<string | null>(null);
   const finish = useAct(() => call(api.PATCH('/deployment', { body: { checklist_done: true } })));
+  // Optional: cloud storage. It never counts toward "All done".
+  const storage = useStorage();
+  const dismiss = useAct(() => call(api.PATCH('/me', { body: { storage_nudge_dismissed: true } })));
+  const nudge = showNudge(storage.data, me.person.storage_nudge_dismissed);
 
   // The model step: a personal login first (row 9). In a team only a shared
   // model completes it, since agents cannot use a personal login.
@@ -199,6 +204,26 @@ function Checklist({ done }: { done: Done }) {
           </div>
         );
       })}
+      {nudge && (
+        <div style={{ borderTop: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: 10, minHeight: 56, padding: '8px 18px' }}>
+          <Dot tone="faint" />
+          <span style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
+            <span className="t" style={{ fontSize: 14, fontWeight: 500 }}>
+              Add cloud storage <span className="faint">· optional</span>
+            </span>
+            <span className="faint" style={{ fontSize: 13 }}>
+              Your data is only on this computer. More than one computer needs it.
+            </span>
+          </span>
+          <Link to="/settings" className="f-btn">
+            Add
+          </Link>
+          <button type="button" className="f-btn" disabled={dismiss.blocked} onClick={() => dismiss.mutate(undefined)}>
+            Not now
+          </button>
+        </div>
+      )}
+      <ErrorLine error={dismiss.error} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 18px', borderTop: '1px solid var(--border)' }}>
         <span className="faint grow" style={{ fontSize: 13 }}>
           Later: <Link to="/nodes">pair more nodes</Link>

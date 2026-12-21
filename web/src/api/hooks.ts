@@ -27,6 +27,7 @@ export const keys = {
   pairings: ['pairings'] as const,
   schedules: (id: string) => ['schedules', id] as const,
   triggers: (id: string) => ['triggers', id] as const,
+  storage: ['storage'] as const,
 };
 
 export function useMe() {
@@ -57,6 +58,17 @@ export const usePeople = () => useQuery({ queryKey: keys.people, queryFn: () => 
 export const useDevices = () => useQuery({ queryKey: keys.devices, queryFn: () => call(api.GET('/me/devices')) });
 /** New devices that wait for a signed-in person to approve them. */
 export const usePairings = () => useQuery({ queryKey: keys.pairings, queryFn: () => call(api.GET('/pairings')) });
+/**
+ * Where the deployment's data lives (owner only). While a move runs, it is
+ * read again every second for the progress.
+ */
+export function useStorage() {
+  return useQuery({
+    queryKey: keys.storage,
+    queryFn: () => call(api.GET('/deployment/storage')),
+    refetchInterval: (q) => (q.state.data?.move.state === 'running' ? 1000 : false),
+  });
+}
 /** The OIDC sign-in provider; anyone may read it. */
 export const useOidc = () => useQuery({ queryKey: keys.oidc, queryFn: () => call(api.GET('/oidc')) });
 

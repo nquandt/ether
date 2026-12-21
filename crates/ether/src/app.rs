@@ -38,6 +38,8 @@ pub struct App {
     pub stopped: tokio::sync::watch::Receiver<bool>,
     /// Self-update of this node.
     pub updater: crate::update::Updater,
+    /// Where the store is, and a move of it.
+    pub storage: crate::storage::Ctl,
 }
 
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;

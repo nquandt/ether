@@ -91,7 +91,7 @@ impl S3 {
         let s = r.status();
         if s == StatusCode::OK {
             let v = etag(&r)?;
-            let data = r.bytes().await.map_err(err)?.to_vec();
+            let data = r.bytes().await.map_err(http_err)?.to_vec();
             return Ok(Some((data, v)));
         }
         let body = r.text().await.unwrap_or_default();
@@ -123,6 +123,34 @@ impl S3 {
             StatusCode::NOT_FOUND if body.contains("NoSuchKey") => Err(StoreError::Conflict),
             s => Err(fail("put", s, &body)),
         }
+    }
+
+    /// Deletes an object, if it is there.
+    pub async fn delete(&self, key: &str) -> Result<(), StoreError> {
+        check_key(key)?;
+        let (s, body) = self
+            .send(Method::DELETE, &self.path(key), &[], vec![], vec![])
+            .await?;
+        match s {
+            StatusCode::NO_CONTENT | StatusCode::OK => Ok(()),
+            StatusCode::NOT_FOUND if body.contains("NoSuchKey") => Ok(()),
+            s => Err(fail("delete", s, &body)),
+        }
+    }
+
+    /// The `Date` of an answer of the service, to compare clocks. Any answer
+    /// has one, so this needs no permission.
+    pub async fn server_date(&self) -> Result<Option<String>, StoreError> {
+        let r = self
+            .http
+            .get(format!("{}/{}", self.endpoint, self.bucket))
+            .send()
+            .await
+            .map_err(http_err)?;
+        Ok(r.headers()
+            .get("date")
+            .and_then(|v| v.to_str().ok())
+            .map(String::from))
     }
 
     pub async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
@@ -178,7 +206,7 @@ impl S3 {
     ) -> Result<(StatusCode, String), StoreError> {
         let r = self.request(method, path, query, headers, body).await?;
         let s = r.status();
-        Ok((s, r.text().await.map_err(err)?))
+        Ok((s, r.text().await.map_err(http_err)?))
     }
 
     async fn request(

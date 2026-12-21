@@ -457,6 +457,131 @@
         }
       }
     },
+    "/deployment/storage": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Where the data of the deployment lives (owner only). Never with a secret.",
+        "operationId": "storage_info",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/deployment/storage/move": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Starts moving the store (the bucket and the referee) to a new location.\nPoll `GET /deployment/storage` for its state; a failed move leaves the\nold store in use.",
+        "operationId": "storage_move",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Candidate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoveState"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/deployment/storage/test": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Tests a storage location and its credential: write, conditional write,\nlist, read, delete and a lease, under a temporary prefix. The answer says\nwhat failed; the credential is not kept.",
+        "operationId": "storage_test",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Candidate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/deployment/updates": {
       "get": {
         "tags": [
@@ -2492,6 +2617,29 @@
           }
         }
       },
+      "Candidate": {
+        "type": "object",
+        "description": "A location to test or move to, with its credential.",
+        "required": [
+          "location"
+        ],
+        "properties": {
+          "credential": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Credential"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "location": {
+            "type": "string",
+            "description": "A folder (a full path), `azure+https://<account>.blob.core.windows.net/<container>[/<prefix>]`\nor `s3+https://<endpoint>/<bucket>[/<prefix>][?region=<region>]`."
+          }
+        }
+      },
       "Change": {
         "type": "object",
         "required": [
@@ -2541,6 +2689,50 @@
           "stable",
           "preview"
         ]
+      },
+      "CheckReport": {
+        "type": "object",
+        "required": [
+          "ok",
+          "location",
+          "kind",
+          "passed",
+          "notes"
+        ],
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What failed, in words."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`folder`, `azure` or `s3`."
+          },
+          "location": {
+            "type": "string",
+            "description": "The location as tested, without a secret."
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Things to know that do not stop a move."
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "passed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What passed, in order."
+          }
+        }
       },
       "Checks": {
         "type": "string",
@@ -2664,6 +2856,72 @@
             "description": "Where the person enters the code."
           }
         }
+      },
+      "Credential": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "An Azure SAS for the container: the query of a SAS URL (`sv=…&sig=…`).\nIt needs read, add, create, write and list (`racwl`); delete (`d`)\nlets the test clean up after itself.",
+            "required": [
+              "sas",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "azure_sas"
+                ]
+              },
+              "sas": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "An Azure storage account key.",
+            "required": [
+              "account_key",
+              "kind"
+            ],
+            "properties": {
+              "account_key": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "azure_key"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "An S3 or R2 access key.",
+            "required": [
+              "access_key_id",
+              "secret_access_key",
+              "kind"
+            ],
+            "properties": {
+              "access_key_id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "s3"
+                ]
+              },
+              "secret_access_key": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "The secret part of a cloud location."
       },
       "Deployment": {
         "type": "object",
@@ -3181,6 +3439,13 @@
               "string",
               "null"
             ]
+          },
+          "storage_nudge_dismissed": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Hide (or show again) the nudge to add cloud storage."
           }
         }
       },
@@ -3318,6 +3583,76 @@
           "just_me",
           "team"
         ]
+      },
+      "MoveState": {
+        "type": "object",
+        "description": "The state of a move of the store, for polling.",
+        "required": [
+          "state",
+          "step",
+          "copied",
+          "total",
+          "warnings"
+        ],
+        "properties": {
+          "copied": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Objects copied so far, of `total`.",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it failed. The old store is still in use then."
+          },
+          "finished": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "started": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "In ms.",
+            "minimum": 0
+          },
+          "state": {
+            "type": "string",
+            "description": "`idle`, `running`, `done` or `failed`."
+          },
+          "step": {
+            "type": "string",
+            "description": "What it does now, or did last."
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The new location, without a secret."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Things that went wrong after the switch, which did not undo it."
+          }
+        }
       },
       "NewAgent": {
         "type": "object",
@@ -4067,6 +4402,10 @@
           "space": {
             "type": "string",
             "description": "The person's own space."
+          },
+          "storage_nudge_dismissed": {
+            "type": "boolean",
+            "description": "The person hid the nudge to add cloud storage."
           }
         }
       },
@@ -4724,6 +5063,70 @@
           "note",
           "error"
         ]
+      },
+      "StorageInfo": {
+        "type": "object",
+        "description": "Where the data of the deployment lives. Never with a secret.",
+        "required": [
+          "kind",
+          "location",
+          "referee_kind",
+          "referee",
+          "only_here",
+          "nodes",
+          "in_sync",
+          "move"
+        ],
+        "properties": {
+          "in_sync": {
+            "type": "boolean",
+            "description": "Every write of the spaces that this node leads is in the bucket."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`folder`, `azure` or `s3`: the bucket of the space stores."
+          },
+          "last_ship": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When this node last shipped its spaces to the bucket with no error,\nin ms.",
+            "minimum": 0
+          },
+          "location": {
+            "type": "string",
+            "description": "The bucket, without a secret."
+          },
+          "move": {
+            "$ref": "#/components/schemas/MoveState",
+            "description": "The move in progress, or the last one."
+          },
+          "nodes": {
+            "type": "integer",
+            "description": "The nodes in the mesh, this one too.",
+            "minimum": 0
+          },
+          "only_here": {
+            "type": "boolean",
+            "description": "The data is only on this computer: the bucket is a folder."
+          },
+          "referee": {
+            "type": "string",
+            "description": "The referee of the leases, without a secret."
+          },
+          "referee_kind": {
+            "type": "string"
+          },
+          "ship_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The last ship error, if the last ship failed."
+          }
+        }
       },
       "Thread": {
         "type": "object",

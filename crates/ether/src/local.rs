@@ -27,6 +27,13 @@ pub enum LocalRequest {
     /// A one-time owner code: it claims a new deployment (the first owner),
     /// or signs the owner in on a new device.
     Claim,
+    /// Where the store is, and the state of a move.
+    StorageShow,
+    /// Test a storage location (the CLI reads the credential from the
+    /// environment, not from its arguments).
+    StorageTest(crate::storage::Candidate),
+    /// Start moving the store to a location.
+    StorageMove(crate::storage::Candidate),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -46,6 +53,9 @@ pub enum LocalResponse {
         #[serde(default)]
         sign_in: bool,
     },
+    Storage(Box<crate::storage::StorageInfo>),
+    StorageTest(crate::storage::CheckReport),
+    StorageMove(crate::storage::MoveState),
     Error(String),
 }
 

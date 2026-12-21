@@ -149,6 +149,20 @@ impl FolderStore {
     }
 }
 
+impl FolderStore {
+    /// Deletes an object, if it is there.
+    pub fn delete(&self, key: &str) -> io::Result<()> {
+        let _guard = self.lock(key)?;
+        for ext in ["ver", "obj"] {
+            match fs::remove_file(self.path(key, ext)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
 impl ObjectStore for FolderStore {
     async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Version)>, StoreError> {
         let _guard = self.lock(key)?;
