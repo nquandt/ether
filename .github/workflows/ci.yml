@@ -8,8 +8,39 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops the run of the old one.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # What a pull request needs (.github/scripts/changes.sh): the Rust jobs do
+  # not run for a change of only the web app, docs, deploy files or the
+  # version. Main always runs everything.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.c.outputs.rust }}
+      web: ${{ steps.c.outputs.web }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: c
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE" ]; then
+            bash .github/scripts/changes.sh "$BASE" > needs.txt
+          else
+            printf 'rust=true\nweb=true\n' > needs.txt
+          fi
+          cat needs.txt
+          cat needs.txt >> "$GITHUB_OUTPUT"
+
   rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
@@ -20,6 +51,9 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Pull requests read main's cache: the limit is 10 GB in all.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The tests make their temp folders on the disk of the work folder
       # (D: on a Windows runner), not on the system disk C:, which is the
       # slow one there: file steps of the tests stalled for seconds on C:.
@@ -35,6 +69,8 @@ jobs:
       - run: cargo test --locked
 
   web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -54,24 +90,29 @@ jobs:
     # The cross-node resume proof and the Git host proof need Pi; they run
     # Pi on the host with the Echo model, so no model account and no Docker.
     # The Git hosts are fakes in the test.
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Pull requests read main's cache: the limit is 10 GB in all.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v5
         with:
           node-version: 22
       - run: npm i -g @earendil-works/pi-coding-agent@1.5.2
-      - run: cargo test --locked -p ether --test resume
+      - run: "cargo test --locked -p ether --test it resume::"
         env:
           ETHER_TEST_PI: "1"
-      - run: cargo test --locked -p ether --test githost
+      - run: "cargo test --locked -p ether --test it githost::"
         env:
           ETHER_TEST_PI: "1"
       # The sandbox-group conformance suite on host processes (needs Node).
       # Docker and microsandbox run it by hand (tests/sandbox_group.rs).
-      - run: cargo test --locked -p ether --test sandbox_group -- --nocapture
+      - run: "cargo test --locked -p ether --test it sandbox_group:: -- --nocapture"
         env:
           ETHER_TEST_HOST_GROUP: "1"
 
@@ -80,6 +121,8 @@ jobs:
     # test with the node, the runner as a plain process and a fake Pi
     # (crates/ether/tests/runner.rs), and the run path through a host
     # sandbox group (tests/runpath.rs). Node 22, as in the sandbox image.
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -96,13 +139,16 @@ jobs:
         working-directory: runner
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked -p ether --test runner -- --nocapture
+        with:
+          # Pull requests read main's cache: the limit is 10 GB in all.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: "cargo test --locked -p ether --test it runner:: -- --nocapture"
         env:
           ETHER_TEST_RUNNER: "1"
       # The run path through a host sandbox group: the node starts the
       # runner, which clones and pushes through the Git route
       # (crates/ether/tests/runpath.rs).
-      - run: cargo test --locked -p ether --test runpath -- --nocapture
+      - run: "cargo test --locked -p ether --test it runpath:: -- --nocapture"
         env:
           ETHER_TEST_RUNNER: "1"
 
@@ -111,6 +157,8 @@ jobs:
     # against Azurite (Azure Blob) and MinIO (S3). Credentials are random per
     # run. MinIO no longer publishes binaries or images, so the job builds a
     # pinned release from source and caches it.
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     env:
       MINIO_TAG: RELEASE.2025-10-15T17-29-55Z
@@ -119,6 +167,9 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Pull requests read main's cache: the limit is 10 GB in all.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - id: minio
         uses: actions/cache@v4
         with:
@@ -167,7 +218,7 @@ jobs:
           ETHER_TEST_BUCKETS_REQUIRED: "1"
       # Test a location and move a node's store from a folder to Azurite
       # (crates/ether/tests/storage.rs).
-      - run: cargo test --locked -p ether --test storage -- --nocapture
+      - run: "cargo test --locked -p ether --test it storage:: -- --nocapture"
         env:
           ETHER_TEST_AZURITE: azure+http://127.0.0.1:10000/ethertest/ether-test
           ETHER_TEST_BUCKETS_REQUIRED: "1"

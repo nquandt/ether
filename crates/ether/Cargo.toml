@@ -5,10 +5,26 @@ edition.workspace = true
 license-file.workspace = true
 repository.workspace = true
 version.workspace = true
+# The integration tests are modules of one program (tests/it.rs), not one
+# program per file.
+autotests = false
 
 [[bin]]
 name = "ether"
 path = "src/main.rs"
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+# These set values of the whole process, so each is a program of its own.
+[[test]]
+name = "seed"
+path = "tests/seed.rs"
+
+[[test]]
+name = "supervised_update"
+path = "tests/supervised_update.rs"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }

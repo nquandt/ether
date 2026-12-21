@@ -23,9 +23,7 @@
 //! `<project>/_git/<repo>`. The client is the real `git`; the Git parts are
 //! skipped when `git` is missing.
 
-#[path = "support/fake_entra.rs"]
-mod fake_entra;
-
+use crate::fake_entra;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

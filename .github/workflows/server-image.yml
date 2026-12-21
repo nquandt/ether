@@ -5,11 +5,11 @@ name: server image
 # by a cloud build task. See docs/deploy-azure.md.
 #
 # - A tag `v<version>` pushes ghcr.io/<owner>/ether-server:<version>.
-# - A pull request from a branch of this repository pushes
-#   ghcr.io/<owner>/ether-server:test-<short sha>, for a test deployment
-#   before the merge. A pull request from a fork only builds: its token
-#   cannot write packages.
-# - A manual run pushes test-<short sha> of the ref it runs on.
+# - A manual run (Actions, "server image", Run workflow) pushes
+#   ghcr.io/<owner>/ether-server:test-<short sha> of the ref it runs on, for
+#   a test deployment before the merge.
+# - A pull request that changes the image's own files only builds it. Other
+#   pull requests do not: ci.yml compiles and tests the code.
 on:
   push:
     tags: ["v*"]
@@ -17,12 +17,6 @@ on:
     paths:
       - "deploy/server/**"
       - ".github/workflows/server-image.yml"
-      - "crates/**"
-      - "sandbox/**"
-      - "runner/**"
-      - "web/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
   workflow_dispatch:
 
 permissions:
@@ -38,7 +32,6 @@ jobs:
         id: v
         env:
           EVENT: ${{ github.event_name }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
@@ -54,7 +47,6 @@ jobs:
               ;;
             pull_request)
               tag="test-${HEAD_SHA:0:7}"
-              if [ "$HEAD_REPO" = "${GITHUB_REPOSITORY}" ]; then push=true; fi
               ;;
             *)
               tag="test-${HEAD_SHA:0:7}"

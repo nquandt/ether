@@ -88,7 +88,7 @@ For the sandbox group (the driver and runs on the group are built; see [Runs on 
 
 ## 1. The image
 
-Each release tag `v<version>` builds the server image and pushes it to GitHub Container Registry as a public package: `ghcr.io/<owner>/ether-server:<version>` (the first release with it is the one after 0.1.5). The same tag pushes the run image as `ghcr.io/<owner>/ether-sandbox:<version>` (see [Runs on the sandbox group](#runs-on-the-sandbox-group)). GitHub Actions builds it; never a cloud build task. A pull request from a branch of this repository also pushes `ghcr.io/<owner>/ether-server:test-<short sha>`, for a test deployment before the merge (a pull request from a fork only builds). Pin it in the template by tag, or better by digest (`ghcr.io/<owner>/ether-server@sha256:<digest>`).
+Each release tag `v<version>` builds the server image and pushes it to GitHub Container Registry as a public package: `ghcr.io/<owner>/ether-server:<version>` (the first release with it is the one after 0.1.5). The same tag pushes the run image as `ghcr.io/<owner>/ether-sandbox:<version>` (see [Runs on the sandbox group](#runs-on-the-sandbox-group)). GitHub Actions builds it; never a cloud build task. For a test deployment before a merge, run the `server image` workflow by hand on the branch: it pushes `ghcr.io/<owner>/ether-server:test-<short sha>`. Pin it in the template by tag, or better by digest (`ghcr.io/<owner>/ether-server@sha256:<digest>`).
 
 The image:
 
