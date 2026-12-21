@@ -502,12 +502,21 @@ impl Drop for Call {
 /// Counts an open call of the run, or refuses it with 429.
 fn admit(st: &Arc<GitState>, target: Target) -> Result<Call, Response> {
     let max = st.route.limits.max_open;
-    let ok = st
-        .open
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-            (n < max).then_some(n + 1)
-        })
-        .is_ok();
+    // A compare-and-swap loop: `fetch_update` is deprecated on newer
+    // toolchains and `try_update` is missing on older ones.
+    let mut n = st.open.load(Ordering::SeqCst);
+    let ok = loop {
+        if n >= max {
+            break false;
+        }
+        match st
+            .open
+            .compare_exchange_weak(n, n + 1, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) => break true,
+            Err(now) => n = now,
+        }
+    };
     if !ok {
         return Err((
             StatusCode::TOO_MANY_REQUESTS,
