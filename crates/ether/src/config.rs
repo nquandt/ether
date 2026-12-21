@@ -122,6 +122,11 @@ pub struct NodeConfig {
     /// Default: the folder of the running program.
     #[serde(default)]
     pub update_program: Option<PathBuf>,
+    /// The owner's labels of this node (for example `gpu` or `big-disk`),
+    /// published in its node record with its sandbox capacity, for
+    /// dispatch later. Default: none.
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 /// The limits of one run on the model gateway. A run over a limit gets an
@@ -298,6 +303,7 @@ impl NodeConfig {
             ship_group_ms: default_ship_group_ms(),
             update_seed: None,
             update_program: None,
+            labels: Vec::new(),
         }
     }
 

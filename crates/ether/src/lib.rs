@@ -22,6 +22,7 @@ pub mod quick;
 pub mod recall;
 pub mod release;
 pub mod runner;
+pub mod sandbox;
 pub mod seed;
 pub mod service;
 pub mod spaces;
