@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 /// The public keys of the upstream releases (github.com/nquandt/ether),
 /// base64. A build with no key here trusts only the keys of its deployment.
 /// See docs/updates.md, "Release key", for how the key pair is made.
-pub const UPSTREAM_KEYS: &[&str] = &[];
+pub const UPSTREAM_KEYS: &[&str] = &["rFSZuQ/bzAnesU38ptQaUYMjzBf7yyCBLwhhwufS+u0="];
 
 /// The file name of the manifest.
 pub const MANIFEST: &str = "ether-release.json";

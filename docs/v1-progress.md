@@ -151,7 +151,7 @@ The node keeps the device code in memory, so the page must stay on the same node
 
 ## Needs from the owner
 
-- The release signing key: see "Release key: one-time setup" in [updates.md](updates.md).
+- Done 2026-12-20: the release signing key (the secret is set; the public key is pinned in `release.rs`).
 
 - Done 2026-12-20: a GitHub App on a test repository with a CI check; a real run opened a PR through the app and its checks passed.
 - An Azure DevOps project with a build validation policy on the target branch, for the check on dev.azure.com.
