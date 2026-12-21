@@ -31,7 +31,7 @@ export function Who({ me }: { me: MeInfo }) {
       </span>
       <span className="f-nav">
         <BranchIc />
-        GitHub
+        Git host
       </span>
       <span className="f-nav">
         <FolderIc />
@@ -133,7 +133,7 @@ export function Who({ me }: { me: MeInfo }) {
           Continue
         </button>
         <span className="faint" style={{ fontSize: 13 }}>
-          Next: connect a model and GitHub
+          Next: connect a model and a Git host
         </span>
       </div>
       <ErrorLine error={save.error} />
