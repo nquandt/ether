@@ -607,6 +607,23 @@ body {
   color: var(--muted-foreground);
   font-size: 14px;
 }
+.o .sys-more summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--faint);
+  margin-top: 4px;
+  width: fit-content;
+}
+.o .sys-more summary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.o .sys-more > div {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-left: 2px solid var(--border);
+  font-size: 14px;
+}
 .o .plan {
   display: flex;
   flex-direction: column;

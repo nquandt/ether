@@ -256,7 +256,7 @@ function Conversation({
 }
 
 function MessageView({ m, mine }: { m: Message; mine: boolean }) {
-  if (m.author === 'system') return <p className="sys-msg">{m.body}</p>;
+  if (m.author === 'system') return <SystemMessage body={m.body} />;
   if (mine) return <div className="me-msg">{m.body}</div>;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -271,6 +271,27 @@ function MessageView({ m, mine }: { m: Message; mine: boolean }) {
         <div className="me-msg" style={{ alignSelf: 'flex-start' }}>
           {m.body}
         </div>
+      )}
+    </div>
+  );
+}
+
+/** A note from Ether in the thread (CI failed, new review comments): the first
+ * paragraph as a line, the log after it folded, read as Markdown. */
+function SystemMessage({ body }: { body: string }) {
+  const at = body.indexOf('\n\n');
+  const head = at < 0 ? body : body.slice(0, at);
+  const rest = at < 0 ? '' : body.slice(at + 2).trim();
+  return (
+    <div className="sys-msg">
+      <p>{head}</p>
+      {rest && (
+        <details className="sys-more">
+          <summary>Show what Ether sent</summary>
+          <div className="md-msg">
+            <Markdown text={rest} />
+          </div>
+        </details>
       )}
     </div>
   );
@@ -305,6 +326,9 @@ const checkText: Record<PrRef['checks'], string> = {
   passed: 'Checks passed',
   failed: 'Checks failed',
 };
+
+/** The fix runs Ether starts by itself on one PR (MAX_FIX_RUNS in runner.rs). */
+const MAX_FIX_RUNS = 3;
 
 function PrCard({ v, pr, run }: { v: ThreadView; pr: PrRef; run: Run }) {
   const fix = useAct((on: boolean) =>
@@ -344,6 +368,12 @@ function PrCard({ v, pr, run }: { v: ThreadView; pr: PrRef; run: Run }) {
           {pr.branch}
         </span>
       </div>
+      {pr.auto_fix && pr.checks === 'failed' && (run.fix_runs ?? 0) >= MAX_FIX_RUNS && run.state === 'done' && (
+        <span className="bs">
+          {run.worker} tried {MAX_FIX_RUNS} fixes, and the checks still fail. Ether stopped fixing by itself: tell{' '}
+          {run.worker} what to change.
+        </span>
+      )}
       <label className="switch">
         <input type="checkbox" checked={pr.auto_fix} disabled={fix.blocked} onChange={(e) => fix.mutate(e.target.checked)} />
         Fix failed checks and review comments by itself
