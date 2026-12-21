@@ -165,6 +165,13 @@ pub struct NodeConfig {
     /// code). See [`crate::entra_sign_in`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entra: Option<crate::entra_sign_in::EntraConfig>,
+    /// Seals the secret files (`.env` and such) in the checkpoints of runs:
+    /// the base64 of 32 random bytes, the same on every gateway node.
+    /// Default: the environment variable `ETHER_CHECKPOINT_KEY`, else a key
+    /// derived from the Entra token key; with none of them, secret files are
+    /// not saved. See [`crate::step_files`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_key: Option<crate::step_files::CheckpointKey>,
     /// What this node does: `control` (the web app and the API), `gateway`
     /// (owns runs: the run leases, `/runner`, `/gw`, `/git`), or both (the
     /// default). See docs/design/remote-runner.md, section 14.
@@ -547,6 +554,7 @@ impl NodeConfig {
             sandbox_idle_ms: default_sandbox_idle_ms(),
             aca: None,
             entra: None,
+            checkpoint_key: None,
             roles: Roles::BOTH,
         }
     }

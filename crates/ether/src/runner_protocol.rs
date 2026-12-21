@@ -75,6 +75,9 @@ pub enum Up {
         head: Option<String>,
         pushed: bool,
         error: Option<String>,
+        /// New secret files that the commit leaves out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kept_out: Vec<String>,
     },
     ToolCall {
         seq: u64,
@@ -118,6 +121,18 @@ pub enum Up {
     GitEnd {
         call: String,
     },
+    /// A piece of the step files for the store (see [`crate::step_files`]);
+    /// answered with `file_ref`.
+    FilePut {
+        call: String,
+        sealed: bool,
+        data: String,
+    },
+    /// Asks for a piece of the run's thread; answered with `file_data`.
+    FileGet {
+        call: String,
+        r#ref: String,
+    },
     Ping,
     Pong,
     Unknown {
@@ -145,6 +160,8 @@ impl Up {
             | Up::GitCall { .. }
             | Up::GitBody { .. }
             | Up::GitEnd { .. }
+            | Up::FilePut { .. }
+            | Up::FileGet { .. }
             | Up::Ping
             | Up::Pong
             | Up::Unknown { .. } => None,
@@ -211,6 +228,15 @@ pub struct Checkpoint {
     pub sha_session: String,
     pub sha_diff_base: String,
     pub sha_diff_start: String,
+    /// The step's files; none from a runner without them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<CheckpointFiles>,
+}
+
+/// The refs of the pieces of a step's manifest.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CheckpointFiles {
+    pub manifest: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,6 +303,18 @@ pub enum Down {
         call: String,
         error: Option<String>,
     },
+    /// The new ref of a stored piece, or `no_key`, `size` or `store`.
+    FileRef {
+        call: String,
+        r#ref: Option<String>,
+        error: Option<String>,
+    },
+    /// A piece, or `missing`, `sealed` or `store`.
+    FileData {
+        call: String,
+        data: Option<String>,
+        error: Option<String>,
+    },
     Ping,
     Pong,
     Unknown {
@@ -310,6 +348,24 @@ pub struct Stage {
     /// Filled by the Git route; free-form until then.
     pub git: Option<Value>,
     pub diff: Option<SavedDiff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<StageFiles>,
+}
+
+/// The step files of a stage: the newest manifest, and what the node takes
+/// (see [`crate::step_files`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StageFiles {
+    pub manifest: Option<Vec<String>>,
+    /// The saved change and commits belong to this run's branch.
+    pub change: bool,
+    /// Secret files can be sealed.
+    pub secrets: bool,
+    pub max_file: u64,
+    pub max_total: u64,
+    pub max_secret: u64,
+    pub max_count: u64,
+    pub max_pack: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -358,6 +414,8 @@ pub const UP_TYPES: &[&str] = &[
     "git_call",
     "git_body",
     "git_end",
+    "file_put",
+    "file_get",
     "ping",
     "pong",
     "unknown",
@@ -379,6 +437,8 @@ pub const DOWN_TYPES: &[&str] = &[
     "model_head",
     "model_body",
     "model_end",
+    "file_ref",
+    "file_data",
     "ping",
     "pong",
     "unknown",
@@ -582,6 +642,7 @@ mod tests {
                 head: Some("abc".into()),
                 pushed: false,
                 error: None,
+                kept_out: vec![".env".into()],
             },
             Up::ToolCall {
                 seq: 9,
@@ -619,6 +680,15 @@ mod tests {
                 data: "e30=".into(),
             },
             Up::GitEnd { call: "g1".into() },
+            Up::FilePut {
+                call: "f1".into(),
+                sealed: true,
+                data: "e30=".into(),
+            },
+            Up::FileGet {
+                call: "f2".into(),
+                r#ref: "p0".into(),
+            },
             Up::Ping,
             Up::Pong,
             Up::Unknown { op: "later".into() },
@@ -676,6 +746,16 @@ mod tests {
                     start: "b".into(),
                     patch: String::new(),
                 }),
+                files: Some(StageFiles {
+                    manifest: Some(vec!["p0".into()]),
+                    change: true,
+                    secrets: false,
+                    max_file: 1,
+                    max_total: 2,
+                    max_secret: 3,
+                    max_count: 4,
+                    max_pack: 5,
+                }),
             })),
             Down::Stage(Box::default()),
             Down::Turn {
@@ -708,6 +788,16 @@ mod tests {
             },
             Down::ModelEnd {
                 call: "m1".into(),
+                error: None,
+            },
+            Down::FileRef {
+                call: "f1".into(),
+                r#ref: None,
+                error: Some("no_key".into()),
+            },
+            Down::FileData {
+                call: "f2".into(),
+                data: Some("e30=".into()),
                 error: None,
             },
             Down::Ping,
@@ -776,6 +866,9 @@ mod tests {
             sha_session: "x".into(),
             sha_diff_base: "x".into(),
             sha_diff_start: "x".into(),
+            files: Some(CheckpointFiles {
+                manifest: vec!["p0".into()],
+            }),
         };
         let v = serde_json::to_value(&ck).unwrap();
         check(&root["$defs"]["checkpoint"], &root, &v).unwrap();

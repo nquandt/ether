@@ -1,0 +1,503 @@
+//! Step files on the node: what a checkpoint holds besides the session and
+//! the diff (Git-ignored files, secret files, local commits). See
+//! `docs/design/step-files.md`.
+//!
+//! The runner cuts the content in pieces and lists them in a manifest. The
+//! node only stores pieces, each under a new random ref at
+//! `files/<space>/<thread>/<ref>` in the deployment's bucket, and names the
+//! newest manifest in the run's `runstate`. It encrypts the pieces of secret
+//! files, and removes what no manifest names any more.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
+use data_encoding::BASE64;
+use ether_lease::{Cond, ObjectStore, StoreError};
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::app::App;
+use crate::runner_protocol::{Down, StageFiles};
+use crate::spaces::{Res, SpaceError};
+use crate::types::{Run, Thread};
+
+/// The largest saved file.
+pub const MAX_FILE: u64 = 20 << 20;
+/// All saved files of a step together.
+pub const MAX_TOTAL: u64 = 500 << 20;
+/// The largest secret file.
+pub const MAX_SECRET: u64 = 1 << 20;
+/// The most files of a step.
+pub const MAX_COUNT: u64 = 20_000;
+/// The largest pack of local commits.
+pub const MAX_PACK: u64 = 100 << 20;
+/// The largest piece (`PIECE` in the runner).
+pub const MAX_PIECE: usize = 1 << 20;
+
+/// The deployment secret that seals secret files: 32 random bytes, base64.
+pub const ENV_KEY: &str = "ETHER_CHECKPOINT_KEY";
+/// What the derived key is for (the HMAC's message).
+const KEY_LABEL: &[u8] = b"ether step files v1";
+/// Deletes at the same time.
+const DELETES: usize = 8;
+
+/// The value of [`ENV_KEY`]. It never shows in `Debug` output.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CheckpointKey([u8; 32]);
+
+impl std::fmt::Debug for CheckpointKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CheckpointKey(***)")
+    }
+}
+
+impl TryFrom<String> for CheckpointKey {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, String> {
+        BASE64
+            .decode(s.trim().as_bytes())
+            .ok()
+            .and_then(|b| b.try_into().ok())
+            .map(CheckpointKey)
+            .ok_or_else(|| "the checkpoint key must be the base64 of 32 random bytes".to_string())
+    }
+}
+
+impl From<CheckpointKey> for String {
+    fn from(k: CheckpointKey) -> String {
+        BASE64.encode(&k.0)
+    }
+}
+
+/// The key that seals secret files, or none: then they are not saved. The
+/// one place that decides which key it is. It is derived from a key that is
+/// not in the store: the deployment's checkpoint key, else the Entra token
+/// key. `Err`: there is a key, but it cannot be read now.
+async fn key(app: &App) -> Result<Option<[u8; 32]>, String> {
+    if let Some(k) = &app.checkpoint_key {
+        return Ok(Some(crate::runner_token::hmac(&k.0, KEY_LABEL)));
+    }
+    match &app.entra {
+        Some(e) => e.derived_key(KEY_LABEL).await,
+        None => Ok(None),
+    }
+}
+
+fn aead(key: &[u8; 32]) -> LessSafeKey {
+    LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).expect("a key of 32 bytes"))
+}
+
+/// AES-256-GCM: a random nonce, then the ciphertext and its tag.
+fn seal(key: &[u8; 32], aad: &[u8], mut data: Vec<u8>) -> Result<Vec<u8>, String> {
+    let mut nonce = [0u8; NONCE_LEN];
+    getrandom::fill(&mut nonce).map_err(|_| "no random source")?;
+    aead(key)
+        .seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(aad),
+            &mut data,
+        )
+        .map_err(|_| "a secret file could not be sealed")?;
+    let mut out = nonce.to_vec();
+    out.append(&mut data);
+    Ok(out)
+}
+
+fn open(key: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+    let (n, c) = sealed.split_at_checked(NONCE_LEN)?;
+    let mut data = c.to_vec();
+    let n = Nonce::try_assume_unique_for_key(n).ok()?;
+    let len = aead(key)
+        .open_in_place(n, Aad::from(aad), &mut data)
+        .ok()?
+        .len();
+    data.truncate(len);
+    Some(data)
+}
+
+/// Whose pieces a runner connection may store and read: the run's thread,
+/// and for sealed ones its owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scope {
+    pub deployment: String,
+    pub space: String,
+    pub thread: String,
+    /// Who the run acts as ([`crate::identity::label`]).
+    pub owner: String,
+}
+
+/// `p` or `s` (sealed) and 32 hex digits.
+fn is_ref(r: &str) -> bool {
+    r.len() == 33
+        && matches!(r.as_bytes()[0], b'p' | b's')
+        && r.bytes()
+            .skip(1)
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Where the pieces of a thread are; none for IDs that are no object key.
+fn prefix(space: &str, thread: &str) -> Option<String> {
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    };
+    (ok(space) && ok(thread)).then(|| format!("files/{space}/{thread}/"))
+}
+
+impl Scope {
+    fn at(&self, r: &str) -> Option<String> {
+        if !is_ref(r) {
+            return None;
+        }
+        prefix(&self.space, &self.thread).map(|p| p + r)
+    }
+
+    /// What a sealed piece is bound to. JSON keeps the parts apart.
+    fn aad(&self, r: &str) -> Vec<u8> {
+        json!([self.deployment, self.space, self.thread, self.owner, r])
+            .to_string()
+            .into_bytes()
+    }
+
+    fn log(&self, e: impl std::fmt::Display) -> &'static str {
+        eprintln!("step files of {}: {e}", self.thread);
+        "store"
+    }
+
+    /// Stores a piece: its new ref, or `no_key`, `size` or `store`.
+    async fn put(&self, app: &App, sealed: bool, data: &str) -> Result<String, &'static str> {
+        let mut data = BASE64
+            .decode(data.as_bytes())
+            .map_err(|_| self.log("a piece is not base64"))?;
+        if data.len() > MAX_PIECE {
+            return Err("size");
+        }
+        let kind = if sealed { 's' } else { 'p' };
+        let r = format!("{kind}{}", crate::app::random_hex(16));
+        let at = self
+            .at(&r)
+            .ok_or_else(|| self.log("no place for the thread"))?;
+        if sealed {
+            let k = key(app).await.map_err(|e| self.log(e))?.ok_or("no_key")?;
+            data = seal(&k, &self.aad(&r), data).map_err(|e| self.log(e))?;
+        }
+        // A move of the store copies its keys: no new one meanwhile.
+        let _gate = app.spaces.gate.read().await;
+        app.spaces
+            .bucket()
+            .put(&at, &data, Cond::IfAbsent)
+            .await
+            .map_err(|e| self.log(e))?;
+        Ok(r)
+    }
+
+    /// Reads a piece; `missing`, `sealed` (it does not open for this
+    /// owner) or `store`.
+    async fn get(&self, app: &App, r: &str) -> Result<Vec<u8>, &'static str> {
+        let at = self.at(r).ok_or("missing")?;
+        let got = app.spaces.bucket().get(&at).await;
+        let (data, _) = got.map_err(|e| self.log(e))?.ok_or("missing")?;
+        if !r.starts_with('s') {
+            return Ok(data);
+        }
+        let k = key(app).await.map_err(|e| self.log(e))?.ok_or("sealed")?;
+        open(&k, &self.aad(r), &data).ok_or("sealed")
+    }
+
+    /// The answer to `file_put`.
+    pub async fn on_put(&self, app: &App, call: String, sealed: bool, data: &str) -> Down {
+        let (r#ref, error) = match self.put(app, sealed, data).await {
+            Ok(r) => (Some(r), None),
+            Err(e) => (None, Some(e.into())),
+        };
+        Down::FileRef { call, r#ref, error }
+    }
+
+    /// The answer to `file_get`.
+    pub async fn on_get(&self, app: &App, call: String, r: &str) -> Down {
+        let (data, error) = match self.get(app, r).await {
+            Ok(d) => (Some(BASE64.encode(&d)), None),
+            Err(e) => (None, Some(e.into())),
+        };
+        Down::FileData { call, data, error }
+    }
+
+    /// The refs that a manifest names, its own pieces included; none when
+    /// it cannot be read.
+    async fn named(&self, app: &App, manifest: &[String]) -> Option<BTreeSet<String>> {
+        let mut json = Vec::new();
+        for r in manifest {
+            json.extend(self.get(app, r).await.ok()?);
+        }
+        let mut out = refs_of(&json)?;
+        out.extend(manifest.iter().cloned());
+        Some(out)
+    }
+}
+
+/// The refs in a manifest's text.
+fn refs_of(json: &[u8]) -> Option<BTreeSet<String>> {
+    let m: Value = serde_json::from_slice(json).ok()?;
+    let files = m["files"].as_array()?.iter();
+    let mut out = BTreeSet::new();
+    for b in files.chain([&m["patch"], &m["git"]["pack"]]) {
+        for p in b["pieces"].as_array().into_iter().flatten() {
+            out.insert(p["ref"].as_str()?.to_string());
+        }
+    }
+    Some(out)
+}
+
+/// The manifest in a `runstate`, if it names one.
+pub fn manifest_of(state: &Value) -> Option<Vec<String>> {
+    serde_json::from_value(state["files"]["manifest"].clone()).ok()
+}
+
+/// The step files of a stage, for a run with this `runstate`.
+pub async fn stage(app: &App, state: &Value) -> StageFiles {
+    let secrets = match key(app).await {
+        Ok(k) => k.is_some(),
+        Err(e) => {
+            eprintln!("step files: secret files are not saved now: {e}");
+            false
+        }
+    };
+    StageFiles {
+        manifest: manifest_of(state),
+        change: state["files"]["change"].as_bool().unwrap_or(true),
+        secrets,
+        max_file: MAX_FILE,
+        max_total: MAX_TOTAL,
+        max_secret: MAX_SECRET,
+        max_count: MAX_COUNT,
+        max_pack: MAX_PACK,
+    }
+}
+
+/// The `files` that the next run of a thread starts with. `change`: it goes
+/// on with the branch, so also with the change and the local commits.
+pub fn carried(state: &Value, change: bool) -> Value {
+    match &state["files"] {
+        Value::Null => Value::Null,
+        f => json!({"manifest": f["manifest"], "change": change && f["change"] != json!(false)}),
+    }
+}
+
+async fn delete(app: &App, prefix: &str, refs: impl IntoIterator<Item = String>) {
+    let bucket = app.spaces.bucket();
+    let bucket = &bucket;
+    futures_util::stream::iter(refs)
+        .for_each_concurrent(DELETES, |r| async move {
+            // What stays goes with the next sweep.
+            if let Err(e) = bucket.delete(&format!("{prefix}{r}")).await {
+                eprintln!("step files: delete a piece: {e}");
+            }
+        })
+        .await;
+}
+
+/// Removes the pieces of a run's thread that no manifest names any more:
+/// after each commit, what the last manifest had and the new one does not.
+/// A ref names one content for good and the runner never names a dropped
+/// one again, so a late delete harms nothing.
+pub struct Keeper(mpsc::UnboundedSender<Vec<String>>);
+
+impl Keeper {
+    /// `state` is the run's `runstate` at the start.
+    pub fn start(app: Arc<App>, scope: Scope, state: &Value) -> Keeper {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Vec<String>>();
+        let mut last = manifest_of(state).unwrap_or_default();
+        tokio::spawn(async move {
+            let Some(prefix) = prefix(&scope.space, &scope.thread) else {
+                return;
+            };
+            let mut had: Option<BTreeSet<String>> = None;
+            while let Some(mut next) = rx.recv().await {
+                // Only the newest one counts.
+                while let Ok(n) = rx.try_recv() {
+                    next = n;
+                }
+                if next == last {
+                    continue;
+                }
+                if had.is_none() && !last.is_empty() {
+                    had = scope.named(&app, &last).await;
+                }
+                // Not to be read now: the older one stays the measure.
+                let Some(now) = scope.named(&app, &next).await else {
+                    continue;
+                };
+                if let Some(h) = &had {
+                    delete(&app, &prefix, h.difference(&now).cloned()).await;
+                }
+                had = Some(now);
+                last = next;
+            }
+        });
+        Keeper(tx)
+    }
+
+    /// A commit that names this manifest is durable.
+    pub fn committed(&self, manifest: Vec<String>) {
+        let _ = self.0.send(manifest);
+    }
+}
+
+/// Before a run makes its sandbox: removes the pieces of its thread that
+/// the newest manifest does not name (of an upload that no commit named).
+/// Only while the run is the thread's newest and this node holds it: read
+/// after the listing, so nothing that another owner stored is in the list.
+pub async fn sweep(app: &App, scope: &Scope, run: &str, epoch: u64, state: &Value) {
+    let Some(prefix) = prefix(&scope.space, &scope.thread) else {
+        return;
+    };
+    let keys = match app.spaces.bucket().list(&prefix).await {
+        Ok(k) if k.is_empty() => return,
+        Ok(k) => k,
+        Err(e) => {
+            scope.log(e);
+            return;
+        }
+    };
+    let thread = app.spaces.get::<Thread>(&scope.space, &scope.thread).await;
+    let held = app.spaces.get::<Run>(&scope.space, run).await;
+    if !matches!(thread, Ok(Some(t)) if t.run.as_deref() == Some(run))
+        || !matches!(held, Ok(Some(r)) if r.lease_epoch == epoch)
+    {
+        return;
+    }
+    let keep = match manifest_of(state) {
+        None => BTreeSet::new(),
+        Some(m) => match scope.named(app, &m).await {
+            Some(k) => k,
+            None => return,
+        },
+    };
+    let old: Vec<String> = keys
+        .iter()
+        .filter_map(|k| k.strip_prefix(&prefix))
+        .filter(|r| !keep.contains(*r))
+        .map(str::to_string)
+        .collect();
+    delete(app, &prefix, old).await;
+}
+
+/// Removes every piece of a thread, when the thread is deleted.
+pub async fn forget(app: &App, space: &str, thread: &str) -> Res<()> {
+    let Some(prefix) = prefix(space, thread) else {
+        return Ok(());
+    };
+    let bucket = app.spaces.bucket();
+    let failed = |e: StoreError| SpaceError::Unavailable(format!("the thread's files: {e}"));
+    for k in bucket.list(&prefix).await.map_err(failed)? {
+        bucket.delete(&k).await.map_err(failed)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scope() -> Scope {
+        Scope {
+            deployment: "dep-1".into(),
+            space: "s1".into(),
+            thread: "t1".into(),
+            owner: "person:p1".into(),
+        }
+    }
+
+    #[test]
+    fn a_sealed_piece_opens_only_for_its_thread_owner_and_ref() {
+        let key = [7u8; 32];
+        let r = format!("s{}", "0a".repeat(16));
+        let s = scope();
+        let sealed = seal(&key, &s.aad(&r), b"TOKEN=x".to_vec()).unwrap();
+        assert!(!sealed.windows(5).any(|w| w == b"TOKEN"));
+        let plain = open(&key, &s.aad(&r), &sealed);
+        assert_eq!(plain.as_deref(), Some(&b"TOKEN=x"[..]));
+        // The same bytes seal to other bytes: no equality shows.
+        let again = seal(&key, &s.aad(&r), b"TOKEN=x".to_vec()).unwrap();
+        assert_ne!(again, sealed);
+        let change: [fn(&mut Scope); 4] = [
+            |s| s.deployment = "dep-2".into(),
+            |s| s.space = "s2".into(),
+            |s| s.thread = "t2".into(),
+            |s| s.owner = "agent:p1".into(),
+        ];
+        for c in change {
+            let mut other = scope();
+            c(&mut other);
+            assert_eq!(open(&key, &other.aad(&r), &sealed), None, "{other:?}");
+        }
+        assert_eq!(open(&key, &s.aad("s0"), &sealed), None);
+        assert_eq!(open(&[8u8; 32], &s.aad(&r), &sealed), None);
+        assert_eq!(open(&key, &s.aad(&r), &sealed[..5]), None);
+    }
+
+    #[test]
+    fn a_ref_and_an_id_cannot_leave_the_thread() {
+        let s = scope();
+        let r = format!("p{}", "ab".repeat(16));
+        assert_eq!(s.at(&r), Some(format!("files/s1/t1/{r}")));
+        let other_kind = format!("x{}", &r[1..]);
+        for bad in [
+            "",
+            "p",
+            "../t2/x",
+            "p/../../../spaces/x",
+            &r[1..],
+            &other_kind,
+        ] {
+            assert_eq!(s.at(bad), None, "{bad}");
+        }
+        for bad in ["", "..", "a/b"] {
+            assert_eq!(prefix("s1", bad), None);
+            assert_eq!(prefix(bad, "t1"), None);
+        }
+    }
+
+    #[test]
+    fn a_checkpoint_key_is_32_bytes_and_never_shows() {
+        let text = BASE64.encode(&[9u8; 32]);
+        let k = CheckpointKey::try_from(text.clone()).unwrap();
+        assert_eq!(format!("{k:?}"), "CheckpointKey(***)");
+        assert_eq!(String::from(k), text);
+        assert!(CheckpointKey::try_from(BASE64.encode(&[9u8; 16])).is_err());
+        assert!(CheckpointKey::try_from("no key".to_string()).is_err());
+    }
+
+    #[test]
+    fn the_next_run_takes_the_change_only_on_the_same_branch() {
+        let st = json!({"session": "x", "files": {"manifest": ["p1"], "change": true}});
+        assert_eq!(carried(&st, true)["change"], json!(true));
+        assert_eq!(carried(&st, false)["change"], json!(false));
+        // A run that did nothing on the new branch keeps it so.
+        let once = json!({"files": carried(&st, false)});
+        assert_eq!(carried(&once, true)["change"], json!(false));
+        assert_eq!(carried(&json!({"session": "x"}), true), Value::Null);
+    }
+
+    #[test]
+    fn the_refs_of_a_manifest_are_those_of_files_patch_and_pack() {
+        let m = json!({
+            "files": [{"path": "a", "pieces": [{"ref": "p1"}, {"ref": "p2"}]}, {"path": "l", "link": "a"}],
+            "patch": {"pieces": [{"ref": "p3"}]},
+            "git": {"pack": {"sealed": true, "pieces": [{"ref": "s4"}]}},
+        });
+        let refs = refs_of(m.to_string().as_bytes()).unwrap();
+        assert_eq!(
+            refs.into_iter().collect::<Vec<_>>(),
+            ["p1", "p2", "p3", "s4"]
+        );
+        let none = json!({"files": [], "patch": null, "git": null});
+        assert!(refs_of(none.to_string().as_bytes()).unwrap().is_empty());
+        // Not a manifest: nothing may be deleted by it.
+        assert_eq!(refs_of(b"{}"), None);
+    }
+}

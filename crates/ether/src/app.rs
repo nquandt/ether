@@ -53,6 +53,9 @@ pub struct App {
     /// Enterprise sign-in with Microsoft Entra ID, if the deployment sets it:
     /// then claim codes and invites are off.
     pub entra: Option<Arc<crate::entra_sign_in::Entra>>,
+    /// The deployment secret that seals the secret files of checkpoints, if
+    /// one is set (see [`crate::step_files`]).
+    pub checkpoint_key: Option<crate::step_files::CheckpointKey>,
     /// The deployment's ID (from the node's membership).
     pub deployment_id: String,
     /// What this node does: control (web app, API), gateway (runs and the

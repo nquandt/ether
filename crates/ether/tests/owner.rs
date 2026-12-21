@@ -145,6 +145,7 @@ fn ckpt(seq: u64, session: &str, reason: CkptReason) -> Up {
         sha_session: hex_sha(session.as_bytes()),
         sha_diff_base: hex_sha(b""),
         sha_diff_start: hex_sha(b""),
+        files: None,
     };
     let bytes = serde_json::to_vec(&c).unwrap();
     Up::Ckpt {

@@ -212,6 +212,13 @@ impl Node {
         let (stop, stopped) = watch::channel(false);
         let entra =
             crate::entra_sign_in::from_config(cfg.entra.as_ref(), &crate::container::process_env)?;
+        let checkpoint_key = match &cfg.checkpoint_key {
+            Some(k) => Some(k.clone()),
+            None => crate::container::process_env(crate::step_files::ENV_KEY)
+                .map(crate::step_files::CheckpointKey::try_from)
+                .transpose()
+                .map_err(|e| format!("{}: {e}", crate::step_files::ENV_KEY))?,
+        };
         let app = Arc::new(App {
             spaces: spaces.clone(),
             node_id: mesh.id().to_string(),
@@ -240,6 +247,7 @@ impl Node {
             wake_prs: Default::default(),
             board: Default::default(),
             entra,
+            checkpoint_key,
             deployment_id: mesh.cert().deployment.clone(),
             roles: cfg.roles,
             wake_runs: Default::default(),

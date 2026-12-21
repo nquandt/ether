@@ -102,6 +102,8 @@ pub struct Expect {
     /// What the run has committed already (the store's `runner_ack`): the
     /// runner replays only what comes after.
     pub acked: u64,
+    /// Whose step files the runner may store and read; none: it has none.
+    pub files: Option<crate::step_files::Scope>,
 }
 
 impl Expect {
@@ -760,6 +762,36 @@ fn on_text(
             slot.inner.lock().expect("lock").git.remove(&call);
             Ok(())
         }
+        Up::FilePut { call, sealed, data } => {
+            let (app, scope, tx) = (app.clone(), slot.expect.files.clone(), tx.clone());
+            tokio::spawn(async move {
+                let d = match scope {
+                    Some(s) => s.on_put(&app, call, sealed, &data).await,
+                    None => Down::FileRef {
+                        call,
+                        r#ref: None,
+                        error: Some("store".into()),
+                    },
+                };
+                let _ = tx.send(Out::Frame(frame(&d)));
+            });
+            Ok(())
+        }
+        Up::FileGet { call, r#ref } => {
+            let (app, scope, tx) = (app.clone(), slot.expect.files.clone(), tx.clone());
+            tokio::spawn(async move {
+                let d = match scope {
+                    Some(s) => s.on_get(&app, call, &r#ref).await,
+                    None => Down::FileData {
+                        call,
+                        data: None,
+                        error: Some("missing".into()),
+                    },
+                };
+                let _ = tx.send(Out::Frame(frame(&d)));
+            });
+            Ok(())
+        }
         Up::Ckpt {
             seq,
             part,
@@ -1049,6 +1081,7 @@ mod tests {
             sha_session: hex_sha(session.as_bytes()),
             sha_diff_base: hex_sha(b"d"),
             sha_diff_start: hex_sha(b""),
+            files: None,
         };
         serde_json::to_vec(&c).unwrap()
     }

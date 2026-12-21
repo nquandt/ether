@@ -396,6 +396,9 @@ pub async fn remove(State(app): State<Arc<App>>, Me(p): Me) -> Result<Json<Remov
                 for c in children(&app, space, "message", id).await? {
                     cmds.push(delete(space, "message", &c));
                 }
+                crate::step_files::forget(&app, space, id)
+                    .await
+                    .map_err(space_err)?;
             }
             "run" => {
                 for c in children(&app, space, "step", id).await? {
