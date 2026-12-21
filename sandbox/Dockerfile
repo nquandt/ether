@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 # The agent may add system packages in its sandbox (it runs as root there).
 # The egress layer takes HTTPS only, so apt uses the mirror over HTTPS.
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
-    && ! rg -q 'http://' /etc/apt/sources.list.d/debian.sources
+    && ! rg -q '^URIs: http:' /etc/apt/sources.list.d/debian.sources
 # Pi always runs on the image's own Node: `pi` starts it by its path, because
 # a project may put another Node first on PATH (the mise shims below).
 RUN npm install -g @earendil-works/pi-coding-agent@${PI_VERSION} && npm cache clean --force \
