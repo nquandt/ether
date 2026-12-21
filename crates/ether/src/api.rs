@@ -33,7 +33,7 @@ const COOKIE: &str = "ether_session";
 
 // ---- Errors ----
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema)]
 pub struct ApiError {
     /// `refused`, `unavailable`, `not_found`, `unauthorized`, `forbidden` or
     /// `too_many`.
@@ -198,7 +198,7 @@ fn time_days(d: i64) -> time::Duration {
     time::Duration::days(d)
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema)]
 pub struct VersionInfo {
     pub version: String,
     pub node: String,
@@ -418,7 +418,7 @@ async fn sign_out(State(app): S, jar: CookieJar) -> Result<(CookieJar, StatusCod
     Ok((jar.remove(Cookie::from(COOKIE)), StatusCode::NO_CONTENT))
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema)]
 pub struct MeInfo {
     pub person: Person,
     pub deployment: Deployment,
@@ -724,7 +724,7 @@ async fn sign_out_others(State(app): S, jar: CookieJar) -> R<SignedOut> {
 const PAIR_COOKIE: &str = "ether_pair";
 const PAIR_PATH: &str = "/api/v1/pair";
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema)]
 pub struct PairStart {
     /// The request ID, for the approval link `/pair/<id>`.
     pub id: String,
@@ -879,7 +879,7 @@ pub struct PairWait {
     pub wait: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PairOutcome {
     /// Nobody answered yet.
@@ -891,7 +891,7 @@ pub enum PairOutcome {
     Expired,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema)]
 pub struct PairStatus {
     pub outcome: PairOutcome,
     /// The person this browser is now signed in as.
@@ -3009,7 +3009,7 @@ async fn storage_move(
 
 // ---- Nodes ----
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema)]
 pub struct NodeInfo {
     pub id: String,
     pub name: String,
@@ -3024,7 +3024,7 @@ pub struct NodeInfo {
     pub running: Option<usize>,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema)]
 pub struct NodesView {
     pub nodes: Vec<NodeInfo>,
     pub deployment_id: String,

@@ -16,6 +16,44 @@
 
 The decision is in [decisions.md](decisions.md), "Install scopes".
 
+## The CLI: client and node
+
+`ether` is one program with two roles (see [decisions.md](decisions.md), "CLI client and daemon").
+
+| Role | Commands | Talks to | Rights |
+| --- | --- | --- | --- |
+| Client | `ether login [<url>]`, `ether logout`, `ether whoami`, `ether status`, `ether storage show\|test\|move`, `ether ticket` | the HTTP API of a node | the signed-in person's, as in the web (storage is owner-only) |
+| Node (daemon) | `ether node setup\|run\|install\|uninstall\|doctor\|claim\|join\|remove\|id\|up\|sandbox-image\|status` | the data folder and local socket of the node on this computer | whoever can read the data folder (admins on a system install) |
+| Tools | `ether owner`, `ether release`, `ether openapi` | files | |
+
+The node commands also work without `node`: `ether run`, `ether install`, `ether claim`, … are the same commands. The installed services call `ether --data <data> run …`, and keep doing so.
+
+### Sign the CLI in
+
+```
+ether login                       # the node on this computer
+ether login https://ether.example.com
+ether whoami
+ether logout
+```
+
+1. `ether login` asks the node for a sign-in request (`POST /api/v1/pair`, the same device pairing as a new browser) and prints a code (`K7F-29Q`) and a link (`<url>/pair/<id>`).
+2. In a browser where you are signed in to Ether, open the link, or answer the prompt "A new device wants to sign in as you · CLI on <host>". Approve only if the browser shows the same code.
+3. The CLI waits (`POST /api/v1/pair/status`, a long poll) and picks up the session. It is now a device of yours: "CLI on <host>" in Settings → You → Your devices. Sign it out there, or with `ether logout`.
+
+Without a URL, `ether login` uses `--url`, then `ETHER_URL`, then the address in the config of the node on this computer (its `--base-url`, else its `--http` address) when you can read it, else `http://127.0.0.1:4747`.
+
+The session token is in `client.json`, per OS user: Windows `%APPDATA%\ether\client.json`, Linux and macOS `$XDG_CONFIG_HOME/ether/client.json` or `~/.config/ether/client.json` (mode 0600 in a 0700 folder). It is never in the node's data folder. It holds one login per URL; the last `ether login` is the one in use, and `--url` (or `ETHER_URL`) picks another. The CLI sends the token as the session cookie. A session ends like a browser's: signed out, or 30 days unused; then a client command says to run `ether login` again.
+
+Which way a client command goes:
+
+1. `--url` or `ETHER_URL`: the login for that URL (else "not signed in").
+2. `--data <dir>`: the local socket of that data folder.
+3. The current login.
+4. With no login: the local socket of the node in your data folder, when you can read its `local.token` (a user-scope install, or an admin). That is how the CLI worked before.
+
+Behind Cloudflare Access, set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` (an Access service token with a Service Auth policy on the application); the CLI sends them as `CF-Access-Client-Id` and `CF-Access-Client-Secret` with every request. A redirect to a login page is reported, never followed.
+
 ## Commands
 
 ```
@@ -28,6 +66,8 @@ ether storage test <location>
 ether storage move <location> [--no-wait]
 ```
 
+(`ether install`, `ether uninstall` and `ether doctor` are `ether node install`, … ; the storage commands are client commands.)
+
 - `--print` shows every change (files with their text, commands, access lists) and changes nothing. Use it first.
 - `--base-url` is the public address of the web app when a tunnel or a proxy is in front of the node (as in `ether up --base-url`). `--http` is the address the node listens on. Both are written into `config.json`.
 - `--data DIR` (before the command: `ether --data DIR install ...`) installs another data folder than the scope's default.
@@ -35,8 +75,8 @@ ether storage move <location> [--no-wait]
 - `--member` saves a membership from `ether owner sign` (a node of an existing deployment).
 - `ether uninstall` removes the start of the node (and in the system scope the program folder). The data folder stays unless `--purge`.
 - `ether doctor` shows which scopes are installed, the data folder, whether a node runs, the `msb` in use, whether `msb doctor` passes, whether the sandbox image is there, Docker, and on Linux KVM access. It ends with what is missing and the command that fixes it.
-- `ether storage show` says where the data of the deployment lives (over the local socket of the running node). With a folder it says that the data is only on this computer.
-- `ether storage test <location>` tests a cloud location and `ether storage move <location>` moves the store there (see "Cloud storage" in [v1-progress.md](v1-progress.md)). The credential comes from the environment, never from the command line: `ETHER_AZURE_SAS` or `ETHER_AZURE_ACCOUNT_KEY` for Azure Blob, `ETHER_S3_ACCESS_KEY_ID` and `ETHER_S3_SECRET_ACCESS_KEY` for R2 and S3. The node keeps it in `storage.key` in its data folder. Locations: `azure+https://<account>.blob.core.windows.net/<container>[/<prefix>]`, `s3+https://<account id>.r2.cloudflarestorage.com/<bucket>?region=auto`, `s3+https://<endpoint>/<bucket>?region=<region>`. Stop the other nodes first; afterwards set them up with `ether setup --referee <location>` and the same environment.
+- `ether storage show` says where the data of the deployment lives (as the signed-in owner over the API, or over the local socket of the node; see "Which way a client command goes"). With a folder it says that the data is only on this computer.
+- `ether storage test <location>` tests a cloud location and `ether storage move <location>` moves the store there (see "Cloud storage" in [v1-progress.md](v1-progress.md)). Only an owner may. The credential comes from the environment, never from the command line, and goes to the node in the request body; the CLI never prints or logs it: `ETHER_AZURE_SAS` or `ETHER_AZURE_ACCOUNT_KEY` for Azure Blob, `ETHER_S3_ACCESS_KEY_ID` and `ETHER_S3_SECRET_ACCESS_KEY` for R2 and S3. The node keeps it in `storage.key` in its data folder. Locations: `azure+https://<account>.blob.core.windows.net/<container>[/<prefix>]`, `s3+https://<account id>.r2.cloudflarestorage.com/<bucket>?region=auto`, `s3+https://<endpoint>/<bucket>?region=<region>`. Stop the other nodes first; afterwards set them up with `ether setup --referee <location>` and the same environment.
 - `ether service install` and `ether service uninstall` still work: the system scope on Windows, the user scope on Linux and macOS.
 
 Only one node runs on a data folder: the node holds a lock on `node.lock` in it.
@@ -159,7 +199,7 @@ Checked on 2026-12-21 with two Linux nodes in containers on two computers and an
 
 5. **Join B to the mesh**: on A, `ether --data <data A> ticket`; on B, `ether --data <data B> join <ticket>`. Until the join, B logs "the leader of deployment: refused: not a known peer of this node": A does not know B yet.
 
-6. **Check**: `ether status` on each node shows each space as `leader, epoch N` on one node and `follower of <node ID>` on the other, and the peer `online`. Settings, Nodes shows the same. Sign in on either node's address: the session, the data and the writes are the same.
+6. **Check**: `ether --data <data> node status` on each node shows each space as `leader, epoch N` on one node and `follower of <node ID>` on the other, and the peer `online`. Settings, Nodes shows the same. Sign in on either node's address: the session, the data and the writes are the same.
 
 A follower forwards every read and write of a space to its leader. Each forwarded request opens a new connection to the leader, so it takes about 1 s (measured between two computers on one LAN through containers), while the leader answers its own requests in well under 0.1 s. Point a tunnel or a proxy at the node that usually leads when you can.
 
