@@ -31,7 +31,9 @@ pub const RECALL_EXTENSION: &str = include_str!("../../../sandbox/recall.ts");
 pub const DOCKERFILE: &str = include_str!("../../../sandbox/Dockerfile");
 
 /// How a run's harness runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxKind {
     /// A microsandbox microVM per run (the default): `msb run --stream`.

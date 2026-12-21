@@ -46,6 +46,9 @@ struct Inner {
     referee: Mutex<Bucket>,
     elector: ElectorConfig,
     stopped: watch::Receiver<bool>,
+    /// The sandbox capacity of this node, once its group answered the
+    /// probe (for the node record).
+    capacity: Mutex<Option<crate::sandbox::Capacity>>,
 }
 
 pub struct Node {
@@ -201,6 +204,7 @@ impl Node {
             referee: Mutex::new(referee),
             elector: elector_config(cfg),
             stopped: stopped.clone(),
+            capacity: Mutex::new(None),
         });
         // The web app and the API. The graceful shutdown waits for every open
         // connection; the event stream ends on `stopped`, and the stop aborts
@@ -252,7 +256,7 @@ impl Node {
         // node that is not a peer yet by its record.
         {
             let referee = inner.referee.lock().expect("lock").clone();
-            if let Err(e) = publish(&referee, &mesh).await {
+            if let Err(e) = publish(&referee, &mesh, None).await {
                 eprintln!("the node record: {e}");
             }
             let weak = Arc::downgrade(&inner);
@@ -309,7 +313,8 @@ impl Node {
                         tokio::select! {
                             _ = timer.tick() => {
                                 let referee = inner.referee.lock().expect("lock").clone();
-                                if let Err(e) = publish(&referee, &inner.mesh).await {
+                                let capacity = capacity_now(&inner.app, &inner.capacity);
+                                if let Err(e) = publish(&referee, &inner.mesh, capacity).await {
                                     eprintln!("the node record: {e}");
                                 }
                                 learn_all(&referee, &inner.mesh).await;
@@ -384,6 +389,25 @@ impl Node {
                             _ = stopped.changed() => return,
                         }
                     }
+                }),
+            ));
+        }
+        // The sandbox group of this machine: at start, delete the sandboxes
+        // that an earlier process of this node left; then the probe for the
+        // node record's capacity, and the orphan sweep. The run path does
+        // not create sandboxes through the group yet, so none of this holds
+        // up the start.
+        if let Some(group) =
+            crate::sandbox::local_group(cfg, dir, &mesh.cert().deployment, &mesh.id().to_string())
+        {
+            let (inner, mut stopped) = (inner.clone(), stopped.clone());
+            let deployment = mesh.cert().deployment.clone();
+            let node = mesh.id().to_string();
+            let labels = cfg.labels.clone();
+            tasks.push((
+                "the sandbox group",
+                tokio::spawn(async move {
+                    sandbox_group_loop(inner, group, deployment, node, labels, &mut stopped).await
                 }),
             ));
         }
@@ -750,21 +774,113 @@ pub const NODE_RECORD_EVERY: Duration = Duration::from_secs(30);
 /// referee at `nodes/<node id>.json`: the certificate that the owner signed,
 /// and the address. A node whose certificate checks becomes a peer with no
 /// `ether join`; a removed or expired certificate is refused.
+///
+/// It also carries the node's sandbox capacity (slots, free slots, kinds,
+/// images, labels), for dispatch across local nodes later: placement does
+/// not read it yet. A record without it (an older node, or a node whose
+/// group has not answered yet) still reads.
 #[derive(serde::Serialize, serde::Deserialize, PartialEq)]
 struct NodeRecord {
     cert: ether_mesh::Cert,
     addr: ether_mesh::EndpointAddr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capacity: Option<crate::sandbox::Capacity>,
 }
 
 fn record_key(id: &str) -> String {
     format!("nodes/{id}.json")
 }
 
+/// The sandbox capacity of this node now: the probe's answer, with the
+/// free slots of this moment.
+fn capacity_now(
+    app: &App,
+    probed: &Mutex<Option<crate::sandbox::Capacity>>,
+) -> Option<crate::sandbox::Capacity> {
+    let mut c = probed.lock().expect("lock").clone()?;
+    c.free = c
+        .slots
+        .saturating_sub(crate::runner::running_count(app) as u32);
+    Some(c)
+}
+
+/// The sandbox group's background work (see `Node::start`).
+async fn sandbox_group_loop(
+    inner: Arc<Inner>,
+    group: Arc<crate::sandbox::LocalGroup>,
+    deployment: String,
+    node: String,
+    labels: Vec<String>,
+    stopped: &mut watch::Receiver<bool>,
+) {
+    use crate::sandbox::{SandboxGroup, sweep};
+    match sweep::sweep_own(&*group, &deployment, &node).await {
+        Ok(gone) if !gone.is_empty() => crate::log_line(&format!(
+            "sandboxes of an earlier start removed: {}",
+            gone.len()
+        )),
+        Ok(_) => {}
+        Err(e) => eprintln!("the sandbox group: {e}"),
+    }
+    let shared = match group.probe().await {
+        Ok(c) => {
+            *inner.capacity.lock().expect("lock") = Some(crate::sandbox::Capacity {
+                slots: c.max_sandboxes,
+                free: c.max_sandboxes,
+                kinds: c.kinds,
+                images: c.images,
+                labels,
+                repos: Vec::new(),
+            });
+            c.shared
+        }
+        Err(e) => {
+            eprintln!("the sandbox group: {e}");
+            false
+        }
+    };
+    let mut timer = tokio::time::interval(sweep::SWEEP_EVERY);
+    timer.tick().await;
+    loop {
+        tokio::select! {
+            _ = timer.tick() => {}
+            _ = stopped.changed() => return,
+        }
+        // A shared group is the leader's to sweep; a local one, each node's.
+        let holds = || !shared || inner.spaces.leads(DEPLOYMENT);
+        if !holds() {
+            continue;
+        }
+        let spaces = inner.spaces.clone();
+        let lookup = move |space: String, run: String| {
+            let spaces = spaces.clone();
+            async move {
+                match spaces.get::<crate::types::Run>(&space, &run).await {
+                    Ok(Some(r)) => sweep::RunView::Found {
+                        state: r.state,
+                        epoch: r.lease_epoch,
+                    },
+                    Ok(None) => sweep::RunView::Missing,
+                    Err(_) => sweep::RunView::Unreadable,
+                }
+            }
+        };
+        if let Err(e) = sweep::sweep(&*group, &deployment, lookup, holds).await {
+            eprintln!("the sandbox sweep: {e}");
+        }
+    }
+}
+
 /// Writes this node's record, if it changed.
-async fn publish(referee: &Bucket, mesh: &Mesh) -> Result<(), String> {
+async fn publish(
+    referee: &Bucket,
+    mesh: &Mesh,
+    capacity: Option<crate::sandbox::Capacity>,
+) -> Result<(), String> {
     let rec = NodeRecord {
         cert: mesh.signed_cert().clone(),
         addr: mesh.addr(),
+        capacity,
     };
     let raw = serde_json::to_vec(&rec).map_err(|e| e.to_string())?;
     let key = record_key(&mesh.id().to_string());
@@ -1787,5 +1903,41 @@ mod tests {
         let windows = env(&[("COMPUTERNAME", "DESK"), ("HOSTNAME", "x")]);
         assert_eq!(node_name(None, windows), "DESK");
         assert_eq!(node_name(None, env(&[])), "this computer");
+    }
+
+    #[test]
+    fn a_node_record_without_capacity_still_reads() {
+        let owner = ether_trust::OwnerKey::generate();
+        let cert = owner.certify(&ether_trust::CertBody::new(
+            "dep",
+            "node",
+            "a node",
+            ether_trust::Spaces::All,
+            0,
+        ));
+        // The ed25519 base point: a valid public key.
+        let mut key = [0x66u8; 32];
+        key[0] = 0x58;
+        let id = ether_mesh::EndpointId::from_bytes(&key).expect("a key");
+        let rec = NodeRecord {
+            cert,
+            addr: ether_mesh::EndpointAddr::new(id),
+            capacity: None,
+        };
+        let old = serde_json::to_value(&rec).expect("json");
+        assert!(old.get("capacity").is_none(), "no field when unknown");
+        let back: NodeRecord = serde_json::from_value(old.clone()).expect("an old record reads");
+        assert!(back.capacity.is_none());
+
+        let mut with = old;
+        with["capacity"] = serde_json::json!({
+            "slots": 4, "free": 3, "kinds": ["docker"], "images": ["img"],
+            "labels": ["gpu"], "repos": []
+        });
+        let back: NodeRecord = serde_json::from_value(with).expect("a new record reads");
+        let c = back.capacity.expect("capacity");
+        assert_eq!((c.slots, c.free), (4, 3));
+        assert_eq!(c.kinds, vec![SandboxKind::Docker]);
+        assert_eq!(c.labels, vec!["gpu".to_string()]);
     }
 }

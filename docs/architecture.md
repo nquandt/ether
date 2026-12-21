@@ -4,13 +4,13 @@ This page shows how Ether works **on main today**. Each section has one diagram,
 
 The design is in [decisions.md](decisions.md), [v1-build-spec.md](v1-build-spec.md) and [architecture/exploration.html](architecture/exploration.html). Where the code and the design differ, see [architecture-drift.md](architecture-drift.md).
 
-Checked against main on 2026-12-21 (after PR #58).
+Checked against main on 2026-12-21 (after PR #58; section 3a with the sandbox-group PR).
 
 ## Contents
 
 1. [Deployment, nodes and storage](#1-deployment-nodes-and-storage)
 2. [Spaces, projects, people and agents](#2-spaces-projects-people-and-agents)
-3. [An agent run](#3-an-agent-run)
+3. [An agent run](#3-an-agent-run) and [sandbox groups](#3a-sandbox-groups)
 4. [The Assistant and a project agent](#4-the-assistant-and-a-project-agent)
 5. [A write](#5-a-write)
 6. [Failover](#6-failover)
@@ -158,6 +158,38 @@ sequenceDiagram
 
 **Planned:** a tool registry with a generic Pi extension and an MCP endpoint per run token (PR #59, open); an egress layer in front of the sandbox ([v1-build-spec.md](v1-build-spec.md#v1-scope)); Docker inside the VM for runs that need it ([decisions.md](decisions.md#sandboxes-2026-12-20)).
 
+### 3a. Sandbox groups
+
+```mermaid
+flowchart LR
+  subgraph Node["Node (ether)"]
+    LG["Local group<br/>SandboxGroup"]
+    EP["Egress proxy<br/>policy + header transforms"]
+    SW["Sweep: own sandboxes at start,<br/>then every 5 min"]
+  end
+  subgraph Machine["This machine"]
+    M["microsandbox VM<br/>deny + one allow rule"]
+    D["Docker container<br/>internal network"]
+    F["Forwarder<br/>ether-egress:8080"]
+    H["Host process<br/>no isolation"]
+  end
+  LG -- create, list, destroy --> M & D & H
+  M -- host.microsandbox.internal:port --> EP
+  D --> F -- "secret + address line" --> EP
+  H -- 127.0.0.1:port --> EP
+  EP -- allowed routes only, token added --> X[Node listener, Git host]
+  SW --> LG
+```
+
+- **The interface.** `SandboxGroup` is modelled on the data plane of the ACA sandbox group: `probe` (capabilities), `create` (idempotent per name), `destroy` (no error when gone), `list` by labels, `inspect`, and the optional `stop`/`resume`, `exec`, `keepalive`, `set_egress`, `stage_file`. A group holds no run state: a sandbox is named `ether-<deployment>-<run>-e<epoch>` and labelled `ether.deployment`, `ether.space`, `ether.run`, `ether.epoch`, `ether.node`, `ether.kind` ([sandbox/mod.rs](../crates/ether/src/sandbox/mod.rs)).
+- **Egress.** One `EgressPolicy` for every kind: deny by default, allow rules by host, port and scheme, and header transforms on plain-HTTP routes. The local groups apply it in the node's egress proxy, so a header value (the runner token, later) never enters the sandbox. The proxy takes plain HTTP, CONNECT for HTTPS routes, and passes WebSocket upgrades ([sandbox/egress.rs](../crates/ether/src/sandbox/egress.rs)). microsandbox gets `--net-default-egress deny` with one allow rule to its own proxy port ([sandbox/msb.rs](../crates/ether/src/sandbox/msb.rs)); Docker puts each sandbox on an internal network whose only way out is a forwarder container that relays to one shared proxy listener and names the caller's address after a secret ([sandbox/docker.rs](../crates/ether/src/sandbox/docker.rs)); a host process is only told the proxy's address ([sandbox/host.rs](../crates/ether/src/sandbox/host.rs)).
+- **Limits.** 2 CPUs, 4 GiB and 512 processes by default: Docker `--cpus`, `--memory`, `--pids-limit`; microsandbox `--cpus`, `--memory`, `--rlimit nproc`; none on host processes.
+- **The sweep.** At start a node deletes the sandboxes it made itself. Then every 5 minutes it deletes the deployment's sandboxes whose run is gone, not running, or at a newer epoch; `Unknown` and unreadable runs are left. A shared group (the cloud group, later) is swept only by the deployment leader, with the lease checked before each delete ([sandbox/sweep.rs](../crates/ether/src/sandbox/sweep.rs), [node.rs](../crates/ether/src/node.rs) `sandbox_group_loop`, [decisions.md](decisions.md#runner-in-the-sandbox-2026-12-20)).
+- **Capacity.** The node record (`nodes/<id>.json`) carries the slots, free slots, kinds, images and the node's `labels`. Placement does not read it yet.
+- **Tests.** A fake group and one conformance suite for every group ([sandbox/conformance.rs](../crates/ether/src/sandbox/conformance.rs), [tests/sandbox_group.rs](../crates/ether/tests/sandbox_group.rs)).
+
+**Today the run path does not use a group**: it starts Pi with bind mounts and stdio as in section 3. **Planned:** the runner in the sandbox moves runs onto the groups, then the claim rule with the capacity, parking, and the ACA group ([design/remote-runner.md](design/remote-runner.md)).
+
 ## 4. The Assistant and a project agent
 
 ```mermaid
@@ -273,6 +305,7 @@ flowchart LR
 | Data objects and commands | [crates/ether/src/types.rs](../crates/ether/src/types.rs), [crates/ether/src/model.rs](../crates/ether/src/model.rs) |
 | Runs, placement, PR loop | [crates/ether/src/runner.rs](../crates/ether/src/runner.rs) |
 | Sandboxes and Pi | [crates/ether/src/harness.rs](../crates/ether/src/harness.rs), [sandbox/](../sandbox/) |
+| Sandbox groups, egress proxy, sweep | [crates/ether/src/sandbox/](../crates/ether/src/sandbox/mod.rs) |
 | Inference gateway and Ether tools | [crates/ether/src/gateway.rs](../crates/ether/src/gateway.rs) |
 | Recall and search | [crates/ether/src/recall.rs](../crates/ether/src/recall.rs) |
 | Schedules and triggers | [crates/ether/src/triggers.rs](../crates/ether/src/triggers.rs) |

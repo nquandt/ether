@@ -59,6 +59,11 @@ jobs:
       - run: cargo test --locked -p ether --test githost
         env:
           ETHER_TEST_PI: "1"
+      # The sandbox-group conformance suite on host processes (needs Node).
+      # Docker and microsandbox run it by hand (tests/sandbox_group.rs).
+      - run: cargo test --locked -p ether --test sandbox_group -- --nocapture
+        env:
+          ETHER_TEST_HOST_GROUP: "1"
 
   bucket:
     # The bucket and referee contract (crates/ether-bucket/tests/contract.rs)
