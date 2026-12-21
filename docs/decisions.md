@@ -157,6 +157,15 @@ Decided by the owner after the cluster fixes (PR #51) showed that an answered wr
 - **Auto-join.** A node with a valid certificate signed by the owner key joins with no `ether join`: a node that calls shows its certificate in the hello of the call, and the node it calls checks it against the owner key and the removals; each node also writes its certificate and address to the referee (`nodes/<node ID>.json`), so a node finds the leader it must call, and every node lists the others, with no ticket. The leader takes its mesh calls and lists it under Nodes. A removed (revoked) or expired certificate stays refused. `ether join` keeps working.
 - **A follower forwards the whole request.** For the API paths that serve shared data, a follower sends the whole HTTP request (method, path, headers, body) to the leader in one mesh call and streams the answer back, instead of one round trip for each read and write. The caller's identity comes from the follower's own check of the session, as a person ID in the mesh message; the leader never takes it from a header that a client can set. What is about the node itself (its version, updates, storage, the Nodes page), the event stream and the sign-in steps stay on the follower. Old and new nodes keep working together during a rolling upgrade: a node says what it can do in its hello (`http/1`, `req/1`), and a follower sends a leader of an older version the calls of each read and write, as before.
 
+## Access in V1 (2026-12-20)
+
+Decided by the owner:
+
+1. **Project access is checked.** A person reads or changes a project, its threads, work items, runs and schedules only as a project member, or as the owner of the deployment. An agent run starts only for a project in the agent's `projects` list.
+2. **The personal space has an opt-in.** A node leads or follows a person's personal space only after that person opted the node in. The space list on the node certificate (set by the owner) stays as an upper limit.
+3. **A forwarded write carries the person's own proof.** A follower forwards the person's own session credential with the request, and the leader checks it against the session store. The leader no longer trusts a person ID that a follower sends.
+4. **Encryption.** In V1 the personal spaces are encrypted with a key that only opted-in nodes hold (a separate slice). In V1 the team space relies on the access control of the storage (Entra, scoped to the container); it gets encryption after V1.
+
 ## Storage identity: Entra with no secret (2026-12-21)
 
 - **A SAS that someone renews each year is not the default.** A forgotten renewal stops the whole deployment, and a SAS on disk is a secret to copy to every node.
