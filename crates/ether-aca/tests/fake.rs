@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use ether_aca::auth::StaticToken;
 use ether_aca::model::{
-    CreateSandbox, Decision, EgressPolicy, SandboxSource, SandboxState, ShellCommand,
+    CreateSandbox, Decision, EgressPolicy, ExecResult, SandboxSource, SandboxState, ShellCommand,
 };
 use ether_aca::{AcaClient, AcaError, DATA_OWNER_ROLE, DATA_PLANE_SCOPE, GroupId, RetryPolicy};
 use ether_bucket::CachedToken;
@@ -230,10 +230,7 @@ async fn create_list_get_and_delete_follow_the_documented_routes() {
     .await;
     let c = client(&base);
 
-    let mut req = CreateSandbox {
-        sources_ref: Some(SandboxSource::public_image("ubuntu")),
-        ..Default::default()
-    };
+    let mut req = CreateSandbox::new(SandboxSource::public_image("ubuntu"));
     req.labels.insert("ether-run".into(), "r1".into());
     let sb = c.create(&req).await.unwrap();
     assert_eq!((sb.id.as_str(), sb.state), ("sb-1", SandboxState::Creating));
@@ -274,6 +271,7 @@ async fn create_list_get_and_delete_follow_the_documented_routes() {
         create.json(),
         json!({
             "sourcesRef": {"diskImage": {"name": "ubuntu", "isPublic": true}},
+            "resources": {"cpu": "1000m", "memory": "2048Mi"},
             "labels": {"ether-run": "r1"}
         })
     );
@@ -332,11 +330,91 @@ async fn forbidden_names_the_role_and_unauthorized_the_audience() {
     );
     assert!(!text.contains("more") && !text.contains(TOKEN), "{text}");
 
-    let e = c.create(&CreateSandbox::default()).await.unwrap_err();
+    let e = c
+        .create(&CreateSandbox::new(SandboxSource::public_image("ubuntu")))
+        .await
+        .unwrap_err();
     assert!(matches!(e, AcaError::Unauthorized { .. }));
     assert!(e.to_string().contains(DATA_PLANE_SCOPE), "{e}");
     // 401 and 403 are not tried again, not even for a read.
     assert_eq!(log.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_401_with_no_body_says_why_from_the_header() {
+    // The service's answer to an api-version it does not serve on the data
+    // plane (seen with `2026-07-01`).
+    let (base, _log) = fake(Arc::new(|_: &Seen, _: &str| Reply {
+        status: 401,
+        headers: vec![(
+            "www-authenticate",
+            r#"Bearer authorization_uri="https://login.example/tenant-x", error="invalid_token", error_description="The audience '(null)' is invalid""#.into(),
+        )],
+        body: Vec::new(),
+    }))
+    .await;
+    let text = client(&base).list(&[]).await.unwrap_err().to_string();
+    assert!(
+        text.contains("401: The audience '(null)' is invalid"),
+        "{text}"
+    );
+    assert!(!text.contains("tenant-x"), "{text}");
+}
+
+#[tokio::test]
+async fn a_create_from_an_image_needs_resources_and_a_400_says_why() {
+    let (base, log) = fake(Arc::new(|s: &Seen, _: &str| {
+        match s.route().as_str() {
+            "POST /sandboxes" if s.json()["sourcesRef"]["snapshot"].is_object() => {
+                assert!(s.json().get("resources").is_none());
+                reply(201, sandbox("sb-1", "Running", json!({})))
+            }
+            "POST /sandboxes" => reply(
+                400,
+                json!({"error": {"code": "InvalidRequest", "message": "The request is invalid or malformed.",
+                    "details": [{"code": "InvalidRequest", "message": "'resources' is required when creating a sandbox from a disk image, pod, or artifact version", "target": "Resources"}]}}),
+            ),
+            r => panic!("unexpected {r}"),
+        }
+    }))
+    .await;
+    let c = client(&base);
+    let bare = CreateSandbox {
+        sources_ref: Some(SandboxSource::public_image("ubuntu")),
+        ..Default::default()
+    };
+    assert!(matches!(c.create(&bare).await, Err(AcaError::Invalid(_))));
+    assert!(matches!(
+        c.create(&CreateSandbox::default()).await,
+        Err(AcaError::Invalid(_))
+    ));
+    assert!(log.lock().unwrap().is_empty(), "refused before any call");
+
+    // A snapshot brings its own resources.
+    c.create(&CreateSandbox::new(SandboxSource::snapshot("snap-1")))
+        .await
+        .unwrap();
+
+    // A service that still refuses: the reason in `details` is kept.
+    let mut odd = CreateSandbox::new(SandboxSource::public_image("ubuntu"));
+    odd.resources = Some(Default::default());
+    let e = c.create(&odd).await.unwrap_err();
+    assert!(matches!(e, AcaError::BadRequest { .. }), "{e}");
+    assert_eq!(e.code(), Some("InvalidRequest"));
+    assert!(e.to_string().contains("'resources' is required"), "{e}");
+}
+
+#[tokio::test]
+async fn a_bare_array_list_is_read_too() {
+    // `2026-02-01-preview` answers a list with an array, not a page.
+    let (base, _log) = fake(Arc::new(|_: &Seen, _: &str| {
+        reply(200, json!([sandbox("sb-1", "Running", json!({}))]))
+    }))
+    .await;
+    let c = client(&base).with_api_version("2026-02-01-preview");
+    let all = c.list(&[]).await.unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].id, "sb-1");
 }
 
 #[tokio::test]
@@ -354,6 +432,10 @@ async fn reads_are_tried_again_and_writes_are_not() {
                 }
                 _ => reply(200, sandbox("sb-1", "Running", json!({}))),
             },
+            "DELETE /sandboxes/sb-1" => match k.fetch_add(1, Ordering::SeqCst) {
+                3 => error(503, "ServiceUnavailable", "Try later."),
+                _ => reply(204, Value::Null),
+            },
             "POST /sandboxes" => {
                 let mut r = error(429, "TooManyRequests", "Slow down.");
                 r.headers.push(("retry-after", "7".into()));
@@ -369,7 +451,15 @@ async fn reads_are_tried_again_and_writes_are_not() {
     assert_eq!(c.get("sb-1").await.unwrap().state, SandboxState::Running);
     assert_eq!(n.load(Ordering::SeqCst), 3);
 
-    match c.create(&CreateSandbox::default()).await.unwrap_err() {
+    // A delete of a gone sandbox is a 204 on the service, so a delete is
+    // tried again like a read.
+    c.delete("sb-1").await.unwrap();
+
+    match c
+        .create(&CreateSandbox::new(SandboxSource::public_image("ubuntu")))
+        .await
+        .unwrap_err()
+    {
         AcaError::RateLimited { retry_after, .. } => {
             assert_eq!(retry_after, Some(Duration::from_secs(7)))
         }
@@ -386,6 +476,7 @@ async fn reads_are_tried_again_and_writes_are_not() {
     let routes: Vec<String> = log.lock().unwrap().iter().map(Seen::route).collect();
     let count = |r: &str| routes.iter().filter(|x| *x == r).count();
     assert_eq!(count("GET /sandboxes/sb-1"), 3);
+    assert_eq!(count("DELETE /sandboxes/sb-1"), 2);
     assert_eq!(count("POST /sandboxes"), 1);
     assert_eq!(count("POST /sandboxes/sb-1/executeShellCommand"), 1);
     assert_eq!(count("GET /sandboxes/sb-2"), 3, "three tries in all");
@@ -609,7 +700,10 @@ async fn no_token_means_no_call() {
         CachedToken::new(Failing(tries.clone()), system_clock()),
     )
     .unwrap();
-    let e = c.create(&CreateSandbox::default()).await.unwrap_err();
+    let e = c
+        .create(&CreateSandbox::new(SandboxSource::public_image("ubuntu")))
+        .await
+        .unwrap_err();
     assert!(matches!(e, AcaError::Token(_)), "{e}");
     assert!(log.lock().unwrap().is_empty());
 }
@@ -626,4 +720,21 @@ fn the_endpoint_is_https_or_loopback() {
     // The Debug of the client shows no token.
     let c = AcaClient::new("https://h.invalid", &g, t()).unwrap();
     assert!(!format!("{c:?}").contains(TOKEN));
+}
+
+#[test]
+fn an_exec_killed_at_the_limit_is_told_apart() {
+    // Seen on the service: `sleep 660` came back 200 with this.
+    let killed: ExecResult = serde_json::from_value(
+        json!({"exitCode": 137, "stdout": "", "stderr": "", "executionTimeMs": 600002}),
+    )
+    .unwrap();
+    assert!(killed.was_cut_off());
+    let oom = ExecResult {
+        exit_code: 137,
+        execution_time_ms: 1200,
+        ..Default::default()
+    };
+    assert!(!oom.was_cut_off());
+    assert_eq!(ether_aca::EXEC_LIMIT, Duration::from_secs(600));
 }

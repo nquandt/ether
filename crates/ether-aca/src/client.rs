@@ -96,7 +96,7 @@ impl AcaClient {
             token: Arc::new(token),
             retry: RetryPolicy::default(),
             request_timeout: Duration::from_secs(60),
-            exec_timeout: Duration::from_secs(15 * 60),
+            exec_timeout: crate::EXEC_LIMIT + Duration::from_secs(60),
         })
     }
 
@@ -117,7 +117,8 @@ impl AcaClient {
         self
     }
 
-    /// The longest wait for a command to finish (default 15 minutes).
+    /// The longest wait for the answer to an exec (default: the service's
+    /// [`EXEC_LIMIT`](crate::EXEC_LIMIT) of 600 s plus a minute).
     pub fn with_exec_timeout(mut self, t: Duration) -> Self {
         self.exec_timeout = t;
         self
@@ -130,11 +131,26 @@ impl AcaClient {
     // ------------------------------------------------------------ sandboxes
 
     /// Creates a sandbox. Sent once: the service names the sandbox, so a
-    /// second try could make a second one. The answer comes before the
-    /// sandbox runs; see [`AcaClient::wait_for_state`]. After an error with
-    /// no clear answer, look for the sandbox by its labels.
+    /// second try could make a second one. The answer may come before the
+    /// sandbox runs (from a public image it was already `Running` on the
+    /// service); see [`AcaClient::wait_for_state`]. After an error with no
+    /// clear answer, look for the sandbox by its labels.
+    ///
+    /// A sandbox from a disk image needs `resources` (the service answers
+    /// 400 without it); such a request is refused here before any call.
+    /// [`CreateSandbox::new`] fills them in.
     pub async fn create(&self, req: &CreateSandbox) -> Result<Sandbox, AcaError> {
         let what = "create a sandbox";
+        let from_snapshot = req
+            .sources_ref
+            .as_ref()
+            .is_some_and(|s| s.snapshot.is_some());
+        if !from_snapshot && req.resources.is_none() {
+            return Err(E::Invalid(
+                "a sandbox from a disk image needs resources (cpu and memory); see CreateSandbox::new"
+                    .into(),
+            ));
+        }
         let body = self
             .send(what, Method::POST, "/sandboxes", &[], json(req)?, false)
             .await?;
@@ -180,7 +196,17 @@ impl AcaClient {
             let body = self
                 .send_url(what, Method::GET, &url, Body::None, true)
                 .await?;
-            let page: SandboxPage = decode(what, &body)?;
+            // `2026-02-01-preview` answers with a bare array, no pages.
+            let page = match decode::<SandboxPage>(what, &body) {
+                Ok(p) => p,
+                Err(e) => match serde_json::from_slice::<Vec<Sandbox>>(&body) {
+                    Ok(value) => SandboxPage {
+                        value,
+                        next_link: None,
+                    },
+                    Err(_) => return Err(e),
+                },
+            };
             out.extend(page.value);
             match page.next_link.filter(|l| !l.is_empty()) {
                 None => return Ok(out),
@@ -193,9 +219,11 @@ impl AcaClient {
         })
     }
 
-    /// Deletes a sandbox. Sent once; the answer comes before the sandbox is
-    /// gone (see [`AcaClient::wait_deleted`]). A sandbox that is already
-    /// gone is [`AcaError::NotFound`] ([`AcaError::is_not_found`]).
+    /// Deletes a sandbox. The service answers 204 for a sandbox that is
+    /// already gone, so a delete is safe to send again and is retried like
+    /// a read. A GET can still show the sandbox for a moment after the
+    /// answer (see [`AcaClient::wait_deleted`]). A 404, should the service
+    /// send one, is [`AcaError::NotFound`] ([`AcaError::is_not_found`]).
     pub async fn delete(&self, id: &str) -> Result<(), AcaError> {
         let path = format!("/sandboxes/{}", sandbox_segment(id)?);
         self.send(
@@ -204,13 +232,16 @@ impl AcaClient {
             &path,
             &[],
             Body::None,
-            false,
+            true,
         )
         .await
         .map(drop)
     }
 
-    /// Suspends a sandbox. Sent once; it is stopped when its state is
+    /// Suspends a sandbox. Sent once. On the service the state is already
+    /// `Stopped` (reason `UserStopped`) when the answer comes; a sandbox that
+    /// is not running gives a 409 with [`AcaError::is_not_running`].
+    /// It is stopped when its state is
     /// `Stopped` or `Idle`.
     pub async fn stop(&self, id: &str) -> Result<(), AcaError> {
         let path = format!("/sandboxes/{}/stop", sandbox_segment(id)?);
@@ -226,7 +257,9 @@ impl AcaClient {
         .map(drop)
     }
 
-    /// Resumes a suspended sandbox. Sent once; read its state with
+    /// Resumes a suspended sandbox. Sent once. On the service the state is
+    /// `Running` when the answer comes; a sandbox that is not stopped gives
+    /// a 409 with the code `InvalidSandboxState`. Read its state with
     /// [`AcaClient::get`] before trying again.
     pub async fn resume(&self, id: &str) -> Result<(), AcaError> {
         let path = format!("/sandboxes/{}/resume", sandbox_segment(id)?);
@@ -354,8 +387,10 @@ impl AcaClient {
         decode(what, &body)
     }
 
-    /// Keeps a sandbox from suspending: an exec counts as activity, while
-    /// outbound traffic does not. Runs `true`.
+    /// Keeps a sandbox from suspending: an exec resets the idle timer, while
+    /// outbound traffic from the sandbox does not (both seen on the service).
+    /// Runs `true`. On a stopped sandbox it fails with
+    /// [`AcaError::is_not_running`]: an exec does not wake a sandbox.
     pub async fn keepalive(&self, id: &str) -> Result<(), AcaError> {
         let r = self.exec_shell(id, &ShellCommand::new("true")).await?;
         if r.exit_code != 0 {
@@ -482,23 +517,23 @@ impl AcaClient {
         path: &str,
         query: &[(&str, String)],
         body: Body,
-        read: bool,
+        safe: bool,
     ) -> Result<Vec<u8>, AcaError> {
         let url = self.url(path, query);
-        self.send_url(what, method, &url, body, read).await
+        self.send_url(what, method, &url, body, safe).await
     }
 
-    /// One call; reads (`read`, always `GET`) are tried again on a
-    /// transient error.
+    /// One call; calls that are `safe` to send twice (the `GET`s, and a
+    /// delete) are tried again on a transient error.
     async fn send_url(
         &self,
         what: &str,
         method: Method,
         url: &str,
         body: Body,
-        read: bool,
+        safe: bool,
     ) -> Result<Vec<u8>, AcaError> {
-        let attempts = if read { self.retry.attempts.max(1) } else { 1 };
+        let attempts = if safe { self.retry.attempts.max(1) } else { 1 };
         let mut wait = self.retry.base;
         let mut n = 0;
         loop {
@@ -557,6 +592,11 @@ impl AcaClient {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map(Duration::from_secs);
+        let www_authenticate = r
+            .headers()
+            .get("www-authenticate")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
         let bytes = r.bytes().await.map_err(|e| E::Transport {
             what: what.into(),
             reason: transport_reason(e),
@@ -564,7 +604,13 @@ impl AcaClient {
         if (200..300).contains(&status) {
             Ok(bytes.to_vec())
         } else {
-            Err(AcaError::from_status(what, status, retry_after, &bytes))
+            Err(AcaError::from_status(
+                what,
+                status,
+                retry_after,
+                www_authenticate.as_deref(),
+                &bytes,
+            ))
         }
     }
 }
