@@ -291,6 +291,11 @@ async fn the_local_file_is_a_working_copy_that_is_not_synced() {
     a.ship().await.unwrap();
     a.write(add("2", "not shipped")).unwrap();
     drop(a);
+    // A dropped store closes its file and deletes it, with the WAL and
+    // shared-memory files: the file is a working copy.
+    for f in ["a.db", "a.db-wal", "a.db-shm"] {
+        assert!(!tmp.path().join(f).exists(), "{f} is left");
+    }
     // The next open replaces the file with what the bucket holds.
     let b: Store<_> = SpaceStore::open(bucket, "s", 2, &tmp.path().join("a.db"))
         .await
