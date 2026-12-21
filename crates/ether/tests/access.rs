@@ -7,7 +7,7 @@
 //! with `Node::sync_people`, so no test waits for a timer.
 
 use ether::model::DEPLOYMENT;
-use ether::types::Person;
+use ether::types::{Deployment, Person};
 use ether::{NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -112,12 +112,86 @@ impl World {
     }
 }
 
+/// The agent `id`, from the list of agents.
+async fn agent_of(c: &mut Client, id: &str) -> Value {
+    let all = c.ok("GET", "/agents", None).await;
+    all.as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("no agent {id} in {all}"))
+}
+
 fn ids(v: &Value) -> Vec<String> {
     v.as_array()
         .unwrap()
         .iter()
         .map(|x| x["id"].as_str().unwrap().to_string())
         .collect()
+}
+
+/// A deployment from before the access checks: projects whose agent does
+/// not list them. The node that leads the deployment space adds each one to
+/// its agent once; a later change by the owner stays.
+#[tokio::test]
+async fn the_upgrade_assigns_each_project_to_its_agent_once() {
+    let w = World::new();
+    let node = w.start("node-a").await;
+    let (mut ana, mut ben, agent) = team(&node).await;
+    let agent_id = agent["id"].as_str().unwrap().to_string();
+    // A new deployment starts with the upgrade done.
+    let d = node
+        .app()
+        .spaces
+        .get::<Deployment>(DEPLOYMENT, "deployment")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(d.agents_assigned);
+
+    // Ben is not an owner, so his project is not on the agent: the shape of
+    // the data before this upgrade. The deployment has not run it yet.
+    let p = ben
+        .ok(
+            "POST",
+            "/projects",
+            Some(json!({"name": "Docs", "host": "github", "repo": "acme/docs", "agent": agent_id})),
+        )
+        .await;
+    let pid = p["id"].as_str().unwrap().to_string();
+    let a = agent_of(&mut ana, &agent_id).await;
+    assert_eq!(a["projects"], json!([]), "{a}");
+    node.app()
+        .spaces
+        .patch::<Deployment>(DEPLOYMENT, "deployment", json!({"agents_assigned": false}))
+        .await
+        .unwrap();
+
+    node.sync_people().await.unwrap();
+    let a = agent_of(&mut ana, &agent_id).await;
+    assert_eq!(a["projects"], json!([pid]), "{a}");
+    let view = ben
+        .ok(
+            "POST",
+            "/threads",
+            Some(json!({"project": pid, "text": "Write the guide"})),
+        )
+        .await;
+    assert_eq!(view["run"]["state"], "queued");
+
+    // Once only: the owner takes the project off the agent, and it stays off.
+    ana.ok(
+        "PATCH",
+        &format!("/agents/{agent_id}"),
+        Some(json!({"projects": []})),
+    )
+    .await;
+    node.sync_people().await.unwrap();
+    let a = agent_of(&mut ana, &agent_id).await;
+    assert_eq!(a["projects"], json!([]), "{a}");
+
+    node.stop().await;
 }
 
 /// Ana claims (the owner), Ben is invited; a team with a shared model and an
