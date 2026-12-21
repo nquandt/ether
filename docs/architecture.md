@@ -150,7 +150,7 @@ sequenceDiagram
 - **Ether tools.** Every run has `ask_person` ([sandbox/ask.ts](../sandbox/ask.ts)). Only the Assistant has `recall_search` and `recall_read_thread` ([sandbox/recall.ts](../sandbox/recall.ts)), which call `/gw/<run token>/ether/...`.
 - **ask_person → Inbox.** Pi's UI request becomes a `needs_input` run, a Question step and an Inbox item for the person who made the thread ([runner.rs](../crates/ether/src/runner.rs) `on_ui`).
 - **Outside effects.** Before a push or a PR, the node checks the Git host for the branch and an open PR, so a replayed step makes nothing twice. Inbox items, fix runs and trigger threads get IDs made from what they answer (`key_id`), so a retry finds the first one ([runner.rs](../crates/ether/src/runner.rs) `ship`, [triggers.rs](../crates/ether/src/triggers.rs)).
-- **PR loop.** The leader of a space polls open PRs every 30 s (`pr_poll_ms`). A failed check or a new review comment starts a fix run in the same thread, at most 3 times ([runner.rs](../crates/ether/src/runner.rs) `pr_loop`, `watch_pr`). GitHub and Azure DevOps sit behind one host type ([github.rs](../crates/ether/src/github.rs), [github_app.rs](../crates/ether/src/github_app.rs), [ado.rs](../crates/ether/src/ado.rs)).
+- **PR loop.** The leader of a space polls open PRs every 30 s (`pr_poll_ms`). A failed check or a new review comment starts a fix run in the same thread, at most 3 times ([runner.rs](../crates/ether/src/runner.rs) `pr_loop`, `watch_pr`). Placement, the PR loop, schedules and triggers skip seeded demo objects (`seed-` IDs, written only by a node started with `--allow-seed`; [seed.rs](../crates/ether/src/seed.rs)). GitHub and Azure DevOps sit behind one host type ([github.rs](../crates/ether/src/github.rs), [github_app.rs](../crates/ether/src/github_app.rs), [ado.rs](../crates/ether/src/ado.rs)).
 - **Failure.** A failed run is retried once by itself, then an Inbox item (Failed) asks the person.
 
 **Known gap:** the gateway route `/gw/{token}/...` is on the same HTTP listener as the API and the web app ([api.rs](../crates/ether/src/api.rs) `service`). Anyone who reaches the node's address and holds a live run token can call it. A fix moves `/gw` to a sandbox-only listener (designed in PR #59, open).
@@ -275,6 +275,7 @@ flowchart LR
 | Self-update | [crates/ether/src/update/](../crates/ether/src/update/) |
 | Store, leases, bucket, trust, mesh | [ether-store](../crates/ether-store/src/lib.rs), [ether-lease](../crates/ether-lease/src/lib.rs), [ether-bucket](../crates/ether-bucket/src/lib.rs), [ether-trust](../crates/ether-trust/src/lib.rs), [ether-mesh](../crates/ether-mesh/src/lib.rs) |
 | Web app routes | [web/src/router.tsx](../web/src/router.tsx) |
+| Demo data (`--allow-seed` only) | [crates/ether/src/seed.rs](../crates/ether/src/seed.rs), [scripts/seed-demo.mjs](../scripts/seed-demo.mjs) |
 
 ## Keep this page current
 
