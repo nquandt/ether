@@ -362,9 +362,22 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
             });
         }
         let first = self.pending[0].seq;
-        let key = format!("{}/log/{:010}-{first:020}", self.prefix, self.epoch());
+        let key = format!(
+            "{}/log/{:010}-{first:020}-{:020}",
+            self.prefix,
+            self.epoch(),
+            self.seq
+        );
         let data = serde_json::to_vec(&self.pending)?;
-        self.bucket.put(&key, &data, Cond::IfAbsent).await?;
+        // One leader per epoch, and the key names the commands: a key that
+        // is there already holds the same commands (an earlier try whose
+        // answer was lost), so it is used as it is.
+        if let Err(e) = self.bucket.put(&key, &data, Cond::IfAbsent).await {
+            match self.bucket.get(&key).await? {
+                Some((there, _)) if there == data => {}
+                _ => return Err(e.into()),
+            }
+        }
         let mut next = self.manifest.clone();
         next.segments.push(key);
         next.last_seq = self.seq;
