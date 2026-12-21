@@ -88,6 +88,9 @@ class Gateway {
   dials = 0;
   /** While true, a dial is cut at the upgrade, as from a gateway that is down. */
   down = false;
+  /** While true, a dial gets no answer, as from a proxy that hangs. */
+  silent = false;
+  readonly held = new Queue<Socket>();
   private server: Server;
   port = 0;
   constructor() {
@@ -96,6 +99,11 @@ class Gateway {
       this.dials++;
       if (this.down) {
         sock.destroy();
+        return;
+      }
+      if (this.silent) {
+        sock.on("error", () => {});
+        this.held.push(sock);
         return;
       }
       const key = String(req.headers["sec-websocket-key"]);
@@ -122,7 +130,7 @@ class Gateway {
   }
 }
 
-function setup(g: Gateway, extra: { breakMs?: number } = {}) {
+function setup(g: Gateway, extra: { breakMs?: number; dialMs?: number; welcomeMs?: number } = {}) {
   const spool = new Spool(mkdtempSync(join(tmpdir(), "conn-")));
   const ends: [number, string][] = [];
   const ended = new Queue<number>();
@@ -254,6 +262,36 @@ test("a version-1 node is fine, and refused and superseded still end the runner"
     assert.equal(await two.ended.next(), 2);
   } finally {
     two.conn.close();
+    g.close();
+  }
+});
+
+test("a dial that gets no answer is cut, and the runner dials again", async () => {
+  const g = new Gateway();
+  await g.listen();
+  g.silent = true;
+  const { conn } = setup(g, { dialMs: 50 });
+  try {
+    conn.start();
+    await g.held.next();
+    // Only the limit ends the first dial: the gateway never closes it.
+    await g.held.next();
+  } finally {
+    conn.close();
+    g.close();
+  }
+});
+
+test("a connection with no welcome is cut, and the runner dials again", async () => {
+  const g = new Gateway();
+  await g.listen();
+  const { conn } = setup(g, { welcomeMs: 1 });
+  try {
+    conn.start();
+    await g.peers.next();
+    await g.peers.next();
+  } finally {
+    conn.close();
     g.close();
   }
 });
