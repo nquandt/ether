@@ -627,6 +627,30 @@ pub struct Step {
 }
 obj!(Step, "step", parent: run, sort: seq);
 
+/// The audit record of one call on the model gateway (see
+/// [`crate::gateway`]). Never a header or a body: only what was called, how
+/// big the request was, and how it ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct GatewayCall {
+    pub id: String,
+    pub run: String,
+    /// The number of the call in its run, from 1.
+    pub seq: u64,
+    /// The backend kind of the run.
+    pub kind: BackendKind,
+    /// The path after the run token, for example `v1/messages`, as the
+    /// sandbox sent it (cut at 200 characters).
+    pub path: String,
+    pub request_bytes: u64,
+    /// The HTTP status of the answer: the upstream's, or the gateway's own
+    /// (403 a path that is not allowed, 413 too big, 429 over the limit).
+    pub status: u16,
+    /// From the call to the answer's headers (a stream goes on after it).
+    pub ms: u64,
+    pub created: u64,
+}
+obj!(GatewayCall, "gwcall", parent: run, sort: seq);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemState {

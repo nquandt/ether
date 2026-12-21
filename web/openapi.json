@@ -6,7 +6,7 @@
     "license": {
       "name": ""
     },
-    "version": "0.1.4"
+    "version": "0.1.5"
   },
   "servers": [
     {
@@ -2082,6 +2082,44 @@
         }
       }
     },
+    "/s/{space}/runs/{id}/gateway": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "The audit records of a run's calls on the model gateway: path, size,\nstatus and time of each, never a header or a body.",
+        "operationId": "run_gateway",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayCalls"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/s/{space}/threads/{id}": {
       "get": {
         "tags": [
@@ -3528,6 +3566,87 @@
           },
           "path": {
             "type": "string"
+          }
+        }
+      },
+      "GatewayCall": {
+        "type": "object",
+        "description": "The audit record of one call on the model gateway (see\n[`crate::gateway`]). Never a header or a body: only what was called, how\nbig the request was, and how it ended.",
+        "required": [
+          "id",
+          "run",
+          "seq",
+          "kind",
+          "path",
+          "request_bytes",
+          "status",
+          "ms",
+          "created"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/BackendKind",
+            "description": "The backend kind of the run."
+          },
+          "ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "From the call to the answer's headers (a stream goes on after it).",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string",
+            "description": "The path after the run token, for example `v1/messages`, as the\nsandbox sent it (cut at 200 characters)."
+          },
+          "request_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "run": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The number of the call in its run, from 1.",
+            "minimum": 0
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The HTTP status of the answer: the upstream's, or the gateway's own\n(403 a path that is not allowed, 413 too big, 429 over the limit).",
+            "minimum": 0
+          }
+        }
+      },
+      "GatewayCalls": {
+        "type": "object",
+        "required": [
+          "count",
+          "calls"
+        ],
+        "properties": {
+          "calls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GatewayCall"
+            },
+            "description": "The last calls (at most 500), newest first."
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The calls of the run on the model gateway, over all its resumes.",
+            "minimum": 0
           }
         }
       },

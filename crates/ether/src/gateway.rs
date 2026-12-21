@@ -7,23 +7,41 @@
 //! loopback by default), apart from the web app and the API. A tunnel or a
 //! proxy in front of the node therefore never reaches it, and a leaked run
 //! token does not work from outside the computer.
+//!
+//! What a run token may do (see "Gateway limits" in `docs/decisions.md`):
+//!
+//! - Only the model endpoints that Pi calls for the run's backend kind
+//!   ([`allowed_paths`]); any other path, an encoded or a dot path, or a
+//!   query that is not Pi's own is refused with 403 and never sent upstream.
+//! - At most [`GatewayLimits::max_calls`] calls per run (429 after it) and
+//!   requests of at most [`GatewayLimits::max_request_bytes`] (413).
+//! - A run in Docker on Linux: only from its container's address
+//!   ([`source_ok`]).
+//! - Each call of a run leaves an audit record ([`GatewayCall`]): the path,
+//!   the request size, the status and the time, never a header or a body.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Instant;
 
 use axum::body::Body;
-use axum::extract::{Path, Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 use crate::app::App;
-use crate::types::{ActsAs, Backend, BackendKind};
+pub use crate::config::GatewayLimits;
+use crate::types::{ActsAs, Backend, BackendKind, GatewayCall};
 
 /// The service of the gateway listener: `/gw/<run token>/...` and nothing
-/// else (no web app, no API).
+/// else (no web app, no API). Serve it with
+/// `into_make_service_with_connect_info::<SocketAddr>()`: a token bound to
+/// its sandbox needs the caller's address.
 pub fn service(app: Arc<App>) -> axum::Router {
     axum::Router::new()
         .route("/gw/{token}/{*rest}", axum::routing::post(handle))
@@ -109,14 +127,192 @@ pub struct Route {
     pub recall: Option<String>,
 }
 
-static ROUTES: LazyLock<Mutex<HashMap<String, Route>>> = LazyLock::new(Default::default);
-
-pub fn open(token: &str, route: Route) {
-    ROUTES.lock().expect("lock").insert(token.into(), route);
+/// A live run token.
+struct Entry {
+    route: Route,
+    limits: GatewayLimits,
+    /// The calls of the run so far, over all its tokens.
+    calls: u64,
+    /// The only address that may use the token, if bound.
+    source: Option<IpAddr>,
+    /// Where the audit records of the calls go.
+    audit: Option<mpsc::UnboundedSender<GatewayCall>>,
+    run: Option<String>,
 }
 
+static ROUTES: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Default::default);
+/// The audit writer of each run token, for [`finish`].
+static WRITERS: LazyLock<Mutex<HashMap<String, JoinHandle<()>>>> = LazyLock::new(Default::default);
+
+/// Opens a run token with the default limits and no audit (tests, tools).
+pub fn open(token: &str, route: Route) {
+    insert(token, route, GatewayLimits::default(), 0, None);
+}
+
+/// The run of a token, for its audit records.
+pub struct RunAudit {
+    pub app: Arc<App>,
+    pub space: String,
+    pub run: String,
+    /// The calls that the run made before (an earlier token of the run).
+    pub calls: u64,
+}
+
+/// Opens the run token of a run: its limits, and an audit record of each
+/// call, written in the run's space (kind `gwcall`, parent the run).
+pub fn open_run(token: &str, route: Route, limits: GatewayLimits, audit: RunAudit) {
+    let (tx, mut rx) = mpsc::unbounded_channel::<GatewayCall>();
+    let RunAudit {
+        app,
+        space,
+        run,
+        calls,
+    } = audit;
+    let writer = tokio::spawn(async move {
+        while let Some(call) = rx.recv().await {
+            if let Err(e) = app.spaces.put(&space, &call).await {
+                eprintln!("gateway: the audit record {} was not saved: {e}", call.id);
+            }
+        }
+    });
+    WRITERS.lock().expect("lock").insert(token.into(), writer);
+    insert(token, route, limits, calls, Some((tx, run)));
+}
+
+fn insert(
+    token: &str,
+    route: Route,
+    limits: GatewayLimits,
+    calls: u64,
+    audit: Option<(mpsc::UnboundedSender<GatewayCall>, String)>,
+) {
+    let (audit, run) = match audit {
+        Some((tx, run)) => (Some(tx), Some(run)),
+        None => (None, None),
+    };
+    ROUTES.lock().expect("lock").insert(
+        token.into(),
+        Entry {
+            route,
+            limits,
+            calls,
+            source: None,
+            audit,
+            run,
+        },
+    );
+}
+
+/// Binds a run token to the address of its sandbox: from now on the gateway
+/// takes it only from `ip`.
+pub fn bind_source(token: &str, ip: IpAddr) {
+    if let Some(e) = ROUTES.lock().expect("lock").get_mut(token) {
+        e.source = Some(ip);
+    }
+}
+
+/// Ends a run token at once. Its last audit records are still written.
 pub fn close(token: &str) {
     ROUTES.lock().expect("lock").remove(token);
+    WRITERS.lock().expect("lock").remove(token);
+}
+
+/// Ends a run token and waits until its audit records are written.
+pub async fn finish(token: &str) {
+    ROUTES.lock().expect("lock").remove(token);
+    let writer = WRITERS.lock().expect("lock").remove(token);
+    if let Some(w) = writer {
+        let _ = w.await;
+    }
+}
+
+/// Whether a caller at `peer` may use a token bound to `bound`. A token that
+/// is not bound works from any caller that reaches the gateway listener.
+/// An IPv4 address in IPv6 form counts as the IPv4 address.
+pub fn source_ok(bound: Option<IpAddr>, peer: Option<IpAddr>) -> bool {
+    match bound {
+        None => true,
+        Some(b) => peer.is_some_and(|p| p.to_canonical() == b.to_canonical()),
+    }
+}
+
+/// The model endpoints, after the run token, that Pi calls for a backend:
+/// the `api` values that [`shape`] and [`crate::copilot::api_of`] give.
+/// `anthropic-messages` is `v1/messages` (with the query `beta=true`),
+/// `openai-completions` is `chat/completions`, `openai-responses` is
+/// `responses`. Pi counts tokens itself and reads no model list.
+pub fn allowed_paths(kind: BackendKind, provider: Option<&str>) -> &'static [&'static str] {
+    const MESSAGES: &[&str] = &["v1/messages"];
+    const CHAT: &[&str] = &["chat/completions"];
+    const COPILOT: &[&str] = &["chat/completions", "responses", "v1/messages"];
+    match kind {
+        BackendKind::Anthropic => MESSAGES,
+        BackendKind::Openai | BackendKind::OpenaiCompatible | BackendKind::Echo => CHAT,
+        BackendKind::GithubCopilot => COPILOT,
+        BackendKind::PiLogin => match provider.unwrap_or_default() {
+            "anthropic" => MESSAGES,
+            _ => CHAT,
+        },
+    }
+}
+
+/// What a path after the run token is.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Target<'a> {
+    /// A model endpoint, from [`allowed_paths`].
+    Model(&'static str),
+    /// An Ether tool (`ether/<op>`).
+    Tool(&'a str),
+}
+
+/// Checks the raw path after the run token (as sent, not decoded) and its
+/// query. Refused: any percent encoding, a backslash, an empty, `.` or `..`
+/// segment (`//`, a leading or trailing `/`), a path that is not an allowed
+/// endpoint of the backend, and any query but `beta=true` on `v1/messages`
+/// (the Anthropic SDK's beta messages). The query is not sent upstream.
+pub fn check_path<'a>(
+    kind: BackendKind,
+    provider: Option<&str>,
+    rest: &'a str,
+    query: Option<&str>,
+) -> Result<Target<'a>, String> {
+    let shown: String = rest.chars().take(80).collect();
+    if rest.contains('%') || rest.contains('\\') || rest.chars().any(|c| c.is_control()) {
+        return Err(format!(
+            "the model gateway does not take encoded paths ({shown})"
+        ));
+    }
+    if rest
+        .split('/')
+        .any(|s| s.is_empty() || s == "." || s == "..")
+    {
+        return Err(format!(
+            "the model gateway does not take this path ({shown}): empty, `.` or `..` parts"
+        ));
+    }
+    if let Some(op) = rest.strip_prefix("ether/") {
+        if query.is_some_and(|q| !q.is_empty()) {
+            return Err("the Ether tools take no query".into());
+        }
+        return Ok(Target::Tool(op));
+    }
+    let allowed = allowed_paths(kind, provider);
+    let Some(path) = allowed.iter().find(|p| **p == rest) else {
+        return Err(format!(
+            "the model gateway does not forward {shown}: a run may call only {}",
+            allowed.join(", ")
+        ));
+    };
+    match query.filter(|q| !q.is_empty()) {
+        None => {}
+        Some("beta=true") if *path == "v1/messages" => {}
+        Some(_) => {
+            return Err(format!(
+                "the model gateway does not forward this query on {path}"
+            ));
+        }
+    }
+    Ok(Target::Model(path))
 }
 
 /// The Pi `api` value and the upstream base of a backend.
@@ -221,22 +417,132 @@ fn has_image(body: &Value) -> bool {
     })
 }
 
-pub async fn handle(
-    State(app): State<Arc<App>>,
-    Path((token, rest)): Path<(String, String)>,
-    req: Request,
-) -> Response {
-    let Some(route) = ROUTES.lock().expect("lock").get(&token).cloned() else {
-        return (StatusCode::UNAUTHORIZED, "unknown run token").into_response();
+/// One admitted call: what the handler needs from the token's entry.
+struct Admitted {
+    route: Route,
+    limits: GatewayLimits,
+    seq: u64,
+    audit: Option<(mpsc::UnboundedSender<GatewayCall>, String)>,
+}
+
+/// Looks up a token for a caller at `peer` and counts the call. A wrong
+/// caller or a run over its calls is not counted (and leaves no record).
+fn admit(token: &str, peer: Option<IpAddr>) -> Result<Admitted, Response> {
+    let mut routes = ROUTES.lock().expect("lock");
+    let Some(e) = routes.get_mut(token) else {
+        return Err((StatusCode::UNAUTHORIZED, "unknown run token").into_response());
     };
-    let headers = req.headers().clone();
-    let body = match axum::body::to_bytes(req.into_body(), 64 * 1024 * 1024).await {
-        Ok(b) => b,
-        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-    };
-    if let Some(op) = rest.strip_prefix("ether/") {
-        return ether_tool(&app, &route, op, &body).await;
+    if !source_ok(e.source, peer) {
+        eprintln!(
+            "gateway: a call for a run token from {} refused: the token is bound to its sandbox",
+            peer.map(|p| p.to_string())
+                .unwrap_or_else(|| "an unknown address".into())
+        );
+        return Err((
+            StatusCode::FORBIDDEN,
+            "this run token works only from its own sandbox",
+        )
+            .into_response());
     }
+    if e.calls >= e.limits.max_calls {
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            format!(
+                "the run reached its limit of {} model calls on the Ether gateway (`gateway_limits.max_calls` in the node config)",
+                e.limits.max_calls
+            ),
+        )
+            .into_response());
+    }
+    e.calls += 1;
+    Ok(Admitted {
+        route: e.route.clone(),
+        limits: e.limits,
+        seq: e.calls,
+        audit: e.audit.clone().zip(e.run.clone()),
+    })
+}
+
+pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
+    let started = Instant::now();
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip());
+    // The raw path, not decoded: an encoded path is refused, never decoded
+    // into another endpoint.
+    let raw = req.uri().path().to_string();
+    let query = req.uri().query().map(String::from);
+    let Some((token, rest)) = raw.strip_prefix("/gw/").and_then(|r| r.split_once('/')) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let a = match admit(token, peer) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let mut request_bytes = 0u64;
+    let resp = call(&app, &a, rest, query.as_deref(), req, &mut request_bytes).await;
+    if let Some((tx, run)) = &a.audit {
+        let now = crate::app::now_ms();
+        let _ = tx.send(GatewayCall {
+            id: format!("{run}-gw-{:06}", a.seq),
+            run: run.clone(),
+            seq: a.seq,
+            kind: a.route.kind,
+            path: rest.chars().take(200).collect(),
+            request_bytes,
+            status: resp.status().as_u16(),
+            ms: started.elapsed().as_millis() as u64,
+            created: now,
+        });
+    }
+    resp
+}
+
+async fn call(
+    app: &App,
+    a: &Admitted,
+    rest: &str,
+    query: Option<&str>,
+    req: Request,
+    request_bytes: &mut u64,
+) -> Response {
+    let route = &a.route;
+    let target = match check_path(route.kind, route.provider.as_deref(), rest, query) {
+        Ok(t) => t,
+        Err(e) => return (StatusCode::FORBIDDEN, e).into_response(),
+    };
+    let max = a.limits.max_request_bytes;
+    let too_big = || {
+        (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "the request is larger than the Ether gateway takes ({max} bytes, `gateway_limits.max_request_bytes` in the node config)"
+            ),
+        )
+            .into_response()
+    };
+    let declared = req
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if let Some(n) = declared {
+        *request_bytes = n;
+        if n > max {
+            return too_big();
+        }
+    }
+    let headers = req.headers().clone();
+    let body = match axum::body::to_bytes(req.into_body(), max as usize).await {
+        Ok(b) => b,
+        Err(_) => return too_big(),
+    };
+    *request_bytes = body.len() as u64;
+    let rest = match target {
+        Target::Tool(op) => return ether_tool(app, route, op, &body).await,
+        Target::Model(p) => p,
+    };
     if route.kind == BackendKind::Echo {
         return echo(&body);
     }
@@ -587,6 +893,152 @@ mod tests {
 
     fn call(task: &str) -> Value {
         json!({"messages": [{"role": "user", "content": task}]})
+    }
+
+    #[test]
+    fn each_backend_kind_may_call_only_its_model_endpoints() {
+        use BackendKind::*;
+        fn ok<'a>(
+            k: BackendKind,
+            p: Option<&str>,
+            path: &'a str,
+            q: Option<&str>,
+        ) -> Result<Target<'a>, String> {
+            check_path(k, p, path, q)
+        }
+        assert_eq!(
+            ok(Anthropic, None, "v1/messages", Some("beta=true")),
+            Ok(Target::Model("v1/messages"))
+        );
+        assert_eq!(
+            ok(Anthropic, None, "v1/messages", None),
+            Ok(Target::Model("v1/messages"))
+        );
+        for k in [Openai, OpenaiCompatible, Echo] {
+            assert_eq!(
+                ok(k, None, "chat/completions", None),
+                Ok(Target::Model("chat/completions"))
+            );
+            assert!(ok(k, None, "v1/messages", None).is_err());
+            assert!(ok(k, None, "responses", None).is_err());
+        }
+        for p in ["chat/completions", "responses", "v1/messages"] {
+            assert_eq!(ok(GithubCopilot, None, p, None), Ok(Target::Model(p)));
+        }
+        assert!(ok(PiLogin, Some("anthropic"), "v1/messages", None).is_ok());
+        assert!(ok(PiLogin, Some("anthropic"), "chat/completions", None).is_err());
+        assert!(ok(PiLogin, Some("github-copilot"), "chat/completions", None).is_ok());
+        assert!(ok(PiLogin, Some("github-copilot"), "v1/messages", None).is_err());
+
+        // The provider's other endpoints: files, batches, fine-tunes, keys.
+        for (k, p) in [
+            (Openai, "files"),
+            (Openai, "batches"),
+            (Openai, "fine_tuning/jobs"),
+            (Openai, "uploads"),
+            (Openai, "models"),
+            (Anthropic, "v1/messages/batches"),
+            (Anthropic, "v1/messages/count_tokens"),
+            (Anthropic, "v1/files"),
+            (GithubCopilot, "models"),
+            (Anthropic, "V1/messages"),
+        ] {
+            let e = ok(k, None, p, None).expect_err(p);
+            assert!(e.contains("does not forward"), "{p}: {e}");
+        }
+        // The Ether tools keep their own handling.
+        assert_eq!(
+            ok(Anthropic, None, "ether/recall", None),
+            Ok(Target::Tool("recall"))
+        );
+        assert!(ok(Anthropic, None, "ether/recall", Some("x=1")).is_err());
+    }
+
+    #[test]
+    fn encoded_dot_and_empty_paths_are_refused() {
+        use BackendKind::*;
+        for p in [
+            "v1/../v1/messages",
+            "v1/./messages",
+            "../files",
+            "v1//messages",
+            "/v1/messages",
+            "chat/completions/",
+            "chat%2fcompletions",
+            "chat%2Fcompletions",
+            "%2e%2e/files",
+            "v1/%6dessages",
+            "chat\\completions",
+            "ether/../files",
+            "ether/%2e%2e/files",
+            "",
+        ] {
+            for k in [Anthropic, Openai, GithubCopilot] {
+                assert!(check_path(k, None, p, None).is_err(), "{p}");
+            }
+        }
+        // A query that would change the endpoint.
+        for q in ["beta=false", "api-version=1", "beta=true&x=1", "path=files"] {
+            assert!(
+                check_path(Anthropic, None, "v1/messages", Some(q)).is_err(),
+                "{q}"
+            );
+        }
+        assert!(check_path(Openai, None, "chat/completions", Some("beta=true")).is_err());
+        assert!(check_path(Openai, None, "chat/completions", Some("")).is_ok());
+    }
+
+    #[test]
+    fn a_bound_token_works_only_from_its_sandbox() {
+        let container: IpAddr = [172, 17, 0, 5].into();
+        let other: IpAddr = [172, 17, 0, 6].into();
+        let bridge: IpAddr = [172, 17, 0, 1].into();
+        let loopback: IpAddr = [127, 0, 0, 1].into();
+        let mapped: IpAddr = "::ffff:172.17.0.5".parse().unwrap();
+        // Not bound: any caller that reaches the listener.
+        for p in [Some(container), Some(loopback), None] {
+            assert!(source_ok(None, p));
+        }
+        // Bound: only the container, also in IPv6 form.
+        assert!(source_ok(Some(container), Some(container)));
+        assert!(source_ok(Some(container), Some(mapped)));
+        for p in [Some(other), Some(bridge), Some(loopback), None] {
+            assert!(!source_ok(Some(container), p), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_caller_and_a_run_over_its_calls_are_refused_and_not_counted() {
+        let token = "unit-admit-token";
+        insert(
+            token,
+            Route {
+                kind: BackendKind::Echo,
+                upstream: String::new(),
+                secret: None,
+                provider: None,
+                backend: "be".into(),
+                person: None,
+                recall: None,
+            },
+            GatewayLimits {
+                max_calls: 2,
+                max_request_bytes: 10,
+            },
+            0,
+            None,
+        );
+        let container: IpAddr = [172, 17, 0, 5].into();
+        bind_source(token, container);
+        let r = admit(token, Some([127, 0, 0, 1].into())).err().unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        assert_eq!(admit(token, Some(container)).ok().unwrap().seq, 1);
+        assert_eq!(admit(token, Some(container)).ok().unwrap().seq, 2);
+        let r = admit(token, Some(container)).err().unwrap();
+        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+        close(token);
+        let r = admit(token, Some(container)).err().unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

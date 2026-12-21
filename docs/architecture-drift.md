@@ -15,18 +15,17 @@ Checked against main on 2026-12-21 (after PR #58).
 
 | Status | Rows |
 | --- | --- |
-| on track | 20 |
+| on track | 21 |
 | changed on purpose | 6 |
-| drift | 6 |
+| drift | 5 |
 | not built yet | 9 |
 
-**Top 5 drifts to decide:**
+**Top drifts to decide:**
 
 1. **Project access is not checked.** Any signed-in person lists and reads every project's threads, starts runs as the project's agent, and changes project settings. The design says reading needs membership and running needs a place on the caller list.
-2. **The gateway is on the public listener.** `/gw/<run token>/...` is served next to the API and the web app, so it is reachable from the node's public address. Known gap; the fix (a sandbox-only listener) is designed in PR #59.
-3. **Personal space trust is weaker than the spec.** Every node leads every personal space unless the owner signs a space list, and the person has no opt-in. A leader trusts the person ID that a follower sends, not the person's own session token.
-4. **No space keys.** The bucket holds each space's SQLite snapshots and log in plain form. Anyone with the bucket credential reads every space, personal ones too. The spec put space keys in build step 2.
-5. **No egress filter.** Sandboxes reach any address: microsandbox runs with `--net public,host`, Docker with the default network. PR #59 proposes "egress later"; not decided.
+2. **Personal space trust is weaker than the spec.** Every node leads every personal space unless the owner signs a space list, and the person has no opt-in. A leader trusts the person ID that a follower sends, not the person's own session token.
+3. **No space keys.** The bucket holds each space's SQLite snapshots and log in plain form. Anyone with the bucket credential reads every space, personal ones too. The spec put space keys in build step 2.
+4. **No egress filter.** Microsandbox runs with `--net public,host` and Docker with the default network, so a sandbox reaches any host. The gateway now has its own listener (PR #64) and its limits ([decisions.md](decisions.md#gateway-limits-2026-12-20)), but the sandbox network allowlist is after V1.
 
 ## Table
 
@@ -47,7 +46,7 @@ Checked against main on 2026-12-21 (after PR #58).
 | Owner key | A synced passkey, a recovery key, Key Vault as an option ([decisions.md](decisions.md#v1-build-2026-12-19)) | `ether owner` keeps `owner.key` in a file; recovery key works ([main.rs](../crates/ether/src/main.rs)) | `changed on purpose` (passkeys After V1 in [roadmap.md](roadmap.md#after-v1)) |
 | Certificate renewal | The app renews certificates; the Inbox warns from 30 days before expiry ([build spec](v1-build-spec.md#node-trust-owner-2026-12-19)) | `InboxKind::Certificate` exists, but nothing makes such an item or renews ([types.rs](../crates/ether/src/types.rs)) | `not built yet` |
 | Storage identity | Azure Blob with Entra and no secret: managed identity or federation with Ether as its own issuer; a key per node in the JWKS ([decisions.md](decisions.md#storage-identity-entra-with-no-secret-2026-12-21)) | Built in PR #58 ([issuer.rs](../crates/ether/src/issuer.rs), [ether-bucket entra.rs](../crates/ether-bucket/src/entra.rs)); tested against fakes, not on real Azure yet | `on track` |
-| Gateway and run tokens | No credential in the sandbox; a run token is the sandbox's only key ([v1-progress.md](v1-progress.md#run-it-locally)) | True, but `/gw/{token}/...` is on the same listener as the API and the web app, so it is reachable from the public address ([api.rs](../crates/ether/src/api.rs) `service`, [gateway.rs](../crates/ether/src/gateway.rs)) | `drift` (known gap; fix designed in PR #59) |
+| Gateway and run tokens | No credential in the sandbox; a run token is the sandbox's only key ([v1-progress.md](v1-progress.md#run-it-locally)); the token reaches only the model endpoints, within limits, with an audit record per call ([decisions.md](decisions.md#gateway-limits-2026-12-20)) | The gateway has its own loopback listener (`gateway_http`, PR #64; the main listener answers 404 for `/gw`). A path allowlist per backend kind, 2,000 calls and 32 MiB per request per run, a `gwcall` record per call, and a token bound to its container's address on Docker Engine on Linux; not bound on Docker Desktop or microsandbox ([gateway.rs](../crates/ether/src/gateway.rs)) | `on track` (binding on Docker Desktop and microsandbox waits for the per-sandbox channel in [roadmap.md](roadmap.md#after-v1)) |
 | Egress layer | Credentials stay outside the sandbox, behind the egress layer ([build spec](v1-build-spec.md#v1-scope)) | No egress filter: microsandbox runs with `--net public,host`, Docker with the default network ([harness.rs](../crates/ether/src/harness.rs)) | `drift` (PR #59 proposes "egress later"; not decided) |
 | Inference layer | Front shapes: OpenAI chat, Responses, Anthropic Messages, a model list with aliases; a step log per model request at the gateway (draft) ([decisions.md](decisions.md#inference)) | Pass-through of Anthropic messages and OpenAI chat; Copilot uses its own APIs; no model list with aliases, no step log at the gateway ([gateway.rs](../crates/ether/src/gateway.rs)) | `not built yet` |
 | Harness | Pi first, through the harness adapter ([build spec](v1-build-spec.md#decisions-owner-2026-12-19)) | Pi 1.5.2 in RPC mode ([harness.rs](../crates/ether/src/harness.rs)) | `on track` |

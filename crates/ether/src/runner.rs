@@ -456,6 +456,11 @@ pub struct Runner {
     pub pr_poll: Duration,
     /// The microsandbox home of the node (`msb_home` in the config).
     pub msb_home: Option<std::path::PathBuf>,
+    /// The limits of a run on the model gateway.
+    pub gateway_limits: crate::gateway::GatewayLimits,
+    /// Bind a Docker run's token to its container's address (only where the
+    /// gateway listens on the Docker bridge: Docker Engine on Linux).
+    pub bind_docker_source: bool,
 }
 
 impl Runner {
@@ -1325,7 +1330,35 @@ impl Job {
         route.recall = self.recall_person().await;
         let recall = route.recall.is_some();
         let quick = self.quick_rules().await;
-        gateway::open(&self.token, route);
+        // The calls of the run so far (a resumed run keeps its count): the
+        // seq of its last audit record.
+        let calls = app
+            .spaces
+            .query(
+                &self.space,
+                Query::List {
+                    kind: "gwcall".into(),
+                    parent: Some(self.run.id.clone()),
+                    after: None,
+                    limit: Some(1),
+                    desc: true,
+                },
+            )
+            .await
+            .ok()
+            .and_then(|v| v[0]["seq"].as_u64())
+            .unwrap_or(0);
+        gateway::open_run(
+            &self.token,
+            route,
+            self.r.gateway_limits,
+            gateway::RunAudit {
+                app: app.clone(),
+                space: self.space.clone(),
+                run: self.run.id.clone(),
+                calls,
+            },
+        );
         let spec = Spec {
             run: self.run.id.clone(),
             kind: self.r.sandbox,
@@ -1341,15 +1374,33 @@ impl Job {
             msb_home: self.r.msb_home.clone(),
         };
         let has_session = spec.session.is_some();
-        let mut pi = Pi::start(&spec)
-            .await
-            .map_err(|e| format!("the sandbox did not start: {e}"))?;
+        let mut pi = match Pi::start(&spec).await {
+            Ok(p) => p,
+            Err(e) => {
+                gateway::finish(&self.token).await;
+                return Err(format!("the sandbox did not start: {e}"));
+            }
+        };
+        // Docker on Linux: the token works only from the container. Pi calls
+        // the model only after the prompt, which `drive` sends next.
+        if self.r.bind_docker_source
+            && spec.kind == SandboxKind::Docker
+            && let Some(name) = pi.container()
+        {
+            match crate::harness::container_ip(name).await {
+                Some(ip) => gateway::bind_source(&self.token, ip),
+                None => eprintln!(
+                    "[{}] the container's address is not known: its run token is not bound to it",
+                    self.run.id
+                ),
+            }
+        }
         let res = self
             .drive(&mut pi, &ws, resumed && !fresh_from_prev, has_session, lost)
             .await;
         let session = pi.session();
         pi.stop().await;
-        gateway::close(&self.token);
+        gateway::finish(&self.token).await;
         let end = res?;
         if matches!(end, End::Fenced) {
             return Ok(End::Fenced);

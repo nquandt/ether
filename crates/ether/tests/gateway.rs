@@ -2,15 +2,24 @@
 //! app and the API, which a tunnel may serve) answers 404 for `/gw/...`,
 //! also with a valid run token; the gateway listener serves the run token
 //! and nothing else.
+//!
+//! A run token reaches only its backend's model endpoints, within the run's
+//! limits, and each call leaves an audit record without headers or bodies
+//! (against a fake upstream on loopback that records what reaches it).
 
-use ether::gateway::{self, Route};
-use ether::types::BackendKind;
+use std::sync::{Arc, Mutex};
+
+use axum::extract::State;
+use axum::http::{HeaderMap, Uri};
+use ether::gateway::{self, GatewayLimits, Route, RunAudit};
+use ether::types::{BackendKind, GatewayCall};
 use ether::{NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
 use serde_json::json;
 use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const T0: u64 = 1_800_000_000;
 
@@ -140,4 +149,181 @@ async fn the_gateway_is_only_on_its_own_listener() {
     let (s, _) = chat(&gw, token).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     node.stop().await;
+}
+
+// ---- A fake upstream that records each call that reaches it ----
+
+#[derive(Default)]
+struct Upstream {
+    /// The path and query, and the authorization header, of each call.
+    calls: Mutex<Vec<(String, String)>>,
+}
+
+async fn fake_upstream() -> (String, Arc<Upstream>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let up = Arc::new(Upstream::default());
+    let app = axum::Router::new()
+        .fallback(
+            |State(up): State<Arc<Upstream>>, uri: Uri, h: HeaderMap| async move {
+                let auth = h
+                    .get("authorization")
+                    .map(|v| v.to_str().unwrap().to_string())
+                    .unwrap_or_default();
+                up.calls.lock().unwrap().push((uri.to_string(), auth));
+                axum::Json(json!({"id": "up-1", "model": "fake", "choices": []}))
+            },
+        )
+        .with_state(up.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, up)
+}
+
+const SECRET: &str = "sk-test-owner-key";
+
+fn upstream_route(base: &str) -> Route {
+    Route {
+        kind: BackendKind::OpenaiCompatible,
+        upstream: base.into(),
+        secret: Some(SECRET.into()),
+        provider: None,
+        backend: "be-test".into(),
+        person: None,
+        recall: None,
+    }
+}
+
+/// A POST with the path exactly as given (an HTTP client would clean up
+/// `..` and `%2e`), and the status of the answer.
+async fn raw_post(addr: std::net::SocketAddr, path: &str, body: &str) -> u16 {
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nhost: {addr}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).await.unwrap();
+    let text = String::from_utf8_lossy(&out);
+    text.split(' ').nth(1).unwrap().parse().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_token_reaches_only_its_model_endpoints_within_its_limits() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let gw = node.gateway();
+    let (base, up) = fake_upstream().await;
+    let token = "gateway-allowlist-test-token";
+    let run = "run-gw-test";
+    gateway::open_run(
+        token,
+        upstream_route(&base),
+        GatewayLimits {
+            max_calls: 15,
+            max_request_bytes: 1024,
+        },
+        RunAudit {
+            app: node.app().clone(),
+            space: "default".into(),
+            run: run.into(),
+            calls: 0,
+        },
+    );
+    let body = r#"{"model":"m","messages":[{"role":"user","content":"body-marker-7f3a"}]}"#;
+    let p = |rest: &str| format!("/gw/{token}/{rest}");
+
+    // The model endpoint works, with the owner's key added on the node.
+    assert_eq!(raw_post(gw, &p("chat/completions"), body).await, 200);
+    // Other endpoints of the provider, encoded and dot paths, and queries
+    // that are not Pi's: 403, and nothing reaches the upstream.
+    for rest in [
+        "files",
+        "batches",
+        "fine_tuning/jobs",
+        "v1/messages",
+        "chat/completions/../../files",
+        "chat%2fcompletions",
+        "%2e%2e/files",
+        "chat/%2e%2e/files",
+        "chat//completions",
+        "chat/completions?beta=true",
+        "chat/completions?x=files",
+        "ether/../files",
+    ] {
+        assert_eq!(raw_post(gw, &p(rest), body).await, 403, "{rest}");
+    }
+    // A body over the limit: 413, declared or not.
+    let big = format!(r#"{{"model":"m","pad":"{}"}}"#, "x".repeat(2000));
+    assert_eq!(raw_post(gw, &p("chat/completions"), &big).await, 413);
+    let chunked = reqwest::Client::new()
+        .post(format!("http://{gw}{}", p("chat/completions")))
+        .body(reqwest::Body::wrap_stream(futures_stream(big.clone())))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(chunked.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    {
+        let calls = up.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].0, "/chat/completions");
+        assert_eq!(calls[0].1, format!("Bearer {SECRET}"));
+    }
+
+    // The run used its 15 calls (1 + 12 refused paths + 2 too big): the
+    // next one is refused with 429, with the reason, and not sent.
+    let r = reqwest::Client::new()
+        .post(format!("http://{gw}{}", p("chat/completions")))
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    let text = r.text().await.unwrap();
+    assert!(text.contains("limit of 15 model calls"), "{text}");
+    assert_eq!(up.calls.lock().unwrap().len(), 1);
+
+    // One audit record per admitted call, in order, with no secret, header
+    // or body.
+    gateway::finish(token).await;
+    let recs: Vec<GatewayCall> = node
+        .app()
+        .spaces
+        .list::<GatewayCall>("default", Some(run))
+        .await
+        .unwrap();
+    assert_eq!(recs.len(), 15, "{recs:?}");
+    assert_eq!(
+        recs.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        (1..=15).collect::<Vec<_>>()
+    );
+    assert_eq!(recs[0].path, "chat/completions");
+    assert_eq!(recs[0].status, 200);
+    assert_eq!(recs[0].request_bytes, body.len() as u64);
+    assert_eq!(recs[0].kind, BackendKind::OpenaiCompatible);
+    assert_eq!(recs[1].path, "files");
+    assert_eq!(recs[1].status, 403);
+    assert_eq!(recs[13].status, 413);
+    assert_eq!(recs[14].status, 413);
+    let raw = serde_json::to_string(&recs).unwrap();
+    for leak in [
+        SECRET,
+        token,
+        "\"model\"",
+        "body-marker-7f3a",
+        "authorization",
+    ] {
+        assert!(!raw.contains(leak), "{leak} in {raw}");
+    }
+    // The token is gone.
+    assert_eq!(raw_post(gw, &p("chat/completions"), body).await, 401);
+    node.stop().await;
+}
+
+/// A body in two chunks with no length, so only the read sees its size.
+fn futures_stream(
+    s: String,
+) -> impl futures_util::Stream<Item = Result<Vec<u8>, std::io::Error>> + Send + 'static {
+    let (a, b) = s.as_bytes().split_at(s.len() / 2);
+    futures_util::stream::iter([Ok(a.to_vec()), Ok(b.to_vec())])
 }

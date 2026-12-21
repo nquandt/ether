@@ -114,6 +114,16 @@ impl Node {
         let gateway_listeners = crate::gateway::bind(&cfg.gateway_addrs(bridge), bridge).await?;
         let gateway = gateway_listeners[0].local_addr()?;
         phases.mark("store and ports");
+        // A Docker run's token is bound to its container's address only
+        // where the gateway sees that address: the node listens on the
+        // bridge itself (Docker Engine on Linux). Docker Desktop sends every
+        // container's calls from one address of its own, and rootless Docker
+        // from its network helper, so there the tokens stay unbound.
+        let bind_docker_source = bridge.is_some_and(|b| {
+            gateway_listeners
+                .iter()
+                .any(|l| l.local_addr().is_ok_and(|a| a.ip() == b))
+        });
         let base_url = match &cfg.base_url {
             Some(u) => u.clone(),
             None => local_base_url(http),
@@ -205,7 +215,8 @@ impl Node {
         let gateway_tasks: Vec<JoinHandle<()>> = gateway_listeners
             .into_iter()
             .map(|listener| {
-                let router = crate::gateway::service(app.clone());
+                let router = crate::gateway::service(app.clone())
+                    .into_make_service_with_connect_info::<std::net::SocketAddr>();
                 let mut stopped = stopped.clone();
                 tokio::spawn(async move {
                     let res = axum::serve(listener, router)
@@ -358,6 +369,8 @@ impl Node {
                 scheduler: cfg.scheduler,
                 pr_poll: Duration::from_millis(cfg.pr_poll_ms),
                 msb_home: cfg.msb_home.clone(),
+                gateway_limits: cfg.gateway_limits,
+                bind_docker_source,
             });
             let (tx, rx) = watch::channel(false);
             (tx, runner.spawn(rx))

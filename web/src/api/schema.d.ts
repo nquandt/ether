@@ -912,6 +912,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/s/{space}/runs/{id}/gateway": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The audit records of a run's calls on the model gateway: path, size,
+         *     status and time of each, never a header or a body.
+         */
+        get: operations["run_gateway"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/s/{space}/threads/{id}": {
         parameters: {
             query?: never;
@@ -1454,6 +1474,51 @@ export interface components {
             /** Format: int64 */
             deletions: number;
             path: string;
+        };
+        /**
+         * @description The audit record of one call on the model gateway (see
+         *     [`crate::gateway`]). Never a header or a body: only what was called, how
+         *     big the request was, and how it ended.
+         */
+        GatewayCall: {
+            /** Format: int64 */
+            created: number;
+            id: string;
+            /** @description The backend kind of the run. */
+            kind: components["schemas"]["BackendKind"];
+            /**
+             * Format: int64
+             * @description From the call to the answer's headers (a stream goes on after it).
+             */
+            ms: number;
+            /**
+             * @description The path after the run token, for example `v1/messages`, as the
+             *     sandbox sent it (cut at 200 characters).
+             */
+            path: string;
+            /** Format: int64 */
+            request_bytes: number;
+            run: string;
+            /**
+             * Format: int64
+             * @description The number of the call in its run, from 1.
+             */
+            seq: number;
+            /**
+             * Format: int32
+             * @description The HTTP status of the answer: the upstream's, or the gateway's own
+             *     (403 a path that is not allowed, 413 too big, 429 over the limit).
+             */
+            status: number;
+        };
+        GatewayCalls: {
+            /** @description The last calls (at most 500), newest first. */
+            calls: components["schemas"]["GatewayCall"][];
+            /**
+             * Format: int64
+             * @description The calls of the run on the model gateway, over all its resumes.
+             */
+            count: number;
         };
         /** @enum {string} */
         GitAuth: "app" | "pat";
@@ -3967,6 +4032,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Diff"];
+                };
+            };
+        };
+    };
+    run_gateway: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayCalls"];
                 };
             };
         };
