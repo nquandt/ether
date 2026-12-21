@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useCallback, useMemo, useState, type CSSProperties } from 'react';
 import { Link, useParams } from '@tanstack/react-router';
 import type { InboxItem, Message, PrRef, Run, Step, ThreadView } from '../api/client';
 import { api, call } from '../api/client';
@@ -7,8 +7,12 @@ import { ago, clock, money, plural, since, useIsPhone } from '../lib/format';
 import { outbox, useQueued, type QueuedView } from '../lib/outbox';
 import { useReach } from '../lib/reach';
 import { spaceName, useCtx } from '../shell/me';
-import { Dot, ErrorLine, PlanList, Seg } from '../ui/bits';
+import { Dot, ErrorLine, PlanList, Seg, useEscape } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
+import { Markdown } from '../ui/Markdown';
+import { answeredQuestions } from '../lib/answers';
+import { readableError, safeLine } from '../lib/failure';
+import { hostName } from '../lib/host';
 import { ArrowUp, Back, Close, DetailsIc, External, FileIc, Retry, StopIc } from '../ui/icons';
 
 type Pane = 'diff' | 'details' | null;
@@ -16,9 +20,12 @@ type Pane = 'diff' | 'details' | null;
 export function ThreadPage() {
   const { space, id } = useParams({ from: '/threads/$space/$id' });
   const phone = useIsPhone();
+  const { me } = useCtx();
   const q = useThread(space, id);
   const [detail, setDetail] = useState<'compact' | 'detailed'>('compact');
   const [pane, setPane] = useState<Pane>(null);
+  const closePane = useCallback(() => setPane(null), []);
+  useEscape(pane != null, closePane);
 
   if (!q.data) {
     return (
@@ -52,8 +59,26 @@ export function ThreadPage() {
           </div>
         ) : (
           <div className="f-head">
-            <span className="crumb">{whereName(v)}</span>
-            <span className="crumb sep">/</span>
+            {/* The breadcrumb of the board: where, its threads, then the title.
+                One span, so a narrow header cuts it as a whole, not to bare slashes. */}
+            <span className="crumb">
+              {v.project ? (
+                <Link to="/projects/$id/$tab" params={{ id: v.project.id, tab: 'work' }} search={{}}>
+                  {v.project.name}
+                </Link>
+              ) : (
+                <Link to="/space">{spaceName(me.person.name)}</Link>
+              )}
+              <span className="sep">/</span>
+              {v.project ? (
+                <Link to="/projects/$id/$tab" params={{ id: v.project.id, tab: 'threads' }} search={{}}>
+                  Threads
+                </Link>
+              ) : (
+                <Link to="/space">Threads</Link>
+              )}
+              <span className="sep">/</span>
+            </span>
             <b title={v.thread.title}>{v.thread.title}</b>
             <span className="st" title={stateText(v)}>
               <StateDot v={v} />
@@ -86,8 +111,8 @@ export function ThreadPage() {
                 title="Changes"
               >
                 <FileIc />
-                <span className="hd-label">Changes ·</span>
-                <span>{files}</span>
+                <span className="hd-label">Changes</span>
+                <span className="muted">{files}</span>
               </button>
             )}
             {run && isLive(run) && <StopButton v={v} />}
@@ -111,10 +136,6 @@ function isLive(r: Run): boolean {
   return r.state === 'queued' || r.state === 'running' || r.state === 'needs_input' || r.state === 'paused';
 }
 
-function whereName(v: ThreadView): string {
-  return v.project?.name ?? 'Your space';
-}
-
 function stateText(v: ThreadView): string {
   const r = v.run;
   if (!r) return v.thread.state === 'idle' ? 'No run yet' : v.thread.state;
@@ -128,7 +149,7 @@ function stateText(v: ThreadView): string {
     case 'paused':
       return 'Paused';
     case 'failed':
-      return 'Failed';
+      return `Failed at step ${Math.max(r.step, 1)} · ${since(r.updated)}`;
     case 'stopped':
       return 'Stopped';
     case 'done':
@@ -182,6 +203,7 @@ function Conversation({
   // Messages after the run started come after its steps; earlier ones before.
   const before = run ? v.messages.filter((m) => m.created <= run.started) : v.messages;
   const after = run ? v.messages.filter((m) => m.created > run.started) : [];
+  const asked = answeredQuestions(v.steps, v.messages);
 
   return (
     <div className="convo" style={{ padding: '32px 24px 20px' }}>
@@ -199,7 +221,7 @@ function Conversation({
           ) : (
             <StepList steps={v.steps} />
           )}
-          {run.plan.length > 0 && <PlanList plan={run.plan} failed={run.state === 'failed'} />}
+          {run.plan.length > 0 && <PlanList plan={run.plan} runState={run.state} />}
           {run.changes && run.changes.files.length > 0 && (
             <button className="f-fold" style={{ background: 'none', cursor: 'pointer' }} onClick={openDiff}>
               <FileIc />
@@ -208,12 +230,19 @@ function Conversation({
               <span style={{ color: 'var(--danger)' }}>−{run.changes.deletions}</span>
             </button>
           )}
-          {after.map((m) => (
-            <MessageView key={m.id} m={m} mine={m.author_id === me.person.id} />
-          ))}
+          {after.map((m) =>
+            asked.has(m.id) ? (
+              <p key={m.id} className="sys-msg">
+                {run.worker} asked: {asked.get(m.id)} {m.author_id === me.person.id ? 'You' : m.author_name} answered
+                {m.from === 'phone' ? ' from the phone' : ''}: <span style={{ color: 'var(--foreground)' }}>{m.body}</span>
+              </p>
+            ) : (
+              <MessageView key={m.id} m={m} mine={m.author_id === me.person.id} />
+            ),
+          )}
           {run.pr && <PrCard v={v} pr={run.pr} run={run} />}
           {run.state === 'needs_input' && run.question && <QuestionBox v={v} run={run} />}
-          {run.state === 'failed' && <FailedBox v={v} run={run} />}
+          {run.state === 'failed' && <FailedBox v={v} run={run} showDetails={() => setDetail('detailed')} />}
           {run.state === 'stopped' && <p className="sys-msg">Stopped. The work so far is saved on the branch.</p>}
           {(run.state === 'running' || run.state === 'queued') && (
             <div className="live-line">
@@ -229,16 +258,43 @@ function Conversation({
 }
 
 function MessageView({ m, mine }: { m: Message; mine: boolean }) {
-  if (m.author === 'system') return <p className="sys-msg">{m.body}</p>;
+  if (m.author === 'system') return <SystemMessage body={m.body} />;
   if (mine) return <div className="me-msg">{m.body}</div>;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
       <span className="faint" style={{ fontSize: 13 }}>
         {m.author_name} · {clock(m.created)}
       </span>
-      <div className={m.author === 'agent' ? 'ag-msg' : 'me-msg'} style={m.author === 'person' ? { alignSelf: 'flex-start' } : undefined}>
-        {m.body}
-      </div>
+      {m.author === 'agent' ? (
+        <div className="ag-msg md-msg">
+          <Markdown text={m.body} />
+        </div>
+      ) : (
+        <div className="me-msg" style={{ alignSelf: 'flex-start' }}>
+          {m.body}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A note from Ether in the thread (CI failed, new review comments): the first
+ * paragraph as a line, the log after it folded, read as Markdown. */
+function SystemMessage({ body }: { body: string }) {
+  const at = body.indexOf('\n\n');
+  const head = at < 0 ? body : body.slice(0, at);
+  const rest = at < 0 ? '' : body.slice(at + 2).trim();
+  return (
+    <div className="sys-msg">
+      <p>{head}</p>
+      {rest && (
+        <details className="sys-more">
+          <summary>Show what Ether sent</summary>
+          <div className="md-msg">
+            <Markdown text={rest} />
+          </div>
+        </details>
+      )}
     </div>
   );
 }
@@ -273,6 +329,9 @@ const checkText: Record<PrRef['checks'], string> = {
   failed: 'Checks failed',
 };
 
+/** The fix runs Ether starts by itself on one PR (MAX_FIX_RUNS in runner.rs). */
+const MAX_FIX_RUNS = 3;
+
 function PrCard({ v, pr, run }: { v: ThreadView; pr: PrRef; run: Run }) {
   const fix = useAct((on: boolean) =>
     call(
@@ -291,19 +350,32 @@ function PrCard({ v, pr, run }: { v: ThreadView; pr: PrRef; run: Run }) {
           PR #{pr.number} · {pr.title}
         </span>
         <a className="f-btn" href={pr.url} target="_blank" rel="noreferrer">
-          Open on host
+          Open on {hostName(pr.url)}
           <External />
         </a>
       </div>
       <div className="bs" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <Dot tone={tone} />
-        {checkText[pr.checks]}
-        {pr.failed_checks.length > 0 && <span>· {pr.failed_checks.join(', ')}</span>}
-        <span>· {pr.state}</span>
-        <span className="mono">· {pr.branch}</span>
-        {pr.review_comments > 0 && <span>· {plural(pr.review_comments, 'review comment')}</span>}
-        {review && <span>· {review}</span>}
+        <span>
+          {[
+            checkText[pr.checks] + (pr.failed_checks.length > 0 ? `: ${pr.failed_checks.join(', ')}` : ''),
+            pr.state.charAt(0).toUpperCase() + pr.state.slice(1),
+            pr.review_comments > 0 ? plural(pr.review_comments, 'review comment') : null,
+            review,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </span>
+        <span className="mono" style={{ fontSize: 12 }}>
+          {pr.branch}
+        </span>
       </div>
+      {pr.auto_fix && pr.checks === 'failed' && (run.fix_runs ?? 0) >= MAX_FIX_RUNS && run.state === 'done' && (
+        <span className="bs">
+          {run.worker} tried {MAX_FIX_RUNS} fixes, and the checks still fail. Ether stopped fixing by itself: tell{' '}
+          {run.worker} what to change.
+        </span>
+      )}
       <label className="switch">
         <input type="checkbox" checked={pr.auto_fix} disabled={fix.blocked} onChange={(e) => fix.mutate(e.target.checked)} />
         Fix failed checks and review comments by itself
@@ -445,26 +517,35 @@ function QuestionBox({ v, run }: { v: ThreadView; run: Run }) {
   );
 }
 
-function FailedBox({ v, run }: { v: ThreadView; run: Run }) {
+/** The failure box of the ThreadFailed board: where the run stopped, why in
+ * words, what is safe, and the ways on. */
+function FailedBox({ v, run, showDetails }: { v: ThreadView; run: Run; showDetails: () => void }) {
   const item = useRunItem(run, 'failed');
   const retry = useAct(() => answerRun(v, item, 'Retry'));
-  const saved = v.steps.length;
+  const step = Math.max(run.step, 1);
   return (
     <div className="box danger">
       <div className="bt">
         <Dot tone="danger" />
-        {run.worker} stopped
+        The run stopped at step {step}
       </div>
-      <div className="bb">{run.error || 'The run failed.'}</div>
-      <span className="bs">
-        Saved: {plural(saved, 'step')}
-        {run.branch ? `, and the work so far on ${run.branch}` : ''}. Nothing was lost.
-      </span>
+      <div className="bb">
+        {readableError(run.error || 'The run failed.')}
+        {(run.retries ?? 0) > 0 ? ' Ether tried once more, and it failed in the same way.' : ''}
+      </div>
+      <span className="bs">{safeLine(step, run.branch, run.pr?.number)}</span>
       <div className="acts">
         <button className="f-btn pri" disabled={retry.blocked} onClick={() => retry.mutate(undefined)}>
           <Retry />
           Retry from the last step
         </button>
+        <button className="f-btn" onClick={showDetails}>
+          Details
+        </button>
+        <span className="grow" />
+        <span className="faint" style={{ fontSize: 13 }}>
+          Or tell {run.worker} what to change
+        </span>
       </div>
       <ErrorLine error={retry.error} />
     </div>
@@ -480,6 +561,8 @@ function ThreadComposer({ v }: { v: ThreadView }) {
       ? 'Reply'
       : run && isLive(run)
         ? `Steer ${run.worker}`
+        : run?.state === 'failed'
+          ? `Tell ${run.worker} what to change, then it retries`
         : run?.pr
           ? `Tell ${run.worker} what to change`
           : 'Write a message';

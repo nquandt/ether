@@ -2,6 +2,7 @@ import { cloneElement, isValidElement, useEffect, useId, useRef, useState, type 
 import { errorText } from '../api/client';
 import type { PlanItem } from './types';
 import { Check } from './icons';
+import { planMarks } from '../lib/plan';
 
 export type Tone = 'warn' | 'danger' | 'info' | 'ok' | 'violet' | 'faint';
 
@@ -135,21 +136,21 @@ export function useConfirm<K extends string = string>() {
 }
 
 /** The plan checklist of a run. */
-export function PlanList({ plan, failed }: { plan: PlanItem[]; failed?: boolean }) {
-  const doing = plan.findIndex((p) => p.state === 'doing');
+export function PlanList({ plan, runState }: { plan: PlanItem[]; runState: string }) {
+  const marks = planMarks(plan, runState);
   return (
     <div className="plan">
       {plan.map((p, i) => {
-        const stuck = failed && i === doing;
+        const m = marks[i];
         return (
-          <div key={i} className={`pl ${p.state}`}>
-            {p.state === 'done' ? (
+          <div key={i} className={`pl ${m === 'stuck' ? 'doing' : m}`}>
+            {m === 'done' ? (
               <span className="pm ok">
                 <Check />
               </span>
-            ) : stuck ? (
+            ) : m === 'stuck' ? (
               <span className="pm bad">!</span>
-            ) : p.state === 'doing' ? (
+            ) : m === 'doing' ? (
               <span className="pm">
                 <span className="f-live" />
               </span>
@@ -212,4 +213,16 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
       {children && <div className="ed">{children}</div>}
     </div>
   );
+}
+
+/** Calls `fn` on Escape while `on`: closes a side pane or a peek. */
+export function useEscape(on: boolean, fn: () => void) {
+  useEffect(() => {
+    if (!on) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) fn();
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [on, fn]);
 }

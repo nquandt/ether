@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest';
+import { needsYou, workGroups, workLine } from './work';
+
+const th = (state: string) => ({ state, worker: 'Rook' });
+const pr = (checks: string, review: string | null = null) => ({ number: 7, checks, review });
+
+describe('workLine', () => {
+  it('says what goes on with the item now', () => {
+    expect(workLine({ state: 'doing' }, th('needs_you'))).toBe('Rook asks you');
+    expect(workLine({ state: 'doing' }, th('failed'))).toBe('Rook stopped');
+    expect(workLine({ state: 'review', pr: pr('pending') }, th('running'))).toBe('Rook is working · PR #7');
+    expect(workLine({ state: 'review', pr: pr('failed') }, th('done'))).toBe('CI failed · PR #7');
+    expect(workLine({ state: 'review', pr: pr('passed', 'approved') }, th('done'))).toBe('Approved · PR #7');
+    expect(workLine({ state: 'review', pr: pr('passed') }, undefined)).toBe('CI passed · PR #7');
+    expect(workLine({ state: 'todo' }, undefined)).toBe('');
+  });
+});
+
+describe('workGroups', () => {
+  it('puts what needs you first, then review, progress, todo and done', () => {
+    const items = [
+      { id: 'a', state: 'todo' },
+      { id: 'b', state: 'review', pr: pr('failed') },
+      { id: 'c', state: 'review', pr: pr('passed') },
+      { id: 'd', state: 'doing' },
+      { id: 'e', state: 'done', pr: pr('failed') },
+    ];
+    const g = workGroups(items, (i) => (i.id === 'd' ? th('needs_you') : undefined));
+    expect(g.map((x) => [x.key, x.items.map((i) => i.id)])).toEqual([
+      ['needs', ['b', 'd']],
+      ['review', ['c']],
+      ['doing', []],
+      ['todo', ['a']],
+      ['done', ['e']],
+    ]);
+  });
+  it('a done item never needs you', () => {
+    expect(needsYou({ state: 'done', pr: pr('failed') }, th('failed'))).toBe(false);
+  });
+});

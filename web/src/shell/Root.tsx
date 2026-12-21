@@ -3,7 +3,7 @@ import { Outlet, useLocation, useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '../api/client';
 import { keys, useMe } from '../api/hooks';
-import { useIsPhone } from '../lib/format';
+import { useIsPhone, useTheme } from '../lib/format';
 import { outbox } from '../lib/outbox';
 import { useReach } from '../lib/reach';
 import { Prompts } from '../pwa/Prompts';
@@ -31,6 +31,7 @@ function Gate() {
   const reach = useReach();
   const offline = reach !== 'live';
   const phone = useIsPhone();
+  const theme = useTheme();
   const [menu, setMenu] = useState(false);
   const signedIn = !!me.data && !(me.error instanceof ApiError && me.error.status === 401);
   useEvents(signedIn);
@@ -50,7 +51,7 @@ function Gate() {
   if (!me.data) {
     if (reach === 'reauth') return <div className="o f-desk t-dark" />;
     if (offline) return <Paused bare />;
-    return <div className="o f-desk t-dark" />;
+    return <div className={`o f-desk ${theme}`} />;
   }
   if (me.data.deployment.mode == null) return <Who me={me.data} />;
 

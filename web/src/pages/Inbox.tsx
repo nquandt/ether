@@ -129,7 +129,7 @@ export function InboxPage() {
                 Inbox
               </button>
             </div>
-            <ItemView i={current} where={where(current)} onDone={() => setSel(null)} />
+            <ItemView key={current.id} i={current} where={where(current)} onDone={() => setSel(null)} />
           </div>
         )}
       </>
@@ -148,7 +148,7 @@ export function InboxPage() {
       </div>
       <div className="f-col">
         {current ? (
-          <ItemView i={current} where={where(current)} onDone={() => setSel(null)} />
+          <ItemView key={current.id} i={current} where={where(current)} onDone={() => setSel(null)} />
         ) : (
           <div className="f-head" />
         )}
@@ -170,78 +170,144 @@ function tomorrow(): number {
   return d.getTime();
 }
 
+/** What the item is and where, for the header: "Question · Billing". */
+function headText(i: InboxItem, where: string): string {
+  return `${kindName[i.kind]} · ${where}`;
+}
+
+/**
+ * One inbox item, as on the Inbox board: a header with Snooze, Open the
+ * thread and Dismiss; then when and from which thread, the item in large
+ * type, its body, the choices, and an answer box for a question.
+ */
 function ItemView({ i, where, onDone }: { i: InboxItem; where: string; onDone: () => void }) {
   const phone = useIsPhone();
   const act = useAnswer(i);
   const [text, setText] = useState('');
+  const [snoozing, setSnoozing] = useState(false);
   const done = i.resolved != null;
+  const snoozed = !done && (i.snoozed_until ?? 0) > Date.now();
   const send = (body: { answer?: string; snooze_until?: number }) => act.mutate(body, { onSuccess: onDone });
 
+  const actions = !done && !snoozed && (
+    <>
+      {snoozing ? (
+        <>
+          <button className="f-btn" disabled={act.blocked} onClick={() => send({ snooze_until: Date.now() + 3_600_000 })}>
+            In an hour
+          </button>
+          <button className="f-btn" disabled={act.blocked} onClick={() => send({ snooze_until: tomorrow() })}>
+            Tomorrow
+          </button>
+          <button className="f-ib" onClick={() => setSnoozing(false)} aria-label="Do not snooze">
+            <Close />
+          </button>
+        </>
+      ) : (
+        <button className="f-btn" onClick={() => setSnoozing(true)}>
+          <Alarm />
+          Snooze
+        </button>
+      )}
+    </>
+  );
+  const open = (
+    <>
+      {i.thread && (
+        <Link className="f-btn" to="/threads/$space/$id" params={{ space: i.space, id: i.thread }}>
+          Open the thread
+        </Link>
+      )}
+      {i.agent && !i.thread && (
+        <Link className="f-btn" to="/agents/$id" params={{ id: i.agent }}>
+          Open the agent
+        </Link>
+      )}
+      {!done && (
+        <button className="f-ib" disabled={act.blocked} onClick={() => send({})} aria-label="Dismiss" title="Dismiss">
+          <Close />
+        </button>
+      )}
+    </>
+  );
+
   return (
-    <div className="scroll" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-      <div className="page" style={{ padding: phone ? '8px 16px 24px' : '32px 32px 24px', gap: 14 }}>
-        <span className="faint" style={{ fontSize: 13, display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Dot tone={done ? 'faint' : tone[i.kind]} />
-          {kindName[i.kind]} · {where} · {ago(i.created)}
-        </span>
-        <h2 style={{ fontSize: 20, lineHeight: '28px', fontWeight: 600, whiteSpace: 'pre-wrap' }}>{i.title}</h2>
-        {i.body && (
-          <p className="muted" style={{ fontSize: 15, lineHeight: '23px', whiteSpace: 'pre-wrap' }}>
-            {i.body}
+    <>
+      {!phone && (
+        <div className="f-head">
+          <span className="st">
+            <Dot tone={done ? 'faint' : tone[i.kind]} />
+            <span className="tx">{headText(i, where)}</span>
+          </span>
+          <span className="grow" />
+          {actions}
+          {open}
+        </div>
+      )}
+      <div className="scroll">
+        <div className="ib-item" style={phone ? { padding: '8px 16px 24px' } : undefined}>
+          <p className="ib-when">
+            {phone ? `${headText(i, where)} · ` : ''}
+            {ago(i.created) === 'now' ? 'Just now' : `${ago(i.created)} ago`}
           </p>
-        )}
-        {done ? (
-          <p className="muted">{i.answer ? `Answered: ${i.answer}` : 'Dismissed.'}</p>
-        ) : (
-          <>
-            {i.options.length > 0 && (
-              <div className="acts">
-                {i.options.map((o, n) => (
-                  <button key={o} className={'f-btn' + (n === 0 ? ' pri' : '')} disabled={act.blocked} onClick={() => send({ answer: o })}>
-                    {o}
-                  </button>
-                ))}
-              </div>
-            )}
-            {i.kind === 'question' && (
-              <div className="f-composer" style={{ minHeight: 0 }}>
-                <TextBox
-                  value={text}
-                  onChange={setText}
-                  onSend={() => send({ answer: text.trim() })}
-                  placeholder="Or write an answer"
-                />
-              </div>
-            )}
+          <h2 className="ib-title">{i.title}</h2>
+          {i.body && <p className="ib-body">{i.body}</p>}
+          {snoozed && (
             <div className="acts">
-              <button className="f-btn" disabled={act.blocked} onClick={() => send({ snooze_until: Date.now() + 3_600_000 })}>
-                <Alarm />
-                In an hour
-              </button>
-              <button className="f-btn" disabled={act.blocked} onClick={() => send({ snooze_until: tomorrow() })}>
-                <Alarm />
-                Tomorrow
-              </button>
-              <button className="f-btn" disabled={act.blocked} onClick={() => send({})}>
-                <Close />
-                Dismiss
+              <span className="muted">
+                Snoozed until{' '}
+                {new Date(i.snoozed_until ?? 0).toLocaleString(undefined, {
+                  weekday: 'short',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+                .
+              </span>
+              <button className="f-btn" disabled={act.blocked} onClick={() => act.mutate({ snooze_until: 0 })}>
+                Bring it back now
               </button>
             </div>
-          </>
-        )}
-        {i.thread && (
-          <Link to="/threads/$space/$id" params={{ space: i.space, id: i.thread }} style={{ fontSize: 14 }}>
-            Open the thread
-          </Link>
-        )}
-        {i.agent && (
-          <Link to="/agents/$id" params={{ id: i.agent }} style={{ fontSize: 14 }}>
-            Open the agent
-          </Link>
-        )}
-        <ErrorLine error={act.error} />
+          )}
+          {done ? (
+            <p className="muted">{i.answer ? `Answered: ${i.answer}` : 'Dismissed.'}</p>
+          ) : (
+            <>
+              {i.options.length > 0 && (
+                <div className="acts" style={{ gap: 10, paddingTop: 6 }}>
+                  {i.options.map((o, n) => (
+                    <button
+                      key={o}
+                      className={'f-btn lg' + (n === 0 ? ' pri' : '')}
+                      disabled={act.blocked}
+                      onClick={() => send({ answer: o })}
+                    >
+                      {o}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {i.kind === 'question' && (
+                <div className="f-composer" style={{ minHeight: 0 }}>
+                  <TextBox
+                    value={text}
+                    onChange={setText}
+                    onSend={() => send({ answer: text.trim() })}
+                    placeholder="Or write an answer"
+                  />
+                </div>
+              )}
+            </>
+          )}
+          {phone && (
+            <div className="acts">
+              {actions}
+              {open}
+            </div>
+          )}
+          <ErrorLine error={act.error} />
+        </div>
       </div>
-    </div>
+    </>
   );
 }
 

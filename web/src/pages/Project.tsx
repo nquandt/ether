@@ -13,9 +13,11 @@ import {
   useWork,
 } from '../api/hooks';
 import { ago, initials, useIsPhone } from '../lib/format';
+import { threadStateText, workGroups, workLine } from '../lib/work';
+import { everyText, lateText, missedText, nextText } from '../lib/schedule';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
-import { Dot, Empty, ErrorLine, Field, Seg } from '../ui/bits';
+import { Dot, Empty, ErrorLine, Field, Seg, useEscape } from '../ui/bits';
 import { StartComposer } from '../ui/Composer';
 import { ProjectForm } from '../ui/forms';
 import { Close, External, Plus } from '../ui/icons';
@@ -97,13 +99,13 @@ export function ProjectPage() {
   return (
     <div className="f-col">
       <div className="f-head">
-        <b>{p.name}</b>
-        <span className="st mono" style={{ fontSize: 12 }}>
+        <b title={p.name}>{p.name}</b>
+        <span className="st mono hd-opt" style={{ fontSize: 12 }}>
           {p.repo}
         </span>
         {tabs}
         <span className="grow" />
-        <span className="st">acts as {actsAsName(p, agents.data, people.data)}</span>
+        <span className="st hd-opt">acts as {actsAsName(p, agents.data, people.data)}</span>
       </div>
       <div style={{ flex: 1, minHeight: 0, display: 'flex', position: 'relative' }}>{body}</div>
     </div>
@@ -158,12 +160,7 @@ function WorkBoard({ p }: { p: Project }) {
           {t?.state === 'failed' && <Dot tone="danger" />}
         </span>
         <span className="tt">{i.title}</span>
-        {(t || i.pr) && (
-          <span className="mt">
-            {t ? t.worker : ''}
-            {i.pr ? ` · PR #${i.pr.number}` : ''}
-          </span>
-        )}
+        {(t || i.pr) && <span className="mt">{workLine(i, t) || t?.worker}</span>}
       </button>
     );
   };
@@ -205,24 +202,36 @@ function WorkBoard({ p }: { p: Project }) {
             </div>
           ) : (
             <div style={{ padding: '4px 0' }}>
-              {cols.map((c) => {
-                const here = items.filter((i) => i.state === c.state);
-                if (here.length === 0) return null;
+              {workGroups(items, (i) => threadOf(i, threads.data)).map((g) => {
+                if (g.items.length === 0) return null;
                 return (
-                  <div key={c.state}>
-                    <p className="f-h" style={{ padding: '14px 24px 4px' }}>
-                      {c.label}
+                  <div key={g.key}>
+                    <p className="f-h" style={{ padding: '14px 24px 4px', display: 'flex', gap: 8 }}>
+                      {g.label}
+                      <span style={{ fontWeight: 500 }}>{g.items.length}</span>
                     </p>
-                    {here.map((i) => (
-                      <button key={i.id} className="list-row" onClick={() => setSearch({ item: i.id })}>
-                        <span className="id">{i.key}</span>
-                        <span className="t" style={{ maxWidth: '50%' }}>
-                          {i.title}
-                        </span>
-                        <span className="d">{threadOf(i, threads.data)?.worker ?? ''}</span>
-                        <span className="w">{ago(i.updated)}</span>
-                      </button>
-                    ))}
+                    {g.items.map((i) => {
+                      const t = threadOf(i, threads.data);
+                      return (
+                        <button
+                          key={i.id}
+                          className={'list-row' + (sel?.id === i.id ? ' on' : '')}
+                          onClick={() => setSearch({ item: i.id })}
+                        >
+                          {g.key === 'needs' && (
+                            <span style={{ position: 'absolute', left: 4, display: 'flex' }}>
+                              <Dot tone={t?.state === 'needs_you' ? 'warn' : 'danger'} />
+                            </span>
+                          )}
+                          <span className="id">{i.key}</span>
+                          <span className="t" style={{ maxWidth: '50%' }}>
+                            {i.title}
+                          </span>
+                          <span className="d">{workLine(i, t)}</span>
+                          <span className="w">{ago(i.updated)}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 );
               })}
@@ -283,6 +292,7 @@ function NewItem({ p, close }: { p: Project; close: () => void }) {
 
 function Peek({ i, t, close }: { i: WorkItem; t: Thread | undefined; close: () => void }) {
   const navigate = useNavigate();
+  useEscape(true, close);
   const start = useAct(() => call(api.POST('/work/{id}/start', { params: { path: { id: i.id } } })));
   const patch = useAct((state: ItemState) => call(api.PATCH('/work/{id}', { params: { path: { id: i.id } }, body: { state } })));
   return (
@@ -318,7 +328,7 @@ function Peek({ i, t, close }: { i: WorkItem; t: Thread | undefined; close: () =
               <span>Thread</span>
               <span>
                 <Link to="/threads/$space/$id" params={{ space: t.space, id: t.id }}>
-                  {t.worker} · {t.state}
+                  {t.worker} · {threadStateText(t.state)}
                 </Link>
               </span>
             </>
@@ -474,26 +484,6 @@ function ProjectSettings({ p }: { p: Project }) {
   );
 }
 
-function missedText(m: MissedRun): string {
-  switch (m.kind) {
-    case 'run_once':
-      return 'missed: run once';
-    case 'skip':
-      return 'missed: skip';
-    case 'run_if_late':
-      return `missed: run if late by less than ${Math.round(m.within_ms / 60_000)} min`;
-    case 'run_each':
-      return `missed: run each, up to ${m.cap}`;
-  }
-}
-
-function everyText(ms: number): string {
-  const min = Math.round(ms / 60_000);
-  if (min % 1440 === 0) return `every ${min / 1440} d`;
-  if (min % 60 === 0) return `every ${min / 60} h`;
-  return `every ${min} min`;
-}
-
 /** Schedules: a new thread with a task at a fixed interval. */
 function ScheduleList({ p }: { p: Project }) {
   const list = useSchedules(p.id);
@@ -540,7 +530,7 @@ function ScheduleList({ p }: { p: Project }) {
           <div key={s.id} className="list-row" style={{ margin: 0, width: '100%' }}>
             <span className="t">{s.name}</span>
             <span className="d">
-              {everyText(s.every_ms)} · next {new Date(s.next).toLocaleString()} · {missedText(s.missed)}
+              {everyText(s.every_ms)} · next {nextText(s.next)} · {missedText(s.missed)}
             </span>
             <button type="button" className="f-ib" aria-label="Remove" onClick={() => remove.mutate(s.id)}>
               <Close />
@@ -630,9 +620,7 @@ function TriggerList({ p }: { p: Project }) {
             <span className="t">{t.name}</span>
             <span className="d">
               {t.on === 'issue' ? issue : 'New pull request'} ·{' '}
-              {t.late.kind === 'deliver_late'
-                ? 'late: deliver'
-                : `late: drop if older than ${Math.round(t.late.ms / 3_600_000)} h`}
+              {lateText(t.late)}
             </span>
             <button type="button" className="f-ib" aria-label="Remove" onClick={() => remove.mutate(t.id)}>
               <Close />

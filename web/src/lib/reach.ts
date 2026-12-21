@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { MutationCache, QueryCache } from '@tanstack/react-query';
-import { isOffline } from '../api/client';
+import { ApiError, isOffline } from '../api/client';
 import { AccessError } from '../pwa/access';
 
 /**
@@ -118,16 +118,33 @@ export function useReach(): Reach {
   return useSyncExternalStore(reach.subscribe, () => reach.get());
 }
 
-/** The query and mutation caches that tell `store` whether a node answers. */
-export function reachCaches(store: ReachStore): { queryCache: QueryCache; mutationCache: MutationCache } {
+/**
+ * Whether a failed call says this browser is signed out (another device
+ * signed it out, or its session ended). The `me` call itself does not count:
+ * the app reads its answer to show the sign-in page.
+ */
+export function signedOutBy(e: unknown, key?: readonly unknown[]): boolean {
+  return e instanceof ApiError && e.status === 401 && key?.[0] !== 'me';
+}
+
+/**
+ * The query and mutation caches that tell `store` whether a node answers.
+ * `signedOut` runs when a call other than `me` is refused as signed out: the
+ * app then asks `me` again and shows the sign-in page.
+ */
+export function reachCaches(
+  store: ReachStore,
+  signedOut: () => void = () => {},
+): { queryCache: QueryCache; mutationCache: MutationCache } {
   const answered = () => store.send({ type: 'answer' });
-  const failed = (e: unknown) => {
+  const failed = (e: unknown, key?: readonly unknown[]) => {
     const ev = eventOfError(e);
     if (ev) store.send(ev);
+    if (signedOutBy(e, key)) signedOut();
   };
   return {
-    queryCache: new QueryCache({ onSuccess: answered, onError: failed }),
-    mutationCache: new MutationCache({ onSuccess: answered, onError: failed }),
+    queryCache: new QueryCache({ onSuccess: answered, onError: (e, q) => failed(e, q.queryKey) }),
+    mutationCache: new MutationCache({ onSuccess: answered, onError: (e) => failed(e, []) }),
   };
 }
 

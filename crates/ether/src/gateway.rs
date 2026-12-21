@@ -250,9 +250,19 @@ pub async fn handle(
 
 /// A model with fixed answers, in the OpenAI chat shape. It writes one file,
 /// asks a question when the task says "ask me", and then ends. It makes the
-/// whole loop work with no model account.
+/// whole loop work with no model account. For tries of the web client: when
+/// the task says "markdown", the answer shows the Markdown that models write;
+/// when it says "fail me", the first two calls with that task fail (the run
+/// fails after its one retry), and a Retry then works.
 fn echo(body: &[u8]) -> Response {
     let req: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    if let Some(e) = echo_failure(&req) {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": e, "type": "invalid_request_error"}})),
+        )
+            .into_response();
+    }
     let msgs = req["messages"].as_array().cloned().unwrap_or_default();
     let last = msgs.last().cloned().unwrap_or(Value::Null);
     let task = msgs
@@ -304,6 +314,8 @@ fn echo(body: &[u8]) -> Response {
             )),
             String::new(),
         )
+    } else if task.to_lowercase().contains("markdown") {
+        (None, echo_markdown(&first_line))
     } else {
         (None, format!("I wrote `ether-notes.md` for: {first_line}"))
     };
@@ -343,6 +355,47 @@ fn echo(body: &[u8]) -> Response {
     (StatusCode::OK, [("content-type", "text/event-stream")], sse).into_response()
 }
 
+/// The tasks that said "fail me", with the calls that failed for each.
+static ECHO_FAILS: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(Default::default);
+
+/// The error of an Echo call that must fail: the first two calls whose task
+/// says "fail me".
+fn echo_failure(req: &Value) -> Option<String> {
+    let task = req["messages"]
+        .as_array()?
+        .iter()
+        .find(|m| m["role"] == "user")
+        .map(|m| text_of(&m["content"]))?;
+    if !task.to_lowercase().contains("fail me") {
+        return None;
+    }
+    let mut fails = ECHO_FAILS.lock().expect("lock");
+    let n = fails.entry(task).or_default();
+    if *n >= 2 {
+        return None;
+    }
+    *n += 1;
+    Some("The try-out model failed on purpose: the task says \"fail me\".".into())
+}
+
+/// The answer to a task that says "markdown": the parts that models write.
+fn echo_markdown(first_line: &str) -> String {
+    format!(
+        "## Plan for: {first_line}\n\n\
+         Steps, with **bold**, *italic* and `code`:\n\n\
+         - [x] Read the payouts worker\n\
+         - [x] Add a retry queue with back-off\n\
+         - [ ] Update the tests\n\
+         - [ ] Open a PR\n\n\
+         1. First\n\
+         2. Second\n   - a nested point\n\n\
+         ```ts\nexport const retries = 3;\nexport function backoff(n: number) {{\n  return 2 ** n * 1000;\n}}\n```\n\n\
+         | File | Change |\n| :--- | ---: |\n| `src/worker.ts` | +12 |\n| `src/queue.ts` | +40 |\n\n\
+         > Note: the old route stays as a redirect.\n\n\
+         See https://example.com/docs for more."
+    )
+}
+
 fn text_of(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -352,5 +405,31 @@ fn text_of(v: &Value) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(task: &str) -> Value {
+        json!({"messages": [{"role": "user", "content": task}]})
+    }
+
+    #[test]
+    fn echo_fails_the_first_two_calls_of_a_fail_me_task_then_works() {
+        let req = call("Please fail me, test 1");
+        assert!(echo_failure(&req).is_some());
+        assert!(echo_failure(&req).is_some());
+        assert!(echo_failure(&req).is_none());
+        assert!(echo_failure(&call("A normal task")).is_none());
+    }
+
+    #[test]
+    fn echo_answers_markdown_with_a_task_list_code_and_a_table() {
+        let md = echo_markdown("Show markdown");
+        assert!(md.contains("- [x] Read the payouts worker"));
+        assert!(md.contains("```ts\nexport const retries = 3;"));
+        assert!(md.contains("| File | Change |\n| :--- | ---: |"));
     }
 }

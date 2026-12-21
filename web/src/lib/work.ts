@@ -1,0 +1,53 @@
+/** How the Work list reads, as on the Project board. */
+
+type Pr = { number: number; checks: string; review?: string | null };
+type Item = { state: string; pr?: Pr | null };
+type Th = { state: string; worker: string };
+
+/** An item needs the person when its thread asks or stopped, or its PR failed CI. */
+export function needsYou(i: Item, t: Th | undefined): boolean {
+  if (i.state === 'done') return false;
+  return t?.state === 'needs_you' || t?.state === 'failed' || i.pr?.checks === 'failed';
+}
+
+/** The groups of the list, in the board's order; an item is in one group. */
+export function workGroups<I extends Item>(items: I[], threadOf: (i: I) => Th | undefined) {
+  const needs = items.filter((i) => needsYou(i, threadOf(i)));
+  const rest = items.filter((i) => !needs.includes(i));
+  return [
+    { key: 'needs', label: 'Needs you', items: needs },
+    { key: 'review', label: 'In review', items: rest.filter((i) => i.state === 'review') },
+    { key: 'doing', label: 'In progress', items: rest.filter((i) => i.state === 'doing') },
+    { key: 'todo', label: 'Todo', items: rest.filter((i) => i.state === 'todo') },
+    { key: 'done', label: 'Done', items: rest.filter((i) => i.state === 'done') },
+  ];
+}
+
+/** The short line after the title: what is going on with the item now. */
+export function workLine(i: Item, t: Th | undefined): string {
+  const pr = i.pr ? ` · PR #${i.pr.number}` : '';
+  if (t?.state === 'needs_you') return `${t.worker} asks you`;
+  if (t?.state === 'failed') return `${t.worker} stopped`;
+  if (t?.state === 'running') return `${t.worker} is working${pr}`;
+  if (i.pr) {
+    if (i.pr.checks === 'failed') return `CI failed${pr}`;
+    if (i.pr.review === 'approved') return `Approved${pr}`;
+    if (i.pr.review === 'changes_requested') return `Changes requested${pr}`;
+    if (i.pr.checks === 'pending') return `Checks running${pr}`;
+    if (i.pr.checks === 'passed') return `CI passed${pr}`;
+    return `PR #${i.pr.number}`;
+  }
+  return '';
+}
+
+/** A thread state in words, for the peek. */
+export function threadStateText(state: string): string {
+  switch (state) {
+    case 'needs_you':
+      return 'needs you';
+    case 'running':
+      return 'working';
+    default:
+      return state;
+  }
+}

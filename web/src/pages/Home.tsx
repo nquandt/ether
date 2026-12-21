@@ -1,17 +1,20 @@
 import { useState, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { api, call } from '../api/client';
-import { isActive, needsYou, useAct, useAgents, useBackends, useInbox, useProjects, useSetup, useStorage, useThreads } from '../api/hooks';
+import { isActive, needsYou, useAct, useAgents, useBackends, useGit, useInbox, useProjects, useSetup, useStorage, useThreads } from '../api/hooks';
 import { plural, useIsPhone } from '../lib/format';
 import { showNudge } from '../lib/storage';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
-import { Dot, ErrorLine } from '../ui/bits';
+import { ErrorLine } from '../ui/bits';
 import { StartComposer } from '../ui/Composer';
 import { AgentForm, CopilotSignInButton, GitForm, kindName, ModelForm, ProjectForm } from '../ui/forms';
 import { Check, ChevRight, InboxIc } from '../ui/icons';
 import { ThreadRow } from '../ui/rows';
 import { PausedView } from './Paused';
+
+/** How many done threads Threads home lists before "All threads". */
+const RECENT = 12;
 
 /** Threads home: the start composer, then what needs you and what runs. */
 export function Home() {
@@ -24,7 +27,9 @@ export function Home() {
   const waiting = needsYou(inbox.data).length;
   const list = threads.data ?? [];
   const running = list.filter(isActive);
-  const recent = list.filter((t) => !isActive(t)).slice(0, 12);
+  const [all, setAll] = useState(false);
+  const done = list.filter((t) => !isActive(t));
+  const recent = all ? done : done.slice(0, RECENT);
   const checklist = me.person.owner && setup.data && !setup.data.checklist_done;
 
   if (offline && !threads.data) return <PausedView />;
@@ -56,6 +61,11 @@ export function Home() {
           {recent.map((t) => (
             <ThreadRow key={t.id} t={t} projects={projects.data} phone={phone} />
           ))}
+          {done.length > RECENT && (
+            <button type="button" className="f-more" onClick={() => setAll(!all)}>
+              {all ? 'Fewer threads' : 'All threads'}
+            </button>
+          )}
         </>
       )}
     </>
@@ -69,10 +79,15 @@ export function Home() {
           <h1 className="c-title" style={{ padding: '4px 0 12px' }}>
             Threads
           </h1>
-          {checklist && setup.data && <Checklist done={setup.data} />}
-          <StartComposer placeholder="What should we work on?" />
-          <div style={{ height: 12 }} />
-          {lists}
+          {checklist && setup.data ? (
+            <Checklist done={setup.data} />
+          ) : (
+            <>
+              <StartComposer placeholder="What should we work on?" />
+              <div style={{ height: 12 }} />
+              <div className="c-flush">{lists}</div>
+            </>
+          )}
         </div>
       </>
     );
@@ -81,12 +96,18 @@ export function Home() {
   return (
     <div className="f-col scroll" style={{ alignItems: 'center' }}>
       <div className="page" style={{ padding: '56px 24px 40px', gap: 16 }}>
-        {checklist && setup.data && <Checklist done={setup.data} />}
-        <h1 style={{ fontSize: 26, lineHeight: '32px', fontWeight: 700, letterSpacing: '-0.02em', textAlign: 'center' }}>
-          What should we work on?
-        </h1>
-        <StartComposer />
-        <div style={{ paddingTop: 8 }}>{lists}</div>
+        {/* Row 9: the setup list stays here alone until it is done or hidden. */}
+        {checklist && setup.data ? (
+          <Checklist done={setup.data} />
+        ) : (
+          <>
+            <h1 style={{ fontSize: 26, lineHeight: '32px', fontWeight: 700, letterSpacing: '-0.02em', textAlign: 'center' }}>
+              What should we work on?
+            </h1>
+            <StartComposer />
+            <div style={{ paddingTop: 8 }}>{lists}</div>
+          </>
+        )}
       </div>
     </div>
   );
@@ -101,6 +122,8 @@ function Checklist({ done }: { done: Done }) {
   const agents = useAgents();
   const projects = useProjects();
   const backends = useBackends();
+  const git = useGit();
+  const conn = (git.data ?? []).find((c) => !c.person || c.person === me.person.id);
   const hasAgent = (agents.data?.length ?? 0) > 0;
   const [open, setOpen] = useState<string | null>(null);
   const finish = useAct(() => call(api.PATCH('/deployment', { body: { checklist_done: true } })));
@@ -137,8 +160,12 @@ function Checklist({ done }: { done: Done }) {
     {
       id: 'git',
       title: 'Connect GitHub',
-      sub: 'So threads can read repos and open pull requests.',
+      sub: team ? 'So agents can read repos and open pull requests.' : 'So Ether can read your repos and open PRs as you.',
       ok: done.has_git,
+      doneSub: conn
+        ? [conn.login, conn.host === 'github' ? 'GitHub' : 'Azure DevOps', conn.auth === 'app' ? 'GitHub App' : 'token'].join(' · ')
+        : undefined,
+      change: true,
       form: <GitForm onDone={() => setOpen(null)} />,
     },
   ];
@@ -153,67 +180,66 @@ function Checklist({ done }: { done: Done }) {
   }
   steps.push({
     id: 'project',
-    title: 'Add a project',
-    sub: 'A repo the team works on, with its own work items.',
+    title: 'Make your first project',
+    sub: team ? 'A repo the team works on. It acts as an agent.' : 'Pick a repo. It acts as you.',
     ok: done.has_project,
+    doneSub: projects.data?.length ? projects.data.map((p) => p.name).join(', ') : undefined,
     form: <ProjectForm onDone={() => setOpen(null)} />,
   });
   const left = steps.filter((s) => !s.ok).length;
   const next = steps.find((s) => !s.ok)?.id;
 
+  // Row 9, FirstRunSetup: plain rows with a mark each (done, now, later),
+  // the open step's form under it, and what can wait.
   return (
-    <div className="f-box" style={{ padding: 0, marginBottom: 12 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '14px 18px' }}>
-        <b style={{ fontSize: 15, flex: 1 }}>Set up Ether</b>
-        <span className="faint" style={{ fontSize: 13 }}>
-          {left === 0 ? 'All done' : `${steps.length - left} of ${steps.length}`}
-        </span>
-      </div>
+    <div className="setup" style={{ display: 'flex', flexDirection: 'column', marginBottom: 24 }}>
+      <h1 className="setup-h">{left === 0 ? 'Ether is set up' : 'Finish setting up'}</h1>
+      <p className="muted" style={{ fontSize: 15, lineHeight: '22px', padding: '4px 0 8px' }}>
+        {left === 0
+          ? 'Every step is done. Hide this list to start.'
+          : `${plural(steps.length, 'step')} to your first thread. Ether keeps this list here until it is done.`}
+      </p>
       {steps.map((s) => {
-        const shown = open === s.id || (open === null && s.id === next);
+        const now = s.id === next;
+        const shown = !s.ok && (open === s.id || (open === null && now));
         return (
-          <div key={s.id} style={{ borderTop: '1px solid var(--border)', position: 'relative' }}>
-            <button
-              className="list-row"
-              style={{ margin: 0, width: '100%', borderRadius: 0, minHeight: 56, padding: s.ok && s.change ? '0 104px 0 18px' : '0 18px' }}
-              onClick={() => setOpen(shown ? '' : s.id)}
-            >
-              {s.ok ? (
-                <span className="plan">
-                  <span className="pm ok">
-                    <Check />
-                  </span>
-                </span>
-              ) : (
-                <Dot tone={s.id === next ? 'warn' : 'faint'} />
-              )}
-              <span style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
+          <div key={s.id} className="setup-step">
+            <div className="setup-row">
+              <StepMark state={s.ok ? 'done' : now ? 'now' : 'later'} />
+              <span style={{ display: 'flex', flexDirection: 'column', gap: 1, flex: 1, minWidth: 0 }}>
                 <span className="t" style={{ color: s.ok ? 'var(--muted-foreground)' : undefined }}>
                   {s.title}
                 </span>
-                {!s.ok && <span className="d">{s.sub}</span>}
-                {s.ok && s.doneSub && <span className="d">{s.doneSub}</span>}
+                <span className="d">{s.ok ? (s.doneSub ?? 'Done') : s.sub}</span>
               </span>
-            </button>
-            {s.ok && s.change && (
-              <Link to="/settings" className="f-btn" style={{ position: 'absolute', right: 18, top: 12 }}>
-                Change
-              </Link>
-            )}
-            {shown && !s.ok && <div style={{ padding: '4px 18px 18px' }}>{s.form}</div>}
+              {s.ok ? (
+                s.change && (
+                  <Link to="/settings" className="f-btn">
+                    Change
+                  </Link>
+                )
+              ) : (
+                !shown && (
+                  <button className="f-btn" onClick={() => setOpen(s.id)}>
+                    Start
+                  </button>
+                )
+              )}
+            </div>
+            {shown && <div className="setup-form">{s.form}</div>}
           </div>
         );
       })}
+      <p className="f-h" style={{ padding: '24px 0 4px' }}>
+        Later, when you want
+      </p>
       {nudge && (
-        <div style={{ borderTop: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: 10, minHeight: 56, padding: '8px 18px' }}>
-          <Dot tone="faint" />
-          <span style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
-            <span className="t" style={{ fontSize: 14, fontWeight: 500 }}>
+        <div className="f-row" style={{ margin: 0, paddingLeft: 0, paddingRight: 0, cursor: 'default' }}>
+          <span className="tx">
+            <span className="t">
               Add cloud storage <span className="faint">· optional</span>
             </span>
-            <span className="faint" style={{ fontSize: 13 }}>
-              Your data is only on this computer. More than one computer needs it.
-            </span>
+            <span className="d">Your data is only on this computer. More than one computer needs it.</span>
           </span>
           <Link to="/settings" className="f-btn">
             Add
@@ -224,16 +250,27 @@ function Checklist({ done }: { done: Done }) {
         </div>
       )}
       <ErrorLine error={dismiss.error} />
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 18px', borderTop: '1px solid var(--border)' }}>
-        <span className="faint grow" style={{ fontSize: 13 }}>
-          Later: <Link to="/nodes">pair more nodes</Link>
-          {!team && (
-            <>
-              {' · '}
-              <Link to="/agents">add an agent</Link>
-            </>
-          )}
+      <Link to="/nodes" className="f-row" style={{ margin: 0, paddingLeft: 0, paddingRight: 0 }}>
+        <span className="tx">
+          <span className="t">Pair another computer</span>
+          <span className="d">More sandboxes, and work continues when one computer sleeps</span>
         </span>
+        <span className="faint">
+          <ChevRight />
+        </span>
+      </Link>
+      {!team && (
+        <Link to="/agents" className="f-row" style={{ margin: 0, paddingLeft: 0, paddingRight: 0 }}>
+          <span className="tx">
+            <span className="t">Add an agent</span>
+            <span className="d">Needed before a second person joins a project</span>
+          </span>
+          <span className="faint">
+            <ChevRight />
+          </span>
+        </Link>
+      )}
+      <div className="acts" style={{ paddingTop: 12, justifyContent: 'flex-end' }}>
         <button className={'f-btn' + (left === 0 ? ' pri' : '')} disabled={finish.blocked} onClick={() => finish.mutate(undefined)}>
           {left === 0 ? 'Done' : 'Hide the list'}
         </button>
@@ -241,4 +278,16 @@ function Checklist({ done }: { done: Done }) {
       <ErrorLine error={finish.error} />
     </div>
   );
+}
+
+/** The mark of a setup step: a check when done, a ring with a dot now, an empty ring later. */
+function StepMark({ state }: { state: 'done' | 'now' | 'later' }) {
+  if (state === 'done') {
+    return (
+      <span className="setup-mark done" aria-label="Done">
+        <Check />
+      </span>
+    );
+  }
+  return <span className={'setup-mark ' + state} aria-hidden="true">{state === 'now' && <span />}</span>;
 }

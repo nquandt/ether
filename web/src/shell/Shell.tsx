@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { needsYou, useAgents, useInbox, useNodes, useProjects, useThreads } from '../api/hooks';
-import { initials, letter } from '../lib/format';
+import { initials, letter, useTheme } from '../lib/format';
 import { banner, copyTime, useReach } from '../lib/reach';
 import { PairBanners } from '../ui/pairing';
 import { AgentIc, Gear, InboxIc, NodeIc, Plus, ThreadsIc, WorkIc } from '../ui/icons';
@@ -46,9 +46,10 @@ export function DesktopShell({ children }: { children: ReactNode }) {
   const on = (test: boolean) => (test ? ' on' : '');
   const inProject = (id: string) => path.startsWith(`/projects/${id}`);
   const workTab = /^\/projects\/[^/]+\/work/.test(path) || path === '/work';
+  const theme = useTheme();
 
   return (
-    <div className="o f-desk t-dark">
+    <div className={`o f-desk ${theme}`}>
       <aside className="f-side">
         <div className="f-brand">
           <span className="f-mark">e</span>
@@ -82,7 +83,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
         <p className="f-label">Projects</p>
         <Link to="/space" className={'f-proj' + on(path === '/space')}>
           <span className="l">{letter(me.person.name)}</span>
-          {spaceName(me.person.name)}
+          <span className="n">{spaceName(me.person.name)}</span>
         </Link>
         {(projects.data ?? []).map((p) => (
           <Link
@@ -91,9 +92,10 @@ export function DesktopShell({ children }: { children: ReactNode }) {
             params={{ id: p.id, tab: 'work' }}
             search={{}}
             className={'f-proj' + on(inProject(p.id))}
+            title={p.name}
           >
             <span className="l">{letter(p.name)}</span>
-            {p.name}
+            <span className="n">{p.name}</span>
           </Link>
         ))}
         <span style={{ flex: 1 }} />
@@ -237,9 +239,10 @@ export function PhoneShell({
   const counts = useCounts();
   const signOut = useSignOut();
   const tabs = !path.startsWith('/threads/');
+  const theme = useTheme();
   const tab = path === '/inbox' ? 'inbox' : path.startsWith('/projects') || path === '/work' ? 'work' : path === '/' || path === '/space' ? 'threads' : '';
   return (
-    <div className={'o ph-app t-dark' + (tabs ? '' : ' no-tabs')}>
+    <div className={`o ph-app ${theme}` + (tabs ? '' : ' no-tabs')}>
       {offline && <OfflineBanner />}
       <PairBanners />
       <div className="ph-main">{children}</div>

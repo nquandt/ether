@@ -3,7 +3,7 @@ import { useLocation, useSearch } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, call } from '../api/client';
 import { useOidc, useSetup } from '../api/hooks';
-import { useIsPhone } from '../lib/format';
+import { useIsPhone, useTheme } from '../lib/format';
 import { expiresText, pairLink, pairStep, qrPath, type Way } from '../lib/pairing';
 import { looksLikeCode, normalizeCode } from '../lib/settings';
 import { ErrorLine, Field } from '../ui/bits';
@@ -11,9 +11,10 @@ import { ErrorLine, Field } from '../ui/bits';
 /** A page outside the app: no sidebar, one centered column. */
 export function Bare({ children, side }: { children: ReactNode; side?: ReactNode }) {
   const phone = useIsPhone();
+  const theme = useTheme();
   if (phone) {
     return (
-      <div className="o ph-app no-tabs t-dark">
+      <div className={`o ph-app no-tabs ${theme}`}>
         <div className="scroll">
           <div style={{ padding: '24px 20px 40px', display: 'flex', flexDirection: 'column', gap: 8 }}>{children}</div>
         </div>
@@ -21,7 +22,7 @@ export function Bare({ children, side }: { children: ReactNode; side?: ReactNode
     );
   }
   return (
-    <div className="o f-desk t-dark">
+    <div className={`o f-desk ${theme}`}>
       <aside className="f-side">
         <div className="f-brand">
           <span className="f-mark">e</span>
@@ -334,8 +335,9 @@ function OidcError() {
 export function Claim() {
   const { code } = useSearch({ strict: false }) as { code?: string };
   const setup = useSetup();
+  const theme = useTheme();
   if (setup.data?.claimed) return <SignIn way="code" code={code} />;
-  if (!setup.data && !setup.error) return <div className="o f-desk t-dark" />;
+  if (!setup.data && !setup.error) return <div className={`o f-desk ${theme}`} />;
   return (
     <Bare>
       <Title>Claim Ether</Title>
