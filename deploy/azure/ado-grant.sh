@@ -24,7 +24,7 @@
 #   <org URL>      https://dev.azure.com/<org>
 #   <project>      the project's name
 #   <agent users>  the agent users' object IDs, comma separated (printed by
-#                  agent-id-setup.sh as user=...)
+#                  agent-id-setup.sh as "agent user <ID>")
 #   <repo>         a repository's name in the project
 #
 # Running it again changes nothing that is already in place.
@@ -87,9 +87,13 @@ done
 for U in "${USERS[@]}"; do
   echo "== The agent user $U (Basic, project Readers)"
   # The user in the organization's graph: made if missing, found if there.
+  # Azure DevOps finds an agent user by its user principal name, not by its
+  # object ID (an originId gets VS860016, "could not find subject").
+  UPN=$(az ad user show --id "$U" --query userPrincipalName -o tsv)
+  [ -n "$UPN" ] || { echo "Microsoft Entra has no user $U" >&2; exit 1; }
   SUBJECT=$(ado --method post \
     --url "https://vssps.dev.azure.com/$ORG/_apis/graph/users?api-version=7.1-preview.1" \
-    --headers "Content-Type=application/json" --body "{\"originId\": \"$U\"}" \
+    --headers "Content-Type=application/json" --body "{\"principalName\": \"$UPN\"}" \
     --query descriptor -o tsv)
   [ -n "$SUBJECT" ] || { echo "Azure DevOps does not know $U: is the organization connected to this tenant?" >&2; exit 1; }
   echo "subject: $SUBJECT"
@@ -99,7 +103,7 @@ for U in "${USERS[@]}"; do
   BODY=$(cat <<JSON
 {
   "accessLevel": {"accountLicenseType": "express"},
-  "user": {"origin": "aad", "originId": "$U", "subjectKind": "user"},
+  "user": {"origin": "aad", "principalName": "$UPN", "subjectKind": "user"},
   "projectEntitlements": [{"group": {"groupType": "projectReader"}, "projectRef": {"id": "$PROJECT_ID"}}]
 }
 JSON
@@ -125,13 +129,16 @@ else:
     --url "https://vssps.dev.azure.com/$ORG/_apis/identities?subjectDescriptors=$SUBJECT&api-version=7.1" \
     --query "value[0].descriptor" -o tsv)
   [ -n "$IDENTITY" ] || { echo "no identity for $SUBJECT" >&2; exit 1; }
+  # A user's descriptor is "...ClaimsIdentity;<tenant>\<upn>": escape the
+  # backslash for the JSON body.
+  IDENTITY_JSON=${IDENTITY//\\/\\\\}
 
   for i in "${!REPOS[@]}"; do
     ACE=$(cat <<JSON
 {
   "token": "repoV2/$PROJECT_ID/${REPO_IDS[$i]}",
   "merge": true,
-  "accessControlEntries": [{"descriptor": "$IDENTITY", "allow": $GIT_ALLOW, "deny": 0}]
+  "accessControlEntries": [{"descriptor": "$IDENTITY_JSON", "allow": $GIT_ALLOW, "deny": 0}]
 }
 JSON
 )
