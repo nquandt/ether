@@ -70,6 +70,25 @@ export function remoteUrl(g: GitBlock, forward: string | null): string {
 /** The run branch's head on the remote when the work folder was cloned ("" for a new branch). */
 const LEASE_FILE = "ETHER_LEASE";
 
+/** Files of the history over this size come only when Git needs them. */
+const FILTER = "--filter=blob:limit=256k";
+
+/**
+ * The first fetch: every commit and tree, and every file version up to the
+ * limit, so the history can be read as usual; Git gets a larger one through
+ * the same remote when a command needs it. A server that refuses the filter
+ * gives everything.
+ */
+async function fetchBase(work: string, spec: string): Promise<GitOut> {
+  const r = await git(work, ["fetch", "-q", FILTER, "origin", spec]);
+  if (r.code === 0) return r;
+  // The filter leaves its marks in the config also when the fetch fails.
+  for (const k of ["remote.origin.promisor", "remote.origin.partialclonefilter", "extensions.partialclone"]) {
+    await git(work, ["config", "--unset-all", k]);
+  }
+  return git(work, ["fetch", "-q", "origin", spec]);
+}
+
 /**
  * Clones the run's repository into `work` (an empty or missing folder) and
  * checks out the run branch: the pushed one if the remote has it, else a
@@ -83,7 +102,7 @@ async function cloneRun(work: string, g: GitBlock, url: string): Promise<string>
   if (r.code !== 0) throw fail("git init", r);
   r = await git(work, ["remote", "add", "origin", url]);
   if (r.code !== 0) throw fail("git remote add", r);
-  r = await git(work, ["fetch", "-q", "origin", `+refs/heads/${g.base}:refs/remotes/origin/${g.base}`]);
+  r = await fetchBase(work, `+refs/heads/${g.base}:refs/remotes/origin/${g.base}`);
   if (r.code !== 0) throw fail(`fetching ${g.base}`, r);
   const base = (await git(work, ["rev-parse", `refs/remotes/origin/${g.base}`])).out.trim();
   // The run branch if it was pushed before; a missing branch is no error.

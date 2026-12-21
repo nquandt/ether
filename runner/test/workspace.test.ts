@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { change, checkpoint, git, prepare, ship } from "../src/workspace.ts";
 import type { Stage } from "../src/protocol.ts";
@@ -84,3 +85,44 @@ test("a stage with no repository gets its work folder, empty", async () => {
   assert.deepEqual(await prepare(work, stage(work)), { base: null, start: null });
   assert.equal(existsSync(work), true);
 });
+
+for (const filters of [true, false]) {
+  test(`a clone from a server that ${filters ? "filters" : "ignores filters"} has the history and can ship`, async () => {
+    const d = await repo();
+    await git(d, ["config", "uploadpack.allowFilter", String(filters)]);
+    await git(d, ["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    const commit = async (m: string): Promise<void> => {
+      await git(d, ["add", "-A"]);
+      await git(d, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", m]);
+    };
+    writeFileSync(join(d, "big.txt"), "b".repeat(300 * 1024));
+    writeFileSync(join(d, "README.md"), "second\n");
+    await commit("big");
+    writeFileSync(join(d, "big.txt"), "small now\n");
+    writeFileSync(join(d, "README.md"), "third\n");
+    await commit("small");
+
+    const work = mkdtempSync(join(tmpdir(), "clone-"));
+    const s = stage(work);
+    const remote = pathToFileURL(d).href;
+    s.git = { remote, base: "main", branch: "ether/x", author: { name: "t", email: "t@example.invalid" } };
+    const p = await prepare(work, s);
+    assert.equal(p.base, (await git(d, ["rev-parse", "main"])).out.trim());
+
+    // Only the old large version is left out.
+    const missing = async (): Promise<number> =>
+      (await git(work, ["rev-list", "--objects", "--all", "--missing=print"])).out.split("\n").filter((l) => l.startsWith("?"))
+        .length;
+    assert.equal(await missing(), filters ? 1 : 0);
+    assert.equal((await git(work, ["show", "HEAD~1:README.md"])).out, "second\n");
+    // Git gets it when a command needs it.
+    assert.equal((await git(work, ["show", "HEAD~1:big.txt"])).out.length, 300 * 1024);
+    assert.equal(await missing(), 0);
+
+    writeFileSync(join(work, "new.txt"), "new\n");
+    const r = await ship(work, "Add new", s.git);
+    assert.equal(r.error, null);
+    assert.ok(r.pushed);
+    assert.equal((await git(d, ["show", "ether/x:new.txt"])).out, "new\n");
+  });
+}
