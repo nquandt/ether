@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { closedPanel, pageContext, panel, refsOf, shown, type Panel, type PanelAction } from './quick';
+import { closedPanel, isQuickKey, pageContext, panel, quickKeyName, refsOf, shown, type Panel, type PanelAction } from './quick';
 
 const data = {
   space: "Ana's space",
@@ -92,5 +92,32 @@ describe('refsOf', () => {
     const text = 'BIL-220 waits on BIL-210. BIL-220 again, and XYZ-1 is not ours.';
     expect(refsOf(text, data.work).map((w) => w.key)).toEqual(['BIL-220', 'BIL-210']);
     expect(refsOf(text, undefined)).toEqual([]);
+  });
+});
+
+describe('the Quick chat key', () => {
+  const key = (k: string, mods: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }>) => ({
+    key: k,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    ...mods,
+  });
+
+  it('is Ctrl+J, or Cmd+J on a Mac, and leaves Ctrl+K to the palette', () => {
+    expect(isQuickKey(key('j', { ctrlKey: true }), false)).toBe(true);
+    expect(isQuickKey(key('J', { ctrlKey: true }), false)).toBe(true);
+    expect(isQuickKey(key('j', { metaKey: true }), true)).toBe(true);
+    expect(isQuickKey(key('j', { metaKey: true }), false)).toBe(false);
+    expect(isQuickKey(key('j', { ctrlKey: true }), true)).toBe(false);
+    expect(isQuickKey(key('k', { ctrlKey: true }), false)).toBe(false);
+    expect(isQuickKey(key('j', { ctrlKey: true, shiftKey: true }), false)).toBe(false);
+    expect(isQuickKey(key('j', {}), false)).toBe(false);
+  });
+
+  it('is named for the device', () => {
+    expect(quickKeyName('MacIntel')).toBe('⌘J');
+    expect(quickKeyName('Win32')).toBe('Ctrl+J');
   });
 });

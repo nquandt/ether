@@ -493,7 +493,7 @@ function QueuedMessage({ q }: { q: QueuedView }) {
 
 /** Answers a run through its inbox item when there is one, so the item
  * resolves too; otherwise as a message in the thread. */
-async function answerRun(v: ThreadView, item: InboxItem | undefined, text: string): Promise<void> {
+export async function answerRun(v: ThreadView, item: InboxItem | undefined, text: string): Promise<void> {
   if (item) {
     await call(
       api.POST('/s/{space}/inbox/{id}', { params: { path: { space: item.space, id: item.id } }, body: { answer: text } }),
