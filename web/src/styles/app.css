@@ -348,6 +348,9 @@ body {
   border-bottom: 0;
   flex-wrap: nowrap;
 }
+.o .f-composer:has(textarea:focus) {
+  border-color: var(--ring);
+}
 .o .f-composer textarea {
   font-size: 15px;
   line-height: 22px;
