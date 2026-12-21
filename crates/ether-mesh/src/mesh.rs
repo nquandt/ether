@@ -379,14 +379,14 @@ impl Mesh {
             req,
         })?;
         let (conn, kept) = self.connection(addr.clone()).await?;
-        match self.exchange(&conn, &call).await {
+        match self.exchange_once(&conn, &call).await {
             Err(MeshError::Net(e)) => {
                 self.forget(&conn);
                 if !(kept && again) {
                     return Err(MeshError::Net(e));
                 }
                 let (conn, _) = self.connection(addr).await?;
-                let res = self.exchange(&conn, &call).await;
+                let res = self.exchange_once(&conn, &call).await;
                 if matches!(res, Err(MeshError::Net(_))) {
                     self.forget(&conn);
                 }
@@ -394,6 +394,37 @@ impl Mesh {
             }
             res => res,
         }
+    }
+
+    /// [`Self::exchange`], but a call that its caller gives up on (a time
+    /// limit, a closed request) takes the connection out of the pool: the
+    /// peer may be gone without a word, and the next call must not wait on
+    /// the same connection. Calls still running on it go on.
+    async fn exchange_once(
+        &self,
+        conn: &Connection,
+        call: &[u8],
+    ) -> Result<(Peer, Response), MeshError> {
+        struct Unkeep<'a> {
+            mesh: &'a Mesh,
+            conn: &'a Connection,
+            done: bool,
+        }
+        impl Drop for Unkeep<'_> {
+            fn drop(&mut self) {
+                if !self.done {
+                    self.mesh.unkeep(self.conn);
+                }
+            }
+        }
+        let mut guard = Unkeep {
+            mesh: self,
+            conn,
+            done: false,
+        };
+        let res = self.exchange(conn, call).await;
+        guard.done = true;
+        res
     }
 
     /// The kept connection to the peer at `addr`, or a new one. `true` if
@@ -439,6 +470,13 @@ impl Mesh {
 
     /// Drops the kept connection `conn`, if it is still the kept one.
     fn forget(&self, conn: &Connection) {
+        self.unkeep(conn);
+        conn.close(0u32.into(), b"failed");
+    }
+
+    /// Takes `conn` out of the pool, if it is the kept one, and leaves it
+    /// open for the calls still on it.
+    fn unkeep(&self, conn: &Connection) {
         let slot = self
             .state
             .conns
@@ -453,7 +491,6 @@ impl Mesh {
         {
             *s = None;
         }
-        conn.close(0u32.into(), b"failed");
     }
 
     /// Sends one call on a new stream of `conn` and reads the answer. On a

@@ -203,7 +203,7 @@ Checked on 2026-12-21 with two Linux nodes in containers on two computers and an
 
 6. **Check**: `ether --data <data> node status` on each node shows each space as `leader, epoch N` on one node and `follower of <node ID>` on the other, and the peer `online`. Settings, Nodes shows the same. Sign in on either node's address: the session, the data and the writes are the same.
 
-A follower forwards every read and write of a space to its leader. Each node keeps one connection to each peer and sends each call on a new stream of it, so only the first call after a start or a network break pays for the connection. FORWARD_NUMBERS A node of an older version still answers: it takes one call per connection, as before.
+A follower forwards every read and write of a space to its leader. Each node keeps one connection to each peer and sends each call on a new stream of it; a node of an older version still answers, one call per connection. Each read or write of the store costs one round trip to the leader, and one page request makes several of them (the session, the person, then the data). Measured between two computers on one LAN through containers, with about 50 ms per round trip: a thread through the follower took 1.1 to 1.3 s to read and 2.2 to 2.8 s to write; `/me` took 0.3 s; the leader answered the same requests in under 0.02 s. Point a tunnel or a proxy at the node that usually leads when you can.
 
 What happens when a node goes away:
 
