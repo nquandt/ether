@@ -88,6 +88,23 @@ pub fn sandbox_name(deployment: &str, run: &str, epoch: u64) -> String {
     format!("{}-{hash}", full[..keep].trim_end_matches('-'))
 }
 
+/// The longest label value of the ACA sandbox service.
+pub const LABEL_VALUE_MAX: usize = 63;
+
+/// A label value that every group takes: one over [`LABEL_VALUE_MAX`] (a
+/// node ID has 64 characters) is cut and ends with a hash of the whole.
+pub fn label_value(v: &str) -> String {
+    if v.len() <= LABEL_VALUE_MAX {
+        return v.to_string();
+    }
+    let hash = &crate::app::sha256_hex(v)[..10];
+    let mut keep = LABEL_VALUE_MAX - hash.len() - 1;
+    while !v.is_char_boundary(keep) {
+        keep -= 1;
+    }
+    format!("{}-{hash}", &v[..keep])
+}
+
 /// The labels of a run attempt's sandbox.
 pub fn labels(
     deployment: &str,
@@ -609,6 +626,19 @@ mod tests {
         ] {
             assert_eq!(kind_of(kind_name(k)), Some(k));
         }
+    }
+
+    #[test]
+    fn a_long_label_value_is_cut_and_stays_unique() {
+        let (a, b) = (
+            format!("{}1", "a".repeat(63)),
+            format!("{}2", "a".repeat(63)),
+        );
+        assert_eq!(label_value(&a).len(), LABEL_VALUE_MAX);
+        assert_eq!(label_value(&a), label_value(&a));
+        assert_ne!(label_value(&a), label_value(&b));
+        assert_eq!(label_value(&label_value(&a)), label_value(&a));
+        assert_eq!(label_value("run_1"), "run_1");
     }
 
     #[test]

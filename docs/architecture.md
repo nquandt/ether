@@ -292,7 +292,7 @@ flowchart LR
   subgraph A["The Assistant"]
     A1[Runs in the person's own space]
     A2[Acts as the person]
-    A3[Model: the person's login first,<br/>else a shared model]
+    A3[Model: the person's own,<br/>in a team never a shared one]
     A4[Git: the person's own connection,<br/>else the shared one]
     A5[Tools: ask_person,<br/>recall_search, recall_read_thread]
   end
@@ -310,7 +310,7 @@ flowchart LR
 | --- | --- | --- |
 | Where it runs | A thread in the person's space, no project ([runner.rs](../crates/ether/src/runner.rs) `actor`) | A thread of a project that acts as an agent |
 | Who it acts as | The person (`ActsAs::Owner`) | The agent (`ActsAs::Agent`) |
-| Model | A personal login of the person first, else a shared backend | The agent's backend; a personal login is refused |
+| Model | A model of the person's own first (a login or their own API key). A shared backend only when the deployment is one person's (`just_me`); in a team it is refused, at the create and at each start of the run (`serves_person` in [types.rs](../crates/ether/src/types.rs)), so a personal chat never uses the agents' spend. The try-out model is free and stays open | The agent's backend; a personal model is refused |
 | Git | The person's own connection, else the shared connection (`git_conn` in [runner.rs](../crates/ether/src/runner.rs)); a personal thread may name a repository | A shared connection with no person; a GitHub App token narrowed to the run's repository ([github_app.rs](../crates/ether/src/github_app.rs)), or on an Azure DevOps Entra connection the agent's Agent ID agent user ([identity.rs](../crates/ether/src/identity.rs)); a personal run there acts as the person with their own Microsoft account |
 | What it can read | Recall over the person's space and the team-space projects the person is a member of, archived ones too ([recall.rs](../crates/ether/src/recall.rs)) | Only its workspace and the thread's messages; no recall tools |
 | Limits | None of its own | Monthly budget (warn at 80%, stop at 100%), kill switch checked at each step |

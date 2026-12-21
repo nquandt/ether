@@ -129,6 +129,15 @@ export function placeMenu(
 }
 
 /**
+ * The models that the person's own chats may use: their own ones, and the
+ * shared ones only when the Ether is one person's. In a team the shared
+ * models are for the agents (the node refuses them); the try-out model is free.
+ */
+export function ownModels<B extends { kind: string; person?: string | null }>(backends: B[], me: string, team: boolean): B[] {
+  return backends.filter((b) => (b.person ? b.person === me : !team || b.kind === 'echo'));
+}
+
+/**
  * The models of the backends as picker options, `backend|model`, grouped by
  * backend when there is more than one; the default model of each is marked.
  */

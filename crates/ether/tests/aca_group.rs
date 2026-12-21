@@ -40,6 +40,12 @@ struct Box_ {
 }
 
 /// What the next create does.
+/// The service's limit for a label value [seen live, 2026-12-21].
+fn labels_ok(l: &Value) -> bool {
+    l.as_object()
+        .is_none_or(|l| l.values().all(|v| v.as_str().unwrap().len() <= 63))
+}
+
 /// The service's rule for `Partial` inspection [seen live, 2026-12-21]: only
 /// with a default Allow, and with no Allow rule.
 fn policy_ok(p: &Value) -> bool {
@@ -178,7 +184,9 @@ async fn handle(State(f): State<Arc<Fake>>, method: Method, uri: Uri, body: Byte
             .push((route.clone(), json_body.clone()));
     }
     match (method.as_str(), parts.as_slice()) {
-        ("POST", ["sandboxes"]) if !policy_ok(&json_body["egressPolicy"]) => {
+        ("POST", ["sandboxes"])
+            if !policy_ok(&json_body["egressPolicy"]) || !labels_ok(&json_body["labels"]) =>
+        {
             error(400, "InvalidRequest")
         }
         ("POST", ["sandboxes"]) => {
@@ -425,6 +433,22 @@ async fn create_is_idempotent_by_name() {
         g.keepalive_every(SandboxKind::Aca),
         Some(std::time::Duration::from_secs(100))
     );
+}
+
+/// A node ID has 64 characters, one more than a label value may have: the
+/// create goes through, and the list by the whole node ID finds the sandbox.
+#[tokio::test]
+async fn a_long_node_id_is_a_label_the_service_takes() {
+    let (_f, g) = start().await;
+    let node = "a1".repeat(32);
+    let mut s = spec("run_node");
+    s.labels.insert("ether.node".into(), node.clone());
+    g.create(&s).await.unwrap();
+    let mut want = mine();
+    want.insert("ether.node".into(), node);
+    assert_eq!(g.list(&want).await.unwrap().len(), 1);
+    want.insert("ether.node".into(), "a2".repeat(32));
+    assert_eq!(g.list(&want).await.unwrap().len(), 0);
 }
 
 #[tokio::test]

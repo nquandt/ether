@@ -155,14 +155,14 @@ function YouSection() {
 
       {me.microsoft && <MicrosoftPart m={me.microsoft} />}
 
-      <Part title="My model logins">
+      <Part title="My models">
         <QueryState q={backends} what="your logins" />
         {copilot.panel}
         {mine.map((b) => (
           <LoginRow key={b.id} b={b} onSignInAgain={copilot.begin} signInBlocked={copilot.blocked} />
         ))}
         {backends.data && mine.length === 0 && !copilot.panel && (
-          <EmptyLine>A login of your own (your Copilot plan, or a Pi login on a node) runs your own threads. Agents never use it.</EmptyLine>
+          <EmptyLine>Your own chats run on a model of your own: your Copilot plan, your API key, or a Pi login on a node. Agents never use it.</EmptyLine>
         )}
         {!copilot.panel && (
           <div className="acts">
@@ -172,7 +172,7 @@ function YouSection() {
               </button>
             )}
             <AddButton open={addPi} onClick={() => setAddPi(!addPi)}>
-              Add a Pi login
+              Add a model
             </AddButton>
           </div>
         )}
@@ -543,7 +543,7 @@ function LoginRow({ b, onSignInAgain, signInBlocked }: { b: Backend; onSignInAga
         effect={
           copilot
             ? 'Ether forgets your GitHub token. Your threads use another model until you sign in again.'
-            : 'Your threads use another model. The login stays in Pi on the node.'
+            : b.kind === 'pi_login' ? 'Your own chats stop using it. The login stays in Pi on the node.' : 'Your own chats stop using it, and Ether deletes the key.'
         }
         action={copilot ? 'Sign out' : 'Remove'}
         busy={signOut.blocked}

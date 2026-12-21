@@ -50,6 +50,7 @@ This file lists the owner's decisions up to 2026-12-21. The architecture page gi
 - A swappable system layer, not a harness feature. Fixed front shapes (OpenAI chat, Responses, Anthropic Messages, model list with aliases).
 - Backends: personal login, API key, an endpoint (Foundry, AI gateways, LiteLLM, OpenRouter, Bedrock), or pass-through to an enterprise gateway.
 - Personal model logins are for one person's own sessions only, never for agents. The deployer must check each provider's terms.
+- In a team, a personal chat (the Assistant, quick chat, a project that acts as its owner) never uses a shared model: shared models are the agents' spend (2026-12-21). Each person adds a model of their own: a Copilot plan, an Anthropic or OpenAI API key, or a Pi login. In a deployment of one person the shared models are that person's, so their chats may use them.
 
 ## Channels and plugins
 

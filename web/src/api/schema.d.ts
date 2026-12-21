@@ -1986,6 +1986,11 @@ export interface components {
             kind: components["schemas"]["BackendKind"];
             models: string[];
             name: string;
+            /**
+             * @description The person's own model, for their own chats only: with their own
+             *     Anthropic or OpenAI API key. Every person may add one.
+             */
+            personal?: boolean;
             provider?: string | null;
             /** @description The API key. It is stored as a secret and never returned. */
             secret?: string | null;

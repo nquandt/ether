@@ -420,6 +420,102 @@ async fn the_model_step_counts_a_personal_login_only_for_just_me() {
     node.stop().await;
 }
 
+/// In a team the shared models are the agents' spend: a personal chat is
+/// refused on them, by choice and by default, and runs on the person's own
+/// key. For one person the shared models are theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn in_a_team_a_personal_chat_never_uses_a_shared_model() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let app = node.app().clone();
+    let (mut ana, _, mut ben, ben_id) = ana_and_ben(&node).await;
+    let shared = ana
+        .ok(
+            "POST",
+            "/backends",
+            Some(json!({"name": "Agents", "kind": "openai_compatible", "base_url": "http://127.0.0.1:9",
+                        "models": ["big"], "default_model": "big"})),
+        )
+        .await;
+    let shared_id = shared["id"].as_str().unwrap().to_string();
+    ana.ok("PATCH", "/deployment", Some(json!({"mode": "team"})))
+        .await;
+
+    // Ben lets the node hold their personal space, so a chat could start.
+    let nodes = ana.ok("GET", "/nodes", None).await;
+    let node_id = nodes["nodes"][0]["id"].as_str().unwrap().to_string();
+    ben.ok("PUT", &format!("/me/space-nodes/{node_id}"), None)
+        .await;
+
+    for body in [
+        json!({"text": "hello"}),
+        json!({"text": "hello", "backend": shared_id}),
+    ] {
+        for c in [&mut ana, &mut ben] {
+            let (s, v) = c.send("POST", "/threads", Some(body.clone())).await;
+            assert!(s.is_client_error(), "{s} {v}");
+            assert!(v.to_string().contains("a model of your own"), "{v}");
+        }
+    }
+
+    // A member adds their own key; not an endpoint of their choice.
+    let (s, _) = ben
+        .send(
+            "POST",
+            "/backends",
+            Some(
+                json!({"name": "x", "kind": "openai_compatible", "base_url": "http://127.0.0.1:9",
+                        "models": ["m"], "default_model": "m", "personal": true}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let own = ben
+        .ok(
+            "POST",
+            "/backends",
+            Some(
+                json!({"name": "Mine", "kind": "anthropic", "models": ["m"], "default_model": "m",
+                        "secret": "sk-test", "personal": true}),
+            ),
+        )
+        .await;
+    assert_eq!(own["person"], json!(ben_id));
+    let own_id = own["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        ids(&ana.ok("GET", "/backends", None).await),
+        std::slice::from_ref(&shared_id)
+    );
+    let own = app
+        .spaces
+        .get::<Backend>(DEPLOYMENT, &own_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(own.serves_person(&ben_id, true) && !own.serves_person("p-ana", true));
+
+    // An agent cannot use it.
+    let (s, v) = ana
+        .send(
+            "POST",
+            "/agents",
+            Some(json!({"name": "Rook", "backend": own_id, "model": "m", "budget_cents": 100, "projects": []})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+
+    // For one person the shared model is theirs.
+    let shared = app
+        .spaces
+        .get::<Backend>(DEPLOYMENT, &shared_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(shared.serves_person(&ben_id, false) && !shared.serves_person(&ben_id, true));
+
+    node.stop().await;
+}
+
 /// A form sends the `version` it opened at: a save over a newer change is
 /// refused with 409 `changed` and the current object; a form without a
 /// version (an older client) saves over it.
