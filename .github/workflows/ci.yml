@@ -20,6 +20,16 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # The tests make their temp folders on the disk of the work folder
+      # (D: on a Windows runner), not on the system disk C:, which is the
+      # slow one there: file steps of the tests stalled for seconds on C:.
+      # The tests do not count on a fast disk (see tests/slow_open.rs);
+      # this keeps the runs short.
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked

@@ -204,6 +204,14 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
         // queued the syncs of the bucket and the referee for seconds, past
         // the 10 s that a write waits for its ship. Set before the journal
         // mode, so the switch to WAL does not sync either.
+        //
+        // OFF can corrupt the file on an OS crash or a power loss (not on a
+        // crash of the process). That is safe only because every open
+        // deletes the file and its -wal and -shm files and restores from
+        // the bucket, and nothing reads the file without that restore. A
+        // change that reuses the local file across opens (a "fast start"
+        // that skips the restore) must switch to NORMAL (or FULL) in the
+        // same change.
         conn.pragma_update(None, "synchronous", "OFF")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute(META, [])?;
@@ -455,6 +463,29 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
                 }
                 Err(e)
             }
+        }
+    }
+}
+
+/// A store closes its SQLite file and then deletes it (with its WAL and
+/// shared-memory files): the file is a working copy, and the next open of
+/// the space restores into a file of its own. Closed first, so the delete
+/// also works on Windows, where an open file cannot be deleted.
+impl<M: Machine, S: ObjectStore + Clone> Drop for SpaceStore<M, S> {
+    fn drop(&mut self) {
+        let Ok(none) = Connection::open_in_memory() else {
+            return;
+        };
+        let conn = std::mem::replace(&mut self.conn, none);
+        if conn.close().is_err() {
+            return;
+        }
+        for p in [
+            self.path.clone(),
+            wal(&self.path, "-wal"),
+            wal(&self.path, "-shm"),
+        ] {
+            let _ = fs::remove_file(p);
         }
     }
 }

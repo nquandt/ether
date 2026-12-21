@@ -75,10 +75,9 @@ pub struct Spaces {
     /// write, so no write comes in while the move copies.
     pub(crate) gate: tokio::sync::RwLock<()>,
     health: Mutex<ShipHealth>,
-    /// Counts the moves of the store in this process. The local copies of
-    /// a moved store get new files, so a copy of the old store that a
-    /// request still holds open cannot stop the restore.
-    generation: std::sync::atomic::AtomicU64,
+    /// Counts the opens of spaces in this process. Each open restores into
+    /// a file of its own (see [`Spaces::local_path`]).
+    opens: std::sync::atomic::AtomicU64,
     dir: PathBuf,
     led: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Store>>>>,
     pub roles: Mutex<BTreeMap<String, Role>>,
@@ -132,13 +131,21 @@ pub type Finder =
 
 impl Spaces {
     pub fn new(mesh: Arc<Mesh>, bucket: Bucket, dir: PathBuf) -> Arc<Self> {
+        // The working copies of an earlier process (one that did not stop
+        // cleanly): no store has them open, and each open restores into a
+        // file of its own.
+        if let Ok(files) = std::fs::read_dir(&dir) {
+            for f in files.flatten() {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
         let (changes, _) = broadcast::channel(256);
         Arc::new(Spaces {
             mesh,
             bucket: std::sync::RwLock::new(bucket),
             gate: tokio::sync::RwLock::new(()),
             health: Mutex::new(ShipHealth::default()),
-            generation: Default::default(),
+            opens: Default::default(),
             dir,
             led: Mutex::new(HashMap::new()),
             roles: Mutex::new(BTreeMap::new()),
@@ -366,25 +373,24 @@ impl Spaces {
     /// and serves from `bucket` from now on. The leases on the new referee
     /// open the spaces again.
     pub(crate) fn switch_bucket(&self, bucket: Bucket) {
-        let old: Vec<String> = self.led.lock().expect("lock").keys().cloned().collect();
-        let paths: Vec<_> = old.iter().map(|s| self.local_path(s)).collect();
+        // Each old store deletes its file when its last holder drops it.
         self.led.lock().expect("lock").clear();
         self.roles.lock().expect("lock").clear();
         *self.bucket.write().expect("lock") = bucket;
-        self.generation
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        for p in paths {
-            // The old local copies; one still open stays until the restart.
-            let _ = std::fs::remove_file(p);
-        }
     }
 
-    /// The local file of a led space.
+    /// A new file for an open of `space`, never the file of an earlier open
+    /// in this process. The store of an earlier epoch can still have its
+    /// file open: it stays in `led` until the new store replaces it, and a
+    /// request that waits for its ship holds it a little longer. On
+    /// Windows an open file cannot be deleted, so a restore into the same
+    /// file failed ("being used by another process"); on Unix the restore
+    /// deleted the file under the old store. The old store deletes its own
+    /// file when it is dropped. A file of an earlier process with the same
+    /// name is not open, and the open replaces it.
     fn local_path(&self, space: &str) -> PathBuf {
-        match self.generation.load(std::sync::atomic::Ordering::SeqCst) {
-            0 => self.dir.join(format!("{space}.db")),
-            g => self.dir.join(format!("{space}.{g}.db")),
-        }
+        let n = self.opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.dir.join(format!("{space}.{n}.db"))
     }
 
     pub fn leads(&self, space: &str) -> bool {
@@ -1004,6 +1010,82 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::sync::mpsc;
+
+    /// The files in `dir`, sorted.
+    fn files(dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A node that loses the lease of a space and takes it back opens the
+    /// space again, while the store of the lost lease is still open: here a
+    /// request that waits for its ship holds it. The new store restores
+    /// into a file of its own; on Windows a restore into the file of the
+    /// old store failed with "being used by another process" (os error 32)
+    /// and the node did not lead the space. The old store deletes its
+    /// file when the last holder drops it.
+    #[tokio::test]
+    async fn a_lease_taken_back_opens_while_the_old_store_is_open() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let data_dir = tmp.path().join("node");
+        let owner = ether_trust::OwnerKey::generate();
+        let id = ether_mesh::node_id(&data_dir).unwrap().to_string();
+        let t0 = 1_800_000_000;
+        let body = CertBody::new("dep", &id, "node", ether_trust::Spaces::All, t0);
+        let member = ether_trust::Membership {
+            trust: ether_trust::TrustRoot {
+                deployment: "dep".into(),
+                owners: vec![owner.id()],
+            },
+            cert: owner.certify(&body),
+        };
+        let mesh = Mesh::start(
+            ether_mesh::MeshConfig {
+                data_dir,
+                network: ether_mesh::Network::Direct,
+            },
+            Some(member),
+            ether_trust::ManualWall::new(t0),
+        )
+        .await
+        .unwrap();
+        let referee = ether_lease::FolderStore::new(tmp.path().join("bucket")).unwrap();
+        let dir = tmp.path().join("spaces");
+        let spaces = Spaces::new(Arc::new(mesh), Bucket::Folder(referee), dir.clone());
+        let led = |spaces: &Spaces| spaces.led.lock().unwrap().get("s").cloned();
+
+        spaces.set_role("s", Role::Leader { epoch: 1 }).await;
+        let first = led(&spaces).expect("leads at epoch 1");
+        let first_files = files(&dir);
+        assert!(!first_files.is_empty());
+
+        // The lease is lost and taken back; the old store stays open.
+        spaces.set_role("s", follower("other")).await;
+        assert!(led(&spaces).is_none());
+        spaces.set_role("s", Role::Leader { epoch: 2 }).await;
+        let second = led(&spaces).expect("leads again at epoch 2");
+        assert_eq!(second.lock().await.epoch(), 2);
+        assert_eq!(first.lock().await.epoch(), 1);
+
+        // A new epoch while the old store is still led: the same.
+        spaces.set_role("s", Role::Leader { epoch: 3 }).await;
+        let third = led(&spaces).expect("leads at epoch 3");
+        assert_eq!(third.lock().await.epoch(), 3);
+        drop(second);
+
+        // The last holder lets go: the old file goes with the old store.
+        drop(first);
+        let now = files(&dir);
+        assert!(
+            first_files.iter().all(|f| !now.contains(f)),
+            "{first_files:?} left in {now:?}"
+        );
+        assert!(!now.is_empty(), "the led store keeps its file");
+    }
 
     fn follower(of: &str) -> Role {
         Role::Follower {
