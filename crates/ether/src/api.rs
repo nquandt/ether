@@ -4,6 +4,7 @@
 //! Every node serves the same API. A request for a space that another node
 //! leads goes to that node over iroh (see [`crate::spaces`]).
 
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -136,16 +137,18 @@ impl FromRequestParts<Arc<App>> for Me {
 
     async fn from_request_parts(parts: &mut Parts, app: &Arc<App>) -> Result<Self, Fail> {
         let unauth = || Fail::new(StatusCode::UNAUTHORIZED, "unauthorized", "sign in first");
-        // A request that another node forwarded: that node checked the
-        // session, and the person comes in the mesh message, never from a
-        // header (see `crate::forward`).
+        // A request that another node forwarded: it carries the person's own
+        // session credential (the proof), in the mesh message, never in a
+        // header. This node checks it against the session store, as for a
+        // cookie; it never takes a person ID from the forwarding node (see
+        // `crate::forward`).
         if let Some(f) = parts.extensions.get::<crate::forward::ForwardedFor>() {
-            let Some(id) = f.person.clone() else {
+            let Some(s) = checked_token(app, &f.proof).await? else {
                 return Err(unauth());
             };
             return app
                 .spaces
-                .get::<Person>(DEPLOYMENT, &id)
+                .get::<Person>(DEPLOYMENT, &s.person)
                 .await?
                 .map(Me)
                 .ok_or_else(unauth);
@@ -155,12 +158,10 @@ impl FromRequestParts<Arc<App>> for Me {
     }
 }
 
-/// The ID of the person of the session cookie, if it is valid (for a
-/// request that goes to the leader whole).
-/// The leader loads the person (a person that is gone is a 401 there), so
-/// this costs the follower one read.
-pub(crate) async fn signed_in_id(app: &App, jar: &CookieJar) -> Result<Option<String>, Fail> {
-    Ok(checked_session(app, jar).await?.map(|s| s.person))
+/// The session credential of the cookie, as it is: the proof that a
+/// follower forwards with a whole request (see `crate::forward`).
+pub(crate) fn session_token(jar: &CookieJar) -> Option<String> {
+    jar.get(COOKIE).map(|c| c.value().to_string())
 }
 
 /// The person of the session cookie, if it is valid.
@@ -184,12 +185,21 @@ async fn session_of(app: &App, jar: &CookieJar) -> Result<Option<(Session, Perso
 /// The session of the cookie if it is valid (not expired), renewed when it
 /// is due. One read of the store (and a write once a day).
 async fn checked_session(app: &App, jar: &CookieJar) -> Result<Option<Session>, Fail> {
-    let Some(token) = jar.get(COOKIE).map(|c| c.value().to_string()) else {
+    match session_token(jar) {
+        Some(token) => checked_token(app, &token).await,
+        None => Ok(None),
+    }
+}
+
+/// The session of a session credential, if it is valid; see
+/// [`checked_session`].
+async fn checked_token(app: &App, token: &str) -> Result<Option<Session>, Fail> {
+    if token.is_empty() {
         return Ok(None);
-    };
+    }
     let Some(mut s) = app
         .spaces
-        .get::<Session>(DEPLOYMENT, &sha256_hex(&token))
+        .get::<Session>(DEPLOYMENT, &sha256_hex(token))
         .await?
     else {
         return Ok(None);
@@ -452,6 +462,13 @@ async fn admit(
         created: now_ms(),
         storage_nudge_dismissed: false,
         theme: Theme::System,
+        // The first owner claims on this node, their own: it holds their
+        // personal space. Anyone else opts a node in (Settings).
+        space_nodes: Some(if first {
+            vec![app.node_id.clone()]
+        } else {
+            Vec::new()
+        }),
     };
     app.spaces.put(DEPLOYMENT, &person).await?;
     if first {
@@ -462,6 +479,7 @@ async fn admit(
             team_space: crate::config::DEFAULT_SPACE.into(),
             created: now_ms(),
             checklist_done: false,
+            agents_assigned: true,
         };
         app.spaces.put(DEPLOYMENT, &d).await?;
     }
@@ -548,6 +566,69 @@ async fn patch_me(State(app): S, Me(mut p): Me, Json(b): Json<MePatch>) -> R<Per
         p.theme = t;
     }
     app.spaces.put(DEPLOYMENT, &p).await?;
+    Ok(Json(p))
+}
+
+/// The nodes that the person opted in to hold their personal space, as a
+/// list: none yet (a person from before the opt-in) counts as the node that
+/// leads the space now.
+async fn space_nodes_of(app: &App, p: &Person) -> Vec<String> {
+    match &p.space_nodes {
+        Some(list) => list.clone(),
+        None => app
+            .spaces
+            .leader_or_observed(&p.space)
+            .await
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// Opts a node in to hold the signed-in person's personal space: it may
+/// lead or follow it (if its certificate allows the space too).
+#[utoipa::path(put, path = "/me/space-nodes/{node}", tag = "setup", params(("node" = String, Path)),
+    responses((status = 200, body = Person), (status = 404, body = ApiError)))]
+async fn add_space_node(State(app): S, Me(p): Me, Path(node): Path<String>) -> R<Person> {
+    let known = node == app.node_id
+        || app
+            .spaces
+            .mesh()
+            .peers()
+            .iter()
+            .any(|x| x.id.to_string() == node);
+    if !known {
+        return Err(not_found("node"));
+    }
+    let mut list = space_nodes_of(&app, &p).await;
+    if !list.contains(&node) {
+        list.push(node);
+    }
+    set_space_nodes(&app, p, list).await
+}
+
+/// Takes a node's opt-in back: it no longer leads or follows the signed-in
+/// person's personal space. The last node stays.
+#[utoipa::path(delete, path = "/me/space-nodes/{node}", tag = "setup", params(("node" = String, Path)),
+    responses((status = 200, body = Person), (status = 400, body = ApiError)))]
+async fn remove_space_node(State(app): S, Me(p): Me, Path(node): Path<String>) -> R<Person> {
+    let mut list = space_nodes_of(&app, &p).await;
+    if !list.contains(&node) {
+        return Ok(Json(p));
+    }
+    list.retain(|n| *n != node);
+    if list.is_empty() {
+        return Err(bad(
+            "your personal space needs at least one node: opt another node in first",
+        ));
+    }
+    set_space_nodes(&app, p, list).await
+}
+
+async fn set_space_nodes(app: &App, mut p: Person, list: Vec<String>) -> R<Person> {
+    app.spaces
+        .patch::<Person>(DEPLOYMENT, &p.id, json!({ "space_nodes": list }))
+        .await?;
+    p.space_nodes = Some(list);
     Ok(Json(p))
 }
 
@@ -2059,10 +2140,76 @@ async fn team(app: &App) -> Result<String, Fail> {
         .team_space)
 }
 
+/// The answer to a person who is not a member of a project.
+pub(crate) const NOT_A_MEMBER: &str = "you are not a member of this project";
+
+/// A project that `p` may read and change: as a member, or as the owner of
+/// the deployment. 404 if it does not exist, 403 if `p` may not.
+async fn readable_project(app: &App, p: &Person, id: &str) -> Result<(String, Project), Fail> {
+    let t = team(app).await?;
+    let pr = app
+        .spaces
+        .get::<Project>(&t, id)
+        .await?
+        .ok_or_else(|| not_found("project"))?;
+    if !pr.readable_by(p) {
+        return Err(forbidden(NOT_A_MEMBER));
+    }
+    Ok((t, pr))
+}
+
+/// The IDs of the projects that `p` may read (all of them for the owner).
+async fn readable_ids(app: &App, p: &Person) -> Result<HashSet<String>, Fail> {
+    let t = team(app).await?;
+    Ok(app
+        .spaces
+        .list::<Project>(&t, None)
+        .await?
+        .into_iter()
+        .filter(|pr| pr.readable_by(p))
+        .map(|pr| pr.id)
+        .collect())
+}
+
+/// 403 unless `p` may read the project `project` (no project: allowed).
+async fn may_read(app: &App, p: &Person, project: Option<&str>) -> Result<(), Fail> {
+    if let Some(id) = project
+        && !p.owner
+    {
+        let t = team(app).await?;
+        if let Some(pr) = app.spaces.get::<Project>(&t, id).await?
+            && !pr.readable_by(p)
+        {
+            return Err(forbidden(NOT_A_MEMBER));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `p` may see an object of the team space that belongs to
+/// `project` (one with no project is for everyone in the team).
+fn in_readable(project: Option<&str>, ids: &HashSet<String>) -> bool {
+    project.is_none_or(|id| ids.contains(id))
+}
+
+/// The projects that the signed-in person is a member of (all of them for
+/// the owner of the deployment).
 #[utoipa::path(get, path = "/projects", tag = "projects", responses((status = 200, body = Vec<Project>)))]
-async fn projects(State(app): S, _me: Me) -> R<Vec<Project>> {
+async fn projects(State(app): S, Me(p): Me) -> R<Vec<Project>> {
     let t = team(&app).await?;
-    Ok(Json(app.spaces.list::<Project>(&t, None).await?))
+    let mut list = app.spaces.list::<Project>(&t, None).await?;
+    list.retain(|pr| pr.readable_by(&p));
+    Ok(Json(list))
+}
+
+/// Adds `project` to the agent's projects, if it is not there: the owner of
+/// the deployment assigns the agent when they set it on a project.
+async fn assign(app: &App, t: &str, agent: &mut Agent, project: &str) -> Result<(), Fail> {
+    if !agent.projects.iter().any(|x| x == project) {
+        agent.projects.push(project.to_string());
+        app.spaces.put(t, &*agent).await?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -2084,12 +2231,15 @@ async fn add_project(State(app): S, Me(p): Me, Json(b): Json<NewProject>) -> R<P
         .deployment()
         .await?
         .ok_or_else(|| not_found("deployment"))?;
+    let mut agent = None;
     let acts_as = match b.agent {
         Some(a) => {
-            app.spaces
-                .get::<Agent>(&t, &a)
-                .await?
-                .ok_or_else(|| not_found("agent"))?;
+            agent = Some(
+                app.spaces
+                    .get::<Agent>(&t, &a)
+                    .await?
+                    .ok_or_else(|| not_found("agent"))?,
+            );
             ActsAs::Agent { agent: a }
         }
         None if d.mode == Some(Mode::Team) => {
@@ -2129,6 +2279,11 @@ async fn add_project(State(app): S, Me(p): Me, Json(b): Json<NewProject>) -> R<P
         archived: None,
     };
     app.spaces.put(&t, &project).await?;
+    // The owner assigns the agent at once; for anyone else, an owner adds
+    // the project on the agent's page before the agent runs in it.
+    if let (Some(a), true) = (agent.as_mut(), p.owner) {
+        assign(&app, &t, a, &project.id).await?;
+    }
     Ok(Json(project))
 }
 
@@ -2138,6 +2293,7 @@ pub struct ProjectPatch {
     pub agent: Option<String>,
     /// Acts as the signed-in owner (only while the project has one member).
     pub acts_as_owner: Option<bool>,
+    /// Adds a person (by ID) as a member. Any member, or the owner, adds.
     pub add_member: Option<String>,
     /// Removes a member. The owner of the deployment and the person who made
     /// the project remove anyone; a member removes themselves. The last
@@ -2146,20 +2302,16 @@ pub struct ProjectPatch {
     pub default_branch: Option<String>,
 }
 
+/// Changes a project. Only a member, or the owner of the deployment.
 #[utoipa::path(patch, path = "/projects/{id}", tag = "projects", params(("id" = String, Path)),
-    request_body = ProjectPatch, responses((status = 200, body = Project)))]
+    request_body = ProjectPatch, responses((status = 200, body = Project), (status = 403, body = ApiError)))]
 async fn patch_project(
     State(app): S,
     Me(p): Me,
     Path(id): Path<String>,
     Json(b): Json<ProjectPatch>,
 ) -> R<Project> {
-    let t = team(&app).await?;
-    let mut pr = app
-        .spaces
-        .get::<Project>(&t, &id)
-        .await?
-        .ok_or_else(|| not_found("project"))?;
+    let (t, mut pr) = readable_project(&app, &p, &id).await?;
     writable(&pr)?;
     if let Some(n) = b.name {
         pr.name = n;
@@ -2168,10 +2320,14 @@ async fn patch_project(
         pr.default_branch = bch;
     }
     if let Some(a) = b.agent {
-        app.spaces
+        let mut agent = app
+            .spaces
             .get::<Agent>(&t, &a)
             .await?
             .ok_or_else(|| not_found("agent"))?;
+        if p.owner {
+            assign(&app, &t, &mut agent, &pr.id).await?;
+        }
         pr.acts_as = ActsAs::Agent { agent: a };
     }
     if b.acts_as_owner == Some(true) {
@@ -2190,6 +2346,10 @@ async fn patch_project(
                 "set an agent first: other members must never start runs on the owner's credentials",
             ));
         }
+        app.spaces
+            .get::<Person>(DEPLOYMENT, &m)
+            .await?
+            .ok_or_else(|| not_found("person"))?;
         if !pr.members.contains(&m) {
             pr.members.push(m);
         }
@@ -2408,9 +2568,10 @@ async fn patch_agent(
 const AGENT_RUNS: usize = 50;
 
 /// The recent runs of an agent, newest first (at most 50).
+/// Only the runs of projects that the signed-in person may read.
 #[utoipa::path(get, path = "/agents/{id}/runs", tag = "agents", params(("id" = String, Path)),
     responses((status = 200, body = Vec<Run>), (status = 404, body = ApiError)))]
-async fn agent_runs(State(app): S, _me: Me, Path(id): Path<String>) -> R<Vec<Run>> {
+async fn agent_runs(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Vec<Run>> {
     let t = team(&app).await?;
     app.spaces
         .get::<Agent>(&t, &id)
@@ -2419,6 +2580,9 @@ async fn agent_runs(State(app): S, _me: Me, Path(id): Path<String>) -> R<Vec<Run
     // Agent runs are runs of team projects; a run's parent is its project.
     let mut out = Vec::new();
     for pr in app.spaces.list::<Project>(&t, None).await? {
+        if !pr.readable_by(&p) {
+            continue;
+        }
         let q = Query::List {
             kind: "run".into(),
             parent: Some(pr.id),
@@ -2442,25 +2606,18 @@ async fn agent_runs(State(app): S, _me: Me, Path(id): Path<String>) -> R<Vec<Run
 
 // ---- Schedules and event triggers ----
 
-/// A project that the signed-in person is a member of.
+/// A project that the signed-in person may change (a member, or the owner),
+/// and that is not archived.
 async fn member_project(app: &App, p: &Person, id: &str) -> Result<(String, Project), Fail> {
-    let t = team(app).await?;
-    let pr = app
-        .spaces
-        .get::<Project>(&t, id)
-        .await?
-        .ok_or_else(|| not_found("project"))?;
-    if !pr.members.contains(&p.id) {
-        return Err(forbidden("only a member of the project can change it"));
-    }
+    let (t, pr) = readable_project(app, p, id).await?;
     writable(&pr)?;
     Ok((t, pr))
 }
 
 #[utoipa::path(get, path = "/projects/{id}/schedules", tag = "projects", params(("id" = String, Path)),
-    responses((status = 200, body = Vec<Schedule>)))]
-async fn schedules(State(app): S, _me: Me, Path(id): Path<String>) -> R<Vec<Schedule>> {
-    let t = team(&app).await?;
+    responses((status = 200, body = Vec<Schedule>), (status = 403, body = ApiError)))]
+async fn schedules(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Vec<Schedule>> {
+    let (t, _) = readable_project(&app, &p, &id).await?;
     Ok(Json(app.spaces.list::<Schedule>(&t, Some(&id)).await?))
 }
 
@@ -2534,9 +2691,9 @@ async fn delete_schedule(
 }
 
 #[utoipa::path(get, path = "/projects/{id}/triggers", tag = "projects", params(("id" = String, Path)),
-    responses((status = 200, body = Vec<Trigger>)))]
-async fn triggers(State(app): S, _me: Me, Path(id): Path<String>) -> R<Vec<Trigger>> {
-    let t = team(&app).await?;
+    responses((status = 200, body = Vec<Trigger>), (status = 403, body = ApiError)))]
+async fn triggers(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Vec<Trigger>> {
+    let (t, _) = readable_project(&app, &p, &id).await?;
     Ok(Json(app.spaces.list::<Trigger>(&t, Some(&id)).await?))
 }
 
@@ -2610,6 +2767,7 @@ pub struct ThreadFilter {
 #[utoipa::path(get, path = "/threads", tag = "threads", params(ThreadFilter),
     responses((status = 200, body = Vec<Thread>)))]
 async fn threads(State(app): S, Me(p): Me, Q(f): Q<ThreadFilter>) -> R<Vec<Thread>> {
+    let ids = readable_ids(&app, &p).await?;
     let mut out = Vec::new();
     for space in app.spaces_of(&p).await? {
         if let Some(pr) = &f.project
@@ -2639,6 +2797,8 @@ async fn threads(State(app): S, Me(p): Me, Q(f): Q<ThreadFilter>) -> R<Vec<Threa
     }
     // Quick chats have their own list (`GET /quick`).
     out.retain(|t| !t.quick);
+    // Only the threads of the projects that the person may read.
+    out.retain(|t| in_readable(t.project.as_deref(), &ids));
     out.sort_by_key(|t| std::cmp::Reverse(t.updated));
     Ok(Json(out))
 }
@@ -2676,15 +2836,20 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
     let t = team(&app).await?;
     let (space, project) = match &b.project {
         Some(id) if !id.starts_with("me-") => {
-            let pr = app
-                .spaces
-                .get::<Project>(&t, id)
-                .await?
-                .ok_or_else(|| not_found("project"))?;
+            let (_, pr) = readable_project(&app, &p, id).await?;
             writable(&pr)?;
             (t.clone(), Some(pr))
         }
-        _ => (p.space.clone(), None),
+        _ => {
+            if p.space_nodes.as_ref().is_some_and(|l| l.is_empty()) {
+                return Err(Fail::new(
+                    StatusCode::CONFLICT,
+                    "no_space_node",
+                    "no node holds your personal space yet: in Settings, let a node hold it",
+                ));
+            }
+            (p.space.clone(), None)
+        }
     };
     let title = crate::runner::title_of(text);
     let now = now_ms();
@@ -2735,6 +2900,7 @@ async fn thread_view(app: &App, p: &Person, space: &str, id: &str) -> Result<Thr
         .get::<Thread>(space, id)
         .await?
         .ok_or_else(|| not_found("thread"))?;
+    may_read(app, p, thread.project.as_deref()).await?;
     let messages = app.spaces.list::<Message>(space, Some(id)).await?;
     let run = match &thread.run {
         Some(r) => app.spaces.get::<Run>(space, r).await?,
@@ -2958,6 +3124,12 @@ async fn run_diff(State(app): S, Me(p): Me, Path((space, id)): Path<(String, Str
     if !app.can_see(&p, &space, &t) {
         return Err(forbidden("this space is private"));
     }
+    let run = app
+        .spaces
+        .get::<Run>(&space, &id)
+        .await?
+        .ok_or_else(|| not_found("run"))?;
+    may_read(&app, &p, run.project.as_deref()).await?;
     let v = app
         .spaces
         .query(
@@ -3037,6 +3209,7 @@ async fn set_auto_fix(
         .get::<Run>(&space, &id)
         .await?
         .ok_or_else(|| not_found("run"))?;
+    may_read(&app, &p, run.project.as_deref()).await?;
     writable_thread(&app, run.project.as_deref()).await?;
     let Some(pr) = run.pr.as_mut() else {
         return Err(bad("the run has no PR yet"));
@@ -3116,14 +3289,17 @@ pub struct WorkFilter {
     pub project: Option<String>,
 }
 
+/// The work items of the projects that the signed-in person may read.
 #[utoipa::path(get, path = "/work", tag = "work", params(WorkFilter),
     responses((status = 200, body = Vec<WorkItem>)))]
-async fn work(State(app): S, _me: Me, Q(f): Q<WorkFilter>) -> R<Vec<WorkItem>> {
+async fn work(State(app): S, Me(p): Me, Q(f): Q<WorkFilter>) -> R<Vec<WorkItem>> {
     let t = team(&app).await?;
+    let ids = readable_ids(&app, &p).await?;
     let mut items = app
         .spaces
         .list::<WorkItem>(&t, f.project.as_deref())
         .await?;
+    items.retain(|i| ids.contains(&i.project));
     items.reverse();
     Ok(Json(items))
 }
@@ -3141,12 +3317,7 @@ pub struct NewWorkItem {
 #[utoipa::path(post, path = "/work", tag = "work", request_body = NewWorkItem,
     responses((status = 200, body = WorkItem)))]
 async fn add_work(State(app): S, Me(p): Me, Json(b): Json<NewWorkItem>) -> R<WorkItem> {
-    let t = team(&app).await?;
-    let mut pr = app
-        .spaces
-        .get::<Project>(&t, &b.project)
-        .await?
-        .ok_or_else(|| not_found("project"))?;
+    let (t, mut pr) = readable_project(&app, &p, &b.project).await?;
     writable(&pr)?;
     let n = pr.next_item;
     pr.next_item += 1;
@@ -3236,6 +3407,7 @@ async fn start_work(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Threa
         .get::<WorkItem>(&t, &id)
         .await?
         .ok_or_else(|| not_found("work item"))?;
+    may_read(&app, &p, Some(&item.project)).await?;
     writable_thread(&app, Some(&item.project)).await?;
     let (_, thread) = start_item(&app, &p, &t, item).await?;
     Ok(Json(thread_view(&app, &p, &t, &thread).await?))
@@ -3252,7 +3424,7 @@ pub struct WorkPatch {
     request_body = WorkPatch, responses((status = 200, body = WorkItem)))]
 async fn patch_work(
     State(app): S,
-    _me: Me,
+    Me(p): Me,
     Path(id): Path<String>,
     Json(b): Json<WorkPatch>,
 ) -> R<WorkItem> {
@@ -3262,6 +3434,7 @@ async fn patch_work(
         .get::<WorkItem>(&t, &id)
         .await?
         .ok_or_else(|| not_found("work item"))?;
+    may_read(&app, &p, Some(&item.project)).await?;
     writable_thread(&app, Some(&item.project)).await?;
     if let Some(x) = b.title {
         item.title = x;
@@ -3281,6 +3454,7 @@ async fn patch_work(
 
 #[utoipa::path(get, path = "/inbox", tag = "inbox", responses((status = 200, body = Vec<InboxItem>)))]
 async fn inbox(State(app): S, Me(p): Me) -> R<Vec<InboxItem>> {
+    let ids = readable_ids(&app, &p).await?;
     let mut out = Vec::new();
     for space in app.spaces_of(&p).await? {
         let q = Query::List {
@@ -3297,6 +3471,7 @@ async fn inbox(State(app): S, Me(p): Me) -> R<Vec<InboxItem>> {
         }
     }
     out.retain(|i| i.person.as_ref().is_none_or(|x| *x == p.id));
+    out.retain(|i| in_readable(i.project.as_deref(), &ids));
     out.sort_by_key(|t| std::cmp::Reverse(t.created));
     Ok(Json(out))
 }
@@ -3327,6 +3502,7 @@ async fn answer_inbox(
         .get::<InboxItem>(&space, &id)
         .await?
         .ok_or_else(|| not_found("inbox item"))?;
+    may_read(&app, &p, item.project.as_deref()).await?;
     if let Some(until) = b.snooze_until {
         item.snoozed_until = Some(until);
     } else {
@@ -3801,6 +3977,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(claim_check))
         .routes(routes!(sign_out))
         .routes(routes!(me, patch_me))
+        .routes(routes!(add_space_node, remove_space_node))
         .routes(routes!(patch_deployment))
         .routes(routes!(invite))
         .routes(routes!(people))

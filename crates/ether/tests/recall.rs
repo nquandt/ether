@@ -135,8 +135,14 @@ async fn team(tmp: &TempDir) -> Team {
             .await;
         (c, p["id"].as_str().unwrap().to_string())
     };
-    let (ben, ben_id) = join("Ben", &mut ana).await;
-    let (cy, _) = join("Cy", &mut ana).await;
+    let (mut ben, ben_id) = join("Ben", &mut ana).await;
+    let (mut cy, _) = join("Cy", &mut ana).await;
+    // Invited people opt this node in to hold their personal spaces.
+    let here = node.app().node_id.clone();
+    for c in [&mut ben, &mut cy] {
+        c.ok("PUT", &format!("/me/space-nodes/{here}"), None).await;
+    }
+    node.sync_people().await.unwrap();
     ana.ok("PATCH", "/deployment", Some(json!({"mode": "team"})))
         .await;
     let be = ana

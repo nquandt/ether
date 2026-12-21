@@ -305,6 +305,10 @@ async fn a_person_signs_in_to_copilot_and_only_their_runs_use_it() {
         )
         .await;
     let ben_id = b["id"].as_str().unwrap().to_string();
+    // Ben lets this node hold his personal space.
+    ben.ok("PUT", &format!("/me/space-nodes/{}", app.node_id), None)
+        .await;
+    node.sync_people().await.unwrap();
 
     // A Copilot backend comes only from the sign-in.
     let (s, _) = ana

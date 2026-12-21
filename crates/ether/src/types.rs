@@ -68,8 +68,27 @@ pub struct Person {
     /// The person's theme for the web client: the system setting, light or dark.
     #[serde(default)]
     pub theme: Theme,
+    /// The nodes that the person opted in to hold their personal space: only
+    /// these nodes lead or follow it (and only if their certificate allows
+    /// the space). None for a person from before the opt-in: the node that
+    /// leads the space then records itself here, once.
+    #[serde(default)]
+    pub space_nodes: Option<Vec<String>>,
 }
 obj!(Person, "person", sort: created);
+
+impl Person {
+    /// Whether node `node` may hold this person's personal space (lead or
+    /// follow it), by the person's opt-in. The certificate is checked apart.
+    /// A person from before the opt-in (no list yet) allows every node until
+    /// the leader records itself.
+    pub fn opted_in(&self, node: &str) -> bool {
+        match &self.space_nodes {
+            None => true,
+            Some(list) => list.iter().any(|n| n == node),
+        }
+    }
+}
 
 /// The theme of the web client, per person.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -212,6 +231,10 @@ pub struct Deployment {
     /// The setup checklist on Threads home is hidden.
     #[serde(default)]
     pub checklist_done: bool,
+    /// The one-time upgrade to access checks ran: each project with an agent
+    /// is in that agent's `projects` list. New deployments start with it.
+    #[serde(default)]
+    pub agents_assigned: bool,
 }
 obj!(Deployment, "deployment", sort: created);
 
@@ -348,6 +371,12 @@ impl Project {
     /// The person who made the project: its first member.
     pub fn admin(&self) -> Option<&str> {
         self.members.first().map(String::as_str)
+    }
+
+    /// Whether `p` may read and change the project: a member, or the owner of
+    /// the deployment.
+    pub fn readable_by(&self, p: &Person) -> bool {
+        p.owner || self.members.contains(&p.id)
     }
 }
 

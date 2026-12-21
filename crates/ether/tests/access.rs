@@ -1,0 +1,642 @@
+//! Access in V1: project membership, the agent's projects, the personal
+//! space opt-in, and the person's own proof on a forwarded request.
+//!
+//! Local only: direct addresses, a folder referee in a temp folder, a manual
+//! wall clock for certificates, and no run slots (no run starts, so no
+//! Docker and no Pi). Each node's view of the people is brought up to date
+//! with `Node::sync_people`, so no test waits for a timer.
+
+use ether::model::DEPLOYMENT;
+use ether::types::{Deployment, Person};
+use ether::{NetworkKind, Node, NodeConfig};
+use ether_mesh::node_id;
+use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const T0: u64 = 1_800_000_000;
+
+struct Client {
+    http: reqwest::Client,
+    base: String,
+    cookie: Option<String>,
+    /// The last answer came from the leader, whole.
+    forwarded: bool,
+}
+
+impl Client {
+    fn new(node: &Node) -> Self {
+        Client {
+            http: reqwest::Client::new(),
+            base: format!("http://{}", node.http()),
+            cookie: None,
+            forwarded: false,
+        }
+    }
+
+    fn on(&self, node: &Node) -> Self {
+        Client {
+            http: reqwest::Client::new(),
+            base: format!("http://{}", node.http()),
+            cookie: self.cookie.clone(),
+            forwarded: false,
+        }
+    }
+
+    async fn send(&mut self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let url = format!("{}/api/v1{path}", self.base);
+        let mut req = self.http.request(method.parse().unwrap(), url);
+        if let Some(c) = &self.cookie {
+            req = req.header("cookie", c);
+        }
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        let resp = req.send().await.unwrap();
+        if let Some(c) = resp.headers().get("set-cookie") {
+            let c = c.to_str().unwrap();
+            self.cookie = Some(c.split(';').next().unwrap().to_string());
+        }
+        self.forwarded = resp.headers().contains_key("ether-forwarded");
+        let status = resp.status();
+        let text = resp.text().await.unwrap();
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    async fn ok(&mut self, method: &str, path: &str, body: Option<Value>) -> Value {
+        let (s, v) = self.send(method, path, body).await;
+        assert!(s.is_success(), "{method} {path}: {s} {v}");
+        v
+    }
+}
+
+struct World {
+    tmp: TempDir,
+    owner: OwnerKey,
+    trust: TrustRoot,
+}
+
+impl World {
+    fn new() -> Self {
+        let owner = OwnerKey::generate();
+        let trust = TrustRoot {
+            deployment: "dep-1".into(),
+            owners: vec![owner.id()],
+        };
+        World {
+            tmp: TempDir::new().unwrap(),
+            owner,
+            trust,
+        }
+    }
+
+    async fn start(&self, name: &str) -> Node {
+        let dir = self.tmp.path().join(name);
+        let id = node_id(&dir).unwrap().to_string();
+        let body = CertBody::new("dep-1", &id, name, Spaces::All, T0);
+        let member = Membership {
+            trust: self.trust.clone(),
+            cert: self.owner.certify(&body),
+        };
+        let mut cfg = NodeConfig::new(
+            self.tmp.path().join("referee"),
+            vec!["default".into()],
+            NetworkKind::Direct,
+        );
+        cfg.http = "127.0.0.1:0".into();
+        cfg.slots = 0;
+        Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
+            .await
+            .expect("node starts")
+    }
+}
+
+/// The agent `id`, from the list of agents.
+async fn agent_of(c: &mut Client, id: &str) -> Value {
+    let all = c.ok("GET", "/agents", None).await;
+    all.as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("no agent {id} in {all}"))
+}
+
+fn ids(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A deployment from before the access checks: projects whose agent does
+/// not list them. The node that leads the deployment space adds each one to
+/// its agent once; a later change by the owner stays.
+#[tokio::test]
+async fn the_upgrade_assigns_each_project_to_its_agent_once() {
+    let w = World::new();
+    let node = w.start("node-a").await;
+    let (mut ana, mut ben, agent) = team(&node).await;
+    let agent_id = agent["id"].as_str().unwrap().to_string();
+    // A new deployment starts with the upgrade done.
+    let d = node
+        .app()
+        .spaces
+        .get::<Deployment>(DEPLOYMENT, "deployment")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(d.agents_assigned);
+
+    // Ben is not an owner, so his project is not on the agent: the shape of
+    // the data before this upgrade. The deployment has not run it yet.
+    let p = ben
+        .ok(
+            "POST",
+            "/projects",
+            Some(json!({"name": "Docs", "host": "github", "repo": "acme/docs", "agent": agent_id})),
+        )
+        .await;
+    let pid = p["id"].as_str().unwrap().to_string();
+    let a = agent_of(&mut ana, &agent_id).await;
+    assert_eq!(a["projects"], json!([]), "{a}");
+    node.app()
+        .spaces
+        .patch::<Deployment>(DEPLOYMENT, "deployment", json!({"agents_assigned": false}))
+        .await
+        .unwrap();
+
+    node.sync_people().await.unwrap();
+    let a = agent_of(&mut ana, &agent_id).await;
+    assert_eq!(a["projects"], json!([pid]), "{a}");
+    let view = ben
+        .ok(
+            "POST",
+            "/threads",
+            Some(json!({"project": pid, "text": "Write the guide"})),
+        )
+        .await;
+    assert_eq!(view["run"]["state"], "queued");
+
+    // Once only: the owner takes the project off the agent, and it stays off.
+    ana.ok(
+        "PATCH",
+        &format!("/agents/{agent_id}"),
+        Some(json!({"projects": []})),
+    )
+    .await;
+    node.sync_people().await.unwrap();
+    let a = agent_of(&mut ana, &agent_id).await;
+    assert_eq!(a["projects"], json!([]), "{a}");
+
+    node.stop().await;
+}
+
+/// Ana claims (the owner), Ben is invited; a team with a shared model and an
+/// agent.
+async fn team(node: &Node) -> (Client, Client, Value) {
+    let mut ana = Client::new(node);
+    let (code, _) = node.app().new_claim(true).await.unwrap();
+    ana.ok("POST", "/claim", Some(json!({"code": code, "name": "Ana"})))
+        .await;
+    let inv = ana.ok("POST", "/invites", None).await;
+    let mut ben = Client::new(node);
+    ben.ok(
+        "POST",
+        "/claim",
+        Some(json!({"code": inv["code"], "name": "Ben"})),
+    )
+    .await;
+    ana.ok("PATCH", "/deployment", Some(json!({"mode": "team"})))
+        .await;
+    let be = ana
+        .ok(
+            "POST",
+            "/backends",
+            Some(json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"})),
+        )
+        .await;
+    let agent = ana
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({"name": "Rook", "backend": be["id"], "projects": [], "budget_cents": 500})),
+        )
+        .await;
+    (ana, ben, agent)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_is_for_its_members_and_the_owner() {
+    let w = World::new();
+    let node = w.start("node-a").await;
+    let (mut ana, mut ben, agent) = team(&node).await;
+
+    // Ana makes a project with the agent: as the owner, she assigns it.
+    let p1 = ana
+        .ok(
+            "POST",
+            "/projects",
+            Some(json!({"name": "Billing", "host": "github", "repo": "acme/billing", "agent": agent["id"]})),
+        )
+        .await;
+    let p1_id = p1["id"].as_str().unwrap().to_string();
+    let agents = ana.ok("GET", "/agents", None).await;
+    assert_eq!(agents[0]["projects"], json!([p1_id]));
+    let view = ana
+        .ok(
+            "POST",
+            "/threads",
+            Some(json!({"project": p1_id, "text": "Fix the totals"})),
+        )
+        .await;
+    let th = view["thread"]["id"].as_str().unwrap().to_string();
+    let item = ana
+        .ok(
+            "POST",
+            "/work",
+            Some(json!({"project": p1_id, "title": "Round the cents"})),
+        )
+        .await;
+    let item_id = item["id"].as_str().unwrap().to_string();
+    let run = view["run"]["id"].as_str().unwrap().to_string();
+
+    // Ben is not a member: the lists leave the project out.
+    let v = ben.ok("GET", "/projects", None).await;
+    assert!(ids(&v).is_empty(), "{v}");
+    let v = ben.ok("GET", "/threads", None).await;
+    assert!(!ids(&v).contains(&th), "{v}");
+    let v = ben.ok("GET", "/work", None).await;
+    assert!(ids(&v).is_empty(), "{v}");
+    let agent_id = agent["id"].as_str().unwrap();
+    let v = ben
+        .ok("GET", &format!("/agents/{agent_id}/runs"), None)
+        .await;
+    assert!(ids(&v).is_empty(), "{v}");
+
+    // And each read or change of it is refused.
+    let refused = [
+        ("GET", format!("/s/default/threads/{th}"), None),
+        (
+            "POST",
+            format!("/s/default/threads/{th}/messages"),
+            Some(json!({"text": "Hi"})),
+        ),
+        ("POST", format!("/s/default/threads/{th}/stop"), None),
+        ("GET", format!("/s/default/runs/{run}/diff"), None),
+        (
+            "PATCH",
+            format!("/projects/{p1_id}"),
+            Some(json!({"name": "Mine"})),
+        ),
+        ("GET", format!("/projects/{p1_id}/schedules"), None),
+        ("GET", format!("/projects/{p1_id}/triggers"), None),
+        (
+            "POST",
+            "/threads".to_string(),
+            Some(json!({"project": p1_id, "text": "Run as me"})),
+        ),
+        (
+            "POST",
+            "/work".to_string(),
+            Some(json!({"project": p1_id, "title": "Mine"})),
+        ),
+        ("POST", format!("/work/{item_id}/start"), None),
+        (
+            "PATCH",
+            format!("/work/{item_id}"),
+            Some(json!({"title": "Mine"})),
+        ),
+    ];
+    for (m, path, body) in refused {
+        let (s, v) = ben.send(m, &path, body).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{m} {path}: {v}");
+    }
+    let p = ana.ok("GET", "/projects", None).await;
+    assert_eq!(p[0]["name"], "Billing", "nothing changed");
+
+    // Ana adds Ben: now he sees it. An unknown person is not added.
+    let (s, v) = ana
+        .send(
+            "PATCH",
+            &format!("/projects/{p1_id}"),
+            Some(json!({"add_member": "p-nobody"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    let ben_id = ben.ok("GET", "/me", None).await["person"]["id"].clone();
+    ana.ok(
+        "PATCH",
+        &format!("/projects/{p1_id}"),
+        Some(json!({"add_member": ben_id})),
+    )
+    .await;
+    assert_eq!(
+        ids(&ben.ok("GET", "/projects", None).await),
+        vec![p1_id.clone()]
+    );
+    assert!(ids(&ben.ok("GET", "/threads", None).await).contains(&th));
+    ben.ok("GET", &format!("/s/default/threads/{th}"), None)
+        .await;
+
+    // The owner sees every project, also one she is not a member of.
+    let p2 = ben
+        .ok(
+            "POST",
+            "/projects",
+            Some(json!({"name": "Docs", "host": "github", "repo": "acme/docs", "agent": agent["id"]})),
+        )
+        .await;
+    let p2_id = p2["id"].as_str().unwrap().to_string();
+    assert_eq!(p2["members"], json!([ben_id]));
+    let all = ids(&ana.ok("GET", "/projects", None).await);
+    assert!(all.contains(&p1_id) && all.contains(&p2_id), "{all:?}");
+
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_starts_only_for_a_project_of_the_agent() {
+    let w = World::new();
+    let node = w.start("node-a").await;
+    let (mut ana, mut ben, agent) = team(&node).await;
+
+    // Ben makes a project with the agent; he is not an owner, so the agent
+    // is not assigned to it, and a run is refused.
+    let p = ben
+        .ok(
+            "POST",
+            "/projects",
+            Some(json!({"name": "Docs", "host": "github", "repo": "acme/docs", "agent": agent["id"]})),
+        )
+        .await;
+    let pid = p["id"].as_str().unwrap().to_string();
+    let (s, v) = ben
+        .send(
+            "POST",
+            "/threads",
+            Some(json!({"project": pid, "text": "Write the guide"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("Rook is not assigned to project Docs"),
+        "{v}"
+    );
+
+    // The owner adds the project on the agent: the run starts.
+    let agent_id = agent["id"].as_str().unwrap();
+    ana.ok(
+        "PATCH",
+        &format!("/agents/{agent_id}"),
+        Some(json!({"projects": [pid]})),
+    )
+    .await;
+    let view = ben
+        .ok(
+            "POST",
+            "/threads",
+            Some(json!({"project": pid, "text": "Write the guide"})),
+        )
+        .await;
+    assert_eq!(view["run"]["state"], "queued");
+    assert_eq!(view["run"]["acts_as"]["agent"], agent["id"]);
+
+    node.stop().await;
+}
+
+/// Starts the second node, and makes one request through it, so each node
+/// knows the other as a peer.
+async fn second(w: &World, c: &Client) -> Node {
+    let b = w.start("node-b").await;
+    let mut via_b = c.on(&b);
+    via_b.ok("GET", "/me", None).await;
+    assert!(via_b.forwarded);
+    b
+}
+
+/// The node of `c`'s request, by the Nodes page: (this node's ID, the other
+/// node's ID).
+async fn node_ids(c: &mut Client) -> (String, String) {
+    let v = c.ok("GET", "/nodes", None).await;
+    let list = v["nodes"].as_array().unwrap();
+    let this = list.iter().find(|n| n["this_node"] == true).unwrap();
+    let other = list.iter().find(|n| n["this_node"] == false).unwrap();
+    (
+        this["id"].as_str().unwrap().to_string(),
+        other["id"].as_str().unwrap().to_string(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_opted_in_node_holds_a_personal_space() {
+    let w = World::new();
+    let a = w.start("node-a").await;
+    let (mut ana, mut ben, _) = team(&a).await;
+    let b = second(&w, &ana).await;
+    let me = ana.ok("GET", "/me", None).await;
+    let space = me["person"]["space"].as_str().unwrap().to_string();
+    let (a_id, b_id) = node_ids(&mut ana).await;
+    // The first owner claimed on A: A holds her space.
+    assert_eq!(me["person"]["space_nodes"], json!([a_id]));
+
+    a.sync_people().await.unwrap();
+    b.sync_people().await.unwrap();
+    assert!(a.app().spaces.leads(&space));
+    assert_eq!(
+        b.app().spaces.leader_of(&space),
+        None,
+        "B takes no part in the lease of a space that it may not hold"
+    );
+
+    // Through B, her personal threads still work: B sends them to A.
+    let mut ana_b = ana.on(&b);
+    let t = ana_b
+        .ok("POST", "/threads", Some(json!({"text": "Tidy the README"})))
+        .await;
+    assert_eq!(t["thread"]["space"], json!(space));
+    let id = t["thread"]["id"].as_str().unwrap();
+    let v = ana_b
+        .ok("GET", &format!("/s/{space}/threads/{id}"), None)
+        .await;
+    assert!(ana_b.forwarded, "A served it");
+    assert_eq!(v["thread"]["title"], "Tidy the README");
+    b.sync_people().await.unwrap();
+    assert!(!b.app().spaces.leads(&space));
+    assert_eq!(b.app().spaces.leader_of(&space), None);
+
+    // Ben opted no node in yet: no node holds his space.
+    let (s, v) = ben
+        .send("POST", "/threads", Some(json!({"text": "Mine"})))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["code"], "no_space_node");
+    let p = ben
+        .ok("PUT", &format!("/me/space-nodes/{b_id}"), None)
+        .await;
+    assert_eq!(p["space_nodes"], json!([b_id]));
+    let (s, _) = ben.send("PUT", "/me/space-nodes/n-unknown", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = ben
+        .send("DELETE", &format!("/me/space-nodes/{b_id}"), None)
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "the last node stays");
+    a.sync_people().await.unwrap();
+    b.sync_people().await.unwrap();
+    let ben_space = p["space"].as_str().unwrap().to_string();
+    assert!(b.app().spaces.leads(&ben_space));
+    assert_eq!(a.app().spaces.leader_of(&ben_space), None);
+    let mut ben_b = ben.on(&b);
+    ben_b
+        .ok("POST", "/threads", Some(json!({"text": "Mine"})))
+        .await;
+
+    // Ana opts B in too: B follows her space.
+    ana.ok("PUT", &format!("/me/space-nodes/{b_id}"), None)
+        .await;
+    b.sync_people().await.unwrap();
+    assert_eq!(b.app().spaces.leader_of(&space), Some(a_id.clone()));
+    // And takes B back out: B leaves the lease.
+    ana.ok("DELETE", &format!("/me/space-nodes/{b_id}"), None)
+        .await;
+    b.sync_people().await.unwrap();
+    assert_eq!(b.app().spaces.leader_of(&space), None);
+    assert!(a.app().spaces.leads(&space));
+
+    b.stop().await;
+    a.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_upgrade_keeps_the_owners_space_where_it_is() {
+    let w = World::new();
+    let a = w.start("node-a").await;
+    let (mut ana, _, _) = team(&a).await;
+    let b = second(&w, &ana).await;
+    let me = ana.ok("GET", "/me", None).await;
+    let pid = me["person"]["id"].as_str().unwrap().to_string();
+    let space = me["person"]["space"].as_str().unwrap().to_string();
+    let t = ana
+        .ok(
+            "POST",
+            "/threads",
+            Some(json!({"text": "Before the upgrade"})),
+        )
+        .await;
+    let th = t["thread"]["id"].as_str().unwrap().to_string();
+    assert!(a.app().spaces.leads(&space));
+
+    // A person from before the opt-in: no list.
+    a.app()
+        .spaces
+        .patch::<Person>(DEPLOYMENT, &pid, json!({"space_nodes": null}))
+        .await
+        .unwrap();
+    let me = ana.ok("GET", "/me", None).await;
+    assert_eq!(me["person"]["space_nodes"], Value::Null);
+
+    // The node that leads the space records itself, once; the other node
+    // then leaves the space.
+    b.sync_people().await.unwrap();
+    a.sync_people().await.unwrap();
+    b.sync_people().await.unwrap();
+    let (a_id, _) = node_ids(&mut ana).await;
+    let me = ana.ok("GET", "/me", None).await;
+    assert_eq!(me["person"]["space_nodes"], json!([a_id]));
+    assert!(a.app().spaces.leads(&space));
+    assert_eq!(b.app().spaces.leader_of(&space), None);
+
+    // Her space works as before, also through B.
+    let v = ana
+        .ok("GET", &format!("/s/{space}/threads/{th}"), None)
+        .await;
+    assert_eq!(v["thread"]["title"], "Before the upgrade");
+    let mut ana_b = ana.on(&b);
+    ana_b
+        .ok(
+            "POST",
+            "/threads",
+            Some(json!({"text": "After the upgrade"})),
+        )
+        .await;
+    let list = ana.ok("GET", "/threads", None).await;
+    assert_eq!(list.as_array().unwrap().len(), 2);
+
+    b.stop().await;
+    a.stop().await;
+}
+
+/// A forwarded request as a follower sends it, straight on the mesh: the
+/// leader's answer head.
+async fn forward(from: &Node, to: &Node, env: Value) -> Value {
+    let raw = serde_json::to_vec(&env).unwrap();
+    let (head, _) = from
+        .mesh()
+        .http_call(to.mesh().id(), raw, false)
+        .await
+        .expect("the call goes through");
+    serde_json::from_slice(&head).unwrap()
+}
+
+fn envelope(person_or_proof: Value) -> Value {
+    let mut env = json!({
+        "space": "deployment",
+        "method": "PATCH",
+        "uri": "/me",
+        "headers": [["content-type", "application/json"]],
+        "body": serde_json::to_vec(&json!({"name": "Mallory"})).unwrap(),
+    });
+    env.as_object_mut()
+        .unwrap()
+        .extend(person_or_proof.as_object().unwrap().clone());
+    env
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forwarded_write_needs_the_persons_own_proof() {
+    let w = World::new();
+    let a = w.start("node-a").await;
+    let (mut ana, _, _) = team(&a).await;
+    let b = second(&w, &ana).await;
+    let me = ana.ok("GET", "/me", None).await;
+    let pid = me["person"]["id"].as_str().unwrap().to_string();
+
+    // A node that names a person (as followers did before) gets no run on
+    // the leader.
+    let head = forward(&b, &a, envelope(json!({"person": pid}))).await;
+    assert_eq!(head["moved"], true, "{head}");
+    // A forged or empty proof is refused.
+    for proof in ["forged", ""] {
+        let head = forward(&b, &a, envelope(json!({"proof": proof}))).await;
+        assert_eq!(head["status"], 401, "{proof}: {head}");
+    }
+    let me = ana.ok("GET", "/me", None).await;
+    assert_eq!(me["person"]["name"], "Ana", "no write was made");
+
+    // The person's own session works, straight and through B, which sends
+    // it whole.
+    let token = ana
+        .cookie
+        .as_deref()
+        .unwrap()
+        .split_once('=')
+        .unwrap()
+        .1
+        .to_string();
+    let head = forward(&b, &a, envelope(json!({"proof": token}))).await;
+    assert_eq!(head["status"], 200, "{head}");
+    let me = ana.ok("GET", "/me", None).await;
+    assert_eq!(me["person"]["name"], "Mallory");
+    let mut ana_b = ana.on(&b);
+    ana_b.ok("PATCH", "/me", Some(json!({"name": "Ana"}))).await;
+    assert!(ana_b.forwarded);
+    assert_eq!(ana.ok("GET", "/me", None).await["person"]["name"], "Ana");
+
+    b.stop().await;
+    a.stop().await;
+}

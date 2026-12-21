@@ -85,6 +85,14 @@ async fn actor(
         Some(p) => app.spaces.get::<Project>(&team, p).await?,
         None => None,
     };
+    if let Some(p) = &project
+        && !p.readable_by(starter)
+    {
+        return Err(refused(format!(
+            "{} is not a member of project {}",
+            starter.name, p.name
+        )));
+    }
     let backends = app.spaces.list::<Backend>(DEPLOYMENT, None).await?;
     let pick_person_backend = |want: Option<String>, person: &str| -> Res<Backend> {
         // A personal login serves only its own person; with no choice, the
@@ -116,6 +124,13 @@ async fn actor(
                 .get::<Agent>(&team, &agent)
                 .await?
                 .ok_or_else(|| refused("the project's agent is gone"))?;
+            let project = project.as_ref().expect("an agent comes from a project");
+            if !a.projects.contains(&project.id) {
+                return Err(refused(format!(
+                    "{} is not assigned to project {}: an owner adds the project on the agent's page",
+                    a.name, project.name
+                )));
+            }
             if a.stopped {
                 return Err(refused(format!(
                     "{} is stopped: start it on its Agent page",
@@ -528,8 +543,12 @@ impl Runner {
             return Ok(Vec::new());
         };
         let mut out = vec![d.team_space];
+        // A personal space only on a node that its person opted in.
+        let me = &app.node_id;
         for p in app.spaces.list::<Person>(DEPLOYMENT, None).await? {
-            out.push(p.space);
+            if p.opted_in(me) {
+                out.push(p.space);
+            }
         }
         let mesh = app.spaces.mesh();
         out.retain(|s| mesh.allows(s));

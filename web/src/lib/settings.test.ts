@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { backendRow, defaultGitAuth, joined, looksLikeCode, names, normalizeCode, removeModelEffect } from './settings';
+import { backendRow, defaultGitAuth, joined, looksLikeCode, names, normalizeCode, removeModelEffect, spaceNodeRows } from './settings';
 
 const base = { base_url: null, provider: null, account: null, person: null };
 
@@ -90,5 +90,31 @@ describe('defaultGitAuth', () => {
   });
   it('opens on a token for anyone else, who cannot connect an app', () => {
     expect(defaultGitAuth(false)).toBe('pat');
+  });
+});
+
+describe('spaceNodeRows', () => {
+  const nodes = [
+    { id: 'n1', name: 'Laptop', this_node: true, online: true, leads: ['me-a'] },
+    { id: 'n2', name: 'Server', this_node: false, online: true, leads: [] },
+  ];
+
+  it('marks the opted-in nodes, and the last one cannot be taken back', () => {
+    const r = spaceNodeRows(nodes, 'me-a', ['n2']);
+    expect(r.map((x) => [x.id, x.on, x.last])).toEqual([
+      ['n1', false, false],
+      ['n2', true, true],
+    ]);
+    expect(r[0]?.detail).toBe('this node · leads it now');
+  });
+
+  it('counts the leader for a person from before the opt-in', () => {
+    const r = spaceNodeRows(nodes, 'me-a', null);
+    expect(r.map((x) => x.on)).toEqual([true, false]);
+  });
+
+  it('has nothing on for a new person with no node yet', () => {
+    const r = spaceNodeRows(nodes, 'me-b', []);
+    expect(r.some((x) => x.on)).toBe(false);
   });
 });

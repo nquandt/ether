@@ -1,10 +1,10 @@
 import { useId, useState, type ReactNode } from 'react';
 import type { Backend, Device, GitConn, Mode } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, useAgents, useBackends, useDevices, useGit, useOidc, usePairings, usePeople, useStorage, useVersion } from '../api/hooks';
+import { useAct, useAgents, useBackends, useDevices, useGit, useNodes, useOidc, usePairings, usePeople, useStorage, useVersion } from '../api/hooks';
 import { agoWords, capital, initials, useIsPhone } from '../lib/format';
 import { deviceRow } from '../lib/pairing';
-import { backendRow, joined, removeModelEffect } from '../lib/settings';
+import { backendRow, joined, removeModelEffect, spaceNodeRows } from '../lib/settings';
 import {
   credentialLine,
   emptyForm,
@@ -193,7 +193,42 @@ function YouSection() {
       </Part>
 
       <DevicesPart />
+      <SpaceNodesPart />
     </Section>
+  );
+}
+
+/**
+ * The nodes that hold your personal space: only a node that you let hold it
+ * leads or follows it (if its certificate allows it too). Others send your
+ * requests to one that does.
+ */
+function SpaceNodesPart() {
+  const { me } = useCtx();
+  const nodes = useNodes();
+  const add = useAct((node: string) => call(api.PUT('/me/space-nodes/{node}', { params: { path: { node } } })));
+  const remove = useAct((node: string) => call(api.DELETE('/me/space-nodes/{node}', { params: { path: { node } } })));
+  const rows = spaceNodeRows(nodes.data?.nodes ?? [], me.person.space, me.person.space_nodes);
+  return (
+    <Part title="Nodes that hold my personal space">
+      <QueryState q={nodes} what="the nodes" />
+      {nodes.data && !rows.some((r) => r.on) && <EmptyLine>No node holds your personal space yet. Let one hold it to start your own threads.</EmptyLine>}
+      <div>
+        {rows.map((r) => (
+          <label key={r.id} className="list-row" style={{ margin: 0, width: '100%' }}>
+            <input
+              type="checkbox"
+              checked={r.on}
+              disabled={add.blocked || remove.blocked || r.last}
+              onChange={(e) => (e.target.checked ? add.mutate(r.id) : remove.mutate(r.id))}
+            />
+            <span className="t">Let {r.name} hold my personal space</span>
+            <span className="d">{r.detail}</span>
+          </label>
+        ))}
+      </div>
+      <ErrorLine error={add.error ?? remove.error} />
+    </Part>
   );
 }
 
