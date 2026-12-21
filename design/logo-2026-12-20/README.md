@@ -195,6 +195,27 @@ A round a with an e that touches its stem reads as "œ". The table says how each
 
 **16 px.** An æ puts two bowls in one square, so each bowl gets about half the pixels of an a. Only Room æ holds as drawn. The other ten have a 16 px master (`mark-16.svg`, with dark and one-color versions): a wider glyph that uses the full grid, with the gap and the entry line cut back. The page shows each master next to the scaled-down full mark; `favicon.svg` uses the master. Even with masters, Counter æ and both joined-at-the-base marks are dark at 16 px.
 
+## Round 9
+
+Owner feedback on round 8: variations of number 3, the thread æ. Ten variations, each the first glyph of "æther", shown next to its matching thread a (the same path, tail and weight, without the e; files `a-mark.svg` and `a-wordmark.svg`). No node or dot anywhere. Open [round-9/index.html](round-9/index.html). This round makes no picks.
+
+| Entry | What varies | œ fix | Holds at 16 px without a master |
+| --- | --- | --- | --- |
+| [As in round 8](round-9/base/) | the reference: baseline thread, straight tail, regular | gap | no |
+| [Entering from the left](round-9/enter/) | the thread comes in before the a; short tail | gap | no |
+| [Out of the e only](round-9/exit/) | closed a; only the e's bottom runs out; long tail | gap | **yes** |
+| [One stroke](round-9/one/) | one line, no lift; rises into the e's bar; open e terminal | thread only | **yes** |
+| [Tail under the t](round-9/under-t/) | in the wordmark the tail runs under the t into its foot | gap | no |
+| [Tail curving up](round-9/up/) | the tail flicks up past the e | gap | no |
+| [Thread as the only link](round-9/thread-link/) | the e's bar stops short of the stem; medium | thread only | no |
+| [Heavy, narrow e](round-9/heavy/) | heavy, e at 85% width | gap | no |
+| [Slanted 9°](round-9/slant/) | the reference slanted, wordmark and all | gap | no |
+| [Medium, narrow e](round-9/narrow/) | medium, e at 88% width | gap | no |
+
+**œ.** No e touches the stem from the side. "Gap": the e's bar runs back to the stem and its bowl stays 1.5 to 1.75 units clear. "Thread only": the bar stops at the e, and the baseline thread is the only link.
+
+**16 px.** The eight that fill in have a wider `mark-16.svg` master (with dark and one-color versions), shown next to the scaled-down full mark; `favicon.svg` uses it. The heavy one is dark even with its master.
+
 ## Files in each concept folder
 
 | File | Use |
