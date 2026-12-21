@@ -214,7 +214,15 @@ pub fn challenge_of(verifier: &str) -> String {
     BASE64URL_NOPAD.encode(&Sha256::digest(verifier.as_bytes()))
 }
 
-/// The URL that sends the browser to the provider.
+/// The scope of a sign-in: the person's ID.
+pub const SIGN_IN_SCOPE: &str = "openid profile email";
+
+/// The scope of an Entra sign-in: also `offline_access`, for the refresh
+/// token that the person's delegated calls (Azure DevOps) redeem.
+pub const ENTRA_SIGN_IN_SCOPE: &str = "openid profile email offline_access";
+
+/// The URL that sends the browser to the provider, asking for `scope`.
+#[allow(clippy::too_many_arguments)]
 pub fn authorize_url(
     d: &Discovery,
     client_id: &str,
@@ -222,6 +230,7 @@ pub fn authorize_url(
     state: &str,
     nonce: &str,
     challenge: &str,
+    scope: &str,
 ) -> Result<String, String> {
     let mut u = reqwest::Url::parse(&d.authorization_endpoint)
         .map_err(|_| "the provider's authorization endpoint is not a URL".to_string())?;
@@ -229,7 +238,7 @@ pub fn authorize_url(
         .append_pair("response_type", "code")
         .append_pair("client_id", client_id)
         .append_pair("redirect_uri", redirect_uri)
-        .append_pair("scope", "openid profile email")
+        .append_pair("scope", scope)
         .append_pair("state", state)
         .append_pair("nonce", nonce)
         .append_pair("code_challenge", challenge)
@@ -237,7 +246,15 @@ pub fn authorize_url(
     Ok(u.into())
 }
 
-/// Exchanges the authorization code for tokens and returns the ID token.
+/// What the token endpoint gave for a code.
+pub struct Exchanged {
+    pub id_token: String,
+    /// With `offline_access`: the refresh token.
+    pub refresh_token: Option<String>,
+}
+
+/// Exchanges the authorization code for tokens: the ID token, and the
+/// refresh token if the provider gave one.
 /// With a client secret, Ether uses `client_secret_basic`, or
 /// `client_secret_post` if the provider supports only that. With an
 /// assertion it sends `client_assertion` (`private_key_jwt` style).
@@ -249,7 +266,7 @@ pub async fn exchange(
     code: &str,
     verifier: &str,
     redirect_uri: &str,
-) -> Result<String, String> {
+) -> Result<Exchanged, String> {
     let mut form = vec![
         ("grant_type", "authorization_code"),
         ("code", code),
@@ -301,10 +318,17 @@ pub async fn exchange(
             .unwrap_or("no reason given");
         return Err(format!("the provider refused the code: {why}"));
     }
-    body["id_token"]
+    let id_token = body["id_token"]
         .as_str()
         .map(str::to_string)
-        .ok_or_else(|| "the provider sent no ID token".into())
+        .ok_or("the provider sent no ID token")?;
+    Ok(Exchanged {
+        id_token,
+        refresh_token: body["refresh_token"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    })
 }
 
 /// `application/x-www-form-urlencoded` pairs.

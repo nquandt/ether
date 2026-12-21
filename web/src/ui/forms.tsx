@@ -249,7 +249,8 @@ export function CopilotSignInButton({ note = 'Your Copilot plan, for your own th
 
 /**
  * Connects a Git host with a token, or (owner) a GitHub App or, on Azure
- * DevOps, the node's managed identity (POST /git). `personal`: a token for
+ * DevOps, Microsoft Entra (POST /git): project runs act as their agent's
+ * Agent ID, personal runs as the person. `personal`: a token for
  * the person's own threads only. Else an owner connects a shared one.
  */
 export function GitForm({ onDone, personal: mine }: { onDone?: () => void; personal?: boolean }) {
@@ -270,7 +271,7 @@ export function GitForm({ onDone, personal: mine }: { onDone?: () => void; perso
     setAuth(defaultGitAuth(owner, h));
   };
   const app = host === 'github' && auth === 'app';
-  const managed = host === 'azure_devops' && auth === 'managed';
+  const entra = host === 'azure_devops' && auth === 'entra';
   const add = useAct(() =>
     call(
       api.POST('/git', {
@@ -283,15 +284,15 @@ export function GitForm({ onDone, personal: mine }: { onDone?: () => void; perso
               installation_id: installation.trim() ? Number(installation.trim()) : null,
               repo: repo.trim() || null,
             }
-          : managed
-            ? { host, auth: 'managed', org: org.trim() || null }
+          : entra
+            ? { host, auth: 'entra', org: org.trim() || null }
             : { host, token, org: host === 'azure_devops' ? org.trim() : null, personal },
       }),
     ),
   );
   const ok = app
     ? appId.trim() && privateKey.trim() && (!installation.trim() || /^\d+$/.test(installation.trim()))
-    : managed || (token.trim() && (host !== 'azure_devops' || org.trim()));
+    : entra || (token.trim() && (host !== 'azure_devops' || org.trim()));
   return (
     <form
       className="form"
@@ -317,7 +318,7 @@ export function GitForm({ onDone, personal: mine }: { onDone?: () => void; perso
         </div>
       )}
       {host === 'azure_devops' && (
-        <Field label={managed ? 'Organization URL (optional)' : 'Organization URL'} hint={managed ? "Else the deployment's setting." : undefined}>
+        <Field label={entra ? 'Organization URL (optional)' : 'Organization URL'} hint={entra ? "Else the deployment's setting." : undefined}>
           <input className="inp" value={org} onChange={(e) => setOrg(e.target.value)} placeholder="https://dev.azure.com/…" />
         </Field>
       )}
@@ -355,16 +356,16 @@ export function GitForm({ onDone, personal: mine }: { onDone?: () => void; perso
             each repository and never puts a token in a sandbox. Your own threads keep using your own token.
           </p>
         </>
-      ) : managed ? (
+      ) : entra ? (
         <>
           <div className="note-box">
-            <b>What the identity needs</b>
-            Added to the organization as a service principal with Basic access · on each repo: Contribute, Create branch, Contribute
-            to pull requests · Build: read
+            <b>Who acts</b>
+            A project run: its agent&apos;s Agent ID agent user (set on the agent&apos;s page) · a personal run: the person, with their own
+            Microsoft account · each agent user needs Basic access and, on each repo, Contribute, Create branch, Contribute to pull requests
           </div>
           <p className="muted" style={{ fontSize: 13, lineHeight: '19px' }}>
-            Agents push and open PRs as the node&apos;s managed identity. Ether keeps no secret: the node gets a short-lived token from
-            Azure, renews it before it expires and never puts it in a sandbox. Only on Azure.
+            Ether keeps no secret: it gets a short-lived token from the deployment&apos;s identity, renews it before it expires and adds
+            it on the Git route, never in a sandbox. Ether checks it now with your own Microsoft account.
           </p>
         </>
       ) : (

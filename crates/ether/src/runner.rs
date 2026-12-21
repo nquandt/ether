@@ -986,7 +986,9 @@ impl Runner {
     async fn watch_pr(&self, space: &str, t: &Thread, run: &Run, pr: &PrRef) -> Result<(), String> {
         let app = &self.app;
         let repo = run.repo.clone().unwrap_or_default();
-        let git = GitCtx::for_run(app, run).await.map_err(|e| e.to_string())?;
+        let git = GitCtx::for_run(app, run, None)
+            .await
+            .map_err(|e| e.to_string())?;
         let (pull, checks, reviews, branch) = match &git.host {
             Host::Github(gh) => {
                 let pull = gh.pull(&repo, pr.number).await.map_err(|e| e.0)?;
@@ -1186,15 +1188,21 @@ fn watched(run: &Run, pr: &PrRef) -> bool {
 
 // ---- Git ----
 
-/// The token of a connection: the stored token, or for a GitHub App
-/// connection an installation token (narrowed to `repo` if given), which
-/// makes commits pushed and PRs opened show as the app's bot.
-pub(crate) async fn conn_token(app: &App, conn: &GitConn, repo: Option<&str>) -> Res<String> {
-    if conn.auth == GitAuth::Managed {
-        // No stored secret: the node's managed identity gives the token.
-        return crate::ado::managed_token(&app.git_hosts)
-            .await
-            .map_err(|e| refused(format!("Azure DevOps managed identity: {e}")));
+/// The token of a connection for a run acting as `acts_as`: the stored
+/// token; for a GitHub App connection an installation token (narrowed to
+/// `repo` if given), which makes commits pushed and PRs opened show as the
+/// app's bot; for a Microsoft Entra connection the acting identity's Entra
+/// token (see [`crate::identity`]).
+pub(crate) async fn conn_token(
+    app: &App,
+    conn: &GitConn,
+    acts_as: &ActsAs,
+    repo: Option<&str>,
+) -> Res<String> {
+    if conn.auth == GitAuth::Entra {
+        // No stored secret: the acting identity's token, never the
+        // deployment's own.
+        return crate::identity::entra_token(app, acts_as, &crate::ado::ado_scope()).await;
     }
     let secret = app
         .secret(&conn.id)
@@ -1224,7 +1232,11 @@ pub(crate) async fn conn_token(app: &App, conn: &GitConn, repo: Option<&str>) ->
 
 /// The Git host connection that a run acting as `acts_as` uses, its token,
 /// and the adapter. `repo` narrows a GitHub App token to one repository.
-pub(crate) async fn git_conn(
+///
+/// A person uses their own connection, else (an owner) the shared one. A
+/// shared Microsoft Entra connection is for everyone: the token is the
+/// acting identity's own (the agent user's, or the person's).
+pub async fn git_conn(
     app: &App,
     host_kind: GitHost,
     acts_as: &ActsAs,
@@ -1240,12 +1252,13 @@ pub(crate) async fn git_conn(
         .filter(|c| c.host == host_kind)
         .find(|c| c.person == person)
         .or_else(|| {
-            // An owner may use the shared connection as their own.
+            // An owner may use the shared connection as their own; anyone
+            // may use a shared Entra one (it acts as them).
             let owner = person.is_some();
             conns
                 .iter()
-                .filter(|c| c.host == host_kind)
-                .find(|c| owner && c.person.is_none())
+                .filter(|c| c.host == host_kind && c.person.is_none())
+                .find(|c| owner || c.auth == GitAuth::Entra)
         })
         .cloned()
         .ok_or_else(|| {
@@ -1254,7 +1267,7 @@ pub(crate) async fn git_conn(
                 GitHost::AzureDevops => "connect Azure DevOps first: Settings, Git",
             })
         })?;
-    let token = conn_token(app, &conn, repo).await?;
+    let token = conn_token(app, &conn, acts_as, repo).await?;
     let host = match conn.host {
         GitHost::Github => Host::Github(crate::github::Github::new(&app.git_hosts, &token)),
         GitHost::AzureDevops => Host::Ado(crate::ado::Ado::for_conn(&app.git_hosts, &conn, &token)),
@@ -1275,7 +1288,10 @@ struct GitCtx {
 }
 
 impl GitCtx {
-    async fn for_run(app: &App, run: &Run) -> Res<GitCtx> {
+    /// The Git context of `run`. In the run, `sandbox` is its sandbox, which
+    /// acts as the run's bound identity (see [`crate::identity::bind`]);
+    /// after it (watching the PR), None: the run's acting identity.
+    async fn for_run(app: &App, run: &Run, sandbox: Option<&str>) -> Res<GitCtx> {
         let team = app
             .deployment()
             .await?
@@ -1290,12 +1306,27 @@ impl GitCtx {
             .repo
             .clone()
             .or_else(|| project.as_ref().map(|p| p.repo.clone()));
-        let (conn, token, host) = git_conn(app, host_kind, &run.acts_as, repo.as_deref()).await?;
+        let (conn, token, host) = match sandbox {
+            Some(s) => {
+                crate::identity::token_for_sandbox(app, s, host_kind, repo.as_deref()).await?
+            }
+            None => git_conn(app, host_kind, &run.acts_as, repo.as_deref()).await?,
+        };
         let author = match (&run.acts_as, &host) {
             (ActsAs::Agent { .. }, _) => (
                 format!("{} (Ether agent)", run.worker),
                 "agent@ether.invalid".to_string(),
             ),
+            // Microsoft Entra: the person themself.
+            (ActsAs::Owner { person }, Host::Ado(_)) if conn.auth == GitAuth::Entra => {
+                match app.spaces.get::<Person>(DEPLOYMENT, person).await? {
+                    Some(p) => (
+                        p.name.clone(),
+                        p.email.unwrap_or_else(|| "ether@ether.invalid".into()),
+                    ),
+                    None => (conn.login.clone(), "ether@ether.invalid".into()),
+                }
+            }
             // An installation token has no `/user`: the app's bot is the actor.
             (ActsAs::Owner { .. }, Host::Github(_)) if conn.auth == GitAuth::App => {
                 (conn.login.clone(), "ether@users.noreply.github.com".into())
@@ -1328,9 +1359,11 @@ impl GitCtx {
     /// `<org URL without the scheme>/<project>/<repo>`, see
     /// [`crate::ado::Ado::route_name`]), and the node adds the run's
     /// credential at each call. A project's policy narrows the node's limits.
+    #[allow(clippy::too_many_arguments)]
     fn route(
         &self,
         run: &Run,
+        sandbox: &str,
         repo: &str,
         branch: &str,
         project: Option<&Project>,
@@ -1361,7 +1394,7 @@ impl GitCtx {
                     Host::Github(_) => GitHost::Github,
                     Host::Ado(_) => GitHost::AzureDevops,
                 },
-                acts_as: run.acts_as.clone(),
+                sandbox: sandbox.into(),
                 repo: repo.into(),
             },
             guard: None,
@@ -1715,8 +1748,14 @@ impl Job {
         let ws = self.work.join("repo");
         let mut git_ctx = None;
         let mut saved_diff = None;
+        // The sandbox of this lease acts as the run's identity: bound here,
+        // in the deployment's records, before any call on its behalf.
+        let sandbox = crate::sandbox::sandbox_name(&self.r.deployment, &self.run.id, self.epoch);
+        crate::identity::bind(&app, &sandbox, &self.space, &self.run.id, &self.run.acts_as)
+            .await
+            .map_err(|e| e.to_string())?;
         if let Some(repo) = self.run.repo.clone() {
-            let g = GitCtx::for_run(&app, &self.run)
+            let g = GitCtx::for_run(&app, &self.run, Some(&sandbox))
                 .await
                 .map_err(|e| e.to_string())?;
             let base = match &self.run.base {
@@ -1881,6 +1920,7 @@ impl Job {
                 .unwrap_or(0);
             let route = g.route(
                 &self.run,
+                &sandbox,
                 repo,
                 branch,
                 project.as_ref(),
@@ -1923,6 +1963,7 @@ impl Job {
                     space: self.space.clone(),
                     run: self.run.id.clone(),
                     epoch: self.epoch,
+                    identity: crate::identity::label(&self.run.acts_as),
                     listener,
                     // The ACA egress cannot add a header to the upgrade.
                     token_in_env: kind == SandboxKind::Aca,

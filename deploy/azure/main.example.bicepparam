@@ -35,7 +35,13 @@ param entraTenantId = ''
 param entraAdminGroupId = ''
 param entraUsersGroupId = ''
 param entraCredential = 'managed_identity'
-// Azure DevOps with the node's managed identity (no token), e.g.
-// 'https://dev.azure.com/<org>'. Empty: none. Give the identity access first
-// with deploy/azure/ado-grant.sh (docs/deploy-azure.md, "Azure DevOps").
+// Azure DevOps with Microsoft Entra (no token), e.g.
+// 'https://dev.azure.com/<org>'. Empty: none. Team agents act as their Agent
+// ID agent users (deploy/azure/agent-id-setup.sh, then ado-grant.sh), people
+// as themselves (docs/deploy-azure.md, "Azure DevOps with Microsoft Entra").
 param adoOrgUrl = ''
+// The Agent ID blueprint's client ID (agent-id-setup.sh prints it).
+param agentIdBlueprint = ''
+// The token key's secret name in the Key Vault (entra-setup.sh
+// --token-key-vault makes it). Empty: no Microsoft account tokens are kept.
+param entraTokenKeySecretName = ''

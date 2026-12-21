@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { backendRow, defaultGitAuth, gitAuthLabel, gitAuthOptions, joined, looksLikeCode, names, normalizeCode, removeModelEffect, spaceNodeRows } from './settings';
+import { backendRow, defaultGitAuth, entraActsAs, gitAuthLabel, gitAuthOptions, joined, looksLikeCode, microsoftLine, names, normalizeCode, removeModelEffect, spaceNodeRows } from './settings';
 
 const base = { base_url: null, provider: null, account: null, person: null };
 
@@ -98,14 +98,27 @@ describe('defaultGitAuth', () => {
 });
 
 describe('gitAuthOptions', () => {
-  it('offers the GitHub App on GitHub and the managed identity on Azure DevOps', () => {
+  it('offers the GitHub App on GitHub and Microsoft Entra on Azure DevOps', () => {
     expect(gitAuthOptions('github').map((o) => o.value)).toEqual(['app', 'pat']);
-    expect(gitAuthOptions('azure_devops').map((o) => o.value)).toEqual(['pat', 'managed']);
+    expect(gitAuthOptions('azure_devops').map((o) => o.value)).toEqual(['pat', 'entra']);
   });
   it('names each way', () => {
     expect(gitAuthLabel('app')).toBe('GitHub App');
     expect(gitAuthLabel('pat')).toBe('Token');
-    expect(gitAuthLabel('managed')).toBe('Managed identity');
+    expect(gitAuthLabel('entra')).toBe('Microsoft Entra');
+  });
+  it('says who acts on Microsoft Entra: the Agent ID for projects, your account for yours', () => {
+    expect(entraActsAs()).toBe('Projects: Agent ID · Personal: your Microsoft account');
+  });
+});
+
+describe('microsoftLine', () => {
+  it('says connected, not connected, or not kept', () => {
+    expect(microsoftLine({ keeps_accounts: true, connected: true, account: 'ana@example.test' })).toBe(
+      'Connected as ana@example.test: your own threads act as you on Azure DevOps.',
+    );
+    expect(microsoftLine({ keeps_accounts: true, connected: false })).toMatch(/^Not connected: sign in again with Microsoft/);
+    expect(microsoftLine({ keeps_accounts: false, connected: false })).toMatch(/keeps no Microsoft sign-in/);
   });
 });
 

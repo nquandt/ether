@@ -6,7 +6,7 @@ import { useAct, useAgentRuns, useAgents, useBackends, useProjects, useThreads }
 import { money, useIsPhone } from '../lib/format';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
-import { Dot, Empty, ErrorLine } from '../ui/bits';
+import { Dot, Empty, ErrorLine, Field } from '../ui/bits';
 import { AgentForm } from '../ui/forms';
 import { Back, Plus } from '../ui/icons';
 import { ThreadRow } from '../ui/rows';
@@ -218,6 +218,7 @@ function Profile({ a }: { a: Agent }) {
             )}
           </>
         )}
+        <AgentIdPart a={a} owner={owner} />
         {mine.length > 0 && (
           <div>
             <p className="f-h" style={{ padding: '6px 0' }}>
@@ -229,6 +230,92 @@ function Profile({ a }: { a: Agent }) {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * The agent's Microsoft Entra Agent ID: the agent identity's client ID and
+ * its agent user. A project run of the agent acts on Azure DevOps as that
+ * agent user; with none, the run stops and says to set it up. An owner sets
+ * it (deploy/azure/agent-id-setup.sh prints both values).
+ */
+function AgentIdPart({ a, owner }: { a: Agent; owner: boolean }) {
+  const [editing, setEditing] = useState(false);
+  const [identity, setIdentity] = useState(a.agent_id?.identity_client_id ?? '');
+  const [user, setUser] = useState(a.agent_id?.user ?? '');
+  const save = useAct((body: { identity_client_id: string; user: string }) =>
+    call(api.PATCH('/agents/{id}', { params: { path: { id: a.id } }, body: { agent_id: body } })),
+  );
+  const set = a.agent_id;
+  return (
+    <div>
+      <p className="f-h" style={{ padding: '6px 0' }}>
+        Agent ID
+      </p>
+      {editing ? (
+        <form
+          className="form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate({ identity_client_id: identity.trim(), user: user.trim() }, { onSuccess: () => setEditing(false) });
+          }}
+        >
+          <Field label="Agent identity client ID" hint="The agent identity made from this deployment's blueprint.">
+            <input className="inp mono" value={identity} onChange={(e) => setIdentity(e.target.value)} autoComplete="off" />
+          </Field>
+          <Field label="Agent user" hint="Its object ID or user principal name.">
+            <input className="inp mono" value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" />
+          </Field>
+          <div className="acts">
+            <button className="f-btn pri" type="submit" disabled={save.blocked || !identity.trim() || !user.trim()}>
+              Save
+            </button>
+            {set && (
+              <button
+                className="f-btn danger"
+                type="button"
+                disabled={save.blocked}
+                onClick={() => save.mutate({ identity_client_id: '', user: '' }, { onSuccess: () => setEditing(false) })}
+              >
+                Remove
+              </button>
+            )}
+            <button className="f-btn" type="button" onClick={() => setEditing(false)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      ) : (
+        <>
+          <div className="f-kv">
+            {set ? (
+              <>
+                <span>Agent identity</span>
+                <span className="mono">{set.identity_client_id}</span>
+                <span>Agent user</span>
+                <span className="mono">{set.user}</span>
+              </>
+            ) : (
+              <>
+                <span>Not set up</span>
+                <span>Its project runs on Azure DevOps stop until an owner sets it up.</span>
+              </>
+            )}
+          </div>
+          <p className="muted" style={{ fontSize: 13 }}>
+            On Azure DevOps a project run acts as this agent user: the seat, the pushes and the pull requests are its own.
+          </p>
+          {owner && (
+            <div className="acts">
+              <button className="f-btn" onClick={() => setEditing(true)}>
+                {set ? 'Change' : 'Set up'}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      <ErrorLine error={save.error} />
     </div>
   );
 }

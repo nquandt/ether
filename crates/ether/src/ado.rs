@@ -5,20 +5,15 @@
 //!
 //! - A personal access token (`Basic` with an empty user), for a personal
 //!   install.
-//! - The node's managed identity (`Bearer`, an Entra token for the Azure
-//!   DevOps resource), for a deployment on Azure: no secret is stored. See
-//!   [`managed_token`].
+//! - Microsoft Entra (`Bearer`, an Entra token for the Azure DevOps
+//!   resource), for a deployment with Entra sign-in: no secret is stored,
+//!   and the token is the run's acting identity's (an agent's Agent ID
+//!   agent user, or the person). See [`crate::identity`].
 //!
 //! On the Git route a repository is `<org URL without the scheme>/<project>/<repo>`,
 //! for example `dev.azure.com/acme/web/app` for
 //! `https://dev.azure.com/acme/web/_git/app` ([`Ado::route_name`]).
 
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
-
-use ether_bucket::CachedToken;
-use ether_bucket::entra::{Managed, ManagedEndpoint};
-use ether_bucket::token::{Clock, system_clock};
 use serde_json::{Value, json};
 
 use crate::api::Repo;
@@ -65,7 +60,7 @@ impl Ado {
         }
     }
 
-    /// With an Entra token (the node's managed identity).
+    /// With an Entra token (the acting identity's).
     pub fn bearer(hosts: &GitHosts, org: &str, token: &str) -> Self {
         Ado {
             bearer: true,
@@ -73,11 +68,11 @@ impl Ado {
         }
     }
 
-    /// The adapter of a connection with its current token: a managed
-    /// identity connection sends it as a bearer token.
+    /// The adapter of a connection with its current token: a Microsoft
+    /// Entra connection sends it as a bearer token.
     pub fn for_conn(hosts: &GitHosts, conn: &GitConn, token: &str) -> Self {
         let org = conn.org.as_deref().unwrap_or("");
-        if conn.auth == GitAuth::Managed {
+        if conn.auth == GitAuth::Entra {
             Ado::bearer(hosts, org, token)
         } else {
             Ado::new(hosts, org, token)
@@ -636,58 +631,13 @@ fn protected_of(configs: &[Value], repo_id: &str) -> Vec<String> {
     out
 }
 
-// ---- The managed identity ----
-
 /// The Azure DevOps resource of an Entra token: the application ID of Azure
 /// DevOps, the same in every tenant (scope `<id>/.default`).
 pub const ADO_RESOURCE: &str = "499b84ac-1321-427f-aa17-267ca6975798";
 
-/// A cached token's key: the identity endpoint and the client ID.
-type TokenKey = (String, Option<String>);
-
-/// One cached token per identity endpoint and client ID.
-static TOKENS: LazyLock<Mutex<HashMap<TokenKey, Arc<CachedToken>>>> =
-    LazyLock::new(Default::default);
-
-/// The node's managed identity token for Azure DevOps, kept until shortly
-/// before it expires ([`ether_bucket::token::REFRESH_BEFORE`]) and then
-/// fetched again. The identity is `ETHER_ADO_CLIENT_ID` (a user-assigned
-/// identity), else `ETHER_AZURE_CLIENT_ID`, else `ETHER_ACA_CLIENT_ID`, else
-/// the system identity. The endpoint is the platform's (`IDENTITY_ENDPOINT`
-/// with `IDENTITY_HEADER` on Container Apps, else IMDS), or
-/// [`GitHosts::ado_identity`] (IMDS form) in a test.
-pub async fn managed_token(hosts: &GitHosts) -> Result<String, String> {
-    managed_token_at(hosts, system_clock()).await
-}
-
-/// [`managed_token`] with a clock (tests).
-pub async fn managed_token_at(hosts: &GitHosts, clock: Clock) -> Result<String, String> {
-    let endpoint = match hosts.ado_identity() {
-        Some(url) => ManagedEndpoint::Imds(url),
-        None => ManagedEndpoint::from_env(|k| std::env::var(k).ok().filter(|v| !v.is_empty())),
-    };
-    let client_id = hosts.ado_client_id();
-    let key = (format!("{endpoint:?}"), client_id.clone());
-    let cached = TOKENS
-        .lock()
-        .expect("lock")
-        .entry(key)
-        .or_insert_with(|| {
-            Arc::new(CachedToken::new(
-                Managed {
-                    http: reqwest::Client::new(),
-                    endpoint,
-                    client_id,
-                    resource: Some(ADO_RESOURCE.into()),
-                    clock: clock.clone(),
-                },
-                clock,
-            ))
-        })
-        .clone();
-    cached.get().await.map_err(|e| {
-        format!("{e} (the node needs a managed identity on Azure; give a user-assigned one in ETHER_ADO_CLIENT_ID)")
-    })
+/// The scope of an Entra token for Azure DevOps.
+pub fn ado_scope() -> String {
+    format!("{ADO_RESOURCE}/.default")
 }
 
 /// Events from an Azure DevOps PR list.

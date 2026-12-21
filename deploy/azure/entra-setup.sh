@@ -12,12 +12,21 @@
 #     groups claim in the ID token (SecurityGroup or ApplicationGroup) and
 #     the optional email claim, and its service principal;
 #   - with --identity-principal-id: a federated credential on the app
-#     registration that trusts the node's managed identity (no secret);
+#     registration that trusts the deployment's identity (its shared
+#     user-assigned managed identity; no secret);
 #   - with --secret-vault: a client secret, stored in that Key Vault only;
 #   - with --grant-graph: the Graph application permissions
 #     GroupMember.Read.All and User.ReadBasic.All, with admin consent (for
 #     accounts in more groups than a token lists, and for the group check at
-#     a session renewal).
+#     a session renewal);
+#   - with --grant-ado: the Azure DevOps delegated permission
+#     user_impersonation as a requested permission, so that a person's
+#     personal runs act as them on Azure DevOps; with --ado-admin-consent
+#     also the admin consent for the whole tenant (an oauth2PermissionGrant,
+#     made only when there is none), so no one sees a consent prompt;
+#   - with --token-key-vault: the key that seals each person's Microsoft
+#     refresh token, a random 32-byte secret in that Key Vault (made only
+#     when it is not there; never printed).
 #
 # Nothing in this file names a tenant, a subscription or an object: every
 # name comes from the arguments, every ID from the tenant.
@@ -31,7 +40,9 @@
 #     [--identity-principal-id <the template's output nodeIdentityPrincipalId>] \
 #     [--groups-claim SecurityGroup|ApplicationGroup] \
 #     [--secret-vault <Key Vault name> [--secret-name <name>]] \
-#     [--grant-graph]
+#     [--grant-graph] \
+#     [--grant-ado [--ado-admin-consent]] \
+#     [--token-key-vault <Key Vault name> [--token-key-name <name>]]
 #
 # It can run again: it finds what exists and adds what is missing.
 
@@ -46,6 +57,10 @@ claim="SecurityGroup"
 vault=""
 secret_name="ether-entra-client-secret"
 grant_graph=0
+grant_ado=0
+ado_consent=0
+key_vault=""
+key_name="ether-entra-token-key"
 
 usage() {
   sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
@@ -63,6 +78,10 @@ while [ $# -gt 0 ]; do
     --secret-vault) vault="$2"; shift 2 ;;
     --secret-name) secret_name="$2"; shift 2 ;;
     --grant-graph) grant_graph=1; shift ;;
+    --grant-ado) grant_ado=1; shift ;;
+    --ado-admin-consent) ado_consent=1; shift ;;
+    --token-key-vault) key_vault="$2"; shift 2 ;;
+    --token-key-name) key_name="$2"; shift 2 ;;
     -h|--help) usage 0 ;;
     *) echo "unknown argument: $1" >&2; usage 2 ;;
   esac
@@ -82,6 +101,10 @@ case "$redirect" in
   https://*/api/v1/oidc/callback) ;;
   *) echo "--redirect-uri must be https://<the app>/api/v1/oidc/callback (the template's output entraRedirectUri)" >&2; exit 2 ;;
 esac
+if [ "$ado_consent" = 1 ] && [ "$grant_ado" = 0 ]; then
+  echo "--ado-admin-consent needs --grant-ado" >&2
+  exit 2
+fi
 if [ -z "$principal" ] && [ -z "$vault" ]; then
   echo "give --identity-principal-id (a federated credential, no secret) or --secret-vault (a client secret in Key Vault)" >&2
   exit 2
@@ -154,17 +177,17 @@ if [ "$claim" = "ApplicationGroup" ]; then
   done
 fi
 
-# The federated credential: the node's managed identity token is the client
-# assertion. Its issuer is the tenant, its subject the identity's principal
+# The federated credential: the deployment identity's token is the client
+# assertion (the name stays, so a run of an older version is found). Its issuer is the tenant, its subject the identity's principal
 # (object) ID.
 if [ -n "$principal" ]; then
   fc_name="ether-node-identity"
   have=$(az ad app federated-credential list --id "$app_id" --query "[?name=='$fc_name'].name | [0]" -o tsv)
   if [ -z "$have" ]; then
-    params=$(printf '{"name":"%s","issuer":"https://login.microsoftonline.com/%s/v2.0","subject":"%s","audiences":["api://AzureADTokenExchange"],"description":"Ether node managed identity"}' \
+    params=$(printf '{"name":"%s","issuer":"https://login.microsoftonline.com/%s/v2.0","subject":"%s","audiences":["api://AzureADTokenExchange"],"description":"Ether deployment identity"}' \
       "$fc_name" "$tenant" "$principal")
     az ad app federated-credential create --id "$app_id" --parameters "$params" -o none
-    say "Made the federated credential for the node identity"
+    say "Made the federated credential for the deployment identity"
   else
     say "Found the federated credential $fc_name (check that its subject is $principal)"
   fi
@@ -205,6 +228,57 @@ if [ "$grant_graph" = 1 ]; then
   done
 fi
 
+# Azure DevOps: the delegated permission user_impersonation, so that a
+# person's refresh token redeems for an Azure DevOps token acting as them.
+if [ "$grant_ado" = 1 ]; then
+  ado_app=499b84ac-1321-427f-aa17-267ca6975798
+  ado_sp=$(az ad sp list --filter "appId eq '$ado_app'" --query "[0].id" -o tsv)
+  if [ -z "$ado_sp" ]; then
+    echo "Azure DevOps has no service principal in this tenant: connect an Azure DevOps organization to the tenant first" >&2
+    exit 1
+  fi
+  scope_id=$(az ad sp show --id "$ado_app" \
+    --query "oauth2PermissionScopes[?value=='user_impersonation'].id | [0]" -o tsv)
+  az ad app permission add --id "$app_id" --api "$ado_app" --api-permissions "$scope_id=Scope" -o none 2>/dev/null
+  say "Requested Azure DevOps user_impersonation (delegated)"
+  if [ "$ado_consent" = 1 ]; then
+    have=$(az rest --method GET \
+      --url "https://graph.microsoft.com/v1.0/oauth2PermissionGrants?\$filter=clientId eq '$sp_id' and resourceId eq '$ado_sp' and consentType eq 'AllPrincipals'" \
+      --query "value[0].id" -o tsv)
+    if [ -z "$have" ]; then
+      body=$(printf '{"clientId":"%s","consentType":"AllPrincipals","resourceId":"%s","scope":"user_impersonation"}' "$sp_id" "$ado_sp")
+      az rest --method POST --url "https://graph.microsoft.com/v1.0/oauth2PermissionGrants" \
+        --headers "Content-Type=application/json" --body "$body" -o none
+      say "Made the admin consent for Azure DevOps user_impersonation"
+    else
+      scopes=$(az rest --method GET --url "https://graph.microsoft.com/v1.0/oauth2PermissionGrants/$have" --query scope -o tsv)
+      case " $scopes " in
+        *" user_impersonation "*) say "Found the admin consent for Azure DevOps user_impersonation" ;;
+        *)
+          body=$(printf '{"scope":"%s user_impersonation"}' "$scopes")
+          az rest --method PATCH --url "https://graph.microsoft.com/v1.0/oauth2PermissionGrants/$have" \
+            --headers "Content-Type=application/json" --body "$body" -o none
+          say "Added user_impersonation to the admin consent for Azure DevOps"
+          ;;
+      esac
+    fi
+  fi
+fi
+
+# The key that seals refresh tokens: made once, never printed.
+if [ -n "$key_vault" ]; then
+  if az keyvault secret show --vault-name "$key_vault" --name "$key_name" --query id -o tsv >/dev/null 2>&1; then
+    say "Found the token key $key_name in $key_vault"
+  else
+    umask 077
+    ktmp=$(mktemp)
+    "$(command -v python3 || command -v python)" -c 'import base64, os; print(base64.b64encode(os.urandom(32)).decode(), end="")' > "$ktmp"
+    az keyvault secret set --vault-name "$key_vault" --name "$key_name" --file "$ktmp" -o none
+    rm -f "$ktmp"
+    say "Made the token key $key_name in $key_vault"
+  fi
+fi
+
 cat <<EOF
 
 The Bicep parameters (deploy/azure/main.bicep):
@@ -216,6 +290,9 @@ The Bicep parameters (deploy/azure/main.bicep):
 EOF
 if [ -n "$vault" ] && [ -z "$principal" ]; then
   echo "  entraSecretName = '$secret_name'"
+fi
+if [ -n "$key_vault" ]; then
+  echo "  entraTokenKeySecretName = '$key_name'"
 fi
 echo
 echo "Add people to the groups: owners to $admin_group, members to $users_group."

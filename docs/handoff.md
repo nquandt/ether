@@ -31,7 +31,7 @@ For the person who deploys, on the resource group (or inherited from the subscri
 - **Owner**, **User Access Administrator** or **Role Based Access Control Administrator**, because the template makes role assignments.
 - **Key Vault Secrets Officer** on the vault, to set the two node secrets. The template gives it to `vaultAdminPrincipalId` if you set that parameter.
 
-For Azure DevOps with the node's managed identity (no token), an Azure DevOps organization admin (Project Collection Administrator) in the organization's tenant. Basic access for the identity is a paid seat: agree it with whoever owns the organization's billing.
+For Azure DevOps (no token: team agents act as their Microsoft Entra Agent ID agent users, people as themselves): an Agent ID Administrator in the tenant who may also consent for it (Privileged Role Administrator or Global Administrator), and an Azure DevOps organization admin (Project Collection Administrator) in the organization's tenant. Basic access is a paid seat per agent user: agree it with whoever owns the organization's billing.
 
 The template gives the node's user-assigned identity these roles, each on one resource only ([main.bicep](../deploy/azure/main.bicep), [modules/sandbox-group.bicep](../deploy/azure/modules/sandbox-group.bicep)):
 
@@ -163,7 +163,7 @@ An enterprise deployment has no claim. Two Entra groups, set at deploy time, say
      --identity-principal-id <nodeIdentityPrincipalId> --grant-graph
    ```
 
-   It makes the two security groups (or finds them), the app registration with its Web redirect URI and the groups claim, and a federated credential that trusts the node's managed identity, so no client secret exists. `--grant-graph` adds the Graph application permissions `GroupMember.Read.All` and `User.ReadBasic.All` with admin consent; without them, a person in more than 200 groups cannot sign in and each session ends after a day.
+   It makes the two security groups (or finds them), the app registration with its Web redirect URI and the groups claim, and a federated credential that trusts the deployment's identity (its managed identity), so no client secret exists. `--grant-graph` adds the Graph application permissions `GroupMember.Read.All` and `User.ReadBasic.All` with admin consent; without them, a person in more than 200 groups cannot sign in and each session ends after a day.
 3. Set the five `entra*` parameters it prints (step 3.3) and deploy again (step 3.4).
 4. Add the owners to the admin group and the members to the users group. Open the app URL from inside the VNet and choose "Sign in with Microsoft Entra ID".
 
@@ -188,19 +188,24 @@ This step is not verified on Azure. `ether node claim` talks to the node through
 Use a throwaway test repository.
 
 1. Settings, Models: add a shared model (an API key). The key is stored in the deployment's store in Blob (see "Decisions" below).
-2. Settings, Git for this Ether: connect a GitHub App ([v1-progress.md, "Connect a GitHub App"](v1-progress.md#connect-a-github-app)). Agents push and open PRs as the app. For Azure DevOps: run `deploy/azure/ado-grant.sh` once (below), then Settings, Git, Azure DevOps, **Managed identity**; agents push and open PRs as the node's identity, with no token stored. Both hosts can be connected at once.
+2. Settings, Git for this Ether: connect a GitHub App ([v1-progress.md, "Connect a GitHub App"](v1-progress.md#connect-a-github-app)). Agents push and open PRs as the app. For Azure DevOps: the steps below, then Settings, Git, Azure DevOps, **Microsoft Entra**, and on each team agent its **Agent ID**; a project run pushes and opens PRs as the agent's agent user, a personal run as the person, with no PAT stored. Both hosts can be connected at once.
 3. New project: pick the test repository (GitHub or Azure DevOps).
 4. Start a thread in the project with a small task.
 
 What should happen: the node creates a sandbox named `ether-<deployment>-<run>-e<epoch>` in the group, from the group's disk image. The runner dials `ws://<listener>/runner`. It clones and pushes through the node's Git route. The node opens the PR. The sandbox is deleted at the end.
 
-Azure DevOps with the node's identity, once per organization (as an organization admin, signed in with `az login`):
+Azure DevOps with Microsoft Entra Agent ID, once per deployment ([deploy-azure.md](deploy-azure.md#azure-devops-with-microsoft-entra-agent-id) has the detail):
 
-```bash
-deploy/azure/ado-grant.sh https://dev.azure.com/<org> "<project>" <nodeIdentityPrincipalId> <repo> [<repo> ...]
-```
+1. `deploy/azure/entra-setup.sh ... --grant-ado --ado-admin-consent --token-key-vault <vault>`: the sign-in app asks for Azure DevOps and `offline_access`, and the token key for people's refresh tokens is made in the vault. Deploy with `entraTokenKeySecretName`.
+2. `deploy/azure/agent-id-setup.sh --blueprint-name "<name>" --identity-principal-id <nodeIdentityPrincipalId> --user-domain <verified domain> <agent name> ...`: the blueprint (federated on the deployment's identity), and per agent its agent identity, agent user and Azure DevOps grant. It prints MADE or FOUND for each, and can run again. Deploy with `agentIdBlueprint`.
+3. As an organization admin, signed in with `az login`:
 
-It adds the identity as a service principal with Basic access (Stakeholder has no Code) and to the project's Readers group (the project, its builds and branch policies, for checks), then gives it Contribute, Create branch and Contribute to pull requests on each repository given. Not Force push: the Git route refuses force pushes to protected branches anyway. `nodeIdentityPrincipalId` is an output of the deployment.
+   ```bash
+   deploy/azure/ado-grant.sh https://dev.azure.com/<org> "<project>" <agent user IDs, comma separated> <repo> [<repo> ...]
+   ```
+
+   It adds each agent user with Basic access (Stakeholder has no Code) and to the project's Readers group (the project, its builds and branch policies, for checks), then gives it Contribute, Create branch and Contribute to pull requests on each repository given. Not Force push: the Git route refuses force pushes to protected branches anyway. The deployment's identity is never added to Azure DevOps.
+4. In Ether: Settings, Git, Azure DevOps, **Microsoft Entra**; then Agents, each team agent, **Agent ID** (the values step 2 printed). People connect their Microsoft account by signing in (Settings, You, My Microsoft account).
 
 This path is proven in CI with a host group, and on Azure up to the runner's connection. A full run on Azure has not been done (see the table). Please report what you see.
 
@@ -234,9 +239,9 @@ Status:
 | Assistant run (recall tools) through the runner, scoped to the run | verified in CI (host group); not verified on Azure | `the_assistant_recalls_through_the_runner_within_its_scope`, `runner/test/forward.test.ts` |
 | Stop, and a lost runner fails the run | verified in CI | PR #86, `stop_while_the_runner_waits_on_a_question`, `a_lost_runner_fails_the_run_clearly` |
 | Git route: push policy, caps, audit | verified in CI | PR #77, `crates/ether/tests/git_route.rs` |
-| Azure DevOps with the node's managed identity: token from the identity endpoint, kept and renewed 5 min before expiry; REST and Git as a bearer token; no secret stored | verified in CI (fake identity endpoint and Azure DevOps); not verified live | `crates/ether/tests/ado_enterprise.rs` (`the_managed_identity_token_is_kept_and_fetched_again_before_it_expires`) |
-| Azure DevOps repositories on the Git route (`<org host>/<org>/<project>/<repo>`), branch policies as protected branches, full run through the runner with the PR | verified in CI; not verified live | `an_azure_devops_repository_goes_through_the_git_route_with_the_managed_identity`; `a_run_on_azure_devops_pushes_through_the_git_route_with_the_managed_identity` (`tests/runpath.rs`) |
-| Azure DevOps grant script | built, not verified | `deploy/azure/ado-grant.sh` (checked with `bash -n` only) |
+| Azure DevOps as the run's identity (Agent ID agent user for a project run, the person for a personal run): the token chain from the deployment's identity, kept and renewed 5 min before expiry; REST and Git as a bearer token; bound to the sandbox; no PAT stored | verified in CI (fake Entra and Azure DevOps); not verified live | `crates/ether/tests/ado_enterprise.rs` (`an_agent_user_token_follows_the_chain_and_is_kept_until_five_minutes_before_it_expires`, `each_sandbox_acts_as_its_own_identity_on_azure_devops`) |
+| Azure DevOps repositories on the Git route (`<org host>/<org>/<project>/<repo>`), branch policies as protected branches, full run through the runner with the PR | verified in CI; not verified live | `each_sandbox_acts_as_its_own_identity_on_azure_devops`; `a_run_on_azure_devops_pushes_and_opens_its_pr_as_the_agent_user` (`tests/runpath.rs`) |
+| Azure DevOps and Agent ID scripts | built, not verified | `deploy/azure/ado-grant.sh`, `deploy/azure/agent-id-setup.sh`, `entra-setup.sh --grant-ado` (checked with `bash -n` only) |
 | Dispatch: capacity, claim rule, queued reason, idle park | verified in CI | PR #82, `dispatch.rs` and `runner.rs` unit tests |
 | Sandbox interface, orphan sweep | verified in CI | PR #79, `the_fake_group_conforms`, `the_host_group_conforms` |
 | Claim with `az containerapp exec ... ether node claim` | built, not verified | [deploy-azure.md, section 5](deploy-azure.md#5-claim-ether) |
@@ -267,10 +272,11 @@ From [deploy-azure.md, "What is not built"](deploy-azure.md#what-is-not-built), 
 - **Certificate renewal** is not built. Renew by hand: `ether owner sign` again and a new `ether-node-membership` secret.
 - **Space keys** (encryption of the store in the bucket) are not built. Anyone who can read the blob container can read the data.
 - **Webhooks** are not built. Ether polls the Git host.
-- **Entra agent identities** and **teams** are not built.
+- **Teams** are not built. Entra agent identities are used on Azure DevOps only (not for GitHub, not for Graph).
 - **Before real teams** ([roadmap.md](roadmap.md#after-v1)): offboarding in one step, an audit view of `gwcall` and `gitcall`, a tested backup restore.
 - **Git route**: on Azure DevOps, protected branches are the branches with an enabled, blocking branch policy (exact or prefix); branch security (deny on a branch) is not read. The mirror cache has no size cap.
-- **Azure DevOps with the managed identity is not proven live.** A live check needs an organization where the identity has Basic access and the grants of `ado-grant.sh`, then one run on a test repository.
+- **Azure DevOps with Agent ID is not proven live.** Agent ID is in preview. A live check needs the objects of `agent-id-setup.sh`, one agent user with Basic access and the grants of `ado-grant.sh`, then one project run (the PR's author is the agent user) and one personal run (as the person) on a test repository.
+- **The delegated token cache is per node**: Disconnect clears it on the node that serves the request; another node may use a cached token until it expires (at most its lifetime, about an hour).
 
 ### Decisions you must make
 

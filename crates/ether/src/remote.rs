@@ -68,6 +68,9 @@ pub struct RemoteSpec {
     pub space: String,
     pub run: String,
     pub epoch: u64,
+    /// Who the sandbox acts as ([`crate::identity::label`]): a label, never
+    /// a credential.
+    pub identity: String,
     /// The node's sandbox listener (the gateway listener), as the sandbox's
     /// egress reaches it.
     pub listener: Listener,
@@ -320,14 +323,18 @@ impl Remote {
         let sspec = SandboxSpec {
             name: sandbox::sandbox_name(&spec.deployment, &spec.run, spec.epoch),
             image: spec.image,
-            labels: sandbox::labels(
-                &spec.deployment,
-                &spec.space,
-                &spec.run,
-                spec.epoch,
-                &spec.node,
-                spec.kind,
-            ),
+            labels: {
+                let mut l = sandbox::labels(
+                    &spec.deployment,
+                    &spec.space,
+                    &spec.run,
+                    spec.epoch,
+                    &spec.node,
+                    spec.kind,
+                );
+                l.insert(sandbox::LABEL_IDENTITY.into(), spec.identity.clone());
+                l
+            },
             size: Size::default(),
             egress,
             env,
@@ -672,6 +679,7 @@ mod tests {
             space: "s1".into(),
             run: run.into(),
             epoch: 1,
+            identity: "person:p-test".into(),
             listener: Listener::At {
                 host: "10.0.0.4".into(),
                 port: 8090,

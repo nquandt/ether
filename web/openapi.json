@@ -1103,6 +1103,20 @@
         }
       }
     },
+    "/me/microsoft": {
+      "delete": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Disconnects the person's Microsoft account: Ether forgets its token, and\ntheir personal runs no longer reach Azure DevOps until they sign in\nagain.",
+        "operationId": "forget_microsoft",
+        "responses": {
+          "204": {
+            "description": "Forgotten"
+          }
+        }
+      }
+    },
     "/me/space-nodes/{node}": {
       "put": {
         "tags": [
@@ -2907,6 +2921,17 @@
           "created"
         ],
         "properties": {
+          "agent_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AgentIdSetup",
+                "description": "The agent's Microsoft Entra Agent ID (preview), set by an owner: its\nproject runs act as its agent user on Azure DevOps. None: such a run\nstops and says to set it up."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "backend": {
             "type": "string"
           },
@@ -2969,9 +2994,38 @@
           }
         }
       },
+      "AgentIdSetup": {
+        "type": "object",
+        "description": "An agent's Microsoft Entra Agent ID: the agent identity of the\ndeployment's blueprint, and the agent user tied to it (one to one). No\nsecret: the deployment's identity proves the blueprint, the blueprint the\nagent identity, and the agent identity the agent user.",
+        "required": [
+          "identity_client_id",
+          "user"
+        ],
+        "properties": {
+          "identity_client_id": {
+            "type": "string",
+            "description": "The client (app) ID of the agent identity."
+          },
+          "user": {
+            "type": "string",
+            "description": "The agent user: its object ID (a GUID) or its user principal name."
+          }
+        }
+      },
       "AgentPatch": {
         "type": "object",
         "properties": {
+          "agent_id": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AgentIdSetup",
+                "description": "The agent's Microsoft Entra Agent ID: its agent identity and agent\nuser (from deploy/azure/agent-id-setup.sh). Both empty clears it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "backend": {
             "type": [
               "string",
@@ -3919,7 +3973,7 @@
         "enum": [
           "app",
           "pat",
-          "managed"
+          "entra"
         ]
       },
       "GitCall": {
@@ -4415,6 +4469,17 @@
           "deployment": {
             "$ref": "#/components/schemas/Deployment"
           },
+          "microsoft": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MicrosoftInfo",
+                "description": "With Microsoft Entra sign-in: the person's Microsoft account for\ntheir delegated calls (Azure DevOps), and whether the deployment has\nAgent ID. None without Entra."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "oidc_linked": {
             "type": "boolean",
             "description": "The person can sign in with the deployment's OIDC provider."
@@ -4524,6 +4589,36 @@
           },
           "thread": {
             "type": "string"
+          }
+        }
+      },
+      "MicrosoftInfo": {
+        "type": "object",
+        "description": "The Microsoft Entra state of a person and of the deployment.",
+        "required": [
+          "keeps_accounts",
+          "connected",
+          "agent_id"
+        ],
+        "properties": {
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The connected account's name."
+          },
+          "agent_id": {
+            "type": "boolean",
+            "description": "The deployment has an Agent ID blueprint: an owner can give agents\nan Agent ID."
+          },
+          "connected": {
+            "type": "boolean",
+            "description": "The person's Microsoft account is connected: Ether can act as them\non Azure DevOps. False: sign in again with Microsoft to connect it."
+          },
+          "keeps_accounts": {
+            "type": "boolean",
+            "description": "The deployment keeps people's Microsoft account tokens (it has a\ntoken key). False: personal runs cannot reach Azure DevOps."
           }
         }
       },
@@ -4815,7 +4910,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/GitAuth",
-                "description": "`pat` (the default), `app` (a GitHub App of the deployment) or\n`managed` (Azure DevOps with the node's managed identity: no token)."
+                "description": "`pat` (the default), `app` (a GitHub App of the deployment) or\n`entra` (Azure DevOps with Microsoft Entra: no token; each run acts\nas its own identity, see [`crate::identity`])."
               },
               {
                 "type": "null"
@@ -4839,7 +4934,7 @@
               "string",
               "null"
             ],
-            "description": "For Azure DevOps: the organization URL. With `managed`, the node's\n`ETHER_ADO_ORG` when not given."
+            "description": "For Azure DevOps: the organization URL. With `entra`, the\ndeployment's `ETHER_ADO_ORG` when not given."
           },
           "personal": {
             "type": "boolean",

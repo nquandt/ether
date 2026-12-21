@@ -82,7 +82,7 @@ param sandboxImage string = ''
 @description('Runs at a time on the sandbox group (the node\'s slots).')
 param sandboxSlots int = 4
 
-@description('OPTIONAL: the Azure DevOps organization URL, https://dev.azure.com/<org>. The node signs in to it with its managed identity (no token): an owner connects it in Settings, Git, Azure DevOps, Managed identity. The identity needs access in the organization first: deploy/azure/ado-grant.sh.')
+@description('OPTIONAL: the Azure DevOps organization URL, https://dev.azure.com/<org>. A project run acts as its team agent\'s Agent ID agent user, a personal run as the person (their own Microsoft account); the deployment\'s identity is never an Azure DevOps identity. An owner connects it in Settings, Git, Azure DevOps, Microsoft Entra. It needs Entra sign-in (entraClientId) and, for team agents, agentIdBlueprint; the agent users need access in the organization first: deploy/azure/ado-grant.sh.')
 param adoOrgUrl string = ''
 
 @description('Tags on every resource.')
@@ -114,6 +114,12 @@ param entraCredential string = 'managed_identity'
 
 @description('With entraCredential=key_vault_secret: the name of the client secret in the Key Vault.')
 param entraSecretName string = 'ether-entra-client-secret'
+
+@description('OPTIONAL: the name of the Key Vault secret that seals each person\'s Microsoft refresh token (32 random bytes, base64; deploy/azure/entra-setup.sh --token-key-vault makes it). Empty: Ether keeps no refresh token, so personal runs cannot act as the person on Azure DevOps.')
+param entraTokenKeySecretName string = ''
+
+@description('OPTIONAL (preview): the client ID of this deployment\'s Microsoft Entra Agent ID blueprint (deploy/azure/agent-id-setup.sh prints it). Its federated credential trusts the deployment\'s identity (output nodeIdentityPrincipalId). Empty: no team agent acts on Azure DevOps.')
+param agentIdBlueprint string = ''
 
 // Built-in role definition IDs (the same in every tenant).
 var roleStorageBlobDataContributor = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
@@ -308,11 +314,11 @@ var baseEnv = [
   { name: 'ETHER_AZURE_CLIENT_ID', value: nodeId.properties.clientId }
   { name: 'ETHER_KEYVAULT_URL', value: vault.properties.vaultUri }
 ]
-// Azure DevOps with the node's managed identity: the organization, and the
-// identity whose token the node asks for (the Azure DevOps resource).
+// Azure DevOps: the organization. Who acts on it is the run's acting
+// identity (an Agent ID agent user, or the person), never the deployment's
+// identity.
 var adoEnv = empty(adoOrgUrl) ? [] : [
   { name: 'ETHER_ADO_ORG', value: adoOrgUrl }
-  { name: 'ETHER_ADO_CLIENT_ID', value: nodeId.properties.clientId }
 ]
 var listenerEnv = sandboxListener ? [{ name: 'ETHER_GATEWAY_HTTP', value: '0.0.0.0:${sandboxPort}' }] : []
 // Runs on the sandbox group need the group, the image and the runner's route
@@ -330,9 +336,11 @@ var ingressRules = concat(
   allowedRules,
   sandboxReach && !empty(ingressAllowedCidrs) ? [{ name: 'allow-sandboxes', action: 'Allow', ipAddressRange: sandboxSubnetPrefix }] : []
 )
-// Entra sign-in (ETHER_ENTRA_*): the node identity (ETHER_AZURE_CLIENT_ID)
-// is the subject of the federated credential, or reads the client secret
-// from ETHER_KEYVAULT_URL.
+// Entra sign-in (ETHER_ENTRA_*): the deployment's identity
+// (ETHER_AZURE_CLIENT_ID, the shared user-assigned identity of every node) is
+// the subject of the federated credential, or reads the client secret from
+// ETHER_KEYVAULT_URL. The same identity is the federated credential of the
+// Agent ID blueprint (ETHER_AGENT_ID_BLUEPRINT).
 var entraTenant = empty(entraTenantId) ? tenant().tenantId : entraTenantId
 var entraEnv = empty(entraClientId) ? [] : concat([
   { name: 'ETHER_ENTRA_TENANT', value: entraTenant }
@@ -340,7 +348,9 @@ var entraEnv = empty(entraClientId) ? [] : concat([
   { name: 'ETHER_ENTRA_ADMIN_GROUP', value: entraAdminGroupId }
   { name: 'ETHER_ENTRA_USERS_GROUP', value: entraUsersGroupId }
   { name: 'ETHER_ENTRA_CREDENTIAL', value: entraCredential }
-], entraCredential == 'key_vault_secret' ? [{ name: 'ETHER_ENTRA_SECRET_NAME', value: entraSecretName }] : [])
+], entraCredential == 'key_vault_secret' ? [{ name: 'ETHER_ENTRA_SECRET_NAME', value: entraSecretName }] : [],
+  empty(entraTokenKeySecretName) ? [] : [{ name: 'ETHER_ENTRA_TOKEN_KEY_SECRET', value: entraTokenKeySecretName }],
+  empty(agentIdBlueprint) ? [] : [{ name: 'ETHER_AGENT_ID_BLUEPRINT', value: agentIdBlueprint }])
 var slotsEnv = [{ name: 'ETHER_SLOTS', value: acaRuns ? string(sandboxSlots) : '0' }]
 var acaRunEnv = acaRuns ? [
   { name: 'ETHER_ACA_IMAGE', value: sandboxImage }
@@ -454,11 +464,12 @@ output appUrl string = publicUrl
 output appName string = app.name
 output nodeIdentityClientId string = nodeId.properties.clientId
 // Entra sign-in: the redirect URI that the app registration needs (a Web
-// platform redirect), and the node identity that its federated credential
-// trusts (issuer https://login.microsoftonline.com/<tenant>/v2.0, subject
-// this principal ID, audience api://AzureADTokenExchange).
+// platform redirect).
 output entraRedirectUri string = '${publicUrl}/api/v1/oidc/callback'
-// Also the service principal to add to Azure DevOps (deploy/azure/ado-grant.sh).
+// The deployment's identity: the subject of the federated credentials of the
+// sign-in app and of the Agent ID blueprint (issuer
+// https://login.microsoftonline.com/<tenant>/v2.0, subject this principal ID,
+// audience api://AzureADTokenExchange). It is never an Azure DevOps identity.
 output nodeIdentityPrincipalId string = nodeId.properties.principalId
 output tenantId string = entraTenant
 output entraSignIn bool = !empty(entraClientId)

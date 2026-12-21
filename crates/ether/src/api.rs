@@ -658,6 +658,27 @@ pub struct MeInfo {
     pub spaces: Vec<String>,
     /// The person can sign in with the deployment's OIDC provider.
     pub oidc_linked: bool,
+    /// With Microsoft Entra sign-in: the person's Microsoft account for
+    /// their delegated calls (Azure DevOps), and whether the deployment has
+    /// Agent ID. None without Entra.
+    #[serde(default)]
+    pub microsoft: Option<MicrosoftInfo>,
+}
+
+/// The Microsoft Entra state of a person and of the deployment.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct MicrosoftInfo {
+    /// The deployment keeps people's Microsoft account tokens (it has a
+    /// token key). False: personal runs cannot reach Azure DevOps.
+    pub keeps_accounts: bool,
+    /// The person's Microsoft account is connected: Ether can act as them
+    /// on Azure DevOps. False: sign in again with Microsoft to connect it.
+    pub connected: bool,
+    /// The connected account's name.
+    pub account: Option<String>,
+    /// The deployment has an Agent ID blueprint: an owner can give agents
+    /// an Agent ID.
+    pub agent_id: bool,
 }
 
 #[utoipa::path(get, path = "/me", tag = "setup", responses((status = 200, body = MeInfo), (status = 401, body = ApiError)))]
@@ -672,12 +693,41 @@ async fn me(State(app): S, Me(p): Me) -> R<MeInfo> {
         .list::<OidcLink>(DEPLOYMENT, Some(&p.id))
         .await?
         .is_empty();
+    let microsoft = match &app.entra {
+        Some(e) => {
+            let acct = crate::identity::account(&app, &p).await?;
+            Some(MicrosoftInfo {
+                keeps_accounts: e.keeps_refresh_tokens(),
+                connected: acct.is_some(),
+                account: acct.and_then(|a| a.account),
+                agent_id: e.agent_id.is_some(),
+            })
+        }
+        None => None,
+    };
     Ok(Json(MeInfo {
         person: p,
         deployment: d,
         spaces,
         oidc_linked,
+        microsoft,
     }))
+}
+
+/// Disconnects the person's Microsoft account: Ether forgets its token, and
+/// their personal runs no longer reach Azure DevOps until they sign in
+/// again.
+#[utoipa::path(delete, path = "/me/microsoft", tag = "setup",
+    responses((status = 204, description = "Forgotten")))]
+async fn forget_microsoft(State(app): S, Me(p): Me) -> Result<StatusCode, Fail> {
+    crate::identity::forget(&app, &p).await?;
+    if let Some(e) = &app.entra {
+        e.delegated()
+            .lock()
+            .await
+            .retain(|k, _| !k.starts_with(&format!("{} ", p.id)));
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -1697,6 +1747,12 @@ async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String
     let (verifier, challenge) = crate::oidc::pkce();
     let state = random_hex(32);
     let nonce = random_hex(16);
+    // With Entra and a token key, also a refresh token: the person's
+    // delegated Azure DevOps calls (see `crate::identity`).
+    let scope = match &app.entra {
+        Some(e) if e.keeps_refresh_tokens() => crate::oidc::ENTRA_SIGN_IN_SCOPE,
+        _ => crate::oidc::SIGN_IN_SCOPE,
+    };
     let to = crate::oidc::authorize_url(
         &d,
         &p.client_id,
@@ -1704,6 +1760,7 @@ async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String
         &state,
         &nonce,
         &challenge,
+        scope,
     )?;
     let login = OidcLogin {
         id: sha256_hex(&state),
@@ -1784,7 +1841,7 @@ async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<Str
     let auth = client_auth(app, &p).await?;
     let http = crate::oidc::http();
     let d = crate::oidc::discover(&http, &p.issuer).await?;
-    let id_token = crate::oidc::exchange(
+    let tokens = crate::oidc::exchange(
         &http,
         &d,
         &p.client_id,
@@ -1796,7 +1853,7 @@ async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<Str
     .await?;
     let keys = crate::oidc::jwks(&http, &d).await?;
     let claims = crate::oidc::verify(
-        &id_token,
+        &tokens.id_token,
         &keys,
         &p.issuer,
         &p.client_id,
@@ -1805,7 +1862,15 @@ async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<Str
     )?;
 
     if let Some(entra) = &app.entra {
-        return entra_login(app, entra, &d, &claims, login.link_person).await;
+        return entra_login(
+            app,
+            entra,
+            &d,
+            &claims,
+            login.link_person,
+            tokens.refresh_token.as_deref(),
+        )
+        .await;
     }
 
     let link_id = crate::oidc::link_id(&claims.iss, &claims.sub);
@@ -1882,6 +1947,7 @@ async fn entra_login(
     d: &crate::oidc::Discovery,
     claims: &crate::oidc::IdClaims,
     link_person: Option<String>,
+    refresh_token: Option<&str>,
 ) -> Result<String, String> {
     use crate::entra_sign_in::role_of;
     let fail = |e: SpaceError| Fail::from(e).2;
@@ -1949,6 +2015,20 @@ async fn entra_login(
         )
         .await
         .map_err(fail)?;
+    }
+    // The person's Microsoft account, for their delegated Azure DevOps
+    // calls: the refresh token, sealed in their own space. A sign-in still
+    // works without it; Settings then says to connect again.
+    if let Some(rt) = refresh_token
+        && entra.keeps_refresh_tokens()
+        && let Err(e) =
+            crate::identity::store(app, entra, &person, rt, claims.preferred_username.clone()).await
+    {
+        eprintln!(
+            "the Microsoft account of {} is not kept: {}",
+            person.id,
+            Fail::from(e).2
+        );
     }
     Ok(person.id)
 }
@@ -2330,13 +2410,14 @@ async fn pi_logins(_me: Me) -> Json<Vec<PiLogin>> {
 pub struct NewGitConn {
     pub host: GitHost,
     /// `pat` (the default), `app` (a GitHub App of the deployment) or
-    /// `managed` (Azure DevOps with the node's managed identity: no token).
+    /// `entra` (Azure DevOps with Microsoft Entra: no token; each run acts
+    /// as its own identity, see [`crate::identity`]).
     pub auth: Option<GitAuth>,
     /// For a token connection: the token.
     #[serde(default)]
     pub token: String,
-    /// For Azure DevOps: the organization URL. With `managed`, the node's
-    /// `ETHER_ADO_ORG` when not given.
+    /// For Azure DevOps: the organization URL. With `entra`, the
+    /// deployment's `ETHER_ADO_ORG` when not given.
     pub org: Option<String>,
     /// A personal connection of the signed-in person; else a shared one.
     #[serde(default)]
@@ -2371,8 +2452,8 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
     if b.auth == Some(GitAuth::App) {
         return add_github_app(&app, &p, b).await.map(Json);
     }
-    if b.auth == Some(GitAuth::Managed) {
-        return add_ado_managed(&app, &p, b).await.map(Json);
+    if b.auth == Some(GitAuth::Entra) {
+        return add_ado_entra(&app, &p, b).await.map(Json);
     }
     let token = b.token.trim().to_string();
     if token.is_empty() {
@@ -2415,18 +2496,28 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
     Ok(Json(conn))
 }
 
-/// An Azure DevOps connection of the deployment with the node's managed
-/// identity: no stored secret. Ether checks it first with one token. Agents
-/// push and open PRs as the identity's service principal.
-async fn add_ado_managed(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn, Fail> {
+/// The login of a Microsoft Entra connection: it acts as no one of its own.
+pub const ENTRA_LOGIN: &str = "Microsoft Entra";
+
+/// An Azure DevOps connection of the deployment with Microsoft Entra: no
+/// stored secret. Each run acts as its own identity: a project run of an
+/// agent as the agent's Agent ID agent user, a personal run as the person
+/// (their delegated token). Ether checks it first with the owner's own
+/// delegated token.
+async fn add_ado_entra(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn, Fail> {
     if !p.owner {
         return Err(forbidden(
-            "only an owner can connect Azure DevOps with the managed identity",
+            "only an owner can connect Azure DevOps with Microsoft Entra",
         ));
     }
     if b.host != GitHost::AzureDevops {
         return Err(bad(
-            "a managed identity connection is for Azure DevOps; GitHub takes an app or a token",
+            "a Microsoft Entra connection is for Azure DevOps; GitHub takes an app or a token",
+        ));
+    }
+    if app.entra.is_none() {
+        return Err(bad(
+            "Azure DevOps with Microsoft Entra needs Entra sign-in on this deployment",
         ));
     }
     let org = b
@@ -2435,22 +2526,25 @@ async fn add_ado_managed(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn
         .filter(|o| !o.is_empty())
         .or_else(|| app.git_hosts.ado_org())
         .ok_or_else(|| bad("enter the organization URL (or set ETHER_ADO_ORG on the node)"))?;
-    let token = crate::ado::managed_token(&app.git_hosts)
+    let me = ActsAs::Owner {
+        person: p.id.clone(),
+    };
+    let token = crate::identity::entra_token(app, &me, &crate::ado::ado_scope())
         .await
-        .map_err(|e| bad(format!("no managed identity token: {e}")))?;
-    let login = crate::ado::Ado::bearer(&app.git_hosts, &org, &token)
+        .map_err(|e| bad(Fail::from(e).2))?;
+    crate::ado::Ado::bearer(&app.git_hosts, &org, &token)
         .login()
         .await
         .map_err(|e| {
             bad(format!(
-                "Azure DevOps refused the managed identity (add it to the organization as a service principal): {e}"
+                "Azure DevOps refused your Microsoft account (are you in the organization?): {e}"
             ))
         })?;
     let conn = GitConn {
         id: new_id("git"),
         host: GitHost::AzureDevops,
-        auth: GitAuth::Managed,
-        login,
+        auth: GitAuth::Entra,
+        login: ENTRA_LOGIN.into(),
         org: Some(org),
         person: None,
         app_id: None,
@@ -2573,13 +2667,17 @@ pub struct Repo {
 
 #[utoipa::path(get, path = "/git/{id}/repos", tag = "git", params(("id" = String, Path)),
     responses((status = 200, body = Vec<Repo>)))]
-async fn git_repos(State(app): S, _me: Me, Path(id): Path<String>) -> R<Vec<Repo>> {
+async fn git_repos(State(app): S, Me(me): Me, Path(id): Path<String>) -> R<Vec<Repo>> {
     let conn = app
         .spaces
         .get::<GitConn>(DEPLOYMENT, &id)
         .await?
         .ok_or_else(|| not_found("connection"))?;
-    let token = crate::runner::conn_token(&app, &conn, None).await?;
+    // A Microsoft Entra connection lists what the signed-in person can see.
+    let acts_as = ActsAs::Owner {
+        person: me.id.clone(),
+    };
+    let token = crate::runner::conn_token(&app, &conn, &acts_as, None).await?;
     let repos = match conn.host {
         GitHost::Github if conn.auth == GitAuth::App => {
             crate::github::Github::new(&app.git_hosts, &token)
@@ -2994,6 +3092,7 @@ async fn add_agent(State(app): S, Me(p): Me, Json(b): Json<NewAgent>) -> R<Agent
         stopped: false,
         created: now_ms(),
         warned: None,
+        agent_id: None,
     };
     app.spaces.put(&t, &a).await?;
     Ok(Json(a))
@@ -3008,6 +3107,9 @@ pub struct AgentPatch {
     pub budget_cents: Option<i64>,
     /// The kill switch: true stops every run of the agent.
     pub stopped: Option<bool>,
+    /// The agent's Microsoft Entra Agent ID: its agent identity and agent
+    /// user (from deploy/azure/agent-id-setup.sh). Both empty clears it.
+    pub agent_id: Option<AgentIdSetup>,
     /// The `version` of the object when the form opened. If it changed
     /// since, nothing is saved: 409 `changed` with the current object. Leave
     /// it out to save anyway (the last write wins).
@@ -3056,6 +3158,18 @@ async fn patch_agent(
     }
     if let Some(x) = b.budget_cents {
         a.budget_cents = x;
+    }
+    if let Some(x) = b.agent_id {
+        let x = AgentIdSetup {
+            identity_client_id: x.identity_client_id.trim().to_lowercase(),
+            user: x.user.trim().to_string(),
+        };
+        a.agent_id = if x.identity_client_id.is_empty() && x.user.is_empty() {
+            None
+        } else {
+            crate::agent_id::check_setup(&x).map_err(bad)?;
+            Some(x)
+        };
     }
     if let Some(x) = b.stopped {
         a.stopped = x;
@@ -4516,6 +4630,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(claim_check))
         .routes(routes!(sign_out))
         .routes(routes!(me, patch_me))
+        .routes(routes!(forget_microsoft))
         .routes(routes!(add_space_node, remove_space_node))
         .routes(routes!(patch_deployment))
         .routes(routes!(invite))
