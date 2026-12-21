@@ -381,7 +381,7 @@ The egress policy that the driver writes with the setting on ([sandbox/aca.rs](.
 ```json
 {
   "defaultAction": "Deny",
-  "trafficInspection": "Partial",
+  "trafficInspection": "Full",
   "rules": [
     {
       "name": "ether-ruled-0",
@@ -401,10 +401,11 @@ The egress policy that the driver writes with the setting on ([sandbox/aca.rs](.
 }
 ```
 
-- **Inspection.** `Partial`: only the hosts with a rule are inspected; any other allowed host is not decrypted [docs]. The sandbox trusts the platform's CA at `/etc/ssl/certs/adc-egress-proxy-ca.crt`; the runner points the CA variables at that file (`ETHER_EGRESS_CA_FILE`) [docs; not seen].
+- **Inspection.** `Full`: the platform's proxy opens the TLS of every allowed call. The service refuses `Partial` with a default Deny or with an Allow rule (400, "Use trafficInspection 'Full' for allow-listing") [seen live, 2026-12-21]. The platform puts its CA in the sandbox at start: the file `/etc/ssl/certs/adc-egress-proxy-ca.crt`, the system store, and the variables `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`; `curl`, `git` and Node trust it with no more setup [seen live]. The runner also points the CA variables of the tools at that file (`ETHER_EGRESS_CA_FILE`).
 - **The gateway's side.** A request with `x-ether-egress` on the gateway app goes to the egress gateway: the key finds the run (it is bound at the sandbox's create and ends with the run), the sandbox's `Authorization` is dropped, the run's Git rules apply, and the node adds the credential. A wrong or old key is 403.
 - **Open ACA issues** ([microsoft/azure-container-apps](https://github.com/microsoft/azure-container-apps/issues)): a long-lived sandbox can keep a stale platform CA after the platform rotates it (#1749; a run's sandbox is short-lived, and a parked run gets a new one); a named policy by `egressPolicyId` was not applied (#1865; the driver sends the policy inline); a private upstream's CA is not trusted on static rules (#1894; set a certificates `TrustBundle` at create if a feed has a private CA).
-- **Not verified on Azure** (the work team checks these live): a Rewrite to the gateway app's internal FQDN with `routingMode: Vnet` (the name resolved by the private DNS zone from the platform's proxy); that the rewritten request keeps the path and query and the `Host` the node expects (`x-ether-host` covers a pattern such as `*.visualstudio.com`); that `Partial` inspection leaves other hosts undecrypted; the platform CA path inside a sandbox; the runner's WebSocket to the gateway app's name through the proxy with inspection on.
+- **Verified on Azure** (2026-12-21, with a test sandbox in the group): a Rewrite to the gateway app's internal FQDN with `routingMode: Vnet` reaches the egress gateway with the two `x-ether-` headers, for `curl` and for `git`; a host with no rule gets a 403 from the platform.
+- **Not verified on Azure:** a pattern host such as `*.visualstudio.com` (the `Host` that the node gets); a private feed.
 
 ## Azure DevOps with Microsoft Entra (Agent ID)
 

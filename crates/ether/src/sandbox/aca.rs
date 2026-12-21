@@ -1301,12 +1301,10 @@ pub fn aca_egress(p: &EgressPolicy) -> Result<m::EgressPolicy, GroupError> {
             Action::Allow => Decision::Allow,
             Action::Deny => Decision::Deny,
         }),
-        // A Rewrite needs the request: the platform inspects the calls that
-        // match a rule (and passes the rest undecrypted).
-        traffic_inspection: p
-            .ruled_to
-            .is_some()
-            .then_some(m::TrafficInspection::Partial),
+        // A Rewrite needs the request, so the platform opens the TLS. The
+        // service takes `Partial` only with a default Allow and no Allow
+        // rule (a 400 otherwise), so an allow list needs `Full`.
+        traffic_inspection: p.ruled_to.is_some().then_some(m::TrafficInspection::Full),
         rules,
         transport_rules: (!transport.is_empty()).then_some(m::TransportPolicy {
             default_action: default,

@@ -40,6 +40,15 @@ struct Box_ {
 }
 
 /// What the next create does.
+/// The service's rule for `Partial` inspection [seen live, 2026-12-21]: only
+/// with a default Allow, and with no Allow rule.
+fn policy_ok(p: &Value) -> bool {
+    let allow_rule = p["rules"]
+        .as_array()
+        .is_some_and(|r| r.iter().any(|r| r["action"]["type"] == "Allow"));
+    p["trafficInspection"] != "Partial" || (p["defaultAction"] == "Allow" && !allow_rule)
+}
+
 #[derive(Clone, Copy, Default, PartialEq)]
 enum OnCreate {
     #[default]
@@ -169,6 +178,9 @@ async fn handle(State(f): State<Arc<Fake>>, method: Method, uri: Uri, body: Byte
             .push((route.clone(), json_body.clone()));
     }
     match (method.as_str(), parts.as_slice()) {
+        ("POST", ["sandboxes"]) if !policy_ok(&json_body["egressPolicy"]) => {
+            error(400, "InvalidRequest")
+        }
         ("POST", ["sandboxes"]) => {
             let created = {
                 let mut c = f.clock.lock().unwrap();
@@ -300,6 +312,9 @@ async fn handle(State(f): State<Arc<Fake>>, method: Method, uri: Uri, body: Byte
                         200,
                         json!({"exitCode": code, "stdout": out, "stderr": "", "executionTimeMs": 1}),
                     )
+                }
+                ("POST", ["egresspolicy"]) if !policy_ok(&json_body) => {
+                    error(400, "InvalidRequest")
                 }
                 ("POST", ["egresspolicy"]) => answer(200, json!({"validationWarnings": []})),
                 ("POST", ["files"]) => {
@@ -577,7 +592,7 @@ async fn set_egress_and_stage_file_send_what_the_service_reads() {
 
     // The egress layer: a Rewrite rule per ruled host to the gateway's host
     // name in the VNet, with the sandbox's key and the host set and the
-    // sandbox's Authorization removed; partial inspection; a bypassed host
+    // sandbox's Authorization removed; full inspection; a bypassed host
     // gets no rule; the node's own route stays an allow rule after them.
     let node = Route::http("10.0.0.4", 80);
     let mut p = EgressPolicy::only(node.clone()).with_ruled(
@@ -597,7 +612,7 @@ async fn set_egress_and_stage_file_send_what_the_service_reads() {
         .rfind(|(r, _)| r.ends_with("/egresspolicy"))
         .unwrap();
     assert_eq!(body["defaultAction"], "Deny");
-    assert_eq!(body["trafficInspection"], "Partial");
+    assert_eq!(body["trafficInspection"], "Full");
     let rules = body["rules"].as_array().unwrap();
     assert_eq!(rules.len(), 3, "{body:#}");
     assert_eq!(
