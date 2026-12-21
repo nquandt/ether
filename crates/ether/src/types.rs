@@ -402,8 +402,36 @@ pub struct Thread {
     pub pr: Option<PrRef>,
     pub created: u64,
     pub updated: u64,
+    /// A quick chat: a short chat with the Assistant from any page. It is
+    /// not in the thread lists, and it closes at `expires` unless the person
+    /// keeps it as a thread.
+    #[serde(default)]
+    pub quick: bool,
+    /// For a quick chat: when it closes (ms), 24 h after its last message.
+    #[serde(default)]
+    pub expires: Option<u64>,
+    /// For a quick chat: the page that the person asked from, in words
+    /// ("Billing · Work board · 29 items").
+    #[serde(default)]
+    pub context: Option<String>,
 }
-obj!(Thread, "thread", sort: updated);
+
+/// The parent of every quick chat, so that one list finds them (see
+/// [`crate::quick`]). Other threads have no parent.
+pub const QUICK_PARENT: &str = "quick";
+
+impl Obj for Thread {
+    const KIND: &'static str = "thread";
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn parent(&self) -> Option<&str> {
+        self.quick.then_some(QUICK_PARENT)
+    }
+    fn sort(&self) -> i64 {
+        self.updated as i64
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

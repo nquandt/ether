@@ -17,18 +17,18 @@ The personal setup must work smoothly before a team or work setup.
 ## State (2026-12-20)
 
 - Works: a system install on Windows behind a tunnel and an access proxy; a run on a real GitHub repository through the GitHub App, with its PR and passing checks; Settings; the phone layout; sign-in on a new device by approval.
-- In review: the bounded node stop, the self-updater, web app updates and proxy re-sign-in, the PWA screen height and narrow-width fixes.
+- Done: the bounded node stop, the self-updater, web app updates and proxy re-sign-in, the PWA screen height and narrow-width fixes.
 - Checked on real Azure Blob: the bucket and referee contract suite (account key and SAS).
 - Checked on real Azure Blob: two nodes on one store, on two computers: failover on a clean stop (about 3 s) and on a kill (22 to 30 s), the stopped node back as a follower. See "Two nodes on a shared store" in [install.md](install.md).
 
 ## Next
 
 1. **Releases.** The owner makes the release signing key and sets it as a repository secret; the public key goes into the code; the first tagged release; one manual reinstall. After that, the owner's deployment uses the `auto` update policy.
-2. **Cloud storage nudge.** A node with a local folder bucket shows a clear prompt: "Your data is only on this computer. Add cloud storage." A short form sets Azure Blob, R2 or S3, tests the connection, then moves the store. All three have a free or almost free tier at this size. In review: Settings → This Ether → Storage, `ether storage`, the move checked on Azurite and on a real Azure container; real R2 and S3 not checked yet.
+2. **Cloud storage nudge.** A node with a local folder bucket shows a clear prompt: "Your data is only on this computer. Add cloud storage." A short form sets Azure Blob, R2 or S3, tests the connection, then moves the store. All three have a free or almost free tier at this size. Done: Settings → This Ether → Storage, `ether storage`, the move checked on Azurite and on a real Azure container; real R2 and S3 not checked yet.
 3. **A second node.** Move the owner's store to Azure Blob, add a second computer as a node, run the tunnel connector on both (replicas), and check that the phone still works when the first computer shuts down.
 4. **"Reach your Ether" guide** and an `ether doctor` check: localhost, LAN, Tailscale, a tunnel with an access proxy, dev tunnels. The check confirms that the base URL reaches this node and that something signs people in before it.
 5. **Optional tunnel helper:** `ether install --tunnel-token …` installs the tunnel connector next to the node as its own service. The tunnel, DNS and access rules stay in the provider.
-6. **Recall across projects** (decision 2026-12-20): a full-text index in each space file, `GET /search` and the search page, the Assistant's recall tools, and archive a project (read-only, never deleted). In review; see slice 11 in [v1-progress.md](v1-progress.md).
+6. **Recall across projects** (decision 2026-12-20): a full-text index in each space file, `GET /search` and the search page, the Assistant's recall tools, and archive a project (read-only, never deleted). Done (PR #48); see slice 11 in [v1-progress.md](v1-progress.md).
 
 ## What the import showed (2026-12-20)
 

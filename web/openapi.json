@@ -6,7 +6,7 @@
     "license": {
       "name": ""
     },
-    "version": "0.1.2"
+    "version": "0.1.4"
   },
   "servers": [
     {
@@ -1850,6 +1850,96 @@
             }
           },
           "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/quick": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "The person's open quick chats, newest first. A quick chat is a thread of\nthe person's own space that closes 24 h after its last message.",
+        "operationId": "quick_chats",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Thread"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Starts a quick chat with the Assistant in the person's own space: a\nthread with `quick` set and the page context, and a run.",
+        "operationId": "new_quick_chat",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewQuickChat"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/quick/{id}/keep": {
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Keeps a quick chat as a thread of the person's space: it no longer\ncloses by itself, and it is in the thread lists. A thread that is not a\nquick chat (any more) stays as it is.",
+        "operationId": "keep_quick_chat",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadView"
+                }
+              }
+            }
+          },
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4289,6 +4379,43 @@
           }
         }
       },
+      "NewQuickChat": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "backend": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A model backend; else the person's first one."
+          },
+          "context": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The page that the person asks from, in words (\"Billing · Work board\n· 29 items\"). At most 200 characters are kept."
+          },
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
       "NewSchedule": {
         "type": "object",
         "required": [
@@ -5654,6 +5781,13 @@
           "updated"
         ],
         "properties": {
+          "context": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For a quick chat: the page that the person asked from, in words\n(\"Billing · Work board · 29 items\")."
+          },
           "created": {
             "type": "integer",
             "format": "int64",
@@ -5661,6 +5795,15 @@
           },
           "created_by": {
             "type": "string"
+          },
+          "expires": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "For a quick chat: when it closes (ms), 24 h after its last message.",
+            "minimum": 0
           },
           "id": {
             "type": "string"
@@ -5680,6 +5823,10 @@
               "string",
               "null"
             ]
+          },
+          "quick": {
+            "type": "boolean",
+            "description": "A quick chat: a short chat with the Assistant from any page. It is\nnot in the thread lists, and it closes at `expires` unless the person\nkeeps it as a thread."
           },
           "repo": {
             "type": [

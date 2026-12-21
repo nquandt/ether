@@ -277,12 +277,21 @@ impl App {
         Ok(m)
     }
 
-    /// Saves a message and marks its thread as updated.
+    /// Saves a message and marks its thread as updated. A quick chat closes
+    /// 24 h after its last message (see [`crate::quick`]).
     pub async fn put_message(&self, space: &str, m: &Message) -> Res<()> {
         self.spaces.put(space, m).await?;
         self.spaces
             .patch::<Thread>(space, &m.thread, json!({"updated": m.created}))
             .await?;
+        if let Some(t) = self.spaces.get::<Thread>(space, &m.thread).await?
+            && t.quick
+        {
+            let expires = crate::quick::expires_after(self.now());
+            self.spaces
+                .patch::<Thread>(space, &m.thread, json!({"expires": expires}))
+                .await?;
+        }
         Ok(())
     }
 }

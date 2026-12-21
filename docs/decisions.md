@@ -61,7 +61,8 @@ This file lists the owner's decisions up to 2026-12-20. The architecture page gi
 - V1: "a team agent ships PRs" on one or more nodes. Work item → agent → PR → CI and review comments back to the same run → people review and merge in the Git host. Ether never merges.
 - Multi-node support is in V1 from the start (2026-12-19). It was V3 after the review.
 - The personal space, with the Assistant and personal model logins, is in V1 (2026-12-19). It was V2.
-- V2: plugins v1 and quick chat.
+- V2: plugins v1.
+- Quick chat is in V1 (2026-12-20). It was V2.
 - In work organizations, the tracker (GitHub or Azure DevOps) is the source of truth.
 
 ## V1 build (2026-12-19)
@@ -252,13 +253,21 @@ Core means always loaded; the rest are found with `ether_tools_search`. The tabl
 
 A person's or a project's own connectors (an issue tracker, a docs tool, a design tool) plug into the same gateway: the gateway calls them, and their tools appear in `ether_tools_search` with a source tag, under the same scope, confirmation rules and log. Their secrets stay on the node, as model keys do; nothing of them goes into the sandbox. Each connector is set per person (for the Assistant) or per project (for its agents), never across.
 
+## Quick chat moves to V1 (2026-12-20)
+
+Quick chat moves to V1 (2026-12-20): the boards have it and the owner asked for the full V1 UI; agent-proposed action buttons and the hand-over to a team agent come with the agent tools.
+
+- A quick chat is a thread of the person's own space with a `quick` flag, the page in words and an expiry 24 h after its last message. No second message store. "Keep as thread" clears the flag and the expiry.
+- It reads only: the Assistant gets read-only rules and the page in its prompt.
+- Ctrl+K stays on the command palette; Quick chat is Ctrl+J (Cmd+J on a Mac), and the palette has "Ask the Assistant: <text>".
+
 ## UI v1 (locked 2026-12-19)
 
 See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/first-run-failures-2026-12-19](../design/first-run-failures-2026-12-19/README.md).
 
 - The first-run and failure screens (rows 9 and 10) are locked.
 - The PR card with auto-fix is in V1. The install coach, changes ordered for reading, and the project overview with Ask the project come after V1.
-- Quick chat is V2. Sidebar shortcuts are polish after V1.
+- Quick chat is in V1 (see "Quick chat moves to V1"). Sidebar shortcuts are polish after V1.
 
 ## Open questions
 
@@ -269,5 +278,5 @@ Topology and reach (owner questions, 2026-12-20; for after V1):
 - **Many circles.** A deployment is the trust boundary; a person is a record in one deployment. Proposal: the web client keeps a sign-in for each deployment and merges Inbox and Threads into one feed. No data moves between deployments. Later, a person key could replace a code for each deployment.
 - **Work and home personal spaces.** Proposal: the same merged view first. Later, a linked space: one deployment gets read access to a space of another (the bucket path and the space key, encrypted to its nodes). The per-space log and key allow this without a redesign; it is a policy question.
 
-- Quick chat: read-only or small writes; one Assistant per space or per user.
+- Quick chat: small writes from a quick chat (V1 reads only); one Assistant per space or per user.
 - Sidebar shortcuts (polish after V1): last tab on project click, icons on hover, pinned views.

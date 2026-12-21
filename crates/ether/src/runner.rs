@@ -470,12 +470,20 @@ impl Runner {
                         eprintln!("PR loop: {e}");
                     }
                 }
-                if self.scheduler && tokio::time::Instant::now() >= next_tick {
+                if tokio::time::Instant::now() >= next_tick {
                     next_tick = tokio::time::Instant::now() + Duration::from_secs(30);
-                    if let Err(e) = crate::triggers::tick(&self.app, now_ms()).await
+                    if self.scheduler
+                        && let Err(e) = crate::triggers::tick(&self.app, now_ms()).await
                         && !matches!(e, SpaceError::Unavailable(_))
                     {
                         eprintln!("schedules: {e}");
+                    }
+                    // Quick chats close 24 h after their last message, on the
+                    // leader of each personal space.
+                    if let Err(e) = crate::quick::sweep(&self.app, self.app.now()).await
+                        && !matches!(e, SpaceError::Unavailable(_))
+                    {
+                        eprintln!("quick chats: {e}");
                     }
                 }
             }
@@ -1281,6 +1289,7 @@ impl Job {
             gateway::route_for(&backend, &self.run.acts_as, &self.run.model, secret)?;
         route.recall = self.recall_person().await;
         let recall = route.recall.is_some();
+        let quick = self.quick_rules().await;
         gateway::open(&self.token, route);
         let spec = Spec {
             run: self.run.id.clone(),
@@ -1291,7 +1300,7 @@ impl Job {
             token: self.token.clone(),
             api: api.into(),
             model: self.run.model.clone(),
-            instructions: self.instructions(recall),
+            instructions: self.instructions(recall, quick.as_deref()),
             recall,
             session,
             msb_home: self.r.msb_home.clone(),
@@ -1343,7 +1352,19 @@ impl Job {
         (p.space == self.space).then_some(p.id)
     }
 
-    fn instructions(&self, recall: bool) -> String {
+    /// The rules of a quick chat, if the run's thread is one.
+    async fn quick_rules(&self) -> Option<String> {
+        let t = self
+            .app()
+            .spaces
+            .get::<Thread>(&self.space, &self.run.thread)
+            .await
+            .ok()
+            .flatten()?;
+        crate::quick::rules(&t)
+    }
+
+    fn instructions(&self, recall: bool, quick: Option<&str>) -> String {
         let mut s = String::from(
             "You work inside Ether, in a sandbox, in the folder /work (the repository, if the task has one).\n\
              - Do the task completely. Run the tests if the project has them.\n\
@@ -1360,6 +1381,9 @@ impl Job {
                  When the person asks about earlier work (what was decided, what it cost, what the plan was), \
                  search first, read the threads that matter, and say which thread and date each fact comes from.\n",
             );
+        }
+        if let Some(q) = quick {
+            s.push_str(q);
         }
         if let Some(a) = &self.agent
             && !a.persona.trim().is_empty()

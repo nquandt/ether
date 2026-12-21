@@ -2637,6 +2637,8 @@ async fn threads(State(app): S, Me(p): Me, Q(f): Q<ThreadFilter>) -> R<Vec<Threa
     {
         out.retain(|t| t.project.as_deref() == Some(pr));
     }
+    // Quick chats have their own list (`GET /quick`).
+    out.retain(|t| !t.quick);
     out.sort_by_key(|t| std::cmp::Reverse(t.updated));
     Ok(Json(out))
 }
@@ -2704,6 +2706,9 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
         pr: None,
         created: now,
         updated: now,
+        quick: false,
+        expires: None,
+        context: None,
     };
     app.spaces.put(&space, &thread).await?;
     app.add_message(
@@ -2848,6 +2853,95 @@ async fn stop_thread(
     let view = thread_view(&app, &p, &space, &id).await?;
     if let Some(r) = view.run {
         crate::runner::request_stop(&app, &space, &r.id).await?;
+    }
+    Ok(Json(thread_view(&app, &p, &space, &id).await?))
+}
+
+// ---- Quick chats ----
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewQuickChat {
+    pub text: String,
+    /// The page that the person asks from, in words ("Billing · Work board
+    /// · 29 items"). At most 200 characters are kept.
+    pub context: Option<String>,
+    /// A model backend; else the person's first one.
+    pub backend: Option<String>,
+    pub model: Option<String>,
+    pub from: Option<String>,
+}
+
+/// The person's open quick chats, newest first. A quick chat is a thread of
+/// the person's own space that closes 24 h after its last message.
+#[utoipa::path(get, path = "/quick", tag = "threads",
+    responses((status = 200, body = Vec<Thread>)))]
+async fn quick_chats(State(app): S, Me(p): Me) -> R<Vec<Thread>> {
+    match crate::quick::open_in(&app, &p.space, app.now()).await {
+        Ok(list) => Ok(Json(list)),
+        // The personal space can be paused while the team space is on.
+        Err(SpaceError::Unavailable(_)) => Ok(Json(Vec::new())),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Starts a quick chat with the Assistant in the person's own space: a
+/// thread with `quick` set and the page context, and a run.
+#[utoipa::path(post, path = "/quick", tag = "threads", request_body = NewQuickChat,
+    responses((status = 200, body = ThreadView)))]
+async fn new_quick_chat(State(app): S, Me(p): Me, Json(b): Json<NewQuickChat>) -> R<ThreadView> {
+    let text = b.text.trim();
+    if text.is_empty() {
+        return Err(bad("write a question"));
+    }
+    let now = app.now();
+    let space = p.space.clone();
+    let thread = Thread {
+        id: new_id("th"),
+        space: space.clone(),
+        project: None,
+        repo: None,
+        title: crate::runner::title_of(text),
+        created_by: p.id.clone(),
+        worker: String::new(),
+        state: ThreadState::Idle,
+        run: None,
+        work_item: None,
+        pr: None,
+        created: now,
+        updated: now,
+        quick: true,
+        expires: Some(crate::quick::expires_after(now)),
+        context: crate::quick::clean_context(b.context.as_deref()),
+    };
+    app.spaces.put(&space, &thread).await?;
+    app.add_message(
+        &space,
+        &thread.id,
+        AuthorKind::Person,
+        &p.id,
+        &p.name,
+        text,
+        b.from.clone(),
+    )
+    .await?;
+    crate::runner::start_run(&app, &p, &space, &thread.id, b.backend, b.model).await?;
+    Ok(Json(thread_view(&app, &p, &space, &thread.id).await?))
+}
+
+/// Keeps a quick chat as a thread of the person's space: it no longer
+/// closes by itself, and it is in the thread lists. A thread that is not a
+/// quick chat (any more) stays as it is.
+#[utoipa::path(post, path = "/quick/{id}/keep", tag = "threads", params(("id" = String, Path)),
+    responses((status = 200, body = ThreadView), (status = 404, body = ApiError)))]
+async fn keep_quick_chat(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<ThreadView> {
+    let space = p.space.clone();
+    let t = app
+        .spaces
+        .get::<Thread>(&space, &id)
+        .await?
+        .ok_or_else(|| not_found("quick chat"))?;
+    if t.quick {
+        crate::quick::keep(&app, &space, &id).await?;
     }
     Ok(Json(thread_view(&app, &p, &space, &id).await?))
 }
@@ -3068,6 +3162,9 @@ async fn start_item(
         pr: None,
         created: now,
         updated: now,
+        quick: false,
+        expires: None,
+        context: None,
     };
     app.spaces.put(t, &thread).await?;
     app.add_message(
@@ -3666,6 +3763,8 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(get_thread))
         .routes(routes!(post_message))
         .routes(routes!(stop_thread))
+        .routes(routes!(quick_chats, new_quick_chat))
+        .routes(routes!(keep_quick_chat))
         .routes(routes!(run_diff))
         .routes(routes!(set_auto_fix))
         .routes(routes!(work, add_work))
