@@ -100,10 +100,11 @@ pub async fn mirror(
         std::fs::write(folder.join(name), data).map_err(|e| format!("{name}: {e}"))
     };
     let mut signed_by = None;
-    match sign_key {
+    let (raw, sig_out) = match sign_key {
         None => {
             write(release::MANIFEST, &bytes)?;
             write(release::SIGNATURE, &sig)?;
+            (bytes.clone(), sig_text.clone())
         }
         Some(k) => {
             // Archive URLs become the file names in the copy.
@@ -120,8 +121,10 @@ pub async fn mirror(
             write(&format!("{}.upstream", release::SIGNATURE), &sig)?;
             write(&format!("{}.upstream", release::MANIFEST), &bytes)?;
             signed_by = Some(k.public());
+            let own_sig = k.sign(&own_bytes);
+            (own_bytes, own_sig)
         }
-    }
+    };
     // The preview channel takes stable releases too.
     let v = semver::Version::parse(version).map_err(|e| e.to_string())?;
     let mut pointers = vec![];
@@ -142,6 +145,8 @@ pub async fn mirror(
         offer: Offer {
             manifest: m.clone(),
             base: folder.to_string_lossy().into_owned(),
+            raw,
+            sig: sig_out,
         },
         folder,
         pointers,

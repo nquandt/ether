@@ -44,6 +44,15 @@ pub struct Failed {
     pub back_to: String,
 }
 
+/// The supervisor next to a program: `ether-supervisor.exe` for
+/// `ether.exe`, `ether-supervisor` for `ether`.
+pub fn supervisor_exe(exe: &str) -> String {
+    match exe.strip_suffix(".exe") {
+        Some(stem) => format!("{stem}-supervisor.exe"),
+        None => format!("{exe}-supervisor"),
+    }
+}
+
 /// `ether.old.exe` for `ether.exe`, `ether.old` for `ether`.
 pub fn with_suffix(exe: &str, suffix: &str) -> String {
     match exe.strip_suffix(".exe") {
@@ -127,6 +136,18 @@ pub fn apply(program: &Path, staged: &Path, exe: &str, from: &str, to: &str) -> 
     {
         undo(had_web);
         return Err(e);
+    }
+    // The supervisor of the release, if it has one: it is not run in this
+    // layout, but an admin moves the install to the supervisor layout from
+    // the program folder (`ether install` again).
+    let sup = supervisor_exe(exe);
+    let new_sup = staged.join(&sup);
+    if new_sup.is_file() {
+        let _ = remove_any(&program.join(&sup));
+        if let Err(e) = std::fs::rename(&new_sup, program.join(&sup)) {
+            undo(had_web);
+            return Err(e);
+        }
     }
     let marker = Pending {
         from: from.into(),
@@ -255,6 +276,16 @@ mod tests {
     fn suffixes_keep_the_exe_extension() {
         assert_eq!(with_suffix("ether.exe", "old"), "ether.old.exe");
         assert_eq!(with_suffix("ether", "old"), "ether.old");
+        assert_eq!(supervisor_exe("ether.exe"), "ether-supervisor.exe");
+        assert_eq!(supervisor_exe("ether"), "ether-supervisor");
+    }
+
+    #[test]
+    fn the_supervisor_of_a_release_goes_in_place_with_the_program() {
+        let (_t, program, staged) = setup();
+        std::fs::write(staged.join("ether-supervisor.exe"), "sup2").unwrap();
+        apply(&program, &staged, EXE, "1.0.0", "2.0.0").unwrap();
+        assert_eq!(read(&program.join("ether-supervisor.exe")), "sup2");
     }
 
     #[test]

@@ -188,7 +188,7 @@ impl UpdateSettings {
 }
 
 /// What people asked for: "Check now" and "Update now".
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct UpdateAsk {
     #[serde(default = "settings_id")]
     pub id: String,
@@ -204,6 +204,18 @@ pub struct UpdateAsk {
 pub struct ApplyAsk {
     pub version: String,
     pub at: u64,
+}
+
+/// The default has the one ID that the node reads: an ask made before any
+/// existed (`unwrap_or_default`) must land there, not under an empty ID.
+impl Default for UpdateAsk {
+    fn default() -> UpdateAsk {
+        UpdateAsk {
+            id: settings_id(),
+            check: 0,
+            apply: None,
+        }
+    }
 }
 
 impl Obj for UpdateAsk {
@@ -426,6 +438,12 @@ pub enum Supervisor {
     /// starts and restarts it, and a redeploy with a newer image tag updates
     /// it.
     Image,
+    /// The Ether supervisor (`--supervisor ether`, the layout that `ether
+    /// install` sets up): the app downloads and offers a release over the
+    /// supervisor's channel; the supervisor checks it, puts it under
+    /// `versions/`, and switches when the app asks. The app exits with 0
+    /// when the supervisor stops it.
+    Ether,
 }
 
 /// The exit code that asks systemd or launchd to start the node again.
@@ -441,6 +459,7 @@ impl std::str::FromStr for Supervisor {
             "launchd" => Supervisor::Launchd,
             "task" => Supervisor::Task,
             "image" => Supervisor::Image,
+            "ether" => Supervisor::Ether,
             _ => return Err(format!("unknown supervisor {s}")),
         })
     }
@@ -475,7 +494,11 @@ pub fn exe_name() -> &'static str {
 /// Returns true when it put the earlier version back: the process should
 /// then exit for a restart.
 pub fn startup(cfg: &crate::NodeConfig, sup: Supervisor) -> bool {
-    if matches!(sup, Supervisor::None | Supervisor::Image) {
+    // Under the Ether supervisor the supervisor counts the starts.
+    if matches!(
+        sup,
+        Supervisor::None | Supervisor::Image | Supervisor::Ether
+    ) {
         return false;
     }
     let Some(program) = cfg.update_program.clone().or_else(program_dir) else {
@@ -560,6 +583,11 @@ pub fn away_line(t: &RestartTiming, process_start: Option<u64>, serving: u64) ->
 /// - The Windows service returns an error status instead (see
 ///   `service.rs`); its first recovery action restarts it at once.
 pub fn exit_for_restart(cfg: &crate::NodeConfig, sup: Supervisor, stop_began: Option<u64>) -> ! {
+    if sup == Supervisor::Ether {
+        // The supervisor starts the version it switches to once this
+        // process has ended; the app cannot write the program folder.
+        std::process::exit(0);
+    }
     if let Some(stop_began) = stop_began {
         write_restart_note(cfg, stop_began);
     }
@@ -744,7 +772,15 @@ impl Updater {
     /// After the node serves: clear a finished update, release the update
     /// lease, and seed the settings from the install if there are none.
     pub async fn healthy(&self, app: &App) {
-        if let Some(program) = &self.program {
+        if self.supervisor == Supervisor::Ether {
+            // The supervisor waits for this to finish a switch.
+            if let Err(e) = crate::supervised::call(|c| c.ready()).await {
+                eprintln!("update: could not tell the supervisor that the node serves: {e}");
+            }
+        }
+        if let Some(program) = &self.program
+            && self.supervisor != Supervisor::Ether
+        {
             match swap::on_healthy(program, app.version, self.exe) {
                 Ok(Some(p)) => crate::log_line(&format!("updated from {} to {}", p.from, p.to)),
                 Ok(None) => {}
@@ -846,15 +882,29 @@ impl Updater {
         if let Some(e) = &l.last_error {
             return Err(e.clone());
         }
-        let local_failed = self
-            .program
-            .as_deref()
-            .and_then(|p| swap::failed(p).ok().flatten());
-        let mut failed: Vec<String> = local_failed.iter().map(|f| f.version.clone()).collect();
+        let mut failed: Vec<String>;
+        let sup_status = if self.supervisor == Supervisor::Ether {
+            let st = crate::supervised::call(|c| c.status())
+                .await
+                .map_err(|e| format!("the supervisor: {e}"))?;
+            failed = st.failed.clone();
+            report.failed_version = st.failed.last().cloned();
+            if let Some(note) = missing_keys_note(&settings.keys, &st.keys) {
+                report.detail = Some(note);
+            }
+            Some(st)
+        } else {
+            let local_failed = self
+                .program
+                .as_deref()
+                .and_then(|p| swap::failed(p).ok().flatten());
+            failed = local_failed.iter().map(|f| f.version.clone()).collect();
+            report.failed_version = local_failed.as_ref().map(|f| f.version.clone());
+            None
+        };
         if let Ok(nodes) = app.spaces.list::<NodeUpdate>(DEPLOYMENT, None).await {
             failed.extend(nodes.into_iter().filter_map(|n| n.failed_version));
         }
-        report.failed_version = local_failed.as_ref().map(|f| f.version.clone());
         let offered = l.offer.as_ref().map(|o| &o.manifest);
         let want = decide(&Facts {
             current: app.version,
@@ -905,6 +955,11 @@ impl Updater {
             return Ok(());
         }
         report.state = UpdateState::Downloading;
+        if let Some(st) = sup_status {
+            return self
+                .turn_supervised(app, now, l, report, &offer, &version, &want, target, &st)
+                .await;
+        }
         if !stage::staged_root(program)
             .join(&version)
             .join(stage::READY)
@@ -975,12 +1030,168 @@ impl Updater {
         self.request_restart(&version);
         Ok(())
     }
+
+    /// Takes the update lease once no run holds the node (or the wait is
+    /// over). False (with the reason in the report) if the node waits.
+    async fn lease(
+        &self,
+        app: &App,
+        now: u64,
+        l: &mut Local,
+        report: &mut NodeUpdate,
+    ) -> Result<bool, String> {
+        let running = crate::runner::running_count(app);
+        if running > 0 {
+            self.draining.store(true, Ordering::SeqCst);
+            let since = *l.wait_since.get_or_insert(now);
+            if now.saturating_sub(since) < IDLE_MAX_WAIT_MS {
+                report.detail = Some(format!("waiting for {running} run(s) on this node to end"));
+                return Ok(false);
+            }
+        }
+        let lease = app
+            .spaces
+            .write(
+                DEPLOYMENT,
+                Cmd::Lease {
+                    id: LEASE_ID.into(),
+                    node: app.node_id.clone(),
+                    now,
+                    ttl: LEASE_TTL_MS,
+                },
+            )
+            .await;
+        match lease {
+            Ok(_) => Ok(true),
+            Err(SpaceError::Refused(why)) => {
+                report.detail = Some(format!("another node updates first ({why})"));
+                Ok(false)
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    async fn release_lease(&self, app: &App, now: u64) {
+        self.draining.store(false, Ordering::SeqCst);
+        let _ = app
+            .spaces
+            .write(
+                DEPLOYMENT,
+                Cmd::Lease {
+                    id: LEASE_ID.into(),
+                    node: app.node_id.clone(),
+                    now,
+                    ttl: 0,
+                },
+            )
+            .await;
+    }
+
+    /// The rest of a turn under the Ether supervisor: download the archive
+    /// into the data folder, offer it to the supervisor (which checks it
+    /// again with its own keys and puts it under `versions/`), then, with
+    /// the update lease, ask for the switch. The supervisor stops this app
+    /// and starts the new version; if that version does not report ready in
+    /// time, it starts this one again and marks the other failed.
+    #[allow(clippy::too_many_arguments)]
+    async fn turn_supervised(
+        &self,
+        app: &App,
+        now: u64,
+        l: &mut Local,
+        report: &mut NodeUpdate,
+        offer: &Offer,
+        version: &str,
+        want: &Want,
+        target: &str,
+        st: &crate::supervised::Status,
+    ) -> Result<(), String> {
+        if !st.versions.iter().any(|v| v == version) {
+            // Show the download while it runs.
+            let _ = app.spaces.put(DEPLOYMENT, &*report).await;
+            l.reported = None;
+            let a = stage::select(offer, target)?;
+            let dir = app.data_dir.join("update");
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let archive = dir.join(release::archive_name(version, target));
+            stage::download(&self.client, &offer.locate(&a.url), &archive, a).await?;
+            let (raw, sig, arc) = (offer.raw.clone(), offer.sig.clone(), archive.clone());
+            let r = crate::supervised::call(move |c| c.offer(&raw, &sig, &arc)).await;
+            let _ = std::fs::remove_file(&archive);
+            r.map_err(|e| format!("the supervisor did not take {version}: {e}"))?;
+        }
+        report.state = UpdateState::Staged;
+        if !matches!(want, Want::Apply(_)) {
+            return Ok(());
+        }
+        report.state = UpdateState::Applying;
+        if !self.lease(app, now, l, report).await? {
+            return Ok(());
+        }
+        self.draining.store(true, Ordering::SeqCst);
+        report.detail = Some(format!("restarting into {version}"));
+        // Publish "applying" while the node is whole (see `turn`).
+        if app.spaces.put(DEPLOYMENT, &*report).await.is_ok() {
+            l.reported = Some(report.clone());
+        }
+        let v = version.to_string();
+        if let Err(e) = crate::supervised::call(move |c| c.switch(&v)).await {
+            self.release_lease(app, now).await;
+            return Err(format!("the supervisor did not switch to {version}: {e}"));
+        }
+        self.request_restart(version);
+        Ok(())
+    }
+}
+
+/// The note for a deployment key that the supervisor does not trust: the
+/// app may not add keys to the supervisor (it could write them), an admin
+/// does.
+pub fn missing_keys_note(deployment: &[String], supervisor: &[String]) -> Option<String> {
+    let missing: Vec<&String> = deployment
+        .iter()
+        .filter(|k| {
+            let k = k.trim();
+            !k.is_empty() && !supervisor.iter().any(|s| s == k)
+        })
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let cmds: Vec<String> = missing
+        .iter()
+        .map(|k| format!("`ether install --update-key {}`", k.trim()))
+        .collect();
+    Some(format!(
+        "the supervisor does not trust the deployment's key{} yet, so it refuses releases signed only with {}: an admin runs {} on this computer",
+        if missing.len() == 1 { "" } else { "s" },
+        if missing.len() == 1 { "it" } else { "them" },
+        cmds.join(" and ")
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::release::{Artifact, TARGETS};
+
+    #[test]
+    fn a_new_ask_has_the_id_that_the_node_reads() {
+        assert_eq!(UpdateAsk::default().id, SETTINGS_ID);
+    }
+
+    #[test]
+    fn a_deployment_key_that_the_supervisor_lacks_names_the_install_command() {
+        let k = "rFSZuQ/bzAnesU38ptQaUYMjzBf7yyCBLwhhwufS+u0=".to_string();
+        assert_eq!(
+            missing_keys_note(std::slice::from_ref(&k), std::slice::from_ref(&k)),
+            None
+        );
+        assert_eq!(missing_keys_note(&[], &[]), None);
+        let n = missing_keys_note(&["AAAA".into()], &[k]).unwrap();
+        assert!(n.contains("`ether install --update-key AAAA`"), "{n}");
+        assert_eq!("ether".parse::<Supervisor>(), Ok(Supervisor::Ether));
+    }
 
     fn manifest(v: &str) -> Manifest {
         Manifest {

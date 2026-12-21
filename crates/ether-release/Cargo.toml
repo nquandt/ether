@@ -1,0 +1,31 @@
+[package]
+name = "ether-release"
+description = "Ether releases: the signed manifest, its keys, and unpacking an archive"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[features]
+# The OpenAPI schema of `Channel`, for the app's API.
+schema = ["dep:utoipa"]
+
+[dependencies]
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+data-encoding = "2.11.1"
+flate2 = "1.1.11"
+getrandom = "0.3"
+semver = "1"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.11.3"
+tar = "0.4.47"
+thiserror.workspace = true
+utoipa = { version = "6", optional = true }
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

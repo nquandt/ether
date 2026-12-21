@@ -93,7 +93,7 @@ pub async fn bind(
                 .into());
             }
         }
-        match TcpListener::bind(addr).await {
+        match crate::supervised::bind(addr).await {
             Ok(l) => out.push(l),
             Err(e) if soft == Some(addr.ip()) => eprintln!(
                 "gateway: cannot listen on the Docker bridge {addr} ({e}); Docker runs may not reach the model gateway. Set \"gateway_http\" in config.json"

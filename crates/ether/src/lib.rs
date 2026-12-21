@@ -35,6 +35,7 @@ pub mod seed;
 pub mod service;
 pub mod spaces;
 pub mod storage;
+pub mod supervised;
 pub mod triggers;
 pub mod types;
 pub mod update;

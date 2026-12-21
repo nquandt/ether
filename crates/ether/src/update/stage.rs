@@ -2,7 +2,7 @@
 //! the program and the web app into `<program>/staged/<version>/`.
 
 use std::io::{Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
@@ -109,81 +109,13 @@ async fn download_to(
     Ok(())
 }
 
-/// The path inside the archive below its top folder `root`, if it is one
-/// that a release has (`ether[.exe]` or under `web/`), and safe.
-fn wanted(name: &str, root: &str, exe: &str) -> Option<PathBuf> {
-    let name = name.replace('\\', "/");
-    let rest = name.strip_prefix(root)?.strip_prefix('/')?;
-    let rel = Path::new(rest);
-    if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
-        return None;
-    }
-    let first = rel.components().next()?;
-    match first.as_os_str().to_str()? {
-        f if f == exe && rel.components().count() == 1 => Some(rel.to_path_buf()),
-        "web" => Some(rel.to_path_buf()),
-        _ => None,
-    }
-}
-
-fn write_entry(into: &Path, rel: &Path, mut r: impl Read, exe: &str) -> Result<(), String> {
-    let dest = into.join(rel);
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let mut f = std::fs::File::create(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-    std::io::copy(&mut r, &mut f).map_err(|e| format!("{}: {e}", dest.display()))?;
-    #[cfg(unix)]
-    if rel == Path::new(exe) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(not(unix))]
-    let _ = exe;
-    Ok(())
-}
-
-/// Unpacks the program and the web app of an archive into `into`.
+/// Unpacks the program and the web app of an archive into `into`, and
+/// the supervisor too if the archive has it (it goes in place with the
+/// program, so an admin can move the install to the supervisor layout from
+/// the program folder; see docs/updates.md).
 pub fn unpack(archive: &Path, root: &str, into: &Path, exe: &str) -> Result<(), String> {
-    let name = archive.to_string_lossy();
-    let file = std::fs::File::open(archive).map_err(|e| format!("{name}: {e}"))?;
-    if name.ends_with(".zip") {
-        let mut z = zip::ZipArchive::new(file).map_err(|e| format!("{name}: {e}"))?;
-        for i in 0..z.len() {
-            let entry = z.by_index(i).map_err(|e| format!("{name}: {e}"))?;
-            if entry.is_dir() {
-                continue;
-            }
-            let name = entry
-                .name()
-                .map_err(|e| format!("{name}: {e}"))?
-                .to_string();
-            if let Some(rel) = wanted(&name, root, exe) {
-                write_entry(into, &rel, entry, exe)?;
-            }
-        }
-    } else {
-        let gz = flate2::read::GzDecoder::new(file);
-        let mut t = tar::Archive::new(gz);
-        for entry in t.entries().map_err(|e| format!("{name}: {e}"))? {
-            let entry = entry.map_err(|e| format!("{name}: {e}"))?;
-            if !entry.header().entry_type().is_file() {
-                continue;
-            }
-            let path = entry.path().map_err(|e| e.to_string())?;
-            if let Some(rel) = wanted(&path.to_string_lossy(), root, exe) {
-                write_entry(into, &rel, entry, exe)?;
-            }
-        }
-    }
-    if !into.join(exe).is_file() {
-        return Err(format!("{name} has no {root}/{exe}"));
-    }
-    if !into.join("web").join("dist").join("index.html").is_file() {
-        return Err(format!("{name} has no {root}/web/dist/index.html"));
-    }
-    Ok(())
+    let sup = super::swap::supervisor_exe(exe);
+    release::unpack::unpack(archive, root, into, &[exe, &sup])
 }
 
 /// Downloads, checks and unpacks the release of `target`, once. Returns
@@ -235,62 +167,4 @@ pub async fn stage(
     }
     std::fs::write(dir.join(READY), m.version.as_bytes()).map_err(|e| e.to_string())?;
     Ok(dir)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_program_and_the_web_app_come_out_of_an_archive() {
-        let r = "ether-0.2.0-x86_64-unknown-linux-gnu";
-        assert_eq!(
-            wanted(&format!("{r}/ether"), r, "ether"),
-            Some("ether".into())
-        );
-        assert_eq!(
-            wanted(&format!("{r}\\web\\dist\\index.html"), r, "ether"),
-            Some(Path::new("web").join("dist").join("index.html"))
-        );
-        assert_eq!(wanted(&format!("{r}/README"), r, "ether"), None);
-        assert_eq!(wanted(&format!("{r}/../ether"), r, "ether"), None);
-        assert_eq!(wanted(&format!("{r}/web/../../x"), r, "ether"), None);
-        assert_eq!(wanted("other/ether", r, "ether"), None);
-        assert_eq!(wanted(&format!("{r}/sub/ether"), r, "ether"), None);
-    }
-
-    #[test]
-    fn a_zip_unpacks_the_program_and_the_web_app_and_nothing_else() {
-        use std::io::Write as _;
-        let tmp = tempfile::tempdir().unwrap();
-        let root = "ether-0.2.0-x86_64-pc-windows-msvc";
-        let zip_path = tmp.path().join(format!("{root}.zip"));
-        let mut z = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
-        let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
-        for (name, data) in [
-            (format!("{root}/ether.exe"), "program"),
-            (format!("{root}/web/dist/index.html"), "web"),
-            (format!("{root}/../evil.txt"), "no"),
-            ("evil.txt".to_string(), "no"),
-        ] {
-            z.start_file(name, opts).unwrap();
-            z.write_all(data.as_bytes()).unwrap();
-        }
-        z.finish().unwrap();
-        let into = tmp.path().join("staged");
-        unpack(&zip_path, root, &into, "ether.exe").unwrap();
-        assert_eq!(
-            std::fs::read_to_string(into.join("ether.exe")).unwrap(),
-            "program"
-        );
-        assert_eq!(
-            std::fs::read_to_string(into.join("web/dist/index.html")).unwrap(),
-            "web"
-        );
-        assert!(!tmp.path().join("evil.txt").exists());
-        assert!(!into.join("evil.txt").exists());
-        // An archive without the program is refused.
-        assert!(unpack(&zip_path, root, &tmp.path().join("x"), "ether").is_err());
-    }
 }

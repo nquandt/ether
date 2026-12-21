@@ -1,0 +1,61 @@
+[package]
+name = "ether-supervisor"
+description = "The Ether supervisor: runs the app, verifies and switches versions"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "ether-supervisor"
+path = "src/main.rs"
+
+[[test]]
+name = "supervisor"
+path = "tests/supervisor.rs"
+# The test binary is also the fake app that the supervisor starts, so it has
+# its own `main` (see the test file).
+harness = false
+
+[dependencies]
+clap.workspace = true
+data-encoding = "2.11.1"
+ether-release = { path = "../ether-release" }
+semver = "1"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+[target."cfg(unix)".dependencies]
+libc = "0.2"
+nix = { version = "0.32", features = ["socket", "uio", "signal", "process", "user", "fs"] }
+signal-hook = "0.3"
+
+[target."cfg(windows)".dependencies]
+sha1 = "0.11"
+windows-service = "0.8.1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_System_IO",
+] }
+
+[dev-dependencies]
+flate2 = "1.1.11"
+tar = "0.4.47"
+tempfile.workspace = true
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }
+
+# The workspace forbids unsafe code. The supervisor needs a few OS calls
+# that have no safe wrapper (the named pipe and its access list, socket
+# passing, the account switch before exec); they live in `src/sys` only,
+# which allows them, and every other module keeps the rule.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

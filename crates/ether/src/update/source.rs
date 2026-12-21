@@ -42,6 +42,10 @@ impl Default for Upstream {
 pub struct Offer {
     pub manifest: Manifest,
     pub base: String,
+    /// The manifest as published, and its signature: the supervisor checks
+    /// them again itself (see `crate::supervised`).
+    pub raw: Vec<u8>,
+    pub sig: String,
 }
 
 impl Offer {
@@ -114,6 +118,8 @@ pub async fn offer(
     Ok(Offer {
         manifest,
         base: folder.to_string(),
+        raw: bytes,
+        sig,
     })
 }
 

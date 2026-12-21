@@ -342,7 +342,26 @@ flowchart LR
 - Before the stop, the event stream sends `restart` with the new version; the web app shows "Updating to <version>" instead of offline, asks every 2 s, and after 2 minutes shows the normal offline state ([web/src/lib/reach.ts](../web/src/lib/reach.ts)). On systemd and launchd the node then runs the new program in place (`exec`), so no restart delay applies; the Windows service restarts at once (`restart/0`). Each phase of the stop and the start is logged with its time ([node.rs](../crates/ether/src/node.rs) `Phases`).
 - The web app checks `/version.json` and reloads into a new build when nothing would be lost ([web/src/pwa/updater.ts](../web/src/pwa/updater.ts)).
 - **In a container** (`Supervisor::Image`) the node checks for releases but never stages or swaps one: `NodeUpdate.image` is true and the Updates page offers no "Update now" for it. A new image tag is the update.
-- **Planned:** two processes. A small `ether-supervisor` (run by the service manager) verifies and installs versions side by side, holds the listening sockets, starts the new app next to the old one, hands the listeners and the leases over, and rolls back. The app loses the right to write its program folder. Today one process swaps its own program and exits for its service manager. See "Supervisor and app" in [decisions.md](decisions.md#supervisor-and-app-2026-12-20).
+- The flow above is the single-process mode: the user scope, and a system-scope install that has not moved to the supervisor yet.
+
+### 7a. Supervisor and app (system scope)
+
+A system-scope install of this version runs two processes ([decisions.md](decisions.md#supervisor-and-app-2026-12-20)):
+
+```mermaid
+flowchart LR
+  SM[Service manager] --> SUP["ether-supervisor<br/>(LocalSystem, root)"]
+  SUP -- "starts, with fewer rights" --> APP["ether run --supervisor ether<br/>(NT SERVICE\\ether-app-a/-b, ether, _ether)"]
+  APP -- "pipe or socket:<br/>hello, status, listen, offer, switch, ready" --> SUP
+  SUP -- "listeners (main, gateway)" --> APP
+  SUP --> PF["program/versions/&lt;v&gt;/, current.json"]
+```
+
+- **The supervisor** ([crates/ether-supervisor](../crates/ether-supervisor/src/lib.rs)) is the service's program: the service `ether` on Windows (LocalSystem), the unit `ether.service` on Linux (root with `CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL CAP_CHOWN`, `ProtectSystem=strict`), the LaunchDaemon on macOS (root). It has no network code and no async runtime. It reads `current.json`, starts `versions/<v>/ether run --supervisor ether --channel <name>`, restarts a crashed app (1 s, 5 s, then 30 s), rotates its log and the app's (10 MB, 5 kept), and on Windows sets its own recovery actions again at its start.
+- **The app** runs as `NT SERVICE\ether-app-a` or `-b` (two demand-start services, the slots; a start takes the other slot than the last), `ether` (Linux) or `_ether` (macOS). It may read and run the program folder and write the data folder; it cannot write the program folder or change a service. The supervisor's state folder (`keys`, `failed.json`, `logs/`) is not readable by it.
+- **The channel**: a named pipe `\\.\pipe\ether-supervisor` (access list: SYSTEM, Administrators, the two slot accounts; first instance only; the supervisor checks the client's process ID against the app it started) or a Unix socket `/run/ether/supervisor.sock` (`/var/run/ether` on macOS; folder group `ether`/`_ether`, mode 0750; peer user and process ID checked). JSON lines with `"v": 1` ([proto.rs](../crates/ether-supervisor/src/proto.rs)). The app's HTTP listener and gateway listener come from the supervisor (`listen`: on Unix passed with `SCM_RIGHTS`, on Windows with `WSADuplicateSocket`), so they stay bound while the app changes.
+- **An update** ([update/mod.rs](../crates/ether/src/update/mod.rs) `turn_supervised`): the app checks, decides, waits for runs and downloads as before; then it sends the manifest, its signature and the archive (`offer`). The supervisor checks its own copy (the keys pinned in its binary plus the keys an admin added with `ether install --update-key`; never the deployment's extra keys), the target, size and SHA-256, and unpacks `ether` and `web/` into `versions/<v>/` ([offer.rs](../crates/ether-supervisor/src/offer.rs), [ether-release](../crates/ether-release/src/lib.rs)). The app takes the update lease and asks `switch`; the supervisor stops it (cold switch), starts the new version, and writes `current.json` (`{version, previous}`) only when the new app says `ready`. No `ready` within 2 minutes, an exit before it, or 3 crashes within 10 minutes of the switch start the previous version again and mark the new one failed (`status` reports it, so the Updates page shows it).
+- **Not yet** (steps 3 and 4 of [v1-progress.md](v1-progress.md) row 1f): the switch with no downtime (both slots at once, `handover` and `resume`), and the supervisor updating itself (a release's `ether-supervisor` is not used by an update yet). The unit file and the plist are not repaired by the supervisor yet.
 
 ## 8. The runner protocol
 
@@ -449,6 +468,8 @@ sequenceDiagram
 | Schedules and triggers | [crates/ether/src/triggers.rs](../crates/ether/src/triggers.rs) |
 | Storage location and moves | [crates/ether/src/storage.rs](../crates/ether/src/storage.rs) |
 | Self-update | [crates/ether/src/update/](../crates/ether/src/update/) |
+| Supervisor: app start, channel, listeners, verify, switch, rollback | [crates/ether-supervisor/](../crates/ether-supervisor/src/lib.rs), [crates/ether/src/supervised.rs](../crates/ether/src/supervised.rs) |
+| Release manifest, keys, archives | [crates/ether-release/](../crates/ether-release/src/lib.rs) |
 | Container mode, node key from Key Vault | [crates/ether/src/container.rs](../crates/ether/src/container.rs) |
 | Server image and Azure template | [deploy/server/](../deploy/server/Dockerfile), [deploy/azure/](../deploy/azure/main.bicep) |
 | Store, leases, bucket, trust, mesh | [ether-store](../crates/ether-store/src/lib.rs), [ether-lease](../crates/ether-lease/src/lib.rs), [ether-bucket](../crates/ether-bucket/src/lib.rs), [ether-trust](../crates/ether-trust/src/lib.rs), [ether-mesh](../crates/ether-mesh/src/lib.rs) |

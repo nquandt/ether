@@ -127,6 +127,14 @@ async fn apply_step(step: &Step) -> Result<(), Error> {
                 _ => {}
             }
         }
+        Step::AddUpdateKey { state, key } => {
+            let l = ether_supervisor::layout::Layout::new(state.clone(), state.clone());
+            if l.add_key(key)? {
+                println!("    added");
+            } else {
+                println!("    trusted already");
+            }
+        }
         Step::Note(n) => println!("note: {n}"),
     }
     Ok(())
