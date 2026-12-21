@@ -1,0 +1,88 @@
+name: server image
+
+# Builds the Ether server image (deploy/server/Dockerfile): the `ether`
+# binary and the web app, running one node in container mode. Never built
+# by a cloud build task. See docs/deploy-azure.md.
+#
+# - A tag `v<version>` pushes ghcr.io/<owner>/ether-server:<version>.
+# - A pull request from a branch of this repository pushes
+#   ghcr.io/<owner>/ether-server:test-<short sha>, for a test deployment
+#   before the merge. A pull request from a fork only builds: its token
+#   cannot write packages.
+# - A manual run pushes test-<short sha> of the ref it runs on.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "deploy/server/**"
+      - ".github/workflows/server-image.yml"
+      - "crates/**"
+      - "sandbox/**"
+      - "runner/**"
+      - "web/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: The image tag
+        id: v
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          push=false
+          case "$EVENT" in
+            push)
+              if [ "v$version" != "${GITHUB_REF_NAME}" ]; then
+                echo "::error::tag ${GITHUB_REF_NAME} does not match the workspace version $version (Cargo.toml)"
+                exit 1
+              fi
+              tag="$version"
+              push=true
+              ;;
+            pull_request)
+              tag="test-${HEAD_SHA:0:7}"
+              if [ "$HEAD_REPO" = "${GITHUB_REPOSITORY}" ]; then push=true; fi
+              ;;
+            *)
+              tag="test-${HEAD_SHA:0:7}"
+              push=true
+              ;;
+          esac
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ether-server"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "push=$push" >> "$GITHUB_OUTPUT"
+          echo "Image: \`$image:$tag\` (pushed: $push)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: steps.v.outputs.push == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/server/Dockerfile
+          # Azure Container Apps runs linux/amd64.
+          platforms: linux/amd64
+          push: ${{ steps.v.outputs.push == 'true' }}
+          tags: ${{ steps.v.outputs.image }}:${{ steps.v.outputs.tag }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.v.outputs.version }}
+            org.opencontainers.image.revision=${{ github.event.pull_request.head.sha || github.sha }}

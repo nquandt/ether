@@ -1,0 +1,9 @@
+# The ignore file of deploy/server/Dockerfile only (BuildKit reads
+# <Dockerfile>.dockerignore next to the Dockerfile before the root
+# .dockerignore, which is the sandbox image's). The context is the
+# repository root.
+.git
+target
+web/node_modules
+web/dist
+runner/node_modules

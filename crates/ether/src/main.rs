@@ -39,8 +39,9 @@ type Res<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
     after_help = "Node commands: `ether node --help`. The earlier names (`ether run`, `ether install`, `ether claim`, ...) still work."
 )]
 struct Cli {
-    /// The data folder of the node. Default: a folder in the user's profile.
-    /// With a client command, it uses that node's local socket.
+    /// The data folder of the node (also `ETHER_DATA`). Default: a folder in
+    /// the user's profile. With a client command, it uses that node's local
+    /// socket.
     #[arg(long, global = true)]
     data: Option<PathBuf>,
     /// The Ether that client commands talk to (also `ETHER_URL`). Default:
@@ -192,6 +193,12 @@ enum NodeCmd {
         /// writes and removes demo data (`scripts/seed-demo.mjs`). Not saved.
         #[arg(long)]
         allow_seed: bool,
+        /// Run as the main process of a container (also `ETHER_CONTAINER=1`):
+        /// the config from `ETHER_*` variables, the node key from Key Vault
+        /// when `ETHER_KEYVAULT_URL` is set, no self-update (the image tag is
+        /// the version). See docs/deploy-azure.md.
+        #[arg(long)]
+        container: bool,
     },
     /// Install the node to start by itself: for you, at your sign-in (user
     /// scope), or for the whole computer, at boot (system scope; admin once).
@@ -520,8 +527,11 @@ async fn main() {
 }
 
 async fn run_cli(cli: Cli) -> Res {
-    let data_flag = cli.data.as_deref().map(std::path::absolute).transpose()?;
-    let data = std::path::absolute(cli.data.unwrap_or_else(default_data_dir))?;
+    let data_arg = cli
+        .data
+        .or_else(|| ether::container::data_dir(&ether::container::process_env));
+    let data_flag = data_arg.as_deref().map(std::path::absolute).transpose()?;
+    let data = std::path::absolute(data_arg.unwrap_or_else(default_data_dir))?;
     let url = cli
         .url
         .or_else(|| std::env::var("ETHER_URL").ok())
@@ -561,6 +571,15 @@ async fn run_cli(cli: Cli) -> Res {
 }
 
 async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Res {
+    if matches!(
+        cmd,
+        NodeCmd::Install { .. } | NodeCmd::Uninstall { .. } | NodeCmd::Service { .. }
+    ) && ether::container::enabled(false, &ether::container::process_env)
+    {
+        return Err(
+            "this is a container (ETHER_CONTAINER): the platform starts the node; there is no service to install".into(),
+        );
+    }
     match cmd {
         NodeCmd::Status => local_status(&data).await,
         NodeCmd::Setup {
@@ -577,8 +596,13 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             service,
             supervisor,
             allow_seed,
+            container,
         } => {
             ether::seed::allow(allow_seed);
+            if ether::container::enabled(container, &ether::container::process_env) {
+                ether::update::set_supervisor(Supervisor::Image);
+                return run_container(&data, member).await;
+            }
             if service {
                 ether::update::set_supervisor(Supervisor::Scm);
                 return run_service(data);
@@ -1303,6 +1327,42 @@ async fn run(data: &Path, member: Option<String>, sup: Supervisor) -> Res {
     Ok(())
 }
 
+/// `ether node run --container`: the config from the environment, the node
+/// key (and membership) from Key Vault if set, then the node in the
+/// foreground with no self-update.
+async fn run_container(data: &Path, member: Option<String>) -> Res {
+    use ether::container::{self, KeyVault, KeyVaultSettings, KeyWrite, process_env};
+    if let Some(warning) = secure_dir(data)? {
+        eprintln!("warning: {warning}");
+    }
+    let cfg = container::config_from_env(&process_env)?;
+    cfg.save(data)?;
+    let mut member = member.or_else(|| process_env("ETHER_MEMBERSHIP"));
+    match KeyVaultSettings::from_env(&process_env)? {
+        Some(kv) => {
+            let vault = KeyVault::managed(&kv.url, &process_env);
+            let secrets = container::load_node_secrets(&vault, &kv).await?;
+            match container::install_node_key(data, &secrets.key)? {
+                KeyWrite::New | KeyWrite::Same => {}
+                KeyWrite::Replaced => ether::log_line(
+                    "container: the node key in Key Vault replaced a different key on the container's disk",
+                ),
+            }
+            if member.is_none() {
+                member = secrets.membership;
+            }
+            ether::log_line(&format!(
+                "container: node key from Key Vault (secret {})",
+                kv.node_key
+            ));
+        }
+        None => eprintln!(
+            "warning: no ETHER_KEYVAULT_URL: the node key is on the container's disk and a new container gets a new node identity"
+        ),
+    }
+    run(data, member, Supervisor::Image).await
+}
+
 /// The flags of `ether up` that belong in `config.json`. A flag that is
 /// given replaces the saved value, also for a data folder that has one; a
 /// flag that is left out keeps it.
@@ -1862,6 +1922,7 @@ mod tests {
                             service,
                             member: None,
                             allow_seed: false,
+                            container: false,
                         },
                 } => {
                     assert_eq!(supervisor.as_deref(), sup, "{args:?}");
@@ -1869,6 +1930,16 @@ mod tests {
                 }
                 _ => panic!("{args:?} is not `node run`"),
             }
+        }
+    }
+
+    #[test]
+    fn node_run_takes_the_container_flag() {
+        match parse(&["ether", "node", "run", "--container"]).cmd {
+            Cmd::Node {
+                cmd: NodeCmd::Run { container, .. },
+            } => assert!(container),
+            _ => panic!("not `node run`"),
         }
     }
 

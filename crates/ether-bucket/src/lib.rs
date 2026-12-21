@@ -320,12 +320,7 @@ fn entra_auth(
     let client = get("client", "ETHER_AZURE_CLIENT_ID").filter(|c| !c.is_empty());
     let source: CachedToken = match mode {
         EntraMode::Managed => {
-            let endpoint = match (env("IDENTITY_ENDPOINT"), env("IDENTITY_HEADER")) {
-                (Some(url), Some(header)) => entra::ManagedEndpoint::AppService { url, header },
-                _ => entra::ManagedEndpoint::Imds(
-                    env("ETHER_AZURE_IMDS").unwrap_or_else(|| entra::IMDS.to_string()),
-                ),
-            };
+            let endpoint = entra::ManagedEndpoint::from_env(env);
             CachedToken::new(
                 entra::Managed {
                     http: http_client(),

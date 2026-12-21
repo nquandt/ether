@@ -20,6 +20,11 @@ export function policyText(p: UpdatePolicy): string {
 /** One node's update state in words. */
 export function nodeLine(n: NodeUpdate): string {
   if (n.error) return n.error;
+  // A node in a container: the image tag is its version.
+  if (n.image) {
+    if (n.available) return `${n.available} is available: redeploy with its image tag`;
+    return n.checked ? 'up to date · updated by redeploy' : 'updated by redeploy';
+  }
   if (n.detail) return n.detail;
   const next = n.available ? `${n.available} is available` : 'up to date';
   switch (n.state) {
@@ -34,9 +39,15 @@ export function nodeLine(n: NodeUpdate): string {
   }
 }
 
-/** The newest version that any node shows as available. */
+/**
+ * The newest version that any node shows as available and can install by
+ * itself ("Update now"); a node in a container is updated by redeploy.
+ */
 export function newestAvailable(nodes: NodeUpdate[]): string | null {
-  const vs = nodes.map((n) => n.available).filter((v): v is string => !!v);
+  const vs = nodes
+    .filter((n) => !n.image)
+    .map((n) => n.available)
+    .filter((v): v is string => !!v);
   if (!vs.length) return null;
   return vs.reduce((a, b) => (compareVersions(a, b) >= 0 ? a : b));
 }

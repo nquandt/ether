@@ -30,6 +30,14 @@ describe('updates', () => {
     expect(nodeLine(node({ state: 'failed', error: 'the signature does not match any trusted key' }))).toMatch(/signature/);
   });
 
+  it('says that a node in a container is updated by redeploy', () => {
+    expect(nodeLine(node({ image: true, supervised: false }))).toBe('up to date · updated by redeploy');
+    expect(nodeLine(node({ image: true, checked: 0 }))).toBe('updated by redeploy');
+    expect(nodeLine(node({ image: true, available: '0.2.0' }))).toBe('0.2.0 is available: redeploy with its image tag');
+    // No "Update now" for it.
+    expect(newestAvailable([node({ image: true, available: '0.2.0' })])).toBeNull();
+  });
+
   it('picks the newest available version', () => {
     expect(compareVersions('0.10.0', '0.9.0')).toBeGreaterThan(0);
     expect(compareVersions('1.0.0-rc.1', '1.0.0')).toBeLessThan(0);

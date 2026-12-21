@@ -13,6 +13,8 @@ mod fence;
 mod store;
 
 pub use clock::{Clock, ManualClock, SystemClock};
-pub use elector::{Elector, ElectorConfig, FOLLOW_POLL, LEGACY_TTL, LeaseRecord, Role, Took};
+pub use elector::{
+    Elector, ElectorConfig, FOLLOW_POLL, LEGACY_TTL, LeaseRecord, Role, Took, process_instance,
+};
 pub use fence::{Fence, FenceError};
 pub use store::{Cond, FolderStore, MemStore, ObjectStore, StoreError, Version};

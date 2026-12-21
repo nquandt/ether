@@ -19,6 +19,8 @@ use crate::token::{ASSERTION_LIFE, AssertionSigner, BoxFut, Clock, Token, TokenS
 pub const STORAGE_SCOPE: &str = "https://storage.azure.com/.default";
 /// The resource of a token for Azure Storage (managed identity endpoints).
 pub const STORAGE_RESOURCE: &str = "https://storage.azure.com/";
+/// The resource of a token for Azure Key Vault (managed identity endpoints).
+pub const KEY_VAULT_RESOURCE: &str = "https://vault.azure.net";
 /// The audience that Entra wants in a federated assertion.
 pub const AZURE_AUDIENCE: &str = "api://AzureADTokenExchange";
 /// The Entra sign-in host of the public cloud.
@@ -59,6 +61,18 @@ pub enum ManagedEndpoint {
     /// App Service and Container Apps: `IDENTITY_ENDPOINT`, with
     /// `IDENTITY_HEADER` in `X-IDENTITY-HEADER`.
     AppService { url: String, header: String },
+}
+
+impl ManagedEndpoint {
+    /// The endpoint of this process's environment: `IDENTITY_ENDPOINT` with
+    /// `IDENTITY_HEADER` (App Service, Container Apps), else IMDS at
+    /// `ETHER_AZURE_IMDS` (a test) or [`IMDS`].
+    pub fn from_env(env: impl Fn(&str) -> Option<String>) -> ManagedEndpoint {
+        match (env("IDENTITY_ENDPOINT"), env("IDENTITY_HEADER")) {
+            (Some(url), Some(header)) => ManagedEndpoint::AppService { url, header },
+            _ => ManagedEndpoint::Imds(env("ETHER_AZURE_IMDS").unwrap_or_else(|| IMDS.to_string())),
+        }
+    }
 }
 
 /// A managed identity token. `client_id` picks a user-assigned identity.

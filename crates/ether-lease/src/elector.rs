@@ -10,6 +10,12 @@ use crate::store::{Cond, ObjectStore, StoreError, Version};
 pub struct LeaseRecord {
     /// The node that leads the space.
     pub holder: String,
+    /// The process of the holder that leads ([`process_instance`]): two
+    /// processes with one node ID (an old and a new container revision) are
+    /// two holders. A record with none is from a node of an earlier version,
+    /// and counts as another process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
     /// Goes up by one at each change of leader.
     pub epoch: u64,
     /// Goes up by one at each renewal, so followers see that the leader lives.
@@ -28,6 +34,33 @@ pub struct LeaseRecord {
     /// earlier version, whose lease was [`LEGACY_TTL`] at most by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_ms: Option<u64>,
+}
+
+/// The ID of this process: random, made once per process. Leases name it
+/// next to the node ID, so that a lease counts as "mine" only for the
+/// process that holds it, not for another copy of the node with the same
+/// key.
+pub fn process_instance() -> &'static str {
+    use std::hash::{BuildHasher, Hasher};
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        // Two hashers with the process's random keys, over the process ID
+        // and the time: 128 bits, unlike any other process's.
+        let state = std::collections::hash_map::RandomState::new();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let mut words = [0u64; 2];
+        for (i, w) in words.iter_mut().enumerate() {
+            let mut h = state.build_hasher();
+            h.write_u128(nanos);
+            h.write_u32(std::process::id());
+            h.write_usize(i);
+            *w = h.finish();
+        }
+        format!("{:016x}{:016x}", words[0], words[1])
+    })
 }
 
 /// The lease length that a follower assumes for a record that does not say
@@ -72,7 +105,8 @@ pub enum Took {
     First,
     /// The leader gave the lease up.
     Released,
-    /// The record named this node: an earlier process of it.
+    /// The record named this node and this process ([`process_instance`]):
+    /// this process held it before (for example before it left the space).
     Mine,
     /// The record did not change for this long on this node's clock.
     Expired(Duration),
@@ -83,7 +117,7 @@ impl std::fmt::Display for Took {
         match self {
             Took::First => write!(f, "the first lease"),
             Took::Released => write!(f, "the leader released it"),
-            Took::Mine => write!(f, "an earlier process of this node held it"),
+            Took::Mine => write!(f, "this process held it before"),
             Took::Expired(d) => write!(f, "no renewal seen for {:.1} s", d.as_secs_f64()),
         }
     }
@@ -125,6 +159,8 @@ pub struct Elector<S, C> {
     clock: C,
     key: String,
     me: String,
+    /// This process ([`process_instance`], or [`Elector::with_instance`]).
+    instance: String,
     cfg: ElectorConfig,
     state: State,
     /// The last record said the store moved there.
@@ -140,6 +176,7 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
             clock,
             key: key.to_string(),
             me: me.to_string(),
+            instance: process_instance().to_string(),
             cfg,
             state: State::Follower {
                 seen: None,
@@ -148,6 +185,13 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
             moved: None,
             took: None,
         }
+    }
+
+    /// The same elector for another process of the node (tests that run
+    /// two copies of one node in one process).
+    pub fn with_instance(mut self, instance: &str) -> Self {
+        self.instance = instance.to_string();
+        self
     }
 
     /// Why this node took the lease, at its last takeover.
@@ -281,6 +325,7 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
         let Some((raw, version)) = self.store.get(&self.key).await? else {
             let first = LeaseRecord {
                 holder: self.me.clone(),
+                instance: Some(self.instance.clone()),
                 epoch: 1,
                 beat: 0,
                 released: false,
@@ -314,9 +359,13 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
         let wait = self.cfg.ttl.max(holder_ttl) + self.cfg.grace;
         let still = read.saturating_sub(since);
         let expired = still >= wait;
-        // A record with this node's own ID is from an earlier process of this
-        // node, which stopped without a release: a node runs one process.
-        let mine = record.holder == self.me;
+        // A record with this node's ID and this process's instance was held
+        // by this process before. Another process with the same node ID (a
+        // new container revision next to the old one, or a restart after a
+        // crash) waits for the lease to run out like any other node, so two
+        // copies of one node never take the lease from each other.
+        let mine =
+            record.holder == self.me && record.instance.as_deref() == Some(self.instance.as_str());
         let why = if record.released {
             Some(Took::Released)
         } else if mine {
@@ -329,6 +378,7 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
         if let Some(why) = why {
             let next = LeaseRecord {
                 holder: self.me.clone(),
+                instance: Some(self.instance.clone()),
                 epoch: record.epoch + 1,
                 beat: 0,
                 released: false,

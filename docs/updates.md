@@ -100,6 +100,8 @@ Each node updates itself from signed releases. The deployment's update settings 
 
 A node that no service manager runs (`ether run` by hand, a development build) only checks and shows; it never replaces itself. `GET /updates` lists every node: version, target, available version, notes, state (`idle`, `downloading`, `staged`, `applying`, `failed`), what it waits for, and its error.
 
+A node in a container (`ether node run --container`, [deploy-azure.md](deploy-azure.md#container-mode)) has the policy "managed by the image": it checks and shows, never downloads or replaces itself, and the Updates page says "updated by redeploy" with no "Update now" for it. A redeploy with a newer image tag updates it; the previous tag rolls it back.
+
 ### Restart per OS
 
 | Install | Service manager | After the swap the node | The service manager |

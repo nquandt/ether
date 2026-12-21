@@ -5183,6 +5183,10 @@
             "type": "string",
             "description": "The node ID."
           },
+          "image": {
+            "type": "boolean",
+            "description": "The node runs from a container image (\"managed by the image\"): it\nnever updates itself; a redeploy with a newer image tag does."
+          },
           "name": {
             "type": "string"
           },
