@@ -10,6 +10,7 @@ import { spaceName, useCtx } from '../shell/me';
 import { Dot, ErrorLine, PlanList, Seg } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
 import { Markdown } from '../ui/Markdown';
+import { answeredQuestions } from '../lib/answers';
 import { ArrowUp, Back, Close, DetailsIc, External, FileIc, Retry, StopIc } from '../ui/icons';
 
 type Pane = 'diff' | 'details' | null;
@@ -199,6 +200,7 @@ function Conversation({
   // Messages after the run started come after its steps; earlier ones before.
   const before = run ? v.messages.filter((m) => m.created <= run.started) : v.messages;
   const after = run ? v.messages.filter((m) => m.created > run.started) : [];
+  const asked = answeredQuestions(v.steps, v.messages);
 
   return (
     <div className="convo" style={{ padding: '32px 24px 20px' }}>
@@ -225,9 +227,16 @@ function Conversation({
               <span style={{ color: 'var(--danger)' }}>−{run.changes.deletions}</span>
             </button>
           )}
-          {after.map((m) => (
-            <MessageView key={m.id} m={m} mine={m.author_id === me.person.id} />
-          ))}
+          {after.map((m) =>
+            asked.has(m.id) ? (
+              <p key={m.id} className="sys-msg">
+                {run.worker} asked: {asked.get(m.id)} {m.author_id === me.person.id ? 'You' : m.author_name} answered
+                {m.from === 'phone' ? ' from the phone' : ''}: <span style={{ color: 'var(--foreground)' }}>{m.body}</span>
+              </p>
+            ) : (
+              <MessageView key={m.id} m={m} mine={m.author_id === me.person.id} />
+            ),
+          )}
           {run.pr && <PrCard v={v} pr={run.pr} run={run} />}
           {run.state === 'needs_input' && run.question && <QuestionBox v={v} run={run} />}
           {run.state === 'failed' && <FailedBox v={v} run={run} />}
