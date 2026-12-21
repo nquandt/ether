@@ -66,3 +66,14 @@ test("a saved change applies by the start rule, and ship commits it", async () =
   assert.notEqual(r.head, base);
   assert.equal((await git(e, ["status", "--porcelain"])).out, "");
 });
+
+test("git that exits before it reads its input does not end the runner", async () => {
+  const d = await repo();
+  // `git --version` reads no input: the write of more than a pipe holds
+  // fails with EPIPE once git has exited. The exit code tells, nothing throws.
+  const r = await git(d, ["--version"], {}, "x".repeat(4 << 20));
+  assert.equal(r.code, 0);
+  assert.match(r.out, /^git version/);
+  // With no input, git's stdin is closed: nothing is written.
+  assert.equal((await git(d, ["rev-parse", "--git-dir"])).code, 0);
+});

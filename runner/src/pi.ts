@@ -142,6 +142,9 @@ export class Pi {
       }
     });
     child.on("error", (e) => this.errors.push(e.message));
+    // A write to a Pi that has exited fails with EPIPE: its exit is reported
+    // by "close" below, and the write error must not end the runner.
+    child.stdin.on("error", () => {});
     child.on("close", () => {
       this.child = null;
       const reason = this.errors.length ? `the harness stopped: ${this.errors.join(" / ")}` : "the harness stopped";
