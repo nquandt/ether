@@ -94,22 +94,64 @@ fn cost_of(model: &str) -> (f64, f64) {
     }
 }
 
+/// The gateway base as a sandbox of `kind` sees it, for the gateway listener
+/// at `port` (see `gateway_http` in the node config). Each name points at the
+/// host: Docker maps `host.docker.internal` to `host-gateway` (the bridge
+/// gateway on Linux, the host's loopback on Docker Desktop); microsandbox
+/// sends `host.microsandbox.internal` to the host's loopback.
+pub fn gateway_base(kind: SandboxKind, port: u16) -> String {
+    match kind {
+        SandboxKind::Docker => format!("http://host.docker.internal:{port}"),
+        SandboxKind::Microsandbox => format!("http://host.microsandbox.internal:{port}"),
+        SandboxKind::Host => format!("http://127.0.0.1:{port}"),
+    }
+}
+
+/// Pi's `models.json` for a run: one provider, the node's gateway with the
+/// run token. The recall tools (`sandbox/recall.ts`) read the same base.
+pub fn models_json(spec: &Spec) -> Value {
+    let (ci, co) = cost_of(&spec.model);
+    json!({"providers": {"ether": {
+        "name": "Ether gateway",
+        "baseUrl": format!("{}/gw/{}", spec.gateway, spec.token),
+        "api": spec.api,
+        "apiKey": spec.token,
+        "models": [{"id": spec.model, "name": spec.model, "contextWindow": 200000, "maxTokens": 16384,
+            "cost": {"input": ci, "output": co, "cacheRead": ci / 10.0, "cacheWrite": ci * 1.25}}]
+    }}})
+}
+
+/// The gateway address of the default Docker bridge (where `host-gateway`
+/// points on Linux), if Docker answers.
+pub async fn docker_bridge() -> Option<std::net::IpAddr> {
+    let out = Command::new("docker")
+        .args([
+            "network",
+            "inspect",
+            "bridge",
+            "--format",
+            "{{range .IPAM.Config}}{{.Gateway}} {{end}}",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .filter_map(|s| s.parse::<std::net::IpAddr>().ok())
+        .find(|ip| ip.is_ipv4())
+}
+
 impl Pi {
     pub async fn start(spec: &Spec) -> std::io::Result<Pi> {
         std::fs::create_dir_all(spec.home.join("sessions"))?;
         std::fs::create_dir_all(&spec.workspace)?;
-        let (ci, co) = cost_of(&spec.model);
-        let models = json!({"providers": {"ether": {
-            "name": "Ether gateway",
-            "baseUrl": format!("{}/gw/{}", spec.gateway, spec.token),
-            "api": spec.api,
-            "apiKey": spec.token,
-            "models": [{"id": spec.model, "name": spec.model, "contextWindow": 200000, "maxTokens": 16384,
-                "cost": {"input": ci, "output": co, "cacheRead": ci / 10.0, "cacheWrite": ci * 1.25}}]
-        }}});
         std::fs::write(
             spec.home.join("models.json"),
-            serde_json::to_vec_pretty(&models)?,
+            serde_json::to_vec_pretty(&models_json(spec))?,
         )?;
         std::fs::write(spec.home.join("ask.ts"), ASK_EXTENSION)?;
         if spec.recall {
@@ -655,6 +697,42 @@ mod tests {
         let (slots, note) = start_slots(SandboxKind::Host, 3, Ok(true));
         assert_eq!(slots, 3);
         assert!(note.unwrap().starts_with("warning: runs use no sandbox"));
+    }
+
+    /// Each sandbox kind gets the gateway listener's port at the name that
+    /// points at the host from inside it, and Pi's models.json (which the
+    /// recall tools read too) uses that base.
+    #[test]
+    fn the_harness_gets_the_gateway_base_for_each_sandbox_kind() {
+        let cases = [
+            (SandboxKind::Docker, "http://host.docker.internal:4748"),
+            (
+                SandboxKind::Microsandbox,
+                "http://host.microsandbox.internal:4748",
+            ),
+            (SandboxKind::Host, "http://127.0.0.1:4748"),
+        ];
+        for (kind, base) in cases {
+            assert_eq!(gateway_base(kind, 4748), base);
+            let spec = Spec {
+                run: "r1".into(),
+                kind,
+                workspace: PathBuf::from("ws"),
+                home: PathBuf::from("home"),
+                gateway: gateway_base(kind, 4748),
+                token: "tok1".into(),
+                api: "openai-completions".into(),
+                model: "echo".into(),
+                instructions: String::new(),
+                recall: true,
+                session: None,
+                msb_home: None,
+            };
+            let m = models_json(&spec);
+            let p = &m["providers"]["ether"];
+            assert_eq!(p["baseUrl"], format!("{base}/gw/tok1"), "{kind:?}");
+            assert_eq!(p["apiKey"], "tok1");
+        }
     }
 
     #[test]

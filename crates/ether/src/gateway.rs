@@ -2,8 +2,14 @@
 //! `/gw/<run token>/...` with the front shape of its backend (Anthropic
 //! messages or OpenAI chat). The node adds the real credential and forwards
 //! the call, so no credential is in the sandbox.
+//!
+//! The gateway has a listener of its own (`gateway_http` in the node config,
+//! loopback by default), apart from the web app and the API. A tunnel or a
+//! proxy in front of the node therefore never reaches it, and a leaked run
+//! token does not work from outside the computer.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::body::Body;
@@ -11,9 +17,77 @@ use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
+use tokio::net::TcpListener;
 
 use crate::app::App;
 use crate::types::{ActsAs, Backend, BackendKind};
+
+/// The service of the gateway listener: `/gw/<run token>/...` and nothing
+/// else (no web app, no API).
+pub fn service(app: Arc<App>) -> axum::Router {
+    axum::Router::new()
+        .route("/gw/{token}/{*rest}", axum::routing::post(handle))
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .with_state(app)
+}
+
+/// Binds the gateway listener on each of `addrs`. They share one port: a
+/// later address with port 0 takes the port of the first. An address whose
+/// IP is `soft` (the Docker bridge that the node found by itself) may fail:
+/// the node then warns and goes on without it.
+pub async fn bind(
+    addrs: &[String],
+    soft: Option<IpAddr>,
+) -> Result<Vec<TcpListener>, crate::Error> {
+    let mut out: Vec<TcpListener> = Vec::new();
+    for a in addrs {
+        let mut addr: SocketAddr = match a.trim().parse() {
+            Ok(x) => x,
+            Err(_) => tokio::net::lookup_host(a.trim())
+                .await
+                .ok()
+                .and_then(|mut i| i.next())
+                .ok_or_else(|| {
+                    format!("gateway_http: {a} is not an address (for example 127.0.0.1:4748)")
+                })?,
+        };
+        if let Some(first) = out.first() {
+            let port = first.local_addr()?.port();
+            if addr.port() == 0 {
+                addr.set_port(port);
+            } else if addr.port() != port {
+                return Err(format!(
+                    "gateway_http: all addresses must use one port ({a} is not on port {port})"
+                )
+                .into());
+            }
+        }
+        match TcpListener::bind(addr).await {
+            Ok(l) => out.push(l),
+            Err(e) if soft == Some(addr.ip()) => eprintln!(
+                "gateway: cannot listen on the Docker bridge {addr} ({e}); Docker runs may not reach the model gateway. Set \"gateway_http\" in config.json"
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                return Err(format!(
+                    "the model gateway cannot listen on {addr}: the port is in use. Stop what uses it, or set \"gateway_http\" in config.json to another loopback address (for example [\"127.0.0.1:4758\"])"
+                )
+                .into());
+            }
+            Err(e) => {
+                return Err(format!("the model gateway cannot listen on {addr}: {e}").into());
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err("gateway_http: no address for the model gateway".into());
+    }
+    Ok(out)
+}
+
+/// The answer on the main listener for `/gw/...`: the gateway is not there.
+pub async fn not_here() -> StatusCode {
+    StatusCode::NOT_FOUND
+}
 
 /// What one run token may call.
 #[derive(Clone, Debug)]
@@ -513,6 +587,44 @@ mod tests {
 
     fn call(task: &str) -> Value {
         json!({"messages": [{"role": "user", "content": task}]})
+    }
+
+    #[tokio::test]
+    async fn a_port_in_use_is_a_clear_error() {
+        let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = taken.local_addr().unwrap().to_string();
+        let e = bind(std::slice::from_ref(&addr), None)
+            .await
+            .expect_err("the port is taken")
+            .to_string();
+        assert!(e.contains("the port is in use"), "{e}");
+        assert!(e.contains("gateway_http"), "{e}");
+        assert!(e.contains(&addr), "{e}");
+    }
+
+    #[tokio::test]
+    async fn the_addresses_share_the_port_of_the_first() {
+        let ls = bind(&["127.0.0.1:0".into()], None).await.unwrap();
+        assert_eq!(ls.len(), 1);
+        let port = ls[0].local_addr().unwrap().port();
+        assert_ne!(port, 0);
+        drop(ls);
+
+        let e = bind(&["127.0.0.1:0".into(), "127.0.0.1:1".into()], None)
+            .await
+            .expect_err("two ports")
+            .to_string();
+        assert!(e.contains("one port"), "{e}");
+
+        // A soft address that cannot be bound (here: the port of the first,
+        // taken by the first) is left out with a warning.
+        let ls = bind(
+            &["127.0.0.1:0".into(), "127.0.0.1:0".into()],
+            Some([127, 0, 0, 1].into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ls.len(), 1);
     }
 
     #[test]
