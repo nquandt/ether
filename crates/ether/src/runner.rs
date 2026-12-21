@@ -425,7 +425,7 @@ pub async fn request_stop(app: &App, space: &str, run: &str) -> Res<()> {
         .await?
         .ok_or_else(|| refused("no such run"))?;
     // No node runs a queued, a parked or a seeded run: it stops at once.
-    let parked = r.parked && r.state == RunState::NeedsInput && r.lease_until < now_ms();
+    let parked = r.parked && r.state == RunState::NeedsInput && r.lease_until < app.now();
     if r.state == RunState::Queued || parked || crate::seed::is_seed(&r.id) {
         app.spaces
             .patch::<Run>(
@@ -819,7 +819,9 @@ impl Runner {
                 Err(SpaceError::Unavailable(_)) => continue,
                 Err(e) => return Err(e),
             };
-            let now = now_ms();
+            // The run leases are on the app clock (the wall clock; tests set
+            // it), the same clock as the renewals in `Job::run`.
+            let now = self.app.now();
             let mine = self.app.board.mine();
             let others = self.app.board.live(now);
             for r in runs.into_iter().rev() {
@@ -1566,7 +1568,7 @@ impl Job {
                         id: id.clone(),
                         node: app.node_id.clone(),
                         epoch,
-                        now: now_ms(),
+                        now: app.now(),
                         ttl: ttl.as_millis() as u64,
                     };
                     match app.spaces.write(&space, cmd).await {

@@ -17,7 +17,8 @@
 //!   ([`sweep_own`]): a sandbox of an earlier process of the node serves no
 //!   run any more.
 //! - **Before a create**, the node deletes the run's sandboxes of an older
-//!   epoch ([`clear_older`]).
+//!   epoch ([`clear_older`], from `Remote::start`): a node that lost the run
+//!   (it died mid-turn) left its sandbox, which a shared group keeps.
 //!
 //! Parking is not built yet, so "parked past its cap" is not a reason yet.
 

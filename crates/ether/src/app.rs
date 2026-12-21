@@ -34,8 +34,8 @@ pub struct App {
     pub git_hosts: crate::config::GitHosts,
     /// GitHub Copilot logins: sign-ins in progress and Copilot tokens.
     pub copilot: crate::copilot::Copilot,
-    /// The clock of sessions and pairing requests (ms since 1970). Tests set
-    /// it with [`App::set_clock`].
+    /// The clock of sessions, pairing requests and run leases (ms since
+    /// 1970). Tests set it with [`App::set_clock`].
     pub clock: std::sync::Mutex<Clock>,
     /// True once the node stops. Long-lived answers (the event stream) end
     /// on it, so the HTTP server can drain.
@@ -134,7 +134,8 @@ impl App {
         f()
     }
 
-    /// Sets the clock of sessions and pairing requests. For tests.
+    /// Sets the clock of sessions, pairing requests and run leases. For
+    /// tests.
     pub fn set_clock(&self, f: impl Fn() -> u64 + Send + Sync + 'static) {
         *self.clock.lock().expect("the clock lock") = Arc::new(f);
     }

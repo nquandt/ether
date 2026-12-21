@@ -83,7 +83,7 @@ impl Node {
         member: Option<Membership>,
         wall: impl Wall + Clone,
     ) -> Result<Self, Error> {
-        Self::start_hooked(dir, cfg, member, wall, None).await
+        Self::start_hooked(dir, cfg, member, wall, None, None).await
     }
 
     /// For tests: [`Node::start`], with `hook` before each open of a space
@@ -96,7 +96,21 @@ impl Node {
         wall: impl Wall + Clone,
         hook: crate::spaces::OpenHook,
     ) -> Result<Self, Error> {
-        Self::start_hooked(dir, cfg, member, wall, Some(hook)).await
+        Self::start_hooked(dir, cfg, member, wall, Some(hook), None).await
+    }
+
+    /// For tests: [`Node::start`] with `group` as the node's sandbox group
+    /// in place of the one from the config. Nodes in one process that get
+    /// the same group share it, as nodes share the ACA group.
+    #[doc(hidden)]
+    pub async fn start_with_group(
+        dir: &Path,
+        cfg: &NodeConfig,
+        member: Option<Membership>,
+        wall: impl Wall + Clone,
+        group: Arc<dyn crate::sandbox::SandboxGroup>,
+    ) -> Result<Self, Error> {
+        Self::start_hooked(dir, cfg, member, wall, None, Some(group)).await
     }
 
     async fn start_hooked(
@@ -105,6 +119,7 @@ impl Node {
         member: Option<Membership>,
         wall: impl Wall + Clone,
         hook: Option<crate::spaces::OpenHook>,
+        group: Option<Arc<dyn crate::sandbox::SandboxGroup>>,
     ) -> Result<Self, Error> {
         let mut phases = Phases::new("start");
         let lock = lock_data_dir(dir)?;
@@ -431,8 +446,10 @@ impl Node {
         // capacity (dispatch and the node record), and the orphan sweep. A
         // run whose kind can run `ether-runner` creates its sandbox through
         // the same group (see `crate::remote`).
-        let local_group =
-            crate::sandbox::local_group(cfg, dir, &mesh.cert().deployment, &mesh.id().to_string());
+        let local_group = group.or_else(|| {
+            crate::sandbox::local_group(cfg, dir, &mesh.cert().deployment, &mesh.id().to_string())
+                .map(|g| g as Arc<dyn crate::sandbox::SandboxGroup>)
+        });
         if let Some(group) = local_group.clone() {
             let (inner, mut stopped) = (inner.clone(), stopped.clone());
             let deployment = mesh.cert().deployment.clone();
@@ -467,7 +484,7 @@ impl Node {
                 bind_docker_source,
                 idle: Duration::from_millis(cfg.sandbox_idle_ms),
                 idle_runs: Default::default(),
-                group: local_group.map(|g| g as Arc<dyn crate::sandbox::SandboxGroup>),
+                group: local_group,
                 deployment: mesh.cert().deployment.clone(),
                 node_id: mesh.id().to_string(),
                 listener: gateway,
@@ -856,12 +873,12 @@ fn capacity_now(app: &App) -> Option<crate::sandbox::Capacity> {
 /// The sandbox group's background work (see `Node::start`).
 async fn sandbox_group_loop(
     inner: Arc<Inner>,
-    group: Arc<crate::sandbox::LocalGroup>,
+    group: Arc<dyn crate::sandbox::SandboxGroup>,
     deployment: String,
     node: String,
     stopped: &mut watch::Receiver<bool>,
 ) {
-    use crate::sandbox::{SandboxGroup, sweep};
+    use crate::sandbox::sweep;
     match sweep::sweep_own(&*group, &deployment, &node).await {
         Ok(gone) if !gone.is_empty() => crate::log_line(&format!(
             "sandboxes of an earlier start removed: {}",
