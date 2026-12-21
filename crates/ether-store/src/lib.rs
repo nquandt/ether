@@ -196,6 +196,15 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
             fs::write(path, data)?;
         }
         let mut conn = Connection::open(path)?;
+        // The file is a working copy: a write is durable once it is in the
+        // bucket, and every open replaces the file with a restore from the
+        // bucket. So SQLite does not sync it to the disk. A sync per commit
+        // made an open of an empty space a dozen syncs, and each write one
+        // more; on a disk with slow syncs (the Windows CI runner) they
+        // queued the syncs of the bucket and the referee for seconds, past
+        // the 10 s that a write waits for its ship. Set before the journal
+        // mode, so the switch to WAL does not sync either.
+        conn.pragma_update(None, "synchronous", "OFF")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute(META, [])?;
         conn.execute_batch(REQS)?;

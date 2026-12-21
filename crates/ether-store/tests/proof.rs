@@ -266,6 +266,38 @@ async fn the_proof_holds_on_a_folder_bucket() {
     assert_eq!(notes(&b), notes(&a));
 }
 
+/// The SQLite file is a working copy: the bucket holds what is durable, and
+/// an open restores from the bucket and never reads an earlier file. So
+/// SQLite does not sync the file (`synchronous` OFF); the syncs of an open
+/// and of each write queued the syncs of the bucket and the referee on a
+/// slow disk. A write still reaches a new leader through the bucket.
+#[tokio::test]
+async fn the_local_file_is_a_working_copy_that_is_not_synced() {
+    let tmp = TempDir::new().unwrap();
+    let bucket = FolderStore::new(tmp.path().join("bucket")).unwrap();
+    let mut a: Store<_> = SpaceStore::open(bucket.clone(), "s", 1, &tmp.path().join("a.db"))
+        .await
+        .unwrap();
+    let (sync, journal): (i64, String) = a
+        .read(|c| {
+            let sync = c.query_row("PRAGMA synchronous", [], |r| r.get(0))?;
+            let journal = c.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+            Ok((sync, journal))
+        })
+        .unwrap();
+    assert_eq!(sync, 0, "synchronous is OFF");
+    assert_eq!(journal, "wal");
+    a.write(add("1", "shipped")).unwrap();
+    a.ship().await.unwrap();
+    a.write(add("2", "not shipped")).unwrap();
+    drop(a);
+    // The next open replaces the file with what the bucket holds.
+    let b: Store<_> = SpaceStore::open(bucket, "s", 2, &tmp.path().join("a.db"))
+        .await
+        .unwrap();
+    assert_eq!(notes(&b), vec![("1".to_string(), "shipped".to_string())]);
+}
+
 /// The PR #51 gap: the old leader applied and shipped a write but its answer
 /// never came, so the follower sends it again to the new leader. The request
 /// ID is in the log, so the new leader answers it without a second apply.
