@@ -17,6 +17,7 @@ import { PaletteHost } from './Palette';
 import { runCommand } from './commands';
 import { isMac, isTyping, match, type Pending } from '../lib/shortcuts';
 import { DesktopShell, PhoneShell } from './Shell';
+import { TabTitle } from './TabTitle';
 
 export function Root() {
   const loc = useLocation();
@@ -24,6 +25,7 @@ export function Root() {
     <>
       {loc.pathname === '/claim' || loc.pathname === '/sign-in' ? <Claim /> : <Gate />}
       <Prompts />
+      <TabTitle />
     </>
   );
 }

@@ -741,6 +741,8 @@ async fn entra_groups_make_owners_and_members_and_claims_are_off() {
     ana.oidc("").await.unwrap();
     let (s, me) = ana.api("GET", "/me", None).await;
     assert_eq!(s, StatusCode::OK, "{me}");
+    // Nobody chose a mode: a company's deployment is for a team.
+    assert_eq!(me["deployment"]["mode"], "team", "{me}");
     assert_eq!(me["person"]["owner"], true);
     assert_eq!(me["person"]["name"], "Ana");
     assert_eq!(me["person"]["email"], "ana@example.test");

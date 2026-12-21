@@ -152,7 +152,7 @@ export function Who({ me }: { me: MeInfo }) {
         <span className="muted">
           {version.data?.node_name ?? '…'}
           {here?.slots != null && ` · ${plural(here.slots, 'sandbox', 'sandboxes')}`}
-          {here && here.leads.length > 0 && ' · leads everything for now'}
+          {here && here.leads.length > 0 && nodes.data?.nodes.length === 1 && ' · leads everything for now'}
         </span>
         <StoreRow />
         <span className="faint">Address</span>

@@ -157,10 +157,20 @@ impl App {
         *self.clock.lock().expect("the clock lock") = Arc::new(f);
     }
 
+    /// The settings of the deployment. With Entra sign-in it is a company's
+    /// deployment: it is for a team until an owner chooses otherwise, so the
+    /// first person is not asked who it is for.
     pub async fn deployment(&self) -> Res<Option<Deployment>> {
-        self.spaces
+        let mut d = self
+            .spaces
             .get::<Deployment>(DEPLOYMENT, "deployment")
-            .await
+            .await?;
+        if self.entra.is_some()
+            && let Some(d) = &mut d
+        {
+            d.mode.get_or_insert(crate::types::Mode::Team);
+        }
+        Ok(d)
     }
 
     /// Makes a one-time code: an owner code (from the machine) or an invite.
