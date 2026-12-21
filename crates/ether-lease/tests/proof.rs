@@ -4,6 +4,8 @@
 //! All tests use a manual clock and an in-memory or folder referee. No test
 //! sleeps, waits for a timeout or retries.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ether_lease::{
@@ -279,18 +281,98 @@ async fn proof_stop_the_leader_and_its_next_write_is_refused() {
     assert_eq!(after, b"log up to 42");
 }
 
+/// A referee that a test can take off line: reads and writes fail with an
+/// I/O error while it is down.
+#[derive(Clone)]
+struct Flaky {
+    inner: MemStore,
+    down: Arc<AtomicBool>,
+}
+
+impl Flaky {
+    fn new(inner: &MemStore) -> Self {
+        Self {
+            inner: inner.clone(),
+            down: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn set_down(&self, down: bool) {
+        self.down.store(down, Ordering::SeqCst);
+    }
+
+    fn check(&self) -> Result<(), StoreError> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(StoreError::Io(std::io::Error::other("the referee is down")));
+        }
+        Ok(())
+    }
+}
+
+impl ObjectStore for Flaky {
+    async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Version)>, StoreError> {
+        self.check()?;
+        self.inner.get(key).await
+    }
+
+    async fn put(&self, key: &str, data: &[u8], cond: Cond) -> Result<Version, StoreError> {
+        self.check()?;
+        self.inner.put(key, data, cond).await
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        self.check()?;
+        self.inner.list(prefix).await
+    }
+}
+
+/// A referee whose writes take `delay` on the test clock (a slow disk or
+/// a slow network).
+#[derive(Clone)]
+struct Slow {
+    inner: MemStore,
+    clock: ManualClock,
+    delay: Duration,
+}
+
+impl ObjectStore for Slow {
+    async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Version)>, StoreError> {
+        self.inner.get(key).await
+    }
+
+    async fn put(&self, key: &str, data: &[u8], cond: Cond) -> Result<Version, StoreError> {
+        self.clock.advance(self.delay);
+        self.inner.put(key, data, cond).await
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        self.inner.list(prefix).await
+    }
+}
+
+async fn record(store: &MemStore) -> ether_lease::LeaseRecord {
+    let (raw, _) = store.get(LEASE).await.unwrap().unwrap();
+    serde_json::from_slice(&raw).unwrap()
+}
+
 #[tokio::test]
 async fn a_leader_that_cannot_renew_stops_before_a_follower_takes_over() {
     let store = MemStore::new();
+    let referee = Flaky::new(&store);
     let clock = ManualClock::new();
-    let mut a = node(&store, &clock, "a");
+    let mut a = Elector::new(referee.clone(), clock.clone(), LEASE, "a", cfg());
     let mut b = node(&store, &clock, "b");
     a.tick().await.unwrap();
     b.tick().await.unwrap();
 
-    // a's renewals do not arrive (it does not tick). At ttl, a may no longer lead,
-    // but b still waits for the grace time.
-    clock.advance(secs(15));
+    // a's renewals do not get through. Before ttl, a keeps the lease and
+    // hears the error; at ttl, a may no longer lead, but b still waits for
+    // the grace time.
+    referee.set_down(true);
+    clock.advance(secs(5));
+    assert!(a.tick().await.is_err());
+    assert_eq!(a.role(), Role::Leader { epoch: 1 });
+    clock.advance(secs(10));
     assert_eq!(a.tick().await.unwrap(), Role::Follower { leader: None });
     assert_eq!(
         b.tick().await.unwrap(),
@@ -525,17 +607,110 @@ async fn a_follower_turns_at_the_moment_the_lease_can_run_out() {
     assert_eq!(b.took(), Some(&Took::Expired(secs(12))));
 }
 
-/// A leader whose renewals do not get through turns at the end of its
-/// lease, and steps down then.
+/// A leader whose renewals do not get through is due again at once (the
+/// lease task spaces the turns after an error), and steps down at the end
+/// of its lease.
 #[tokio::test]
-async fn a_leader_turns_at_the_end_of_its_lease() {
+async fn a_leader_that_cannot_renew_steps_down_at_the_end_of_its_lease() {
+    let store = MemStore::new();
+    let referee = Flaky::new(&store);
+    let clock = ManualClock::new();
+    let mut a = Elector::new(referee.clone(), clock.clone(), LEASE, "a", short());
+    a.tick().await.unwrap();
+    referee.set_down(true);
+    clock.advance(ms(9500));
+    assert_eq!(a.next_tick(), Duration::ZERO);
+    assert!(a.tick().await.is_err());
+    assert_eq!(a.role(), Role::Leader { epoch: 1 });
+    clock.advance(ms(500));
+    assert_eq!(a.tick().await.unwrap(), Role::Follower { leader: None });
+}
+
+/// The leader renews a third of the lease after the start of its last
+/// renewal: a renewal that took long does not push the next one back.
+#[tokio::test]
+async fn a_slow_renewal_does_not_push_the_next_one_back() {
     let store = MemStore::new();
     let clock = ManualClock::new();
-    let mut a = Elector::new(store.clone(), clock.clone(), LEASE, "a", short());
+    let slow = Slow {
+        inner: store.clone(),
+        clock: clock.clone(),
+        delay: ms(1500),
+    };
+    let mut a = Elector::new(slow, clock.clone(), LEASE, "a", short());
+    assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 1 });
+    // The first write took 1.5 s: the renewal is due 3.33 s after its start.
+    assert_eq!(a.next_tick(), ms(1833) + Duration::from_nanos(333_333));
+    // Each renewal takes 1.5 s; a turn that comes when it is due keeps the
+    // lease for a minute, at its epoch.
+    for _ in 0..30 {
+        clock.advance(a.next_tick());
+        assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 1 });
+    }
+    assert_eq!(record(&store).await.epoch, 1);
+}
+
+/// The turn of the leader comes late, after its lease ran out (a stalled
+/// process, a slow disk): no node took the lease in between, so its
+/// conditional renewal goes through and it keeps the lease at its epoch.
+/// This is what a CI runner hit: the lease of the default space went from
+/// epoch 1 to 2 with no other node, and the space closed and opened again.
+#[tokio::test]
+async fn a_late_renewal_keeps_the_lease_at_its_epoch() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let mut a = node(&store, &clock, "a");
+    let mut b = node(&store, &clock, "b");
+    assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 1 });
+    b.tick().await.unwrap();
+
+    // a's turn comes 16 s later, past its 15 s lease; b still waits (18 s).
+    clock.advance(secs(16));
+    assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 1 });
+    let rec = record(&store).await;
+    assert_eq!((rec.holder.as_str(), rec.epoch, rec.beat), ("a", 1, 1));
+    assert_eq!(a.took(), Some(&Took::First));
+
+    // b saw the renewal, so it counts again from it: no takeover.
+    clock.advance(secs(5));
+    assert_eq!(
+        b.tick().await.unwrap(),
+        Role::Follower {
+            leader: Some("a".into())
+        }
+    );
+    clock.advance(secs(5));
+    assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 1 });
+}
+
+/// A late turn after another node took the lease: the conditional renewal
+/// is refused, and the old leader steps down.
+#[tokio::test]
+async fn a_late_renewal_after_a_takeover_steps_down() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let mut a = node(&store, &clock, "a");
+    let mut b = node(&store, &clock, "b");
     a.tick().await.unwrap();
-    clock.advance(ms(9500));
-    assert_eq!(a.next_tick(), ms(500));
-    clock.advance(ms(500));
+    b.tick().await.unwrap();
+    clock.advance(secs(18));
+    assert_eq!(b.tick().await.unwrap(), Role::Leader { epoch: 2 });
+    assert_eq!(a.tick().await.unwrap(), Role::Follower { leader: None });
+    let rec = record(&store).await;
+    assert_eq!((rec.holder.as_str(), rec.epoch), ("b", 2));
+}
+
+/// A late turn while the referee is down: the leader cannot learn whether
+/// another node took the lease, so it steps down.
+#[tokio::test]
+async fn a_late_turn_with_the_referee_down_steps_down() {
+    let store = MemStore::new();
+    let referee = Flaky::new(&store);
+    let clock = ManualClock::new();
+    let mut a = Elector::new(referee.clone(), clock.clone(), LEASE, "a", cfg());
+    a.tick().await.unwrap();
+    referee.set_down(true);
+    clock.advance(secs(16));
     assert_eq!(a.tick().await.unwrap(), Role::Follower { leader: None });
 }
 

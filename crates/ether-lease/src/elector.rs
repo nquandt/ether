@@ -153,7 +153,9 @@ enum State {
 /// follower takes over only when the record has not changed for
 /// `ttl + grace` on its own clock (the longer `ttl` of this node and of the
 /// holder), so nodes never compare clocks. A leader stops at `valid_until`
-/// even when the referee cannot be reached.
+/// when the referee cannot be reached; a leader whose turn comes after
+/// `valid_until` keeps the lease, at the same epoch, only if its
+/// conditional renewal shows that nobody took it (see [`Elector::tick`]).
 pub struct Elector<S, C> {
     store: S,
     clock: C,
@@ -200,8 +202,10 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
     }
 
     /// How long to wait before the next [`Elector::tick`]. A leader renews
-    /// at a third of `ttl`, and stops at `valid_until` if the renewals do
-    /// not get through. A follower reads the record every [`FOLLOW_POLL`]
+    /// a third of `ttl` after the start of its last renewal (not after its
+    /// end: a slow write to the referee must not push the next renewal
+    /// back), so a renewal that is late by up to two thirds of `ttl` still
+    /// comes in time. A follower reads the record every [`FOLLOW_POLL`]
     /// (at most a third of `ttl`), and at the moment that the record it
     /// saw can run out, so a takeover does not wait for a slow poll.
     pub fn next_tick(&self) -> Duration {
@@ -209,7 +213,9 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
         let poll = FOLLOW_POLL.min(self.cfg.ttl / 3);
         match &self.state {
             State::Leader { valid_until, .. } => {
-                (self.cfg.ttl / 3).min(valid_until.saturating_sub(now))
+                // `valid_until` is the start of the last renewal plus `ttl`.
+                let due = valid_until.saturating_sub(self.cfg.ttl) + self.cfg.ttl / 3;
+                due.saturating_sub(now)
             }
             State::Follower { seen: Some(s), .. } if self.moved.is_none() => {
                 poll.min((s.at + s.wait).saturating_sub(now))
@@ -236,16 +242,26 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
     }
 
     /// Renews the lease, or checks whether this node can take it.
+    ///
+    /// A leader whose last renewal is older than `ttl` (its turn came late:
+    /// a stalled process or a slow referee) still renews with a conditional
+    /// write on the version that it wrote last. That write goes through only
+    /// if no node took the lease in between (a takeover is a write, so it
+    /// changes the version): the lease never had another holder, and it
+    /// stays with this process at the same epoch. If the write is refused,
+    /// or the referee cannot be reached, the leader steps down. (Stepping
+    /// down at once would close the space, take the lease back at a higher
+    /// epoch with [`Took::Mine`] at the next turn and open the space again:
+    /// requests in between would find no leader.)
     pub async fn tick(&mut self) -> Result<Role, StoreError> {
         let now = self.clock.now();
         match &self.state {
-            State::Leader { valid_until, .. } if now >= *valid_until => {
-                // The last renewal is too old: another node may lead already.
-                self.step_down(None);
-            }
             State::Leader {
-                record, version, ..
+                record,
+                version,
+                valid_until,
             } => {
+                let lapsed = now >= *valid_until;
                 let next = LeaseRecord {
                     beat: record.beat + 1,
                     ..record.clone()
@@ -260,6 +276,9 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
                         };
                     }
                     Err(StoreError::Conflict) => self.step_down(None),
+                    // The lease ran out and the referee cannot say whether
+                    // another node took it: another node may lead already.
+                    Err(_) if lapsed => self.step_down(None),
                     // The referee is not reachable: keep the lease until valid_until.
                     Err(e) => return Err(e),
                 }

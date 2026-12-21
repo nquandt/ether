@@ -163,8 +163,14 @@ impl FolderStore {
     }
 }
 
-impl ObjectStore for FolderStore {
-    async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Version)>, StoreError> {
+/// The calls of [`ObjectStore`], as plain blocking calls: they take a file
+/// lock, read and write files and sync them to the disk. An async caller
+/// runs them on a thread that may block (`tokio::task::spawn_blocking`),
+/// not on a runtime worker: on a slow disk a sync takes a second or more,
+/// and a blocked worker holds up the other tasks it would run, such as the
+/// renewals of the leases.
+impl FolderStore {
+    pub fn get_blocking(&self, key: &str) -> Result<Option<(Vec<u8>, Version)>, StoreError> {
         let _guard = self.lock(key)?;
         let Some(v) = Self::read_version(&self.path(key, "ver"))? else {
             return Ok(None);
@@ -174,7 +180,7 @@ impl ObjectStore for FolderStore {
         Ok(Some((data, Version(v.to_string()))))
     }
 
-    async fn put(&self, key: &str, data: &[u8], cond: Cond) -> Result<Version, StoreError> {
+    pub fn put_blocking(&self, key: &str, data: &[u8], cond: Cond) -> Result<Version, StoreError> {
         let _guard = self.lock(key)?;
         let ver_path = self.path(key, "ver");
         let next = match (Self::read_version(&ver_path)?, &cond) {
@@ -189,7 +195,7 @@ impl ObjectStore for FolderStore {
         Ok(Version(next.to_string()))
     }
 
-    async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+    pub fn list_blocking(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
         // A key is in the folder when its version file is. The file name maps
         // '/' to '~', and keys use no other character that maps to '~'.
         let mut keys = Vec::new();
@@ -205,5 +211,21 @@ impl ObjectStore for FolderStore {
         }
         keys.sort();
         Ok(keys)
+    }
+}
+
+/// Runs on the caller's thread: see the blocking calls above for a store
+/// that an async runtime uses.
+impl ObjectStore for FolderStore {
+    async fn get(&self, key: &str) -> Result<Option<(Vec<u8>, Version)>, StoreError> {
+        self.get_blocking(key)
+    }
+
+    async fn put(&self, key: &str, data: &[u8], cond: Cond) -> Result<Version, StoreError> {
+        self.put_blocking(key, data, cond)
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        self.list_blocking(prefix)
     }
 }

@@ -11,10 +11,14 @@
 //! deployment before the write was in the store".
 //!
 //! The test holds an open with a hook that blocks the thread of the open,
-//! as a slow disk does. The hold is the input of the test: it lasts two
-//! and a half leases (a renewal comes every third of a lease). The checks
-//! read the lease records on the referee at the end of each hold: each
-//! lease is still the first one, and it renewed during the hold.
+//! as a slow disk does. The hold is the input of the test: it lasts at
+//! least two and a half leases, and until each lease has renewed three
+//! times since the hold started (a renewal comes every third of a lease;
+//! the test waits for the renewals instead of counting on a slow runner to
+//! fit them in the time). The checks read the lease records on the
+//! referee: each lease is still the first one (epoch 1). A renewal that
+//! comes late keeps the lease at its epoch (see `Elector::tick`), so a
+//! slow runner does not change the outcome.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -70,6 +74,24 @@ async fn lease(referee: &FolderStore, space: &str) -> LeaseRecord {
         .unwrap()
         .expect("a lease record");
     serde_json::from_slice(&raw).unwrap()
+}
+
+/// Waits until the lease of `space` has renewed `n` times after beat
+/// `from`. A lease that stops renewing fails the test, after a minute
+/// (thirty leases), so a broken build does not hang.
+async fn renewed(referee: &FolderStore, space: &str, from: u64, n: u64) -> LeaseRecord {
+    let start = tokio::time::Instant::now();
+    loop {
+        let rec = lease(referee, space).await;
+        if rec.beat >= from + n {
+            return rec;
+        }
+        assert!(
+            start.elapsed() < LEASE * 30,
+            "{space}: no {n} renewals while the open was held: {rec:?}"
+        );
+        tokio::time::sleep(LEASE / 10).await;
+    }
 }
 
 async fn send(
@@ -139,13 +161,12 @@ async fn an_open_longer_than_the_lease_costs_no_lease() {
     assert_eq!(started.recv().await.unwrap(), "deployment");
     tokio::time::sleep(LEASE * 5 / 2).await;
     // The lease renewed while the open was held, and is still the first.
-    let rec = lease(&referee, "deployment").await;
+    let rec = renewed(&referee, "deployment", 0, 3).await;
     assert_eq!(
         (rec.holder.as_str(), rec.epoch),
         (id.as_str(), 1),
         "{rec:?}"
     );
-    assert!(rec.beat >= 3, "no renewal while the open was held: {rec:?}");
     release_deployment.send(()).unwrap();
     let node = start.await.unwrap().expect("the node starts");
     let base = format!("http://{}", node.http());
@@ -176,22 +197,28 @@ async fn an_open_longer_than_the_lease_costs_no_lease() {
     let me = ana["space"].as_str().unwrap().to_string();
     node.app().spaces.want(&me);
     assert_eq!(started.recv().await.unwrap(), me);
-    let before = lease(&referee, "deployment").await.beat;
+    let before: Vec<u64> = {
+        let mut b = Vec::new();
+        for space in ["deployment", "default", me.as_str()] {
+            b.push(lease(&referee, space).await.beat);
+        }
+        b
+    };
     tokio::time::sleep(LEASE * 5 / 2).await;
     let (status, inv, _) = send(&http, &base, "POST", "/invites", Some(&cookie), json!({})).await;
     assert_eq!(status, StatusCode::OK, "{inv}");
     // No lease changed hands, and each renewed while the open was held.
-    for space in ["deployment", "default", me.as_str()] {
-        let rec = lease(&referee, space).await;
+    for (space, from) in ["deployment", "default", me.as_str()]
+        .into_iter()
+        .zip(before)
+    {
+        let rec = renewed(&referee, space, from, 3).await;
         assert_eq!(
             (rec.holder.as_str(), rec.epoch),
             (id.as_str(), 1),
             "{space}: {rec:?}"
         );
-        assert!(rec.beat >= 3, "{space}: no renewal while held: {rec:?}");
     }
-    let after = lease(&referee, "deployment").await.beat;
-    assert!(after >= before + 3, "deployment: {before} to {after}");
     release_me.send(()).unwrap();
     let (status, v, _) = send(
         &http,

@@ -1,10 +1,10 @@
 // OPTIONAL: an Azure Container Apps sandbox group for Ether runs, in the
 // sandbox subnet of the VNet.
 //
-// Ether has NO driver for it yet: the server image runs with ETHER_SLOTS=0
-// and makes no sandboxes here. This module is for the team that builds the
-// ACA sandbox driver (docs/deploy-azure.md, "What is not built"), so that
-// the network and the role are planned with the rest.
+// The ACA sandbox driver is built, and main.bicep passes this group to the
+// server (ETHER_ACA_*), but no run uses it yet: the server image runs with
+// ETHER_SLOTS=0 and makes no sandboxes here (docs/deploy-azure.md, "What is
+// not built").
 //
 // Verified by a test deployment on 2026-12-21:
 // - Microsoft.App/sandboxGroups@2026-07-01 (GA) deploys; its properties
@@ -62,6 +62,9 @@ resource dataOwner 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 }
 
 output sandboxGroupId string = group.id
+
+@description('The name of the group\'s VNet connection, which each sandbox joins (ETHER_ACA_VNET_CONNECTION).')
+output vnetConnectionName string = vnetConnection.name
 
 @description('The data-plane endpoint of the group (https://management.<region>.azuredevcompute.io). [verified]')
 output managementEndpoint string = group.properties.managementEndpoint

@@ -73,7 +73,7 @@ param vaultAdminPrincipalId string = ''
 @allowed(['User', 'Group', 'ServicePrincipal'])
 param vaultAdminPrincipalType string = 'User'
 
-@description('OPTIONAL: the ACA sandbox group for runs. Ether's driver exists, but no run uses a sandbox group yet. See modules/sandbox-group.bicep.')
+@description('OPTIONAL: the ACA sandbox group for runs. The server gets it as its node setting aca (ETHER_ACA_*); Ether\'s driver exists, but no run uses a sandbox group yet. See modules/sandbox-group.bicep.')
 param deploySandboxGroup bool = false
 
 @description('Tags on every resource.')
@@ -275,6 +275,14 @@ var baseEnv = [
   { name: 'ETHER_SLOTS', value: '0' }
 ]
 var listenerEnv = sandboxListener ? [{ name: 'ETHER_GATEWAY_HTTP', value: '0.0.0.0:${sandboxPort}' }] : []
+// The node setting `aca`: the sandbox group, its data-plane endpoint, the
+// node identity that has the data-plane role on it, and its VNet connection.
+var acaEnv = deploySandboxGroup ? [
+  { name: 'ETHER_ACA_GROUP', value: sandboxes!.outputs.sandboxGroupId }
+  { name: 'ETHER_ACA_ENDPOINT', value: sandboxes!.outputs.managementEndpoint }
+  { name: 'ETHER_ACA_CLIENT_ID', value: nodeId.properties.clientId }
+  { name: 'ETHER_ACA_VNET_CONNECTION', value: sandboxes!.outputs.vnetConnectionName }
+] : []
 
 var probe = {
   httpGet: { path: '/api/v1/version', port: webPort }
@@ -336,7 +344,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
             cpu: json(cpu)
             memory: memory
           }
-          env: concat(baseEnv, listenerEnv)
+          env: concat(baseEnv, listenerEnv, acaEnv)
           probes: [
             // The start reads Key Vault and restores the spaces from the
             // bucket: up to 5 minutes.
