@@ -6,7 +6,7 @@
     "license": {
       "name": ""
     },
-    "version": "0.1.5"
+    "version": "0.1.6"
   },
   "servers": [
     {
@@ -1221,7 +1221,7 @@
         "tags": [
           "setup"
         ],
-        "summary": "Sets the OIDC provider (owners only). Ether reads the provider's\ndiscovery document first.",
+        "summary": "Sets the OIDC provider (owners only). Ether reads the provider's\ndiscovery document first. Refused when the deployment sets Entra\nsign-in.",
         "operationId": "set_oidc",
         "requestBody": {
           "content": {
@@ -1267,7 +1267,7 @@
         "tags": [
           "setup"
         ],
-        "summary": "Removes the OIDC provider (owners only). Claim codes still sign people in.",
+        "summary": "Removes the OIDC provider (owners only). Claim codes still sign people in.\nRefused when the deployment sets Entra sign-in.",
         "operationId": "delete_oidc",
         "responses": {
           "204": {}
@@ -1333,7 +1333,7 @@
           {
             "name": "code",
             "in": "query",
-            "description": "A claim code (an owner code or an invite). If the provider's account\nis not linked to anyone yet, the code links it.",
+            "description": "A claim code (an owner code or an invite). If the provider's account\nis not linked to anyone yet, the code links it. Refused with Entra\nsign-in.",
             "required": false,
             "schema": {
               "type": "string"
@@ -5282,7 +5282,8 @@
           "configured",
           "has_secret",
           "redirect_url",
-          "version"
+          "version",
+          "fixed"
         ],
         "properties": {
           "client_id": {
@@ -5294,6 +5295,17 @@
           "configured": {
             "type": "boolean",
             "description": "People can sign in with an OIDC provider."
+          },
+          "credential": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With Entra: how the node proves itself as the app registration,\n`managed_identity` (a federated credential, no secret) or\n`key_vault_secret`."
+          },
+          "fixed": {
+            "type": "boolean",
+            "description": "The deployment sets the provider (Microsoft Entra ID): Settings shows\nit read-only, and `PUT` and `DELETE /oidc` are refused."
           },
           "has_secret": {
             "type": "boolean"
@@ -6176,7 +6188,8 @@
         "enum": [
           "microsandbox",
           "docker",
-          "host"
+          "host",
+          "aca"
         ]
       },
       "Schedule": {
@@ -6272,6 +6285,7 @@
         "type": "object",
         "required": [
           "claimed",
+          "entra",
           "has_model",
           "has_git",
           "has_project",
@@ -6283,7 +6297,11 @@
           },
           "claimed": {
             "type": "boolean",
-            "description": "Someone claimed this Ether."
+            "description": "Someone claimed this Ether. Always true with Entra sign-in: the\ndeployment's Entra groups own it, and nobody claims it with a code."
+          },
+          "entra": {
+            "type": "boolean",
+            "description": "People sign in with Microsoft Entra ID, set by the deployment: the\nadmin group's members are owners, the users group's members are\nmembers, and claim codes and invites are off."
           },
           "has_git": {
             "type": "boolean"

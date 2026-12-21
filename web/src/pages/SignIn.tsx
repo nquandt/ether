@@ -340,6 +340,45 @@ function OidcError() {
   return error ? <p className="err">{error}</p> : null;
 }
 
+/** Enterprise sign-in: the deployment sets Microsoft Entra ID, and its
+ * Entra groups say who gets in. No codes and no invites; a signed-in device
+ * can still approve this one. */
+function EntraSignIn() {
+  const [pair, setPair] = useState(false);
+  const path = useLocation().pathname;
+  return (
+    <Bare>
+      <Title
+        other={
+          pair ? undefined : (
+            <button type="button" className="f-btn" onClick={() => setPair(true)}>
+              Approve from a device
+            </button>
+          )
+        }
+      >
+        Sign in to Ether
+      </Title>
+      <p className="muted" style={lead}>
+        Sign in with your work account. Members of this Ether&apos;s Entra groups get in at their first sign-in; nobody needs an invite or a code.
+      </p>
+      <OidcSignIn />
+      {pair && (
+        <>
+          <p className="faint" style={{ fontSize: 13 }}>
+            Approve from a signed-in device
+          </p>
+          <p className="muted" style={lead}>
+            On a device where you are signed in to Ether, approve this one: answer the prompt there, or scan this QR code with it. Approve only if
+            both devices show the same code.
+          </p>
+          <PairPanel key={path} />
+        </>
+      )}
+    </Bare>
+  );
+}
+
 /** `/claim?code=…` and `/sign-in?code=…`: the links that `ether setup`,
  * `ether claim` and invites print. Before anyone claimed Ether it is the
  * claim page; after, the sign-in page with the code. */
@@ -347,6 +386,7 @@ export function Claim() {
   const { code } = useSearch({ strict: false }) as { code?: string };
   const setup = useSetup();
   const theme = useTheme();
+  if (setup.data?.entra) return <EntraSignIn />;
   if (setup.data?.claimed) return <SignIn way="code" code={code} />;
   if (!setup.data && !setup.error) return <div className={`o f-desk ${theme}`} />;
   return (
@@ -373,6 +413,8 @@ export function SignIn({ unclaimed, approving, way: initial, code }: { unclaimed
   // approved itself.
   const [way, setWay] = useState<Way>(initial ?? (approving ? 'code' : 'approve'));
   const path = useLocation().pathname;
+  const setup = useSetup();
+  if (setup.data?.entra) return <EntraSignIn />;
   if (unclaimed) {
     return (
       <Bare>

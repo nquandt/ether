@@ -310,6 +310,27 @@ async fn checked_token(app: &App, token: &str) -> Result<Option<Session>, Fail> 
         return Ok(None);
     }
     if now.saturating_sub(s.last_used) >= SESSION_RENEW_MS {
+        // Entra: the groups are checked again before the session renews. A
+        // person in neither group, or whose groups cannot be read now, is
+        // signed out of this session; the next sign-in reads them again.
+        if let Some(entra) = &app.entra
+            && !entra_recheck(app, entra, &s.person).await?
+        {
+            match app
+                .spaces
+                .write(
+                    DEPLOYMENT,
+                    crate::model::Cmd::Delete {
+                        kind: "session".into(),
+                        id: s.id.clone(),
+                    },
+                )
+                .await
+            {
+                Ok(_) | Err(SpaceError::Refused(_)) => return Ok(None),
+                Err(e) => return Err(e.into()),
+            }
+        }
         s.last_used = now;
         s.expires = now + SESSION_LIFE_MS;
         let renew = crate::model::Cmd::Touch {
@@ -393,8 +414,13 @@ async fn version(State(app): S) -> Json<VersionInfo> {
 
 #[derive(Serialize, ToSchema)]
 pub struct SetupState {
-    /// Someone claimed this Ether.
+    /// Someone claimed this Ether. Always true with Entra sign-in: the
+    /// deployment's Entra groups own it, and nobody claims it with a code.
     pub claimed: bool,
+    /// People sign in with Microsoft Entra ID, set by the deployment: the
+    /// admin group's members are owners, the users group's members are
+    /// members, and claim codes and invites are off.
+    pub entra: bool,
     pub mode: Option<Mode>,
     pub has_model: bool,
     pub has_git: bool,
@@ -428,7 +454,8 @@ async fn setup_state(State(app): S) -> R<SetupState> {
         None => false,
     };
     Ok(Json(SetupState {
-        claimed: d.is_some(),
+        claimed: d.is_some() || app.entra.is_some(),
+        entra: app.entra.is_some(),
         mode: d.as_ref().and_then(|d| d.mode),
         has_model,
         has_git,
@@ -457,6 +484,9 @@ async fn claim(
     headers: HeaderMap,
     Json(b): Json<ClaimBody>,
 ) -> Result<(CookieJar, Json<Person>), Fail> {
+    if app.entra.is_some() {
+        return Err(bad(crate::entra_sign_in::CLAIM_OFF));
+    }
     let name = b.name.trim();
     let code = b.code.trim().to_uppercase();
     let hash = sha256_hex(&code);
@@ -513,6 +543,9 @@ pub struct ClaimCheck {
 #[utoipa::path(post, path = "/claim/check", tag = "setup", request_body = ClaimCheckBody,
     responses((status = 200, body = ClaimCheck), (status = 400, body = ApiError)))]
 async fn claim_check(State(app): S, Json(b): Json<ClaimCheckBody>) -> R<ClaimCheck> {
+    if app.entra.is_some() {
+        return Err(bad(crate::entra_sign_in::CLAIM_OFF));
+    }
     let hash = sha256_hex(&b.code.trim().to_uppercase());
     let Some(c) = app.spaces.get::<Claim>(DEPLOYMENT, &hash).await? else {
         return Err(bad("this code is not valid"));
@@ -553,6 +586,17 @@ async fn admit(
             return Ok(o);
         }
     }
+    new_person(app, first, name, email).await
+}
+
+/// Makes a person; the first one also makes the deployment.
+async fn new_person(
+    app: &App,
+    owner: bool,
+    name: &str,
+    email: Option<String>,
+) -> Result<Person, Fail> {
+    let first = app.deployment().await?.is_none();
     let id = new_id("p");
     let person = Person {
         version: 0,
@@ -560,7 +604,7 @@ async fn admit(
         id,
         name: name.into(),
         email: email.filter(|e| !e.trim().is_empty()),
-        owner: first,
+        owner,
         created: now_ms(),
         storage_nudge_dismissed: false,
         theme: Theme::System,
@@ -793,6 +837,9 @@ pub struct Invite {
 async fn invite(State(app): S, Me(p): Me) -> R<Invite> {
     if !p.owner {
         return Err(forbidden("only an owner can invite people"));
+    }
+    if app.entra.is_some() {
+        return Err(bad(crate::entra_sign_in::CLAIM_OFF));
     }
     let (code, link) = app.new_claim(false).await?;
     Ok(Json(Invite {
@@ -1353,6 +1400,13 @@ pub struct OidcInfo {
     pub redirect_url: String,
     /// The version of the provider settings: send it back in `PUT /oidc`.
     pub version: u64,
+    /// The deployment sets the provider (Microsoft Entra ID): Settings shows
+    /// it read-only, and `PUT` and `DELETE /oidc` are refused.
+    pub fixed: bool,
+    /// With Entra: how the node proves itself as the app registration,
+    /// `managed_identity` (a federated credential, no secret) or
+    /// `key_vault_secret`.
+    pub credential: Option<String>,
 }
 
 fn oidc_redirect_url(app: &App) -> String {
@@ -1366,6 +1420,22 @@ fn oidc_redirect_url(app: &App) -> String {
 /// sign-in page shows its button.
 #[utoipa::path(get, path = "/oidc", tag = "setup", responses((status = 200, body = OidcInfo)))]
 async fn oidc_info(State(app): S) -> R<OidcInfo> {
+    if let Some(e) = &app.entra {
+        return Ok(Json(OidcInfo {
+            configured: true,
+            name: Some(crate::entra_sign_in::BUTTON.into()),
+            issuer: Some(e.cfg.issuer.clone()),
+            client_id: Some(e.cfg.client_id.clone()),
+            has_secret: matches!(
+                e.cfg.credential,
+                crate::entra_sign_in::EntraCredential::KeyVaultSecret { .. }
+            ),
+            redirect_url: oidc_redirect_url(&app),
+            version: 0,
+            fixed: true,
+            credential: Some(e.cfg.credential.kind().into()),
+        }));
+    }
     let p = app.spaces.get::<OidcProvider>(DEPLOYMENT, OIDC_ID).await?;
     Ok(Json(oidc_view(&app, p.as_ref())))
 }
@@ -1379,6 +1449,8 @@ fn oidc_view(app: &App, p: Option<&OidcProvider>) -> OidcInfo {
         client_id: p.map(|p| p.client_id.clone()),
         redirect_url: oidc_redirect_url(app),
         version: p.map(|p| p.version).unwrap_or(0),
+        fixed: false,
+        credential: None,
     }
 }
 
@@ -1386,6 +1458,9 @@ fn oidc_view(app: &App, p: Option<&OidcProvider>) -> OidcInfo {
 fn oidc_value(app: &App, p: &OidcProvider) -> Value {
     serde_json::to_value(oidc_view(app, Some(p))).expect("views serialize")
 }
+
+/// Why `PUT` and `DELETE /oidc` are refused with Entra sign-in.
+const OIDC_FIXED: &str = "the deployment sets sign-in with Microsoft Entra ID: change it in the deployment's settings (ETHER_ENTRA_*), not here";
 
 #[derive(Deserialize, ToSchema)]
 pub struct OidcSettings {
@@ -1404,12 +1479,16 @@ pub struct OidcSettings {
 }
 
 /// Sets the OIDC provider (owners only). Ether reads the provider's
-/// discovery document first.
+/// discovery document first. Refused when the deployment sets Entra
+/// sign-in.
 #[utoipa::path(put, path = "/oidc", tag = "setup", request_body = OidcSettings,
     responses((status = 200, body = OidcInfo), (status = 400, body = ApiError), (status = 409, body = ChangedError)))]
 async fn set_oidc(State(app): S, Me(p): Me, Json(b): Json<OidcSettings>) -> R<OidcInfo> {
     if !p.owner {
         return Err(forbidden("only an owner can set the sign-in provider"));
+    }
+    if app.entra.is_some() {
+        return Err(bad(OIDC_FIXED));
     }
     let (name, issuer, client_id) = (b.name.trim(), b.issuer.trim(), b.client_id.trim());
     if name.is_empty() || issuer.is_empty() || client_id.is_empty() {
@@ -1468,10 +1547,14 @@ async fn set_oidc(State(app): S, Me(p): Me, Json(b): Json<OidcSettings>) -> R<Oi
 }
 
 /// Removes the OIDC provider (owners only). Claim codes still sign people in.
+/// Refused when the deployment sets Entra sign-in.
 #[utoipa::path(delete, path = "/oidc", tag = "setup", responses((status = 204)))]
 async fn delete_oidc(State(app): S, Me(p): Me) -> Result<StatusCode, Fail> {
     if !p.owner {
         return Err(forbidden("only an owner can remove the sign-in provider"));
+    }
+    if app.entra.is_some() {
+        return Err(bad(OIDC_FIXED));
     }
     for kind in ["oidc", "secret"] {
         app.spaces
@@ -1485,6 +1568,50 @@ async fn delete_oidc(State(app): S, Me(p): Me) -> Result<StatusCode, Fail> {
             .await?;
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The provider that people sign in with now: the deployment's Entra
+/// settings, else the one that an owner set.
+struct SignInProvider {
+    issuer: String,
+    client_id: String,
+    has_secret: bool,
+}
+
+async fn sign_in_provider(app: &App) -> Result<SignInProvider, String> {
+    if let Some(e) = &app.entra {
+        return Ok(SignInProvider {
+            issuer: e.cfg.issuer.clone(),
+            client_id: e.cfg.client_id.clone(),
+            has_secret: false,
+        });
+    }
+    let p = app
+        .spaces
+        .get::<OidcProvider>(DEPLOYMENT, OIDC_ID)
+        .await
+        .map_err(|e| Fail::from(e).2)?
+        .ok_or("no sign-in provider is set up")?;
+    Ok(SignInProvider {
+        issuer: p.issuer,
+        client_id: p.client_id,
+        has_secret: p.has_secret,
+    })
+}
+
+/// How this node proves itself at the provider's token endpoint.
+async fn client_auth(app: &App, p: &SignInProvider) -> Result<crate::oidc::ClientAuth, String> {
+    use crate::oidc::ClientAuth;
+    if let Some(e) = &app.entra {
+        return e.client_auth().await;
+    }
+    if !p.has_secret {
+        return Ok(ClientAuth::Public);
+    }
+    match app.secret(OIDC_ID).await.map_err(|e| Fail::from(e).2)? {
+        Some(s) => Ok(ClientAuth::Secret(s)),
+        None => Ok(ClientAuth::Public),
+    }
 }
 
 /// A redirect to the web client: home, or the sign-in page with a reason.
@@ -1516,7 +1643,8 @@ fn oidc_cookie(app: &App, state: String) -> Cookie<'static> {
 #[into_params(parameter_in = Query)]
 pub struct OidcStart {
     /// A claim code (an owner code or an invite). If the provider's account
-    /// is not linked to anyone yet, the code links it.
+    /// is not linked to anyone yet, the code links it. Refused with Entra
+    /// sign-in.
     pub code: Option<String>,
     /// Link the account to the signed-in person.
     #[serde(default)]
@@ -1536,12 +1664,7 @@ async fn oidc_start(State(app): S, jar: CookieJar, Q(q): Q<OidcStart>) -> (Cooki
 
 /// Saves a new sign-in and returns its `state` and the provider URL.
 async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String, String), String> {
-    let p = app
-        .spaces
-        .get::<OidcProvider>(DEPLOYMENT, OIDC_ID)
-        .await
-        .map_err(|e| Fail::from(e).2)?
-        .ok_or("no sign-in provider is set up")?;
+    let p = sign_in_provider(app).await?;
     let link_person = if q.link {
         let me = signed_in(app, jar)
             .await
@@ -1553,6 +1676,9 @@ async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String
     };
     let claim = match q.code.as_deref().map(|c| c.trim().to_uppercase()) {
         Some(c) if !c.is_empty() => {
+            if app.entra.is_some() {
+                return Err(crate::entra_sign_in::CLAIM_OFF.into());
+            }
             let hash = sha256_hex(&c);
             let ok = app
                 .spaces
@@ -1654,24 +1780,15 @@ async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<Str
         .await
         .map_err(fail)?;
     let login: OidcLogin = serde_json::from_value(login).map_err(|e| e.to_string())?;
-    let p = app
-        .spaces
-        .get::<OidcProvider>(DEPLOYMENT, OIDC_ID)
-        .await
-        .map_err(fail)?
-        .ok_or("no sign-in provider is set up")?;
-    let secret = if p.has_secret {
-        app.secret(OIDC_ID).await.map_err(fail)?
-    } else {
-        None
-    };
+    let p = sign_in_provider(app).await?;
+    let auth = client_auth(app, &p).await?;
     let http = crate::oidc::http();
     let d = crate::oidc::discover(&http, &p.issuer).await?;
     let id_token = crate::oidc::exchange(
         &http,
         &d,
         &p.client_id,
-        secret.as_deref(),
+        &auth,
         &code,
         &login.verifier,
         &oidc_redirect_url(app),
@@ -1686,6 +1803,10 @@ async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<Str
         &login.nonce,
         now_ms() / 1000,
     )?;
+
+    if let Some(entra) = &app.entra {
+        return entra_login(app, entra, &d, &claims, login.link_person).await;
+    }
 
     let link_id = crate::oidc::link_id(&claims.iss, &claims.sub);
     if let Some(link) = app
@@ -1743,10 +1864,154 @@ async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<Str
             "nobody in this Ether signs in with this account: ask an owner for an invite and open its link".into(),
         );
     };
-    link_subject(app, &person, &claims.iss, &claims.sub)
+    link_subject(app, &person, &claims.iss, &claims.sub, None)
         .await
         .map_err(fail)?;
     Ok(person)
+}
+
+/// Why a person in neither Entra group is refused.
+const NOT_IN_GROUPS: &str = "your Microsoft Entra account is in neither of this Ether's groups: ask an admin to add you to its users group";
+
+/// An Entra sign-in: the groups (from the token, or from Graph when the
+/// token has no list) make the person an owner or a member, or refuse them.
+/// A new account in a group gets a new person, with no invite.
+async fn entra_login(
+    app: &App,
+    entra: &crate::entra_sign_in::Entra,
+    d: &crate::oidc::Discovery,
+    claims: &crate::oidc::IdClaims,
+    link_person: Option<String>,
+) -> Result<String, String> {
+    use crate::entra_sign_in::role_of;
+    let fail = |e: SpaceError| Fail::from(e).2;
+    let groups = match &claims.groups {
+        Some(g) if !claims.groups_overage() => g.clone(),
+        _ => {
+            // No list in the token: more groups than fit (the overage
+            // claim), or none of the groups that the app registration
+            // sends. Graph has the answer.
+            let oid = claims.oid.as_deref().ok_or(
+                "the Entra token has no oid claim: the sign-in must ask for the profile scope",
+            )?;
+            match entra.member_groups(&d.token_endpoint, oid).await {
+                Ok(g) => g,
+                Err(e) if claims.groups_overage() => {
+                    return Err(format!(
+                        "your account is in more groups than the sign-in token can list, and {}",
+                        e.words()
+                    ));
+                }
+                Err(e) => return Err(format!("{NOT_IN_GROUPS} ({})", e.words())),
+            }
+        }
+    };
+    let role = role_of(&entra.cfg, &groups).ok_or(NOT_IN_GROUPS)?;
+    let link_id = crate::oidc::link_id(&claims.iss, &claims.sub);
+    let link = app
+        .spaces
+        .get::<OidcLink>(DEPLOYMENT, &link_id)
+        .await
+        .map_err(fail)?;
+    let person = match (&link, link_person) {
+        (Some(l), Some(p)) if l.person != p => {
+            return Err("this account is linked to another person".into());
+        }
+        (Some(l), _) => app
+            .spaces
+            .get::<Person>(DEPLOYMENT, &l.person)
+            .await
+            .map_err(fail)?
+            .ok_or("the person of this account is gone")?,
+        (None, Some(p)) => app
+            .spaces
+            .get::<Person>(DEPLOYMENT, &p)
+            .await
+            .map_err(fail)?
+            .ok_or("you were signed out: sign in again")?,
+        (None, None) => new_person(
+            app,
+            role == crate::entra_sign_in::Role::Owner,
+            &claims.display_name(),
+            claims.email_guess(),
+        )
+        .await
+        .map_err(|e| e.2)?,
+    };
+    set_role(app, &person, role).await.map_err(fail)?;
+    if link.as_ref().map(|l| l.object_id.as_deref()) != Some(claims.oid.as_deref()) {
+        link_subject(
+            app,
+            &person.id,
+            &claims.iss,
+            &claims.sub,
+            claims.oid.clone(),
+        )
+        .await
+        .map_err(fail)?;
+    }
+    Ok(person.id)
+}
+
+/// Makes a person an owner or a member, as their Entra groups say.
+async fn set_role(
+    app: &App,
+    person: &Person,
+    role: crate::entra_sign_in::Role,
+) -> Result<(), SpaceError> {
+    let owner = role == crate::entra_sign_in::Role::Owner;
+    if person.owner == owner {
+        return Ok(());
+    }
+    app.spaces
+        .write(
+            DEPLOYMENT,
+            crate::model::Cmd::Touch {
+                kind: "person".into(),
+                id: person.id.clone(),
+                parent: None,
+                patch: json!({ "owner": owner }),
+            },
+        )
+        .await
+        .map(|_| ())
+}
+
+/// At a session renewal: the person's Entra groups, read again from Graph.
+/// True: still in a group (the role follows it). False: in neither group,
+/// no Entra account, or Graph gave no answer; the session ends.
+async fn entra_recheck(
+    app: &App,
+    entra: &crate::entra_sign_in::Entra,
+    person: &str,
+) -> Result<bool, Fail> {
+    let links = app
+        .spaces
+        .list::<OidcLink>(DEPLOYMENT, Some(person))
+        .await?;
+    let Some(oid) = links
+        .iter()
+        .filter(|l| l.issuer == entra.cfg.issuer)
+        .find_map(|l| l.object_id.clone())
+    else {
+        return Ok(false);
+    };
+    let Some(p) = app.spaces.get::<Person>(DEPLOYMENT, person).await? else {
+        return Ok(false);
+    };
+    let Ok(d) = crate::oidc::discover(&crate::oidc::http(), &entra.cfg.issuer).await else {
+        return Ok(false);
+    };
+    let Ok(groups) = entra.member_groups(&d.token_endpoint, &oid).await else {
+        return Ok(false);
+    };
+    match crate::entra_sign_in::role_of(&entra.cfg, &groups) {
+        Some(role) => {
+            set_role(app, &p, role).await?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
 }
 
 /// Links a subject to a person. A person has one subject: an older link of
@@ -1756,6 +2021,7 @@ async fn link_subject(
     person: &str,
     issuer: &str,
     subject: &str,
+    object_id: Option<String>,
 ) -> Result<(), SpaceError> {
     for old in app
         .spaces
@@ -1778,6 +2044,7 @@ async fn link_subject(
         issuer: issuer.into(),
         subject: subject.into(),
         created: now_ms(),
+        object_id,
     };
     app.spaces.put(DEPLOYMENT, &link).await
 }

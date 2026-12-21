@@ -1,0 +1,594 @@
+//! Enterprise sign-in with Microsoft Entra ID, set per deployment at deploy
+//! time (`ETHER_ENTRA_*` in a container, `entra` in the node config).
+//!
+//! With it, the provider is fixed (Settings shows it read-only) and claim
+//! codes and invites are off. Who gets in comes from two Entra groups:
+//!
+//! - a member of the **admin group** is an owner;
+//! - a member of the **users group** is a member, made at their first
+//!   sign-in from the name and email in the ID token (no invite);
+//! - anyone else is refused.
+//!
+//! The groups come from the ID token's `groups` claim. When the token has no
+//! `groups` claim, or only the overage marker (`_claim_names.groups` or
+//! `hasgroups`, for an account in more than 200 groups), Ether asks Microsoft
+//! Graph (`checkMemberGroups`) with the app's own credential. That needs the
+//! application permissions `GroupMember.Read.All` and `User.ReadBasic.All`
+//! with admin consent; without them such a sign-in is refused with a reason.
+//! Each sign-in checks the groups again, and so does each session renewal
+//! (at most once a day per session, through Graph): an owner who left the
+//! admin group becomes a member, and someone in neither group is signed out.
+//! A renewal that cannot ask Graph ends the session: the next sign-in reads
+//! the groups from the token again.
+//!
+//! The client credential: by default no secret at all. A federated
+//! credential on the app registration trusts the node's managed identity;
+//! the node sends its managed identity token (audience
+//! `api://AzureADTokenExchange`) as the client assertion. The fallback is a
+//! client secret that the node reads from Key Vault with its managed
+//! identity.
+
+use std::sync::Arc;
+
+use ether_bucket::entra::{self as az, ManagedEndpoint};
+use ether_bucket::token::{CachedToken, Clock, Token, system_clock};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::container::{Env, KeyVault, SecretStore};
+use crate::oidc::ClientAuth;
+
+/// Microsoft Graph in the public cloud.
+pub const DEFAULT_GRAPH: &str = "https://graph.microsoft.com";
+/// The name on the sign-in button.
+pub const BUTTON: &str = "Microsoft Entra ID";
+/// The Graph application permissions that `checkMemberGroups` needs for
+/// another user.
+pub const GRAPH_PERMISSIONS: &str = "GroupMember.Read.All and User.ReadBasic.All";
+
+/// Why claim codes and invites are refused.
+pub const CLAIM_OFF: &str = "this Ether signs people in with Microsoft Entra ID: claim codes and invites are off. Owners are the members of the deployment's Entra admin group, members the members of its users group; they sign in with Microsoft Entra ID";
+
+/// The deployment's Entra sign-in settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntraConfig {
+    /// The tenant's v2.0 issuer:
+    /// `https://login.microsoftonline.com/<tenant ID>/v2.0`.
+    pub issuer: String,
+    /// The application (client) ID of the app registration.
+    pub client_id: String,
+    /// The object ID of the Entra group whose members are owners.
+    pub admin_group: String,
+    /// The object ID of the Entra group whose members are members.
+    pub users_group: String,
+    pub credential: EntraCredential,
+    /// Microsoft Graph. Default: [`DEFAULT_GRAPH`] (a national cloud has its
+    /// own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<String>,
+    /// The managed identity endpoint, in the IMDS form. Default: from the
+    /// environment (`IDENTITY_ENDPOINT` on Container Apps, else IMDS). For
+    /// tests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_endpoint: Option<String>,
+}
+
+/// How the node proves itself as the app registration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EntraCredential {
+    /// A federated credential on the app registration trusts the node's
+    /// managed identity: no secret anywhere.
+    ManagedIdentity {
+        /// The client ID of a user-assigned identity. None: the system one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        identity_client_id: Option<String>,
+    },
+    /// A client secret in Key Vault, read with the managed identity.
+    KeyVaultSecret {
+        /// `https://<vault>.vault.azure.net`.
+        vault: String,
+        /// The name of the secret.
+        secret: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        identity_client_id: Option<String>,
+    },
+}
+
+impl EntraCredential {
+    /// `managed_identity` or `key_vault_secret`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            EntraCredential::ManagedIdentity { .. } => "managed_identity",
+            EntraCredential::KeyVaultSecret { .. } => "key_vault_secret",
+        }
+    }
+
+    fn identity_client_id(&self) -> Option<String> {
+        match self {
+            EntraCredential::ManagedIdentity { identity_client_id }
+            | EntraCredential::KeyVaultSecret {
+                identity_client_id, ..
+            } => identity_client_id.clone(),
+        }
+    }
+}
+
+/// The v2.0 issuer of a tenant at an authority
+/// (`https://login.microsoftonline.com`).
+pub fn issuer_of_tenant(authority: &str, tenant: &str) -> String {
+    format!("{}/{tenant}/v2.0", authority.trim_end_matches('/'))
+}
+
+/// A directory object ID: a GUID (letters, digits and `-`). It goes into a
+/// Graph URL, so nothing else passes.
+fn check_object_id(what: &str, id: &str) -> Result<(), String> {
+    if !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        Ok(())
+    } else {
+        Err(format!("{what} is {id:?}: give the object ID (a GUID)"))
+    }
+}
+
+impl EntraConfig {
+    /// Checks the settings, as a node start does.
+    pub fn check(&self) -> Result<(), String> {
+        crate::oidc::check_issuer_url(&self.issuer).map_err(|e| format!("entra issuer: {e}"))?;
+        if self.client_id.trim().is_empty() {
+            return Err("entra: give the client ID of the app registration".into());
+        }
+        check_object_id("the admin group", &self.admin_group)?;
+        check_object_id("the users group", &self.users_group)?;
+        if self.admin_group.eq_ignore_ascii_case(&self.users_group) {
+            return Err("entra: the admin group and the users group must differ".into());
+        }
+        if let EntraCredential::KeyVaultSecret { vault, secret, .. } = &self.credential {
+            crate::container::check_vault_url(vault)?;
+            crate::container::check_secret_name(secret)
+                .map_err(|e| format!("the client secret's name: {e}"))?;
+        }
+        if let Some(g) = &self.graph {
+            crate::oidc::check_issuer_url(g).map_err(|e| format!("entra graph: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Microsoft Graph, without a trailing slash.
+    pub fn graph(&self) -> &str {
+        self.graph
+            .as_deref()
+            .unwrap_or(DEFAULT_GRAPH)
+            .trim_end_matches('/')
+    }
+
+    /// The settings from the environment of a container:
+    ///
+    /// | Variable | Meaning |
+    /// | --- | --- |
+    /// | `ETHER_ENTRA_TENANT` | the tenant ID (or `ETHER_ENTRA_ISSUER`) |
+    /// | `ETHER_ENTRA_ISSUER` | the v2.0 issuer; default from the tenant |
+    /// | `ETHER_ENTRA_AUTHORITY` | default `https://login.microsoftonline.com` |
+    /// | `ETHER_ENTRA_CLIENT_ID` | the app registration's client ID |
+    /// | `ETHER_ENTRA_ADMIN_GROUP` | the admin group's object ID: owners |
+    /// | `ETHER_ENTRA_USERS_GROUP` | the users group's object ID: members |
+    /// | `ETHER_ENTRA_CREDENTIAL` | `managed_identity` (default) or `key_vault_secret` |
+    /// | `ETHER_ENTRA_SECRET_NAME` | with `key_vault_secret`: the secret in `ETHER_KEYVAULT_URL` |
+    /// | `ETHER_ENTRA_GRAPH` | default `https://graph.microsoft.com` |
+    ///
+    /// The identity is `ETHER_AZURE_CLIENT_ID` (a user-assigned one). None
+    /// when no `ETHER_ENTRA_*` variable is set.
+    pub fn from_env(env: &impl Env) -> Result<Option<Self>, String> {
+        let get = |k: &str| {
+            env(k)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        const ALL: [&str; 9] = [
+            "ETHER_ENTRA_TENANT",
+            "ETHER_ENTRA_ISSUER",
+            "ETHER_ENTRA_AUTHORITY",
+            "ETHER_ENTRA_CLIENT_ID",
+            "ETHER_ENTRA_ADMIN_GROUP",
+            "ETHER_ENTRA_USERS_GROUP",
+            "ETHER_ENTRA_CREDENTIAL",
+            "ETHER_ENTRA_SECRET_NAME",
+            "ETHER_ENTRA_GRAPH",
+        ];
+        if ALL.iter().all(|k| get(k).is_none()) {
+            return Ok(None);
+        }
+        let need =
+            |k: &str, what: &str| get(k).ok_or_else(|| format!("Entra sign-in needs {k}: {what}"));
+        let issuer = match get("ETHER_ENTRA_ISSUER") {
+            Some(i) => i,
+            None => issuer_of_tenant(
+                &get("ETHER_ENTRA_AUTHORITY").unwrap_or_else(|| az::DEFAULT_AUTHORITY.into()),
+                &need("ETHER_ENTRA_TENANT", "the tenant ID")?,
+            ),
+        };
+        let identity_client_id = get("ETHER_AZURE_CLIENT_ID");
+        let credential = match get("ETHER_ENTRA_CREDENTIAL").as_deref() {
+            None | Some("managed_identity") => {
+                EntraCredential::ManagedIdentity { identity_client_id }
+            }
+            Some("key_vault_secret") => EntraCredential::KeyVaultSecret {
+                vault: need("ETHER_KEYVAULT_URL", "the vault of the client secret")?
+                    .trim_end_matches('/')
+                    .to_string(),
+                secret: need(
+                    "ETHER_ENTRA_SECRET_NAME",
+                    "the name of the client secret in Key Vault",
+                )?,
+                identity_client_id,
+            },
+            Some(other) => {
+                return Err(format!(
+                    "ETHER_ENTRA_CREDENTIAL is {other}: give managed_identity or key_vault_secret"
+                ));
+            }
+        };
+        let cfg = EntraConfig {
+            issuer,
+            client_id: need("ETHER_ENTRA_CLIENT_ID", "the app registration's client ID")?,
+            admin_group: need(
+                "ETHER_ENTRA_ADMIN_GROUP",
+                "the object ID of the admin group",
+            )?,
+            users_group: need(
+                "ETHER_ENTRA_USERS_GROUP",
+                "the object ID of the users group",
+            )?,
+            credential,
+            graph: get("ETHER_ENTRA_GRAPH"),
+            identity_endpoint: None,
+        };
+        cfg.check()?;
+        Ok(Some(cfg))
+    }
+}
+
+/// What the groups make of a person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Owner,
+    Member,
+}
+
+/// The role of a person in `groups`: the admin group wins. None: neither
+/// group, so refused.
+pub fn role_of(cfg: &EntraConfig, groups: &[String]) -> Option<Role> {
+    let has = |g: &str| groups.iter().any(|x| x.eq_ignore_ascii_case(g));
+    if has(&cfg.admin_group) {
+        Some(Role::Owner)
+    } else if has(&cfg.users_group) {
+        Some(Role::Member)
+    } else {
+        None
+    }
+}
+
+/// Why Graph gave no answer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GraphError {
+    /// Graph refused the app (401 or 403): the permissions are not granted.
+    NotGranted,
+    /// Anything else: no token, no answer, a bad answer.
+    Failed(String),
+}
+
+impl GraphError {
+    /// The reason, for a person.
+    pub fn words(&self) -> String {
+        match self {
+            GraphError::NotGranted => format!(
+                "this Ether may not read group membership in Microsoft Graph: an Entra admin grants its app registration the application permissions {GRAPH_PERMISSIONS}, with admin consent"
+            ),
+            GraphError::Failed(e) => {
+                format!("Ether could not read the groups in Microsoft Graph: {e}")
+            }
+        }
+    }
+}
+
+/// Entra sign-in at run time: the settings, the node's managed identity, and
+/// a Graph token.
+pub struct Entra {
+    pub cfg: EntraConfig,
+    http: reqwest::Client,
+    clock: Clock,
+    /// The managed identity token that is the client assertion.
+    assertion: Option<CachedToken>,
+    /// The vault of the client secret.
+    vault: Option<KeyVault>,
+    graph_token: tokio::sync::Mutex<Option<Token>>,
+}
+
+impl Entra {
+    /// The run-time state of `cfg`. `env` gives the managed identity
+    /// endpoint when the config names none.
+    pub fn new(cfg: EntraConfig, env: &impl Env) -> Result<Self, String> {
+        cfg.check()?;
+        let clock = system_clock();
+        let http = crate::oidc::http();
+        let endpoint = match &cfg.identity_endpoint {
+            Some(u) => ManagedEndpoint::Imds(u.clone()),
+            None => ManagedEndpoint::from_env(|k: &str| env(k)),
+        };
+        let managed = |resource: &str| az::Managed {
+            http: http.clone(),
+            endpoint: endpoint.clone(),
+            client_id: cfg.credential.identity_client_id(),
+            resource: Some(resource.into()),
+            clock: clock.clone(),
+        };
+        let (assertion, vault) = match &cfg.credential {
+            EntraCredential::ManagedIdentity { .. } => (
+                Some(CachedToken::new(managed(az::AZURE_AUDIENCE), clock.clone())),
+                None,
+            ),
+            EntraCredential::KeyVaultSecret { vault, .. } => (
+                None,
+                Some(KeyVault::new(
+                    vault,
+                    managed(az::KEY_VAULT_RESOURCE),
+                    clock.clone(),
+                )),
+            ),
+        };
+        Ok(Entra {
+            cfg,
+            http,
+            clock,
+            assertion,
+            vault,
+            graph_token: tokio::sync::Mutex::new(None),
+        })
+    }
+
+    /// The client credential for the token endpoint.
+    pub async fn client_auth(&self) -> Result<ClientAuth, String> {
+        if let Some(a) = &self.assertion {
+            return a.get().await.map(ClientAuth::Assertion).map_err(|e| {
+                format!("the node has no managed identity token for its federated credential: {e}")
+            });
+        }
+        let (Some(vault), EntraCredential::KeyVaultSecret { secret, .. }) =
+            (&self.vault, &self.cfg.credential)
+        else {
+            return Err("the Entra credential is not set up".into());
+        };
+        match vault.secret(secret).await {
+            Ok(Some(s)) => Ok(ClientAuth::Secret(s)),
+            Ok(None) => Err(format!(
+                "the client secret {secret} is not in the Key Vault"
+            )),
+            Err(e) => Err(format!("the client secret could not be read: {e}")),
+        }
+    }
+
+    /// An app-only token for Graph, from `token_endpoint` (the tenant's).
+    async fn graph_token(&self, token_endpoint: &str) -> Result<String, GraphError> {
+        let now = (self.clock)();
+        let mut cur = self.graph_token.lock().await;
+        if let Some(t) = cur.as_ref()
+            && now + ether_bucket::token::REFRESH_BEFORE < t.expires
+        {
+            return Ok(t.value.clone());
+        }
+        let auth = self.client_auth().await.map_err(GraphError::Failed)?;
+        let scope = format!("{}/.default", self.cfg.graph());
+        let mut form = vec![
+            ("grant_type", "client_credentials"),
+            ("client_id", self.cfg.client_id.as_str()),
+            ("scope", scope.as_str()),
+        ];
+        auth.add_to_form(&mut form);
+        let r = self
+            .http
+            .post(token_endpoint)
+            .header("accept", "application/json")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(crate::oidc::form_body(&form))
+            .send()
+            .await
+            .map_err(|e| {
+                GraphError::Failed(format!("Entra did not answer: {}", e.without_url()))
+            })?;
+        let status = r.status();
+        let body = r.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(GraphError::Failed(format!(
+                "Entra gave no token for Graph: {}",
+                az::error_words(&body)
+            )));
+        }
+        let t = az::parse_token(&body, now)
+            .map_err(|e| GraphError::Failed(format!("Entra's token answer: {e}")))?;
+        let v = t.value.clone();
+        *cur = Some(t);
+        Ok(v)
+    }
+
+    /// Which of the two groups the user `oid` is in (transitively), from
+    /// Graph `checkMemberGroups`, with the app's own credential.
+    pub async fn member_groups(
+        &self,
+        token_endpoint: &str,
+        oid: &str,
+    ) -> Result<Vec<String>, GraphError> {
+        check_object_id("the user's oid", oid).map_err(GraphError::Failed)?;
+        let token = self.graph_token(token_endpoint).await?;
+        let r = self
+            .http
+            .post(format!(
+                "{}/v1.0/users/{oid}/checkMemberGroups",
+                self.cfg.graph()
+            ))
+            .bearer_auth(token)
+            .json(&json!({"groupIds": [self.cfg.admin_group, self.cfg.users_group]}))
+            .send()
+            .await
+            .map_err(|e| {
+                GraphError::Failed(format!("Graph did not answer: {}", e.without_url()))
+            })?;
+        let status = r.status().as_u16();
+        let body: Value = r.json().await.unwrap_or(Value::Null);
+        match status {
+            200 => {}
+            401 | 403 => {
+                // A token that Graph no longer takes is fetched again next time.
+                *self.graph_token.lock().await = None;
+                return Err(GraphError::NotGranted);
+            }
+            // The user is gone from the directory: in no group.
+            404 => return Ok(Vec::new()),
+            s => {
+                let why = body["error"]["message"]
+                    .as_str()
+                    .unwrap_or("no reason given");
+                return Err(GraphError::Failed(format!("Graph answered {s}: {why}")));
+            }
+        }
+        let groups = body["value"]
+            .as_array()
+            .ok_or_else(|| GraphError::Failed("Graph's answer has no value".into()))?;
+        Ok(groups
+            .iter()
+            .filter_map(|g| g.as_str().map(str::to_string))
+            .collect())
+    }
+}
+
+/// The deployment's Entra sign-in, if the config sets one.
+pub fn from_config(
+    cfg: Option<&EntraConfig>,
+    env: &impl Env,
+) -> Result<Option<Arc<Entra>>, String> {
+    cfg.map(|c| Entra::new(c.clone(), env).map(Arc::new))
+        .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env_of(pairs: &'static [(&'static str, &'static str)]) -> impl Env {
+        move |k: &str| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    const ADMIN: &str = "00000000-0000-0000-0000-00000000000a";
+    const USERS: &str = "00000000-0000-0000-0000-00000000000b";
+
+    #[test]
+    fn no_entra_variables_means_no_entra() {
+        assert_eq!(EntraConfig::from_env(&env_of(&[])).unwrap(), None);
+    }
+
+    #[test]
+    fn the_environment_gives_the_settings() {
+        let c = EntraConfig::from_env(&env_of(&[
+            ("ETHER_ENTRA_TENANT", "tenant-1"),
+            ("ETHER_ENTRA_CLIENT_ID", "client-1"),
+            ("ETHER_ENTRA_ADMIN_GROUP", ADMIN),
+            ("ETHER_ENTRA_USERS_GROUP", USERS),
+            ("ETHER_AZURE_CLIENT_ID", "mi-1"),
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(c.issuer, "https://login.microsoftonline.com/tenant-1/v2.0");
+        assert_eq!(
+            c.credential,
+            EntraCredential::ManagedIdentity {
+                identity_client_id: Some("mi-1".into())
+            }
+        );
+        assert_eq!(c.graph(), DEFAULT_GRAPH);
+
+        let c = EntraConfig::from_env(&env_of(&[
+            ("ETHER_ENTRA_TENANT", "tenant-1"),
+            ("ETHER_ENTRA_CLIENT_ID", "client-1"),
+            ("ETHER_ENTRA_ADMIN_GROUP", ADMIN),
+            ("ETHER_ENTRA_USERS_GROUP", USERS),
+            ("ETHER_ENTRA_CREDENTIAL", "key_vault_secret"),
+            ("ETHER_ENTRA_SECRET_NAME", "ether-entra-secret"),
+            ("ETHER_KEYVAULT_URL", "https://vault.example.test/"),
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            c.credential,
+            EntraCredential::KeyVaultSecret {
+                vault: "https://vault.example.test".into(),
+                secret: "ether-entra-secret".into(),
+                identity_client_id: None,
+            }
+        );
+    }
+
+    #[test]
+    fn missing_or_bad_values_are_named() {
+        let e = EntraConfig::from_env(&env_of(&[("ETHER_ENTRA_CLIENT_ID", "c")])).unwrap_err();
+        assert!(e.contains("ETHER_ENTRA_TENANT"), "{e}");
+        let e = EntraConfig::from_env(&env_of(&[
+            ("ETHER_ENTRA_TENANT", "t"),
+            ("ETHER_ENTRA_CLIENT_ID", "c"),
+            ("ETHER_ENTRA_ADMIN_GROUP", ADMIN),
+        ]))
+        .unwrap_err();
+        assert!(e.contains("ETHER_ENTRA_USERS_GROUP"), "{e}");
+        let e = EntraConfig::from_env(&env_of(&[
+            ("ETHER_ENTRA_TENANT", "t"),
+            ("ETHER_ENTRA_CLIENT_ID", "c"),
+            ("ETHER_ENTRA_ADMIN_GROUP", ADMIN),
+            ("ETHER_ENTRA_USERS_GROUP", ADMIN),
+        ]))
+        .unwrap_err();
+        assert!(e.contains("differ"), "{e}");
+        let e = EntraConfig::from_env(&env_of(&[
+            ("ETHER_ENTRA_TENANT", "t"),
+            ("ETHER_ENTRA_CLIENT_ID", "c"),
+            ("ETHER_ENTRA_ADMIN_GROUP", "a/../b"),
+            ("ETHER_ENTRA_USERS_GROUP", USERS),
+        ]))
+        .unwrap_err();
+        assert!(e.contains("admin group"), "{e}");
+        let e = EntraConfig::from_env(&env_of(&[
+            ("ETHER_ENTRA_TENANT", "t"),
+            ("ETHER_ENTRA_CLIENT_ID", "c"),
+            ("ETHER_ENTRA_ADMIN_GROUP", ADMIN),
+            ("ETHER_ENTRA_USERS_GROUP", USERS),
+            ("ETHER_ENTRA_CREDENTIAL", "key_vault_secret"),
+        ]))
+        .unwrap_err();
+        assert!(e.contains("ETHER_KEYVAULT_URL"), "{e}");
+    }
+
+    #[test]
+    fn the_admin_group_wins() {
+        let c = EntraConfig {
+            issuer: "https://id.example.test".into(),
+            client_id: "c".into(),
+            admin_group: ADMIN.into(),
+            users_group: USERS.into(),
+            credential: EntraCredential::ManagedIdentity {
+                identity_client_id: None,
+            },
+            graph: None,
+            identity_endpoint: None,
+        };
+        let g = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(role_of(&c, &g(&[USERS, ADMIN])), Some(Role::Owner));
+        assert_eq!(
+            role_of(&c, &g(&[&USERS.to_uppercase()])),
+            Some(Role::Member)
+        );
+        assert_eq!(role_of(&c, &g(&["other"])), None);
+        assert_eq!(role_of(&c, &[]), None);
+    }
+}

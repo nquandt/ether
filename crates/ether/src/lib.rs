@@ -9,6 +9,7 @@ pub mod config;
 pub mod container;
 pub mod copilot;
 pub mod dispatch;
+pub mod entra_sign_in;
 pub mod forward;
 pub mod gateway;
 pub mod git_route;

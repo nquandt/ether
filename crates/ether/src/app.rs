@@ -50,6 +50,9 @@ pub struct App {
     pub wake_prs: tokio::sync::Notify,
     /// The sandbox capacities of this node and the others, for dispatch.
     pub board: crate::dispatch::Board,
+    /// Enterprise sign-in with Microsoft Entra ID, if the deployment sets it:
+    /// then claim codes and invites are off.
+    pub entra: Option<Arc<crate::entra_sign_in::Entra>>,
 }
 
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -149,7 +152,11 @@ impl App {
     /// Makes a one-time code: an owner code (from the machine) or an invite.
     /// Before anyone claimed the deployment the link opens the claim page;
     /// after, the sign-in page.
+    /// With Entra sign-in there are no codes: refused.
     pub async fn new_claim(&self, owner: bool) -> Res<(String, String)> {
+        if self.entra.is_some() {
+            return Err(SpaceError::Refused(crate::entra_sign_in::CLAIM_OFF.into()));
+        }
         let code = new_code();
         let claim = Claim {
             id: sha256_hex(&code),

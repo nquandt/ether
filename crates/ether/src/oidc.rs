@@ -64,6 +64,20 @@ pub struct IdClaims {
     pub preferred_username: Option<String>,
     #[serde(default)]
     pub email: Option<String>,
+    /// Entra: the user's object ID in the tenant (Graph's user ID).
+    #[serde(default)]
+    pub oid: Option<String>,
+    /// Entra: the object IDs of the user's groups, when the app registration
+    /// sends the groups claim and they fit.
+    #[serde(default)]
+    pub groups: Option<Vec<String>>,
+    /// Entra: the groups did not fit (implicit flow); ask Graph.
+    #[serde(default)]
+    pub hasgroups: Option<bool>,
+    /// Entra: `{"groups": "src1"}` when the groups did not fit (more than 200
+    /// in a JWT); ask Graph.
+    #[serde(default, rename = "_claim_names")]
+    pub claim_names: Option<Value>,
 }
 
 impl IdClaims {
@@ -77,6 +91,57 @@ impl IdClaims {
             .find(|s| !s.is_empty())
             .unwrap_or("New person")
             .to_string()
+    }
+
+    /// An email for a new person: `email`, else `preferred_username` when it
+    /// looks like one (Entra sends the email claim only when asked).
+    pub fn email_guess(&self) -> Option<String> {
+        self.email
+            .clone()
+            .or_else(|| self.preferred_username.clone().filter(|u| u.contains('@')))
+            .map(|e| e.trim().to_string())
+            .filter(|e| !e.is_empty())
+    }
+
+    /// The token says that the groups did not fit in it (the overage case):
+    /// the list is at Graph.
+    pub fn groups_overage(&self) -> bool {
+        self.hasgroups == Some(true)
+            || self
+                .claim_names
+                .as_ref()
+                .is_some_and(|c| c.get("groups").is_some())
+    }
+}
+
+/// How the client proves itself at the token endpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClientAuth {
+    /// A public client: the client ID only.
+    Public,
+    /// A client secret.
+    Secret(String),
+    /// A client assertion (a JWT, for example a managed identity token that a
+    /// federated credential trusts): `client_assertion` with the type
+    /// `jwt-bearer`, never a secret.
+    Assertion(String),
+}
+
+/// The `client_assertion_type` of a JWT assertion (RFC 7523).
+pub const JWT_BEARER: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+
+impl ClientAuth {
+    /// Adds the credential to a token request form that already has
+    /// `client_id` (`client_secret_post` for a secret).
+    pub fn add_to_form<'a>(&'a self, form: &mut Vec<(&'a str, &'a str)>) {
+        match self {
+            ClientAuth::Public => {}
+            ClientAuth::Secret(s) => form.push(("client_secret", s.as_str())),
+            ClientAuth::Assertion(a) => {
+                form.push(("client_assertion_type", JWT_BEARER));
+                form.push(("client_assertion", a.as_str()));
+            }
+        }
     }
 }
 
@@ -174,12 +239,13 @@ pub fn authorize_url(
 
 /// Exchanges the authorization code for tokens and returns the ID token.
 /// With a client secret, Ether uses `client_secret_basic`, or
-/// `client_secret_post` if the provider supports only that.
+/// `client_secret_post` if the provider supports only that. With an
+/// assertion it sends `client_assertion` (`private_key_jwt` style).
 pub async fn exchange(
     http: &reqwest::Client,
     d: &Discovery,
     client_id: &str,
-    secret: Option<&str>,
+    auth: &ClientAuth,
     code: &str,
     verifier: &str,
     redirect_uri: &str,
@@ -191,8 +257,8 @@ pub async fn exchange(
         ("code_verifier", verifier),
     ];
     let mut req = http.post(&d.token_endpoint);
-    match secret {
-        Some(s) => {
+    match auth {
+        ClientAuth::Secret(s) => {
             let methods = d
                 .token_endpoint_auth_methods_supported
                 .clone()
@@ -201,16 +267,20 @@ pub async fn exchange(
                 && !methods.iter().any(|m| m == "client_secret_basic");
             if post_only {
                 form.push(("client_id", client_id));
-                form.push(("client_secret", s));
+                form.push(("client_secret", s.as_str()));
             } else {
                 // RFC 6749 2.3.1: form-encode both parts before Basic.
                 let user = form_body(&[("", client_id)]);
-                let pass = form_body(&[("", s)]);
+                let pass = form_body(&[("", s.as_str())]);
                 let (user, pass) = (&user[1..], &pass[1..]);
                 req = req.basic_auth(user, Some(pass));
             }
         }
-        None => form.push(("client_id", client_id)),
+        ClientAuth::Public => form.push(("client_id", client_id)),
+        ClientAuth::Assertion(_) => {
+            form.push(("client_id", client_id));
+            auth.add_to_form(&mut form);
+        }
     }
     let resp = req
         .header("accept", "application/json")
@@ -238,7 +308,7 @@ pub async fn exchange(
 }
 
 /// `application/x-www-form-urlencoded` pairs.
-fn form_body(pairs: &[(&str, &str)]) -> String {
+pub(crate) fn form_body(pairs: &[(&str, &str)]) -> String {
     let mut u = reqwest::Url::parse("x:").expect("a URL");
     u.query_pairs_mut().extend_pairs(pairs);
     u.query().unwrap_or_default().to_string()

@@ -678,12 +678,14 @@ function PeopleSection() {
   const owner = me.person.owner;
   const people = usePeople();
   const invite = useAct(() => call(api.POST('/invites')));
+  // With Entra sign-in the groups say who gets in: no invites.
+  const entra = useOidc().data?.fixed;
   const link = invite.data ? new URL(invite.data.link, window.location.origin).toString() : '';
   return (
     <Section
       title="People"
       action={
-        owner ? (
+        owner && !entra ? (
           <button className="f-btn" disabled={invite.blocked} onClick={() => invite.mutate(undefined)}>
             <Plus />
             Invite
@@ -734,6 +736,7 @@ function SignInSection() {
   const del = useAct(() => call(api.DELETE('/oidc')));
   const info = oidc.data;
   if (!owner && !info?.configured) return null;
+  if (info?.fixed) return <EntraSection />;
   return (
     <Section
       title="How people sign in"
@@ -789,6 +792,26 @@ function SignInSection() {
         )
       )}
       <ErrorLine error={del.error} />
+    </Section>
+  );
+}
+
+/** Sign-in with Microsoft Entra ID, set by the deployment: read-only. */
+function EntraSection() {
+  const info = useOidc().data;
+  if (!info) return null;
+  const how = info.credential === 'key_vault_secret' ? 'a client secret in Key Vault' : 'a federated credential for the node\'s managed identity (no secret)';
+  return (
+    <Section title="How people sign in">
+      <div className="list-row" style={{ margin: 0, width: '100%' }}>
+        <span className="t">{info.name}</span>
+        <span className="d">{info.issuer}</span>
+      </div>
+      <p className="muted" style={{ fontSize: 13 }}>
+        Set by the deployment, so it cannot change here. Members of the deployment&apos;s Entra admin group are owners, members of its users group are
+        members; they join at their first sign-in, and the groups are checked again at each sign-in. Claim codes and invites are off. The app
+        registration {info.client_id} signs in with {how}.
+      </p>
     </Section>
   );
 }

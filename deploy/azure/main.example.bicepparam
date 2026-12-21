@@ -27,3 +27,11 @@ param deploySandboxGroup = false
 // the sandbox image workflow prints: ghcr.io/OWNER/ether-sandbox@sha256:<digest>
 param sandboxImage = ''
 param sandboxSlots = 4
+// Enterprise sign-in with Microsoft Entra ID: empty here (the first person
+// claims Ether with a code). deploy/azure/entra-setup.sh prints these values;
+// then the deployment's Entra groups own Ether and claim codes are off.
+param entraClientId = ''
+param entraTenantId = ''
+param entraAdminGroupId = ''
+param entraUsersGroupId = ''
+param entraCredential = 'managed_identity'

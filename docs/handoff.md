@@ -109,6 +109,7 @@ Copy `main.example.bicepparam` and set:
 | `vaultAdminPrincipalId` | The object ID of the person or group that sets the node secrets |
 | `tags` | Tags for every resource, for cost and cleanup |
 | `baseUrl` | The URL people use, if a proxy or a custom domain is in front |
+| `entraClientId`, `entraTenantId`, `entraAdminGroupId`, `entraUsersGroupId`, `entraCredential` | Sign-in with Microsoft Entra ID (step 3.7). [entra-setup.sh](../deploy/azure/entra-setup.sh) prints them |
 
 Runs on the group need all four: an internal environment, the listener, the group and the sandbox image. Without one of them the template sets `ETHER_SLOTS=0` and the node runs no agents.
 
@@ -119,7 +120,7 @@ az deployment group create -g <resource-group> \
   -f deploy/azure/main.bicep -p <your .bicepparam>
 ```
 
-Outputs: `appUrl`, `appName`, `nodeIdentityClientId`, `keyVaultName`, `keyVaultUrl`, `storageAccountName`, `storeLocation`, `sandboxGroupEndpoint`, `sandboxListenerUrl`.
+Outputs: `appUrl`, `appName`, `nodeIdentityClientId`, `nodeIdentityPrincipalId`, `entraRedirectUri`, `tenantId`, `entraSignIn`, `keyVaultName`, `keyVaultUrl`, `storageAccountName`, `storeLocation`, `sandboxGroupEndpoint`, `sandboxListenerUrl`.
 
 The first start fails with "key vault: no secret ether-node-key". That is expected. The platform restarts the container.
 
@@ -145,9 +146,30 @@ With `internalEnvironment=true` the environment has no public address. The web a
 
 Never make port 4748 public. It serves `/runner`, `/gw` and `/git`.
 
-### 3.7 Claim
+### 3.7 Sign-in with Microsoft Entra ID
 
-The node prints no claim link in a container. Get the owner code from the node:
+An enterprise deployment has no claim. Two Entra groups, set at deploy time, say who gets in: members of the admin group are owners, members of the users group are members, made at their first sign-in. Nobody needs a code or an invite. Details: [deploy-azure.md, "Sign-in with Microsoft Entra ID"](deploy-azure.md#sign-in-with-microsoft-entra-id).
+
+1. Take `entraRedirectUri` and `nodeIdentityPrincipalId` from the outputs of step 3.4.
+2. Make the Entra objects (the template makes none), signed in to the tenant as someone who may make app registrations and groups:
+
+   ```
+   deploy/azure/entra-setup.sh --app-name <name> --redirect-uri <entraRedirectUri> \
+     --admin-group <owners group name> --users-group <members group name> \
+     --identity-principal-id <nodeIdentityPrincipalId> --grant-graph
+   ```
+
+   It makes the two security groups (or finds them), the app registration with its Web redirect URI and the groups claim, and a federated credential that trusts the node's managed identity, so no client secret exists. `--grant-graph` adds the Graph application permissions `GroupMember.Read.All` and `User.ReadBasic.All` with admin consent; without them, a person in more than 200 groups cannot sign in and each session ends after a day.
+3. Set the five `entra*` parameters it prints (step 3.3) and deploy again (step 3.4).
+4. Add the owners to the admin group and the members to the users group. Open the app URL from inside the VNet and choose "Sign in with Microsoft Entra ID".
+
+Leaving a group takes effect at the next sign-in or session renewal (at the latest a day of use later). `ether node claim` and invites are refused while Entra is set.
+
+This step is not verified on Azure: it is proven in CI against a fake Entra (`crates/ether/tests/oidc.rs`).
+
+#### A personal deployment: claim
+
+Without the `entra*` parameters the first person claims Ether. The node prints no claim link in a container. Get the owner code from the node:
 
 ```
 az containerapp exec -g <resource-group> -n <prefix>-server --command "ether node claim"
@@ -203,6 +225,8 @@ Status:
 | Dispatch: capacity, claim rule, queued reason, idle park | verified in CI | PR #82, `dispatch.rs` and `runner.rs` unit tests |
 | Sandbox interface, orphan sweep | verified in CI | PR #79, `the_fake_group_conforms`, `the_host_group_conforms` |
 | Claim with `az containerapp exec ... ether node claim` | built, not verified | [deploy-azure.md, section 5](deploy-azure.md#5-claim-ether) |
+| Sign-in with Microsoft Entra ID: groups to owner and member, no claim, federated credential, Graph for overage and renewal | verified in CI (fake Entra); not verified on Azure | `crates/ether/tests/oidc.rs` (`entra_*`) |
+| `entra-setup.sh` | built, not verified | checked with `bash -n` only |
 | Preflight script | built, not verified | PR #76 (checked with `bash -n` only) |
 | Failover after a node kill (store and leases) | verified live on Azure Blob with two Linux nodes, not on Container Apps | [install.md](install.md) (10.8 to 14.4 s), [architecture-drift.md](architecture-drift.md) "Failover time" |
 | A run survives a node kill (resume on a new epoch, one PR) | built, not verified | PR #86 gaps; [v1-progress.md](v1-progress.md) row 3e |
