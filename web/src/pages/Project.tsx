@@ -13,9 +13,10 @@ import {
   useWork,
 } from '../api/hooks';
 import { ago, initials, useIsPhone } from '../lib/format';
+import { threadStateText, workGroups, workLine } from '../lib/work';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
-import { Dot, Empty, ErrorLine, Field, Seg } from '../ui/bits';
+import { Dot, Empty, ErrorLine, Field, Seg, useEscape } from '../ui/bits';
 import { StartComposer } from '../ui/Composer';
 import { ProjectForm } from '../ui/forms';
 import { Close, External, Plus } from '../ui/icons';
@@ -158,12 +159,7 @@ function WorkBoard({ p }: { p: Project }) {
           {t?.state === 'failed' && <Dot tone="danger" />}
         </span>
         <span className="tt">{i.title}</span>
-        {(t || i.pr) && (
-          <span className="mt">
-            {t ? t.worker : ''}
-            {i.pr ? ` · PR #${i.pr.number}` : ''}
-          </span>
-        )}
+        {(t || i.pr) && <span className="mt">{workLine(i, t) || t?.worker}</span>}
       </button>
     );
   };
@@ -205,24 +201,36 @@ function WorkBoard({ p }: { p: Project }) {
             </div>
           ) : (
             <div style={{ padding: '4px 0' }}>
-              {cols.map((c) => {
-                const here = items.filter((i) => i.state === c.state);
-                if (here.length === 0) return null;
+              {workGroups(items, (i) => threadOf(i, threads.data)).map((g) => {
+                if (g.items.length === 0) return null;
                 return (
-                  <div key={c.state}>
-                    <p className="f-h" style={{ padding: '14px 24px 4px' }}>
-                      {c.label}
+                  <div key={g.key}>
+                    <p className="f-h" style={{ padding: '14px 24px 4px', display: 'flex', gap: 8 }}>
+                      {g.label}
+                      <span style={{ fontWeight: 500 }}>{g.items.length}</span>
                     </p>
-                    {here.map((i) => (
-                      <button key={i.id} className="list-row" onClick={() => setSearch({ item: i.id })}>
-                        <span className="id">{i.key}</span>
-                        <span className="t" style={{ maxWidth: '50%' }}>
-                          {i.title}
-                        </span>
-                        <span className="d">{threadOf(i, threads.data)?.worker ?? ''}</span>
-                        <span className="w">{ago(i.updated)}</span>
-                      </button>
-                    ))}
+                    {g.items.map((i) => {
+                      const t = threadOf(i, threads.data);
+                      return (
+                        <button
+                          key={i.id}
+                          className={'list-row' + (sel?.id === i.id ? ' on' : '')}
+                          onClick={() => setSearch({ item: i.id })}
+                        >
+                          {g.key === 'needs' && (
+                            <span style={{ position: 'absolute', left: 4, display: 'flex' }}>
+                              <Dot tone={t?.state === 'needs_you' ? 'warn' : 'danger'} />
+                            </span>
+                          )}
+                          <span className="id">{i.key}</span>
+                          <span className="t" style={{ maxWidth: '50%' }}>
+                            {i.title}
+                          </span>
+                          <span className="d">{workLine(i, t)}</span>
+                          <span className="w">{ago(i.updated)}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 );
               })}
@@ -283,6 +291,7 @@ function NewItem({ p, close }: { p: Project; close: () => void }) {
 
 function Peek({ i, t, close }: { i: WorkItem; t: Thread | undefined; close: () => void }) {
   const navigate = useNavigate();
+  useEscape(true, close);
   const start = useAct(() => call(api.POST('/work/{id}/start', { params: { path: { id: i.id } } })));
   const patch = useAct((state: ItemState) => call(api.PATCH('/work/{id}', { params: { path: { id: i.id } }, body: { state } })));
   return (
@@ -318,7 +327,7 @@ function Peek({ i, t, close }: { i: WorkItem; t: Thread | undefined; close: () =
               <span>Thread</span>
               <span>
                 <Link to="/threads/$space/$id" params={{ space: t.space, id: t.id }}>
-                  {t.worker} · {t.state}
+                  {t.worker} · {threadStateText(t.state)}
                 </Link>
               </span>
             </>

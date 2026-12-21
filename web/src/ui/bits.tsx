@@ -214,3 +214,15 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
     </div>
   );
 }
+
+/** Calls `fn` on Escape while `on`: closes a side pane or a peek. */
+export function useEscape(on: boolean, fn: () => void) {
+  useEffect(() => {
+    if (!on) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) fn();
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [on, fn]);
+}

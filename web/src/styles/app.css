@@ -961,7 +961,8 @@ body {
   right: 16px;
   border-top: 1px solid var(--border);
 }
-.o .list-row:hover {
+.o .list-row:hover,
+.o .list-row.on {
   background: var(--accent);
 }
 .o .list-row .id {

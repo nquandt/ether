@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useCallback, useMemo, useState, type CSSProperties } from 'react';
 import { Link, useParams } from '@tanstack/react-router';
 import type { InboxItem, Message, PrRef, Run, Step, ThreadView } from '../api/client';
 import { api, call } from '../api/client';
@@ -7,7 +7,7 @@ import { ago, clock, money, plural, since, useIsPhone } from '../lib/format';
 import { outbox, useQueued, type QueuedView } from '../lib/outbox';
 import { useReach } from '../lib/reach';
 import { spaceName, useCtx } from '../shell/me';
-import { Dot, ErrorLine, PlanList, Seg } from '../ui/bits';
+import { Dot, ErrorLine, PlanList, Seg, useEscape } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
 import { Markdown } from '../ui/Markdown';
 import { answeredQuestions } from '../lib/answers';
@@ -24,6 +24,8 @@ export function ThreadPage() {
   const q = useThread(space, id);
   const [detail, setDetail] = useState<'compact' | 'detailed'>('compact');
   const [pane, setPane] = useState<Pane>(null);
+  const closePane = useCallback(() => setPane(null), []);
+  useEscape(pane != null, closePane);
 
   if (!q.data) {
     return (
