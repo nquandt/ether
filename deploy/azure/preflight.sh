@@ -56,7 +56,7 @@ for t in managedEnvironments containerApps; do
   fi
 done
 
-echo "== The sandbox group resource type (optional; the driver exists, no run uses it yet)"
+echo "== The sandbox group resource type (optional: runs on the group need it)"
 # The template uses Microsoft.App/sandboxGroups@2026-07-01.
 for t in sandboxGroups sandboxGroups/vnetConnections; do
   vers=$(az provider show -n Microsoft.App \

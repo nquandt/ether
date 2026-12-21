@@ -68,24 +68,24 @@ Then the checks that need a deployment (the [remote runner design](https://githu
 - [x] The node's managed identity reads its key from Key Vault (the node's log says `container: node key from Key Vault`). [verified]
 - [x] The node reads and writes the blob container with its managed identity (its spaces open and it leads them). [verified]
 - [ ] The app reaches the Git host and the model providers outbound from the VNet (no route or firewall in the way).
-- [ ] Only with the sandbox listener: in an internal environment, a sandbox in the sandbox subnet reaches the listener's port at the environment's internal load balancer. [verified 2026-12-21] (Below: why an external environment cannot do it.) In an internal environment the web app, and so the claim page, is reachable only from the VNet: claim the node from a machine in the VNet or through a tunnel.
+- [x] Only with the sandbox listener: in an internal environment, a sandbox in the sandbox subnet reaches the listener's port at the environment's internal load balancer. [verified 2026-12-21] (Below: why an external environment cannot do it.) In an internal environment the web app, and so the claim page, is reachable only from the VNet: claim the node from a machine in the VNet or through a tunnel.
 
-For the sandbox group, later (with the driver):
+For the sandbox group (the driver and runs on the group are built; see [Runs on the sandbox group](#runs-on-the-sandbox-group)):
 
 - [x] The subscription can make a sandbox group in the region (Central US). [verified] Pricing for the expected sandbox hours and size is still open.
 - [x] A role assignment of "Container Apps SandboxGroup Data Owner" (`c24cf47c-5077-412d-a19c-45202126392c`), scoped to the group, for the node's identity. [verified] The other built-in role is "Container Apps SandboxGroup Contributor" (`11b23f7a-6229-4518-88db-0576f10dd2a0`), for the control plane. The GA API version is `2026-07-01`. [verified]
 - [x] The sandbox group connects to a subnet of the VNet (`vnetConnections`, which needs a `location`). [verified]
-- [ ] The group pulls the public sandbox image by digest; the disk image is made from it in CI or at deploy.
-- [ ] Deny-mode egress: only HTTP on port 80 to one host or IP, or also TLS, other ports or a CIDR rule?
-- [ ] A Transform egress rule adds a header on a WebSocket upgrade to a private VNet address.
-- [ ] The idle timer: which calls reset it, the auto-suspend range, the maximum sandbox lifetime.
+- [x] The group pulls the public sandbox image by digest: the node makes the group's disk image from it at start (not in CI). [verified]
+- [x] Deny-mode egress: HTTP rules match the host only and go through the proxy on ports 80 and 443 only; a TCP transport rule to `<address>/32` and one port reaches the node's listener, and everything else is dropped. [verified]
+- [x] A Transform egress rule on a WebSocket upgrade to a private VNet address: not needed. The listener's port is not 80 or 443, so the route is a TCP rule that the proxy cannot add a header to; the runner token goes in the sandbox's environment instead (a Transform on that upgrade was never tried).
+- [x] The idle timer: an exec resets it, outbound traffic does not, so the node calls `keepalive` (an exec) every third of the auto-suspend interval while a run uses its sandbox, and sets the interval on each create (`aca.auto_suspend_secs`, 300 s by default). [verified for the timer; the keepalive in a run is tested on the fake group] The auto-suspend range and the maximum sandbox lifetime are still open.
 - [ ] Identity lifecycle `none` blocks the identity endpoint inside a sandbox.
 - [ ] From a sandbox: the deployment's Blob storage and any other private address in the VNet do not answer, only the sandbox listener.
 - [ ] Cold start to the runner's `hello` under 15 s, and 20 creates in parallel (with 429 handling).
 
 ## 1. The image
 
-Each release tag `v<version>` builds the server image and pushes it to GitHub Container Registry as a public package: `ghcr.io/<owner>/ether-server:<version>`. GitHub Actions builds it; never a cloud build task. A pull request from a branch of this repository also pushes `ghcr.io/<owner>/ether-server:test-<short sha>`, for a test deployment before the merge (a pull request from a fork only builds). Pin it in the template by tag, or better by digest (`ghcr.io/<owner>/ether-server@sha256:<digest>`).
+Each release tag `v<version>` builds the server image and pushes it to GitHub Container Registry as a public package: `ghcr.io/<owner>/ether-server:<version>` (the first release with it is the one after 0.1.5). The same tag pushes the run image as `ghcr.io/<owner>/ether-sandbox:<version>` (see [Runs on the sandbox group](#runs-on-the-sandbox-group)). GitHub Actions builds it; never a cloud build task. A pull request from a branch of this repository also pushes `ghcr.io/<owner>/ether-server:test-<short sha>`, for a test deployment before the merge (a pull request from a fork only builds). Pin it in the template by tag, or better by digest (`ghcr.io/<owner>/ether-server@sha256:<digest>`).
 
 The image:
 
@@ -261,7 +261,7 @@ Keep `minReplicas` and `maxReplicas` at 1, and never use multiple revision mode:
 
 Set `internalEnvironment=true`, `sandboxListener=true`, `deploySandboxGroup=true` and `sandboxImage`. Then:
 
-1. **The run image.** [.github/workflows/sandbox-image.yml](../.github/workflows/sandbox-image.yml) builds the sandbox image (Pi, Node, Git, `ether-runner`) in GitHub Actions and pushes it to GHCR as `pi-<version>` and `pi-<version>-<commit>`; the job summary names it by digest. The package must be public: the group pulls it with no credential. Put `ghcr.io/<owner>/ether-sandbox@sha256:<digest>` in `sandboxImage`.
+1. **The run image.** [.github/workflows/sandbox-image.yml](../.github/workflows/sandbox-image.yml) builds the sandbox image (Pi, Node, Git, `ether-runner`) in GitHub Actions and pushes it to GHCR as `pi-<version>` and `pi-<version>-<commit>` (on main), and also as `<version>` on a release tag `v<version>`; the job summary names it by digest. The package must be public: the group pulls it with no credential. Put `ghcr.io/<owner>/ether-sandbox@sha256:<digest>` in `sandboxImage`.
 2. **The group's disk image.** A sandbox cannot start from an OCI image, only from a disk image of the group (or a public one, or a snapshot). At its start (the probe) the node looks for the group's disk image named for the run image (`ether-sandbox-<first 12 digits of the digest>`), and makes it from the registry when there is none (`POST /diskimages`, then it waits until it is `Ready`, at most 15 minutes). The service deletes a disk image after 30 days by default; the node makes it again at the next start or create. [verified: a disk image from the GHCR digest was `Ready` at once; a sandbox from it ran in about 7 s; the node made it with its managed identity at start, and the start's sandbox check took 15 s]. To make it by hand instead, and set `sandboxImage` to `disk:<id>`:
 
    ```sh

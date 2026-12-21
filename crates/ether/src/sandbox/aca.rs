@@ -101,8 +101,9 @@ pub struct AcaConfig {
     /// The group identities that a sandbox gets with lifecycle `None`.
     #[serde(default = "default_blocked_identities")]
     pub blocked_identities: Vec<String>,
-    /// Suspend a sandbox after this many seconds with no exec or file call
-    /// (the service's default is 300 s). None: the service's default.
+    /// Suspend a sandbox after this many seconds with no exec or file call.
+    /// None: 300 s, the service's default, sent explicitly. A run calls
+    /// `keepalive` every third of it while it uses the sandbox.
     #[serde(default)]
     pub auto_suspend_secs: Option<u64>,
     /// The sandbox image of runs: an OCI image with `ether-runner` and Node
@@ -252,6 +253,25 @@ impl Default for AcaOpts {
             image_wait: Duration::from_secs(900),
             poll: Duration::from_secs(2),
         }
+    }
+}
+
+/// The service's default auto-suspend interval, which the group sends when
+/// the setting has none.
+pub const DEFAULT_AUTO_SUSPEND_SECS: u64 = 300;
+
+impl AcaOpts {
+    /// The auto-suspend interval that a sandbox of the group gets.
+    pub fn idle_secs(&self) -> u64 {
+        self.auto_suspend_secs
+            .filter(|s| *s > 0)
+            .unwrap_or(DEFAULT_AUTO_SUSPEND_SECS)
+    }
+
+    /// The keepalive period of a run: a third of the auto-suspend
+    /// interval, so two calls can be late before the sandbox suspends.
+    pub fn keepalive_every(&self) -> Duration {
+        Duration::from_secs((self.idle_secs() / 3).max(1))
     }
 }
 
@@ -525,16 +545,16 @@ impl AcaGroup {
             .iter()
             .map(|i| IdentitySetting::blocked(i.clone()))
             .collect();
-        if let Some(secs) = self.opts.auto_suspend_secs {
-            req.lifecycle = Some(m::LifecyclePolicy {
-                auto_suspend_policy: Some(m::AutoSuspendPolicy {
-                    enabled: true,
-                    interval: Some(secs),
-                    mode: Some(m::SuspendMode::Memory),
-                }),
-                auto_delete_policy: None,
-            });
-        }
+        // Always explicit, so the keepalive period of a run is known
+        // ([`SandboxGroup::keepalive_every`]), not the service's default.
+        req.lifecycle = Some(m::LifecyclePolicy {
+            auto_suspend_policy: Some(m::AutoSuspendPolicy {
+                enabled: true,
+                interval: Some(self.opts.idle_secs()),
+                mode: Some(m::SuspendMode::Memory),
+            }),
+            auto_delete_policy: None,
+        });
         Ok(req)
     }
 
@@ -777,6 +797,10 @@ impl SandboxGroup for AcaGroup {
             }
             group_error(e)
         })
+    }
+
+    fn keepalive_every(&self, _kind: SandboxKind) -> Option<Duration> {
+        Some(self.opts.keepalive_every())
     }
 
     async fn set_egress(&self, sb: &SandboxRef, p: &EgressPolicy) -> Result<(), GroupError> {

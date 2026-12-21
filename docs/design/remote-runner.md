@@ -624,7 +624,7 @@ The local group's backends and the ACA group, behind the same interface:
 | How the node drives it | CLI | CLI or SDK; there is no HTTP server any more [docs] | Process | Data-plane API with managed identity |
 | Platforms | Linux, macOS, Windows | Linux with KVM, macOS on Apple silicon, Windows (preview) [docs] | All | Azure |
 
-**Keepalive on ACA.** The runner's WebSocket does not keep a sandbox awake. While a turn runs, the node runs a no-op exec in the sandbox about every 4 min (`keepalive`). A parked sandbox gets none and suspends or is destroyed. Keepalive calls count against the platform's management API limit (3,000 calls a minute [docs]): at one call per 4 min, that allows far more sandboxes than a deployment runs.
+**Keepalive on ACA.** The runner's WebSocket does not keep a sandbox awake. While a run uses its sandbox (from the create until park or stop), the node runs a no-op exec in it every third of the auto-suspend interval (`keepalive`; 100 s at the default 300 s, which the node sets on each create). A parked sandbox gets none and suspends or is destroyed. Keepalive calls count against the platform's management API limit (3,000 calls a minute [docs]): at one call per 100 s, that allows far more sandboxes than a deployment runs.
 
 **Limits (starting values, settable):**
 

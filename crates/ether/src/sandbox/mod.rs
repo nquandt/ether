@@ -300,6 +300,12 @@ pub trait SandboxGroup: Send + Sync {
     async fn keepalive(&self, _sb: &SandboxRef) -> Result<(), GroupError> {
         Ok(())
     }
+    /// How often a run calls `keepalive` on a sandbox of `kind` while it
+    /// uses it: well under the group's idle suspend. None: the group does
+    /// not suspend an idle sandbox (every local group).
+    fn keepalive_every(&self, _kind: SandboxKind) -> Option<Duration> {
+        None
+    }
     async fn set_egress(&self, _sb: &SandboxRef, _p: &EgressPolicy) -> Result<(), GroupError> {
         Err(GroupError::Unsupported("set_egress"))
     }
@@ -427,6 +433,10 @@ impl SandboxGroup for LocalGroup {
 
     async fn keepalive(&self, sb: &SandboxRef) -> Result<(), GroupError> {
         self.backend(sb.kind)?.keepalive(sb).await
+    }
+
+    fn keepalive_every(&self, kind: SandboxKind) -> Option<Duration> {
+        self.backend(kind).ok()?.keepalive_every(kind)
     }
 
     async fn set_egress(&self, sb: &SandboxRef, p: &EgressPolicy) -> Result<(), GroupError> {

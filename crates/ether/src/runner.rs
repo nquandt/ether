@@ -478,6 +478,46 @@ pub async fn retry(app: &App, space: &str, run: &str) -> Res<()> {
         .await
 }
 
+/// The first turn of a run that moved to another node, with nothing new to
+/// say. A turn is never empty (see [`prompt_text`]).
+pub const CONTINUE_MOVED: &str = "Ether moved this run to another node after a stop. Your files are as you left them. Continue the task from where you stopped.";
+/// The first turn of a retry, or of a later run, that goes on from the
+/// saved session with nothing new to say.
+pub const CONTINUE_RETRY: &str = "Ether started this run again from where it stopped. Your files are as you left them. Continue the task from where you stopped; if it is done, say so and end with the summary.";
+
+/// The text of the first turn of a run: the messages after `seen` (with a
+/// saved session, the person's only: the session has the agent's own), the
+/// note first. With nothing new: [`CONTINUE_MOVED`] for a run that moved, or
+/// [`CONTINUE_RETRY`] for one that goes on from its saved session. With no
+/// session and no messages, nothing (a thread has its first message).
+pub fn prompt_text(
+    msgs: &[Message],
+    seen: u64,
+    has_session: bool,
+    resumed: bool,
+    note: Option<String>,
+) -> String {
+    let mut new: Vec<String> = note.into_iter().collect();
+    new.extend(
+        msgs.iter()
+            .filter(|m| m.created > seen)
+            .filter(|m| !(has_session && m.author == AuthorKind::Agent))
+            .map(|m| match m.author {
+                AuthorKind::Agent if !has_session => format!("(Your earlier answer) {}", m.body),
+                _ => m.body.clone(),
+            }),
+    );
+    if new.is_empty() {
+        if resumed {
+            return CONTINUE_MOVED.into();
+        }
+        if has_session {
+            return CONTINUE_RETRY.into();
+        }
+    }
+    new.join("\n\n")
+}
+
 // ---- The runner on each node ----
 
 pub struct Runner {
@@ -2068,10 +2108,9 @@ impl Job {
         s
     }
 
-    /// The prompt: the person's messages that this run did not see yet.
     /// The prompt. With a saved Pi session: the messages that the session
     /// did not see yet. With no session (a first run, or a retry before the
-    /// first commit): the whole thread.
+    /// first commit): the whole thread. See [`prompt_text`].
     async fn prompt(&mut self, resumed: bool, has_session: bool) -> Result<String, String> {
         let msgs = self
             .app()
@@ -2079,29 +2118,14 @@ impl Job {
             .list::<Message>(&self.space, Some(&self.run.thread))
             .await
             .map_err(|e| e.to_string())?;
-        let last = msgs.last().map(|m| m.created).unwrap_or(0);
         let seen = if has_session {
             self.run.seen_message
         } else {
             0
         };
-        self.run.seen_message = last;
-        let mut new: Vec<String> = msgs
-            .iter()
-            .filter(|m| m.created > seen)
-            .filter(|m| !(has_session && m.author == AuthorKind::Agent))
-            .map(|m| match m.author {
-                AuthorKind::Agent if !has_session => format!("(Your earlier answer) {}", m.body),
-                _ => m.body.clone(),
-            })
-            .collect();
-        if let Some(n) = self.note.take() {
-            new.insert(0, n);
-        }
-        if resumed && new.is_empty() {
-            return Ok("Ether moved this run to another node after a stop. Your files are as you left them. Continue the task from where you stopped.".into());
-        }
-        Ok(new.join("\n\n"))
+        self.run.seen_message = msgs.last().map(|m| m.created).unwrap_or(0);
+        let note = self.note.take();
+        Ok(prompt_text(&msgs, seen, has_session, resumed, note))
     }
 
     async fn drive(
@@ -3099,6 +3123,56 @@ mod tests {
         assert_eq!(
             slug("Retry failed payouts, please!"),
             "retry-failed-payouts-please"
+        );
+    }
+
+    fn msg(author: AuthorKind, body: &str, created: u64) -> Message {
+        Message {
+            id: format!("m{created}"),
+            thread: "th-1".into(),
+            author,
+            author_id: "p-1".into(),
+            author_name: "P".into(),
+            body: body.into(),
+            from: None,
+            client_id: None,
+            created,
+        }
+    }
+
+    /// A retry or a move that goes on from the saved session with nothing
+    /// new still sends a turn: a continue instruction, never "".
+    #[test]
+    fn a_resume_with_nothing_new_sends_a_continue_instruction() {
+        let msgs = vec![
+            msg(AuthorKind::Person, "Fix the build", 10),
+            msg(AuthorKind::Agent, "Working on it", 20),
+        ];
+        // A retry (queued again) from the saved session: all seen.
+        assert_eq!(prompt_text(&msgs, 20, true, false, None), CONTINUE_RETRY);
+        // The session saw the person's message; the agent's own is in it.
+        assert_eq!(prompt_text(&msgs, 10, true, false, None), CONTINUE_RETRY);
+        // A run that moved to another node.
+        assert_eq!(prompt_text(&msgs, 20, true, true, None), CONTINUE_MOVED);
+        assert_eq!(prompt_text(&msgs, 20, false, true, None), CONTINUE_MOVED);
+        // A new message, or a note, is the turn.
+        let mut more = msgs.clone();
+        more.push(msg(AuthorKind::Person, "Also the docs", 30));
+        assert_eq!(prompt_text(&more, 20, true, false, None), "Also the docs");
+        assert_eq!(
+            prompt_text(
+                &msgs,
+                20,
+                true,
+                true,
+                Some("The answer to your question: yes".into())
+            ),
+            "The answer to your question: yes"
+        );
+        // No session: the whole thread.
+        assert_eq!(
+            prompt_text(&msgs, 0, false, false, None),
+            "Fix the build\n\n(Your earlier answer) Working on it"
         );
     }
 }
