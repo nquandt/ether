@@ -13,6 +13,10 @@
 //                        (a gateway that adopts the sandbox sends a newer one)
 //   ETHER_RUNNER_STATE   a folder for the spool and Pi's agent folder
 //   ETHER_RUNNER_PI      the Pi command as a JSON array (default ["pi"])
+//   ETHER_RUNNER_MISE    the mise command as a JSON array (default: the one of
+//                        the sandbox image, if it is there; [] turns the
+//                        install of the project's tools off, see tools.ts)
+//   ETHER_RUNNER_SETUP_MS  the time limit of the project's setup (ms)
 //   ETHER_RUNNER_SPOOL_MAX, ETHER_RUNNER_BACKOFF_MS, ETHER_RUNNER_BREAK_MS,
 //   ETHER_RUNNER_PING_MS  limits (bytes, ms)
 //   ETHER_IMAGE_DIGEST   the sandbox image digest, for hello
@@ -28,7 +32,7 @@
 // by default the runner keeps trying while its sandbox lives).
 
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -43,7 +47,10 @@ import type { Down, Stage } from "./protocol.ts";
 import { SESSION_FORMAT, SESSION_FORMATS } from "./session.ts";
 import { DEFAULT_CAP, Spool } from "./spool.ts";
 import { egressEnv, installSystemCa } from "./egress.ts";
+import { DEFAULT_SETUP_MS, Setup } from "./setup.ts";
+import { IMAGE_MISE, INSTALL_HINT, installTools, miseEnv } from "./tools.ts";
 import { change, checkpoint, prepare, ship } from "./workspace.ts";
+import type { Step } from "./setup.ts";
 import type { Points } from "./workspace.ts";
 
 const PKG = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
@@ -60,6 +67,9 @@ export interface Settings {
   epoch: number;
   state: string;
   pi: string[];
+  /** The mise command; empty: no install of the project's tools. */
+  mise: string[];
+  setupMs: number;
   image: string | null;
   spoolMax: number;
   backoffMs: number;
@@ -87,6 +97,8 @@ export function settingsFromEnv(env: NodeJS.ProcessEnv = process.env): Settings 
     // A relative folder is from the runner's working folder.
     state: resolve(env.ETHER_RUNNER_STATE ?? join(tmpdir(), "ether-runner")),
     pi: env.ETHER_RUNNER_PI ? (JSON.parse(env.ETHER_RUNNER_PI) as string[]) : ["pi"],
+    mise: env.ETHER_RUNNER_MISE ? (JSON.parse(env.ETHER_RUNNER_MISE) as string[]) : existsSync(IMAGE_MISE) ? [IMAGE_MISE] : [],
+    setupMs: num("ETHER_RUNNER_SETUP_MS", DEFAULT_SETUP_MS),
     image: env.ETHER_IMAGE_DIGEST ?? null,
     spoolMax: num("ETHER_RUNNER_SPOOL_MAX", DEFAULT_CAP),
     backoffMs: num("ETHER_RUNNER_BACKOFF_MS", 1000),
@@ -136,6 +148,9 @@ export async function run(s: Settings): Promise<number> {
   const turns = new Set<string>();
   let parked = false;
   let ended = false;
+  // A stop, a park or a cancel ends the project's setup at once; it does not
+  // wait behind it in the queue.
+  const stopSetup = new AbortController();
   let finish: (code: number) => void = () => {};
   const finished = new Promise<number>((r) => (finish = r));
 
@@ -166,6 +181,24 @@ export async function run(s: Settings): Promise<number> {
     return conn.sendCkpt(JSON.stringify(checkpoint(HARNESS, SESSION_FORMAT, reason, session, points, c)));
   };
 
+  /** Sets the project up in the sandbox: what the agent must know of it, or "". */
+  const setUp = async (work: string): Promise<string> => {
+    if (!s.mise.length) return "";
+    Object.assign(process.env, miseEnv(process.env, work));
+    const onStep = (step: Step): void => void conn.sendDurable({ type: "setup", ...step });
+    const notes: (string | null)[] = [];
+    try {
+      const setup = new Setup({ work, env: process.env, limitMs: s.setupMs, signal: stopSetup.signal, onStep });
+      notes.push(await installTools(setup, s.mise));
+    } catch (e) {
+      const why = (e as Error).message;
+      onStep({ state: "failed", title: "Could not set up the project", detail: why });
+      notes.push(`The runner could not set up the project: ${why}`);
+    }
+    notes.push(INSTALL_HINT);
+    return notes.filter(Boolean).map((n) => `\n\n${n}`).join("");
+  };
+
   const onPi = (e: PiEvent): void =>
     serial(async () => {
       if (e.ckpt) await sendCkpt(e.ckpt);
@@ -194,6 +227,7 @@ export async function run(s: Settings): Promise<number> {
           stage = st;
           forward.setTools(st.tools);
           points = await prepare(st.work, st, forward.url);
+          st.instructions += await setUp(st.work);
           pi = new Pi({
             argv: s.pi,
             agentDir,
@@ -222,9 +256,11 @@ export async function run(s: Settings): Promise<number> {
         serial(() => pi?.steer(d.text));
         return;
       case "cancel":
+        stopSetup.abort();
         serial(() => pi?.abort());
         return;
       case "park":
+        stopSetup.abort();
         serial(async () => {
           if (parked) return;
           const seq = await sendCkpt("park");
@@ -243,6 +279,7 @@ export async function run(s: Settings): Promise<number> {
         });
         return;
       case "stop":
+        stopSetup.abort();
         serial(() => end(0));
         return;
       case "tool_result":

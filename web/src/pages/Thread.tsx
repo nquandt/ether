@@ -233,11 +233,17 @@ function Conversation({
       {run && (
         <>
           {detail === 'compact' ? (
-            v.steps.length > 0 && (
-              <button className="f-fold q" style={{ background: 'none', cursor: 'pointer' }} onClick={() => setDetail('detailed')}>
-                {node ? `Set up on ${node}` : 'Run'} · {plural(v.steps.length, 'step')}
-              </button>
-            )
+            <>
+              {v.steps.length > 0 && (
+                <button className="f-fold q" style={{ background: 'none', cursor: 'pointer' }} onClick={() => setDetail('detailed')}>
+                  {node ? `Set up on ${node}` : 'Run'} · {plural(v.steps.length, 'step')}
+                </button>
+              )}
+              {/* A step that failed while the run went on, such as an install
+                  of the project's tools; a failed run has its own box. */}
+              {run.state !== 'failed' &&
+                v.steps.filter((s) => s.kind === 'error').map((s) => <FailedStep key={s.id} step={s} />)}
+            </>
           ) : (
             <StepList steps={v.steps} />
           )}
@@ -313,6 +319,20 @@ function SystemMessage({ body }: { body: string }) {
           <div className="md-msg">
             <Markdown text={rest} />
           </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function FailedStep({ step }: { step: Step }) {
+  return (
+    <div className="sys-msg">
+      <p>{step.title}</p>
+      {step.detail && (
+        <details className="sys-more">
+          <summary>Show the error</summary>
+          <pre>{step.detail}</pre>
         </details>
       )}
     </div>

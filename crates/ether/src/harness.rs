@@ -779,8 +779,16 @@ pub const RUNNER_FILES: &[(&str, &str)] = &[
         include_str!("../../../runner/src/session.ts"),
     ),
     (
+        "runner/src/setup.ts",
+        include_str!("../../../runner/src/setup.ts"),
+    ),
+    (
         "runner/src/spool.ts",
         include_str!("../../../runner/src/spool.ts"),
+    ),
+    (
+        "runner/src/tools.ts",
+        include_str!("../../../runner/src/tools.ts"),
     ),
     (
         "runner/src/workspace.ts",

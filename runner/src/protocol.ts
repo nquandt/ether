@@ -49,6 +49,14 @@ export interface ToolEndEv {
   result: string;
   is_error: boolean;
 }
+/** A step of the runner's own setup (the project's tools), for the thread. */
+export interface SetupEv {
+  type: "setup";
+  seq: number;
+  state: "running" | "done" | "failed";
+  title: string;
+  detail: string | null;
+}
 export interface SettledEv { type: "settled"; seq: number; aborted: boolean }
 export interface ErrorEv { type: "error"; seq: number; reason: string }
 export interface ParkedEv { type: "parked"; seq: number; ckpt: number | null }
@@ -83,6 +91,7 @@ export type Up =
   | MessageEv
   | ToolStartEv
   | ToolEndEv
+  | SetupEv
   | SettledEv
   | ErrorEv
   | ParkedEv
@@ -98,7 +107,7 @@ export type Up =
   | Unknown;
 
 /// The durable frames: kept in the spool until the node acks them.
-export type Durable = TextEv | MessageEv | ToolStartEv | ToolEndEv | SettledEv | ErrorEv | ParkedEv | ShippedEv | ToolCallEv;
+export type Durable = TextEv | MessageEv | ToolStartEv | ToolEndEv | SetupEv | SettledEv | ErrorEv | ParkedEv | ShippedEv | ToolCallEv;
 /// A durable frame before the spool gives it its sequence.
 export type DurableNoSeq = Durable extends infer D ? (D extends { seq: number } ? Omit<D, "seq"> : never) : never;
 
@@ -191,6 +200,7 @@ export const UP_TYPES = [
   "message",
   "tool_start",
   "tool_end",
+  "setup",
   "settled",
   "error",
   "parked",

@@ -169,6 +169,8 @@ fn bare_repo(tmp: &Path, bare: &Path) {
     std::fs::create_dir_all(&seed).unwrap();
     git(&seed, &["init", "-q"]);
     std::fs::write(seed.join("README.md"), "# App\n").unwrap();
+    // A tool that the runner's setup step installs (runner/test/fake-mise.ts).
+    std::fs::write(seed.join(".tool-versions"), "widget 1.2.3\n").unwrap();
     git(&seed, &["add", "-A"]);
     git(
         &seed,
@@ -815,6 +817,14 @@ async fn a_run_through_the_runner_pushes_through_the_git_route() {
         .iter()
         .map(|s| s["title"].as_str().unwrap().to_string())
         .collect();
+    // The project's tools: installed before the first message, a setup step.
+    assert!(titles[0].starts_with("Set up on "), "{titles:?}");
+    assert!(
+        titles[1].starts_with("Installed widget 1.2.3 ("),
+        "{titles:?}"
+    );
+    assert_eq!(v["steps"][1]["kind"], "setup");
+    assert_eq!(v["steps"][1]["detail"], "From .tool-versions");
     assert!(titles.contains(&format!("Pushed {branch}")), "{titles:?}");
     assert!(titles.contains(&"Opened PR #1".to_string()), "{titles:?}");
 

@@ -2465,6 +2465,7 @@ impl Job {
                         "response" if ev["success"] == false => {
                             return Err(format!("Pi refused {}: {}", ev["command"], ev["error"]));
                         }
+                        "runner_setup" => self.on_setup(&ev).await?,
                         "message_update" => {
                             if ev["assistantMessageEvent"]["type"] == "text_delta" {
                                 text_now.push_str(ev["assistantMessageEvent"]["delta"].as_str().unwrap_or_default());
@@ -2499,6 +2500,33 @@ impl Job {
                 }
             }
         }
+    }
+
+    /// A step of the runner's own setup (the project's tools): what it does
+    /// now, or a line in the thread's setup steps when it ended.
+    async fn on_setup(&mut self, ev: &Value) -> Result<(), String> {
+        // The text comes from the sandbox: not more than a step needs.
+        let cut = |k: &str, n: usize| {
+            ev[k]
+                .as_str()
+                .map(|s| s.chars().take(n).collect::<String>())
+        };
+        let title = cut("title", 200).unwrap_or_default();
+        if ev["state"] == "running" {
+            return self.commit(None, json!({"activity": title}), None).await;
+        }
+        // A failed setup does not end the run; the thread shows it as an error.
+        let kind = if ev["state"] == "failed" {
+            StepKind::Error
+        } else {
+            StepKind::Setup
+        };
+        self.commit(
+            Some((kind, title, cut("detail", 4000))),
+            json!({"activity": "Thinking"}),
+            None,
+        )
+        .await
     }
 
     /// Each second: a stop, an answer, a steer message, the kill switch.
