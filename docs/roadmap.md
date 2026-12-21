@@ -32,7 +32,7 @@ The personal setup must work smoothly before a team or work setup.
 
 ## What the import showed (2026-12-20)
 
-We read the shapes of real agent sessions of one project in another tool, to design the import ([design/import.md](design/import.md)). They show what a project produces besides PRs, and what Ether lacks to hold it. Today a space has threads, messages, work items, runs, questions and answers, and the recall index; it has no files, notes or memory, and agents have three hand-written tools.
+We read the shapes of real agent sessions of one project in another tool, to design the import ([import.md](import.md)). They show what a project produces besides PRs, and what Ether lacks to hold it. Today a space has threads, messages, work items, runs, questions and answers, and the recall index; it has no files, notes or memory, and agents have three hand-written tools.
 
 | Feature | When | Why, and the cost |
 | --- | --- | --- |
