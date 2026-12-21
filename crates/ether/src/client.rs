@@ -227,10 +227,7 @@ pub fn user_agent(host: &str) -> String {
 /// `CF_ACCESS_CLIENT_SECRET`, when both are set.
 pub fn access_from_env() -> Option<(String, String)> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    Some((
-        env("CF_ACCESS_CLIENT_ID")?,
-        env("CF_ACCESS_CLIENT_SECRET")?,
-    ))
+    Some((env("CF_ACCESS_CLIENT_ID")?, env("CF_ACCESS_CLIENT_SECRET")?))
 }
 
 // ---- Which way a client command goes ----
@@ -252,7 +249,12 @@ pub enum Target {
 /// 3. The current login.
 /// 4. The local socket of `data`, when this user can read its token.
 /// 5. Else [`ClientError::NotSignedIn`].
-pub fn choose(file: &ClientFile, url: Option<&str>, data: &Path, data_given: bool) -> Result<Target> {
+pub fn choose(
+    file: &ClientFile,
+    url: Option<&str>,
+    data: &Path,
+    data_given: bool,
+) -> Result<Target> {
     if let Some(u) = url {
         return file
             .get(Some(u))
@@ -578,11 +580,20 @@ mod tests {
         ));
         // A readable token: the local socket.
         fs::write(data.join("local.token"), "x").unwrap();
-        assert!(matches!(choose(&f, None, &data, false), Ok(Target::Local(_))));
+        assert!(matches!(
+            choose(&f, None, &data, false),
+            Ok(Target::Local(_))
+        ));
         // A login wins over the token, unless --data names the folder.
         f.put(login("http://a", "Ana"));
-        assert!(matches!(choose(&f, None, &data, false), Ok(Target::Http(_))));
-        assert!(matches!(choose(&f, None, &data, true), Ok(Target::Local(_))));
+        assert!(matches!(
+            choose(&f, None, &data, false),
+            Ok(Target::Http(_))
+        ));
+        assert!(matches!(
+            choose(&f, None, &data, true),
+            Ok(Target::Local(_))
+        ));
         // --url needs a login for that URL.
         assert!(matches!(
             choose(&f, Some("http://a"), &data, true),

@@ -18,8 +18,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
-use ether::install::{self as inst, Account, Env, Options, Scope};
 use ether::client::{self, Api, ClientError, ClientFile, Login, Target};
+use ether::install::{self as inst, Account, Env, Options, Scope};
 use ether::local::call;
 use ether::update::Supervisor;
 use ether::{
@@ -498,9 +498,7 @@ async fn run_cli(cli: Cli) -> Res {
         .url
         .or_else(|| std::env::var("ETHER_URL").ok())
         .filter(|u| !u.trim().is_empty());
-    let way = |file: &ClientFile| {
-        client::choose(file, url.as_deref(), &data, data_flag.is_some())
-    };
+    let way = |file: &ClientFile| client::choose(file, url.as_deref(), &data, data_flag.is_some());
     match cli.cmd {
         Cmd::Node { cmd } => run_node(cmd, data, data_flag).await,
         Cmd::Login { url: arg } => {
@@ -846,8 +844,14 @@ async fn login(url: &str) -> Res {
     println!("Approve it in a browser where you are signed in to Ether:");
     println!("  open {}", p.link(url));
     println!("  or answer the prompt \"A new device wants to sign in as you\".");
-    println!("Code: {} (check that the browser shows the same code)", p.start.code);
-    println!("The request expires in about {} min. Waiting... (Ctrl+C stops)", mins.max(1));
+    println!(
+        "Code: {} (check that the browser shows the same code)",
+        p.start.code
+    );
+    println!(
+        "The request expires in about {} min. Waiting... (Ctrl+C stops)",
+        mins.max(1)
+    );
     let login = tokio::select! {
         r = p.wait(&api) => r?,
         _ = tokio::signal::ctrl_c() => {
@@ -951,7 +955,10 @@ async fn status(way: Target) -> Res {
     let api = api_of(&login)?;
     let v = api.version().await?;
     let n = api.nodes().await?;
-    println!("Ether {} at {} (signed in as {})", v.version, login.url, login.person);
+    println!(
+        "Ether {} at {} (signed in as {})",
+        v.version, login.url, login.person
+    );
     println!("deployment {}", n.deployment_id);
     for node in &n.nodes {
         let mut line = format!("node {}", node.name);
@@ -1639,7 +1646,13 @@ mod tests {
         // Windows service (sc.exe binPath), Task Scheduler, systemd, launchd.
         let cases: [(&[&str], Option<&str>, bool); 4] = [
             (
-                &["ether", "--data", r"C:\ProgramData\ether", "run", "--service"],
+                &[
+                    "ether",
+                    "--data",
+                    r"C:\ProgramData\ether",
+                    "run",
+                    "--service",
+                ],
                 None,
                 true,
             ),
@@ -1649,7 +1662,14 @@ mod tests {
                 false,
             ),
             (
-                &["ether", "--data", "/var/lib/ether", "run", "--supervisor", "systemd"],
+                &[
+                    "ether",
+                    "--data",
+                    "/var/lib/ether",
+                    "run",
+                    "--supervisor",
+                    "systemd",
+                ],
                 Some("systemd"),
                 false,
             ),
@@ -1696,7 +1716,10 @@ mod tests {
         assert!(matches!(node(&["ether", "doctor"]), NodeCmd::Doctor { .. }));
         assert!(matches!(node(&["ether", "claim"]), NodeCmd::Claim));
         assert!(matches!(node(&["ether", "id"]), NodeCmd::Id));
-        assert!(matches!(node(&["ether", "join", "t"]), NodeCmd::Join { .. }));
+        assert!(matches!(
+            node(&["ether", "join", "t"]),
+            NodeCmd::Join { .. }
+        ));
         assert!(matches!(
             node(&["ether", "remove", "e"]),
             NodeCmd::Remove { .. }
@@ -1722,7 +1745,10 @@ mod tests {
             node(&["ether", "node", "run"]),
             NodeCmd::Run { .. }
         ));
-        assert!(matches!(node(&["ether", "node", "status"]), NodeCmd::Status));
+        assert!(matches!(
+            node(&["ether", "node", "status"]),
+            NodeCmd::Status
+        ));
     }
 
     #[test]
