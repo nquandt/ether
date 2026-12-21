@@ -15,7 +15,7 @@ Checked against main on 2026-12-21 (after PR #58).
 
 | Status | Rows |
 | --- | --- |
-| on track | 18 |
+| on track | 19 |
 | changed on purpose | 6 |
 | drift | 7 |
 | not built yet | 9 |
@@ -70,7 +70,8 @@ Checked against main on 2026-12-21 (after PR #58).
 | Updates | Signed releases, upstream or mirror, `auto`, `notify` or `pinned` ([updates.md](updates.md)) | As designed; one node at a time by the update lease; rollback after 3 failed starts ([update/](../crates/ether/src/update/mod.rs)) | `on track` |
 | Install scopes | User and system scope on all three OSes; the sandbox follows the scope ([decisions.md](decisions.md#install-scopes-2026-12-20)) | As designed ([install/](../crates/ether/src/install/mod.rs)) | `on track` |
 | Processes and rights | Two processes: a small supervisor that the service manager runs (verifies and installs versions, holds the listeners, switches with no downtime, rolls back, repairs service settings) and the app with fewer rights, which cannot write its program folder or change a service ([decisions.md](decisions.md#supervisor-and-app-2026-12-20)) | One process: the node swaps its own program, exits for its service manager, and counts its own failed starts; the service account may write the program folder ([update/swap.rs](../crates/ether/src/update/swap.rs), [service.rs](../crates/ether/src/service.rs), [install/windows.rs](../crates/ether/src/install/windows.rs)) | `changed on purpose` (decided 2026-12-20; slice 1f, not built) |
-| Web app areas vs boards | Threads, Inbox and Work; Agents and Nodes as quiet rows ([UI v1](../design/ui-v1-2026-12-19/README.md)) | Those areas plus Settings, Search and Archived ([router.tsx](../web/src/router.tsx)); plus the command palette (Ctrl/Cmd+K) and Quick chat (Ctrl/Cmd+J; moved from V2 to V1 on 2026-12-20, see [decisions.md](decisions.md)); not yet: Terminal and Preview tabs, Overview (see [v1-progress.md](v1-progress.md#not-in-v1-yet)). A board-by-board audit (`docs/board-audit.md`) is in PR #62 | `on track` |
+| Web app areas vs boards | Threads, Inbox and Work; Agents and Nodes as quiet rows ([UI v1](../design/ui-v1-2026-12-19/README.md)) | Those areas plus Settings, Search and Archived ([router.tsx](../web/src/router.tsx)); plus the command palette (Ctrl/Cmd+K) and Quick chat (Ctrl/Cmd+J; moved from V2 to V1 on 2026-12-20, see [decisions.md](decisions.md)); Overview and "Ask the project" on the project page; not yet: Terminal and Preview tabs (see [v1-progress.md](v1-progress.md#not-in-v1-yet)). [board-audit.md](board-audit.md) lists every board element as present, partial or missing, with a V1 or after-V1 split | `on track` |
+| Demo data | No design: a test or demo deployment needs data in every board state | `POST` and `DELETE /api/seed`, owner only, off unless the node starts with `--allow-seed` (not saved, not in the OpenAPI). Seeded objects have `seed-` IDs or a mark in the deployment space; the runner, the PR loop, schedules and triggers skip them, and removal deletes exactly them ([seed.rs](../crates/ether/src/seed.rs), [scripts/seed-demo.mjs](../scripts/seed-demo.mjs)) | `on track` |
 | Status in the docs | README, roadmap and progress say what is built | Fixed: README, [v1-progress.md](v1-progress.md) and [roadmap.md](roadmap.md) now say Done for the merged slices | `on track` |
 
 ## In flight (not on main)
