@@ -153,6 +153,13 @@ pub struct NodeConfig {
     /// the Azure CLI for development). Default: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aca: Option<crate::sandbox::aca::AcaConfig>,
+    /// Enterprise sign-in with Microsoft Entra ID (an Azure deployment):
+    /// the tenant, the app registration, its credential and the two groups
+    /// (owners, members). With it the provider is fixed and claim codes and
+    /// invites are off. Default: none (a personal install claims with a
+    /// code). See [`crate::entra_sign_in`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entra: Option<crate::entra_sign_in::EntraConfig>,
 }
 
 /// The limits of one run on the model gateway. A run over a limit gets an
@@ -389,6 +396,7 @@ impl NodeConfig {
             labels: Vec::new(),
             sandbox_idle_ms: default_sandbox_idle_ms(),
             aca: None,
+            entra: None,
         }
     }
 

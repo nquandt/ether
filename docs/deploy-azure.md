@@ -161,6 +161,8 @@ Without `ETHER_KEYVAULT_URL` the node makes its own key on the container's disk 
 
 ## 5. Claim Ether
 
+An enterprise deployment signs people in with Microsoft Entra ID and has no claim: see [Sign-in with Microsoft Entra ID](#sign-in-with-microsoft-entra-id). The claim below is for a deployment without it.
+
 The node prints no claim link in a container. Get the owner code from the node itself:
 
 ```
@@ -175,7 +177,51 @@ As on any node ([v1-progress.md](v1-progress.md#sign-in-on-a-new-device)):
 
 - **Approve from a signed-in device**: a new browser or the CLI (`ether login <app URL>`) shows a code; approve it from a device that is signed in.
 - **Enter a code**: `ether node claim` (through `az containerapp exec`) for the owner, or an invite from Settings, People.
-- **OIDC**: Settings, How people sign in, with any OpenID Connect provider (Microsoft Entra ID among them). Register `<app URL>/api/v1/oidc/callback` at the provider.
+- **OIDC**: Settings, How people sign in, with any OpenID Connect provider (Microsoft Entra ID among them). Register `<app URL>/api/v1/oidc/callback` at the provider. With [Sign-in with Microsoft Entra ID](#sign-in-with-microsoft-entra-id) the deployment sets the provider instead.
+
+### Sign-in with Microsoft Entra ID
+
+For an enterprise deployment (owner decision 2026-12-21, [decisions.md](decisions.md#enterprise-sign-in-with-microsoft-entra-id-2026-12-21)). Two Entra groups say who gets in; Ether has no claim code and no invites:
+
+- A member of the **admin group** is an Ether owner.
+- A member of the **users group** is a member. The person is made at their first sign-in, with the name and email from the token; nobody invites them.
+- Anyone else is refused: "your Microsoft Entra account is in neither of this Ether's groups".
+- The groups are read again at **each sign-in** and at each **session renewal** (once a day of use). Leaving the admin group makes an owner a member; leaving both groups ends the session. So a removal takes effect at the latest a day after it, sooner if the person signs in again.
+- Claim codes and invites are off: there is no claim link at start, `ether node claim` and `POST /api/v1/claim` refuse with the reason, and `GET /api/v1/setup` says the deployment is claimed (`claimed: true`, `entra: true`). Settings, How people sign in shows the provider read-only. Signing in on a new device by approval still works.
+
+**What the template needs.** The template makes no Entra objects. [entra-setup.sh](../deploy/azure/entra-setup.sh) makes them with the Azure CLI, names from its arguments, and prints the IDs:
+
+1. Deploy once without Entra to get the outputs `entraRedirectUri` (`<app URL>/api/v1/oidc/callback`) and `nodeIdentityPrincipalId`. (Or set the Entra parameters at once and run the script before anyone opens the app.)
+2. Run the script, signed in to the tenant as someone who may make app registrations and groups:
+
+   ```
+   deploy/azure/entra-setup.sh --app-name <name> --redirect-uri <entraRedirectUri> \
+     --admin-group <owners group name> --users-group <members group name> \
+     --identity-principal-id <nodeIdentityPrincipalId> [--groups-claim SecurityGroup] [--grant-graph]
+   ```
+
+   It makes (or finds) the two security groups, the app registration (single tenant, a Web redirect URI, the groups claim `SecurityGroup` or `ApplicationGroup` in the ID token, the optional `email` claim), its service principal, and a **federated credential** on the app registration that trusts the node's managed identity: issuer `https://login.microsoftonline.com/<tenant>/v2.0`, subject the identity's principal ID, audience `api://AzureADTokenExchange`. With `ApplicationGroup` it assigns both groups to the app (then the token lists only those two).
+3. Set the parameters it prints and deploy again:
+
+   | Parameter | Value |
+   | --- | --- |
+   | `entraClientId` | The app registration's application (client) ID. Empty: no Entra sign-in |
+   | `entraTenantId` | The tenant; empty means the deployment's tenant |
+   | `entraAdminGroupId` | The admin group's object ID |
+   | `entraUsersGroupId` | The users group's object ID |
+   | `entraCredential` | `managed_identity` (default): the federated credential, no secret. `key_vault_secret`: a client secret in the deployment's Key Vault |
+   | `entraSecretName` | With `key_vault_secret`: the secret's name (default `ether-entra-client-secret`) |
+
+4. Add people to the groups. The first person in the admin group to sign in finds Ether ready, with no claim.
+
+**The client credential.** With `managed_identity` the node asks its managed identity for a token for `api://AzureADTokenExchange` and sends it as the client assertion (`client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer`) to the tenant's token endpoint: no secret exists anywhere. The fallback, `key_vault_secret`, reads a client secret from the deployment's Key Vault with the same identity (`entra-setup.sh --secret-vault <vault>` makes one and stores it there; it expires in a year, so renew it). Change `entraCredential` with the script's matching option.
+
+**Many groups (the overage case) and Graph.** An ID token lists at most 200 groups. A person in more groups gets a token that says so (`_claim_names`) and lists none; a person in none of the groups that the app registration sends gets no `groups` claim at all. Then, and at each session renewal, the node asks Microsoft Graph (`POST /v1.0/users/<object ID>/checkMemberGroups` with the two group IDs) with an app-only token of the app registration. That needs the Graph **application** permissions `GroupMember.Read.All` and `User.ReadBasic.All` with admin consent (`entra-setup.sh --grant-graph`; a group with hidden membership also needs `Member.Read.Hidden`). Without them:
+
+- a sign-in that needs Graph is refused with the reason, which names the two permissions;
+- a session renewal cannot check the groups, so it ends the session, and the person signs in again (the token then has the groups, if they fit).
+
+With `ApplicationGroup` the token lists only the groups assigned to the app, so the overage case does not happen; renewal still needs Graph to keep a session past a day.
 
 ### In front of the web app
 
@@ -212,6 +258,9 @@ The template builds none of the proxies.
   | `ETHER_ACA_CLIENT_ID` | `ETHER_AZURE_CLIENT_ID`, else the system identity: the managed identity that signs in to the group |
   | `ETHER_ACA_VNET_CONNECTION` | none: the group's VNet connection that each sandbox joins (the template's is `default`) |
   | `ETHER_ACA_IMAGE` | none: the run image (an OCI image pinned by digest, `disk:<id>` or `public:<name>`). Runs on the group need it |
+  | `ETHER_ENTRA_TENANT` (or `ETHER_ENTRA_ISSUER`, `ETHER_ENTRA_AUTHORITY`), `ETHER_ENTRA_CLIENT_ID`, `ETHER_ENTRA_ADMIN_GROUP`, `ETHER_ENTRA_USERS_GROUP` | none: no Entra sign-in. All four together turn on [Sign-in with Microsoft Entra ID](#sign-in-with-microsoft-entra-id); one without the others stops the start with the reason |
+  | `ETHER_ENTRA_CREDENTIAL` | `managed_identity` (the federated credential with `ETHER_AZURE_CLIENT_ID`'s identity); or `key_vault_secret`, with `ETHER_ENTRA_SECRET_NAME` in `ETHER_KEYVAULT_URL` |
+  | `ETHER_ENTRA_GRAPH` | `https://graph.microsoft.com` (a national cloud sets its own) |
   | `ETHER_ACA_NODE_URL` | none: the node's sandbox listener as a sandbox reaches it, `http://<address>:<port>` (an IPv4 address: the egress rule to it is a TCP rule). Runs on the group need it |
 
   With `deploySandboxGroup=true` the template sets the four `ETHER_ACA_*` variables (group ID, endpoint, the node identity's client ID, VNet connection); without it, none. With an internal environment, the sandbox listener and `sandboxImage` as well, it also sets `ETHER_ACA_IMAGE`, `ETHER_ACA_NODE_URL` (the environment's internal load balancer address and port 4748) and `ETHER_SLOTS`. A node with a group but without the image, the address or the VNet connection starts with 0 slots and says which setting is missing. A container signs in to the group with its managed identity only. Another `ETHER_ACA_*` variable without `ETHER_ACA_GROUP`, or a group with neither a region nor an endpoint, stops the start with the reason.

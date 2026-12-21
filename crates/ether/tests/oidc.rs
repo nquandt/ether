@@ -1,8 +1,20 @@
 //! OIDC sign-in against an in-process fake provider (discovery, JWKS with a
 //! test EC key, an authorization endpoint and a token endpoint that checks
-//! PKCE and the client secret). It proves: the owner links an account with
-//! an owner code, an invite links a member, an unknown account is refused,
-//! and a bad signature, audience, nonce or an expired token is refused.
+//! PKCE and the client credential). It proves: the owner links an account
+//! with an owner code, an invite links a member, an unknown account is
+//! refused, and a bad signature, audience, nonce or an expired token is
+//! refused.
+//!
+//! The fake also plays Microsoft Entra ID for enterprise sign-in: the ID
+//! token carries `oid` and `groups` (or the groups overage marker), a
+//! managed identity endpoint gives the node its token, Graph answers
+//! `checkMemberGroups`, and Key Vault holds a client secret. Those tests
+//! prove: the admin group makes an owner with no claim, the users group
+//! makes a member at the first sign-in, anyone else is refused, leaving a
+//! group demotes or refuses at the next sign-in or session renewal, the
+//! overage path asks Graph (and refuses with a reason when Graph is not
+//! granted), claims and invites are refused, and the federated client
+//! assertion goes to the token endpoint instead of a secret.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -14,6 +26,7 @@ use axum::http::{HeaderMap, StatusCode as AxStatus};
 use axum::response::IntoResponse;
 use axum::{Form, Json, Router};
 use data_encoding::{BASE64, BASE64URL_NOPAD};
+use ether::entra_sign_in::{EntraConfig, EntraCredential};
 use ether::{NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -26,6 +39,25 @@ use tempfile::TempDir;
 const T0: u64 = 1_800_000_000;
 const CLIENT: &str = "ether-test-client";
 const SECRET: &str = "test-secret";
+const ADMIN: &str = "00000000-0000-0000-0000-0000000000a1";
+const USERS: &str = "00000000-0000-0000-0000-0000000000b2";
+const OTHER: &str = "00000000-0000-0000-0000-0000000000c3";
+/// The client ID of the node's user-assigned managed identity.
+const MI_CLIENT: &str = "mi-client-1";
+/// The managed identity token for the federated credential: the assertion.
+const MI_ASSERTION: &str = "mi-token-for-api://AzureADTokenExchange";
+const MI_VAULT: &str = "mi-token-for-https://vault.azure.net";
+const GRAPH_TOKEN: &str = "graph-token";
+const VAULT_SECRET_NAME: &str = "entra-client-secret";
+
+/// How the client must prove itself at the token endpoint.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Want {
+    /// `client_secret_basic` with [`SECRET`].
+    Basic,
+    /// A client assertion: the managed identity token, never a secret.
+    Assertion,
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
@@ -52,6 +84,20 @@ struct Fake {
     name: String,
     mode: Mode,
     codes: HashMap<String, Pending>,
+    want: Want,
+    /// Entra: the `oid` claim of the next token, and its `groups` claim
+    /// (None: no claim).
+    oid: String,
+    groups: Option<Vec<String>>,
+    /// Entra: the groups did not fit (`_claim_names`), so no `groups`.
+    overage: bool,
+    /// Graph: the groups of each `oid`, and whether the app may read them.
+    members: HashMap<String, Vec<String>>,
+    graph_granted: bool,
+    /// What reached the token endpoint: assertions and secrets.
+    assertions: u32,
+    secrets: u32,
+    graph_calls: u32,
 }
 
 type F = Arc<Mutex<Fake>>;
@@ -111,20 +157,59 @@ async fn authorize(
     (AxStatus::FOUND, [("location", to.to_string())])
 }
 
+fn form_auth(
+    f: &mut Fake,
+    headers: &HeaderMap,
+    form: &HashMap<String, String>,
+) -> Result<(), &'static str> {
+    let basic = format!(
+        "Basic {}",
+        BASE64.encode(format!("{CLIENT}:{SECRET}").as_bytes())
+    );
+    let header = headers.get("authorization").and_then(|h| h.to_str().ok());
+    match f.want {
+        Want::Basic => {
+            if header != Some(basic.as_str()) || form.contains_key("client_assertion") {
+                return Err("invalid_client");
+            }
+            f.secrets += 1;
+        }
+        Want::Assertion => {
+            if header.is_some()
+                || form.contains_key("client_secret")
+                || form.get("client_id").map(String::as_str) != Some(CLIENT)
+                || form.get("client_assertion_type").map(String::as_str)
+                    != Some("urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
+                || form.get("client_assertion").map(String::as_str) != Some(MI_ASSERTION)
+            {
+                return Err("invalid_client");
+            }
+            f.assertions += 1;
+        }
+    }
+    Ok(())
+}
+
 async fn token(
     State(f): State<F>,
     headers: HeaderMap,
     Form(form): Form<HashMap<String, String>>,
 ) -> axum::response::Response {
     let refuse = |e: &str| (AxStatus::BAD_REQUEST, Json(json!({"error": e}))).into_response();
-    let basic = format!(
-        "Basic {}",
-        BASE64.encode(format!("{CLIENT}:{SECRET}").as_bytes())
-    );
-    if headers.get("authorization").and_then(|h| h.to_str().ok()) != Some(basic.as_str()) {
-        return refuse("invalid_client");
-    }
     let mut f = f.lock().unwrap();
+    if let Err(e) = form_auth(&mut f, &headers, &form) {
+        return refuse(e);
+    }
+    // An app-only token for Graph.
+    if form.get("grant_type").map(String::as_str) == Some("client_credentials") {
+        if form.get("scope") != Some(&format!("{}/.default", f.base)) {
+            return refuse("invalid_scope");
+        }
+        return Json(
+            json!({"access_token": GRAPH_TOKEN, "token_type": "Bearer", "expires_in": 3600}),
+        )
+        .into_response();
+    }
     let Some(p) = f.codes.remove(&form["code"]) else {
         return refuse("invalid_grant");
     };
@@ -140,6 +225,16 @@ async fn token(
         "iss": f.base, "sub": f.sub, "aud": CLIENT, "iat": now, "exp": now + 300,
         "nonce": p.nonce, "name": f.name,
     });
+    if !f.oid.is_empty() {
+        claims["oid"] = json!(f.oid);
+        claims["preferred_username"] = json!(format!("{}@example.test", f.name.to_lowercase()));
+    }
+    if f.overage {
+        claims["_claim_names"] = json!({"groups": "src1"});
+        claims["_claim_sources"] = json!({"src1": {"endpoint": format!("{}/v1.0/users/{}/getMemberObjects", f.base, f.oid)}});
+    } else if let Some(g) = &f.groups {
+        claims["groups"] = json!(g);
+    }
     match f.mode {
         Mode::Good | Mode::BadSignature => {}
         Mode::BadAudience => claims["aud"] = json!("another-client"),
@@ -159,6 +254,77 @@ async fn token(
         .into_response()
 }
 
+/// The managed identity endpoint (the IMDS form): a token per resource.
+async fn msi(
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> axum::response::Response {
+    if headers.get("metadata").and_then(|h| h.to_str().ok()) != Some("true")
+        || q.get("client_id").map(String::as_str) != Some(MI_CLIENT)
+    {
+        return (
+            AxStatus::BAD_REQUEST,
+            Json(json!({"error": "invalid_request"})),
+        )
+            .into_response();
+    }
+    let token = match q.get("resource").map(String::as_str) {
+        Some("api://AzureADTokenExchange") => MI_ASSERTION,
+        Some("https://vault.azure.net") => MI_VAULT,
+        _ => {
+            return (
+                AxStatus::BAD_REQUEST,
+                Json(json!({"error": "invalid_resource"})),
+            )
+                .into_response();
+        }
+    };
+    Json(json!({"access_token": token, "expires_in": 3600})).into_response()
+}
+
+/// Key Vault: the client secret.
+async fn vault_secret(
+    headers: HeaderMap,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> axum::response::Response {
+    if headers.get("authorization").and_then(|h| h.to_str().ok())
+        != Some(&format!("Bearer {MI_VAULT}"))
+    {
+        return AxStatus::UNAUTHORIZED.into_response();
+    }
+    if name != VAULT_SECRET_NAME {
+        return AxStatus::NOT_FOUND.into_response();
+    }
+    Json(json!({"value": SECRET})).into_response()
+}
+
+/// Graph `checkMemberGroups`: the asked groups that the user is in.
+async fn check_member_groups(
+    State(f): State<F>,
+    headers: HeaderMap,
+    axum::extract::Path(oid): axum::extract::Path<String>,
+    Json(b): Json<Value>,
+) -> axum::response::Response {
+    let mut f = f.lock().unwrap();
+    f.graph_calls += 1;
+    if headers.get("authorization").and_then(|h| h.to_str().ok())
+        != Some(&format!("Bearer {GRAPH_TOKEN}"))
+    {
+        return AxStatus::UNAUTHORIZED.into_response();
+    }
+    if !f.graph_granted {
+        return (
+            AxStatus::FORBIDDEN,
+            Json(json!({"error": {"code": "Authorization_RequestDenied", "message": "Insufficient privileges to complete the operation."}})),
+        )
+            .into_response();
+    }
+    let mine = f.members.get(&oid).cloned().unwrap_or_default();
+    let asked: Vec<String> = serde_json::from_value(b["groupIds"].clone()).unwrap();
+    let value: Vec<String> = asked.into_iter().filter(|g| mine.contains(g)).collect();
+    Json(json!({"value": value})).into_response()
+}
+
 async fn start_fake() -> F {
     let (key, jwk) = ec_key();
     let (other, _) = ec_key();
@@ -173,6 +339,15 @@ async fn start_fake() -> F {
         name: String::new(),
         mode: Mode::Good,
         codes: HashMap::new(),
+        want: Want::Basic,
+        oid: String::new(),
+        groups: None,
+        overage: false,
+        members: HashMap::new(),
+        graph_granted: true,
+        assertions: 0,
+        secrets: 0,
+        graph_calls: 0,
     }));
     let app = Router::new()
         .route(
@@ -182,12 +357,22 @@ async fn start_fake() -> F {
         .route("/jwks", axum::routing::get(jwks))
         .route("/authorize", axum::routing::get(authorize))
         .route("/token", axum::routing::post(token))
+        .route("/msi", axum::routing::get(msi))
+        .route("/secrets/{name}", axum::routing::get(vault_secret))
+        .route(
+            "/v1.0/users/{oid}/checkMemberGroups",
+            axum::routing::post(check_member_groups),
+        )
         .with_state(f.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     f
 }
 
 async fn start_node(tmp: &TempDir) -> Node {
+    start_node_with(tmp, None).await
+}
+
+async fn start_node_with(tmp: &TempDir, entra: Option<EntraConfig>) -> Node {
     let owner = OwnerKey::generate();
     let trust = TrustRoot {
         deployment: "dep-1".into(),
@@ -207,6 +392,7 @@ async fn start_node(tmp: &TempDir) -> Node {
     );
     cfg.http = "127.0.0.1:0".into();
     cfg.slots = 0;
+    cfg.entra = entra;
     Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
         .await
         .expect("node starts")
@@ -457,4 +643,254 @@ async fn oidc_sign_in_links_people_and_refuses_bad_tokens() {
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["id"], ana_id);
+}
+
+fn entra_config(issuer: &str, credential: EntraCredential) -> EntraConfig {
+    EntraConfig {
+        issuer: issuer.into(),
+        client_id: CLIENT.into(),
+        admin_group: ADMIN.into(),
+        users_group: USERS.into(),
+        credential,
+        graph: Some(issuer.into()),
+        identity_endpoint: Some(format!("{issuer}/msi")),
+    }
+}
+
+/// The next token of the fake: subject, name, `oid` and `groups`.
+fn person(f: &F, sub: &str, name: &str, oid: &str, groups: Option<&[&str]>) {
+    let mut f = f.lock().unwrap();
+    f.sub = sub.into();
+    f.name = name.into();
+    f.mode = Mode::Good;
+    f.oid = oid.into();
+    f.groups = groups.map(|g| g.iter().map(|s| s.to_string()).collect());
+    f.overage = false;
+}
+
+fn graph_groups(f: &F, oid: &str, groups: &[&str]) {
+    f.lock()
+        .unwrap()
+        .members
+        .insert(oid.into(), groups.iter().map(|s| s.to_string()).collect());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn entra_groups_make_owners_and_members_and_claims_are_off() {
+    let fake = start_fake().await;
+    let issuer = fake.lock().unwrap().base.clone();
+    fake.lock().unwrap().want = Want::Assertion;
+    let tmp = TempDir::new().unwrap();
+    let node = start_node_with(
+        &tmp,
+        Some(entra_config(
+            &issuer,
+            EntraCredential::ManagedIdentity {
+                identity_client_id: Some(MI_CLIENT.into()),
+            },
+        )),
+    )
+    .await;
+    let base = format!("http://{}", node.http());
+
+    // The deployment says that Entra owns it, and the provider is fixed.
+    let mut anon = Browser::new(&base);
+    let (s, v) = anon.api("GET", "/setup", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["claimed"], true);
+    assert_eq!(v["entra"], true);
+    let (_, v) = anon.api("GET", "/oidc", None).await;
+    assert_eq!(v["configured"], true);
+    assert_eq!(v["fixed"], true);
+    assert_eq!(v["credential"], "managed_identity");
+    assert_eq!(v["issuer"], issuer.as_str());
+
+    // No claim: no owner code (`ether node claim` asks the node for one),
+    // and POST /claim refuses any code with the reason.
+    let e = node.app().new_claim(true).await.unwrap_err().to_string();
+    assert!(e.contains("Microsoft Entra ID"), "{e}");
+    let (s, v) = anon
+        .api(
+            "POST",
+            "/claim",
+            Some(json!({"code": "ABCD-EFGH", "name": "X"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("Microsoft Entra ID"),
+        "{v}"
+    );
+    let (s, _) = anon
+        .api("POST", "/claim/check", Some(json!({"code": "ABCD-EFGH"})))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let e = anon.oidc("?code=ABCD-EFGH").await.unwrap_err();
+    assert!(e.contains("claim codes"), "{e}");
+
+    // The admin group: an owner at the first sign-in, with no claim. The
+    // token endpoint got the managed identity token as the client
+    // assertion, never a secret.
+    person(&fake, "sub-ana", "Ana", "oid-ana", Some(&[OTHER, ADMIN]));
+    let mut ana = Browser::new(&base);
+    ana.oidc("").await.unwrap();
+    let (s, me) = ana.api("GET", "/me", None).await;
+    assert_eq!(s, StatusCode::OK, "{me}");
+    assert_eq!(me["person"]["owner"], true);
+    assert_eq!(me["person"]["name"], "Ana");
+    assert_eq!(me["person"]["email"], "ana@example.test");
+    {
+        let f = fake.lock().unwrap();
+        assert_eq!(f.secrets, 0);
+        assert!(f.assertions >= 1);
+        // The token listed the groups: Graph was not asked.
+        assert_eq!(f.graph_calls, 0);
+    }
+
+    // The provider cannot change, and there are no invites.
+    let (s, v) = ana
+        .api(
+            "PUT",
+            "/oidc",
+            Some(json!({"name": "X", "issuer": issuer, "client_id": CLIENT})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let (s, _) = ana.api("DELETE", "/oidc", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) = ana.api("POST", "/invites", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+
+    // The users group: a member at the first sign-in, no invite.
+    person(&fake, "sub-ben", "Ben", "oid-ben", Some(&[USERS]));
+    let mut ben = Browser::new(&base);
+    ben.oidc("").await.unwrap();
+    let (_, me) = ben.api("GET", "/me", None).await;
+    assert_eq!(me["person"]["owner"], false);
+    assert_eq!(me["person"]["name"], "Ben");
+    let ben_id = me["person"]["id"].clone();
+    // The same account again: the same person.
+    let mut ben2 = Browser::new(&base);
+    ben2.oidc("").await.unwrap();
+    let (_, me) = ben2.api("GET", "/me", None).await;
+    assert_eq!(me["person"]["id"], ben_id);
+
+    // Neither group: refused, and nobody is made.
+    person(&fake, "sub-cy", "Cy", "oid-cy", Some(&[OTHER]));
+    let mut cy = Browser::new(&base);
+    let e = cy.oidc("").await.unwrap_err();
+    assert!(e.contains("neither"), "{e}");
+    let (s, _) = cy.api("GET", "/me", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (_, people) = ana.api("GET", "/people", None).await;
+    assert_eq!(people.as_array().unwrap().len(), 2, "{people}");
+
+    // The overage case: the token says the groups did not fit; Graph has
+    // them.
+    person(&fake, "sub-dee", "Dee", "oid-dee", None);
+    fake.lock().unwrap().overage = true;
+    graph_groups(&fake, "oid-dee", &[OTHER, USERS]);
+    let mut dee = Browser::new(&base);
+    dee.oidc("").await.unwrap();
+    let (_, me) = dee.api("GET", "/me", None).await;
+    assert_eq!(me["person"]["owner"], false);
+    assert_eq!(me["person"]["name"], "Dee");
+    assert_eq!(fake.lock().unwrap().graph_calls, 1);
+
+    // No groups claim at all (the account is in none of the groups that
+    // the app registration sends): Graph too.
+    person(&fake, "sub-fay", "Fay", "oid-fay", None);
+    graph_groups(&fake, "oid-fay", &[ADMIN]);
+    let mut fay = Browser::new(&base);
+    fay.oidc("").await.unwrap();
+    let (_, me) = fay.api("GET", "/me", None).await;
+    assert_eq!(me["person"]["owner"], true);
+
+    // Overage while the app may not read Graph: refused, with what to grant.
+    fake.lock().unwrap().graph_granted = false;
+    person(&fake, "sub-eve", "Eve", "oid-eve", None);
+    fake.lock().unwrap().overage = true;
+    graph_groups(&fake, "oid-eve", &[USERS]);
+    let mut eve = Browser::new(&base);
+    let e = eve.oidc("").await.unwrap_err();
+    assert!(e.contains("more groups"), "{e}");
+    assert!(e.contains("GroupMember.Read.All"), "{e}");
+    let (s, _) = eve.api("GET", "/me", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    fake.lock().unwrap().graph_granted = true;
+
+    // Each sign-in checks the groups again: Ana left the admin group, so
+    // she signs in as a member; back in it, an owner again; in neither
+    // group, refused.
+    person(&fake, "sub-ana", "Ana", "oid-ana", Some(&[USERS]));
+    let mut ana2 = Browser::new(&base);
+    ana2.oidc("").await.unwrap();
+    let (_, me) = ana2.api("GET", "/me", None).await;
+    assert_eq!(me["person"]["owner"], false);
+    person(&fake, "sub-ana", "Ana", "oid-ana", Some(&[ADMIN]));
+    Browser::new(&base).oidc("").await.unwrap();
+    let (_, me) = ana2.api("GET", "/me", None).await;
+    assert_eq!(me["person"]["owner"], true);
+    person(&fake, "sub-ana", "Ana", "oid-ana", Some(&[OTHER]));
+    let e = Browser::new(&base).oidc("").await.unwrap_err();
+    assert!(e.contains("neither"), "{e}");
+
+    // A session renewal (a day after the last one) reads the groups from
+    // Graph: Ana is now only in the users group, so she is a member; Ben
+    // is in no group, so his session ends.
+    graph_groups(&fake, "oid-ana", &[USERS]);
+    graph_groups(&fake, "oid-ben", &[]);
+    let day = 25 * 3600 * 1000;
+    node.app().set_clock(move || ether::app::now_ms() + day);
+    let (s, me) = ana.api("GET", "/me", None).await;
+    assert_eq!(s, StatusCode::OK, "{me}");
+    assert_eq!(me["person"]["owner"], false);
+    let (s, _) = ben.api("GET", "/me", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // The session is gone, not only refused once.
+    let (s, _) = ben.api("GET", "/me", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // A renewal while Graph refuses the app ends the session: the next
+    // sign-in reads the groups from the token.
+    fake.lock().unwrap().graph_granted = false;
+    let two_days = 2 * day;
+    node.app()
+        .set_clock(move || ether::app::now_ms() + two_days);
+    let (s, _) = dee.api("GET", "/me", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn entra_with_a_key_vault_secret_sends_the_secret() {
+    let fake = start_fake().await;
+    let issuer = fake.lock().unwrap().base.clone();
+    let tmp = TempDir::new().unwrap();
+    let node = start_node_with(
+        &tmp,
+        Some(entra_config(
+            &issuer,
+            EntraCredential::KeyVaultSecret {
+                vault: issuer.clone(),
+                secret: VAULT_SECRET_NAME.into(),
+                identity_client_id: Some(MI_CLIENT.into()),
+            },
+        )),
+    )
+    .await;
+    let base = format!("http://{}", node.http());
+    let (_, v) = Browser::new(&base).api("GET", "/oidc", None).await;
+    assert_eq!(v["credential"], "key_vault_secret");
+
+    person(&fake, "sub-ana", "Ana", "oid-ana", Some(&[ADMIN]));
+    let mut ana = Browser::new(&base);
+    ana.oidc("").await.unwrap();
+    let (_, me) = ana.api("GET", "/me", None).await;
+    assert_eq!(me["person"]["owner"], true);
+    let f = fake.lock().unwrap();
+    assert_eq!(f.assertions, 0);
+    assert_eq!(f.secrets, 1);
 }

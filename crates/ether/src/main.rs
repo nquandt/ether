@@ -1584,8 +1584,14 @@ async fn up(data: &Path, o: UpOptions) -> Res {
     println!("{name}: running at {}", node.app().base_url);
     let note = (!node.app().base_url_set).then_some(ether::node::LOCAL_LINK_NOTE);
     // Wait for the deployment space, then print a claim link if nobody owns
-    // the deployment yet.
-    for _ in 0..50 {
+    // the deployment yet. With Entra sign-in there is no claim: the
+    // deployment's Entra groups own it.
+    if node.app().entra.is_some() {
+        println!(
+            "Sign-in: Microsoft Entra ID (set by the deployment). Members of the admin group are owners, members of the users group are members; claim codes are off."
+        );
+    }
+    for _ in 0..if node.app().entra.is_some() { 0 } else { 50 } {
         match node.app().deployment().await {
             Ok(Some(_)) => break,
             Ok(None) => {

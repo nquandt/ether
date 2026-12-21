@@ -536,11 +536,15 @@ export interface paths {
         get: operations["oidc_info"];
         /**
          * Sets the OIDC provider (owners only). Ether reads the provider's
-         *     discovery document first.
+         *     discovery document first. Refused when the deployment sets Entra
+         *     sign-in.
          */
         put: operations["set_oidc"];
         post?: never;
-        /** Removes the OIDC provider (owners only). Claim codes still sign people in. */
+        /**
+         * Removes the OIDC provider (owners only). Claim codes still sign people in.
+         *     Refused when the deployment sets Entra sign-in.
+         */
         delete: operations["delete_oidc"];
         options?: never;
         head?: never;
@@ -2088,6 +2092,17 @@ export interface components {
             client_id?: string | null;
             /** @description People can sign in with an OIDC provider. */
             configured: boolean;
+            /**
+             * @description With Entra: how the node proves itself as the app registration,
+             *     `managed_identity` (a federated credential, no secret) or
+             *     `key_vault_secret`.
+             */
+            credential?: string | null;
+            /**
+             * @description The deployment sets the provider (Microsoft Entra ID): Settings shows
+             *     it read-only, and `PUT` and `DELETE /oidc` are refused.
+             */
+            fixed: boolean;
             has_secret: boolean;
             issuer?: string | null;
             /** @description The name on the sign-in button. */
@@ -2421,7 +2436,7 @@ export interface components {
          * @description How a run's harness runs.
          * @enum {string}
          */
-        SandboxKind: "microsandbox" | "docker" | "host";
+        SandboxKind: "microsandbox" | "docker" | "host" | "aca";
         /** @description A schedule of a project: a new thread with `task` every `every_ms`. */
         Schedule: {
             /** Format: int64 */
@@ -2458,8 +2473,17 @@ export interface components {
         };
         SetupState: {
             checklist_done: boolean;
-            /** @description Someone claimed this Ether. */
+            /**
+             * @description Someone claimed this Ether. Always true with Entra sign-in: the
+             *     deployment's Entra groups own it, and nobody claims it with a code.
+             */
             claimed: boolean;
+            /**
+             * @description People sign in with Microsoft Entra ID, set by the deployment: the
+             *     admin group's members are owners, the users group's members are
+             *     members, and claim codes and invites are off.
+             */
+            entra: boolean;
             has_git: boolean;
             has_model: boolean;
             has_project: boolean;
@@ -3830,7 +3854,8 @@ export interface operations {
             query?: {
                 /**
                  * @description A claim code (an owner code or an invite). If the provider's account
-                 *     is not linked to anyone yet, the code links it.
+                 *     is not linked to anyone yet, the code links it. Refused with Entra
+                 *     sign-in.
                  */
                 code?: string;
                 /** @description Link the account to the signed-in person. */

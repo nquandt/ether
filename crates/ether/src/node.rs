@@ -202,6 +202,8 @@ impl Node {
             .or_else(find_web)
             .filter(|d| d.join("index.html").exists());
         let (stop, stopped) = watch::channel(false);
+        let entra =
+            crate::entra_sign_in::from_config(cfg.entra.as_ref(), &crate::container::process_env)?;
         let app = Arc::new(App {
             spaces: spaces.clone(),
             node_id: mesh.id().to_string(),
@@ -229,6 +231,7 @@ impl Node {
             outbox: Default::default(),
             wake_prs: Default::default(),
             board: Default::default(),
+            entra,
         });
         // What this node offers runs, from its config; the group's probe
         // fills in the kinds and images it really has.

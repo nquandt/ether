@@ -87,6 +87,7 @@ pub fn data_dir(env: &impl Env) -> Option<PathBuf> {
 /// | `ETHER_ACA_VNET_CONNECTION` | none: the group's VNet connection for each sandbox |
 /// | `ETHER_ACA_IMAGE` | none: the sandbox image of runs (an OCI image with `ether-runner`, pinned by digest) |
 /// | `ETHER_ACA_NODE_URL` | none: `http://<address>:<port>` of the sandbox listener as a sandbox reaches it |
+/// | `ETHER_ENTRA_*` | none: enterprise sign-in with Microsoft Entra ID (see [`crate::entra_sign_in::EntraConfig::from_env`]) |
 ///
 /// With an ACA group the node's sandbox kind is `aca`: its runs go to the
 /// group (when `ETHER_SLOTS` is above 0 and the group has what runs need).
@@ -140,6 +141,7 @@ pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
     };
     cfg.web = get(env, "ETHER_WEB").map(PathBuf::from);
     cfg.aca = aca_from_env(env)?;
+    cfg.entra = crate::entra_sign_in::EntraConfig::from_env(env)?;
     if cfg.aca.is_some() {
         cfg.sandbox = crate::harness::SandboxKind::Aca;
     }
@@ -233,7 +235,7 @@ impl KeyVaultSettings {
 }
 
 /// A vault URL is HTTPS; plain HTTP only on loopback (a test).
-fn check_vault_url(url: &str) -> Result<(), String> {
+pub(crate) fn check_vault_url(url: &str) -> Result<(), String> {
     let loopback = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"];
     if url.starts_with("https://") || loopback.iter().any(|p| url.starts_with(p)) {
         Ok(())
@@ -245,7 +247,7 @@ fn check_vault_url(url: &str) -> Result<(), String> {
 }
 
 /// Key Vault secret names: 1 to 127 letters, digits and `-`.
-fn check_secret_name(n: &str) -> Result<(), String> {
+pub(crate) fn check_secret_name(n: &str) -> Result<(), String> {
     if !n.is_empty() && n.len() <= 127 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         Ok(())
     } else {

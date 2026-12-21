@@ -217,6 +217,10 @@ pub struct OidcLink {
     pub issuer: String,
     pub subject: String,
     pub created: u64,
+    /// Entra: the user's object ID (the token's `oid`), for the group check
+    /// at a session renewal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_id: Option<String>,
 }
 obj!(OidcLink, "oidclink", parent: person, sort: created);
 

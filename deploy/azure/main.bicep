@@ -85,6 +85,33 @@ param sandboxSlots int = 4
 @description('Tags on every resource.')
 param tags object = {}
 
+// ---- Optional: enterprise sign-in with Microsoft Entra ID ----
+// Set entraClientId to turn it on: then the deployment's Entra groups own
+// Ether (no claim code), and members join at their first sign-in. The
+// template makes no Entra objects: deploy/azure/entra-setup.sh makes the app
+// registration, its redirect URI, the groups claim and the federated
+// credential, and prints the values below (docs/deploy-azure.md, "Sign-in
+// with Microsoft Entra ID").
+
+@description('OPTIONAL: the application (client) ID of the Ether app registration. Empty: no Entra sign-in (the first person claims Ether with a code).')
+param entraClientId string = ''
+
+@description('The tenant of the app registration and the groups. Empty: the tenant of this deployment.')
+param entraTenantId string = ''
+
+@description('The object ID of the Entra group whose members are Ether owners.')
+param entraAdminGroupId string = ''
+
+@description('The object ID of the Entra group whose members are Ether members (they join at their first sign-in).')
+param entraUsersGroupId string = ''
+
+@description('How the node proves itself as the app registration: managed_identity (a federated credential on the app registration trusts the node identity; no secret) or key_vault_secret (a client secret in this deployment\'s Key Vault, named entraSecretName).')
+@allowed(['managed_identity', 'key_vault_secret'])
+param entraCredential string = 'managed_identity'
+
+@description('With entraCredential=key_vault_secret: the name of the client secret in the Key Vault.')
+param entraSecretName string = 'ether-entra-client-secret'
+
 // Built-in role definition IDs (the same in every tenant).
 var roleStorageBlobDataContributor = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
 var roleKeyVaultSecretsUser = '4633458b-17de-408a-b874-0445c86b69e6'
@@ -294,6 +321,17 @@ var ingressRules = concat(
   allowedRules,
   sandboxReach && !empty(ingressAllowedCidrs) ? [{ name: 'allow-sandboxes', action: 'Allow', ipAddressRange: sandboxSubnetPrefix }] : []
 )
+// Entra sign-in (ETHER_ENTRA_*): the node identity (ETHER_AZURE_CLIENT_ID)
+// is the subject of the federated credential, or reads the client secret
+// from ETHER_KEYVAULT_URL.
+var entraTenant = empty(entraTenantId) ? tenant().tenantId : entraTenantId
+var entraEnv = empty(entraClientId) ? [] : concat([
+  { name: 'ETHER_ENTRA_TENANT', value: entraTenant }
+  { name: 'ETHER_ENTRA_CLIENT_ID', value: entraClientId }
+  { name: 'ETHER_ENTRA_ADMIN_GROUP', value: entraAdminGroupId }
+  { name: 'ETHER_ENTRA_USERS_GROUP', value: entraUsersGroupId }
+  { name: 'ETHER_ENTRA_CREDENTIAL', value: entraCredential }
+], entraCredential == 'key_vault_secret' ? [{ name: 'ETHER_ENTRA_SECRET_NAME', value: entraSecretName }] : [])
 var slotsEnv = [{ name: 'ETHER_SLOTS', value: acaRuns ? string(sandboxSlots) : '0' }]
 var acaRunEnv = acaRuns ? [
   { name: 'ETHER_ACA_IMAGE', value: sandboxImage }
@@ -367,7 +405,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
             cpu: json(cpu)
             memory: memory
           }
-          env: concat(baseEnv, slotsEnv, listenerEnv, acaEnv, acaRunEnv)
+          env: concat(baseEnv, slotsEnv, listenerEnv, acaEnv, acaRunEnv, entraEnv)
           probes: [
             // The start reads Key Vault and restores the spaces from the
             // bucket: up to 5 minutes.
@@ -406,6 +444,14 @@ module sandboxes 'modules/sandbox-group.bicep' = if (deploySandboxGroup) {
 output appUrl string = publicUrl
 output appName string = app.name
 output nodeIdentityClientId string = nodeId.properties.clientId
+// Entra sign-in: the redirect URI that the app registration needs (a Web
+// platform redirect), and the node identity that its federated credential
+// trusts (issuer https://login.microsoftonline.com/<tenant>/v2.0, subject
+// this principal ID, audience api://AzureADTokenExchange).
+output entraRedirectUri string = '${publicUrl}/api/v1/oidc/callback'
+output nodeIdentityPrincipalId string = nodeId.properties.principalId
+output tenantId string = entraTenant
+output entraSignIn bool = !empty(entraClientId)
 output keyVaultName string = vault.name
 output keyVaultUrl string = vault.properties.vaultUri
 output storageAccountName string = storage.name
