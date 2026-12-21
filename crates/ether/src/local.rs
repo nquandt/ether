@@ -52,6 +52,9 @@ pub enum LocalResponse {
         /// The deployment has an owner: the code is a sign-in code.
         #[serde(default)]
         sign_in: bool,
+        /// The link uses this node's own address (no base URL is set).
+        #[serde(default)]
+        local_link: bool,
     },
     Storage(Box<crate::storage::StorageInfo>),
     StorageTest(crate::storage::CheckReport),

@@ -98,7 +98,7 @@ impl Node {
         let http = listener.local_addr()?;
         let base_url = match &cfg.base_url {
             Some(u) => u.clone(),
-            None => format!("http://{}", http).replace("0.0.0.0", "localhost"),
+            None => local_base_url(http),
         };
         let web_dir = cfg
             .web
@@ -112,6 +112,7 @@ impl Node {
             node_name: mesh.name().to_string(),
             data_dir: dir.to_path_buf(),
             base_url,
+            base_url_set: cfg.base_url.is_some(),
             slots: cfg.slots,
             web_dir,
             version: env!("CARGO_PKG_VERSION"),
@@ -363,6 +364,21 @@ impl Node {
         }
     }
 }
+
+/// The address of the web app on this computer, from the address that the
+/// node listens on: a node that listens on all addresses (`0.0.0.0` or
+/// `[::]`) is `localhost` here. Only the base URL (`--base-url`) knows the
+/// address behind a port forward, a tunnel or a proxy; this never guesses it.
+pub fn local_base_url(listen: std::net::SocketAddr) -> String {
+    if listen.ip().is_unspecified() {
+        format!("http://localhost:{}", listen.port())
+    } else {
+        format!("http://{listen}")
+    }
+}
+
+/// Said under a link that uses [`local_base_url`].
+pub const LOCAL_LINK_NOTE: &str = "This link is this computer's own address. Through a port forward, a tunnel or a proxy, open the same path at your base URL (set it with `--base-url` to see it here).";
 
 /// How long the runs get to hand over at a stop, by default
 /// (`stop_runs_ms`).
@@ -736,6 +752,7 @@ impl Inner {
                     sign_in: matches!(self.app.deployment().await, Ok(Some(_))),
                     code,
                     link,
+                    local_link: !self.app.base_url_set,
                 },
                 Err(e) => LocalResponse::Error(e.to_string()),
             },
@@ -945,5 +962,16 @@ mod tests {
         let cfg = NodeConfig::new(Path::new("referee"), vec![], NetworkKind::Direct);
         assert_eq!(cfg.stop_bound(), Duration::from_secs(16));
         assert!(cfg.stop_bound() + Duration::from_secs(10) <= SERVICE_STOP_TIMEOUT);
+    }
+
+    /// The links use the port that the node listens on; an address for all
+    /// interfaces is `localhost` here, and nothing else is guessed.
+    #[test]
+    fn the_local_base_url_follows_the_listen_address() {
+        let at = |s: &str| local_base_url(s.parse().unwrap());
+        assert_eq!(at("127.0.0.1:4747"), "http://127.0.0.1:4747");
+        assert_eq!(at("0.0.0.0:8080"), "http://localhost:8080");
+        assert_eq!(at("[::]:9000"), "http://localhost:9000");
+        assert_eq!(at("192.168.1.20:4747"), "http://192.168.1.20:4747");
     }
 }

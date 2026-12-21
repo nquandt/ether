@@ -8,12 +8,13 @@ use std::time::Duration;
 
 use ether_bucket::Bucket;
 use ether_lease::Role;
-use ether_mesh::{AppHandler, CertBody, EndpointId, Mesh};
+use ether_mesh::{AppHandler, CertBody, EndpointId, Mesh, MeshError};
 use ether_store::SpaceStore;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
+use tokio::time::Instant;
 
 use crate::model::{self, Cmd, Model, Obj, Query};
 
@@ -72,6 +73,7 @@ pub struct Spaces {
     changes: broadcast::Sender<String>,
     /// Asks the node to join the lease of a space that it does not serve yet.
     want: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>,
+    forwarding: Forwarding,
 }
 
 impl Spaces {
@@ -88,6 +90,7 @@ impl Spaces {
             roles: Mutex::new(BTreeMap::new()),
             changes,
             want: std::sync::OnceLock::new(),
+            forwarding: Forwarding::new(FORWARD_LIMIT),
         })
     }
 
@@ -219,6 +222,9 @@ impl Spaces {
             .lock()
             .expect("lock")
             .insert(space.to_string(), role.clone());
+        if old.as_ref() != Some(&role) {
+            self.forwarding.role_changed();
+        }
         if let Some(line) = role_change(space, old.as_ref(), &role) {
             println!("{line}");
         }
@@ -293,28 +299,35 @@ impl Spaces {
                 }
             }
         }
-        let leader = match role {
-            Some(Role::Follower { leader: Some(l) }) => l,
-            Some(Role::Leader { .. }) => {
-                return Err(SpaceError::Unavailable(format!(
-                    "space {space} is starting on this node"
-                )));
-            }
-            _ => {
-                return Err(SpaceError::Unavailable(format!(
-                    "no node leads space {space} now"
-                )));
+        let route = route(
+            space,
+            &self.roles,
+            &self.forwarding,
+            || self.leads(space),
+            |leader| {
+                let body = serde_json::to_vec(&ask).expect("asks serialize");
+                async move {
+                    let id: EndpointId = leader
+                        .parse()
+                        .map_err(|_| MeshError::Refused(format!("bad leader id {leader}")))?;
+                    self.mesh.app_call(id, space, body).await
+                }
+            },
+        )
+        .await;
+        let raw = match route {
+            Route::Answer(raw) => raw,
+            Route::Fail(e) => return Err(e),
+            Route::Local => {
+                // The lease came to this node while the request waited.
+                let Some(store) = self.led.lock().expect("lock").get(space).cloned() else {
+                    return Err(SpaceError::Unavailable(format!(
+                        "space {space} is starting on this node"
+                    )));
+                };
+                return self.local(space, &store, ask).await;
             }
         };
-        let id: EndpointId = leader
-            .parse()
-            .map_err(|_| SpaceError::Unavailable(format!("bad leader id {leader}")))?;
-        let body = serde_json::to_vec(&ask).expect("asks serialize");
-        let raw = self
-            .mesh
-            .app_call(id, space, body)
-            .await
-            .map_err(|e| SpaceError::Unavailable(format!("the leader of {space}: {e}")))?;
         match serde_json::from_slice(&raw) {
             Ok(Wire::Ok(v)) => Ok(v),
             Ok(Wire::Refused(w)) => Err(SpaceError::Refused(w)),
@@ -395,6 +408,142 @@ impl Spaces {
     }
 }
 
+/// How long a forwarded request may take before this node gives up on the
+/// leader and answers 503.
+pub const FORWARD_LIMIT: Duration = Duration::from_secs(10);
+
+/// After a forward to a leader failed, requests that would go to it get a
+/// 503 at once for this long, or until a lease changes hands, instead of a
+/// wait each.
+pub const SUSPECT_FOR: Duration = Duration::from_secs(5);
+
+/// How many leaders one request tries, when the lease changes hands while
+/// it waits.
+const ROUTE_TRIES: u32 = 3;
+
+/// What the forwards of this node know: a counter of the role changes, so
+/// a forward in flight sees a lease change hands, and the leaders that did
+/// not answer lately.
+pub(crate) struct Forwarding {
+    changed: watch::Sender<u64>,
+    silent: Mutex<HashMap<String, Instant>>,
+    limit: Duration,
+}
+
+impl Forwarding {
+    pub(crate) fn new(limit: Duration) -> Self {
+        Forwarding {
+            changed: watch::Sender::new(0),
+            silent: Mutex::new(HashMap::new()),
+            limit,
+        }
+    }
+
+    /// A lease changed hands (or this node's view of it changed): wake the
+    /// forwards in flight, and try every leader again.
+    pub(crate) fn role_changed(&self) {
+        self.silent.lock().expect("lock").clear();
+        self.changed.send_modify(|n| *n += 1);
+    }
+
+    fn silent(&self, leader: &str) -> bool {
+        self.silent
+            .lock()
+            .expect("lock")
+            .get(leader)
+            .is_some_and(|since| since.elapsed() < SUSPECT_FOR)
+    }
+}
+
+/// Where a request for a space that this node does not lead went.
+pub(crate) enum Route {
+    /// The leader's answer.
+    Answer(Vec<u8>),
+    /// This node leads the space now: serve it here.
+    Local,
+    Fail(SpaceError),
+}
+
+/// Sends a request to the leader of `space` with `call`, and follows the
+/// lease: when it changes hands while the request waits, the request goes
+/// to the new leader, or is served here if this node took the lease
+/// (`leads`). A write is applied here only when this node holds the lease
+/// and has the space open at its epoch: the store's fence refuses the ships
+/// of an older epoch. With no leader, or a leader that does not answer, the
+/// answer is a 503 at once (the API adds `Retry-After`).
+pub(crate) async fn route<F, Fut>(
+    space: &str,
+    roles: &Mutex<BTreeMap<String, Role>>,
+    fwd: &Forwarding,
+    leads: impl Fn() -> bool,
+    call: F,
+) -> Route
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, MeshError>>,
+{
+    let unavailable = |w: String| Route::Fail(SpaceError::Unavailable(w));
+    let mut tries = 0;
+    loop {
+        // Subscribe before reading the role, so no change is missed.
+        let mut changes = fwd.changed.subscribe();
+        if leads() {
+            return Route::Local;
+        }
+        let role = roles.lock().expect("lock").get(space).cloned();
+        let leader = match &role {
+            Some(Role::Follower { leader: Some(l) }) => l.clone(),
+            Some(Role::Leader { .. }) => {
+                return unavailable(format!("space {space} is starting on this node"));
+            }
+            _ => return unavailable(format!("no node leads space {space} now")),
+        };
+        if fwd.silent(&leader) {
+            return unavailable(format!(
+                "the leader of space {space} did not answer just now; if it is gone, another node takes over when its lease ends"
+            ));
+        }
+        tries += 1;
+        let moved = async {
+            loop {
+                if changes.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+                if roles.lock().expect("lock").get(space) != role.as_ref() {
+                    return;
+                }
+            }
+        };
+        let res = tokio::select! {
+            r = tokio::time::timeout(fwd.limit, call(leader.clone())) => r,
+            // The lease changed hands while the request waited.
+            _ = moved => {
+                if tries < ROUTE_TRIES {
+                    continue;
+                }
+                return unavailable(format!("the leader of space {space} keeps changing"));
+            }
+        };
+        let why = match res {
+            Ok(Ok(raw)) => return Route::Answer(raw),
+            Ok(Err(MeshError::Refused(w))) => {
+                return unavailable(format!("the leader of {space}: refused: {w}"));
+            }
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => format!("no answer within {} s", fwd.limit.as_secs()),
+        };
+        let now = roles.lock().expect("lock").get(space).cloned();
+        if now != role && tries < ROUTE_TRIES {
+            continue;
+        }
+        fwd.silent
+            .lock()
+            .expect("lock")
+            .insert(leader.clone(), Instant::now());
+        return unavailable(format!("the leader of space {space} does not answer: {why}"));
+    }
+}
+
 /// The leader's side of forwarded requests.
 pub struct Forwarded(pub Arc<Spaces>);
 
@@ -443,6 +592,163 @@ pub fn role_change(space: &str, old: Option<&Role>, new: &Role) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::mpsc;
+
+    fn follower(of: &str) -> Role {
+        Role::Follower {
+            leader: Some(of.into()),
+        }
+    }
+
+    fn roles(space: &str, role: Role) -> Mutex<BTreeMap<String, Role>> {
+        Mutex::new(BTreeMap::from([(space.to_string(), role)]))
+    }
+
+    /// A leader that never answers ("gone"), or one that answers with its
+    /// name. Each call is logged on `log`.
+    fn leaders(
+        log: mpsc::UnboundedSender<String>,
+    ) -> impl Fn(String) -> std::pin::Pin<Box<dyn Future<Output = Result<Vec<u8>, MeshError>> + Send>>
+    {
+        move |leader: String| {
+            let _ = log.send(leader.clone());
+            Box::pin(async move {
+                match leader.as_str() {
+                    "gone" => std::future::pending().await,
+                    "off" => Err(MeshError::Unreachable("no route".into())),
+                    l => Ok(l.as_bytes().to_vec()),
+                }
+            })
+        }
+    }
+
+    fn unavailable(r: Route) -> String {
+        match r {
+            Route::Fail(SpaceError::Unavailable(w)) => w,
+            Route::Answer(a) => panic!("answer {a:?}"),
+            Route::Local => panic!("local"),
+            Route::Fail(e) => panic!("{e}"),
+        }
+    }
+
+    /// The leader is gone while a request waits for it; this node takes the
+    /// lease: the request is served here, without waiting for the network.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_request_is_served_here_when_this_node_takes_the_lease() {
+        let roles = roles("s", follower("gone"));
+        let fwd = Forwarding::new(FORWARD_LIMIT);
+        let leads = AtomicBool::new(false);
+        let (tx, mut log) = mpsc::unbounded_channel();
+        let start = Instant::now();
+        let (route, ()) = tokio::join!(
+            route("s", &roles, &fwd, || leads.load(Ordering::SeqCst), leaders(tx)),
+            async {
+                assert_eq!(log.recv().await.unwrap(), "gone");
+                // What the lease task does when this node takes the lease:
+                // the space opens, then the role changes.
+                leads.store(true, Ordering::SeqCst);
+                roles.lock().unwrap().insert("s".into(), Role::Leader { epoch: 2 });
+                fwd.role_changed();
+            }
+        );
+        assert!(matches!(route, Route::Local));
+        assert_eq!(start.elapsed(), Duration::ZERO, "no wait for a time limit");
+        assert!(log.try_recv().is_err(), "no second call");
+    }
+
+    /// Another node takes the lease while a request waits: the request goes
+    /// to it.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_request_goes_to_the_new_leader() {
+        let roles = roles("s", follower("gone"));
+        let fwd = Forwarding::new(FORWARD_LIMIT);
+        let (tx, mut log) = mpsc::unbounded_channel();
+        let (route, ()) = tokio::join!(
+            route("s", &roles, &fwd, || false, leaders(tx)),
+            async {
+                assert_eq!(log.recv().await.unwrap(), "gone");
+                roles.lock().unwrap().insert("s".into(), follower("node-b"));
+                fwd.role_changed();
+            }
+        );
+        assert!(matches!(route, Route::Answer(a) if a == b"node-b"));
+        assert_eq!(log.try_recv().unwrap(), "node-b");
+    }
+
+    /// A role change of another space does not stop the forward.
+    #[tokio::test(start_paused = true)]
+    async fn a_change_of_another_space_does_not_move_the_request() {
+        let roles = roles("s", follower("gone"));
+        let fwd = Forwarding::new(FORWARD_LIMIT);
+        let (tx, mut log) = mpsc::unbounded_channel();
+        let start = Instant::now();
+        let (route, ()) = tokio::join!(
+            route("s", &roles, &fwd, || false, leaders(tx)),
+            async {
+                assert_eq!(log.recv().await.unwrap(), "gone");
+                roles.lock().unwrap().insert("t".into(), follower("node-b"));
+                fwd.role_changed();
+            }
+        );
+        let why = unavailable(route);
+        assert!(why.contains("no answer within 10 s"), "{why}");
+        assert_eq!(start.elapsed(), FORWARD_LIMIT);
+        assert!(log.try_recv().is_err());
+    }
+
+    /// A leader that does not answer: a 503 after the limit, then a 503 at
+    /// once with no call, until a lease changes hands or a while passed.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_leader_gets_one_wait_then_quick_503s() {
+        let roles = roles("s", follower("gone"));
+        let fwd = Forwarding::new(FORWARD_LIMIT);
+        let (tx, mut log) = mpsc::unbounded_channel();
+        let call = leaders(tx);
+        let start = Instant::now();
+        unavailable(route("s", &roles, &fwd, || false, &call).await);
+        assert_eq!(start.elapsed(), FORWARD_LIMIT);
+        assert_eq!(log.try_recv().unwrap(), "gone");
+
+        let start = Instant::now();
+        let why = unavailable(route("s", &roles, &fwd, || false, &call).await);
+        assert!(why.contains("did not answer just now"), "{why}");
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert!(log.try_recv().is_err(), "no call to the silent leader");
+
+        // A lease change: the next request tries again.
+        roles.lock().unwrap().insert("s".into(), follower("node-b"));
+        fwd.role_changed();
+        let r = route("s", &roles, &fwd, || false, &call).await;
+        assert!(matches!(r, Route::Answer(a) if a == b"node-b"));
+
+        // After a failed connect, a request after SUSPECT_FOR tries again.
+        roles.lock().unwrap().insert("s".into(), follower("off"));
+        fwd.role_changed();
+        let _ = log.try_recv();
+        unavailable(route("s", &roles, &fwd, || false, &call).await);
+        unavailable(route("s", &roles, &fwd, || false, &call).await);
+        assert_eq!(log.try_recv().unwrap(), "off");
+        assert!(log.try_recv().is_err());
+        tokio::time::advance(SUSPECT_FOR).await;
+        unavailable(route("s", &roles, &fwd, || false, &call).await);
+        assert_eq!(log.try_recv().unwrap(), "off");
+    }
+
+    /// No leader: a 503 at once, with no call.
+    #[tokio::test(start_paused = true)]
+    async fn no_leader_is_a_503_at_once() {
+        let fwd = Forwarding::new(FORWARD_LIMIT);
+        let (tx, mut log) = mpsc::unbounded_channel();
+        let call = leaders(tx);
+        let none = roles("s", Role::Follower { leader: None });
+        let why = unavailable(route("s", &none, &fwd, || false, &call).await);
+        assert_eq!(why, "no node leads space s now");
+        let starting = roles("s", Role::Leader { epoch: 1 });
+        let why = unavailable(route("s", &starting, &fwd, || false, &call).await);
+        assert_eq!(why, "space s is starting on this node");
+        assert!(log.try_recv().is_err());
+    }
 
     #[test]
     fn a_new_role_is_logged_once() {

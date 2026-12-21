@@ -1,19 +1,21 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use ether_trust::{CertBody, Membership, Removal, Removals, TrustError, Wall};
-use iroh::endpoint::{Connection, presets};
+use iroh::endpoint::{ConnectOptions, Connection, RecvStream, SendStream, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use serde::{Deserialize, Serialize};
 
-use crate::NODE_ALPN;
+use crate::{NODE_ALPN, NODE_ALPN_2};
 use crate::peers::{Peer, Peers, save_json};
 use crate::ticket::Ticket;
 
@@ -56,6 +58,9 @@ pub enum MeshError {
     Io(#[from] io::Error),
     #[error("network: {0}")]
     Net(String),
+    /// The node could not connect to the peer: the call was not sent.
+    #[error("network: {0}")]
+    Unreachable(String),
     #[error("this node has no membership: ask the owner to sign a certificate for node {0}")]
     NotMember(EndpointId),
     #[error("the membership is not valid for this node: {0}")]
@@ -121,6 +126,11 @@ struct State {
     removals_path: PathBuf,
     wall: Arc<dyn Wall>,
     app: OnceLock<Arc<dyn AppHandler>>,
+    /// The connection to each peer that this node called, kept for the next
+    /// call. One async lock per peer, so two calls at once share one connect.
+    conns: Mutex<HashMap<EndpointId, Arc<tokio::sync::Mutex<Option<Connection>>>>>,
+    /// The connections that this node opened (a test and status count).
+    connects: AtomicU64,
 }
 
 impl State {
@@ -187,6 +197,17 @@ impl Mesh {
         membership: Option<Membership>,
         wall: impl Wall,
     ) -> Result<Self, MeshError> {
+        Self::start_with(cfg, membership, wall, &[NODE_ALPN, NODE_ALPN_2]).await
+    }
+
+    /// [`Mesh::start`], answering only the protocols in `alpns` (a test makes
+    /// a node of an earlier version with this).
+    async fn start_with(
+        cfg: MeshConfig,
+        membership: Option<Membership>,
+        wall: impl Wall,
+        alpns: &[&[u8]],
+    ) -> Result<Self, MeshError> {
         fs::create_dir_all(&cfg.data_dir)?;
         let key = load_or_create_key(&cfg.data_dir)?;
         let (member, me, removals) = load_membership(&cfg.data_dir, &key, membership, &wall)?;
@@ -206,11 +227,23 @@ impl Mesh {
             removals_path,
             wall: Arc::new(wall),
             app: OnceLock::new(),
+            conns: Mutex::new(HashMap::new()),
+            connects: AtomicU64::new(0),
         });
-        let router = Router::builder(endpoint)
-            .accept(NODE_ALPN, Handler(state.clone()))
-            .spawn();
-        Ok(Self { router, state })
+        let mut router = Router::builder(endpoint);
+        for alpn in alpns {
+            router = router.accept(*alpn, Handler(state.clone()));
+        }
+        Ok(Self {
+            router: router.spawn(),
+            state,
+        })
+    }
+
+    /// How many connections this node opened to other nodes since it
+    /// started. Calls to a peer share one connection while it works.
+    pub fn connects(&self) -> u64 {
+        self.state.connects.load(Ordering::Relaxed)
     }
 
     pub fn id(&self) -> EndpointId {
@@ -253,7 +286,7 @@ impl Mesh {
 
     /// Joins the mesh through the member node at the ticket's address.
     pub async fn join(&self, ticket: &Ticket) -> Result<Peer, MeshError> {
-        let (host, resp) = self.call(ticket.addr.clone(), Request::Join).await?;
+        let (host, resp) = self.call(ticket.addr.clone(), Request::Join, true).await?;
         let Response::Joined { peers } = resp else {
             return Err(MeshError::Refused("unexpected answer".into()));
         };
@@ -268,7 +301,7 @@ impl Mesh {
         let Some(peer) = self.state.peers.get(&id) else {
             return Err(MeshError::Refused("not a known peer of this node".into()));
         };
-        let (peer, _) = self.call(peer.addr, Request::Ping).await?;
+        let (peer, _) = self.call(peer.addr, Request::Ping, true).await?;
         Ok(peer.name)
     }
 
@@ -310,7 +343,7 @@ impl Mesh {
             space: space.to_string(),
             body,
         };
-        match self.call(peer.addr, req).await? {
+        match self.call(peer.addr, req, false).await? {
             (_, Response::App(out)) => Ok(out),
             _ => Err(MeshError::Refused("unexpected answer".into())),
         }
@@ -318,26 +351,115 @@ impl Mesh {
 
     /// Stops the node and closes its connections.
     pub async fn shutdown(&self) {
+        let kept: Vec<_> = self.state.conns.lock().expect("lock").drain().collect();
+        for (_, slot) in kept {
+            // A connect in progress ends with the endpoint below.
+            if let Some(c) = slot.try_lock().ok().and_then(|mut s| s.take()) {
+                c.close(0u32.into(), b"stop");
+            }
+        }
         let _ = self.router.shutdown().await;
     }
 
-    async fn call(&self, addr: EndpointAddr, req: Request) -> Result<(Peer, Response), MeshError> {
-        let call = Call {
+    /// One call: a new stream on the kept connection to the peer (made if
+    /// there is none, or if it closed). A connection that fails is dropped,
+    /// so the next call connects again. `again`: the request may be sent a
+    /// second time (it changes nothing), so a call on a kept connection that
+    /// turns out to be dead tries once more on a new one.
+    async fn call(
+        &self,
+        addr: EndpointAddr,
+        req: Request,
+        again: bool,
+    ) -> Result<(Peer, Response), MeshError> {
+        let call = serde_json::to_vec(&Call {
             hello: self.state.hello(),
             req,
-        };
-        let conn = self
+        })?;
+        let (conn, kept) = self.connection(addr.clone()).await?;
+        match self.exchange(&conn, &call).await {
+            Err(MeshError::Net(e)) => {
+                self.forget(&conn);
+                if !(kept && again) {
+                    return Err(MeshError::Net(e));
+                }
+                let (conn, _) = self.connection(addr).await?;
+                let res = self.exchange(&conn, &call).await;
+                if matches!(res, Err(MeshError::Net(_))) {
+                    self.forget(&conn);
+                }
+                res
+            }
+            res => res,
+        }
+    }
+
+    /// The kept connection to the peer at `addr`, or a new one. `true` if
+    /// it was kept from an earlier call. A peer of an earlier version answers
+    /// only one call per connection: its connection is not kept.
+    async fn connection(&self, addr: EndpointAddr) -> Result<(Connection, bool), MeshError> {
+        let slot = self
             .state
-            .endpoint
-            .connect(addr, NODE_ALPN)
-            .await
-            .map_err(net)?;
+            .conns
+            .lock()
+            .expect("lock")
+            .entry(addr.id)
+            .or_default()
+            .clone();
+        let mut slot = slot.lock().await;
+        if let Some(c) = slot.as_ref()
+            && c.close_reason().is_none()
+        {
+            return Ok((c.clone(), true));
+        }
+        *slot = None;
+        let opts = ConnectOptions::new().with_additional_alpns(vec![NODE_ALPN.to_vec()]);
+        let conn = async {
+            self.state
+                .endpoint
+                .connect_with_opts(addr, NODE_ALPN_2, opts)
+                .await
+                .map_err(net)?
+                .await
+                .map_err(net)
+        }
+        .await
+        .map_err(|e| match e {
+            MeshError::Net(e) => MeshError::Unreachable(e),
+            e => e,
+        })?;
+        self.state.connects.fetch_add(1, Ordering::Relaxed);
+        if conn.alpn() == NODE_ALPN_2 {
+            *slot = Some(conn.clone());
+        }
+        Ok((conn, false))
+    }
+
+    /// Drops the kept connection `conn`, if it is still the kept one.
+    fn forget(&self, conn: &Connection) {
+        let slot = self
+            .state
+            .conns
+            .lock()
+            .expect("lock")
+            .get(&conn.remote_id())
+            .cloned();
+        if let Some(slot) = slot
+            && let Ok(mut s) = slot.try_lock()
+            && s.as_ref().is_some_and(|c| c.stable_id() == conn.stable_id())
+        {
+            *s = None;
+        }
+        conn.close(0u32.into(), b"failed");
+    }
+
+    /// Sends one call on a new stream of `conn` and reads the answer. On a
+    /// connection of the first form (one call each), closes it after.
+    async fn exchange(&self, conn: &Connection, call: &[u8]) -> Result<(Peer, Response), MeshError> {
         let remote = conn.remote_id();
         let res = async {
             let (mut send, mut recv) = conn.open_bi().await.map_err(net)?;
-            send.write_all(&serde_json::to_vec(&call)?)
-                .await
-                .map_err(net)?;
+            send.write_all(call).await.map_err(net)?;
             send.finish().map_err(net)?;
             let raw = recv.read_to_end(MAX_MESSAGE).await.map_err(net)?;
             match serde_json::from_slice(&raw)? {
@@ -354,7 +476,9 @@ impl Mesh {
             }
         }
         .await;
-        conn.close(0u32.into(), b"done");
+        if conn.alpn() != NODE_ALPN_2 {
+            conn.close(0u32.into(), b"done");
+        }
         res
     }
 }
@@ -448,57 +572,137 @@ impl fmt::Debug for Handler {
 }
 
 impl ProtocolHandler for Handler {
+    /// Answers each stream of the connection, at the same time, until the
+    /// caller closes it. A caller of the first form sends one call and then
+    /// closes; a caller of the second form keeps the connection.
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
         let remote = conn.remote_id();
-        let (mut send, mut recv) = conn.accept_bi().await?;
-        let raw = recv
-            .read_to_end(MAX_MESSAGE)
-            .await
-            .map_err(AcceptError::from_err)?;
-        let reply = match serde_json::from_slice::<Call>(&raw) {
-            Err(_) => Reply::Refused("bad request".into()),
-            Ok(call) => match self.0.check(remote, &call.hello) {
-                Err(MeshError::Refused(why)) => Reply::Refused(why),
-                Err(e) => return Err(AcceptError::from_err(io::Error::other(e.to_string()))),
-                Ok(caller) => {
-                    let resp = match call.req {
-                        Request::Join => Ok(Response::Joined {
-                            peers: self.0.peers.list(),
-                        }),
-                        Request::Ping => Ok(Response::Pong),
-                        Request::App { space, body } => {
-                            if !caller.allows(&space) {
-                                Err(format!(
-                                    "the certificate of {} does not allow space {space}",
-                                    caller.name
-                                ))
-                            } else if let Some(app) = self.0.app.get() {
-                                app.handle(caller, space, body).await.map(Response::App)
-                            } else {
-                                Err("this node does not serve spaces yet".into())
-                            }
-                        }
-                    };
-                    match resp {
-                        Ok(resp) => Reply::Ok {
-                            hello: self.0.hello(),
-                            resp,
-                        },
-                        Err(why) => Reply::Refused(why),
-                    }
-                }
-            },
-        };
-        let out = serde_json::to_vec(&reply).map_err(AcceptError::from_err)?;
-        send.write_all(&out).await.map_err(AcceptError::from_err)?;
-        send.finish().map_err(AcceptError::from_err)?;
-        conn.closed().await;
+        let mut calls = tokio::task::JoinSet::new();
+        while let Ok((send, recv)) = conn.accept_bi().await {
+            while calls.try_join_next().is_some() {}
+            let state = self.0.clone();
+            calls.spawn(async move {
+                let _ = answer(&state, remote, send, recv).await;
+            });
+        }
+        // The connection closed. A call that is still running finishes (a
+        // write is not cut halfway); its answer has no one to go to.
+        while calls.join_next().await.is_some() {}
         Ok(())
     }
+}
+
+/// Answers one call on its stream.
+async fn answer(
+    state: &State,
+    remote: EndpointId,
+    mut send: SendStream,
+    mut recv: RecvStream,
+) -> Result<(), MeshError> {
+    let raw = recv.read_to_end(MAX_MESSAGE).await.map_err(net)?;
+    let reply = match serde_json::from_slice::<Call>(&raw) {
+        Err(_) => Reply::Refused("bad request".into()),
+        Ok(call) => match state.check(remote, &call.hello) {
+            Err(MeshError::Refused(why)) => Reply::Refused(why),
+            Err(e) => return Err(e),
+            Ok(caller) => {
+                let resp = match call.req {
+                    Request::Join => Ok(Response::Joined {
+                        peers: state.peers.list(),
+                    }),
+                    Request::Ping => Ok(Response::Pong),
+                    Request::App { space, body } => {
+                        if !caller.allows(&space) {
+                            Err(format!(
+                                "the certificate of {} does not allow space {space}",
+                                caller.name
+                            ))
+                        } else if let Some(app) = state.app.get() {
+                            app.handle(caller, space, body).await.map(Response::App)
+                        } else {
+                            Err("this node does not serve spaces yet".into())
+                        }
+                    }
+                };
+                match resp {
+                    Ok(resp) => Reply::Ok {
+                        hello: state.hello(),
+                        resp,
+                    },
+                    Err(why) => Reply::Refused(why),
+                }
+            }
+        },
+    };
+    send.write_all(&serde_json::to_vec(&reply)?)
+        .await
+        .map_err(net)?;
+    send.finish().map_err(net)?;
+    // Wait until the caller has read the answer (or gone), so the stream is
+    // not reset before the answer arrives.
+    let _ = send.stopped().await;
+    Ok(())
 }
 
 impl fmt::Debug for Peers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Peers")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ether_trust::{ManualWall, OwnerKey, Spaces, TrustRoot};
+
+    const T0: u64 = 1_800_000_000;
+
+    struct Echo;
+
+    impl AppHandler for Echo {
+        fn handle(
+            &self,
+            _caller: CertBody,
+            space: String,
+            body: Vec<u8>,
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + '_>> {
+            Box::pin(async move { Ok([space.as_bytes(), b"/", &body].concat()) })
+        }
+    }
+
+    async fn node(dir: &Path, owner: &OwnerKey, name: &str, alpns: &[&[u8]]) -> Mesh {
+        let dir = dir.join(name);
+        let id = node_id(&dir).unwrap().to_string();
+        let trust = TrustRoot {
+            deployment: "dep".into(),
+            owners: vec![owner.id()],
+        };
+        let cert = owner.certify(&CertBody::new("dep", &id, name, Spaces::All, T0));
+        let cfg = MeshConfig {
+            data_dir: dir,
+            network: Network::Direct,
+        };
+        Mesh::start_with(cfg, Some(Membership { trust, cert }), ManualWall::new(T0), alpns)
+            .await
+            .unwrap()
+    }
+
+    /// A node of an earlier version answers one call per connection: a new
+    /// node still calls it, with a new connection for each call.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_of_the_first_form_still_answers() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let owner = OwnerKey::generate();
+        let old = node(dir.path(), &owner, "old", &[NODE_ALPN]).await;
+        old.set_app(Arc::new(Echo));
+        let new = node(dir.path(), &owner, "new", &[NODE_ALPN, NODE_ALPN_2]).await;
+        new.join(&old.ticket()).await.unwrap();
+        for i in 0..3u8 {
+            let out = new.app_call(old.id(), "team", vec![b'0' + i]).await.unwrap();
+            assert_eq!(out, [b"team/".as_slice(), &[b'0' + i]].concat());
+        }
+        assert_eq!(new.connects(), 4, "the join and three calls, one connection each");
+        old.shutdown().await;
+        new.shutdown().await;
     }
 }

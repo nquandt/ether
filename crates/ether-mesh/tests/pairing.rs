@@ -341,3 +341,53 @@ async fn proof_the_leader_checks_the_space_of_a_forwarded_request() {
         n.shutdown().await;
     }
 }
+
+/// A node keeps one connection per peer: calls, also at the same time, use
+/// new streams on it. After the peer restarts, the next call connects again.
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_to_a_peer_share_one_connection() {
+    let dir = TempDir::new().unwrap();
+    let wall = ManualWall::new(T0);
+    let owner = Owner::new();
+    let leader = node(&dir, &owner, "leader", &wall).await;
+    leader.set_app(std::sync::Arc::new(Echo));
+    let b = node(&dir, &owner, "b", &wall).await;
+    b.join(&leader.ticket()).await.unwrap();
+
+    for i in 0..5 {
+        let out = b
+            .app_call(leader.id(), "team", format!("{i}").into_bytes())
+            .await
+            .unwrap();
+        assert_eq!(out, format!("b/team/{i}").into_bytes());
+    }
+    let calls = (0..10).map(|i| b.app_call(leader.id(), "team", vec![b'a' + i]));
+    for (i, out) in futures_util::future::join_all(calls)
+        .await
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(out.unwrap(), [b"b/team/".as_slice(), &[b'a' + i as u8]].concat());
+    }
+    assert_eq!(b.connects(), 1, "the join's connection serves every call");
+
+    // The leader restarts (same key, new process): its connections closed.
+    let id = leader.id();
+    leader.shutdown().await;
+    let leader = Mesh::start(cfg(&dir, "leader"), None, wall.clone())
+        .await
+        .unwrap();
+    leader.set_app(std::sync::Arc::new(Echo));
+    assert_eq!(leader.id(), id);
+    // Its first call tells b its new address.
+    assert_eq!(leader.ping(b.id()).await.unwrap(), "b");
+    assert_eq!(b.ping(id).await.unwrap(), "leader");
+    assert_eq!(
+        b.app_call(id, "team", b"x".to_vec()).await.unwrap(),
+        b"b/team/x"
+    );
+    assert_eq!(b.connects(), 2, "one new connection after the restart");
+
+    leader.shutdown().await;
+    b.shutdown().await;
+}

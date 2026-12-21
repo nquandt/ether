@@ -19,6 +19,10 @@ pub struct App {
     /// The address that people open, for links (for example
     /// `http://127.0.0.1:4747`).
     pub base_url: String,
+    /// The base URL came from the config (`--base-url`). Without it the
+    /// links use this node's own address, which a port forward, a tunnel or
+    /// a proxy does not show.
+    pub base_url_set: bool,
     /// Sandbox slots on this node.
     pub slots: usize,
     /// The runs that run on this node now.
