@@ -3,6 +3,7 @@ import { Link, useParams } from '@tanstack/react-router';
 import type { InboxItem, Message, PrRef, Run, Step, ThreadView } from '../api/client';
 import { api, call } from '../api/client';
 import { useAct, useDiff, useInbox, useThread } from '../api/hooks';
+import { liveText } from '../lib/runline';
 import { agoWords, capital, clock, money, plural, since, useIsPhone } from '../lib/format';
 import { outbox, useQueued, type QueuedView } from '../lib/outbox';
 import { useReach } from '../lib/reach';
@@ -159,7 +160,7 @@ function stateText(v: ThreadView): string {
   if (!r) return v.thread.state === 'idle' ? 'No run yet' : v.thread.state;
   switch (r.state) {
     case 'queued':
-      return 'Waiting for a sandbox';
+      return r.waiting || 'Waiting for a sandbox';
     case 'running':
       return `${r.worker} is working · ${since(r.started)}`;
     case 'needs_input':
@@ -265,7 +266,7 @@ function Conversation({
           {(run.state === 'running' || run.state === 'queued') && (
             <div className="live-line">
               <span className="f-live" />
-              <span>{run.activity || (run.state === 'queued' ? 'Waiting for a free sandbox' : 'Working')}</span>
+              <span>{liveText(run)}</span>
             </div>
           )}
         </>

@@ -225,6 +225,8 @@ impl World {
             bind_docker_source: false,
             git_limits: Default::default(),
             git_mirror: None,
+            idle: Duration::from_secs(600),
+            idle_runs: Default::default(),
         };
         let w = World {
             _tmp: tmp,

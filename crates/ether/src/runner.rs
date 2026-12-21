@@ -304,6 +304,13 @@ async fn start_run_as(
         fixed_sha: carry.and_then(|p| p.fixed_sha.clone()),
         seen_comment: carry.map(|p| p.seen_comment).unwrap_or(0),
         fix_runs: prev.as_ref().map(|p| p.fix_runs).unwrap_or(0),
+        needs: project
+            .as_ref()
+            .map(|p| p.needs.clone())
+            .unwrap_or_default(),
+        prefer_node: project.as_ref().and_then(|p| p.prefer_node.clone()),
+        waiting: None,
+        parked: false,
     };
     if key.is_some() {
         app.spaces.insert(space, &run).await?;
@@ -416,13 +423,15 @@ pub async fn request_stop(app: &App, space: &str, run: &str) -> Res<()> {
         .get::<Run>(space, run)
         .await?
         .ok_or_else(|| refused("no such run"))?;
-    // No node runs a seeded run: it stops at once.
-    if r.state == RunState::Queued || crate::seed::is_seed(&r.id) {
+    // No node runs a queued, a parked or a seeded run: it stops at once.
+    let parked = r.parked && r.state == RunState::NeedsInput && r.lease_until < now_ms();
+    if r.state == RunState::Queued || parked || crate::seed::is_seed(&r.id) {
         app.spaces
             .patch::<Run>(
                 space,
                 run,
-                json!({"state": RunState::Stopped, "activity": null}),
+                json!({"state": RunState::Stopped, "activity": null, "question": null,
+                       "ui_request": null, "waiting": null}),
             )
             .await?;
         app.spaces
@@ -492,6 +501,79 @@ pub struct Runner {
     /// Bind a Docker run's token to its container's address (only where the
     /// gateway listens on the Docker bridge: Docker Engine on Linux).
     pub bind_docker_source: bool,
+    /// How long a run that waits on a question keeps its sandbox
+    /// (`sandbox_idle_ms`); then it parks.
+    pub idle: Duration,
+    /// The runs of this node that wait on a question, with the time since
+    /// when, and the one that `place` asked to park now for a queued run.
+    pub idle_runs: Idle,
+}
+
+/// The runs of a node that wait on a question (see [`Runner::idle_runs`]).
+#[derive(Default)]
+pub struct Idle {
+    since: std::sync::Mutex<std::collections::BTreeMap<String, tokio::time::Instant>>,
+    park: std::sync::Mutex<Option<String>>,
+}
+
+impl Idle {
+    fn start(&self, run: &str) {
+        self.since
+            .lock()
+            .expect("lock")
+            .insert(run.to_string(), tokio::time::Instant::now());
+    }
+
+    fn end(&self, run: &str) {
+        self.since.lock().expect("lock").remove(run);
+        let mut p = self.park.lock().expect("lock");
+        if p.as_deref() == Some(run) {
+            *p = None;
+        }
+    }
+
+    fn any(&self) -> bool {
+        !self.since.lock().expect("lock").is_empty()
+    }
+
+    /// Asks the run that has waited longest to park, unless a park is
+    /// under way. True if one was asked.
+    fn park_oldest(&self) -> bool {
+        let mut p = self.park.lock().expect("lock");
+        if p.is_some() {
+            return false;
+        }
+        let since = self.since.lock().expect("lock");
+        *p = since
+            .iter()
+            .min_by_key(|(_, t)| **t)
+            .map(|(id, _)| id.clone());
+        p.is_some()
+    }
+
+    fn asked(&self, run: &str) -> bool {
+        self.park.lock().expect("lock").as_deref() == Some(run)
+    }
+}
+
+/// Whether a node may take run `r` at `now`: queued, or its node stopped
+/// (the lease ran out). A parked run that waits on a question waits with
+/// no node until the answer or a Stop comes.
+fn claimable(r: &Run, now: u64) -> bool {
+    match r.state {
+        RunState::Queued => true,
+        RunState::Running => r.lease_until < now,
+        RunState::NeedsInput => {
+            r.lease_until < now && (!r.parked || r.answer.is_some() || r.stop_requested)
+        }
+        _ => false,
+    }
+}
+
+/// Whether a run that has waited on a question since `since` parks now: the
+/// idle window is over, or `place` asked for its slot.
+fn park_due(since: tokio::time::Instant, window: Duration, asked: bool) -> bool {
+    asked || since.elapsed() >= window
 }
 
 impl Runner {
@@ -566,10 +648,17 @@ impl Runner {
         stop: &tokio::sync::watch::Receiver<bool>,
     ) -> Res<()> {
         // A node that waits to update takes no new runs.
-        if running_count(&self.app) >= self.app.slots || self.app.updater.draining() {
+        if self.app.updater.draining() {
             return Ok(());
         }
+        let full = || running_count(&self.app) >= self.app.slots;
         for space in self.spaces().await? {
+            // A full node still reads the runs if it leads the space (the
+            // queued reasons) or has an idle run to park for a queued one.
+            let leads = self.app.spaces.leads(&space);
+            if full() && !leads && !self.idle_runs.any() {
+                continue;
+            }
             let q = Query::List {
                 kind: "run".into(),
                 parent: None,
@@ -583,21 +672,43 @@ impl Runner {
                 Err(e) => return Err(e),
             };
             let now = now_ms();
+            let mine = self.app.board.mine();
+            let others = self.app.board.live(now);
             for r in runs.into_iter().rev() {
-                if running_count(&self.app) >= self.app.slots {
-                    return Ok(());
-                }
                 // A seeded run is for display only (see `crate::seed`).
-                if crate::seed::is_seed(&r.id) {
+                if crate::seed::is_seed(&r.id) || !claimable(&r, now) {
                     continue;
                 }
-                let free = match r.state {
-                    RunState::Queued => true,
-                    // The node that ran it stopped: resume here.
-                    RunState::Running | RunState::NeedsInput => r.lease_until < now,
-                    _ => false,
+                if leads && r.state == RunState::Queued {
+                    self.note_waiting(&space, &r, mine.as_ref(), &others).await;
+                }
+                // The claim rule (see `crate::dispatch`). A node whose
+                // capacity is not known takes any run, as before.
+                let claim = match &mine {
+                    Some(m) => {
+                        let want = crate::dispatch::Want {
+                            needs: &r.needs,
+                            prefer: r.prefer_node.as_deref(),
+                            repo: r.repo.as_deref(),
+                            since: r.started.max(r.lease_until),
+                        };
+                        crate::dispatch::claim(&self.app.node_id, m, &others, &want, now)
+                    }
+                    None => crate::dispatch::Claim::Take,
                 };
-                if !free {
+                if claim != crate::dispatch::Claim::Take {
+                    continue;
+                }
+                if full() {
+                    // Out of slots, and no other live node has one for this
+                    // run: the run that has waited longest on a question
+                    // parks, and its slot goes to this run.
+                    let elsewhere = others
+                        .iter()
+                        .any(|(_, c)| c.free > 0 && crate::dispatch::qualifies(c, &r.needs));
+                    if !elsewhere {
+                        self.idle_runs.park_oldest();
+                    }
                     continue;
                 }
                 let take = Cmd::RunTake {
@@ -624,6 +735,33 @@ impl Runner {
             }
         }
         Ok(())
+    }
+
+    /// On the leader of the space: write why no node takes the queued run
+    /// `r`, from the live node records (this node's capacity included), if
+    /// it changed.
+    async fn note_waiting(
+        &self,
+        space: &str,
+        r: &Run,
+        mine: Option<&crate::sandbox::Capacity>,
+        others: &[(String, crate::sandbox::Capacity)],
+    ) {
+        let mut all = others.to_vec();
+        if let Some(m) = mine {
+            let mut m = m.clone();
+            m.free = m.slots.saturating_sub(running_count(&self.app) as u32);
+            all.push((self.app.node_id.clone(), m));
+        }
+        let why = crate::dispatch::reason(&all, &r.needs);
+        if why == r.waiting {
+            return;
+        }
+        let _ = self
+            .app
+            .spaces
+            .patch::<Run>(space, &r.id, json!({ "waiting": why }))
+            .await;
     }
 
     /// The PR loop: on the leader of a space, watch the PRs of finished
@@ -1119,6 +1257,8 @@ struct Job {
     stop: tokio::sync::watch::Receiver<bool>,
     /// A message for Pi when the run resumes.
     note: Option<String>,
+    /// Since when the run waits on a question with its sandbox up.
+    idle_since: Option<tokio::time::Instant>,
 }
 
 enum End {
@@ -1127,6 +1267,10 @@ enum End {
     Fenced,
     /// The node stops; another node resumes the run.
     Handover,
+    /// The run waited on a question past the idle window (or its slot went
+    /// to a queued run): the session is saved, the sandbox stops, and the
+    /// answer resumes the run on any node.
+    Parked,
 }
 
 impl Job {
@@ -1148,6 +1292,7 @@ impl Job {
             agent: None,
             stop,
             note: None,
+            idle_since: None,
         }
     }
 
@@ -1245,10 +1390,12 @@ impl Job {
     async fn run(&mut self) -> Result<End, String> {
         let app = self.r.app.clone();
         let resumed = self.run.state != RunState::Queued;
-        // A run that waits on a question keeps waiting here.
+        // A run that waits on a question: its answer, or it parks again.
         let waiting = self.run.state == RunState::NeedsInput && self.run.ui_request.is_some();
-        let mut patch = json!({"holder_name": app.node_name, "stop_requested": false});
+        let mut patch = json!({"holder_name": app.node_name, "parked": false, "waiting": null});
+        // A parked run may come back for its Stop: keep the request.
         if !waiting {
+            patch["stop_requested"] = json!(false);
             patch["state"] = json!(RunState::Running);
             patch["activity"] = json!("Setting up");
         }
@@ -1298,40 +1445,40 @@ impl Job {
         res
     }
 
-    /// A resumed run that waits on a question: wait for the answer here, then
-    /// save it in the session as the result of the question, in the same
-    /// commit as the answer step. Pi then goes on from that point, as the
-    /// first node's Pi would have. Some(end) when the run ends first.
+    /// A resumed run that waits on a question: take the answer, then save it
+    /// in the session as the result of the question, in the same commit as
+    /// the answer step. Pi then goes on from that point, as the first node's
+    /// Pi would have. With no answer yet the run parks (it holds no slot
+    /// while it waits). Some(end) when the run ends first.
     async fn wait_for_answer(
         &mut self,
         lost: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<Option<End>, String> {
         let app = self.r.app.clone();
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
-        let mut stop = self.stop.clone();
-        let answer = loop {
-            tokio::select! {
-                _ = lost.changed() => return Ok(Some(End::Fenced)),
-                _ = async { stop.wait_for(|s| *s).await.is_ok() } => return Ok(Some(End::Handover)),
-                _ = tick.tick() => {}
-            }
-            let Some(cur) = app
-                .spaces
-                .get::<Run>(&self.space, &self.run.id)
-                .await
-                .map_err(|e| e.to_string())?
-            else {
-                return Ok(Some(End::Stopped));
-            };
-            if cur.lease_epoch != self.epoch {
-                return Ok(Some(End::Fenced));
-            }
-            if cur.stop_requested {
-                return Ok(Some(End::Stopped));
-            }
-            if let Some(a) = cur.answer {
-                break a;
-            }
+        if *lost.borrow() {
+            return Ok(Some(End::Fenced));
+        }
+        if *self.stop.borrow() {
+            return Ok(Some(End::Handover));
+        }
+        let Some(cur) = app
+            .spaces
+            .get::<Run>(&self.space, &self.run.id)
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(Some(End::Stopped));
+        };
+        if cur.lease_epoch != self.epoch {
+            return Ok(Some(End::Fenced));
+        }
+        if cur.stop_requested {
+            return Ok(Some(End::Stopped));
+        }
+        // No answer yet: no need to hold a slot for it. Park; the answer
+        // brings the run back.
+        let Some(answer) = cur.answer else {
+            return Ok(Some(End::Parked));
         };
         let st = app
             .spaces
@@ -1610,7 +1757,7 @@ impl Job {
                 .commit(None, json!({}), Some(json!({"session": s})))
                 .await;
         }
-        if matches!(end, End::Stopped | End::Handover) {
+        if matches!(end, End::Stopped | End::Handover | End::Parked) {
             return Ok(end);
         }
         if let Some(g) = git_ctx {
@@ -1828,6 +1975,8 @@ impl Job {
             pi.send(json!({"type": "extension_ui_response", "id": req, "value": answer}))
                 .await
                 .map_err(|e| e.to_string())?;
+            self.idle_since = None;
+            self.r.idle_runs.end(&self.run.id);
             self.run.seen_message = now_ms();
             self.commit(
                 Some((StepKind::Answer, format!("You answered: {answer}"), None)),
@@ -1839,6 +1988,12 @@ impl Job {
             self.thread_patch(json!({"state": ThreadState::Running}))
                 .await;
             return Ok(None);
+        }
+        // Waiting on a question past the idle window: park.
+        if let Some(since) = self.idle_since
+            && park_due(since, self.r.idle, self.r.idle_runs.asked(&self.run.id))
+        {
+            return Ok(Some(End::Parked));
         }
         // Steer with new messages.
         if cur.state == RunState::Running {
@@ -2080,6 +2235,8 @@ impl Job {
         .await?;
         self.thread_patch(json!({"state": ThreadState::NeedsYou}))
             .await;
+        self.idle_since = Some(tokio::time::Instant::now());
+        self.r.idle_runs.start(&self.run.id);
         let thread = self
             .app()
             .spaces
@@ -2317,7 +2474,19 @@ impl Job {
     async fn finish(&mut self, res: Result<End, String>) {
         let app = self.r.app.clone();
         let _ = std::fs::remove_dir_all(&self.work);
+        self.r.idle_runs.end(&self.run.id);
         match res {
+            Ok(End::Parked) => {
+                // Free the lease and the slot; `place` takes the run again
+                // once the answer (or a Stop) is in.
+                let _ = self
+                    .commit(
+                        None,
+                        json!({"lease_until": 0, "parked": true, "activity": "Waiting for you"}),
+                        None,
+                    )
+                    .await;
+            }
             Ok(End::Fenced) => {
                 eprintln!(
                     "run {}: another node took it; this node stopped its sandbox",
@@ -2545,6 +2714,83 @@ fn tool_title(name: &Value, args: &Value, done: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn a_run(state: RunState) -> Run {
+        serde_json::from_value(json!({
+            "id": "run-1", "space": "default", "thread": "th-1",
+            "acts_as": {"kind": "owner", "person": "p-1"},
+            "worker": "Rook", "backend": "be-1", "model": "m", "state": state,
+            "step": 0, "plan": [], "holder": "", "holder_name": "",
+            "lease_epoch": 1, "lease_until": 0, "spent_cents": 0, "tokens": 0,
+            "started": 1, "updated": 1
+        }))
+        .expect("a run")
+    }
+
+    /// A parked run waits with no node: only its answer or a Stop brings it
+    /// back. Other runs as before.
+    #[test]
+    fn which_runs_a_node_may_take() {
+        let now = 1_000;
+        assert!(claimable(&a_run(RunState::Queued), now));
+        let mut r = a_run(RunState::Running);
+        r.lease_until = now + 1;
+        assert!(!claimable(&r, now), "its node renews the lease");
+        r.lease_until = now - 1;
+        assert!(claimable(&r, now), "its node stopped");
+
+        let mut w = a_run(RunState::NeedsInput);
+        w.lease_until = now - 1;
+        assert!(claimable(&w, now), "not parked: its node stopped");
+        w.parked = true;
+        assert!(!claimable(&w, now), "parked, no answer");
+        w.answer = Some("yes".into());
+        assert!(claimable(&w, now), "the answer is in");
+        w.answer = None;
+        w.stop_requested = true;
+        assert!(claimable(&w, now), "a Stop is in");
+        w.lease_until = now + 1;
+        assert!(!claimable(&w, now), "a node holds it");
+        for s in [
+            RunState::Done,
+            RunState::Failed,
+            RunState::Stopped,
+            RunState::Paused,
+        ] {
+            assert!(!claimable(&a_run(s), now));
+        }
+    }
+
+    /// The idle window on the paused clock: a waiting run parks at the end
+    /// of `sandbox_idle_ms` (10 min by default), or at once when `place`
+    /// wants its slot for a queued run.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_run_parks_after_the_idle_window() {
+        let window = Duration::from_millis(crate::config::default_sandbox_idle_ms());
+        assert_eq!(window, Duration::from_secs(600));
+        let idle = Idle::default();
+        idle.start("run-a");
+        tokio::time::advance(Duration::from_secs(60)).await;
+        idle.start("run-b");
+        let since = |id: &str| idle.since.lock().unwrap()[id];
+        tokio::time::advance(Duration::from_secs(530)).await;
+        assert!(!park_due(since("run-a"), window, idle.asked("run-a")));
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert!(park_due(since("run-a"), window, false), "10 min for run-a");
+        assert!(!park_due(since("run-b"), window, false));
+
+        // Out of slots: the oldest waiting run parks first, one at a time.
+        assert!(idle.park_oldest());
+        assert!(idle.asked("run-a") && !idle.asked("run-b"));
+        assert!(!idle.park_oldest(), "one park at a time");
+        idle.end("run-a");
+        assert!(idle.park_oldest());
+        assert!(idle.asked("run-b"));
+        assert!(park_due(since("run-b"), window, idle.asked("run-b")));
+        idle.end("run-b");
+        assert!(!idle.any());
+        assert!(!idle.park_oldest(), "nothing to park");
+    }
 
     /// A partial clone broke the first real run on GitHub: the checkout
     /// fetched the files without the token and git asked for a username.

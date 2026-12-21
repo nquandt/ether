@@ -4680,6 +4680,37 @@
           }
         }
       },
+      "Needs": {
+        "type": "object",
+        "description": "What a run needs of the node that takes it. Empty: any node.",
+        "properties": {
+          "image": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An image (the node's pinned one when none)."
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SandboxKind",
+                "description": "A sandbox kind."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Labels that the node must have, every one."
+          }
+        }
+      },
       "NewAgent": {
         "type": "object",
         "required": [
@@ -5720,10 +5751,21 @@
           "name": {
             "type": "string"
           },
+          "needs": {
+            "$ref": "#/components/schemas/Needs",
+            "description": "What the project's runs need of a node (kind, image, labels)."
+          },
           "next_item": {
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "prefer_node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The preferred machine for the project's runs (a node ID)."
           },
           "repo": {
             "type": "string",
@@ -5798,6 +5840,24 @@
               "string",
               "null"
             ]
+          },
+          "needs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Needs",
+                "description": "What the project's runs need of a node (kind, image, labels); new\nruns only. The owner or the person who made the project."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prefer_node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The preferred machine for new runs (a node ID); \"\" clears it. The\nowner or the person who made the project."
           },
           "remove_member": {
             "type": [
@@ -5969,6 +6029,14 @@
           "model": {
             "type": "string"
           },
+          "needs": {
+            "$ref": "#/components/schemas/Needs",
+            "description": "What the run needs of the node that takes it (from its project)."
+          },
+          "parked": {
+            "type": "boolean",
+            "description": "The run waited on a question past the idle window: its sandbox is\ngone and it holds no slot. The answer (or Stop) resumes it on any\nnode."
+          },
           "plan": {
             "type": "array",
             "items": {
@@ -5984,6 +6052,13 @@
                 "type": "null"
               }
             ]
+          },
+          "prefer_node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The preferred machine (a node ID, from its project): other nodes\nwait 5 s before they take the run while it has a free slot."
           },
           "project": {
             "type": [
@@ -6071,6 +6146,13 @@
             "format": "int64",
             "minimum": 0
           },
+          "waiting": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why no node takes the queued run, for example \"Waiting for a node\nwith: label gpu\". The leader of the space writes it."
+          },
           "worker": {
             "type": "string"
           }
@@ -6086,6 +6168,15 @@
           "done",
           "failed",
           "stopped"
+        ]
+      },
+      "SandboxKind": {
+        "type": "string",
+        "description": "How a run's harness runs.",
+        "enum": [
+          "microsandbox",
+          "docker",
+          "host"
         ]
       },
       "Schedule": {

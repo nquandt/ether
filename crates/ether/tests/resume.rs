@@ -291,12 +291,13 @@ async fn resume_on_another_node(stop: StopKind) {
         }
     }
 
-    // 3. Node B leads, restores the space from the bucket and holds the run
-    // at the same step, still waiting on the same question.
+    // 3. Node B leads, restores the space from the bucket and takes the run
+    // at the same step, still waiting on the same question. With no answer
+    // yet it parks the run at once: no slot is held while it waits.
     c.base = format!("http://{}", b.http());
     let moved = c
-        .wait("run held by node B", &path, |v| {
-            v["run"]["holder_name"] == "node-b"
+        .wait("run parked by node B", &path, |v| {
+            v["run"]["holder_name"] == "node-b" && v["run"]["parked"] == true
         })
         .await;
     assert_eq!(moved["run"]["state"], "needs_input", "{:#}", moved["run"]);
@@ -306,7 +307,8 @@ async fn resume_on_another_node(stop: StopKind) {
     assert_eq!(moved["thread"]["state"], "needs_you");
     assert_eq!(steps(&moved), steps(&before));
 
-    // 4. The person answers on node B; the run goes on and finishes there.
+    // 4. The person answers on node B; node B takes the parked run again
+    // (epoch 3) and it goes on and finishes there.
     let (s, v) = c
         .send(
             "POST",
@@ -325,7 +327,7 @@ async fn resume_on_another_node(stop: StopKind) {
         .await;
     assert_eq!(done["run"]["state"], "done", "{:#}", done["run"]);
     assert_eq!(done["thread"]["state"], "done");
-    assert_eq!(done["run"]["lease_epoch"], 2);
+    assert_eq!(done["run"]["lease_epoch"], 3);
 
     // The steps go on from step 3, each once, in order.
     let all = steps(&done);

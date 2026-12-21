@@ -392,6 +392,12 @@ pub struct Project {
     /// The project's Git route policy. It can only narrow the deployment's.
     #[serde(default)]
     pub git: Option<ProjectGit>,
+    /// What the project's runs need of a node (kind, image, labels).
+    #[serde(default)]
+    pub needs: crate::dispatch::Needs,
+    /// The preferred machine for the project's runs (a node ID).
+    #[serde(default)]
+    pub prefer_node: Option<String>,
 }
 obj!(Project, "project", sort: created);
 
@@ -689,6 +695,22 @@ pub struct Run {
     pub seen_comment: u64,
     #[serde(default)]
     pub fix_runs: u32,
+    /// What the run needs of the node that takes it (from its project).
+    #[serde(default)]
+    pub needs: crate::dispatch::Needs,
+    /// The preferred machine (a node ID, from its project): other nodes
+    /// wait 5 s before they take the run while it has a free slot.
+    #[serde(default)]
+    pub prefer_node: Option<String>,
+    /// Why no node takes the queued run, for example "Waiting for a node
+    /// with: label gpu". The leader of the space writes it.
+    #[serde(default)]
+    pub waiting: Option<String>,
+    /// The run waited on a question past the idle window: its sandbox is
+    /// gone and it holds no slot. The answer (or Stop) resumes it on any
+    /// node.
+    #[serde(default)]
+    pub parked: bool,
 }
 obj!(Run, "run", opt_parent: project, sort: started);
 

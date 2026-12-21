@@ -449,7 +449,7 @@ function RunLine({ v, run }: { v: ThreadView; run: Run }) {
     return (
       <div className="q-tool">
         <span className="f-live" />
-        <span>{run.activity || (run.state === 'queued' ? 'Waiting for a free node' : 'Reading')}</span>
+        <span>{(run.state === 'queued' && run.waiting) || run.activity || (run.state === 'queued' ? 'Waiting for a free node' : 'Reading')}</span>
       </div>
     );
   if (run.state === 'needs_input' && run.question) return <Question v={v} run={run} />;

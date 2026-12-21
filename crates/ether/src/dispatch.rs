@@ -1,0 +1,352 @@
+//! Dispatch across local nodes: which node takes a run (design, section 5,
+//! "Dispatch").
+//!
+//! Each node with slots writes its sandbox capacity into its node record
+//! every [`RECORD_EVERY`]; a record older than [`OFFLINE_AFTER_MS`] counts as
+//! offline. A node takes a queued run only if its group has what the run
+//! needs (kind, image, labels). Among the nodes that pass, a preference is a
+//! short hold ([`HOLD_MS`]), not a negotiation: a node that is not the better
+//! one waits that long before it claims, if a live record shows that a better
+//! node has a free slot. The run lease decides any race, as before. A run
+//! that no node can place stays queued with its reason, which the leader of
+//! its space writes into the run.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::harness::SandboxKind;
+use crate::sandbox::Capacity;
+
+/// How often a node writes its record (with its capacity).
+pub const RECORD_EVERY: Duration = Duration::from_secs(10);
+
+/// A record older than this counts as offline.
+pub const OFFLINE_AFTER_MS: u64 = 30_000;
+
+/// How long a node that is not the better one waits before it claims a run.
+pub const HOLD_MS: u64 = 5_000;
+
+/// What a run needs of the node that takes it. Empty: any node.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Needs {
+    /// A sandbox kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SandboxKind>,
+    /// An image (the node's pinned one when none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// Labels that the node must have, every one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+}
+
+impl Needs {
+    pub fn is_empty(&self) -> bool {
+        self.kind.is_none() && self.image.is_none() && self.labels.is_empty()
+    }
+
+    /// The needs in words, for example `kind docker, label gpu`.
+    pub fn words(&self) -> String {
+        let mut out = Vec::new();
+        if let Some(k) = self.kind {
+            out.push(format!("kind {}", crate::sandbox::kind_name(k)));
+        }
+        if let Some(i) = &self.image {
+            out.push(format!("image {i}"));
+        }
+        for l in &self.labels {
+            out.push(format!("label {l}"));
+        }
+        out.join(", ")
+    }
+}
+
+/// Whether a node with this capacity has what the run needs.
+pub fn qualifies(cap: &Capacity, needs: &Needs) -> bool {
+    needs.kind.is_none_or(|k| cap.kinds.contains(&k))
+        && needs.image.as_ref().is_none_or(|i| cap.images.contains(i))
+        && needs.labels.iter().all(|l| cap.labels.contains(l))
+}
+
+/// The run as dispatch sees it.
+#[derive(Clone, Debug)]
+pub struct Want<'a> {
+    pub needs: &'a Needs,
+    /// The preferred machine (a node ID), if any.
+    pub prefer: Option<&'a str>,
+    /// The repository, for the mirror cache.
+    pub repo: Option<&'a str>,
+    /// Since when the run waits for a node (ms).
+    pub since: u64,
+}
+
+/// What a node does with a run that it may take.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Claim {
+    /// Take it now.
+    Take,
+    /// Wait: a better node has a free slot, and the hold is not over.
+    Hold,
+    /// This node lacks what the run needs.
+    No,
+}
+
+/// The claim rule for node `me` (with capacity `mine`), given the live
+/// records of the other nodes. The caller has checked the free slot.
+pub fn claim(
+    me: &str,
+    mine: &Capacity,
+    others: &[(String, Capacity)],
+    want: &Want,
+    now: u64,
+) -> Claim {
+    if !qualifies(mine, want.needs) {
+        return Claim::No;
+    }
+    if now >= want.since.saturating_add(HOLD_MS) {
+        return Claim::Take;
+    }
+    let ready = |c: &Capacity| c.free > 0 && qualifies(c, want.needs);
+    // First the preferred machine.
+    if let Some(p) = want.prefer {
+        if p == me {
+            return Claim::Take;
+        }
+        if others.iter().any(|(id, c)| id == p && ready(c)) {
+            return Claim::Hold;
+        }
+    }
+    // Then a node that has the repository in its mirror cache.
+    if let Some(repo) = want.repo {
+        let has = |c: &Capacity| c.repos.iter().any(|r| r == repo);
+        if !has(mine) && others.iter().any(|(_, c)| ready(c) && has(c)) {
+            return Claim::Hold;
+        }
+    }
+    Claim::Take
+}
+
+/// Why no node takes the run, from the live records of every node (this one
+/// included), or none if some node can take it.
+pub fn reason(all: &[(String, Capacity)], needs: &Needs) -> Option<String> {
+    if all.is_empty() {
+        return None;
+    }
+    let fit: Vec<&Capacity> = all
+        .iter()
+        .map(|(_, c)| c)
+        .filter(|c| qualifies(c, needs))
+        .collect();
+    if fit.is_empty() {
+        return Some(format!("Waiting for a node with: {}", needs.words()));
+    }
+    if fit.iter().all(|c| c.free == 0) {
+        return Some(match fit.len() {
+            1 => "Waiting for a free slot (1 node, busy)".to_string(),
+            n => format!("Waiting for a free slot ({n} nodes, all busy)"),
+        });
+    }
+    None
+}
+
+/// What this node knows of the capacities: its own, and the other nodes'
+/// from their records.
+#[derive(Default)]
+pub struct Board {
+    mine: Mutex<Option<Capacity>>,
+    others: Mutex<HashMap<String, Capacity>>,
+}
+
+impl Board {
+    /// This node's capacity (its free slots of the last write), if known.
+    pub fn mine(&self) -> Option<Capacity> {
+        self.mine.lock().expect("lock").clone()
+    }
+
+    pub fn set_mine(&self, c: Capacity) {
+        *self.mine.lock().expect("lock") = Some(c);
+    }
+
+    /// Takes in another node's capacity from its record.
+    pub fn seen(&self, node: &str, c: Option<Capacity>) {
+        let mut o = self.others.lock().expect("lock");
+        match c {
+            Some(c) => o.insert(node.to_string(), c),
+            None => o.remove(node),
+        };
+    }
+
+    /// The other nodes whose record is live at `now`.
+    pub fn live(&self, now: u64) -> Vec<(String, Capacity)> {
+        let mut v: Vec<_> = self
+            .others
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|(_, c)| live(c, now))
+            .map(|(k, c)| (k.clone(), c.clone()))
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
+}
+
+/// Whether a record written at `c.at` is live at `now`.
+pub fn live(c: &Capacity, now: u64) -> bool {
+    now.saturating_sub(c.at) <= OFFLINE_AFTER_MS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cap(free: u32, kinds: &[SandboxKind], labels: &[&str], at: u64) -> Capacity {
+        Capacity {
+            slots: 2,
+            free,
+            kinds: kinds.to_vec(),
+            images: vec!["img".into()],
+            labels: labels.iter().map(|l| l.to_string()).collect(),
+            repos: Vec::new(),
+            at,
+        }
+    }
+
+    const D: SandboxKind = SandboxKind::Docker;
+    const M: SandboxKind = SandboxKind::Microsandbox;
+
+    #[test]
+    fn a_node_qualifies_by_kind_image_and_every_label() {
+        let c = cap(1, &[D], &["gpu", "big-disk"], 0);
+        assert!(qualifies(&c, &Needs::default()));
+        let need = |kind, image: Option<&str>, labels: &[&str]| Needs {
+            kind,
+            image: image.map(String::from),
+            labels: labels.iter().map(|l| l.to_string()).collect(),
+        };
+        assert!(qualifies(&c, &need(Some(D), Some("img"), &["gpu"])));
+        assert!(!qualifies(&c, &need(Some(M), None, &[])));
+        assert!(!qualifies(&c, &need(None, Some("other"), &[])));
+        assert!(!qualifies(&c, &need(None, None, &["gpu", "windows"])));
+    }
+
+    /// The hold for a preferred machine: 5 s while its live record shows a
+    /// free slot, then any qualified node takes the run.
+    #[test]
+    fn a_node_holds_for_the_preferred_machine_for_5_s() {
+        let none = Needs::default();
+        let want = |prefer| Want {
+            needs: &none,
+            prefer,
+            repo: None,
+            since: 10_000,
+        };
+        let mine = cap(1, &[D], &[], 10_000);
+        let pref = vec![("node-p".to_string(), cap(1, &[D], &[], 10_000))];
+        let w = want(Some("node-p"));
+        assert_eq!(claim("node-a", &mine, &pref, &w, 10_000), Claim::Hold);
+        assert_eq!(claim("node-a", &mine, &pref, &w, 14_999), Claim::Hold);
+        assert_eq!(claim("node-a", &mine, &pref, &w, 15_000), Claim::Take);
+        // The preferred machine itself takes it at once.
+        assert_eq!(claim("node-p", &mine, &[], &w, 10_000), Claim::Take);
+        // No hold when the preferred machine is busy, or not live (the
+        // caller passes live records only), or there is no preference.
+        let busy = vec![("node-p".to_string(), cap(0, &[D], &[], 10_000))];
+        assert_eq!(claim("node-a", &mine, &busy, &w, 10_000), Claim::Take);
+        assert_eq!(claim("node-a", &mine, &[], &w, 10_000), Claim::Take);
+        assert_eq!(
+            claim("node-a", &mine, &pref, &want(None), 10_000),
+            Claim::Take
+        );
+        // No hold when the preferred machine lacks what the run needs.
+        let gpu = Needs {
+            labels: vec!["gpu".into()],
+            ..Default::default()
+        };
+        let mine_gpu = cap(1, &[D], &["gpu"], 10_000);
+        let w = Want {
+            needs: &gpu,
+            prefer: Some("node-p"),
+            repo: None,
+            since: 10_000,
+        };
+        assert_eq!(claim("node-a", &mine_gpu, &pref, &w, 10_000), Claim::Take);
+        // A node that lacks what the run needs never takes it.
+        assert_eq!(claim("node-a", &mine, &[], &w, 99_000), Claim::No);
+    }
+
+    /// Next to the preferred machine, a node with the repository in its
+    /// mirror cache is the better one.
+    #[test]
+    fn a_node_holds_for_one_with_the_repository_cached() {
+        let none = Needs::default();
+        let w = Want {
+            needs: &none,
+            prefer: None,
+            repo: Some("o/r"),
+            since: 0,
+        };
+        let mine = cap(1, &[D], &[], 0);
+        let mut cached = cap(1, &[D], &[], 0);
+        cached.repos = vec!["o/r".into()];
+        let others = vec![("node-c".to_string(), cached.clone())];
+        assert_eq!(claim("node-a", &mine, &others, &w, 0), Claim::Hold);
+        assert_eq!(claim("node-a", &mine, &others, &w, HOLD_MS), Claim::Take);
+        assert_eq!(claim("node-a", &cached, &others, &w, 0), Claim::Take);
+    }
+
+    #[test]
+    fn the_queued_reason_comes_from_the_live_records() {
+        let gpu = Needs {
+            kind: Some(D),
+            labels: vec!["gpu".into()],
+            ..Default::default()
+        };
+        let a = ("node-a".to_string(), cap(0, &[D], &[], 0));
+        let b = ("node-b".to_string(), cap(0, &[D], &[], 0));
+        assert_eq!(
+            reason(&[a.clone(), b.clone()], &gpu).as_deref(),
+            Some("Waiting for a node with: kind docker, label gpu")
+        );
+        let none = Needs::default();
+        assert_eq!(
+            reason(&[a.clone(), b.clone()], &none).as_deref(),
+            Some("Waiting for a free slot (2 nodes, all busy)")
+        );
+        assert_eq!(
+            reason(std::slice::from_ref(&a), &none).as_deref(),
+            Some("Waiting for a free slot (1 node, busy)")
+        );
+        let free = ("node-c".to_string(), cap(1, &[D], &[], 0));
+        assert_eq!(reason(&[a, b, free], &none), None);
+        assert_eq!(reason(&[], &none), None, "no records: nothing to say");
+    }
+
+    /// Records refresh every 10 s; one older than 30 s counts as offline.
+    #[test]
+    fn a_record_older_than_30_s_is_offline() {
+        assert_eq!(RECORD_EVERY, Duration::from_secs(10));
+        let board = Board::default();
+        board.seen("node-b", Some(cap(1, &[D], &[], 100_000)));
+        board.seen("node-c", Some(cap(1, &[D], &[], 75_000)));
+        board.seen("node-d", None);
+        let ids = |now| {
+            board
+                .live(now)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(105_000), ["node-b", "node-c"]);
+        assert_eq!(ids(105_001), ["node-b"]);
+        assert_eq!(ids(130_000), ["node-b"]);
+        assert!(ids(130_001).is_empty());
+        // A record that loses its capacity (no slots now) leaves the board.
+        board.seen("node-b", None);
+        assert_eq!(ids(100_000), ["node-c"]);
+    }
+}
