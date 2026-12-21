@@ -145,6 +145,47 @@ pub async fn docker_bridge() -> Option<std::net::IpAddr> {
         .find(|ip| ip.is_ipv4())
 }
 
+/// The address of a running Docker container on its network, as the host
+/// sees its calls on the bridge. `docker run` creates the container a moment
+/// after it starts, so this asks again for up to 10 s; none if Docker does
+/// not tell (the run then goes on with an unbound token).
+pub async fn container_ip(name: &str) -> Option<std::net::IpAddr> {
+    for _ in 0..100 {
+        let out = Command::new("docker")
+            .args([
+                "inspect",
+                "--format",
+                "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
+                name,
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .ok()?;
+        if out.status.success()
+            && let Some(ip) = parse_ips(&String::from_utf8_lossy(&out.stdout))
+        {
+            return Some(ip);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    None
+}
+
+/// The one IPv4 address in `docker inspect` output; none for no address or
+/// for more than one network (the gateway could not tell which one calls).
+fn parse_ips(s: &str) -> Option<std::net::IpAddr> {
+    let ips: Vec<std::net::IpAddr> = s
+        .split_whitespace()
+        .filter_map(|w| w.parse().ok())
+        .filter(|ip: &std::net::IpAddr| ip.is_ipv4() && !ip.is_unspecified())
+        .collect();
+    match ips.as_slice() {
+        [ip] => Some(*ip),
+        _ => None,
+    }
+}
+
 impl Pi {
     pub async fn start(spec: &Spec) -> std::io::Result<Pi> {
         std::fs::create_dir_all(spec.home.join("sessions"))?;
@@ -313,6 +354,11 @@ impl Pi {
                 e.iter().cloned().collect::<Vec<_>>().join(" / ")
             )
         }
+    }
+
+    /// The name of the run's container or microVM, if it has one.
+    pub fn container(&self) -> Option<&str> {
+        self.container.as_deref()
     }
 
     /// The saved session, to resume from on any node.
@@ -733,6 +779,16 @@ mod tests {
             assert_eq!(p["baseUrl"], format!("{base}/gw/tok1"), "{kind:?}");
             assert_eq!(p["apiKey"], "tok1");
         }
+    }
+
+    #[test]
+    fn a_container_address_is_its_one_ipv4_address() {
+        assert_eq!(parse_ips("172.17.0.5 \n"), Some([172, 17, 0, 5].into()));
+        assert_eq!(parse_ips(""), None);
+        assert_eq!(parse_ips(" \n"), None);
+        assert_eq!(parse_ips("invalid IP"), None);
+        // Two networks: the gateway could not tell which one calls.
+        assert_eq!(parse_ips("172.17.0.5 172.18.0.2 "), None);
     }
 
     #[test]
