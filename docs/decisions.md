@@ -61,7 +61,8 @@ This file lists the owner's decisions up to 2026-12-20. The architecture page gi
 - V1: "a team agent ships PRs" on one or more nodes. Work item → agent → PR → CI and review comments back to the same run → people review and merge in the Git host. Ether never merges.
 - Multi-node support is in V1 from the start (2026-12-19). It was V3 after the review.
 - The personal space, with the Assistant and personal model logins, is in V1 (2026-12-19). It was V2.
-- V2: plugins v1 and quick chat.
+- V2: plugins v1.
+- Quick chat is in V1 (2026-12-20). It was V2.
 - In work organizations, the tracker (GitHub or Azure DevOps) is the source of truth.
 
 ## V1 build (2026-12-19)
@@ -252,13 +253,162 @@ Core means always loaded; the rest are found with `ether_tools_search`. The tabl
 
 A person's or a project's own connectors (an issue tracker, a docs tool, a design tool) plug into the same gateway: the gateway calls them, and their tools appear in `ether_tools_search` with a source tag, under the same scope, confirmation rules and log. Their secrets stay on the node, as model keys do; nothing of them goes into the sandbox. Each connector is set per person (for the Assistant) or per project (for its agents), never across.
 
+## Quick chat moves to V1 (2026-12-20)
+
+Quick chat moves to V1 (2026-12-20): the boards have it and the owner asked for the full V1 UI; agent-proposed action buttons and the hand-over to a team agent come with the agent tools.
+
+- A quick chat is a thread of the person's own space with a `quick` flag, the page in words and an expiry 24 h after its last message. No second message store. "Keep as thread" clears the flag and the expiry.
+- It reads only: the Assistant gets read-only rules and the page in its prompt.
+- Ctrl+K stays on the command palette; Quick chat is Ctrl+J (Cmd+J on a Mac), and the palette has "Ask the Assistant: <text>".
+
+## Supervisor and app (2026-12-20)
+
+In V1, after the project access checks and the personal space encryption (space keys), Ether runs as **two processes**: a very small **supervisor** (`ether-supervisor`) that the service manager runs, and the **app** (`ether`, today's node) with fewer rights. Today one process is both.
+
+Why:
+
+1. **Updates that change service settings need no admin step.** Today the Windows service account can replace its program but cannot change its own recovery settings (PR #63 needs "run install again as an admin" for that). The supervisor owns the service, so it repairs the settings itself.
+2. **No downtime on one node.** The new version starts next to the old one and takes over the listeners and the leases. The "no downtime on one node" item (PR #63 put it after V1) moves into this V1 item.
+3. **Rollback by the supervisor**, not by the new program counting its own failed starts.
+4. **Least privilege.** The app can no longer write its program folder or change any service.
+
+Each existing install needs one admin step to move (see Migration). There is one install now, so moving early is cheapest.
+
+### Roles
+
+- **Supervisor**: the only program that the service manager starts. It verifies and installs versions, starts and stops the app, switches versions, rolls back, restarts a crashed app, repairs the service settings and rotates logs. It holds the listening sockets and gives them to the app (see "Connections during a switch").
+- **App**: everything else, as today: HTTP API and web app, gateway, mesh, leases, store, runs and sandboxes, update checks, policy, the update lease, downloads.
+
+### Rights per OS and scope
+
+| Install | Supervisor runs as | Supervisor may | App runs as | App may |
+| --- | --- | --- | --- | --- |
+| Windows, system | LocalSystem; service `ether` (automatic, delayed start) | write the program folder; configure, start and stop `ether`, `ether-app-a` and `ether-app-b`, its own recovery settings included | `NT SERVICE\ether-app-a` or `NT SERVICE\ether-app-b`: virtual accounts of two demand-start services (two slots, so two versions can run at once). Only the supervisor starts them | read and run the program folder; Modify on the data folder (and `msb_home` in it); open the supervisor pipe. No right on any service |
+| Linux, system | root, with a narrow capability set: `CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL` (plus `CAP_NET_BIND_SERVICE` only for a port under 1024), `ProtectSystem=strict` with `ReadWritePaths=` the program folder, its own state folder, its unit file and the data folder (the app inherits the mount view) | write `/opt/ether` (owned by root again), its unit file, `systemctl daemon-reload`; start the app as `ether` | user `ether` (groups `ether` and `kvm`), as today | the data folder (mode 0700, owned by `ether`); read and run `/opt/ether` |
+| macOS, system | root; LaunchDaemon | write `/usr/local/lib/ether` and its plist; start the app as `_ether` | a new hidden user `_ether` (the dedicated account that "Install scopes" left for later) | the data folder (owned by `_ether`); read and run the program folder |
+| User scope, all OSes | the person (scheduled task, LaunchAgent, systemd user unit) | the person's program and data folders | the person, as a child process of the supervisor | the same |
+
+- The Windows supervisor is LocalSystem on purpose. Any account that may change the configuration of a service (`SERVICE_CHANGE_CONFIG`) may change that service's program path and account, so it is as strong as an admin anyway. A virtual account with those rights would only look smaller. What keeps the supervisor safe is that it is small and does no network.
+- User scope gains no least privilege: the person owns both folders. It still gets the switch with no downtime and the supervisor rollback.
+- Docker as the sandbox fallback stays as strong as root (the `docker` group); least privilege does not cover a node that uses it.
+- To confirm on the first real install of each OS: microsandbox under the app account (`NT SERVICE\ether-app-a`, `_ether`). This is the same open check as for `NT SERVICE\ether` today.
+
+### Program folder
+
+```
+<program>/                   written by admins and the supervisor only; the app reads and runs
+  ether-supervisor[.exe]     the service's program; a fixed path
+  ether[.exe]                a copy of the current version, for people who run the CLI
+  current.json               {"version": "0.3.0", "previous": "0.2.1"}; written by the supervisor only
+  versions/
+    0.2.1/ether[.exe], web/dist/
+    0.3.0/ether[.exe], web/dist/
+  incoming/                  the supervisor's own: archives as received, before checks
+```
+
+- Versions sit side by side. The supervisor keeps the current one, the previous one (for a rollback) and at most one more.
+- `current.json` is the current pointer. It is a file, not a link, so it works the same on Windows. The supervisor writes a temporary file and renames it.
+- The app runs from `versions/<version>/`. The supervisor refreshes the CLI copy `<program>/ether[.exe]` after each switch (rename, then move in, as the swap does today). On Linux and macOS `/usr/local/bin/ether` links to that copy.
+- The supervisor keeps its own state (extra release keys, failed versions, attempts, its log) in a folder that only admins can read: `%ProgramData%\ether-supervisor`, `/var/lib/ether-supervisor`, `/Library/Application Support/ether-supervisor`. In user scope it is a folder next to the data folder.
+
+### The local channel
+
+- **Windows**: a named pipe `\\.\pipe\ether-supervisor`. Its access list allows only SYSTEM, the Administrators and the two app accounts (user scope: the person). The supervisor creates it at its start with `FILE_FLAG_FIRST_PIPE_INSTANCE`, so no other process can take the name first. The supervisor checks the client's process ID (`GetNamedPipeClientProcessId`) against the slot service that it started. The app checks the server's process ID against the `ether` service.
+- **Unix**: a socket `/run/ether/supervisor.sock` in a folder owned by root with group `ether` (`_ether` on macOS), mode 0750, socket mode 0660. The supervisor checks the peer's user (`SO_PEERCRED`, `getpeereid`) and its process ID. User scope: the socket is in the data folder, mode 0600.
+- **Messages**: JSON lines, each with a protocol version (`"v": 1`). Both sides list their operations in `hello`. Changes are additive only: new operations and new optional fields. An unknown operation gets a clear "unknown" answer; nothing breaks. A removal needs a new protocol version, which both sides announce.
+- **Operations (v1)**: `hello`, `status`, `offer` (a release: manifest, signature, archive bytes), `switch {version}` (with progress: started, warm, handover, serving, done, or rolled back with a reason), `ready {warm|serving}` (app to supervisor), `handover` and `resume` (supervisor to the old app), `listen {addresses}`, `repair`, `rollback`.
+- The app never sends a path, a command line or a setting to apply. It names versions; the supervisor runs only programs it unpacked itself after the checks. `repair` takes no input: the settings are built into the supervisor binary.
+
+### What the supervisor does
+
+- **Verify and install.** The app downloads, as today, and sends the manifest, its signature and the archive over the channel (`offer`). The supervisor writes them to `incoming/`, then checks its own copy: the signature with the trusted keys, the target, the size and the SHA-256. Then it unpacks only `ether` and `web/` into `versions/<version>/` (with the same path rules as `stage.rs`). The trusted keys are the release keys pinned in the supervisor binary (the existing release key, `UPSTREAM_KEYS`) plus extra keys in the supervisor's own state, which an admin adds with `ether install --update-key <public key>`. Extra keys in the deployment settings do not reach the supervisor, because the app can write those. A deployment extra key that the supervisor lacks shows on the Updates page with the install command.
+- **Start, check, switch, drain, roll back** (see "A switch" below).
+- **Restart a crashed app**, with a back-off of 1 s, 5 s, then 30 s. If the current version crashes 3 times within 10 minutes of a switch, the supervisor starts the previous version and marks the new one failed. This replaces the start counter in `pending-update.json`.
+- **Repair the service settings** at each of its own starts and on `repair`: the recovery actions and the start type on Windows, the unit file on Linux, the plist on macOS, the two slot services and their access lists. The doctor and the Updates page show what it changed.
+- **Rotate logs**: its own log, and the app's (on Unix it writes the app's output from a pipe; on Windows the app writes `logs/app.log` in the data folder). At 10 MB each, it keeps 5 files.
+
+### What it does not do
+
+- **No network.** No downloads, no HTTP client, no TLS, no DNS. The app downloads; the supervisor only verifies before it installs. A bug in the download path then stays in the app, with the app's rights.
+- No store, no SQLite, no mesh, no iroh, no leases, no policy. The app keeps the policy, the update window, the update lease and the wait for runs, and tells the supervisor when to switch.
+- It does not read the data folder on Linux and macOS (it has no right to). It does not parse HTTP.
+- It runs no program that it did not verify and unpack.
+- The target size is a few thousand lines, with no async runtime. The signature check and the unpacking move from the app into a small shared crate (`ether-release`) that both programs use.
+
+### A switch
+
+1. The app has the update lease and a verified version in `versions/` (`offer`), and asks for `switch`.
+2. The supervisor starts the new app in the other slot with the listeners. The new app loads its config, checks its data folder and store files without opening them for writing, and reports `warm`. It takes no lease, no mesh and no lock yet. If it does not report `warm` within 30 s, or it exits, the supervisor stops it. Nothing has changed for the old app.
+3. **Handover.** The supervisor sends `handover` to the old app. The old app stops accepting, hands its runs over as in a clean stop (they resume on the new app at the exact step), finishes the requests in flight (at most `stop_drain_ms`), sends a `restart` event on `/events` and closes its streams, ships, releases its leases, closes the mesh, the local socket and `node.lock`, and answers `released`. It keeps running.
+4. The new app accepts as soon as the old one stops. It takes `node.lock`, the mesh and the leases. Requests that need a leader wait during this time. **Writes pause only for the handover**: the target is under 1 s on one node with a folder store. Then it reports `serving`.
+5. The supervisor writes `current.json`, tells the old app to exit, and refreshes the CLI copy. The new app releases the update lease, as today.
+6. **Rollback during a switch.** If the new app does not report `serving` within 30 s, or exits, the supervisor stops it and sends `resume` to the old app. The old app takes the lock, the mesh and the leases back, and accepts again. Writes pause longer, but the node does not restart. The version is marked failed (the app reports it as `failed_version`, as today).
+
+Runs hand over instead of waiting. The old app no longer waits up to 1 hour for its runs to end: a run hands over at the switch and resumes at its last committed step, as after a clean stop. A release that changes the store breaks rollback only if it breaks the rule that changes are additive. That rule holds already for rolling upgrades between nodes.
+
+### Connections during a switch
+
+There are two ways to keep connections open while the version changes. Both must cover both listeners: the main one (`http`) and the gateway (`gateway_http` from PR #64: 127.0.0.1 and, on Linux, the Docker bridge).
+
+| | (a) The supervisor holds the listening sockets and gives them to each app | (b) The supervisor accepts and copies bytes to the current app over loopback (an L4 proxy) |
+| --- | --- | --- |
+| How | It binds each listener once. On Unix the app inherits them at start (fds 3 and up, `LISTEN_FDS`, as with systemd sockets). A listener added later (the Docker bridge appears after boot) goes over the socket with `SCM_RIGHTS`. On Windows it uses `WSADuplicateSocket` for the slot's process ID, and the app makes the socket from that data | It binds each listener, accepts every connection and opens a second one to the app's private port, then copies both ways until one side closes |
+| Code in the privileged process | Small: bind, duplicate, pass. No byte of a request passes through it | An accept loop and a copy loop for every connection, with timeouts and limits. Untrusted network input reaches the privileged process |
+| During the switch | Both apps hold the same socket; only the one that calls accept gets connections. Connections queued in the backlog stay there and the new app accepts them. Nothing is dropped | New connections go to the new app once the supervisor flips. Open ones stay on the old app until they end |
+| If the supervisor dies | The apps keep their copies of the sockets and keep serving | All traffic stops until it is back |
+| If the app dies | Connections queue in the backlog until the supervisor starts it again | The proxy refuses, or holds connections it cannot place |
+| WebSocket and SSE | They end with the old app. The old app sends `restart` first, so the browser reconnects at once and lands on the new app | The same: a proxy cannot move a stream to another process mid-way, because the HTTP state lives in the app. So the browser reconnects either way |
+| Client address | The app sees the real peer address | The app sees 127.0.0.1, unless a PROXY header is added (more code in the privileged process) |
+| Cost | No extra hop | One extra copy and one extra socket per connection |
+| Risk | `WSADuplicateSocket` into a process of another account, and the Windows socket polling in `tokio`/`mio` with such a socket: checked first in build slice 3 | Every byte of every connection depends on the privileged process |
+
+**Recommendation: (a).** The privileged process stays small and never handles a byte of traffic. A crash of the supervisor does not stop serving. The kernel's backlog bridges the switch with no dropped connection. (b) puts all traffic and all untrusted input through the most privileged process for no gain on streams, which must reconnect either way. Fallback: if passing a socket fails on a computer, the app binds the listeners itself, as today, and a switch has a short gap (stop, then start, with no service manager delay). The doctor says so.
+
+Later (not V1): on Linux and macOS, systemd socket units and launchd `Sockets` could hold the listeners, so that a restart of the supervisor itself keeps the backlog too.
+
+### The smaller alternative: a right on the Windows service
+
+An admin could run once `sc sdset ether <list>` to give `NT SERVICE\ether` the right to change its own service configuration. The node could then fix its recovery settings with no admin step. This solves reason 1 on Windows, and nothing else:
+
+- no downtime on one node: no (the node still stops, then starts);
+- rollback by a separate process: no (the new program still counts its own failed starts);
+- least privilege: worse. Windows has one right for changing a service's configuration (`SERVICE_CHANGE_CONFIG`); it covers the recovery settings and also the program path and the account. So the node would become as strong as an admin, and it already may rewrite its own program folder.
+- It needs the same one admin step as the move to the supervisor.
+
+So it is not enough, and not worth it as a step in between.
+
+### Supervisor self-update
+
+- It is rare: the supervisor changes only when its own code changes. The release archive carries both programs. The supervisor compares the SHA-256 of the new `ether-supervisor` with its own and acts only when they differ.
+- It is signed and checked the same way. The supervisor puts the new binary next to itself (`ether-supervisor.new`), renames itself to `.old`, moves the new one in, writes `supervisor-pending.json`, and exits with the restart code. The service manager starts it again: on Windows through the recovery actions (restart at once), which the supervisor set itself; on Linux through `Restart=always`; on macOS through `KeepAlive`.
+- The start counter stays for the supervisor only: after 2 starts that do not reach "ready", the next start puts `.old` back. Release CI starts the supervisor of each target once as a smoke test.
+- On Windows the app slots are separate services, so they keep running: the new supervisor finds the running slot and reconnects, with no downtime. On Linux and macOS a supervisor update restarts the app too (a gap of a few seconds, as today). Adopting a running app there comes later, with the socket units.
+
+### Migration
+
+- **One admin step**: run `ether install --scope system` again from the first supervisor release. User scope: `ether install --scope user` again, with no admin. Data, config, the node key, the certificate and the store stay, so the node keeps its ID and needs no join.
+- What it does on Windows: stop the `ether` service (a clean stop as today), move the program into `versions/<version>/`, set the `ether` service to the supervisor (LocalSystem, the recovery settings of PR #63), create `ether-app-a` and `ether-app-b`, take Modify on the program folder away from `NT SERVICE\ether` and give the app accounts read and run, and on the data folder replace `NT SERVICE\ether` with the two app accounts. Then start `ether`. On Linux: `/opt/ether` goes back to root, the unit runs the supervisor, the data stays with `ether`. On macOS: create `_ether`, give it the data folder, the plist runs the supervisor.
+- **An old single-process node must not half-upgrade.** It shows "run install once" and stays on its version:
+  - Manifests of supervisor releases add `"requires": ["supervisor/1"]` (an additive field), and their archives are listed under new target names (for example `x86_64-pc-windows-msvc+sup`). A node of any older version finds no archive for its target, downloads nothing, swaps nothing, and shows the error on the Updates page.
+  - The last single-process release (the bridge release) reads `requires` and shows instead: "Ether <version> needs a one-time install step: run `ether install --scope system` again as an admin (data and config stay)." The doctor says the same.
+  - If someone copies a supervisor-era `ether` over an old install by hand, it refuses to run without a supervisor under a service manager: it puts `ether.old` back, writes `update-failed.json` with the reason, and exits. The old start check then starts the old version.
+- Nodes of one deployment move one at a time. Old and new nodes work together in the mesh as in any rolling upgrade.
+- Back out: run `install` from the bridge release archive. The data stays.
+
+### Build plan
+
+1. **Supervisor skeleton and the move.** `ether-release` (verify and unpack) shared by both programs. `ether-supervisor`: the channel with its access checks, `hello` and `status`, start and watch one app, restart with back-off, `repair`, log rotation. The install plans per OS and scope for the new layout, the migration from one process, and the bridge release (`requires`, the new target names). Proved by: plan tests per OS, as in `install/` today; channel tests (a wrong peer user or process is refused; an unknown operation gets "unknown"); an integration test with a fake app that crashes and is restarted. Real service: migrate the one Windows install, then check that the node ID is the same, that `sc qc` shows the accounts, and that the app account cannot write the program folder or change a service. Also a Linux VM and a macOS computer, system scope each.
+2. **Versions and a cold switch.** `offer`, the supervisor's checks, `versions/`, `current.json`, and a switch with stop then start, plus rollback on a crash after the switch. Proved by: `tests/updates.rs` against the fake release server, now with the supervisor; a tampered archive is refused by the supervisor even when the app says it is fine; a missing extra key shows on Updates; 3 crashes after a switch bring back the previous version. Real service: update the Windows install across two preview tags; check that the service settings are repaired with no admin.
+3. **Switch with no downtime.** Socket passing (inheritance and `SCM_RIGHTS` on Unix, `WSADuplicateSocket` on Windows) for both listeners, `warm` and `serving`, the lease handover, `resume` on a rollback, and the run handover at the switch. Proved by: a test that sends reads, writes and an SSE stream in a loop during a switch: no connection error, every write answered once, the write pause measured, the stream reconnects after `restart`. A rollback at `serving` leaves the old app leading. A run with Pi and the Echo model resumes on the new app at its step. Real service on each OS: a request loop through the tunnel during an update shows no failed request, and a run on the gateway listener continues.
+4. **Supervisor self-update.** `.new`, `.old`, the start counter, the restart through the service manager, adoption of the running slot on Windows, and the supervisor's state on the doctor and the Updates page. Proved by: a fake supervisor that fails its start is put back after 2 starts; the release smoke test. Real service on each OS: a supervisor change applies; on Windows the app serves through it.
+
 ## UI v1 (locked 2026-12-19)
 
 See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/first-run-failures-2026-12-19](../design/first-run-failures-2026-12-19/README.md).
 
 - The first-run and failure screens (rows 9 and 10) are locked.
 - The PR card with auto-fix is in V1. The install coach, changes ordered for reading, and the project overview with Ask the project come after V1.
-- Quick chat is V2. Sidebar shortcuts are polish after V1.
+- Quick chat is in V1 (see "Quick chat moves to V1"). Sidebar shortcuts are polish after V1.
 
 ## Open questions
 
@@ -269,5 +419,5 @@ Topology and reach (owner questions, 2026-12-20; for after V1):
 - **Many circles.** A deployment is the trust boundary; a person is a record in one deployment. Proposal: the web client keeps a sign-in for each deployment and merges Inbox and Threads into one feed. No data moves between deployments. Later, a person key could replace a code for each deployment.
 - **Work and home personal spaces.** Proposal: the same merged view first. Later, a linked space: one deployment gets read access to a space of another (the bucket path and the space key, encrypted to its nodes). The per-space log and key allow this without a redesign; it is a policy question.
 
-- Quick chat: read-only or small writes; one Assistant per space or per user.
+- Quick chat: small writes from a quick chat (V1 reads only); one Assistant per space or per user.
 - Sidebar shortcuts (polish after V1): last tab on project click, icons on hover, pinned views.

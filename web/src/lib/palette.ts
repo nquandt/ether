@@ -33,7 +33,8 @@ export type Target =
   | { kind: 'space' }
   | { kind: 'item'; project: string; id: string }
   | { kind: 'action'; action: ActionId }
-  | { kind: 'search'; q: string };
+  | { kind: 'search'; q: string }
+  | { kind: 'ask'; text: string };
 
 export type Entry = {
   /** One key per thing: the same thread from the list and from search is one entry. */
@@ -199,6 +200,14 @@ export function rank(entries: Entry[], query: string): Entry[] {
     .map((x) => x.e);
 }
 
+/** "Ask the Assistant: <text>": opens a quick chat with the text sent. */
+export const askEntry = (text: string): Entry => ({
+  key: 'ask',
+  tab: 'actions',
+  title: `Ask the Assistant: ${text}`,
+  target: { kind: 'ask', text },
+});
+
 export type Group = { label: string; entries: Entry[] };
 
 const LABEL: Record<Kind, string> = { threads: 'Threads', projects: 'Projects', items: 'Items', actions: 'Actions' };
@@ -214,10 +223,14 @@ export const RECENT_LIMIT = 8;
  * The groups of a tab. All with nothing typed: the recent threads and items,
  * then the actions. All with text: a group per kind, in a fixed order, a few
  * each. One tab: its entries. "See all results" ends every tab but Actions
- * when there are words to search for.
+ * when there are words to search for. With `ask` (a node answers) and text
+ * typed, "Ask the Assistant: <text>" comes first in All and in Actions.
  */
-export function groups(entries: Entry[], query: string, tab: Tab): Group[] {
-  const of = (k: Kind) => rank(entries.filter((e) => e.tab === k), query);
+export function groups(entries: Entry[], query: string, tab: Tab, opts: { ask?: boolean } = {}): Group[] {
+  const ranked = (k: Kind) => rank(entries.filter((e) => e.tab === k), query);
+  const typed = query.trim();
+  const ask = opts.ask && typed ? askEntry(typed) : null;
+  const of = (k: Kind) => (k === 'actions' && ask && tab === 'actions' ? [ask, ...ranked(k)] : ranked(k));
   const out: Group[] = [];
   if (tab === 'all' && !query.trim()) {
     const recent = entries
@@ -227,6 +240,7 @@ export function groups(entries: Entry[], query: string, tab: Tab): Group[] {
     if (recent.length) out.push({ label: 'Recent', entries: recent });
     out.push({ label: LABEL.actions, entries: of('actions') });
   } else if (tab === 'all') {
+    if (ask) out.push({ label: 'Assistant', entries: [ask] });
     for (const k of ORDER) {
       const list = of(k).slice(0, ALL_LIMIT);
       if (list.length) out.push({ label: LABEL[k], entries: list });

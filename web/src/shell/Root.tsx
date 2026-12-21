@@ -14,6 +14,9 @@ import { Paused } from '../pages/Paused';
 import { pairIdOf } from '../lib/pairing';
 import { MeContext } from './me';
 import { PaletteHost } from './Palette';
+import { openQuick } from './Quick';
+import { isMac } from '../lib/palette';
+import { isQuickKey } from '../lib/quick';
 import { DesktopShell, PhoneShell } from './Shell';
 
 export function Root() {
@@ -123,12 +126,18 @@ function useEvents(on: boolean) {
   }, [on, qc]);
 }
 
-/** N starts a new thread, from anywhere but a text field. Ctrl+K is in Palette.tsx. */
+/** N starts a new thread, from anywhere but a text field. Ctrl+K is in Palette.tsx; Ctrl+J opens Quick chat. */
 function useShortcuts(on: boolean) {
   const navigate = useNavigate();
   useEffect(() => {
     if (!on) return;
     const onKey = (e: KeyboardEvent) => {
+      // Ctrl+J (Cmd+J on a Mac) opens and closes Quick chat, from any field too.
+      if (isQuickKey(e, isMac(navigator.platform))) {
+        e.preventDefault();
+        if (!e.repeat) openQuick();
+        return;
+      }
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
       if (e.key === 'n' && !e.metaKey && !e.ctrlKey && !e.altKey) {

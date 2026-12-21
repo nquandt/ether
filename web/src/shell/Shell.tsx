@@ -6,10 +6,11 @@ import { needsYou, useAgents, useInbox, useNodes, useProjects, useThreads } from
 import { initials, letter, useTheme } from '../lib/format';
 import { banner, copyTime, useReach, useUpdating } from '../lib/reach';
 import { PairBanners } from '../ui/pairing';
-import { AgentIc, Gear, InboxIc, NodeIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
+import { AgentIc, AskIc, Gear, InboxIc, NodeIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
 import { splitArchived } from '../lib/search';
 import { openNewProject, openPalette, paletteKeyName } from './Palette';
 import { spaceName, useCtx } from './me';
+import { QuickChat, openQuick, quickKeys } from './Quick';
 
 function useCounts() {
   const inbox = useInbox();
@@ -85,6 +86,11 @@ export function DesktopShell({ children }: { children: ReactNode }) {
           <span style={{ flex: 1 }}>New thread</span>
           <span className="f-kbd">N</span>
         </a>
+        <button className="f-nav q-entry" onClick={openQuick} title="Ask about this page">
+          <AskIc />
+          <span>Quick chat</span>
+          <span className="n">{quickKeys()}</span>
+        </button>
         <Link to="/" className={'f-nav' + on(path === '/' || path.startsWith('/threads'))}>
           <ThreadsIc />
           <span>Threads</span>
@@ -159,6 +165,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
         <PairBanners />
         <div style={{ flex: 1, minHeight: 0, display: 'flex', position: 'relative' }}>{children}</div>
       </main>
+      <QuickChat phone={false} />
     </div>
   );
 }
@@ -277,6 +284,7 @@ export function PhoneShell({
       {offline && <OfflineBanner />}
       <PairBanners />
       <main className="ph-main">{children}</main>
+      <QuickChat phone />
       {tabs && (
         <nav className="c-tabbar" aria-label="Places">
           <Link to="/" className={'c-tab' + (tab === 'threads' ? ' on' : '')}>
@@ -367,6 +375,9 @@ export function PhoneTop({ children, end }: { children?: ReactNode; end?: ReactN
       </button>
       <span className="grow" />
       {children}
+      <button type="button" className="c-ic" onClick={openQuick} aria-label="Quick chat">
+        <AskIc size={22} />
+      </button>
       <button type="button" className="c-ic" aria-label="Search" onClick={openPalette}>
         <Search size={22} />
       </button>

@@ -1918,3 +1918,86 @@ body {
   text-align: left;
   cursor: pointer;
 }
+
+/* Quick chat: the floating panel sits over the whole desktop shell; its body
+   scrolls and keeps the newest at the bottom; on a phone it fills the screen. */
+.o.f-desk {
+  position: relative;
+}
+.o .q-body {
+  overflow-y: auto;
+  justify-content: flex-start;
+}
+.o .q-body > :first-child {
+  margin-top: auto;
+}
+.o .q-head {
+  cursor: pointer;
+  flex: none;
+}
+.o .q-heads {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.o .q-warn {
+  width: 7px;
+  height: 7px;
+  border-radius: 4px;
+  background: var(--warn);
+  flex: none;
+}
+.o .q-ib,
+.o .q-act,
+.o .q-send,
+.o .q-ref,
+.o .q-launch,
+.o .q-link {
+  cursor: pointer;
+}
+.o .q-launch {
+  border: 0;
+}
+.o .q-field textarea {
+  border: 0;
+  background: none;
+  resize: none;
+  outline: none;
+  color: var(--foreground);
+  font: inherit;
+  padding: 11px 2px;
+  max-height: 140px;
+}
+.o .q-hint {
+  font-size: 12px;
+  color: var(--faint);
+  flex: none;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.o .q-link {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-size: 11px;
+  color: var(--primary);
+}
+.o .f-nav.q-entry {
+  border: 0;
+  background: none;
+  width: 100%;
+  cursor: pointer;
+  font-family: inherit;
+}
+.o .q-pop.q-full {
+  position: fixed;
+  inset: 0;
+  width: auto;
+  height: auto;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: var(--sat) var(--sar) var(--sab) var(--sal);
+  z-index: 40;
+}

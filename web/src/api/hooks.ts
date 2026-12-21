@@ -8,6 +8,7 @@ export const keys = {
   setup: ['setup'] as const,
   version: ['version'] as const,
   threads: ['threads'] as const,
+  quick: ['quick'] as const,
   thread: (space: string, id: string) => ['thread', space, id] as const,
   diff: (space: string, run: string) => ['diff', space, run] as const,
   inbox: ['inbox'] as const,
@@ -48,6 +49,8 @@ export const useVersion = () => useQuery({ queryKey: keys.version, queryFn: () =
 // The spec marks the optional `project` filter of these two lists as a path
 // parameter; the URL has no such segment, so null sends no filter.
 export const useThreads = () => useQuery({ queryKey: keys.threads, queryFn: () => call(api.GET('/threads')) });
+/** The person's open quick chats, newest first. */
+export const useQuickChats = () => useQuery({ queryKey: keys.quick, queryFn: () => call(api.GET('/quick')) });
 export const useInbox = () => useQuery({ queryKey: keys.inbox, queryFn: () => call(api.GET('/inbox')) });
 export const useProjects = () => useQuery({ queryKey: keys.projects, queryFn: () => call(api.GET('/projects')) });
 export const useAgents = () => useQuery({ queryKey: keys.agents, queryFn: () => call(api.GET('/agents')) });

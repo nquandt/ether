@@ -24,8 +24,9 @@ import { afterNewProject } from '../lib/project';
 import { hasWords, splitArchived } from '../lib/search';
 import { setThemeChoice, useThemeChoice, type ThemeChoice } from '../lib/theme';
 import { ProjectForm } from '../ui/forms';
-import { Close, Gear, InboxIc, NodeIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
+import { AskIc, Close, Gear, InboxIc, NodeIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
 import { spaceName, useCtx } from './me';
+import { askQuick } from './Quick';
 import '../styles/palette.css';
 
 const PALETTE = 'ether:palette';
@@ -187,7 +188,7 @@ function Palette({ close }: { close: () => void }) {
     ...actionEntries({ offline, theme }),
   ];
   const hits = query && found.data ? found.data.hits.map(hitEntry).filter((e): e is Entry => e != null) : [];
-  const gs = groups(mergeEntries(local, hits), text, st.tab);
+  const gs = groups(mergeEntries(local, hits), text, st.tab, { ask: !offline });
   const list = flat(gs);
   const index = Math.min(st.index, Math.max(0, list.length - 1));
 
@@ -219,6 +220,9 @@ function Palette({ close }: { close: () => void }) {
         return;
       case 'search':
         void navigate({ to: '/search', search: { q: t.q } });
+        return;
+      case 'ask':
+        askQuick(t.text);
         return;
       case 'action':
         switch (t.action) {
@@ -367,6 +371,8 @@ function EntryIcon({ e }: { e: Entry }) {
         return <WorkIc size={16} />;
       case 'search':
         return <Search size={16} />;
+      case 'ask':
+        return <AskIc size={16} />;
       case 'action':
         if (t.action === 'inbox') return <InboxIc size={16} />;
         if (t.action === 'nodes') return <NodeIc size={16} />;

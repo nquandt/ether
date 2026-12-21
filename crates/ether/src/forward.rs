@@ -93,7 +93,8 @@ pub fn target(method: &Method, path: &str) -> Option<String> {
         // The deletion of a model also forgets this node's Copilot tokens.
         ["backends", _] if method == Method::DELETE => None,
         [
-            "people" | "backends" | "git" | "projects" | "agents" | "threads" | "work" | "inbox",
+            "people" | "backends" | "git" | "projects" | "agents" | "threads" | "quick" | "work"
+            | "inbox",
             ..,
         ] => Some(DEPLOYMENT.into()),
         _ => None,
@@ -312,6 +313,7 @@ mod tests {
         let get = Method::GET;
         assert_eq!(target(&get, "/s/sam/threads/th_1").as_deref(), Some("sam"));
         assert_eq!(target(&get, "/threads").as_deref(), Some(DEPLOYMENT));
+        assert_eq!(target(&get, "/quick").as_deref(), Some(DEPLOYMENT));
         assert_eq!(target(&get, "/me").as_deref(), Some(DEPLOYMENT));
         assert_eq!(target(&Method::PATCH, "/me").as_deref(), Some(DEPLOYMENT));
         assert_eq!(
