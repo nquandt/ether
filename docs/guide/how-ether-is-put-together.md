@@ -1,0 +1,57 @@
+# How Ether is put together
+
+Ether is one program. You run it on one computer or on several. Each running copy is a **node**. You use Ether in a browser, on your phone or with the `ether` command.
+
+```mermaid
+flowchart LR
+  You[You: browser, phone or CLI] --> N1[Node on your PC]
+  You --> N2[Node on a mini PC]
+  N1 <--> N2
+  N1 --> S[(Storage:<br/>a folder or cloud storage)]
+  N2 --> S
+  N1 --> Box[Sandbox:<br/>an agent works here]
+  Box -. asks for a model .-> N1
+  N1 --> GH[GitHub or Azure DevOps]
+```
+
+## Nodes
+
+- Every node can do everything: show the app, save data and run agents.
+- Nodes find each other by themselves once the owner has added them.
+- If one node stops, another node takes over its work. A clean stop moves the work in a few seconds; a crash or a power cut takes about half a minute.
+- When no node is on, Ether is paused. The app still opens and shows the last copy of your data. New messages wait in the app and go out when a node is back.
+
+## Storage
+
+- Ether keeps its data in **storage**: a folder on your computer at first, or cloud storage (Azure Blob, Cloudflare R2 or S3) later.
+- With more than one computer, you need cloud storage, so every node reaches the same data.
+- Ether answers a change only after it is saved in storage.
+
+## Spaces
+
+Data lives in **spaces**:
+
+- **Your own space.** Your private threads with the Assistant. Only you can open them.
+- **The team space.** All projects, their agents, threads, work items and the Inbox.
+- **The deployment space.** People, sign-ins, models and Git connections.
+
+One node at a time is in charge of each space. Any node can take your request and pass it on to that node.
+
+## Who does the work
+
+- **The Assistant** works for you in your own space. It uses your model login and your Git access. It can look back over your past threads and your projects.
+- **A project agent** works for a team in a project. It has its own model, a monthly budget and a stop switch. It opens pull requests with the deployment's shared Git connection, for example its GitHub App.
+- A project that only you use can act as you instead of an agent.
+
+## How an agent works
+
+1. You write a task in a thread, or start a work item.
+2. A node with a free place starts a **sandbox**: a small, separate machine for this one task. The agent works there on a copy of the repository.
+3. The agent asks the node when it needs a model. The node adds the key, so no key is in the sandbox.
+4. If the agent needs you, the question goes to your **Inbox**.
+5. When the agent is done, Ether pushes a branch and opens a pull request. Ether never merges: people review and merge on GitHub or Azure DevOps.
+6. If a check fails or a reviewer comments, the agent fixes the same pull request.
+
+## Updates
+
+Ether updates itself from signed releases, one node at a time. The owner chooses: update by itself, ask first, or stay on one version.
