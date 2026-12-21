@@ -713,6 +713,9 @@ function ProjectSettings({ p }: { p: Project }) {
     ),
   );
   const add = useAct(() => call(api.PATCH('/projects/{id}', { params: { path: { id: p.id } }, body: { add_member: member } })));
+  const remove = useAct((m: string) => call(api.PATCH('/projects/{id}', { params: { path: { id: p.id } }, body: { remove_member: m } })));
+  // The owner and the person who made the project remove anyone; a member removes themselves.
+  const admin = canArchive(p, { id: me.person.id, owner: me.person.owner });
   const acts = p.acts_as.kind === 'agent' ? p.acts_as.agent : '';
   const others = (people.data ?? []).filter((x) => !p.members.includes(x.id));
   const team = me.deployment.mode === 'team';
@@ -782,6 +785,11 @@ function ProjectSettings({ p }: { p: Project }) {
                   </span>
                   <span className="t">{x?.name ?? 'Someone'}</span>
                   <span className="d">{x?.owner ? 'owner' : ''}</span>
+                  {p.members.length > 1 && (admin || m === me.person.id) && (
+                    <button className="f-btn" disabled={remove.blocked} onClick={() => remove.mutate(m)}>
+                      {m === me.person.id ? 'Leave' : 'Remove'}
+                    </button>
+                  )}
                 </div>
               );
             })}
@@ -801,6 +809,7 @@ function ProjectSettings({ p }: { p: Project }) {
             </div>
           )}
           <ErrorLine error={add.error} />
+          <ErrorLine error={remove.error} />
         </div>
 
         <ScheduleList p={p} />

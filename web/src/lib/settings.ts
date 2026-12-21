@@ -85,3 +85,27 @@ export type GitAuth = 'app' | 'pat';
 export function defaultGitAuth(owner: boolean): GitAuth {
   return owner ? 'app' : 'pat';
 }
+
+/** A node row of "Nodes that hold my personal space". */
+export type SpaceNodeRow = { id: string; name: string; on: boolean; detail: string; last: boolean };
+
+/**
+ * The rows of "Nodes that hold my personal space": every node, and whether
+ * the person opted it in. A person from before the opt-in (no list yet)
+ * counts the node that leads their space now. The last opted-in node cannot
+ * be taken back.
+ */
+export function spaceNodeRows(
+  nodes: { id: string; name: string; this_node: boolean; online: boolean; leads: string[] }[],
+  space: string,
+  list: string[] | null | undefined,
+): SpaceNodeRow[] {
+  const leader = nodes.find((n) => n.leads.includes(space))?.id;
+  const chosen = list ?? (leader ? [leader] : []);
+  return nodes.map((n) => {
+    const on = chosen.includes(n.id);
+    const parts = [n.this_node ? 'this node' : n.online ? 'online' : 'offline'];
+    if (n.id === leader) parts.push('leads it now');
+    return { id: n.id, name: n.name, on, detail: parts.join(' · '), last: on && chosen.length === 1 };
+  });
+}
