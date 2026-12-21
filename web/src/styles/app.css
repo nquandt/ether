@@ -592,7 +592,8 @@ body {
 .o .md li.task > div {
   min-width: 0;
 }
-.o .md code {
+.o .md code,
+.o code.cmd {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 0.87em;
   background: var(--code);

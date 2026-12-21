@@ -99,7 +99,7 @@ export function ProjectPage() {
   return (
     <div className="f-col">
       <div className="f-head">
-        <b title={p.name}>{p.name}</b>
+        <b title={p.name} role="heading" aria-level={1}>{p.name}</b>
         <span className="st mono hd-opt" style={{ fontSize: 12 }}>
           {p.repo}
         </span>

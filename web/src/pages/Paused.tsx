@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useThreads, useNodes } from '../api/hooks';
-import { ago } from '../lib/format';
+import { agoWords } from '../lib/format';
 import { NodeIc, Retry } from '../ui/icons';
 import { Bare } from './SignIn';
 
@@ -41,7 +41,7 @@ export function PausedView() {
             <span>Last node seen</span>
             <span>
               {last.name}
-              {lastSeen ? ` · ${ago(lastSeen)} ago` : ''}
+              {lastSeen ? ` · ${agoWords(lastSeen)}` : ''}
             </span>
           </>
         )}

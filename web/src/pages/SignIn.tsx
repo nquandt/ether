@@ -104,7 +104,15 @@ function ClaimForm({ code: initial }: { code?: string }) {
 
   return (
     <form className="form" onSubmit={submit} style={{ maxWidth: 420, paddingTop: 10 }}>
-      <Field label="Code" hint="From ether claim on the node, or from an invite. It works one time, for 10 minutes.">
+      <Field
+        label="Code"
+        hint={
+          <>
+            From <code className="cmd">ether claim</code> on the node, or from an invite. It works one time, for 10
+            minutes.
+          </>
+        }
+      >
         <input
           className="inp mono"
           value={code}
@@ -342,7 +350,8 @@ export function Claim() {
     <Bare>
       <Title>Claim Ether</Title>
       <p className="muted" style={lead}>
-        The first person who claims Ether is its owner. Use the code that ether setup printed on the node.
+        The first person who claims Ether is its owner. Use the code that <code className="cmd">ether setup</code>{' '}
+        printed on the node.
       </p>
       <OidcSignIn code={code} />
       <ClaimForm code={code} />
@@ -366,7 +375,8 @@ export function SignIn({ unclaimed, approving, way: initial, code }: { unclaimed
       <Bare>
         <Title>Claim Ether</Title>
         <p className="muted" style={lead}>
-          Nobody has claimed this Ether yet. On the node, run ether setup. It prints a link and a one-time code.
+          Nobody has claimed this Ether yet. On the node, run <code className="cmd">ether setup</code>. It prints a link
+          and a one-time code.
         </p>
         <div className="code" style={{ alignSelf: 'flex-start', margin: '6px 0' }}>
           ether setup
@@ -416,7 +426,8 @@ export function SignIn({ unclaimed, approving, way: initial, code }: { unclaimed
             Enter a code
           </p>
           <p className="muted" style={lead}>
-            On the node, ether claim prints a sign-in code for the owner. An owner can also invite you from Settings, People.
+            On the node, <code className="cmd">ether claim</code> prints a sign-in code for the owner. An owner can also
+            invite you from Settings, People.
           </p>
           <ClaimForm code={code} />
         </>

@@ -1,5 +1,5 @@
 import qrcode from 'qrcode-generator';
-import { ago } from './format';
+import { agoWords } from './format';
 
 /** The link in the QR code: it opens the approval on a signed-in device. */
 export function pairLink(origin: string, id: string): string {
@@ -84,9 +84,7 @@ export function pairStep(v: PairView, e: PairEvent): PairView {
 /** The detail line of a pairing request on a signed-in device:
  * "Safari on iPhone · 2m ago · code K7F-29Q". */
 export function requestLine(r: { label: string; created: number; code: string }, now = Date.now()): string {
-  const a = ago(r.created, now);
-  const when = a === 'now' ? 'just now' : /^\d+[mh]$/.test(a) ? `${a} ago` : a;
-  return [r.label, when, `code ${r.code}`].filter(Boolean).join(' · ');
+  return [r.label, agoWords(r.created, now), `code ${r.code}`].filter(Boolean).join(' · ');
 }
 
 /** The title and detail of a device row: its name or label, then
@@ -99,17 +97,9 @@ export function deviceRow(
   const parts: string[] = [];
   if (d.this_device) parts.push('This device');
   if (d.name?.trim()) parts.push(d.label);
-  const signed = ago(d.created, now);
-  parts.push(`signed in ${agoWords(signed)}`);
+  parts.push(`signed in ${agoWords(d.created, now)}`);
   // Use is recorded once a day: "today" is as exact as it gets.
-  const used = now - d.last_used < 86_400_000 ? 'used today' : `used ${agoWords(ago(d.last_used, now))}`;
+  const used = now - d.last_used < 86_400_000 ? 'used today' : `used ${agoWords(d.last_used, now)}`;
   if (!d.this_device) parts.push(used);
   return { title, detail: parts.join(' · ') };
-}
-
-function agoWords(a: string): string {
-  if (a === 'now') return 'just now';
-  if (/^\d+[mh]$/.test(a)) return `${a} ago`;
-  if (a === 'Yesterday') return 'yesterday';
-  return a;
 }

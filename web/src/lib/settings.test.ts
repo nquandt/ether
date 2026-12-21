@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { backendRow, joined, looksLikeCode, names, normalizeCode, removeModelEffect } from './settings';
+import { backendRow, defaultGitAuth, joined, looksLikeCode, names, normalizeCode, removeModelEffect } from './settings';
 
 const base = { base_url: null, provider: null, account: null, person: null };
 
@@ -81,5 +81,14 @@ describe('claim codes', () => {
     expect(looksLikeCode('ABCD-2345')).toBe(true);
     expect(looksLikeCode('ABCD-234')).toBe(false);
     expect(looksLikeCode('ABCD2345')).toBe(false);
+  });
+});
+
+describe('defaultGitAuth', () => {
+  it('opens on the GitHub App for an owner, the main path on the board', () => {
+    expect(defaultGitAuth(true)).toBe('app');
+  });
+  it('opens on a token for anyone else, who cannot connect an app', () => {
+    expect(defaultGitAuth(false)).toBe('pat');
   });
 });

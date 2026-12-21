@@ -17,6 +17,24 @@ export function ago(ms: number | null | undefined, now = Date.now()): string {
   return then.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 }
 
+/**
+ * A relative time in words, for a sentence or a detail: "just now",
+ * "5m ago", "2h ago", "yesterday", "Mon", "12 Dec". The short form in a list
+ * column is `ago`.
+ */
+export function agoWords(ms: number | null | undefined, now = Date.now()): string {
+  const a = ago(ms, now);
+  if (a === 'now') return 'just now';
+  if (/^\d+[mh]$/.test(a)) return `${a} ago`;
+  if (a === 'Yesterday') return 'yesterday';
+  return a;
+}
+
+/** The first letter upper case: a value that stands alone ("Just now"). */
+export function capital(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
 /** A duration since a time, for a live run: "13m", "2h 5m". */
 export function since(ms: number, now = Date.now()): string {
   const m = Math.max(0, Math.floor((now - ms) / 60_000));

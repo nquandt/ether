@@ -118,7 +118,7 @@ export function NodesPage() {
   return (
     <div className="f-col">
       <div className="f-head">
-        <b>Nodes</b>
+        <b role="heading" aria-level={1}>Nodes</b>
         <span className="st">{list.filter((n) => n.online).length} online</span>
       </div>
       <div className="scroll" style={{ display: 'flex', justifyContent: 'center' }}>
