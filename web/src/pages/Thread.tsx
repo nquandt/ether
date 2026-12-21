@@ -9,6 +9,7 @@ import { useReach } from '../lib/reach';
 import { spaceName, useCtx } from '../shell/me';
 import { Dot, ErrorLine, PlanList, Seg } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
+import { Markdown } from '../ui/Markdown';
 import { ArrowUp, Back, Close, DetailsIc, External, FileIc, Retry, StopIc } from '../ui/icons';
 
 type Pane = 'diff' | 'details' | null;
@@ -236,9 +237,15 @@ function MessageView({ m, mine }: { m: Message; mine: boolean }) {
       <span className="faint" style={{ fontSize: 13 }}>
         {m.author_name} · {clock(m.created)}
       </span>
-      <div className={m.author === 'agent' ? 'ag-msg' : 'me-msg'} style={m.author === 'person' ? { alignSelf: 'flex-start' } : undefined}>
-        {m.body}
-      </div>
+      {m.author === 'agent' ? (
+        <div className="ag-msg md-msg">
+          <Markdown text={m.body} />
+        </div>
+      ) : (
+        <div className="me-msg" style={{ alignSelf: 'flex-start' }}>
+          {m.body}
+        </div>
+      )}
     </div>
   );
 }

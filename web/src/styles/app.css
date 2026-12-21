@@ -379,6 +379,141 @@ body {
 .o .ag-msg {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  min-width: 0;
+}
+/* A message read as Markdown */
+.o .ag-msg.md-msg {
+  white-space: normal;
+}
+.o .md > * + * {
+  margin-top: 10px;
+}
+.o .md p,
+.o .md ul,
+.o .md ol,
+.o .md blockquote,
+.o .md h3,
+.o .md h4,
+.o .md h5,
+.o .md h6 {
+  margin-bottom: 0;
+}
+.o .md h3,
+.o .md h4,
+.o .md h5,
+.o .md h6 {
+  font-size: 15px;
+  font-weight: 600;
+  margin-top: 16px;
+}
+.o .md h3 {
+  font-size: 17px;
+}
+.o .md > :first-child {
+  margin-top: 0;
+}
+.o .md ul,
+.o .md ol {
+  padding-left: 22px;
+  margin-top: 6px;
+}
+.o .md > ul,
+.o .md > ol {
+  margin-top: 10px;
+}
+.o .md > ul:first-child,
+.o .md > ol:first-child {
+  margin-top: 0;
+}
+.o .md li + li {
+  margin-top: 2px;
+}
+.o .md li > div > * + * {
+  margin-top: 6px;
+}
+.o .md ul.tasks,
+.o .md ol.tasks {
+  padding-left: 0;
+  list-style: none;
+}
+.o .md li.task {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.o .md li.task > input {
+  margin: 5px 0 0;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  accent-color: var(--ok);
+  pointer-events: none;
+}
+.o .md li.task > span,
+.o .md li.task > div {
+  min-width: 0;
+}
+.o .md code {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.87em;
+  background: var(--code);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+.o .md pre.md-code {
+  background: var(--code);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  white-space: pre;
+  font-size: 12px;
+  line-height: 18px;
+  margin: 0;
+}
+.o .md pre.md-code > code {
+  background: none;
+  border: 0;
+  padding: 0;
+  font-size: inherit;
+}
+.o .md blockquote {
+  margin-left: 0;
+  margin-right: 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--border);
+  color: var(--muted-foreground);
+}
+.o .md hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 14px 0;
+}
+.o .md a {
+  color: var(--info);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.o .md-table {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.o .md table {
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 20px;
+}
+.o .md th,
+.o .md td {
+  border: 1px solid var(--border);
+  padding: 5px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+.o .md th {
+  font-weight: 600;
+  background: var(--code);
 }
 .o .sys-msg {
   color: var(--muted-foreground);
