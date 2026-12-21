@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use ether_lease::{
-    Cond, Elector, ElectorConfig, FOLLOW_POLL, Fence, FenceError, FolderStore, LEGACY_TTL,
+    Clock, Cond, Elector, ElectorConfig, FOLLOW_POLL, Fence, FenceError, FolderStore, LEGACY_TTL,
     ManualClock, MemStore, ObjectStore, Role, StoreError, Took, Version,
 };
 
@@ -50,15 +50,159 @@ async fn the_first_node_leads_and_the_second_follows() {
 }
 
 #[tokio::test]
-async fn a_restarted_node_takes_its_own_lease_back_at_once() {
+async fn the_same_process_takes_its_own_lease_back_at_once() {
     let store = MemStore::new();
     let clock = ManualClock::new();
     let mut a = node(&store, &clock, "a");
     assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 1 });
-    // The process stops with no release, and the node starts again.
+    // The process leaves the space with no release, and joins it again.
     drop(a);
     let mut again = node(&store, &clock, "a");
     assert_eq!(again.tick().await.unwrap(), Role::Leader { epoch: 2 });
+    assert_eq!(again.took(), Some(&Took::Mine));
+}
+
+/// The lease of the node defaults (10 s and 2 s of grace).
+fn node_default() -> ElectorConfig {
+    ElectorConfig {
+        ttl: secs(10),
+        grace: secs(2),
+    }
+}
+
+/// Two processes of one node (an old and a new container revision): the
+/// same node ID, another instance.
+fn copy<S: ObjectStore + Clone>(
+    store: &S,
+    clock: &ManualClock,
+    instance: &str,
+) -> Elector<S, ManualClock> {
+    Elector::new(store.clone(), clock.clone(), LEASE, "a", node_default()).with_instance(instance)
+}
+
+/// Ticks each elector when it is due, until `until` on the clock. Returns
+/// the epochs that the lease record had, in order, with no repeats.
+async fn run_both<S: ObjectStore + Clone>(
+    store: &S,
+    clock: &ManualClock,
+    els: &mut [&mut Elector<S, ManualClock>],
+    until: Duration,
+) -> Vec<(u64, Option<String>)> {
+    let mut due: Vec<Duration> = els.iter().map(|_| clock.now()).collect();
+    let mut seen: Vec<(u64, Option<String>)> = Vec::new();
+    loop {
+        let (i, at) = due
+            .iter()
+            .copied()
+            .enumerate()
+            .min_by_key(|(_, at)| *at)
+            .unwrap();
+        if at > until {
+            return seen;
+        }
+        clock.advance(at.saturating_sub(clock.now()));
+        els[i].tick().await.unwrap();
+        due[i] = clock.now() + els[i].next_tick().max(Duration::from_millis(1));
+        if let Some((raw, _)) = store.get(LEASE).await.unwrap() {
+            let r: ether_lease::LeaseRecord = serde_json::from_slice(&raw).unwrap();
+            let now = (r.epoch, r.instance);
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn two_copies_of_one_node_never_take_the_lease_from_each_other() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let mut old = copy(&store, &clock, "old");
+    assert_eq!(old.tick().await.unwrap(), Role::Leader { epoch: 1 });
+    // The new revision starts next to the old one, and both run for a
+    // minute: the old copy renews, the new one follows, nothing flips.
+    let mut new = copy(&store, &clock, "new");
+    let seen = run_both(&store, &clock, &mut [&mut old, &mut new], secs(60)).await;
+    assert_eq!(seen, vec![(1, Some("old".into()))]);
+    assert_eq!(old.role(), Role::Leader { epoch: 1 });
+    assert_eq!(
+        new.role(),
+        Role::Follower {
+            leader: Some("a".into())
+        }
+    );
+
+    // The old copy is killed (no release): the new one takes the lease
+    // when it runs out, and keeps it.
+    let killed = clock.now();
+    drop(old);
+    let seen = run_both(&store, &clock, &mut [&mut new], killed + secs(60)).await;
+    assert_eq!(seen.last(), Some(&(2, Some("new".into()))));
+    assert_eq!(new.role(), Role::Leader { epoch: 2 });
+    assert!(matches!(new.took(), Some(Took::Expired(d)) if *d >= secs(12)));
+}
+
+#[tokio::test]
+async fn a_new_copy_never_takes_back_from_an_old_copy_that_lost_it() {
+    // The old copy was paused past its lease; the new one took it. When
+    // the old copy runs again it reads its own node ID as holder, but not
+    // its instance: it follows.
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let mut old = copy(&store, &clock, "old");
+    let mut new = copy(&store, &clock, "new");
+    old.tick().await.unwrap();
+    new.tick().await.unwrap();
+    clock.advance(secs(13));
+    new.tick().await.unwrap();
+    assert_eq!(new.role(), Role::Leader { epoch: 2 });
+    let seen = run_both(
+        &store,
+        &clock,
+        &mut [&mut old, &mut new],
+        clock.now() + secs(60),
+    )
+    .await;
+    assert_eq!(seen, vec![(2, Some("new".into()))]);
+    assert!(matches!(old.role(), Role::Follower { .. }));
+}
+
+#[tokio::test]
+async fn a_clean_stop_hands_over_to_the_new_copy_within_a_second() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let mut old = copy(&store, &clock, "old");
+    let mut new = copy(&store, &clock, "new");
+    old.tick().await.unwrap();
+    run_both(&store, &clock, &mut [&mut old, &mut new], secs(30)).await;
+    // SIGTERM: the node stops and releases its leases.
+    let stop = clock.now();
+    old.release().await.unwrap();
+    drop(old);
+    clock.advance(new.next_tick());
+    assert_eq!(new.tick().await.unwrap(), Role::Leader { epoch: 2 });
+    assert_eq!(new.took(), Some(&Took::Released));
+    let handover = clock.now() - stop;
+    assert!(
+        handover <= FOLLOW_POLL && handover < secs(3),
+        "{handover:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_record_with_no_instance_is_another_process() {
+    // A leader of an earlier version wrote no instance: a node with the
+    // same ID waits for it to run out instead of taking it at once.
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let raw = br#"{"holder":"a","epoch":3,"beat":0,"released":false,"ttl_ms":10000}"#;
+    store.put(LEASE, raw, Cond::IfAbsent).await.unwrap();
+    let mut a = copy(&store, &clock, "new");
+    assert!(matches!(a.tick().await.unwrap(), Role::Follower { .. }));
+    clock.advance(secs(11));
+    assert!(matches!(a.tick().await.unwrap(), Role::Follower { .. }));
+    clock.advance(secs(1));
+    assert_eq!(a.tick().await.unwrap(), Role::Leader { epoch: 4 });
 }
 
 #[tokio::test]

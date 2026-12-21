@@ -2051,6 +2051,11 @@ export interface components {
             failed_version?: string | null;
             /** @description The node ID. */
             id: string;
+            /**
+             * @description The node runs from a container image ("managed by the image"): it
+             *     never updates itself; a redeploy with a newer image tag does.
+             */
+            image?: boolean;
             name: string;
             notes_url?: string | null;
             /**

@@ -54,4 +54,4 @@ One node at a time is in charge of each space. Any node can take your request an
 
 ## Updates
 
-Ether updates itself from signed releases, one node at a time. The owner chooses: update by itself, ask first, or stay on one version.
+Ether updates itself from signed releases, one node at a time. The owner chooses: update by itself, ask first, or stay on one version. A node in a container (for example on Azure Container Apps) is the exception: it never updates itself, and you update it by deploying a newer image.

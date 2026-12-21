@@ -1,0 +1,382 @@
+// Ether on Azure Container Apps: one server node in a VNet, its bucket in
+// Blob storage (managed identity, no keys), its node key in Key Vault (RBAC),
+// logs in Log Analytics. See docs/deploy-azure.md.
+//
+// Deploy into an existing resource group:
+//   az deployment group create -g <resource-group> -f deploy/azure/main.bicep \
+//     -p deploy/azure/main.example.bicepparam
+//
+// Facts are marked where it matters:
+//   [docs]        from Microsoft's documentation, not tried by Ether yet;
+//   [unverified]  neither; the preflight (deploy/azure/preflight.sh) or the
+//                 first deployment settles it.
+// Nothing here was deployed by the Ether project yet.
+
+targetScope = 'resourceGroup'
+
+@description('Region of every resource. Default: the resource group\'s.')
+param location string = resourceGroup().location
+
+@description('A short prefix for resource names (letters and digits, 3 to 11).')
+@minLength(3)
+@maxLength(11)
+param namePrefix string = 'ether'
+
+@description('The server image, pinned: ghcr.io/<owner>/ether-server:<version> (or @sha256:<digest>).')
+param serverImage string
+
+@description('The public URL of the web app if an access proxy or a custom domain is in front of it (https://...). Empty: the app\'s own Container Apps address.')
+param baseUrl string = ''
+
+@description('Source address ranges (CIDR) allowed to reach the web app and the API. Empty: no restriction at the ingress (use an access proxy, see docs/deploy-azure.md).')
+param ingressAllowedCidrs array = []
+
+@description('An internal-only environment: the web app is reachable only inside the VNet (put a tunnel or a proxy in front). [docs]')
+param internalEnvironment bool = false
+
+@description('Open the sandbox listener (ETHER_GATEWAY_HTTP) on a second TCP port of the app, for the ACA sandbox group (no driver yet). Only useful with internalEnvironment=true: then the port is published at the environment\'s internal load balancer, for the VNet only. See docs/deploy-azure.md. [unverified on Azure]')
+param sandboxListener bool = false
+
+@description('Spaces that this node takes part in the lease of.')
+param spaces string = 'default'
+
+@description('CPU cores of the server container.')
+param cpu string = '1.0'
+
+@description('Memory of the server container (must fit the CPU size of the Consumption profile).')
+param memory string = '2Gi'
+
+@description('Address space of the VNet.')
+param vnetAddressPrefix string = '10.40.0.0/16'
+
+@description('Subnet of the Container Apps environment (at least /27 for a workload profiles environment). [docs]')
+param appsSubnetPrefix string = '10.40.0.0/23'
+
+@description('Subnet of the sandbox group (only with deploySandboxGroup).')
+param sandboxSubnetPrefix string = '10.40.2.0/23'
+
+@description('Blob storage redundancy.')
+@allowed(['Standard_LRS', 'Standard_ZRS', 'Standard_GRS', 'Standard_GZRS'])
+param storageSku string = 'Standard_ZRS'
+
+@description('The blob container of the bucket and the referee.')
+param bucketContainer string = 'ether'
+
+@description('Public network access of the storage account and the vault. Disabled needs private endpoints, which this template does not make.')
+@allowed(['Enabled', 'Disabled'])
+param dataPublicNetworkAccess string = 'Enabled'
+
+@description('Optional: the object ID of the person or group that sets the node secrets; it gets Key Vault Secrets Officer on the vault. Empty: none.')
+param vaultAdminPrincipalId string = ''
+
+@description('The kind of vaultAdminPrincipalId.')
+@allowed(['User', 'Group', 'ServicePrincipal'])
+param vaultAdminPrincipalType string = 'User'
+
+@description('OPTIONAL: the ACA sandbox group for runs. Ether has no driver for it yet. See modules/sandbox-group.bicep.')
+param deploySandboxGroup bool = false
+
+@description('Tags on every resource.')
+param tags object = {}
+
+// Built-in role definition IDs (the same in every tenant).
+var roleStorageBlobDataContributor = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
+var roleKeyVaultSecretsUser = '4633458b-17de-408a-b874-0445c86b69e6'
+var roleKeyVaultSecretsOfficer = 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
+
+var suffix = uniqueString(resourceGroup().id, namePrefix)
+var appName = '${namePrefix}-server'
+var webPort = 4747
+var sandboxPort = 4748
+
+// ---- Logs ----
+
+resource logs 'Microsoft.OperationalInsights/workspaces@2022-10-01' = {
+  name: '${namePrefix}-logs-${suffix}'
+  location: location
+  tags: tags
+  properties: {
+    sku: { name: 'PerGB2018' }
+    retentionInDays: 30
+  }
+}
+
+// ---- Network ----
+
+var appsSubnet = {
+  name: 'apps'
+  properties: {
+    addressPrefix: appsSubnetPrefix
+    delegations: [
+      {
+        name: 'containerapps'
+        properties: { serviceName: 'Microsoft.App/environments' }
+      }
+    ]
+  }
+}
+
+// [docs] The sandbox group's subnet is delegated to Microsoft.App/environments
+// in the sandbox quickstart; it is chosen when the group connects and cannot
+// change.
+var sandboxSubnet = {
+  name: 'sandboxes'
+  properties: {
+    addressPrefix: sandboxSubnetPrefix
+    delegations: [
+      {
+        name: 'sandboxes'
+        properties: { serviceName: 'Microsoft.App/environments' }
+      }
+    ]
+  }
+}
+
+resource vnet 'Microsoft.Network/virtualNetworks@2023-09-01' = {
+  name: '${namePrefix}-vnet'
+  location: location
+  tags: tags
+  properties: {
+    addressSpace: { addressPrefixes: [vnetAddressPrefix] }
+    subnets: deploySandboxGroup ? [appsSubnet, sandboxSubnet] : [appsSubnet]
+  }
+}
+
+// ---- Identity ----
+
+// One user-assigned identity for the node: Blob, Key Vault and (later) the
+// sandbox group's data plane. A new revision keeps it.
+resource nodeId 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: '${namePrefix}-node'
+  location: location
+  tags: tags
+}
+
+// ---- The bucket and referee ----
+
+resource storage 'Microsoft.Storage/storageAccounts@2023-01-01' = {
+  name: take('${toLower(namePrefix)}${suffix}', 24)
+  location: location
+  tags: tags
+  sku: { name: storageSku }
+  kind: 'StorageV2'
+  properties: {
+    accessTier: 'Hot'
+    // Entra only: no account keys, no SAS.
+    allowSharedKeyAccess: false
+    allowBlobPublicAccess: false
+    minimumTlsVersion: 'TLS1_2'
+    supportsHttpsTrafficOnly: true
+    publicNetworkAccess: dataPublicNetworkAccess
+  }
+}
+
+resource blobService 'Microsoft.Storage/storageAccounts/blobServices@2023-01-01' = {
+  parent: storage
+  name: 'default'
+}
+
+resource bucket 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-01-01' = {
+  parent: blobService
+  name: bucketContainer
+  properties: { publicAccess: 'None' }
+}
+
+// The node's role on the container only (decisions.md, "Storage identity").
+resource bucketRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(bucket.id, nodeId.id, roleStorageBlobDataContributor)
+  scope: bucket
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleStorageBlobDataContributor)
+    principalId: nodeId.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+// ---- Key Vault: the node key and the membership ----
+
+resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
+  name: take('${namePrefix}-kv-${suffix}', 24)
+  location: location
+  tags: tags
+  properties: {
+    tenantId: subscription().tenantId
+    sku: { family: 'A', name: 'standard' }
+    enableRbacAuthorization: true
+    enableSoftDelete: true
+    softDeleteRetentionInDays: 90
+    enablePurgeProtection: true
+    publicNetworkAccess: dataPublicNetworkAccess
+  }
+}
+
+resource vaultReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(vault.id, nodeId.id, roleKeyVaultSecretsUser)
+  scope: vault
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleKeyVaultSecretsUser)
+    principalId: nodeId.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource vaultOfficer 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(vaultAdminPrincipalId)) {
+  name: guid(vault.id, vaultAdminPrincipalId, roleKeyVaultSecretsOfficer)
+  scope: vault
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleKeyVaultSecretsOfficer)
+    principalId: vaultAdminPrincipalId
+    principalType: vaultAdminPrincipalType
+  }
+}
+
+// ---- The Container Apps environment ----
+
+resource env 'Microsoft.App/managedEnvironments@2024-03-01' = {
+  name: '${namePrefix}-env'
+  location: location
+  tags: tags
+  properties: {
+    appLogsConfiguration: {
+      destination: 'log-analytics'
+      logAnalyticsConfiguration: {
+        customerId: logs.properties.customerId
+        sharedKey: logs.listKeys().primarySharedKey
+      }
+    }
+    vnetConfiguration: {
+      infrastructureSubnetId: vnet.properties.subnets[0].id
+      internal: internalEnvironment
+    }
+    workloadProfiles: [
+      {
+        name: 'Consumption'
+        workloadProfileType: 'Consumption'
+      }
+    ]
+  }
+}
+
+// ---- The server ----
+
+var publicUrl = empty(baseUrl) ? 'https://${appName}.${env.properties.defaultDomain}' : baseUrl
+var blobEndpoint = storage.properties.primaryEndpoints.blob // ends with '/'
+var location_ = 'azure+${blobEndpoint}${bucketContainer}?auth=managed&client=${nodeId.properties.clientId}'
+
+var baseEnv = [
+  { name: 'ETHER_REFEREE', value: location_ }
+  { name: 'ETHER_SPACES', value: spaces }
+  { name: 'ETHER_HTTP', value: '0.0.0.0:${webPort}' }
+  { name: 'ETHER_BASE_URL', value: publicUrl }
+  // The user-assigned identity, for Key Vault (the store's URL names it too).
+  { name: 'ETHER_AZURE_CLIENT_ID', value: nodeId.properties.clientId }
+  { name: 'ETHER_KEYVAULT_URL', value: vault.properties.vaultUri }
+  // No sandbox driver in the container yet: no runs on this node.
+  { name: 'ETHER_SLOTS', value: '0' }
+]
+var listenerEnv = sandboxListener ? [{ name: 'ETHER_GATEWAY_HTTP', value: '0.0.0.0:${sandboxPort}' }] : []
+
+var probe = {
+  httpGet: { path: '/api/v1/version', port: webPort }
+}
+
+resource app 'Microsoft.App/containerApps@2024-03-01' = {
+  name: appName
+  location: location
+  tags: tags
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: { '${nodeId.id}': {} }
+  }
+  properties: {
+    environmentId: env.id
+    workloadProfileName: 'Consumption'
+    configuration: {
+      // One live revision holds the node identity (docs/deploy-azure.md,
+      // "One revision, one node identity").
+      activeRevisionsMode: 'Single'
+      ingress: {
+        // In an internal environment "external" means: the whole VNet.
+        external: true
+        targetPort: webPort
+        transport: 'http'
+        allowInsecure: false
+        ipSecurityRestrictions: [for (cidr, i) in ingressAllowedCidrs: {
+          name: 'allow-${i}'
+          action: 'Allow'
+          ipAddressRange: cidr
+        }]
+        // The sandbox listener as an additional TCP port (docs/deploy-azure.md,
+        // "The sandbox listener").
+        // - [verified 2026-12-21] exposedPort 80 on an HTTP ingress: the
+        //   revision is never provisioned. [docs] exposedPort may not be 80
+        //   or 443.
+        // - [docs] external=false is reachable only from apps in the same
+        //   environment, not from another subnet: so a sandbox group cannot
+        //   reach it. external=true in an internal environment publishes it
+        //   at the internal load balancer, for the VNet only; in an external
+        //   environment it would be public, so it stays false there.
+        // - [unverified] that a sandbox in the sandbox subnet reaches the
+        //   internal load balancer on this port.
+        additionalPortMappings: sandboxListener ? [
+          {
+            external: internalEnvironment
+            targetPort: sandboxPort
+            exposedPort: sandboxPort
+          }
+        ] : []
+      }
+    }
+    template: {
+      containers: [
+        {
+          name: 'ether'
+          image: serverImage
+          resources: {
+            cpu: json(cpu)
+            memory: memory
+          }
+          env: concat(baseEnv, listenerEnv)
+          probes: [
+            // The start reads Key Vault and restores the spaces from the
+            // bucket: up to 5 minutes.
+            union(probe, { type: 'Startup', periodSeconds: 5, failureThreshold: 60, timeoutSeconds: 3 })
+            union(probe, { type: 'Readiness', periodSeconds: 10, failureThreshold: 3, timeoutSeconds: 3 })
+            union(probe, { type: 'Liveness', periodSeconds: 30, failureThreshold: 3, timeoutSeconds: 5 })
+          ]
+        }
+      ]
+      // One replica: more nodes are more apps, each with its own node key.
+      scale: {
+        minReplicas: 1
+        maxReplicas: 1
+      }
+    }
+  }
+  dependsOn: [
+    bucketRole
+    vaultReader
+  ]
+}
+
+// ---- Optional: the ACA sandbox group (no Ether driver yet) ----
+
+module sandboxes 'modules/sandbox-group.bicep' = if (deploySandboxGroup) {
+  name: 'sandbox-group'
+  params: {
+    name: '${namePrefix}-sandboxes'
+    location: location
+    tags: tags
+    subnetId: deploySandboxGroup ? vnet.properties.subnets[1].id : ''
+    nodePrincipalId: nodeId.properties.principalId
+  }
+}
+
+output appUrl string = publicUrl
+output appName string = app.name
+output nodeIdentityClientId string = nodeId.properties.clientId
+output keyVaultName string = vault.name
+output keyVaultUrl string = vault.properties.vaultUri
+output storageAccountName string = storage.name
+output storeLocation string = location_
+output sandboxGroupEndpoint string = deploySandboxGroup ? sandboxes!.outputs.managementEndpoint : ''

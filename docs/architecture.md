@@ -4,7 +4,7 @@ This page shows how Ether works **on main today**. Each section has one diagram,
 
 The design is in [decisions.md](decisions.md), [v1-build-spec.md](v1-build-spec.md) and [architecture/exploration.html](architecture/exploration.html). Where the code and the design differ, see [architecture-drift.md](architecture-drift.md).
 
-Checked against main on 2026-12-21 (after PR #58; section 3a with the sandbox-group PR).
+Checked against main on 2026-12-21 (after PR #58; section 3a with the sandbox-group PR; the container deployment section with the ACA packaging PR).
 
 ## Contents
 
@@ -65,6 +65,23 @@ The three kinds of space:
 | Personal space | `me-<id>`, one per person | The person's own threads, runs, steps and Inbox items | Any node whose certificate allows the space |
 
 **Planned:** a space file per project ([roadmap.md](roadmap.md), "After V1"). A space key that encrypts each space in the bucket ([v1-build-spec.md](v1-build-spec.md#node-trust-owner-2026-12-19)); not in the code today.
+
+### A node in a container (Azure Container Apps)
+
+```mermaid
+flowchart LR
+  P[Browser, CLI] -->|ingress :4747| A["ether-server app<br/>ether node run --container<br/>one replica, single revision"]
+  A -->|managed identity, at start| KV[(Key Vault:<br/>node key, membership)]
+  A -->|managed identity| BL[(Blob: bucket and referee)]
+  A -->|stdout, stderr| LA[(Log Analytics)]
+  SB["Sandbox group<br/>(no driver)"] -.->|:4748, internal environment only| A
+```
+
+- **The image** ([deploy/server/Dockerfile](../deploy/server/Dockerfile)) holds the binary and the web app, runs as a non-root user, and keeps the data folder on the container's own disk (`ETHER_DATA=/var/lib/ether`); SQLite is never on a network share. CI builds it on a release tag and pushes it to GHCR ([server-image.yml](../.github/workflows/server-image.yml)).
+- **Container mode** (`--container` or `ETHER_CONTAINER=1`, [container.rs](../crates/ether/src/container.rs)): `config.json` is written from `ETHER_*` variables at each start; the supervisor is `image`, so the node never updates itself and the Updates page says "updated by redeploy"; `install`, `uninstall` and `service` refuse; logs go to stdout and stderr.
+- **The node key from Key Vault.** With `ETHER_KEYVAULT_URL` the node reads its key and membership with its managed identity before it starts (a `SecretStore` trait; the managed-identity token flow of [ether-bucket entra.rs](../crates/ether-bucket/src/entra.rs) with the Key Vault resource) and writes `node.key` (0600).
+- **A new revision** has the same node ID but another process instance, which the lease record names too, so it follows like any other node and never takes a lease from the old copy. The old copy releases its leases on SIGTERM and the new one takes them at its next poll (about a second); with no release, when they run out (about 12 s). See "One revision, one node identity" in [deploy-azure.md](deploy-azure.md).
+- **The template** ([deploy/azure/main.bicep](../deploy/azure/main.bicep)): the environment in a VNet, the app, a user-assigned identity, Blob with no shared keys, Key Vault with RBAC, Log Analytics, and the roles on the container and the vault only. **Planned:** the ACA sandbox driver; the optional sandbox-group module (`Microsoft.App/sandboxGroups@2026-07-01`) deployed in a test; the sandbox listener needs an internal environment and is off by default. See [deploy-azure.md](deploy-azure.md).
 
 ## 2. Spaces, projects, people and agents
 
@@ -308,6 +325,7 @@ flowchart LR
 - Settings are in the deployment space (source, policy, channel, extra keys; owner only). Releases are signed with Ed25519 and the trusted key is pinned in the binary. See [update/mod.rs](../crates/ether/src/update/mod.rs), [release.rs](../crates/ether/src/release.rs), [updates.md](updates.md).
 - Before the stop, the event stream sends `restart` with the new version; the web app shows "Updating to <version>" instead of offline, asks every 2 s, and after 2 minutes shows the normal offline state ([web/src/lib/reach.ts](../web/src/lib/reach.ts)). On systemd and launchd the node then runs the new program in place (`exec`), so no restart delay applies; the Windows service restarts at once (`restart/0`). Each phase of the stop and the start is logged with its time ([node.rs](../crates/ether/src/node.rs) `Phases`).
 - The web app checks `/version.json` and reloads into a new build when nothing would be lost ([web/src/pwa/updater.ts](../web/src/pwa/updater.ts)).
+- **In a container** (`Supervisor::Image`) the node checks for releases but never stages or swaps one: `NodeUpdate.image` is true and the Updates page offers no "Update now" for it. A new image tag is the update.
 - **Planned:** two processes. A small `ether-supervisor` (run by the service manager) verifies and installs versions side by side, holds the listening sockets, starts the new app next to the old one, hands the listeners and the leases over, and rolls back. The app loses the right to write its program folder. Today one process swaps its own program and exits for its service manager. See "Supervisor and app" in [decisions.md](decisions.md#supervisor-and-app-2026-12-20).
 
 ## 8. The runner protocol
@@ -374,6 +392,8 @@ sequenceDiagram
 | Schedules and triggers | [crates/ether/src/triggers.rs](../crates/ether/src/triggers.rs) |
 | Storage location and moves | [crates/ether/src/storage.rs](../crates/ether/src/storage.rs) |
 | Self-update | [crates/ether/src/update/](../crates/ether/src/update/) |
+| Container mode, node key from Key Vault | [crates/ether/src/container.rs](../crates/ether/src/container.rs) |
+| Server image and Azure template | [deploy/server/](../deploy/server/Dockerfile), [deploy/azure/](../deploy/azure/main.bicep) |
 | Store, leases, bucket, trust, mesh | [ether-store](../crates/ether-store/src/lib.rs), [ether-lease](../crates/ether-lease/src/lib.rs), [ether-bucket](../crates/ether-bucket/src/lib.rs), [ether-trust](../crates/ether-trust/src/lib.rs), [ether-mesh](../crates/ether-mesh/src/lib.rs) |
 | ACA sandbox group client (not used by a node yet) | [ether-aca](../crates/ether-aca/src/lib.rs) |
 | Web app routes | [web/src/router.tsx](../web/src/router.tsx) |

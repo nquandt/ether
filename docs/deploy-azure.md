@@ -1,0 +1,252 @@
+# Deploy Ether on Azure Container Apps
+
+This guide puts one Ether server node on Azure Container Apps (ACA), with its store in Blob storage and its node key in Key Vault. Nothing holds a storage key or a password: the node reads Blob and Key Vault with its managed identity.
+
+**Status (2026-12-21).** The image, container mode, the Key Vault reader and the template are in the repository and tested locally (unit tests, `bicep build`). A first test deployment on Azure (image `test-2ac1a15`, 2026-12-21) proved the parts marked **[verified]**: the node read its key from Key Vault with the user-assigned identity, opened its spaces in Blob with the managed identity (leader at epoch 1), and served 923 ms after the process started; the sandbox group deployed. Marks in this guide and in the template:
+
+- **[verified]**: seen in that test deployment.
+- **[docs]**: from Microsoft's documentation, not tried by Ether.
+- **[unverified]**: not in the documentation we found, or in conflict there. The preflight or the first deployment settles it.
+
+What is in the repository:
+
+| Part | File |
+| --- | --- |
+| The server image | [deploy/server/Dockerfile](../deploy/server/Dockerfile), built by [.github/workflows/server-image.yml](../.github/workflows/server-image.yml) |
+| Container mode | `ether node run --container` ([container.rs](../crates/ether/src/container.rs)) |
+| The template | [deploy/azure/main.bicep](../deploy/azure/main.bicep), example values in [main.example.bicepparam](../deploy/azure/main.example.bicepparam) |
+| The sandbox group (optional, no driver) | [deploy/azure/modules/sandbox-group.bicep](../deploy/azure/modules/sandbox-group.bicep) |
+| The preflight (read-only) | [deploy/azure/preflight.sh](../deploy/azure/preflight.sh) |
+
+## What you get
+
+```mermaid
+flowchart LR
+  user[Browser, CLI] -->|HTTPS, ingress| app
+  subgraph vnet[VNet]
+    subgraph env[Container Apps environment]
+      app[ether-server<br/>one replica, one revision]
+    end
+    sbx[sandbox subnet<br/>optional]
+  end
+  app -->|managed identity| blob[(Blob container<br/>bucket and referee)]
+  app -->|managed identity, at start| kv[(Key Vault<br/>node key, membership)]
+  app --> logs[(Log Analytics)]
+  sbx -.->|port 4748, internal environment only, not built| app
+```
+
+- **The app** `<prefix>-server`: the server image, one replica, single revision mode, ingress on port 4747 (the web app and the API), probes on `GET /api/v1/version`.
+- **A user-assigned managed identity** `<prefix>-node`, with Storage Blob Data Contributor on the blob container only and Key Vault Secrets User on the vault only.
+- **A storage account** with shared keys off, no public blobs, TLS 1.2, and one container (`ether`) for the bucket and the referee.
+- **A Key Vault** with RBAC (no access policies), soft delete and purge protection.
+- **A Log Analytics workspace** for the container's stdout and stderr.
+- **A VNet** with the environment's subnet (delegated to `Microsoft.App/environments`), and a second subnet only when the optional sandbox group is on.
+
+The template makes no DNS, no certificate, no private endpoints and no access proxy.
+
+## Before you start
+
+- An Azure subscription and a resource group in the chosen region.
+- Rights on that resource group: Contributor (or Owner) to make the resources, and Owner, User Access Administrator or Role Based Access Control Administrator to make the three role assignments.
+- The Azure CLI (`az`), signed in (`az login`), with Bicep (`az bicep install`).
+- The `ether` CLI on your own computer ([install.md](install.md)), for the owner key and the node key. Keep the owner key there; it never goes to Azure.
+
+### The preflight
+
+Run the read-only preflight first and keep its output:
+
+```
+deploy/azure/preflight.sh <region> <resource-group>
+```
+
+It only reads (`az ... show` and `list`): resource providers registered (`Microsoft.App`, `Microsoft.OperationalInsights`, `Microsoft.Network`, `Microsoft.ManagedIdentity`, `Microsoft.Storage`, `Microsoft.KeyVault`), Container Apps in the region, the sandbox group resource type and its API versions, quota where `az` can read it, your roles, the resource group, and policies that often block the template (public network access, shared keys, allowed locations). A provider that is not registered needs `az provider register` by someone with the right; the script does not do it.
+
+Then the checks that need a deployment (the [remote runner design](https://github.com/nquandt/ether/pull/70), "ACA preflight"). For the server alone:
+
+- [x] The node's managed identity reads its key from Key Vault (the node's log says `container: node key from Key Vault`). [verified]
+- [x] The node reads and writes the blob container with its managed identity (its spaces open and it leads them). [verified]
+- [ ] The app reaches the Git host and the model providers outbound from the VNet (no route or firewall in the way).
+- [ ] Only with the sandbox listener: in an internal environment, a sandbox in the sandbox subnet reaches the listener's port at the environment's internal load balancer. [unverified] (Below: why an external environment cannot do it.)
+
+For the sandbox group, later (with the driver):
+
+- [x] The subscription can make a sandbox group in the region (Central US). [verified] Pricing for the expected sandbox hours and size is still open.
+- [x] A role assignment of "Container Apps SandboxGroup Data Owner" (`c24cf47c-5077-412d-a19c-45202126392c`), scoped to the group, for the node's identity. [verified] The other built-in role is "Container Apps SandboxGroup Contributor" (`11b23f7a-6229-4518-88db-0576f10dd2a0`), for the control plane. The GA API version is `2026-07-01`. [verified]
+- [x] The sandbox group connects to a subnet of the VNet (`vnetConnections`, which needs a `location`). [verified]
+- [ ] The group pulls the public sandbox image by digest; the disk image is made from it in CI or at deploy.
+- [ ] Deny-mode egress: only HTTP on port 80 to one host or IP, or also TLS, other ports or a CIDR rule?
+- [ ] A Transform egress rule adds a header on a WebSocket upgrade to a private VNet address.
+- [ ] The idle timer: which calls reset it, the auto-suspend range, the maximum sandbox lifetime.
+- [ ] Identity lifecycle `none` blocks the identity endpoint inside a sandbox.
+- [ ] From a sandbox: the deployment's Blob storage and any other private address in the VNet do not answer, only the sandbox listener.
+- [ ] Cold start to the runner's `hello` under 15 s, and 20 creates in parallel (with 429 handling).
+
+## 1. The image
+
+Each release tag `v<version>` builds the server image and pushes it to GitHub Container Registry as a public package: `ghcr.io/<owner>/ether-server:<version>`. GitHub Actions builds it; never a cloud build task. A pull request from a branch of this repository also pushes `ghcr.io/<owner>/ether-server:test-<short sha>`, for a test deployment before the merge (a pull request from a fork only builds). Pin it in the template by tag, or better by digest (`ghcr.io/<owner>/ether-server@sha256:<digest>`).
+
+The image:
+
+- runs `ether node run --container` as its main process, as the user `ether` (uid 10001), never root;
+- holds the binary in `/opt/ether/ether` and the web app in `/opt/ether/web/dist`;
+- keeps its data folder in `/var/lib/ether` on the container's own disk (`ETHER_DATA`). SQLite never runs on a network share (file locks on SMB are not safe for it). The space files come back from the bucket at each start, as after a failover;
+- has `git` and the CA certificates; it has no Docker and no sandbox runtime.
+
+To build it yourself (for a mirror in your own registry): `docker build -f deploy/server/Dockerfile -t <registry>/ether-server:<version> .` from the repository root, then push it with your registry's own tools. The base images are pinned by digest in the Dockerfile.
+
+## 2. The owner key and the node key
+
+On your own computer:
+
+```
+# The owner key and the recovery key (once per deployment). Keep the folder.
+ether owner --dir <owner folder> init
+
+# A node key for the server, in a folder of its own. Prints the node ID.
+ether --data <key folder> node id
+
+# The node's membership: a certificate signed by the owner key.
+ether owner --dir <owner folder> sign --node <node ID> --name server-1
+```
+
+The last command prints a membership (`ethermember1…`). The node key is `<key folder>/node.key`, 32 bytes.
+
+## 3. Deploy the template
+
+Copy [main.example.bicepparam](../deploy/azure/main.example.bicepparam), set `serverImage` and the other values, then:
+
+```
+az deployment group create -g <resource-group> \
+  -f deploy/azure/main.bicep -p <your .bicepparam>
+```
+
+Parameters that matter:
+
+| Parameter | What it does |
+| --- | --- |
+| `serverImage` | The image, pinned. |
+| `namePrefix` | The start of each resource name (3 to 11 letters and digits). |
+| `ingressAllowedCidrs` | Source ranges allowed at the ingress; empty means anyone (put an access proxy in front then). |
+| `internalEnvironment` | The environment gets no public address; the web app is reachable only in the VNet. [docs] |
+| `baseUrl` | The public URL when a proxy or a custom domain is in front; else the app's own address. |
+| `sandboxListener` | Off by default. Opens the sandbox listener on a second TCP port; only useful with `internalEnvironment=true` (below). |
+| `vaultAdminPrincipalId` | Optional: your object ID, to get Key Vault Secrets Officer on the vault so you can set the secrets. |
+| `dataPublicNetworkAccess` | `Disabled` needs private endpoints, which the template does not make. |
+| `deploySandboxGroup` | Optional, no Ether driver yet (below). |
+
+The outputs name the app's URL, the vault and the identity's client ID.
+
+The first start fails until the secrets are set (the node stops with "key vault: no secret ether-node-key"). The platform restarts it; set the secrets and it starts.
+
+## 4. Set the node's secrets
+
+With Key Vault Secrets Officer on the vault (`vaultAdminPrincipalId`, or ask the vault's admin):
+
+```
+az keyvault secret set --vault-name <vault> --name ether-node-key \
+  --encoding base64 --file <key folder>/node.key
+az keyvault secret set --vault-name <vault> --name ether-node-membership \
+  --value '<membership from step 2>'
+```
+
+`--encoding base64` stores the file's bytes in base64, which is what the node reads [docs]. Then delete `<key folder>`: the vault is the only copy of the node key. Restart the revision (or wait for the next restart).
+
+At each start the node reads both secrets with its managed identity (`IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, which Container Apps sets, with the identity in `ETHER_AZURE_CLIENT_ID`), writes the key to `node.key` in its data folder (only its user can read it), and uses the membership when it has none saved. A key in the vault always wins over a different key on the container's disk. Other secret names: `ETHER_KEYVAULT_NODE_KEY`, `ETHER_KEYVAULT_MEMBERSHIP`.
+
+Without `ETHER_KEYVAULT_URL` the node makes its own key on the container's disk and warns: a new container would then be a new node with no membership. Use Key Vault.
+
+## 5. Claim Ether
+
+The node prints no claim link in a container. Get the owner code from the node itself:
+
+```
+az containerapp exec -g <resource-group> -n <prefix>-server --command "ether node claim"
+```
+
+It prints a one-time code and a link. (`ether node claim` talks to the node through its local socket in `/var/lib/ether`; this needs the exec shell to run as the image's user `ether` [unverified].) Open `<app URL>/claim`, enter the code, and give your name: you are the owner. Then add a model (Settings, Models).
+
+### Sign-in options
+
+As on any node ([v1-progress.md](v1-progress.md#sign-in-on-a-new-device)):
+
+- **Approve from a signed-in device**: a new browser or the CLI (`ether login <app URL>`) shows a code; approve it from a device that is signed in.
+- **Enter a code**: `ether node claim` (through `az containerapp exec`) for the owner, or an invite from Settings, People.
+- **OIDC**: Settings, How people sign in, with any OpenID Connect provider (Microsoft Entra ID among them). Register `<app URL>/api/v1/oidc/callback` at the provider.
+
+### In front of the web app
+
+The app's ingress is public HTTPS by default. Choose one:
+
+- **An IP allowlist**: `ingressAllowedCidrs` with your office or VPN ranges.
+- **An internal environment**: `internalEnvironment=true`; the web app is reachable in the VNet only, and you reach it over a VPN, a peering, or a tunnel connector in the VNet.
+- **An access proxy**: a sign-in proxy (for example Cloudflare Access with a tunnel, or Azure Front Door with your sign-in in front) at your own domain; set `baseUrl` to it and limit the ingress to the proxy. The web app handles an expired proxy session ([v1-progress.md](v1-progress.md#the-web-client-with-no-node-on)).
+
+The template builds none of the proxies.
+
+## Container mode
+
+`ether node run --container` (the image sets `ETHER_CONTAINER=1`) runs the node as the container's main process:
+
+- **Settings from the environment.** At each start the node writes `config.json` from the `ETHER_*` variables, so the template is the only place to change them:
+
+  | Variable | Default |
+  | --- | --- |
+  | `ETHER_REFEREE` | required: `azure+https://<account>.blob.core.windows.net/<container>?auth=managed&client=<client ID>` (the template sets it) |
+  | `ETHER_BUCKET` | the referee |
+  | `ETHER_SPACES` | `default` |
+  | `ETHER_NETWORK` | `public` (or `direct`) |
+  | `ETHER_HTTP` | `0.0.0.0:4747` |
+  | `ETHER_BASE_URL` | none |
+  | `ETHER_GATEWAY_HTTP` | loopback; the template sets `0.0.0.0:4748` with `sandboxListener` |
+  | `ETHER_SLOTS` | `0` |
+  | `ETHER_KEYVAULT_URL` | none: the node key stays on the container's disk |
+  | `ETHER_AZURE_CLIENT_ID` | the system identity |
+  | `ETHER_MEMBERSHIP` | none: the membership from Key Vault or the data folder |
+
+  A folder as the referee or the bucket is refused: it would be lost with the container. A storage move from the web app works, but the next start reads `ETHER_REFEREE` again: change the app's setting together with the move.
+- **No self-update.** The image tag is the version. The node never downloads or swaps itself; Settings, Updates shows each node's version and "updated by redeploy", or "<version> is available: redeploy with its image tag", and has no "Update now" for it. To update, deploy the template with the new tag. A rollback is the previous tag.
+- **No service install.** `ether node install`, `uninstall` and `service` refuse in a container: the platform starts and restarts the node.
+- **Logs** go to stdout and stderr, which Container Apps sends to Log Analytics. There is no `ether.log`.
+- **No runs yet.** `ETHER_SLOTS=0`: there is no sandbox driver in the container (the image has no Docker). Runs need another node with a sandbox, or the ACA sandbox driver when it is built.
+
+## One revision, one node identity
+
+The app is in single revision mode with one replica: one copy holds the node key at a time, most of the time. A change of the template's container settings (a new image tag, a new variable) makes a new revision, and for a short time the old and the new copy both run [docs: the new revision gets traffic once it is ready, then the old one is stopped]. They share the node key, so:
+
+1. The new copy starts, reads the same key and membership, and restores the spaces from the bucket. Each lease record names the holder by node ID **and** by process: a random instance ID that each process makes at start ([elector.rs](../crates/ether-lease/src/elector.rs), `process_instance`). The node ID is the same, the instance is not, so the new copy treats the old one like any other node: it follows, and does not take the lease (`Took::Mine` is only for the same process).
+2. The new copy answers `GET /api/v1/version`, becomes ready, and traffic moves to it. Until then the old copy keeps the leases and writes; a write that reaches the new copy goes to the leader, as on any follower.
+3. The platform stops the old copy with SIGTERM. The node stops as on any clean stop: its runs hand over, it ships its last writes and **releases each lease**. The new copy reads the released lease at its next poll (each second) and takes it with the next epoch (`Took::Released`). The hand-over takes about a second after the old copy's release (a test on the paused clock proves under 3 s).
+4. If the old copy is killed with no release (no SIGTERM, or the grace period ran out), the new copy takes each lease when it runs out: 10 s of lease plus 2 s of grace, so about 12 s with no leader for its spaces.
+5. If the new copy fails to start, the old one keeps serving: a new revision that never becomes ready gets no traffic [docs].
+
+The two copies never take a lease from each other: a copy that reads its own node ID with another instance waits like any other node. Every write of the store is still conditional on the lease's version and epoch, so a copy that was paused past its lease is fenced. A lease record of an earlier Ether version has no instance ID; it counts as another process, so the first start after the upgrade waits for that lease to run out or be released. Peers on the mesh may reach either copy while both run, as both have one node ID [unverified].
+
+Keep `minReplicas` and `maxReplicas` at 1, and never use multiple revision mode: two live revisions would be two copies with one key for as long as both live. More server nodes are more apps, each with its own node key and membership (`ether owner sign` per node).
+
+## The sandbox listener and the sandbox group
+
+`sandboxListener` is **off** by default and in the example. With it on, the node also listens for sandboxes on `0.0.0.0:4748` (`ETHER_GATEWAY_HTTP`), and the app maps it as an additional TCP port. The listener serves `/gw` (and `/runner`); it must never be public. What we know:
+
+- **Exposed port 80 breaks the app.** [verified] The first template mapped the listener as `exposedPort: 80, external: false` next to the HTTP ingress: the new revision was never made ("Failed to provision revision ... Operation expired", twice, no replica, no logs). Without the mapping the revision was healthy at once. The docs say an exposed port may not be 80 or 443 [docs]. The template now exposes the listener on its own port, 4748.
+- **`external: false` cannot reach a sandbox.** [docs] An additional port with `external: false` is reachable only from other apps in the same environment, not from the rest of the VNet. A sandbox in a sandbox group is not an app of the environment, so it cannot reach such a port.
+- **`external: true` in an external environment would be public.** [docs] So the template sets `external` only in an internal environment: `external: internalEnvironment`. In an external environment the port stays environment-only, which is no use to a sandbox; leave `sandboxListener` off there.
+- **The working design: an internal environment.** [docs] With `internalEnvironment=true` the environment has no public endpoint; `external: true` publishes the web port and the listener port at the environment's internal load balancer, for the VNet only. The sandbox subnet is in that VNet, so sandboxes reach `<internal load balancer IP>:4748`. People reach the web app through the access proxy or a tunnel (not built). [unverified: a sandbox reaching the internal load balancer on that port; DNS for the environment's domain in the VNet is not in the template, so the driver would use the IP or a private DNS zone]
+- Other designs, not chosen: a second app in an internal environment that proxies to the node (one more hop and identity); the listener behind the main HTTPS ingress on a path with an IP allowlist for the sandbox subnet (the ingress sees the VNet address only in an internal environment as well).
+
+`deploySandboxGroup=true` adds [modules/sandbox-group.bicep](../deploy/azure/modules/sandbox-group.bicep): a sandbox group, its VNet connection to the sandbox subnet, and the node identity's SandboxGroup Data Owner role on the group only.
+
+- The resource type is `Microsoft.App/sandboxGroups@2026-07-01` (GA) with its child `vnetConnections`. A subscription's provider list (2026-12-21) shows both types at `2026-07-01` and `2026-02-01-preview`, with Central US among the regions. `Microsoft.ContainerInstance` has no sandbox types there. The preflight shows the API versions and regions of your subscription.
+- Bicep has no types for it yet (warning BCP081), so `bicep build` cannot check its properties.
+- [verified] The group deploys with no properties of its own. Its properties show `enableDetailedMetrics`, `managementEndpoint` (`https://management.<region>.azuredevcompute.io`, the data-plane endpoint for the driver; the template outputs it as `sandboxGroupEndpoint`) and `provisioningState`. The quickstart's `defaultCpu`, `defaultMemory`, `defaultDisk`, `maxSandboxCount` and `defaultTimeoutSeconds` were not taken by the GA API (not echoed back), so the module sets none; the driver sets size and timeout per sandbox.
+- [verified] `vnetConnections` is a child named `default` with `properties.subnetId`, and needs a `location`.
+- [verified] The role "Container Apps SandboxGroup Data Owner" has the ID in the module.
+
+Sources (read on 2026-12-21): the [sandbox quickstart with Bicep](https://sandboxes.azure.com/docs/sandboxes/quickstart/setup-bicep), [Container Apps sandboxes overview](https://learn.microsoft.com/en-us/azure/container-apps/sandboxes-overview).
+
+## What is not built
+
+- **The ACA sandbox driver.** Ether cannot make sandboxes in a sandbox group yet. The design is the [remote runner design](https://github.com/nquandt/ether/pull/70) (the runner in the sandbox, the Git route, egress deny); the work team builds the driver against its sandbox-group interface. Until then the server node has 0 slots.
+- **Private endpoints** for Blob and Key Vault, and a NAT gateway or firewall for outbound traffic.
+- **The access proxy**, DNS and certificates.
+- **Certificate renewal**: a node certificate from `ether owner sign` expires; renew it with `ether owner sign` and a new `ether-node-membership` secret.
+- **A deployment on real Azure.** None of the above has run on Azure yet.

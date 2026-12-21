@@ -13,6 +13,7 @@ Ether is a distributed environment for agentic project and product work. People 
 | [docs/guide/](docs/guide/README.md) | The user guide: its outline, and "How Ether is put together" |
 | [docs/decisions.md](docs/decisions.md) | The owner's decisions and the open questions, in one list |
 | [docs/install.md](docs/install.md) | Install a node in the user scope or the system scope, on Windows, macOS and Linux |
+| [docs/deploy-azure.md](docs/deploy-azure.md) | Deploy a server node on Azure Container Apps: the image, container mode, the node key in Key Vault, the Bicep template and the preflight |
 | [docs/import.md](docs/import.md) | Bring an existing project into Ether: the import bundle, converters and cleaning |
 | [docs/v1-build-spec.md](docs/v1-build-spec.md) | The V1 build spec: scope, adapters and the build order |
 | [docs/architecture/exploration.html](docs/architecture/exploration.html) | The architecture page: identity, spaces, nodes, sessions, inference, channels, plugins, build plan |

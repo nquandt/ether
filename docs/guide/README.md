@@ -11,6 +11,7 @@ For how the code works, see [architecture.md](../architecture.md). For setup det
 | [How Ether is put together](how-ether-is-put-together.md) | Nodes, spaces, the store, and who acts, in plain words | written |
 | Who Ether is for | One person on one computer, a household, a small team, a company | to write |
 | Install | Install Ether in the user scope or the system scope, on Windows, macOS or Linux | to write |
+| Run Ether in the cloud | One server node on Azure Container Apps, its key in Key Vault, updates by redeploy (today: [deploy-azure.md](../deploy-azure.md)) | to write |
 | First run | Claim Ether, add a model, connect GitHub, start the first thread | to write |
 | Sign in on a new device | Approve from a signed-in device, enter a code, your devices | to write |
 | Projects | Make a project, add members, choose who it acts as, archive it | to write |

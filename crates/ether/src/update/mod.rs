@@ -247,6 +247,10 @@ pub struct NodeUpdate {
     pub failed_version: Option<String>,
     /// Whether a service manager runs the node, so it can restart itself.
     pub supervised: bool,
+    /// The node runs from a container image ("managed by the image"): it
+    /// never updates itself; a redeploy with a newer image tag does.
+    #[serde(default)]
+    pub image: bool,
     /// When the node last asked the source (ms).
     pub checked: u64,
     /// Set when the service manager waits before it starts the node again
@@ -417,6 +421,11 @@ pub enum Supervisor {
     /// The Windows scheduled task of the user scope: start the new program
     /// detached, then exit.
     Task,
+    /// A container platform (`ether node run --container`): the image is the
+    /// version. The node never downloads or swaps itself; the platform
+    /// starts and restarts it, and a redeploy with a newer image tag updates
+    /// it.
+    Image,
 }
 
 /// The exit code that asks systemd or launchd to start the node again.
@@ -431,6 +440,7 @@ impl std::str::FromStr for Supervisor {
             "systemd" => Supervisor::Systemd,
             "launchd" => Supervisor::Launchd,
             "task" => Supervisor::Task,
+            "image" => Supervisor::Image,
             _ => return Err(format!("unknown supervisor {s}")),
         })
     }
@@ -465,7 +475,7 @@ pub fn exe_name() -> &'static str {
 /// Returns true when it put the earlier version back: the process should
 /// then exit for a restart.
 pub fn startup(cfg: &crate::NodeConfig, sup: Supervisor) -> bool {
-    if sup == Supervisor::None {
+    if matches!(sup, Supervisor::None | Supervisor::Image) {
         return false;
     }
     let Some(program) = cfg.update_program.clone().or_else(program_dir) else {
@@ -668,6 +678,8 @@ impl Updater {
         started_ms: u64,
     ) -> Updater {
         let (restart, _) = watch::channel(None);
+        // A container image is never changed in place: no program folder.
+        let program = program.filter(|_| supervisor != Supervisor::Image);
         // Only the Windows service has restart settings that an older
         // install left behind (see `install::windows::service_commands`).
         let restart_settings = restart_settings(
@@ -781,7 +793,9 @@ impl Updater {
             name: app.node_name.clone(),
             version: app.version.into(),
             target: self.target.map(String::from),
-            supervised: self.supervisor != Supervisor::None && self.program.is_some(),
+            supervised: !matches!(self.supervisor, Supervisor::None | Supervisor::Image)
+                && self.program.is_some(),
+            image: self.supervisor == Supervisor::Image,
             restart_settings: self.restart_settings.clone(),
             ..NodeUpdate::default()
         };
@@ -869,6 +883,12 @@ impl Updater {
             return Ok(());
         }
         if matches!(want, Want::Notify(_)) {
+            return Ok(());
+        }
+        if report.image {
+            report.detail = Some(format!(
+                "this node runs from a container image: redeploy with the image tag {version} to update it"
+            ));
             return Ok(());
         }
         let (Some(program), Some(target)) = (&self.program, self.target) else {
@@ -1256,5 +1276,24 @@ mod tests {
         assert!(rx.has_changed().unwrap());
         assert_eq!(rx.borrow_and_update().as_deref(), Some("9.9.9"));
         assert_eq!(u.restarting().as_deref(), Some("9.9.9"));
+    }
+
+    /// In a container the image is the version: no program folder to swap,
+    /// no start check, and the node is not "supervised" for self-update.
+    #[test]
+    fn a_node_in_a_container_never_updates_itself() {
+        assert_eq!("image".parse::<Supervisor>(), Ok(Supervisor::Image));
+        let tmp = tempfile::tempdir().unwrap();
+        let u = Updater::new(Some(tmp.path().to_path_buf()), Supervisor::Image, None, 0);
+        assert_eq!(u.program, None);
+        let mut cfg = crate::NodeConfig::new(
+            tmp.path().join("referee"),
+            vec![],
+            crate::NetworkKind::Direct,
+        );
+        cfg.update_program = Some(tmp.path().to_path_buf());
+        assert!(!startup(&cfg, Supervisor::Image));
+        // The start check wrote nothing into the folder.
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 }
