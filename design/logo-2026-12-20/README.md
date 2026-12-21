@@ -82,6 +82,35 @@ Owner feedback on round 3: more options; make the thread marks look more like an
 - **Small sizes:** Thread e, light and Dot free, line, light thin out at 16 px, so either one needs a 16 px master at 3.75 to 4 units. The other marks hold at 16 px as drawn.
 - **Possible readings:** at 16 px, Thread e, lead-in can read as "æ". Orbit is close to a ringed planet, Mesh to a warning triangle, Handover to an arch or a magnet, and Field to a water sign.
 
+## Round 5
+
+Owner idea: what if the name were spelled aether? Then the mark could be "a." (the short form of a.ether), just an a, or the æ ligature. This round explores that spelling only; nothing in the repo or the app is renamed. Open [round-5/index.html](round-5/index.html). It has two comparison rows: the 13 round-5 marks, then Thread e round, Dot joined heavy and Room from round 4 for reference. Every lockup uses the word aether. This round makes no picks; the owner chooses.
+
+| Mark | Group | The idea |
+| --- | --- | --- |
+| [a., round](round-5/a-dot-round/) | a. | A round single-storey a and a free node on the baseline |
+| [a., two-storey](round-5/a-dot-double/) | a. | A two-storey a, as text faces draw it, and a free node |
+| [a., joined](round-5/a-dot-joined/) | a. | The foot of the stem curls out into the node |
+| [a., heavy](round-5/a-dot-heavy/) | a. | A compact, heavy a with a large node |
+| [a·, middle dot](round-5/a-dot-mid/) | a. | A large, light a; a small node at the middle of the letter |
+| [• a, free](round-5/dot-a-free/) | • a / thread a | A large free node on the left, then a round a |
+| [• a, joined at the base](round-5/dot-a-baseline/) | • a / thread a | The node on the baseline; its line runs in under the a and becomes the bowl |
+| [• a, ball terminal](round-5/dot-a-ball/) | • a / thread a | A two-storey a whose top stroke starts at the node |
+| [Thread a](round-5/thread-a/) | • a / thread a | The bowl runs on under the stem as a line to the node |
+| [æ, classic](round-5/ae-classic/) | æ | A two-storey a and an e that share one stroke; no node |
+| [æ, geometric](round-5/ae-geo/) | æ | A whole round a and an e joined by its bar; the e ends in the node |
+| [æ, thread](round-5/ae-thread/) | æ | A round a; its stem runs into the bar of the e, which runs out to the node |
+| [æ, grown from the lead-in](round-5/ae-lead/) | æ | Round 4's Thread e lead-in, with the lead-in drawn as a small a |
+| ["aether"](round-5/wm-aether/) | Wordmark | Round a; paired with a., round |
+| ["aether", two-storey a](round-5/wm-aether-two/) | Wordmark | Two-storey a; paired with a., two-storey |
+| ["a.ether"](round-5/wm-a-ether/) | Wordmark | The node is the dot; paired with a., heavy |
+| ["æther"](round-5/wm-ae-ther/) | Wordmark | The ligature with a two-storey a; paired with æ, classic |
+
+The wordmark folders also hold `wordmark.svg`, `wordmark-dark.svg` and `wordmark-mono.svg`.
+
+- **Small sizes:** the a marks at 3.75 units or more hold at 16 px as drawn. a·, middle dot and the æ marks close up at 16 px; any of them would need a heavier 16 px master, or an a. mark as the favicon.
+- **Possible readings:** a round a and an e that touch read as "œ". That is why æ, geometric and æ, thread keep a small gap between the stem and the e, and why the æther wordmark uses the two-storey a. Also: • a, joined at the base can read as an underlined a, and a·, middle dot as a list bullet.
+
 ## Files in each concept folder
 
 | File | Use |
