@@ -3,15 +3,19 @@
 //! - User scope: a systemd user unit. It runs while the person has a
 //!   session; `loginctl enable-linger` (admin, once) keeps it running
 //!   without one.
-//! - System scope: a systemd system unit with `Restart=always`, run by the
-//!   system user `ether`. Program in `/opt/ether`, data in `/var/lib/ether`
-//!   (mode 0700, owned by `ether`).
+//! - System scope (the supervisor layout): a systemd system unit with
+//!   `Restart=always` runs `ether-supervisor` as root with a narrow
+//!   capability set; it starts the app as the system user `ether`. Program
+//!   in `/opt/ether` (owned by root; versions under `versions/`), data in
+//!   `/var/lib/ether` (mode 0700, owned by `ether`), the supervisor's own
+//!   folder in `/var/lib/ether-supervisor` (root only), its socket in
+//!   `/run/ether` (group `ether`).
 
 use std::path::{Path, PathBuf};
 
 use super::{
     Env, Layout, Options, Plan, SERVICE_NAME, Scope, Step, cmd, data_steps, msb_source,
-    program_steps,
+    supervised_program_steps, supervisor_path,
 };
 use crate::harness::IMAGE_REGISTRY;
 
@@ -30,20 +34,35 @@ pub fn user_unit_path(home: &Path) -> PathBuf {
 
 pub const SYSTEM_UNIT: &str = "/etc/systemd/system/ether.service";
 
-/// The unit file of a scope.
-pub fn unit(layout: &Layout) -> String {
-    let exec = [
-        &*layout.exe.to_string_lossy(),
-        "--data",
-        &layout.data.to_string_lossy(),
-        "run",
-        "--supervisor",
-        "systemd",
-    ]
-    .iter()
-    .map(|a| systemd_quote(a))
-    .collect::<Vec<_>>()
-    .join(" ");
+/// The unit file of a scope. System scope runs the supervisor.
+pub fn unit(env: &Env, layout: &Layout) -> String {
+    let sup = supervisor_path(env, layout);
+    let args: Vec<String> = match layout.scope {
+        Scope::User => vec![
+            layout.exe.to_string_lossy().into_owned(),
+            "--data".into(),
+            layout.data.to_string_lossy().into_owned(),
+            "run".into(),
+            "--supervisor".into(),
+            "systemd".into(),
+        ],
+        Scope::System => vec![
+            sup.to_string_lossy().into_owned(),
+            "--scope".into(),
+            "system".into(),
+            "--data".into(),
+            layout.data.to_string_lossy().into_owned(),
+            "--program".into(),
+            layout.program.to_string_lossy().into_owned(),
+            "--state".into(),
+            layout.state.to_string_lossy().into_owned(),
+        ],
+    };
+    let exec = args
+        .iter()
+        .map(|a| systemd_quote(a))
+        .collect::<Vec<_>>()
+        .join(" ");
     // Above the node's own stop bound, so a stop ends by itself first.
     let stop_timeout = crate::node::SERVICE_STOP_TIMEOUT.as_secs();
     // `RestartSec=5` is only the back-off of a crash loop. A self-update
@@ -52,13 +71,30 @@ pub fn unit(layout: &Layout) -> String {
     // waits for no delay. Not `RestartSteps=`: systemd counts its restarts
     // until a manual start, so each update would wait longer than the one
     // before.
+    //
+    // System scope: the supervisor runs as root, but may only change user
+    // and group (to start the app as `ether`), signal the app, and set the
+    // group of its socket. It and the app (which inherits the mount view)
+    // may write only the program folder, the supervisor's folder and the
+    // data folder. `KillMode=mixed`: a stop goes to the supervisor, which
+    // stops the app; what is left at the timeout is killed.
+    let system = format!(
+        "UMask=0077
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL CAP_CHOWN
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths={} {} {}
+RuntimeDirectory=ether
+RuntimeDirectoryMode=0750
+KillMode=mixed
+",
+        layout.program.display(),
+        layout.state.display(),
+        layout.data.display()
+    );
     let (account, restart, wanted) = match layout.scope {
         Scope::User => ("", "on-failure", "default.target"),
-        Scope::System => (
-            "User=ether\nGroup=ether\nUMask=0077\n",
-            "always",
-            "multi-user.target",
-        ),
+        Scope::System => (system.as_str(), "always", "multi-user.target"),
     };
     format!(
         "[Unit]
@@ -88,7 +124,7 @@ pub fn install(env: &Env, opts: &Options, layout: &Layout) -> Result<Plan, Strin
             data_steps(&mut plan, opts, layout);
             plan.push(Step::Write {
                 path: user_unit_path(&env.home),
-                text: unit(layout),
+                text: unit(env, layout),
                 utf16: false,
             });
             plan.run(cmd(&["systemctl", "--user", "daemon-reload"]));
@@ -133,7 +169,8 @@ pub fn install(env: &Env, opts: &Options, layout: &Layout) -> Result<Plan, Strin
                     .only_if(&["test", "-f", SYSTEM_UNIT])
                     .may_fail(),
             );
-            program_steps(&mut plan, env, layout);
+            plan.push(Step::Mkdir(layout.program.clone()));
+            supervised_program_steps(&mut plan, env, layout)?;
             plan.run(cmd(&[
                 "ln",
                 "-sf",
@@ -142,6 +179,17 @@ pub fn install(env: &Env, opts: &Options, layout: &Layout) -> Result<Plan, Strin
             ]));
             plan.run(cmd(&[
                 "install", "-d", "-m", "700", "-o", "ether", "-g", "ether", &data,
+            ]));
+            plan.run(cmd(&[
+                "install",
+                "-d",
+                "-m",
+                "700",
+                "-o",
+                "root",
+                "-g",
+                "root",
+                &layout.state.to_string_lossy(),
             ]));
             data_steps(&mut plan, opts, layout);
             plan.push(Step::InstallMsb {
@@ -156,16 +204,15 @@ pub fn install(env: &Env, opts: &Options, layout: &Layout) -> Result<Plan, Strin
             );
             plan.run(cmd(&["chown", "-R", "ether:ether", &data]));
             plan.run(cmd(&["chmod", "700", &data]));
-            // Self-update replaces the program and web/ in its folder.
-            plan.run(cmd(&[
-                "chown",
-                "-R",
-                "ether:ether",
-                &layout.program.to_string_lossy(),
-            ]));
+            // The program folder goes back to root (the single-process
+            // layout gave it to `ether` for its self-update): the app reads
+            // and runs it, only the supervisor writes it.
+            let program = layout.program.to_string_lossy();
+            plan.run(cmd(&["chown", "-R", "root:root", &program]));
+            plan.run(cmd(&["chmod", "-R", "u=rwX,go=rX", &program]));
             plan.push(Step::Write {
                 path: SYSTEM_UNIT.into(),
-                text: unit(layout),
+                text: unit(env, layout),
                 utf16: false,
             });
             plan.run(cmd(&["systemctl", "daemon-reload"]));
@@ -207,6 +254,9 @@ pub fn uninstall(env: &Env, opts: &Options, layout: &Layout) -> Plan {
     if opts.purge {
         plan.push(Step::Delete(layout.data.clone()));
         if layout.scope == Scope::System {
+            plan.push(Step::Delete(layout.state.clone()));
+        }
+        if layout.scope == Scope::System {
             plan.run(cmd(&["userdel", SERVICE_NAME]).only_if(&["id", "-u", SERVICE_NAME]));
         }
     } else {
@@ -226,15 +276,22 @@ mod tests {
         let e = env(Os::Linux);
         let plan = install_plan(&e, &Options::new(Scope::System)).unwrap();
         let unit = plan.file(Path::new(SYSTEM_UNIT)).unwrap();
-        assert!(unit.contains("User=ether\nGroup=ether\n"));
+        // The supervisor runs as root with few capabilities and starts the
+        // app as `ether`.
+        assert!(!unit.contains("User="));
+        assert!(unit.contains("CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL CAP_CHOWN\n"));
+        assert!(unit.contains("ProtectSystem=strict\n"));
+        assert!(
+            unit.contains("ReadWritePaths=/opt/ether /var/lib/ether-supervisor /var/lib/ether\n")
+        );
+        assert!(unit.contains("RuntimeDirectory=ether\nRuntimeDirectoryMode=0750\n"));
+        assert!(unit.contains("KillMode=mixed\n"));
         assert!(unit.contains("Restart=always"));
-        // The back-off of a crash loop; a self-update replaces the process
-        // in place and does not wait for it.
         assert!(unit.contains("RestartSec=5\n"));
         assert!(!unit.contains("RestartSteps"));
         assert!(unit.contains("TimeoutStopSec=30\n"));
         assert!(unit.contains("WantedBy=multi-user.target"));
-        assert!(unit.contains(r#"ExecStart="/opt/ether/ether" "--data" "/var/lib/ether" "run" "--supervisor" "systemd""#));
+        assert!(unit.contains(r#"ExecStart="/opt/ether/ether-supervisor" "--scope" "system" "--data" "/var/lib/ether" "--program" "/opt/ether" "--state" "/var/lib/ether-supervisor""#));
         let cmds = plan.commands();
         assert!(cmds.contains(
             &"useradd --system --user-group --home-dir /var/lib/ether --no-create-home --shell /usr/sbin/nologin ether"
@@ -242,9 +299,25 @@ mod tests {
         ));
         assert!(cmds.contains(&"usermod -aG kvm ether".to_string()));
         assert!(cmds.contains(&"install -d -m 700 -o ether -g ether /var/lib/ether".to_string()));
+        assert!(
+            cmds.contains(
+                &"install -d -m 700 -o root -g root /var/lib/ether-supervisor".to_string()
+            )
+        );
         assert!(cmds.contains(&"chown -R ether:ether /var/lib/ether".to_string()));
-        // The service account may replace its own program (self-update).
-        assert!(cmds.contains(&"chown -R ether:ether /opt/ether".to_string()));
+        // The program folder goes back to root: the app may not write it.
+        assert!(cmds.contains(&"chown -R root:root /opt/ether".to_string()));
+        assert!(!cmds.contains(&"chown -R ether:ether /opt/ether".to_string()));
+        assert!(plan.steps.contains(&Step::CopyFile {
+            from: "/home/sam/ether/ether".into(),
+            to: "/opt/ether/versions/0.2.0/ether".into()
+        }));
+        assert!(plan.steps.contains(&Step::CopyFile {
+            from: "/home/sam/ether/ether-supervisor".into(),
+            to: "/opt/ether/ether-supervisor".into()
+        }));
+        assert!(plan.file(Path::new("/opt/ether/current.json")).is_some());
+        assert!(cmds.contains(&"ln -sf /opt/ether/ether /usr/local/bin/ether".to_string()));
         assert_eq!(cmds.last().unwrap(), "systemctl restart ether.service");
         // Docker is only printed: the docker group is root-equivalent.
         assert!(!cmds.iter().any(|c| c.contains("docker")));
@@ -310,6 +383,10 @@ mod tests {
         o.purge = true;
         let plan = uninstall_plan(&e, &o);
         assert!(plan.steps.contains(&Step::Delete("/var/lib/ether".into())));
+        assert!(
+            plan.steps
+                .contains(&Step::Delete("/var/lib/ether-supervisor".into()))
+        );
         assert!(plan.commands().contains(&"userdel ether".to_string()));
     }
 }

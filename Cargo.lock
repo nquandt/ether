@@ -209,7 +209,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "serde_urlencoded",
- "sha1",
+ "sha1 0.10.7",
  "sync_wrapper",
  "tokio",
  "tokio-tungstenite",
@@ -929,7 +929,9 @@ dependencies = [
  "ether-bucket",
  "ether-lease",
  "ether-mesh",
+ "ether-release",
  "ether-store",
+ "ether-supervisor",
  "ether-trust",
  "flate2",
  "futures-util",
@@ -1014,6 +1016,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ether-release"
+version = "0.1.6"
+dependencies = [
+ "aws-lc-rs",
+ "data-encoding",
+ "flate2",
+ "getrandom 0.3.4",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "utoipa",
+ "zip",
+]
+
+[[package]]
 name = "ether-store"
 version = "0.1.6"
 dependencies = [
@@ -1025,6 +1046,28 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "ether-supervisor"
+version = "0.1.6"
+dependencies = [
+ "clap",
+ "data-encoding",
+ "ether-release",
+ "flate2",
+ "libc",
+ "nix",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "signal-hook",
+ "tar",
+ "tempfile",
+ "windows-service",
+ "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]
@@ -2145,6 +2188,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "memoffset"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
+dependencies = [
+ "autocfg",
+]
+
+[[package]]
 name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2413,6 +2465,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -3410,6 +3463,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.2",
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3462,6 +3526,16 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "signal-hook"
+version = "0.3.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d881a16cf4426aa584979d30bd82cb33429027e42122b169753d6ef1085ed6e2"
+dependencies = [
+ "libc",
+ "signal-hook-registry",
+]
 
 [[package]]
 name = "signal-hook-registry"
@@ -4088,7 +4162,7 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.9.5",
- "sha1",
+ "sha1 0.10.7",
  "thiserror 2.0.21",
 ]
 

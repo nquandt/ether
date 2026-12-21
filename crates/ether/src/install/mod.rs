@@ -152,6 +152,12 @@ pub struct Env {
     pub msb_home: Option<PathBuf>,
     /// The CPU, for the microsandbox release: `x86_64` or `aarch64`.
     pub arch: String,
+    /// The version of the running `ether`: the version that a system-scope
+    /// install puts under `versions/`.
+    pub version: String,
+    /// `ether-supervisor` next to the running `ether`, if it is there (a
+    /// release archive carries both).
+    pub supervisor: Option<PathBuf>,
 }
 
 impl Env {
@@ -179,6 +185,9 @@ impl Env {
         } else {
             current_uid().ok()
         };
+        let exe = std::env::current_exe()?;
+        let sup = exe.with_file_name(supervisor_exe(os));
+        let supervisor = sup.is_file().then_some(sup);
         Ok(Env {
             os,
             home,
@@ -187,10 +196,12 @@ impl Env {
             user_data: crate::default_data_dir(),
             program_data: var("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into()),
             program_files: var("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into()),
-            exe: std::env::current_exe()?,
+            exe,
             web: crate::node::find_web(),
             msb_home: var("MSB_HOME"),
             arch: std::env::consts::ARCH.to_string(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            supervisor,
         })
     }
 }
@@ -229,6 +240,9 @@ pub struct Options {
     /// `--update-source` and `--update-policy`: the update settings the
     /// node writes if the deployment has none.
     pub update_seed: Option<crate::update::UpdateSeed>,
+    /// `--update-key`: a release key for the supervisor to trust, besides
+    /// the pinned ones. Only this is done.
+    pub update_key: Option<String>,
 }
 
 impl Options {
@@ -244,6 +258,7 @@ impl Options {
             member: None,
             purge: false,
             update_seed: None,
+            update_key: None,
         }
     }
 }
@@ -259,6 +274,9 @@ pub struct Layout {
     pub exe: PathBuf,
     /// The microsandbox home that the node uses, if Ether sets one.
     pub msb_home: Option<PathBuf>,
+    /// The supervisor's own folder (extra release keys, failed versions,
+    /// its logs); only admins can read it in system scope.
+    pub state: PathBuf,
 }
 
 /// The folders of a scope on this OS.
@@ -268,25 +286,37 @@ pub fn layout(env: &Env, opts: &Options) -> Layout {
         Scope::User => {
             let data = opts.data.clone().unwrap_or_else(|| env.user_data.clone());
             let program = env.exe.parent().map(Path::to_path_buf).unwrap_or_default();
+            let name = data
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "ether".into());
+            let state = data.with_file_name(format!("{name}-supervisor"));
             Layout {
                 scope: Scope::User,
                 data,
                 program,
                 exe: env.exe.clone(),
                 msb_home: env.msb_home.clone(),
+                state,
             }
         }
         Scope::System => {
-            let (data, program) = match os {
+            let (data, program, state) = match os {
                 Os::Windows => (
                     os.join(&env.program_data, "ether"),
                     os.join(&env.program_files, "Ether"),
+                    os.join(&env.program_data, "ether-supervisor"),
                 ),
                 Os::Macos => (
                     PathBuf::from("/Library/Application Support/ether"),
                     PathBuf::from("/usr/local/lib/ether"),
+                    PathBuf::from("/Library/Application Support/ether-supervisor"),
                 ),
-                Os::Linux => (PathBuf::from("/var/lib/ether"), PathBuf::from("/opt/ether")),
+                Os::Linux => (
+                    PathBuf::from("/var/lib/ether"),
+                    PathBuf::from("/opt/ether"),
+                    PathBuf::from("/var/lib/ether-supervisor"),
+                ),
             };
             let data = opts.data.clone().unwrap_or(data);
             Layout {
@@ -295,6 +325,7 @@ pub fn layout(env: &Env, opts: &Options) -> Layout {
                 exe: os.join(&program, os.exe_name()),
                 data,
                 program,
+                state,
             }
         }
     }
@@ -401,6 +432,12 @@ pub enum Step {
     Run(Cmd),
     /// Delete a file or a folder; a missing one is fine.
     Delete(PathBuf),
+    /// Add a release key to the supervisor's trusted keys in its state
+    /// folder (`ether install --update-key`).
+    AddUpdateKey {
+        state: PathBuf,
+        key: String,
+    },
     /// Something for the person to know or do.
     Note(String),
 }
@@ -536,6 +573,11 @@ impl fmt::Display for Step {
                 Ok(())
             }
             Step::Delete(p) => write!(f, "delete {}", p.display()),
+            Step::AddUpdateKey { state, key } => write!(
+                f,
+                "trust the release key {key} for updates (in {})",
+                state.display()
+            ),
             Step::Note(n) => write!(f, "note: {n}"),
         }
     }
@@ -652,16 +694,44 @@ fn data_steps(plan: &mut Plan, opts: &Options, layout: &Layout) {
     }
 }
 
-/// The steps that put the program into the machine program folder.
-fn program_steps(plan: &mut Plan, env: &Env, layout: &Layout) {
-    plan.push(Step::Mkdir(layout.program.clone()));
-    if env.exe != layout.exe {
+/// `ether-supervisor` with the file name of an OS.
+pub fn supervisor_exe(os: Os) -> &'static str {
+    match os {
+        Os::Windows => "ether-supervisor.exe",
+        _ => "ether-supervisor",
+    }
+}
+
+/// The supervisor of a layout: `<program>/ether-supervisor`.
+pub fn supervisor_path(env: &Env, layout: &Layout) -> PathBuf {
+    env.os.join(&layout.program, supervisor_exe(env.os))
+}
+
+/// The steps that put the program into the supervisor layout (system
+/// scope): this version in `versions/<version>/` with its web app, the
+/// supervisor at a fixed path, a copy of `ether` for people who run the
+/// CLI, and `current.json`. From a single-process install this is the
+/// move: the old `ether` and `web/` in the program folder are replaced or
+/// left unused.
+fn supervised_program_steps(plan: &mut Plan, env: &Env, layout: &Layout) -> Result<(), String> {
+    let os = env.os;
+    let sup = env.supervisor.clone().ok_or_else(|| {
+        format!(
+            "{} is not next to {}: install from a release archive, which carries both programs",
+            supervisor_exe(os),
+            env.exe.display()
+        )
+    })?;
+    let version = os.join(&layout.program, &format!("versions/{}", env.version));
+    plan.push(Step::Mkdir(version.clone()));
+    let app = os.join(&version, os.exe_name());
+    if env.exe != app {
         plan.push(Step::CopyFile {
             from: env.exe.clone(),
-            to: layout.exe.clone(),
+            to: app,
         });
     }
-    let web = env.os.join(&layout.program, "web/dist");
+    let web = os.join(&version, "web/dist");
     match &env.web {
         Some(w) if *w != web => plan.push(Step::CopyDir {
             from: w.clone(),
@@ -675,6 +745,42 @@ fn program_steps(plan: &mut Plan, env: &Env, layout: &Layout) {
             web.display()
         )),
     }
+    let sup_to = supervisor_path(env, layout);
+    if sup != sup_to {
+        plan.push(Step::CopyFile {
+            from: sup,
+            to: sup_to,
+        });
+    }
+    if env.exe != layout.exe {
+        plan.push(Step::CopyFile {
+            from: env.exe.clone(),
+            to: layout.exe.clone(),
+        });
+    }
+    plan.push(Step::Write {
+        path: os.join(&layout.program, "current.json"),
+        text: format!("{{\n  \"version\": \"{}\"\n}}\n", env.version),
+        utf16: false,
+    });
+    Ok(())
+}
+
+/// The plan of `ether install --update-key`: only the key.
+fn update_key_plan(layout: &Layout, key: &str) -> Result<Plan, String> {
+    let k: crate::release::PublicKey = key
+        .trim()
+        .parse()
+        .map_err(|e| format!("--update-key: {e}"))?;
+    let mut plan = Plan::default();
+    plan.push(Step::AddUpdateKey {
+        state: layout.state.clone(),
+        key: k.to_string(),
+    });
+    plan.note(
+        "the supervisor checks the next offered release with this key too; no restart needed",
+    );
+    Ok(plan)
 }
 
 /// Where `msb` comes from for a system-scope install.
@@ -703,6 +809,9 @@ pub fn install_plan(env: &Env, opts: &Options) -> Result<Plan, String> {
         );
     }
     let layout = layout(env, opts);
+    if let Some(key) = &opts.update_key {
+        return update_key_plan(&layout, key);
+    }
     if let Some(src) = &opts.from_user
         && *src == layout.data
     {
@@ -745,6 +854,10 @@ pub(crate) mod tests {
                 web: Some(r"C:\Users\sam\AppData\Local\ether-app\web\dist".into()),
                 msb_home: None,
                 arch: "x86_64".into(),
+                version: "0.2.0".into(),
+                supervisor: Some(
+                    r"C:\Users\sam\AppData\Local\ether-app\ether-supervisor.exe".into(),
+                ),
             },
             Os::Macos => Env {
                 os,
@@ -758,6 +871,8 @@ pub(crate) mod tests {
                 web: Some("/Users/sam/ether/web/dist".into()),
                 msb_home: None,
                 arch: "aarch64".into(),
+                version: "0.2.0".into(),
+                supervisor: Some("/Users/sam/ether/ether-supervisor".into()),
             },
             Os::Linux => Env {
                 os,
@@ -771,6 +886,8 @@ pub(crate) mod tests {
                 web: None,
                 msb_home: None,
                 arch: "x86_64".into(),
+                version: "0.2.0".into(),
+                supervisor: Some("/home/sam/ether/ether-supervisor".into()),
             },
         }
     }

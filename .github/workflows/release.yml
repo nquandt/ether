@@ -81,7 +81,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - run: cargo build --release --locked -p ether --target ${{ matrix.target }}
+      - run: cargo build --release --locked -p ether -p ether-supervisor --target ${{ matrix.target }}
       - uses: actions/download-artifact@v5
         with:
           name: web-dist
@@ -93,7 +93,8 @@ jobs:
           root="ether-$VERSION-$TARGET"
           mkdir -p "stage/$root"
           cp "target/$TARGET/release/ether" "stage/$root/ether"
-          chmod 755 "stage/$root/ether"
+          cp "target/$TARGET/release/ether-supervisor" "stage/$root/ether-supervisor"
+          chmod 755 "stage/$root/ether" "stage/$root/ether-supervisor"
           cp -R pkg/web "stage/$root/web"
           mkdir -p dist
           tar -C stage -czf "dist/$root.tar.gz" "$root"
@@ -104,6 +105,7 @@ jobs:
           $root = "ether-$env:VERSION-$env:TARGET"
           New-Item -ItemType Directory -Force "stage/$root" | Out-Null
           Copy-Item "target/$env:TARGET/release/ether.exe" "stage/$root/ether.exe"
+          Copy-Item "target/$env:TARGET/release/ether-supervisor.exe" "stage/$root/ether-supervisor.exe"
           Copy-Item -Recurse pkg/web "stage/$root/web"
           New-Item -ItemType Directory -Force dist | Out-Null
           Compress-Archive -Path "stage/$root" -DestinationPath "dist/$root.zip"
@@ -133,6 +135,7 @@ jobs:
           tar -C tool -xzf "dist/$root.tar.gz"
           ether="tool/$root/ether"
           test "$("$ether" --version)" = "ether $VERSION"
+          test "$("tool/$root/ether-supervisor" --version)" = "ether-supervisor $VERSION"
           "$ether" release manifest --dir dist --version "$VERSION" \
             --notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}"
           echo "ETHER=$ether" >> "$GITHUB_ENV"

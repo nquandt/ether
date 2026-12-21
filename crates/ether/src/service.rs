@@ -20,16 +20,32 @@ pub mod windows {
     use windows_service::{define_windows_service, service_dispatcher};
 
     use crate::Error;
-    use crate::install::SERVICE_NAME;
+    use crate::update::Supervisor;
 
     static DATA: OnceLock<PathBuf> = OnceLock::new();
+    /// The service's name: `ether`, or an app slot of the supervisor
+    /// (`ether-app-a`, `ether-app-b`).
+    static NAME: OnceLock<String> = OnceLock::new();
+    static SUP: OnceLock<Supervisor> = OnceLock::new();
 
     /// Hands the process to the service manager. It returns when the
     /// service stops.
-    pub fn run_as_service(data: PathBuf) -> Result<(), Error> {
+    pub fn run_as_service(data: PathBuf, name: String, sup: Supervisor) -> Result<(), Error> {
         let _ = DATA.set(data);
-        service_dispatcher::start(SERVICE_NAME, ffi_service_main)?;
+        let _ = SUP.set(sup);
+        let name = NAME.get_or_init(|| name);
+        service_dispatcher::start(name, ffi_service_main)?;
         Ok(())
+    }
+
+    fn name() -> &'static str {
+        NAME.get()
+            .map(String::as_str)
+            .unwrap_or(crate::install::SERVICE_NAME)
+    }
+
+    fn sup() -> Supervisor {
+        SUP.get().copied().unwrap_or(Supervisor::Scm)
     }
 
     define_windows_service!(ffi_service_main, service_main);
@@ -93,7 +109,7 @@ pub mod windows {
         crate::log_to_file(data.join("ether.log"));
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let mut stop_tx = Some(stop_tx);
-        let handle = service_control_handler::register(SERVICE_NAME, move |event| match event {
+        let handle = service_control_handler::register(name(), move |event| match event {
             ServiceControl::Stop | ServiceControl::Shutdown => {
                 if let Some(tx) = stop_tx.take() {
                     let _ = tx.send(());
@@ -120,7 +136,7 @@ pub mod windows {
             let mut cfg = crate::NodeConfig::load(&data)?;
             // The earlier version is back in place: stop with an error so
             // that the recovery actions start it.
-            if crate::update::startup(&cfg, crate::update::Supervisor::Scm) {
+            if crate::update::startup(&cfg, sup()) {
                 return Ok(true);
             }
             let checked = std::time::Instant::now();
@@ -131,6 +147,8 @@ pub mod windows {
                 "start: the sandbox check took {} ms",
                 checked.elapsed().as_millis()
             ));
+            // Under the Ether supervisor (an app slot): its session first.
+            let sup_stop = crate::supervised::open_session(sup())?;
             let node = crate::Node::start(&data, &cfg, None, ether_trust::SystemWall).await?;
             handle.set_service_status(status(
                 ServiceState::Running,
@@ -146,6 +164,7 @@ pub mod windows {
             let restart = tokio::select! {
                 _ = stop_rx => false,
                 _ = node.restart_requested() => true,
+                _ = crate::supervised::stopped(sup_stop) => false,
             };
 
             // The node's stop is bounded; the hard bound past it holds even
@@ -198,7 +217,9 @@ pub mod windows {
             "stop: the runtime ended in {} ms",
             left.elapsed().as_millis()
         ));
-        if let Some((cfg, stop_began)) = &note {
+        if let Some((cfg, stop_began)) = &note
+            && sup() != Supervisor::Ether
+        {
             crate::update::write_restart_note(cfg, *stop_began);
         }
         // A non-zero code is a failure to the service manager, and its
@@ -207,8 +228,11 @@ pub mod windows {
         // once with the settings of `install::windows::service_commands`. The
         // watchdog's exit (code 1) restarts it the same way; the update
         // marker is written before the stop starts, so it is kept.
+        // An app slot of the supervisor stops with 0 for a switch: the
+        // supervisor, not the recovery actions, starts the next version.
         let code = match &res {
             Ok(false) => 0,
+            Ok(true) if sup() == Supervisor::Ether => 0,
             Ok(true) | Err(_) => 1,
         };
         let res = res.map(|_| ());

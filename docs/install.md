@@ -7,10 +7,10 @@
 | Rights | none | admin, once, at install |
 | Runs as | you | a service account |
 | Starts | at your sign-in | at boot, with no one signed in; back after a crash or a restart |
-| Windows | a scheduled task (`Ether\node`), hidden | the service `ether` (automatic, delayed start; restart on failure), account `NT SERVICE\ether` or LocalSystem |
-| macOS | a LaunchAgent (`~/Library/LaunchAgents/ether.node.plist`) | a LaunchDaemon (`/Library/LaunchDaemons/ether.node.plist`), as root |
-| Linux | a systemd user unit (`~/.config/systemd/user/ether.service`) | a systemd system unit (`/etc/systemd/system/ether.service`), `Restart=always`, user `ether` |
-| Program | where you put `ether` | Windows `%ProgramFiles%\Ether`, macOS `/usr/local/lib/ether`, Linux `/opt/ether` (with `web/dist` next to `ether`) |
+| Windows | a scheduled task (`Ether\node`), hidden | the service `ether` (automatic, delayed start; restart on failure) runs `ether-supervisor.exe` as LocalSystem; the app runs as `NT SERVICE\ether-app-a` or `-b` (two demand-start services) |
+| macOS | a LaunchAgent (`~/Library/LaunchAgents/ether.node.plist`) | a LaunchDaemon (`/Library/LaunchDaemons/ether.node.plist`) runs `ether-supervisor` as root; the app runs as `_ether` |
+| Linux | a systemd user unit (`~/.config/systemd/user/ether.service`) | a systemd system unit (`/etc/systemd/system/ether.service`), `Restart=always`, runs `ether-supervisor` as root with few capabilities; the app runs as `ether` |
+| Program | where you put `ether` | Windows `%ProgramFiles%\Ether`, macOS `/usr/local/lib/ether`, Linux `/opt/ether`: `ether-supervisor`, `current.json`, a CLI copy of `ether`, and `versions/<version>/` with `ether` and `web/dist` |
 | Data | Windows `%LOCALAPPDATA%\ether`, macOS `~/Library/Application Support/ether`, Linux `~/.local/share/ether` | Windows `%ProgramData%\ether`, macOS `/Library/Application Support/ether`, Linux `/var/lib/ether`; only the service account and the admins can read it |
 | microsandbox | yours (`MSB_HOME`, default `~/.microsandbox`) | in the data folder: `<data>/microsandbox`, used with `MSB_HOME` set to it |
 
@@ -125,7 +125,7 @@ ether install --scope user
 
 The task runs `ether --data <data> run` at your sign-in in a hidden console (`conhost.exe --headless`), with the output in `<data>\ether.log`.
 
-System scope (an elevated terminal: "Run as administrator"), from a folder with `ether.exe` and `web\dist`:
+System scope (an elevated terminal: "Run as administrator"), from the unpacked release archive (`ether.exe`, `ether-supervisor.exe` and `web\dist`):
 
 ```
 ether install --scope system --print
@@ -133,9 +133,11 @@ ether install --scope system
 ether doctor --scope system
 ```
 
-The steps: stop the service if it runs, copy `ether.exe` and `web\dist` to `%ProgramFiles%\Ether`, create the service with `sc.exe` (delayed automatic start; restart at once, then after 10 s, then each 60 s, also when the node exits with an error; the count resets after 10 minutes), set the access list of `%ProgramData%\ether` (no inherited entries; Administrators and SYSTEM full control; the service account change), make or move the node, install microsandbox, pull the image, reset the access lists of the files inside to inherit from the folder, start the service.
+The steps: stop the service and the slots if they run; copy `ether.exe` and `web\dist` to `%ProgramFiles%\Ether\versions\<version>`, `ether-supervisor.exe` and a CLI copy of `ether.exe` to `%ProgramFiles%\Ether`, and write `current.json`; make `%ProgramData%\ether-supervisor` (Administrators and SYSTEM only); set the service `ether` with `sc.exe` to run the supervisor as LocalSystem (delayed automatic start; restart at once, then after 10 s, then each 60 s, also on an error exit; the count resets after 10 minutes); make the demand-start slot services `ether-app-a` and `ether-app-b` (virtual accounts, unrestricted service SID); set the access list of `%ProgramData%\ether` (no inherited entries; Administrators and SYSTEM full control; both slot accounts change; the old `NT SERVICE\ether` entry goes) and let the slot accounts read and run the program folder; make or move the node, install microsandbox, pull the image, reset the access lists of the files inside to inherit from the folder, start the service.
 
-The account: `--account virtual` (default) is `NT SERVICE\ether`; it needs no password and has fewer rights than LocalSystem. **Not confirmed yet:** whether microsandbox and Windows Hypervisor Platform work under the virtual account. The first real install confirms it. If runs fail to start, reinstall with `--account system` (LocalSystem). The service writes start errors to `%ProgramData%\ether\ether.log`.
+The account: `--account virtual` (default) runs the app as `NT SERVICE\ether-app-a` or `-b`; they need no password and cannot write the program folder or change a service. **Not confirmed yet:** whether microsandbox and Windows Hypervisor Platform work under these virtual accounts. The first real install confirms it. If runs fail to start, reinstall with `--account system` (the app runs as LocalSystem). The app writes start errors to `%ProgramData%\ether\ether.log`; the supervisor logs to `%ProgramData%\ether-supervisor\logs\supervisor.log`.
+
+Check it: `sc.exe qc ether` shows `ether-supervisor.exe --service --scope system ...`, `sc.exe qc ether-app-a` shows `NT SERVICE\ether-app-a` and `versions\<version>\ether.exe ... run --service ...`, and `ether doctor --scope system` is clean.
 
 ## macOS
 
@@ -152,7 +154,7 @@ sudo ether install --scope system --print
 sudo ether install --scope system
 ```
 
-The LaunchDaemon runs `/usr/local/lib/ether/ether --data "/Library/Application Support/ether" run` as root, at boot, kept alive; the output goes to `ether.log` in the data folder. The data folder is `root:wheel`, mode 0700. `/usr/local/bin/ether` links to the program.
+The installer makes the hidden user and group `_ether` (a free ID in 400–499) if they are missing. The LaunchDaemon runs `/usr/local/lib/ether/ether-supervisor --scope system ...` as root, at boot, kept alive; it starts the app from `versions/<version>/` as `_ether`. The supervisor's output goes to `/Library/Application Support/ether-supervisor/logs/`. The data folder belongs to `_ether`, mode 0700; the program folder to `root:wheel`. `/usr/local/bin/ether` links to the CLI copy. The socket is `/var/run/ether/supervisor.sock`.
 
 ## Linux
 
@@ -170,7 +172,7 @@ sudo ether install --scope system --print
 sudo ether install --scope system
 ```
 
-The installer makes the system user `ether` (no shell, home `/var/lib/ether`), adds it to `kvm`, copies the program to `/opt/ether` (and links `/usr/local/bin/ether`), makes `/var/lib/ether` (mode 0700, owner `ether`), and writes `/etc/systemd/system/ether.service` (`User=ether`, `Restart=always`, `UMask=0077`). Logs: `journalctl -u ether`.
+The installer makes the system user `ether` (no shell, home `/var/lib/ether`), adds it to `kvm`, puts the program into `/opt/ether/versions/<version>/` with `ether-supervisor` and `current.json` in `/opt/ether` (owned by root; `/usr/local/bin/ether` links to the CLI copy), makes `/var/lib/ether` (mode 0700, owner `ether`) and `/var/lib/ether-supervisor` (root), and writes `/etc/systemd/system/ether.service`: the supervisor as root with `CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL CAP_CHOWN`, `ProtectSystem=strict`, `ReadWritePaths=` the program, state and data folders, `RuntimeDirectory=ether` (the socket `/run/ether/supervisor.sock`), `Restart=always`, `UMask=0077`. It starts the app as `ether`. Logs: `journalctl -u ether` and `/var/lib/ether-supervisor/logs/`.
 
 ## Two nodes on a shared store
 
@@ -282,6 +284,15 @@ az role assignment create \
   --scope /subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/Microsoft.Storage/storageAccounts/<account>/blobServices/default/containers/<container>
 ether storage test 'azure+https://<account>.blob.core.windows.net/<container>/<prefix>?auth=managed'
 ```
+
+## Move to the supervisor
+
+A system-scope install of an older version runs one process (`ether run --service`, or `User=ether`, or the daemon as root). It keeps working, and keeps updating itself, until an admin moves it. Once per computer, from the unpacked archive of this version or newer:
+
+- Windows (elevated terminal): `.\ether.exe install --scope system --print`, then `.\ether.exe install --scope system`. Keep `--account system` if the install used it.
+- Linux: `sudo ./ether install --scope system`. macOS: `sudo ./ether install --scope system`.
+
+The data folder, the node and the deployment stay. Then `ether doctor --scope system`, and on the Nodes page the node has the same ID. If your mirror signs with your own key, add it too: `ether install --update-key <public key>` (admin; see [updates.md](updates.md#permissions)).
 
 ## Move a user-scope node to the system scope
 

@@ -142,7 +142,12 @@ impl Node {
             )
             .into());
         }
-        let listener = tokio::net::TcpListener::bind(&cfg.http).await?;
+        // Under the supervisor the listener is its (it stays open while the
+        // version changes); else the node binds it.
+        let listener = match cfg.http.parse::<std::net::SocketAddr>() {
+            Ok(a) => crate::supervised::bind(a).await?,
+            Err(_) => tokio::net::TcpListener::bind(&cfg.http).await?,
+        };
         let http = listener.local_addr()?;
         // The model gateway: a listener of its own, loopback by default (see
         // `gateway_http` in the config), so a tunnel to `http` never serves

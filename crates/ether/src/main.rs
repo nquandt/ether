@@ -186,9 +186,17 @@ enum NodeCmd {
         #[arg(long, hide = true)]
         service: bool,
         /// What starts the node again after a self-update: `systemd`,
-        /// `launchd` or `task`. `ether install` sets this.
+        /// `launchd`, `task`, or `ether` (the Ether supervisor, with
+        /// `--channel`). `ether install` sets this.
         #[arg(long, hide = true)]
         supervisor: Option<String>,
+        /// The Ether supervisor's channel (set by the supervisor).
+        #[arg(long, hide = true)]
+        channel: Option<String>,
+        /// The Windows service that runs this process (an app slot of the
+        /// supervisor; default `ether`).
+        #[arg(long, hide = true)]
+        service_name: Option<String>,
         /// Test and demo deployments only: turn on `/api/seed`, which
         /// writes and removes demo data (`scripts/seed-demo.mjs`). Not saved.
         #[arg(long)]
@@ -239,6 +247,11 @@ enum NodeCmd {
         /// deployment has no update settings yet.
         #[arg(long, value_name = "POLICY")]
         update_policy: Option<String>,
+        /// Only add a release key that the supervisor trusts for updates
+        /// (besides the pinned ones), for a deployment that signs its own
+        /// mirror. Nothing else changes; no restart.
+        #[arg(long, value_name = "PUBLIC_KEY")]
+        update_key: Option<String>,
         /// Show every change, and change nothing.
         #[arg(long)]
         print: bool,
@@ -595,6 +608,8 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             member,
             service,
             supervisor,
+            channel,
+            service_name,
             allow_seed,
             container,
         } => {
@@ -603,14 +618,24 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
                 ether::update::set_supervisor(Supervisor::Image);
                 return run_container(&data, member).await;
             }
-            if service {
-                ether::update::set_supervisor(Supervisor::Scm);
-                return run_service(data);
-            }
             let sup = match supervisor {
                 Some(s) => s.parse::<Supervisor>()?,
                 None => Supervisor::None,
             };
+            if sup == Supervisor::Ether {
+                let channel = channel.ok_or("--supervisor ether needs --channel")?;
+                ether::supervised::set_channel(&channel);
+            }
+            if service {
+                let sup = if sup == Supervisor::Ether {
+                    sup
+                } else {
+                    Supervisor::Scm
+                };
+                ether::update::set_supervisor(sup);
+                let name = service_name.unwrap_or_else(|| ether::install::SERVICE_NAME.into());
+                return run_service(data, name, sup);
+            }
             ether::update::set_supervisor(sup);
             run(&data, member, sup).await
         }
@@ -624,9 +649,11 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             member,
             update_source,
             update_policy,
+            update_key,
             print,
         } => {
             let mut o = Options::new(scope.into());
+            o.update_key = update_key;
             if update_source.is_some() || update_policy.is_some() {
                 let seed = ether::update::UpdateSeed {
                     source: update_source
@@ -1223,12 +1250,12 @@ async fn stop_signal() -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn run_service(data: PathBuf) -> Res {
-    ether::service::windows::run_as_service(data)
+fn run_service(data: PathBuf, name: String, sup: Supervisor) -> Res {
+    ether::service::windows::run_as_service(data, name, sup)
 }
 
 #[cfg(not(windows))]
-fn run_service(_data: PathBuf) -> Res {
+fn run_service(_data: PathBuf, _name: String, _sup: Supervisor) -> Res {
     Err("--service is for the Windows service manager only".into())
 }
 
@@ -1240,6 +1267,9 @@ async fn install(o: Options, print: bool) -> Res {
         return Ok(());
     }
     inst::apply::apply(&plan).await?;
+    if o.update_key.is_some() {
+        return Ok(());
+    }
     println!("the node is installed in the {} scope", o.scope);
     println!("check it with: ether doctor --scope {}", o.scope);
     Ok(())
@@ -1303,6 +1333,9 @@ async fn run(data: &Path, member: Option<String>, sup: Supervisor) -> Res {
         checked.elapsed().as_millis()
     );
     let member = member.map(|m| m.parse::<Membership>()).transpose()?;
+    // Under the Ether supervisor: the session first (it asks the app to
+    // stop on it), then the node with the listeners the supervisor holds.
+    let sup_stop = ether::supervised::open_session(sup)?;
     let node = Node::start(data, &cfg, member, SystemWall).await?;
     let name = node.mesh().name().to_string();
     println!(
@@ -1316,6 +1349,7 @@ async fn run(data: &Path, member: Option<String>, sup: Supervisor) -> Res {
             false
         }
         _ = node.restart_requested() => true,
+        _ = ether::supervised::stopped(sup_stop) => false,
     };
     let stop_began = ether::app::now_ms();
     node.stop().await;
@@ -1937,6 +1971,7 @@ mod tests {
                             member: None,
                             allow_seed: false,
                             container: false,
+                            ..
                         },
                 } => {
                     assert_eq!(supervisor.as_deref(), sup, "{args:?}");

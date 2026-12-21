@@ -98,6 +98,8 @@ Each node updates itself from signed releases. The deployment's update settings 
 6. **Swap** in the program folder: the running program is renamed to `ether.old` (`ether.old.exe`) and `web/` to `web.old/`, the staged ones move in, and `pending-update.json` says from which version to which. The node shows `applying`, and tells the open browsers with a `restart` event on `/events` (the new version). Then the node stops cleanly and the new program starts (see the table below).
 7. **Confirm**: when the new version serves, it deletes the marker, `ether.old` and `web.old`, and releases the lease. If it is started 3 times without getting there, the next start puts the old program and web app back, writes `update-failed.json`, and exits so the service manager starts the old version. The nodes then show that version as failed.
 
+**Under the supervisor** (a system-scope install of this version, see below) steps 3, 6 and 7 change: the node downloads the archive into `<data>/update/` and offers it to the supervisor, which checks its own copy and unpacks it into `versions/<version>/`; then the node asks for the switch. The supervisor stops the node, starts the new version, and makes it current when it is ready. If it is not ready within 2 minutes, exits first, or crashes 3 times within 10 minutes, the supervisor starts the previous version and the nodes show the new one as failed. The node no longer writes its program folder.
+
 A node that no service manager runs (`ether run` by hand, a development build) only checks and shows; it never replaces itself. `GET /updates` lists every node: version, target, available version, notes, state (`idle`, `downloading`, `staged`, `applying`, `failed`), what it waits for, and its error.
 
 A node in a container (`ether node run --container`, [deploy-azure.md](deploy-azure.md#container-mode)) has the policy "managed by the image": it checks and shows, never downloads or replaces itself, and the Updates page says "updated by redeploy" with no "Update now" for it. A redeploy with a newer image tag updates it; the previous tag rolls it back.
@@ -106,10 +108,11 @@ A node in a container (`ether node run --container`, [deploy-azure.md](deploy-az
 
 | Install | Service manager | After the swap the node | The service manager |
 | --- | --- | --- | --- |
-| Windows, system scope | Windows service (`run --service`) | stops with an error status | starts it again at once: recovery actions `sc failure ether reset= 600 actions= restart/0/restart/10000/restart/60000` and `sc failureflag ether 1` |
+| System scope, supervisor (this version on) | the service runs `ether-supervisor` | stops cleanly (code 0) when the supervisor asks | the supervisor starts the new version at once (Windows: the other slot service); the listeners stay open in the supervisor |
+| Windows, system scope, before the move | Windows service (`run --service`) | stops with an error status | starts it again at once: recovery actions `sc failure ether reset= 600 actions= restart/0/restart/10000/restart/60000` and `sc failureflag ether 1` |
 | Windows, user scope | scheduled task (`run --supervisor task`) | starts the new program detached, then exits | (none needed) |
-| Linux | systemd (`run --supervisor systemd`) | replaces itself with the new program (`exec`, same process ID) | sees no exit; `RestartSec=5` delays only a crash loop. If the `exec` fails, the node exits with code 75 and `Restart=always` (system) or `Restart=on-failure` (user) starts it after 5 s |
-| macOS | launchd (`run --supervisor launchd`) | replaces itself with the new program (`exec`, same process ID) | sees no exit; `ThrottleInterval` (5 s) delays only a crash loop. If the `exec` fails, the node exits with code 75 and `KeepAlive` starts it |
+| Linux, user scope (and system before the move) | systemd (`run --supervisor systemd`) | replaces itself with the new program (`exec`, same process ID) | sees no exit; `RestartSec=5` delays only a crash loop. If the `exec` fails, the node exits with code 75 and `Restart=always` (system) or `Restart=on-failure` (user) starts it after 5 s |
+| macOS, user scope (and system before the move) | launchd (`run --supervisor launchd`) | replaces itself with the new program (`exec`, same process ID) | sees no exit; `ThrottleInterval` (5 s) delays only a crash loop. If the `exec` fails, the node exits with code 75 and `KeepAlive` starts it |
 
 Windows has no "restart now" for a service, and a service cannot start itself again, so the first recovery action has no delay. A crash loop still backs off: 10 s, then each 60 s. The count of failures goes back to zero after 10 minutes without one, so the next update gets the first action again.
 
@@ -121,7 +124,11 @@ Windows has no "restart now" for a service, and a service cannot start itself ag
 
 ### Permissions
 
-The service may replace its own program, so the program folder is writable by the service account:
+**Under the supervisor** the app cannot write its program folder: only the supervisor (LocalSystem, root) and admins can. The app accounts (`NT SERVICE\ether-app-a` and `-b`, `ether`, `_ether`) read and run it, and write the data folder. The supervisor's state folder (`%ProgramData%\ether-supervisor`, `/var/lib/ether-supervisor`, `/Library/Application Support/ether-supervisor`) holds the keys it trusts and the failed versions; the app cannot read it.
+
+**Trusted keys under the supervisor.** The supervisor trusts the keys pinned in its binary and the keys an admin added on that computer, not the deployment's extra keys (the app can write those). A mirror signed with your own key therefore needs, once per computer, in an elevated terminal: `ether install --update-key <public key>`. Until then the node downloads the release, the supervisor refuses it, and the Updates page shows the command.
+
+Before the move (and in the user scope) the service may replace its own program, so the program folder is writable by the service account:
 
 - Windows, system scope: the virtual account `NT SERVICE\ether` gets Modify on `C:\Program Files\Ether` (data folder: Modify, as before). With `--account system`, LocalSystem can write there already.
 - Linux, system scope: `/opt/ether` belongs to the `ether` user.
@@ -148,6 +155,10 @@ Hosting the folder:
 
 ### First update: manual reinstall
 
+### Move to the supervisor: one admin step
+
+A system-scope install made before this version keeps running one process (it still updates itself as above). To move it to the supervisor, run `ether install --scope system` once as an admin from the archive of this version (or newer), which carries `ether-supervisor` next to `ether`. The install stops the service, puts the program into `versions/<version>/` with `current.json`, makes the slots (Windows) or the account `_ether` (macOS), points the service at the supervisor, gives the data folder to the app accounts, and starts the service. The data folder and the deployment stay. See [install.md](install.md#move-to-the-supervisor).
+
 Nodes installed before the updater know neither `--supervisor` nor the program folder access. Once, on each computer, install a release with the updater again: download the archive for the computer, unpack it, and run its `ether install --scope <user|system>` (the same scope as before; the data folder stays). After that the node updates itself.
 
 ### Not covered yet
@@ -155,4 +166,6 @@ Nodes installed before the updater know neither `--supervisor` nor the program f
 - No code signing of the archives (see above); Windows SmartScreen and macOS Gatekeeper warn on a hand download.
 - The update lease is a new store command (`Lease`): a node of an older version cannot read a command log that has one. In a cluster, update every node by hand to the first version with the updater (see above) before the nodes update themselves.
 - A node checks the deployment's settings; a node that cannot reach the store leader does not update.
-- Planned: a separate supervisor process verifies and installs versions, switches with no downtime and rolls back; the node loses the right to write its program folder. See "Supervisor and app" in [decisions.md](decisions.md#supervisor-and-app-2026-12-20).
+- The supervisor switches cold: the node is away for its stop and start (the listeners stay bound, so browsers wait rather than fail). The switch with no downtime is step 3 of slice 1f.
+- The supervisor does not update itself yet (step 4): an update installs only the app. A new supervisor needs `ether install --scope system` again from the newer archive.
+- The user scope still runs one process.
