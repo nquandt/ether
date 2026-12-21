@@ -17,6 +17,7 @@ type Pane = 'diff' | 'details' | null;
 export function ThreadPage() {
   const { space, id } = useParams({ from: '/threads/$space/$id' });
   const phone = useIsPhone();
+  const { me } = useCtx();
   const q = useThread(space, id);
   const [detail, setDetail] = useState<'compact' | 'detailed'>('compact');
   const [pane, setPane] = useState<Pane>(null);
@@ -53,7 +54,26 @@ export function ThreadPage() {
           </div>
         ) : (
           <div className="f-head">
-            <span className="crumb">{whereName(v)}</span>
+            {/* The breadcrumb of the board: where, its threads, then the title. */}
+            {v.project ? (
+              <Link className="crumb" to="/projects/$id/$tab" params={{ id: v.project.id, tab: 'work' }} search={{}}>
+                {v.project.name}
+              </Link>
+            ) : (
+              <Link className="crumb" to="/space">
+                {spaceName(me.person.name)}
+              </Link>
+            )}
+            <span className="crumb sep">/</span>
+            {v.project ? (
+              <Link className="crumb" to="/projects/$id/$tab" params={{ id: v.project.id, tab: 'threads' }} search={{}}>
+                Threads
+              </Link>
+            ) : (
+              <Link className="crumb" to="/space">
+                Threads
+              </Link>
+            )}
             <span className="crumb sep">/</span>
             <b title={v.thread.title}>{v.thread.title}</b>
             <span className="st" title={stateText(v)}>
@@ -110,10 +130,6 @@ export function ThreadPage() {
 
 function isLive(r: Run): boolean {
   return r.state === 'queued' || r.state === 'running' || r.state === 'needs_input' || r.state === 'paused';
-}
-
-function whereName(v: ThreadView): string {
-  return v.project?.name ?? 'Your space';
 }
 
 function stateText(v: ThreadView): string {

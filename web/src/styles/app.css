@@ -1231,6 +1231,9 @@ body {
 .o .f-head > .crumb {
   flex-shrink: 1000;
 }
+.o .f-head > a.crumb:hover {
+  color: var(--foreground);
+}
 .o .f-head > .crumb.sep {
   flex-shrink: 0;
 }
