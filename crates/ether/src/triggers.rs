@@ -195,8 +195,19 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
                     String::new()
                 }
             );
-            if let Some(th) =
-                fire(app, &team, p, &s.created_by, id, title_of(&s.name), text).await?
+            if let Some(th) = fire(
+                app,
+                &team,
+                p,
+                &s.created_by,
+                id,
+                Fired {
+                    title: title_of(&s.name),
+                    text,
+                    source: None,
+                },
+            )
+            .await?
             {
                 out.threads.push(th);
             }
@@ -276,9 +287,24 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
                             iso_of(now)
                         );
                         let title = title_of(&format!("{}: {}", t.name, ev.title));
-                        if let Some(th) =
-                            fire(app, &team, p, &t.created_by, id, title, text).await?
-                        {
+                        let src = SourceRef {
+                            host: p.host,
+                            repo: p.repo.clone(),
+                            kind: ev.kind,
+                            number: ev.number,
+                            url: ev.url.clone(),
+                        };
+                        let what = Fired {
+                            title,
+                            text,
+                            source: Some(src),
+                        };
+                        let fired = fire(app, &team, p, &t.created_by, id, what).await?;
+                        if ev.kind == EventKind::PullRequest {
+                            // A PR event: read the PRs again now.
+                            app.wake_prs.notify_one();
+                        }
+                        if let Some(th) = fired {
                             out.threads.push(th);
                             if f == Fate::Late {
                                 out.paused.push(format!(
@@ -299,6 +325,7 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
     if !out.paused.is_empty() {
         let body = out.paused.join("\n");
         app.inbox(InboxItem {
+            effect: None,
             id: key_id("ib", &[&team, "paused", &body]),
             space: team.clone(),
             kind: InboxKind::Paused,
@@ -354,15 +381,27 @@ impl Source for GitHosts {
 
 /// Makes the thread `id` in the project with `text` as its first message and
 /// queues a run as `person`. None if the thread exists (fired before).
+/// What a schedule or a trigger starts: the thread's title, the first
+/// message, and the issue or PR it is for.
+struct Fired {
+    title: String,
+    text: String,
+    source: Option<SourceRef>,
+}
+
 async fn fire(
     app: &App,
     team: &str,
     p: &Project,
     person: &str,
     id: String,
-    title: String,
-    text: String,
+    what: Fired,
 ) -> Res<Option<String>> {
+    let Fired {
+        title,
+        text,
+        source,
+    } = what;
     let Some(starter) = app.spaces.get::<Person>(DEPLOYMENT, person).await? else {
         // The person who added it is gone: nothing can start as them.
         eprintln!("{title}: the person who added it is gone");
@@ -370,6 +409,7 @@ async fn fire(
     };
     let now = now_ms();
     let thread = Thread {
+        source,
         id: id.clone(),
         space: team.into(),
         project: Some(p.id.clone()),

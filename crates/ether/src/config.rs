@@ -79,6 +79,11 @@ pub struct NodeConfig {
     /// with their own clock.
     #[serde(default = "default_scheduler")]
     pub scheduler: bool,
+    /// Carry out the outside effects (PRs, comments) of the spaces that this
+    /// node leads. Default on; tests turn it off and drain the outbox with
+    /// their own clock.
+    #[serde(default = "default_scheduler")]
+    pub outbox: bool,
     /// How often the leader reads the open PRs, in ms. Default 30 s.
     #[serde(default = "default_pr_poll_ms")]
     pub pr_poll_ms: u64,
@@ -294,6 +299,7 @@ impl NodeConfig {
             space_lease_ms: default_space_lease_ms(),
             run_lease_ms: default_run_lease_ms(),
             scheduler: default_scheduler(),
+            outbox: true,
             pr_poll_ms: default_pr_poll_ms(),
             git_hosts: GitHosts::default(),
             copilot_hosts: CopilotHosts::default(),

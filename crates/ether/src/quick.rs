@@ -202,6 +202,7 @@ mod tests {
             pr: None,
             created: 1000,
             updated: 1000,
+            source: None,
             quick,
             expires,
             context: Some("Billing · Work board · 29 items".into()),

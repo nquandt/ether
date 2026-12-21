@@ -32,6 +32,15 @@ pub struct Pull {
     #[serde(default)]
     pub merged_at: Option<String>,
     pub head: PullHead,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+/// A comment on an issue, a PR or a work item.
+#[derive(Debug, Clone)]
+pub struct Comment {
+    pub id: u64,
+    pub body: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -174,6 +183,82 @@ impl Github {
             .await?;
         let list: Vec<Pull> = serde_json::from_value(v).map_err(|e| GhError(e.to_string()))?;
         Ok(list.into_iter().next())
+    }
+
+    /// Every PR of a branch, open or not, newest first.
+    pub async fn pulls_for(&self, repo: &str, branch: &str) -> Res<Vec<Pull>> {
+        let owner = repo.split('/').next().unwrap_or_default();
+        let v = self
+            .get(&format!(
+                "/repos/{repo}/pulls?state=all&head={owner}:{branch}&per_page=100"
+            ))
+            .await?;
+        serde_json::from_value(v).map_err(|e| GhError(e.to_string()))
+    }
+
+    /// Opens a PR (no lookup first: see [`crate::outbox`]).
+    pub async fn create_pull(
+        &self,
+        repo: &str,
+        branch: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> Res<Pull> {
+        let v = self
+            .call(
+                reqwest::Method::POST,
+                &format!("/repos/{repo}/pulls"),
+                Some(json!({"title": title, "head": branch, "base": base, "body": body})),
+            )
+            .await?;
+        serde_json::from_value(v).map_err(|e| GhError(e.to_string()))
+    }
+
+    /// The comments of an issue or a PR (its conversation), oldest first.
+    pub async fn comments(&self, repo: &str, number: u64) -> Res<Vec<Comment>> {
+        let mut out = Vec::new();
+        for page in 1..=20 {
+            let v = self
+                .get(&format!(
+                    "/repos/{repo}/issues/{number}/comments?per_page=100&page={page}"
+                ))
+                .await?;
+            let list = v.as_array().cloned().unwrap_or_default();
+            let n = list.len();
+            out.extend(list.iter().map(|c| Comment {
+                id: c["id"].as_u64().unwrap_or(0),
+                body: c["body"].as_str().unwrap_or_default().into(),
+            }));
+            if n < 100 {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Adds a comment to an issue or a PR.
+    pub async fn comment(&self, repo: &str, number: u64, body: &str) -> Res<Comment> {
+        let v = self
+            .call(
+                reqwest::Method::POST,
+                &format!("/repos/{repo}/issues/{number}/comments"),
+                Some(json!({"body": body})),
+            )
+            .await?;
+        Ok(Comment {
+            id: v["id"].as_u64().unwrap_or(0),
+            body: v["body"].as_str().unwrap_or(body).into(),
+        })
+    }
+
+    /// The branch is on the host.
+    pub async fn branch_exists(&self, repo: &str, branch: &str) -> Res<bool> {
+        match self.get(&format!("/repos/{repo}/branches/{branch}")).await {
+            Ok(_) => Ok(true),
+            Err(GhError(e)) if e.starts_with("404") => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     pub async fn pull(&self, repo: &str, number: u64) -> Res<Pull> {

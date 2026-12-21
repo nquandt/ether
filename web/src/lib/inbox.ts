@@ -5,7 +5,7 @@
  * items).
  */
 
-type Kind = 'question' | 'review' | 'failed' | 'budget' | 'paused' | 'certificate';
+type Kind = 'question' | 'review' | 'failed' | 'budget' | 'paused' | 'certificate' | 'problem';
 
 export type Item = {
   id: string;
@@ -31,8 +31,12 @@ export type Th = {
   pr?: Pr | null;
 };
 
-/** The kinds of a problem: amber or red on the boards, never a question. */
-export const problemKinds: Kind[] = ['failed', 'budget', 'paused', 'certificate'];
+/**
+ * The kinds of a problem: amber or red on the boards, never a question.
+ * `problem` is an outside effect (a PR, a comment) that Ether gave up on:
+ * its Retry tries it again.
+ */
+export const problemKinds: Kind[] = ['failed', 'budget', 'paused', 'certificate', 'problem'];
 
 /** "3 need you", "1 needs you", "Nothing needs you". */
 export function needLine(n: number): string {

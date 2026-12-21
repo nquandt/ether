@@ -84,7 +84,7 @@ pub struct Spaces {
     pub roles: Mutex<BTreeMap<String, Role>>,
     changes: broadcast::Sender<String>,
     /// Asks the node to join the lease of a space that it does not serve yet.
-    want: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>,
+    want: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<Want>>,
     forwarding: Forwarding,
     /// Wakes the shipper: a write waits for its ship.
     ship_wake: Notify,
@@ -209,7 +209,9 @@ impl Spaces {
     /// hold it (see [`Spaces::on_want`]).
     pub fn want(&self, space: &str) {
         if let Some(tx) = self.want.get() {
-            let _ = tx.send(space.to_string());
+            // Nobody waits for this one.
+            let (done, _) = tokio::sync::oneshot::channel();
+            let _ = tx.send((space.to_string(), done));
         }
     }
 
@@ -301,7 +303,7 @@ impl Spaces {
     }
 
     /// The node gets the spaces that requests want here.
-    pub fn on_want(&self, tx: tokio::sync::mpsc::UnboundedSender<String>) {
+    pub fn on_want(&self, tx: tokio::sync::mpsc::UnboundedSender<Want>) {
         let _ = self.want.set(tx);
     }
 
@@ -494,6 +496,21 @@ impl Spaces {
 
     /// Serves `ask` here if this node leads the space, else at its leader.
     async fn serve(&self, space: &str, ask: Ask) -> Res<Value> {
+        // A new space (a new person's own space): join its lease and wait for
+        // the first turn, however long the referee takes. Before the gate, so
+        // a move of the store (which waits for joins) never waits for this.
+        let unknown = !self.led.lock().expect("lock").contains_key(space)
+            && !self.roles.lock().expect("lock").contains_key(space);
+        if unknown
+            && self.mesh.allows(space)
+            && self.may_hold(space) != Some(false)
+            && let Some(tx) = self.want.get()
+        {
+            let (done, joined) = tokio::sync::oneshot::channel();
+            if tx.send((space.to_string(), done)).is_ok() {
+                let _ = joined.await;
+            }
+        }
         // A write waits while the store moves, and then goes to the store in
         // its new place; a read does not wait.
         let gate = match ask {
@@ -504,27 +521,7 @@ impl Spaces {
         if let Some(store) = local {
             return self.local(space, store, ask, gate).await;
         }
-        let mut role = self.roles.lock().expect("lock").get(space).cloned();
-        if role.is_none() && self.mesh.allows(space) && self.may_hold(space) != Some(false) {
-            // A new space (a new person's own space): join its lease if this
-            // node may hold it, and wait for the first turn.
-            if let Some(tx) = self.want.get() {
-                let _ = tx.send(space.to_string());
-                for _ in 0..50 {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    let led = self.led.lock().expect("lock").get(space).cloned();
-                    if let Some(store) = led {
-                        return self.local(space, store, ask, gate).await;
-                    }
-                    role = self.roles.lock().expect("lock").get(space).cloned();
-                    if matches!(role, Some(Role::Follower { leader: Some(_) }))
-                        || self.may_hold(space) == Some(false)
-                    {
-                        break;
-                    }
-                }
-            }
-        }
+        let role = self.roles.lock().expect("lock").get(space).cloned();
         // A space that this node does not hold (a personal space whose
         // person did not opt this node in): its leader, from the lease
         // record, serves the request.
@@ -881,6 +878,10 @@ where
 
 /// The leader's side of forwarded requests.
 pub struct Forwarded(pub Arc<Spaces>);
+
+/// A space that a request wants here, and who hears when its first turn
+/// is done (or the join failed).
+pub type Want = (String, tokio::sync::oneshot::Sender<()>);
 
 impl AppHandler for Forwarded {
     fn handle(

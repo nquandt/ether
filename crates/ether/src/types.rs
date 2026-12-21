@@ -74,6 +74,11 @@ pub struct Person {
     /// leads the space then records itself here, once.
     #[serde(default)]
     pub space_nodes: Option<Vec<String>>,
+    /// Goes up by one with each save from an edit form. Send it back as
+    /// `version` in the PATCH: if the object changed since, the answer is
+    /// 409 `changed` with the current object.
+    #[serde(default)]
+    pub version: u64,
 }
 obj!(Person, "person", sort: created);
 
@@ -177,6 +182,11 @@ pub struct OidcProvider {
     pub client_id: String,
     pub has_secret: bool,
     pub created: u64,
+    /// Goes up by one with each save from an edit form. Send it back as
+    /// `version` in the PATCH: if the object changed since, the answer is
+    /// 409 `changed` with the current object.
+    #[serde(default)]
+    pub version: u64,
 }
 obj!(OidcProvider, "oidc", sort: created);
 
@@ -235,6 +245,11 @@ pub struct Deployment {
     /// is in that agent's `projects` list. New deployments start with it.
     #[serde(default)]
     pub agents_assigned: bool,
+    /// Goes up by one with each save from an edit form. Send it back as
+    /// `version` in the PATCH: if the object changed since, the answer is
+    /// 409 `changed` with the current object.
+    #[serde(default)]
+    pub version: u64,
 }
 obj!(Deployment, "deployment", sort: created);
 
@@ -284,6 +299,11 @@ pub struct Backend {
     pub account: Option<String>,
     pub has_secret: bool,
     pub created: u64,
+    /// Goes up by one with each save from an edit form. Send it back as
+    /// `version` in the PATCH: if the object changed since, the answer is
+    /// 409 `changed` with the current object.
+    #[serde(default)]
+    pub version: u64,
 }
 obj!(Backend, "backend", sort: created);
 
@@ -364,6 +384,11 @@ pub struct Project {
     /// unarchived. Archived projects are never deleted.
     #[serde(default)]
     pub archived: Option<u64>,
+    /// Goes up by one with each save from an edit form. Send it back as
+    /// `version` in the PATCH: if the object changed since, the answer is
+    /// 409 `changed` with the current object.
+    #[serde(default)]
+    pub version: u64,
 }
 obj!(Project, "project", sort: created);
 
@@ -401,6 +426,11 @@ pub struct Agent {
     #[serde(default)]
     pub warned: Option<String>,
     pub created: u64,
+    /// Goes up by one with each save from an edit form. Send it back as
+    /// `version` in the PATCH: if the object changed since, the answer is
+    /// 409 `changed` with the current object.
+    #[serde(default)]
+    pub version: u64,
 }
 obj!(Agent, "agent", sort: created);
 
@@ -431,6 +461,10 @@ pub struct Thread {
     pub pr: Option<PrRef>,
     pub created: u64,
     pub updated: u64,
+    /// The issue, work item or PR on the Git host that started the thread
+    /// (a trigger): Ether comments there, for example with the PR it opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceRef>,
     /// A quick chat: a short chat with the Assistant from any page. It is
     /// not in the thread lists, and it closes at `expires` unless the person
     /// keeps it as a thread.
@@ -460,6 +494,18 @@ impl Obj for Thread {
     fn sort(&self) -> i64 {
         self.updated as i64
     }
+}
+
+/// An issue, work item or PR on a Git host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SourceRef {
+    pub host: GitHost,
+    /// The repository of the project (`owner/name`, or `project/repo` on
+    /// Azure DevOps).
+    pub repo: String,
+    pub kind: EventKind,
+    pub number: u64,
+    pub url: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -536,6 +582,16 @@ pub struct PrRef {
     pub review: ReviewState,
     /// Ether fixes failed checks and review comments by itself.
     pub auto_fix: bool,
+    /// The head commit of the PR when Ether last read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    /// Someone else pushed to the branch (a force push or a new commit that
+    /// Ether did not make): the next run starts from the new head.
+    #[serde(default)]
+    pub outside_push: bool,
+    /// The branch is gone from the host: the next run makes a new branch.
+    #[serde(default)]
+    pub branch_deleted: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -702,6 +758,11 @@ pub struct WorkItem {
     pub pr: Option<PrRef>,
     pub created: u64,
     pub updated: u64,
+    /// Goes up by one with each save from an edit form. Send it back as
+    /// `version` in the PATCH: if the object changed since, the answer is
+    /// 409 `changed` with the current object.
+    #[serde(default)]
+    pub version: u64,
 }
 obj!(WorkItem, "workitem", parent: project, sort: updated);
 
@@ -720,6 +781,9 @@ pub enum InboxKind {
     Paused,
     /// A node certificate expires soon.
     Certificate,
+    /// An outside effect (a PR, a comment) failed on every try. Retry
+    /// tries it again.
+    Problem,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -743,6 +807,9 @@ pub struct InboxItem {
     pub resolved: Option<u64>,
     pub snoozed_until: Option<u64>,
     pub created: u64,
+    /// For a problem: the key of the effect in the outbox of the space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<String>,
 }
 obj!(InboxItem, "inbox", sort: created);
 

@@ -19,6 +19,7 @@ const tone: Record<InboxItem['kind'], Tone> = {
   budget: 'warn',
   paused: 'warn',
   certificate: 'danger',
+  problem: 'danger',
 };
 
 const kindName: Record<InboxItem['kind'], string> = {
@@ -28,6 +29,7 @@ const kindName: Record<InboxItem['kind'], string> = {
   budget: 'Budget',
   paused: 'Paused',
   certificate: 'Certificate',
+  problem: 'Problem',
 };
 
 /**

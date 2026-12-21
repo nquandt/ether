@@ -122,6 +122,11 @@ pub struct UpdateSettings {
     pub keys: Vec<String>,
     #[serde(default)]
     pub updated: u64,
+    /// Goes up by one with each save from an edit form. Send it back as
+    /// `version` in the PATCH: if the object changed since, the answer is
+    /// 409 `changed` with the current object.
+    #[serde(default)]
+    pub version: u64,
 }
 
 fn settings_id() -> String {
@@ -137,6 +142,7 @@ impl Default for UpdateSettings {
             channel: Channel::Stable,
             keys: vec![],
             updated: 0,
+            version: 0,
         }
     }
 }

@@ -48,6 +48,8 @@ describe('itemLine', () => {
     expect(itemLine(item('a'), 'Rook', 'Billing', 'Question')).toBe('Rook · Billing');
     expect(itemLine(item('a'), undefined, 'Billing', 'Question')).toBe('Question · Billing');
     expect(itemLine(item('a', { kind: 'budget' }), 'Rook', 'Billing', 'Budget')).toBe('Budget · Billing');
+    // An effect that Ether gave up on (Retry in the item) reads as a problem.
+    expect(itemLine(item('a', { kind: 'problem' }), 'Rook', 'Billing', 'Problem')).toBe('Problem · Billing');
   });
 });
 

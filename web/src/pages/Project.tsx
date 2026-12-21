@@ -14,11 +14,13 @@ import {
 } from '../api/hooks';
 import { ago, initials, plural, useIsPhone } from '../lib/format';
 import { canArchive } from '../lib/search';
+import { text } from '../lib/changed';
 import { foldedOnPhone, phoneWorkLine, threadStateText, workGroups, workLine } from '../lib/work';
 import { everyText, lateText, missedText, nextText } from '../lib/schedule';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
 import { Confirm, Dot, Empty, ErrorLine, Field, Group, Seg, useEscape } from '../ui/bits';
+import { Changed, useEdit } from '../ui/changed';
 import { StartComposer } from '../ui/Composer';
 import { ProjectForm } from '../ui/forms';
 import { AskIc, Close, External, FilterIc, Plus } from '../ui/icons';
@@ -701,9 +703,22 @@ function ProjectSettings({ p }: { p: Project }) {
   const [name, setName] = useState(p.name);
   const [branch, setBranch] = useState(p.default_branch);
   const [member, setMember] = useState('');
-  const save = useAct(() =>
-    call(api.PATCH('/projects/{id}', { params: { path: { id: p.id } }, body: { name: name.trim(), default_branch: branch.trim() } })),
+  const save = useEdit(p.version, (version) =>
+    call(
+      api.PATCH('/projects/{id}', {
+        params: { path: { id: p.id } },
+        body: { name: name.trim(), default_branch: branch.trim(), version },
+      }),
+    ),
   );
+  const fields = [
+    { label: 'Name', mine: name, of: text('name') },
+    { label: 'Default branch', mine: branch, of: text('default_branch') },
+  ];
+  const load = (c: Record<string, unknown>) => {
+    setName(text('name')(c));
+    setBranch(text('default_branch')(c));
+  };
   const setActs = useAct((v: string) =>
     call(
       api.PATCH('/projects/{id}', {
@@ -727,7 +742,7 @@ function ProjectSettings({ p }: { p: Project }) {
           className="form"
           onSubmit={(e) => {
             e.preventDefault();
-            save.mutate(undefined);
+            save.save();
           }}
         >
           <div className="two">
@@ -744,7 +759,7 @@ function ProjectSettings({ p }: { p: Project }) {
             <span>Key</span>
             <span className="mono">{p.key}</span>
           </div>
-          <ErrorLine error={save.error} />
+          <Changed edit={save} fields={fields} load={load} />
           <div className="acts">
             <button className="f-btn pri" disabled={save.blocked || (name === p.name && branch === p.default_branch)}>
               Save

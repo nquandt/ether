@@ -44,6 +44,10 @@ pub struct App {
     pub updater: crate::update::Updater,
     /// Where the store is, and a move of it.
     pub storage: crate::storage::Ctl,
+    /// The outbox drain of this node (see [`crate::outbox`]).
+    pub outbox: crate::outbox::Ctl,
+    /// Wakes the PR loop at once, for example after a PR event.
+    pub wake_prs: tokio::sync::Notify,
 }
 
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;

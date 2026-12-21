@@ -136,10 +136,12 @@ sequenceDiagram
     P->>API: answer in Inbox or thread
     R-->>SB: answer
   end
-  R->>G: check branch and PR, push, open PR
-  R->>L: run done, Inbox item (Review)
-  loop PR loop on the leader, every 30 s
-    L->>G: poll checks and review comments
+  R->>G: check branch, push
+  R->>L: run done + outbox row "open PR" (one write)
+  L->>G: outbox: find the PR by branch and marker, else open it
+  L->>L: record PR, step, Inbox item (Review)
+  loop PR loop on the leader, every 30 s and after a PR event
+    L->>G: read state, head, checks and review comments
     L->>L: failed check or comment: fix run in the same thread
   end
 ```
@@ -150,8 +152,8 @@ sequenceDiagram
 - **Gateway.** Pi's only provider is `ether`, at `<node>/gw/<run token>`. The node looks up the run token in memory, adds the real credential (API key, Copilot token, Pi login) and forwards the call ([gateway.rs](../crates/ether/src/gateway.rs)). Front shapes today: Anthropic messages and OpenAI chat; Copilot also uses its messages and responses APIs. The gateway has its own loopback listener (`gateway_http`). A token reaches only its backend's model endpoints (an allowlist per kind), within the run's limits (`gateway_limits`: calls, request size), and each call leaves a `gwcall` audit record in the run's space with no header or body. On Docker Engine on Linux the token works only from its container's address ([decisions.md](decisions.md#gateway-limits-2026-12-20)).
 - **Ether tools.** Every run has `ask_person` ([sandbox/ask.ts](../sandbox/ask.ts)). Only the Assistant has `recall_search` and `recall_read_thread` ([sandbox/recall.ts](../sandbox/recall.ts)), which call `/gw/<run token>/ether/...`.
 - **ask_person → Inbox.** Pi's UI request becomes a `needs_input` run, a Question step and an Inbox item for the person who made the thread ([runner.rs](../crates/ether/src/runner.rs) `on_ui`).
-- **Outside effects.** Before a push or a PR, the node checks the Git host for the branch and an open PR, so a replayed step makes nothing twice. Inbox items, fix runs and trigger threads get IDs made from what they answer (`key_id`), so a retry finds the first one ([runner.rs](../crates/ether/src/runner.rs) `ship`, [triggers.rs](../crates/ether/src/triggers.rs)).
-- **PR loop.** The leader of a space polls open PRs every 30 s (`pr_poll_ms`). A failed check or a new review comment starts a fix run in the same thread, at most 3 times ([runner.rs](../crates/ether/src/runner.rs) `pr_loop`, `watch_pr`). Placement, the PR loop, schedules and triggers skip seeded demo objects (`seed-` IDs, written only by a node started with `--allow-seed`; [seed.rs](../crates/ether/src/seed.rs)). GitHub and Azure DevOps sit behind one host type ([github.rs](../crates/ether/src/github.rs), [github_app.rs](../crates/ether/src/github_app.rs), [ado.rs](../crates/ether/src/ado.rs)).
+- **Outside effects.** Before a push, the node checks the Git host for the branch, so a replayed step pushes nothing twice. Opening the PR and every comment Ether posts (on the PR, on the issue or work item that started a trigger thread) are rows of the space's outbox, written in the same write as the change that needs them; see [5. A write](#5-a-write). Inbox items, fix runs and trigger threads get IDs made from what they answer (`key_id`), so a retry finds the first one ([runner.rs](../crates/ether/src/runner.rs) `ship`, [triggers.rs](../crates/ether/src/triggers.rs)).
+- **PR loop.** The leader of a space polls open PRs every 30 s (`pr_poll_ms`). A failed check or a new review comment starts a fix run in the same thread, at most 3 times ([runner.rs](../crates/ether/src/runner.rs) `pr_loop`, `watch_pr`). **Reconciliation:** the loop reads the PR of each finished run again, also after a PR event (a trigger catch-up wakes it), and brings the run in line: merged, closed, reopened (a closed PR is read until its branch is gone), a head that Ether did not push (`outside_push`), a deleted branch (`branch_deleted`, auto-fix off). A later run in the thread continues the PR only when it is open and its branch exists; otherwise it starts a new branch (`continues_pr`). Ether's own comments carry a marker and are never read as review comments. Placement, the PR loop, schedules and triggers skip seeded demo objects (`seed-` IDs, written only by a node started with `--allow-seed`; [seed.rs](../crates/ether/src/seed.rs)). GitHub and Azure DevOps sit behind one host type ([github.rs](../crates/ether/src/github.rs), [github_app.rs](../crates/ether/src/github_app.rs), [ado.rs](../crates/ether/src/ado.rs)).
 - **Failure.** A failed run is retried once by itself, then an Inbox item (Failed) asks the person.
 
 **Known gap:** the gateway route `/gw/{token}/...` is on the same HTTP listener as the API and the web app ([api.rs](../crates/ether/src/api.rs) `service`). Anyone who reaches the node's address and holds a live run token can call it. A fix moves `/gw` to a sandbox-only listener (designed in PR #59, open).
@@ -252,6 +254,8 @@ sequenceDiagram
 - **Request IDs.** Each write gets a request ID where it starts. The space file keeps the last 10,000 (`_ether_req`), so a write sent again, also to a new leader, applies once ([ether-store](../crates/ether-store/src/lib.rs) `write_once`).
 - **A forwarded request follows the lease.** While a whole request waits at a leader, the follower watches the space's role (`Spaces::role_moved`). If the lease moves, a GET goes to the new leader (at most 3 tries), and any other method ends at once with 503 and `Retry-After`, because it may have run at the old leader; its request ID makes a resend apply once. An answer that has started and then stops coming (a killed leader) ends with an error when the lease moves (`until_moved`), not at the mesh idle timeout of about 30 s ([forward.rs](../crates/ether/src/forward.rs) `layer`, `until_moved`).
 - **Version checks.** A node says what it can do in its hello (`http/1`, `req/1`). A follower sends a leader of an older version one call per read and write, as before.
+- **The space outbox.** A change that needs the Git host adds an `outbox` row (key, kind, target, payload, state, attempts, next try) in the same command, so it is in the log, the snapshots and a restore. Only the leader of the space carries rows out, oldest first per target, with backoff from 5 s to 10 min; after a takeover the new leader goes on with the queue. Before it creates something, an effect looks for what an earlier try made: a PR by its branch and the `<!-- ether:<key> -->` marker in its body, a comment by its marker, an Azure DevOps PR thread by its `ether.key` property. The result is recorded in the same write as what follows from it (the run step, the PR on the run and thread, the Review item). After 6 failed tries the row is `failed` and an Inbox item (Problem) offers Retry ([outbox.rs](../crates/ether/src/outbox.rs), [model.rs](../crates/ether/src/model.rs) `Batch`, `Query::Outbox`).
+- **Edit version checks.** Objects that a form edits (person, deployment, backend, project, agent, work item, OIDC settings, update settings) carry a `version`. A `PATCH` (or `PUT /oidc`) that sends a stale version gets 409 `changed` with the current object, and nothing is saved; with no version, the last write wins, so older clients still work. The web form keeps the input and shows "This changed since you opened it", with "Review changes" and "Save mine anyway" ([api.rs](../crates/ether/src/api.rs) `save_edit`, [web/src/ui/changed.tsx](../web/src/ui/changed.tsx)).
 - **Offline outbox.** With no node on, the web app keeps new thread messages in a local queue and sends them later with a `client_id`; a repeat adds nothing ([web/src/lib/outbox.ts](../web/src/lib/outbox.ts)).
 
 ## 6. Failover
@@ -271,6 +275,7 @@ stateDiagram-v2
 - **Crash.** A follower takes the lease when the record has not changed for `ttl + grace` on its own clock: 10 s + 2 s by default (`space_lease_ms`; grace is ttl/5). It reads the record every second and once more at the moment the lease can run out (`Elector::next_tick`). A leader that cannot renew steps down at the end of its own lease, before any follower may take over. Measured on two computers with Azure Blob: writes work again 10.8 to 14.4 s after a kill ([install.md](install.md#two-nodes-on-a-shared-store), [decisions.md](decisions.md#failover-under-20-s-2026-12-21)).
 - **Lease length in the record.** The lease record carries `ttl_ms`. A follower waits for the longer of its own lease and the holder's, and a record without `ttl_ms` (an older node) counts as 15 s, so nodes with different settings and a rolling upgrade never take a lease early ([ether-lease elector.rs](../crates/ether-lease/src/elector.rs)).
 - **Restore.** A new leader fetches log segments 16 at a time and applies them in order; a space with 120 segments since its snapshot gets a new snapshot at its next ship ([ether-store](../crates/ether-store/src/lib.rs), [spaces.rs](../crates/ether/src/spaces.rs) `SNAPSHOT_SEGMENTS`).
+- **Outbox.** The new leader carries out the outbox rows that the old one left; each effect looks up what an earlier try made, so a crash between the call to the Git host and its record makes nothing twice ([crates/ether/tests/outbox.rs](../crates/ether/tests/outbox.rs)).
 - **Runs.** A run whose run lease ran out (30 s, `run_lease_ms`) is free; a node with a slot takes it and resumes from the last committed step and the saved diff. The old node's next commit is refused.
 - **Catch-up.** Only the leader of the team space fires schedules and triggers. It catches up Git host events from a watermark per project; a gap longer than 5 min is a pause and adds a "While Ether was paused" Inbox item ([triggers.rs](../crates/ether/src/triggers.rs)).
 
@@ -304,6 +309,7 @@ flowchart LR
 | HTTP API and router | [crates/ether/src/api.rs](../crates/ether/src/api.rs) |
 | Data objects and commands | [crates/ether/src/types.rs](../crates/ether/src/types.rs), [crates/ether/src/model.rs](../crates/ether/src/model.rs) |
 | Runs, placement, PR loop | [crates/ether/src/runner.rs](../crates/ether/src/runner.rs) |
+| Space outbox (outside effects) | [crates/ether/src/outbox.rs](../crates/ether/src/outbox.rs) |
 | Sandboxes and Pi | [crates/ether/src/harness.rs](../crates/ether/src/harness.rs), [sandbox/](../sandbox/) |
 | Sandbox groups, egress proxy, sweep | [crates/ether/src/sandbox/](../crates/ether/src/sandbox/mod.rs) |
 | Inference gateway and Ether tools | [crates/ether/src/gateway.rs](../crates/ether/src/gateway.rs) |
