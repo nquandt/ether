@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Reference: Orchestra as built</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="/_blob/a8620b73575643b6191e41e2ec6518ff">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}
+.refgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:40px 32px}
+.refcell{display:flex;flex-direction:column;gap:10px}
+.takes{display:flex;flex-direction:column;gap:4px;font-size:13px;line-height:20px;color:var(--muted-foreground)}
+.takes li::before{content:"→ ";color:var(--faint)}
+.col3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:32px}
+.col3 ul{display:flex;flex-direction:column;gap:6px;color:var(--muted-foreground)}
+.col3 li::before{content:"· ";color:var(--faint)}
+</style>
+</helmet>
+<div class="o t-{{theme}}" style="flex-direction: column; padding: 48px 56px; gap: 40px">
+<header style="display: flex; flex-direction: column; gap: 8px; max-width: 900px">
+<p class="cap">Round 2 base</p>
+<h1 class="h0">Orchestra as built (5.21.1) is the base for Ether</h1>
+<p class="read mfg">These are screenshots of the live Orchestra web app. Ether takes its layout, type sizes, rows, headers and panels. The v4.4 and v2 design pages give the hints at the bottom. The account email is covered.</p>
+</header>
+
+<div class="refgrid">
+<sc-for list="{{shots}}" as="s" hint-placeholder-count="8">
+<section class="refcell">
+<img class="refimg" src="{{s.src}}" alt="{{s.alt}}" width="1257" height="952">
+<div style="display: flex; align-items: baseline; gap: 8px"><h2 class="h2s">{{s.name}}</h2><span class="meta">{{s.where}}</span></div>
+<ul class="takes">
+<sc-for list="{{s.takes}}" as="t" hint-placeholder-count="3"><li>{{t}}</li></sc-for>
+</ul>
+</section>
+</sc-for>
+</div>
+
+<div class="hr"></div>
+<div class="col3">
+<section style="display: flex; flex-direction: column; gap: 10px">
+<h2 class="h2s">From the live app (first)</h2>
+<ul>
+<li>One flat surface: the sidebar on the page colour, the content in one panel with a hairline and radius 10</li>
+<li>13 px interface text, 14 px reading text, titles at 600</li>
+<li>A 48 px header on every page: breadcrumb at the left, actions with mono key caps at the right</li>
+<li>New thread is the start page. No Home.</li>
+<li>Projects expand in the sidebar: Overview, Threads, Work, Settings</li>
+<li>Rows: bold title, muted second line, age over status at the right</li>
+<li>Thread: centred reading column, folded setup steps, the person's message in a filled box, a context column with small caps labels, a Compact / Detailed / Verbose switch</li>
+<li>Board cards with a mono id; a work item opens as a peek at the right</li>
+</ul>
+</section>
+<section style="display: flex; flex-direction: column; gap: 10px">
+<h2 class="h2s">From v2</h2>
+<ul>
+<li>Contrast by surface, not by lines</li>
+<li>One shape for each status: half circle running, dot needs you, three quarters review, check done, cross failed, dashed proposed</li>
+<li>"Needs you" is the only warm colour</li>
+<li>One soft blue accent and one focus mark</li>
+<li>Light mode is drawn, not inverted</li>
+<li>Widths 760 / 1120 / 1600; a side column from 1440, a second pane from 1920</li>
+</ul>
+</section>
+<section style="display: flex; flex-direction: column; gap: 10px">
+<h2 class="h2s">From v4.4</h2>
+<ul>
+<li>The palette (the live tokens.css uses the same values)</li>
+<li>The lead question as one tinted block with the answers as buttons</li>
+<li>Agents as coworkers: an agent has a profile, a sponsor, a budget and runs</li>
+<li>Snooze and Done with H and E in the Inbox</li>
+<li>Phone: the AppFrame bottom bar from the shared ui-session package (44 px cells, 10 px labels)</li>
+</ul>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1440,"height":3400}}'>
+class Component extends DCLogic {
+renderVals() {
+return {
+theme: this.props.theme ?? 'dark',
+shots: [
+{ name: 'New thread (start page)', where: '/app/', src: '/_blob/a531daea9e4a10afc8e75c65b68299d1', alt: 'Orchestra start page with the centred composer and the Recent list',
+  takes: ['The centred question title and one composer with project, mode and model chips', 'A hint line with the base branch and the key caps', 'Recent rows: glyph, bold title, muted preview, project chip, age, status'] },
+{ name: 'Inbox', where: '/app/inbox', src: '/_blob/9d1a35427647b458d8632205e59a951c', alt: 'Orchestra inbox with the list and the detail pane',
+  takes: ['The segmented Needs you / Updates / All in the list header', 'A 400 px list and a detail pane with a breadcrumb header', 'Snooze H and Done E as ghost buttons with key caps'] },
+{ name: 'My threads', where: '/app/threads', src: '/_blob/dd16e5332990ab4deb9ea5d49235ffe6', alt: 'Orchestra thread list with filters',
+  takes: ['A count in the header: 6 threads · 1 project', 'Segmented filter plus ghost dropdowns and search with the / key', 'Two-line rows with the age over the status'] },
+{ name: 'Thread', where: '/app/threads/…', src: '/_blob/a2e8739155b43a7f80fc10ced67dbfd3', alt: 'Orchestra thread with the reading column and the context column',
+  takes: ['The Compact / Detailed / Verbose switch in the header', 'The Setup fold, the filled user message, info notes', 'The Thread context column: PROJECT, WORK ITEM, PULL REQUESTS, AGENT RUNS, SANDBOX'] },
+{ name: 'Project overview', where: '/app/projects/…', src: '/_blob/e650efd0452bde9589b52f656f265896', alt: 'Orchestra project overview with panels',
+  takes: ['The project header with Ask and New work item C', 'Tabs: Overview, Threads, Work, Settings', 'An ask field with suggestions over the panels'] },
+{ name: 'Work list', where: '/app/projects/…/work', src: '/_blob/e0c1a15faf497f6652cb7a0e3bd854ce', alt: 'Orchestra work list grouped by state',
+  takes: ['Board / List, ghost filters, Display and a count in one bar', 'Groups by state, each with a count and +', 'Plain rows with the priority at the right'] },
+{ name: 'Work board', where: '/app/projects/…/work', src: '/_blob/14c068e8de5f56ca770561e9b61ee0c4', alt: 'Orchestra work board columns',
+  takes: ['Column heads with the state glyph, a count and +', 'Cards with a mono id, a glyph and a bold title', 'Repo and PR meta on the card'] },
+{ name: 'Work item peek', where: 'board → card', src: '/_blob/e6deede1a85b39deb00908a24b760d1c', alt: 'Orchestra work item peek panel at the right',
+  takes: ['The peek at the right with Open full page and close', 'Start agent run and Ask as the first actions', 'Properties, Brief and Activity in one column'] }
+]
+};
+}
+}
+</script>
+</body>
+</html>
