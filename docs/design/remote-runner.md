@@ -166,9 +166,9 @@ The harness events in neutral form:
 
 **The connection:**
 
-- **One WebSocket**, opened by the runner, to `/runner` on the sandbox listener: plain HTTP with an upgrade, on one host and one port. ACA deny-mode egress was seen to allow only HTTP on port 80 to one host or IP, with a WebSocket upgrade on it working [seen on Azure by an earlier internal project].
+- **One WebSocket**, opened by the runner, to `/runner` on the sandbox listener: plain HTTP with an upgrade, on one host and one port. On ACA, deny-mode egress with a TCP transport rule to the listener's address and port carries it [seen on Azure, 2026-12-21: the runner reached `/runner` at the internal load balancer on port 4748].
 - **Refusals.** The node refuses a wrong token and an older epoch (a fenced run).
-- **Supersede.** A second connection with the same token, run and epoch replaces the first: the node sends `superseded` on the old one and closes it. A runner that reconnects after a network break therefore always wins over its own dead socket. The token is scoped to the run and epoch, and is not visible inside the sandbox: the group's egress adds it (section 8).
+- **Supersede.** A second connection with the same token, run and epoch replaces the first: the node sends `superseded` on the old one and closes it. A runner that reconnects after a network break therefore always wins over its own dead socket. The token is scoped to the run and epoch, and is not visible inside the sandbox where the group's egress adds it (section 8); on ACA it is in the runner's environment, which the runner clears.
 - **Spool.** The runner keeps a durable spool of unacked events and checkpoints, in a file in the sandbox, with a cap (64 MiB to start). When the spool is full, the runner pauses the harness: it stops reading Pi's output, and the pipe holds Pi back. The harness goes on when acks free room.
 - **Reconnect.** After a break, the runner reconnects with backoff (1 s doubling to 15 s), sends its last ack in `hello`, and replays the rest. A break longer than 60 s ends the run on that sandbox, and the run resumes from the store.
 - **Fallback transport.** Server-sent events down plus HTTP POST up, on the same listener with the same token and acks. It is documented and kept in the protocol tests. It is used only if a platform breaks WebSocket upgrades.
@@ -557,7 +557,7 @@ Every other path is a 404. The dumb HTTP protocol, other services and Git LFS ar
 - `/gw/<run token>/...`: models;
 - `/git/<run token>/...`: Git.
 
-This is what the strictest platform allows. ACA deny-mode egress was seen to allow only plain HTTP on port 80 to one host or IP [seen on Azure by an earlier internal project], so on ACA the listener is plain HTTP on port 80 at a private address. Whether TLS, other ports or a CIDR rule work there now is a preflight check. The public listener answers 404 for all three routes.
+On ACA the listener is plain HTTP on port 4748 at the environment's internal load balancer, and the sandbox's egress allows it with a TCP transport rule to that address and port [seen on Azure, 2026-12-21: the group's HTTP rules match the host only and cover only ports 80 and 443; a transport rule opened 4748 and dropped every other address and port]. An exposed port of 80 on the app breaks the revision, so port 80 is out. The public listener answers 404 for all three routes.
 
 **Model calls and Git calls go through the runner connection.** The runner listens on `127.0.0.1` inside the sandbox:
 
@@ -573,7 +573,7 @@ Decided: model calls over the runner connection, with the token bound to the con
 
 - **The private route.** The sandbox group is connected to a subnet of the deployment's VNet, and the Ether app's environment is in the same VNet. A sandbox's VNet connection is chosen when it is made and cannot change. Its address in the subnet is a NAT that may change on suspend and resume [seen on Azure by an earlier internal project].
 - **Deny mode, one rule.** Each sandbox's egress policy denies everything except the sandbox listener. The Git host, the model providers and package feeds are not allowed. There is no inbound to a sandbox at all [seen on Azure by an earlier internal project].
-- **A header added on the route.** A Transform egress rule can add a header to requests on the allowed route [docs]. The runner token can then be added outside the sandbox (section 8). Whether this works on a WebSocket upgrade to a private VNet address is [unverified], and a preflight check.
+- **A header added on the route.** A Transform egress rule can add a header to requests on the allowed route [docs], but only on ports 80 and 443 through the group's proxy. The route to the listener is a TCP rule, which the proxy does not see, so on ACA the runner token is in the runner's environment (section 8, the fallback).
 
 **Egress locally (the first build): the local group's egress proxy** (section 5) applies the same `EgressPolicy` as ACA, instead of today's `--net public,host` and the default Docker bridge:
 
@@ -588,7 +588,7 @@ Model keys and Git credentials stay on the node on every kind.
 
 **The runner token is added outside the sandbox, on every kind.** It is a header transform in the sandbox's `EgressPolicy`, on the route to the sandbox listener:
 
-- **On ACA,** a Transform egress rule adds it [docs; on a WebSocket upgrade to a private VNet address: unverified, a preflight check].
+- **On ACA,** the route to the listener is a TCP rule on port 4748, so no Transform rule can add it: ACA uses the fallback below (`transform_on_upgrade` false).
 - **On the local group,** the egress proxy adds it.
 - **Inside the sandbox,** the runner holds only a placeholder, so the agent cannot read the token at all.
 - **Fallback, where a transform cannot reach an upgrade** (`transform_on_upgrade` false): the token is in the runner's environment at start. The runner reads it and removes it from its environment before it starts the harness, so the agent's `bash`, a child of the runner, does not inherit it.
