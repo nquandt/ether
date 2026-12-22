@@ -790,6 +790,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{id}/outside": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The new issues, work items and PRs from authors who are not trusted:
+         *     those that wait, newest first.
+         */
+        get: operations["outside_items"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{id}/outside/{oid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts a run for an item from outside by hand, or dismisses it. The agent
+         *     gets its text marked as data from outside.
+         */
+        post: operations["answer_outside"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{id}/schedules": {
         parameters: {
             query?: never;
@@ -1722,6 +1762,11 @@ export interface components {
         /** @description A Git host connection. The token is a separate secret. */
         GitConn: {
             /**
+             * @description For an Azure DevOps token: the identity ID of its account. The login
+             *     is only a display name, which proves nothing.
+             */
+            account?: string | null;
+            /**
              * @description For a GitHub App connection: the app ID (or client ID). The private
              *     key is the connection's secret.
              */
@@ -2199,6 +2244,58 @@ export interface components {
              */
             version?: number | null;
         };
+        OutsideAnswer: {
+            /**
+             * @description Start a run for each trigger of its kind, as the signed-in person;
+             *     false dismisses the item.
+             */
+            start: boolean;
+        };
+        /**
+         * @description A new issue, work item or PR that would start a run, from an author who
+         *     is not trusted: it waits for a person of the project, who starts it by
+         *     hand or dismisses it. It stays after that, so it does not come back.
+         */
+        OutsideItem: {
+            /**
+             * Format: int64
+             * @description When it happened on the host, in ms.
+             */
+            at: number;
+            /** @description The author's account on the Git host. */
+            author: string;
+            /** @description The author's identity ID on Azure DevOps. */
+            author_id?: string;
+            /**
+             * @description The text as Ether read it first. A run that starts by hand gets this
+             *     text, not a later edit.
+             */
+            body: string;
+            /** Format: int64 */
+            created: number;
+            /** @description The event's ID, for example `github:o/r:issue:7`. */
+            event: string;
+            id: string;
+            /** Format: int64 */
+            number: number;
+            on: components["schemas"]["EventKind"];
+            project: string;
+            /**
+             * Format: int64
+             * @description When it was started or dismissed.
+             */
+            resolved?: number | null;
+            space: string;
+            /** @description The threads that it started. */
+            threads?: string[];
+            title: string;
+            /**
+             * @description Ether could not check the author yet: it asks again, and starts the
+             *     run if the author is trusted.
+             */
+            unchecked: boolean;
+            url: string;
+        };
         PairAnswer: {
             approve: boolean;
             /** @description The code that the approver saw: it must be the request's code. */
@@ -2306,6 +2403,12 @@ export interface components {
             /** Format: int64 */
             number: number;
             /**
+             * Format: int64
+             * @description Comments of people who are not trusted authors, or whom Ether could
+             *     not check: they do not go to the agent.
+             */
+            outside_comments?: number;
+            /**
              * @description Someone else pushed to the branch (a force push or a new commit that
              *     Ether did not make): the next run starts from the new head.
              */
@@ -2346,6 +2449,12 @@ export interface components {
             repo: string;
             space: string;
             /**
+             * @description Accounts on the Git host that may start and steer agents, besides the
+             *     people who can write to the repository and the people of the project:
+             *     GitHub logins, or Azure DevOps sign-in names (see [`crate::authors`]).
+             */
+            trusted_authors?: string[];
+            /**
              * Format: int64
              * @description Goes up by one with each save from an edit form. Send it back as
              *     `version` in the PATCH: if the object changed since, the answer is
@@ -2385,6 +2494,12 @@ export interface components {
              *     member stays.
              */
             remove_member?: string | null;
+            /**
+             * @description More accounts on the Git host whose issues, PRs, comments and reviews
+             *     may start and steer agents: GitHub logins, or Azure DevOps sign-in
+             *     names. The whole list. The owner or the person who made the project.
+             */
+            trusted_authors?: string[] | null;
             /**
              * Format: int64
              * @description The `version` of the object when the form opened. If it changed
@@ -4274,6 +4389,77 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    outside_items: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutsideItem"][];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    answer_outside: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                oid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OutsideAnswer"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutsideItem"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

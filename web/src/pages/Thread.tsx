@@ -401,6 +401,7 @@ function PrCard({ v, pr, run }: { v: ThreadView; pr: PrRef; run: Run }) {
             checkText[pr.checks] + (pr.failed_checks.length > 0 ? `: ${pr.failed_checks.join(', ')}` : ''),
             pr.state.charAt(0).toUpperCase() + pr.state.slice(1),
             pr.review_comments > 0 ? plural(pr.review_comments, 'review comment') : null,
+            (pr.outside_comments ?? 0) > 0 ? `${plural(pr.outside_comments ?? 0, 'comment')} from outside left out` : null,
             review,
           ]
             .filter(Boolean)

@@ -373,6 +373,10 @@ pub struct GitConn {
     /// For a GitHub App connection: the installation that runs use.
     #[serde(default)]
     pub installation_id: Option<u64>,
+    /// For an Azure DevOps token: the identity ID of its account. The login
+    /// is only a display name, which proves nothing.
+    #[serde(default)]
+    pub account: Option<String>,
     pub created: u64,
 }
 obj!(GitConn, "gitconn", sort: created);
@@ -429,6 +433,11 @@ pub struct Project {
     /// The preferred machine for the project's runs (a node ID).
     #[serde(default)]
     pub prefer_node: Option<String>,
+    /// Accounts on the Git host that may start and steer agents, besides the
+    /// people who can write to the repository and the people of the project:
+    /// GitHub logins, or Azure DevOps sign-in names (see [`crate::authors`]).
+    #[serde(default)]
+    pub trusted_authors: Vec<String>,
 }
 obj!(Project, "project", sort: created);
 
@@ -681,6 +690,10 @@ pub struct PrRef {
     pub checks: Checks,
     pub failed_checks: Vec<String>,
     pub review_comments: u64,
+    /// Comments of people who are not trusted authors, or whom Ether could
+    /// not check: they do not go to the agent.
+    #[serde(default)]
+    pub outside_comments: u64,
     #[serde(default)]
     pub review: ReviewState,
     /// Ether fixes failed checks and review comments by itself.
@@ -1080,6 +1093,42 @@ pub struct Trigger {
     pub created: u64,
 }
 obj!(Trigger, "trigger", parent: project, sort: created);
+
+/// A new issue, work item or PR that would start a run, from an author who
+/// is not trusted: it waits for a person of the project, who starts it by
+/// hand or dismisses it. It stays after that, so it does not come back.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct OutsideItem {
+    pub id: String,
+    pub space: String,
+    pub project: String,
+    /// The event's ID, for example `github:o/r:issue:7`.
+    pub event: String,
+    pub on: EventKind,
+    pub number: u64,
+    pub title: String,
+    /// The text as Ether read it first. A run that starts by hand gets this
+    /// text, not a later edit.
+    pub body: String,
+    pub url: String,
+    /// The author's account on the Git host.
+    pub author: String,
+    /// The author's identity ID on Azure DevOps.
+    #[serde(default)]
+    pub author_id: String,
+    /// Ether could not check the author yet: it asks again, and starts the
+    /// run if the author is trusted.
+    pub unchecked: bool,
+    /// When it happened on the host, in ms.
+    pub at: u64,
+    pub created: u64,
+    /// When it was started or dismissed.
+    pub resolved: Option<u64>,
+    /// The threads that it started.
+    #[serde(default)]
+    pub threads: Vec<String>,
+}
+obj!(OutsideItem, "outside", parent: project, sort: created);
 
 /// The time up to which Ether has all events of a project's repository
 /// (ID `wm_<project>`).

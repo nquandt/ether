@@ -371,29 +371,50 @@ pub async fn perform(host: &Host, e: &Effect) -> Result<Value, String> {
             let c: AddComment =
                 serde_json::from_value(e.payload.clone()).map_err(|x| x.to_string())?;
             let body = with_marker(&c.body, &e.key);
-            let found = match (host, &c.on) {
+            let found: Vec<crate::github::Comment> = match (host, &c.on) {
                 (Host::Github(g), CommentOn::Pr { number } | CommentOn::Issue { number }) => g
                     .comments(&c.repo, *number)
                     .await
                     .map_err(|x| x.0)?
                     .into_iter()
-                    .find(|x| x.body.contains(&mark)),
+                    .filter(|x| x.body.contains(&mark))
+                    .collect(),
                 (Host::Ado(a), CommentOn::Pr { number }) => a
                     .pr_comments(&c.repo, *number)
                     .await
                     .map_err(|x| x.0)?
                     .into_iter()
-                    .find(|(k, x)| k.as_deref() == Some(e.key.as_str()) || x.body.contains(&mark))
-                    .map(|(_, x)| x),
+                    .filter(|(k, x)| k.as_deref() == Some(e.key.as_str()) || x.body.contains(&mark))
+                    .map(|(_, x)| x)
+                    .collect(),
                 (Host::Ado(a), CommentOn::WorkItem { number } | CommentOn::Issue { number }) => a
                     .work_item_comments(&c.repo, *number)
                     .await
                     .map_err(|x| x.0)?
                     .into_iter()
-                    .find(|x| x.body.contains(&mark)),
+                    .filter(|x| x.body.contains(&mark))
+                    .collect(),
                 (Host::Github(_), CommentOn::WorkItem { .. }) => {
                     return Err("a work item is on Azure DevOps, not on GitHub".into());
                 }
+            };
+            // Anybody can write a comment that looks like Ether's: only one of
+            // its own account is the comment of an earlier try.
+            let found = if found.is_empty() {
+                None
+            } else {
+                let me = match host {
+                    Host::Github(g) => g.me().await,
+                    Host::Ado(a) => a.me().await,
+                }
+                .map_err(|x| x.0)?;
+                found.into_iter().find(|x| {
+                    let by = match host {
+                        Host::Github(_) => &x.author.login,
+                        Host::Ado(_) => &x.author.id,
+                    };
+                    !me.is_empty() && by.eq_ignore_ascii_case(&me)
+                })
             };
             let (made, created) = match found {
                 Some(x) => (x, false),
@@ -501,6 +522,7 @@ async fn opened<I: SpaceIo>(
         checks: Checks::Pending,
         failed_checks: Vec::new(),
         review_comments: old.as_ref().map(|o| o.review_comments).unwrap_or(0),
+        outside_comments: old.as_ref().map(|o| o.outside_comments).unwrap_or(0),
         review: old.as_ref().map(|o| o.review).unwrap_or_default(),
         auto_fix: old.as_ref().map(|o| o.auto_fix).unwrap_or(true),
         head: result["head"].as_str().map(String::from),

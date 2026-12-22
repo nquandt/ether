@@ -1081,12 +1081,27 @@ impl Runner {
                 (pull, checks, reviews, branch)
             }
         };
-        // Ether's own comments carry a marker: they are not review comments.
-        let comments: Vec<_> = reviews
-            .comments
-            .into_iter()
-            .filter(|c| !c.body.contains("<!-- ether:"))
-            .collect();
+        // Anybody can comment on and review a PR of a public repository: only
+        // what trusted authors wrote counts.
+        let project = match &run.project {
+            Some(p) => {
+                let d = app.deployment().await.map_err(|e| e.to_string())?;
+                let team = d.map(|d| d.team_space).unwrap_or_default();
+                app.spaces
+                    .get::<Project>(&team, p)
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
+            None => None,
+        };
+        let (named, people) = match project {
+            Some(p) => (p.trusted_authors, p.members),
+            None => (Vec::new(), vec![t.created_by.clone()]),
+        };
+        let check = crate::authors::Check::new(app, &git.host, &repo, &named, &people)
+            .await
+            .map_err(|e| e.to_string())?;
+        let judged = crate::authors::judge(&check, reviews, run.seen_comment, pr.review).await;
         let mut next = pr.clone();
         next.state = if pull.merged_at.is_some() {
             "merged".into()
@@ -1113,19 +1128,14 @@ impl Runner {
             Checks::None
         };
         next.failed_checks = checks.failed.clone();
-        let me_login = git.login.clone();
-        let fresh: Vec<_> = comments
-            .iter()
-            .filter(|c| {
-                c.id > run.seen_comment && c.user.login != me_login && !c.user.kind.eq("Bot")
-            })
-            .cloned()
-            .collect();
-        next.review_comments = comments.len() as u64;
-        next.review = reviews.state;
+        let fresh = judged.fresh;
+        next.review_comments = judged.count;
+        next.outside_comments = judged.outside;
+        next.review = judged.review;
         if next.state != pr.state
             || next.checks != pr.checks
             || next.review_comments != pr.review_comments
+            || next.outside_comments != pr.outside_comments
             || next.review != pr.review
             || next.head != pr.head
             || next.outside_push != pr.outside_push
@@ -1179,8 +1189,13 @@ impl Runner {
         {
             note = Some(format!(
                 "CI failed on the PR ({}). Fix it and push to the same branch.\n\n{}",
-                checks.failed.join(", "),
-                checks.details
+                checks
+                    .failed
+                    .iter()
+                    .map(|n| crate::authors::one_line(n))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                crate::authors::as_data(&checks.details)
             ));
             patch["fixed_sha"] = json!(pull.head.sha);
         } else if !fresh.is_empty() {
@@ -1190,12 +1205,10 @@ impl Runner {
             for c in &fresh {
                 match (&c.path, c.line) {
                     (Some(p), Some(l)) => {
-                        text.push_str(&format!("\n- {} on {p}:{l}: {}", c.user.login, c.body))
+                        text.push_str(&format!("\n- {} on {p}:{l}: {}", c.name, c.body))
                     }
-                    (Some(p), None) => {
-                        text.push_str(&format!("\n- {} on {p}: {}", c.user.login, c.body))
-                    }
-                    _ => text.push_str(&format!("\n- {}: {}", c.user.login, c.body)),
+                    (Some(p), None) => text.push_str(&format!("\n- {} on {p}: {}", c.name, c.body)),
+                    _ => text.push_str(&format!("\n- {}: {}", c.name, c.body)),
                 }
             }
             note = Some(text);
@@ -1355,7 +1368,9 @@ pub async fn git_conn(
     let conn = pick_conn(app, host_kind, acts_as).await?;
     let token = conn_token(app, &conn, acts_as, repo).await?;
     let host = match conn.host {
-        GitHost::Github => Host::Github(crate::github::Github::new(&app.git_hosts, &token)),
+        GitHost::Github => {
+            Host::Github(crate::github::Github::new(&app.git_hosts, &token).acting_as(&conn.login))
+        }
         GitHost::AzureDevops => Host::Ado(crate::ado::Ado::for_conn(&app.git_hosts, &conn, &token)),
     };
     Ok((conn, token, host))
@@ -1397,7 +1412,6 @@ pub enum Host {
 struct GitCtx {
     host: Host,
     token: String,
-    login: String,
     author: (String, String),
 }
 
@@ -1456,7 +1470,6 @@ impl GitCtx {
         Ok(GitCtx {
             host,
             token,
-            login: conn.login,
             author,
         })
     }

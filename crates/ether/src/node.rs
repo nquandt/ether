@@ -238,6 +238,7 @@ impl Node {
             storage: crate::storage::Ctl::new(cfg.referee.clone(), cfg.bucket().clone()),
             outbox: Default::default(),
             wake_prs: Default::default(),
+            authors: Default::default(),
             board: Default::default(),
             entra,
             deployment_id: mesh.cert().deployment.clone(),

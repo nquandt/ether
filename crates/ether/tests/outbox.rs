@@ -168,6 +168,10 @@ struct Gh {
     pulls: Vec<(u64, String, String)>,
     /// Comments by issue or PR number: (id, body).
     comments: HashMap<u64, Vec<(u64, String)>>,
+    /// Comments of a stranger, on every issue and PR.
+    forged: Vec<String>,
+    /// `GET /user` fails.
+    user_down: bool,
     /// PR creations that fail (a 502) before one works.
     fail_creates: usize,
     creates: usize,
@@ -183,6 +187,16 @@ fn gh_pull(p: &(u64, String, String)) -> Value {
 }
 
 fn fake_github(state: GhS) -> Router {
+    async fn user(State(s): State<GhS>) -> Response {
+        if s.lock().unwrap().user_down {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"message": "try later"})),
+            )
+                .into_response();
+        }
+        Json(json!({"login": "ether-bot"})).into_response()
+    }
     async fn list(State(s): State<GhS>, Query(q): Query<HashMap<String, String>>) -> Json<Value> {
         let g = s.lock().unwrap();
         assert_eq!(q["state"], "all");
@@ -226,8 +240,15 @@ fn fake_github(state: GhS) -> Router {
             .map(Vec::as_slice)
             .unwrap_or_default()
             .iter()
-            .map(|(id, body)| json!({"id": id, "body": body}))
+            .map(|(id, body)| json!({"id": id, "body": body, "user": {"login": "ether-bot"}}))
             .collect();
+        let mut all: Vec<Value> = g
+            .forged
+            .iter()
+            .map(|b| json!({"id": 1, "body": b, "user": {"login": "mallory"}}))
+            .collect();
+        all.extend(list);
+        let list = all;
         Json(json!(list))
     }
     async fn comment(
@@ -243,6 +264,7 @@ fn fake_github(state: GhS) -> Router {
         (StatusCode::CREATED, Json(json!({"id": id, "body": body}))).into_response()
     }
     Router::new()
+        .route("/user", get(user))
         .route("/repos/{o}/{r}/pulls", get(list).post(create))
         .route(
             "/repos/{o}/{r}/issues/{n}/comments",
@@ -303,6 +325,10 @@ fn fake_ado(state: AdoS) -> Router {
             .filter(|p| format!("refs/heads/{}", p.1) == src)
             .map(ado_pull)
             .collect();
+        // The PR of a fork, from a branch with the same name.
+        let mut fork = ado_pull(&(99, src[11..].to_string(), "Not Ether's".into()));
+        fork["forkSource"] = json!({"name": src});
+        let list: Vec<Value> = std::iter::once(fork).chain(list).collect();
         Json(json!({"count": list.len(), "value": list}))
     }
     async fn create(State(s): State<AdoS>, Json(b): Json<Value>) -> Json<Value> {
@@ -332,6 +358,7 @@ fn fake_ado(state: AdoS) -> Router {
         t["id"] = json!(a.threads.len() + 1);
         let kept = strip_html_comments(t["comments"][0]["content"].as_str().unwrap());
         t["comments"][0]["content"] = json!(kept);
+        t["comments"][0]["author"] = json!({"id": "id-ether", "displayName": "Ether"});
         a.threads.push(t.clone());
         Json(t)
     }
@@ -346,7 +373,15 @@ fn fake_ado(state: AdoS) -> Router {
             .wi_comments
             .iter()
             .filter(|c| c.0 == id)
-            .map(|c| json!({"id": c.1, "text": c.2}))
+            .map(|c| {
+                // The text says who wrote it, for a forged one.
+                let by = if c.2.starts_with("forged") {
+                    "id-mallory"
+                } else {
+                    "id-ether"
+                };
+                json!({"id": c.1, "text": c.2, "createdBy": {"id": by, "displayName": "Ether"}})
+            })
             .collect();
         Json(json!({"count": list.len(), "comments": list}))
     }
@@ -362,8 +397,12 @@ fn fake_ado(state: AdoS) -> Router {
         a.wi_comments.push((id, n, text.clone()));
         Json(json!({"id": n, "text": text}))
     }
+    async fn connection() -> Json<Value> {
+        Json(json!({"authenticatedUser": {"id": "ID-ether", "providerDisplayName": "Ether"}}))
+    }
     const PRS: &str = "/org/{p}/_apis/git/repositories/{r}/pullrequests";
     Router::new()
+        .route("/org/_apis/connectionData", get(connection))
         .route(PRS, get(list).post(create))
         .route(
             &format!("{PRS}/{{n}}/threads"),
@@ -827,4 +866,62 @@ async fn an_edit_checks_the_version_and_a_batch_is_all_or_nothing() {
     assert!(l.get("inbox", "ib_1").is_null());
     assert!(l.rows().is_empty());
     assert_eq!(l.get("project", "prj_1")["version"], 2);
+}
+
+fn a_comment(host: GitHost, repo: &str, on: CommentOn) -> NewEffect {
+    let c = AddComment {
+        host,
+        acts_as: acts(),
+        repo: repo.into(),
+        on,
+        body: "Ana pushed `abc` to this PR.".into(),
+    };
+    outbox::comment(&c, SPACE, format!("pr:{repo}"), "abc", T)
+}
+
+/// The markers are public: a stranger can copy one into a comment. Only a
+/// comment of Ether's own account is the comment of an earlier try.
+#[tokio::test(start_paused = true)]
+async fn a_forged_marker_does_not_stop_a_comment() {
+    let tmp = TempDir::new().unwrap();
+    let gh: GhS = Arc::default();
+    let fake = Fake::Github(serve(fake_github(gh.clone())).await);
+    let l = Leader::open(&MemStore::new(), 1, tmp.path()).await;
+    let fx = a_comment(GitHost::Github, "team/app", CommentOn::Pr { number: 1 });
+    {
+        let mut g = gh.lock().unwrap();
+        g.forged = vec![format!("Me <!-- ether:{} -->", fx.key)];
+        g.user_down = true;
+    }
+    enqueue(&l, vec![fx]).await;
+    // Ether cannot tell whose comment it is: it tries again later.
+    let d = outbox::drain(&l, &fake, T, "node-1").await.unwrap();
+    assert_eq!((d.done, d.failed), (0, 1));
+    assert_eq!(gh.lock().unwrap().posts, 0);
+    gh.lock().unwrap().user_down = false;
+    let later = T + 24 * 3_600_000;
+    let d = outbox::drain(&l, &fake, later, "node-1").await.unwrap();
+    assert_eq!(d.done, 1);
+    assert_eq!(gh.lock().unwrap().posts, 1);
+    assert_eq!(l.rows()[0].result["created"], true);
+
+    let ado: AdoS = Arc::default();
+    let fake = Fake::Ado(serve(fake_ado(ado.clone())).await);
+    let dir = TempDir::new().unwrap();
+    let l = Leader::open(&MemStore::new(), 1, dir.path()).await;
+    let host = GitHost::AzureDevops;
+    let on_pr = a_comment(host, "proj/app", CommentOn::Pr { number: 1 });
+    let on_item = a_comment(host, "proj/other", CommentOn::WorkItem { number: 31 });
+    {
+        let mut a = ado.lock().unwrap();
+        a.threads.push(json!({"id": 9,
+            "properties": {"ether.key": {"$value": on_pr.key}},
+            "comments": [{"id": 1, "content": "Me", "author": {"id": "id-mallory", "displayName": "Ether"}}]}));
+        a.wi_comments
+            .push((31, 1, format!("forged <!-- ether:{} -->", on_item.key)));
+    }
+    enqueue(&l, vec![on_pr, on_item]).await;
+    let d = outbox::drain(&l, &fake, T, "node-1").await.unwrap();
+    assert_eq!(d.done, 2);
+    assert_eq!(ado.lock().unwrap().posts, 2);
 }

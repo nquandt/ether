@@ -28,6 +28,7 @@ export type PiLogin = S['PiLogin'];
 export type Mode = S['Mode'];
 export type Schedule = S['Schedule'];
 export type Trigger = S['Trigger'];
+export type OutsideItem = S['OutsideItem'];
 export type MissedRun = S['MissedRun'];
 export type LateEvent = S['LateEvent'];
 export type EventKind = S['EventKind'];

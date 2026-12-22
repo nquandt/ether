@@ -6,15 +6,18 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::Repo;
+use crate::authors::{Author, Decision, Vote, clip};
 use crate::config::GitHosts;
 use crate::triggers::{HostEvent, iso_of, ms_of_iso};
-use crate::types::{EventKind, ReviewState};
+use crate::types::EventKind;
 
 pub struct Github {
     token: String,
     http: reqwest::Client,
     base: String,
     git: String,
+    /// The account that the token acts as, if the caller knows it.
+    me: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +44,7 @@ pub struct Pull {
 pub struct Comment {
     pub id: u64,
     pub body: String,
+    pub author: Author,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -59,29 +63,22 @@ pub struct CheckSummary {
     pub details: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct ReviewComment {
     pub id: u64,
     pub body: String,
-    #[serde(default)]
     pub path: Option<String>,
-    #[serde(default)]
     pub line: Option<u64>,
-    pub user: User,
+    /// The author's name as people see it. It proves nothing.
+    pub name: String,
+    pub author: Author,
 }
 
-/// What the PR loop reads about the reviews of a PR.
+/// What the PR loop reads about the reviews of a PR, from anybody.
 #[derive(Debug, Clone)]
 pub struct Reviews {
     pub comments: Vec<ReviewComment>,
-    pub state: ReviewState,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct User {
-    pub login: String,
-    #[serde(rename = "type", default)]
-    pub kind: String,
+    pub decisions: Vec<Decision>,
 }
 
 impl Github {
@@ -102,6 +99,7 @@ impl Github {
                 .expect("the HTTP client builds"),
             base,
             git: GitHosts::default().github_git(),
+            me: None,
         }
     }
 
@@ -133,6 +131,43 @@ impl Github {
 
     async fn get(&self, path: &str) -> Res<Value> {
         self.call(reqwest::Method::GET, path, None).await
+    }
+
+    /// The token acts as `login` (an installation token cannot ask).
+    pub fn acting_as(mut self, login: &str) -> Self {
+        self.me = Some(login.into());
+        self
+    }
+
+    /// The account that the token acts as.
+    pub async fn me(&self) -> Res<String> {
+        match &self.me {
+            Some(l) => Ok(l.clone()),
+            None => self.login().await,
+        }
+    }
+
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// Every entry of a list, page by page (at most 2,000): a stranger with
+    /// a hundred comments must not hide the ones after them.
+    async fn list(&self, path: &str) -> Res<Vec<Value>> {
+        let and = if path.contains('?') { '&' } else { '?' };
+        let mut out = Vec::new();
+        for page in 1..=20 {
+            let v = self
+                .get(&format!("{path}{and}per_page=100&page={page}"))
+                .await?;
+            let list = v.as_array().cloned().unwrap_or_default();
+            let n = list.len();
+            out.extend(list);
+            if n < 100 {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     pub async fn login(&self) -> Res<String> {
@@ -233,24 +268,17 @@ impl Github {
 
     /// The comments of an issue or a PR (its conversation), oldest first.
     pub async fn comments(&self, repo: &str, number: u64) -> Res<Vec<Comment>> {
-        let mut out = Vec::new();
-        for page in 1..=20 {
-            let v = self
-                .get(&format!(
-                    "/repos/{repo}/issues/{number}/comments?per_page=100&page={page}"
-                ))
-                .await?;
-            let list = v.as_array().cloned().unwrap_or_default();
-            let n = list.len();
-            out.extend(list.iter().map(|c| Comment {
+        let list = self
+            .list(&format!("/repos/{repo}/issues/{number}/comments"))
+            .await?;
+        Ok(list
+            .iter()
+            .map(|c| Comment {
                 id: c["id"].as_u64().unwrap_or(0),
                 body: c["body"].as_str().unwrap_or_default().into(),
-            }));
-            if n < 100 {
-                break;
-            }
-        }
-        Ok(out)
+                author: Author::github(&c["user"]),
+            })
+            .collect())
     }
 
     /// Adds a comment to an issue or a PR.
@@ -265,6 +293,7 @@ impl Github {
         Ok(Comment {
             id: v["id"].as_u64().unwrap_or(0),
             body: v["body"].as_str().unwrap_or(body).into(),
+            author: Author::github(&v["user"]),
         })
     }
 
@@ -328,7 +357,7 @@ impl Github {
                         "## {name}\n{}\n{}\n{}\n",
                         c["html_url"].as_str().unwrap_or_default(),
                         summary,
-                        &text[..text.len().min(4000)]
+                        clip(text, 4000)
                     ));
                     s.failed.push(name);
                 }
@@ -339,60 +368,61 @@ impl Github {
     }
 
     /// Review comments, reviews with a body and PR comments, by ID; and the
-    /// review decision.
+    /// decisions of the reviewers. Anybody can write them on a public
+    /// repository: [`crate::authors::judge`] keeps the trusted ones.
     pub async fn reviews(&self, repo: &str, number: u64) -> Res<Reviews> {
-        let v = self
-            .get(&format!(
-                "/repos/{repo}/pulls/{number}/comments?per_page=100"
-            ))
+        let lines = self
+            .list(&format!("/repos/{repo}/pulls/{number}/comments"))
             .await?;
-        let mut out: Vec<ReviewComment> =
-            serde_json::from_value(v).map_err(|e| GhError(e.to_string()))?;
         let reviews = self
-            .get(&format!(
-                "/repos/{repo}/pulls/{number}/reviews?per_page=100"
-            ))
+            .list(&format!("/repos/{repo}/pulls/{number}/reviews"))
             .await?;
-        let reviews = reviews.as_array().cloned().unwrap_or_default();
-        let state = review_state(&reviews);
-        for r in reviews {
-            let body = r["body"].as_str().unwrap_or_default();
-            if body.trim().is_empty() {
-                continue;
-            }
-            out.push(ReviewComment {
-                id: r["id"].as_u64().unwrap_or(0),
-                body: body.into(),
-                path: None,
-                line: None,
-                user: serde_json::from_value(r["user"].clone()).unwrap_or(User {
-                    login: "reviewer".into(),
-                    kind: String::new(),
-                }),
-            });
-        }
-        let issue = self
-            .get(&format!(
-                "/repos/{repo}/issues/{number}/comments?per_page=100"
-            ))
+        let talk = self
+            .list(&format!("/repos/{repo}/issues/{number}/comments"))
             .await?;
-        for r in issue.as_array().cloned().unwrap_or_default() {
-            out.push(ReviewComment {
-                id: r["id"].as_u64().unwrap_or(0),
-                body: r["body"].as_str().unwrap_or_default().into(),
-                path: None,
-                line: None,
-                user: serde_json::from_value(r["user"].clone()).unwrap_or(User {
-                    login: "reviewer".into(),
-                    kind: String::new(),
-                }),
-            });
-        }
-        out.sort_by_key(|c| c.id);
+        let decisions = decisions(&reviews);
+        let mut comments: Vec<ReviewComment> = lines
+            .iter()
+            .chain(&reviews)
+            .chain(&talk)
+            .map(|c| {
+                let author = Author::github(&c["user"]);
+                ReviewComment {
+                    id: c["id"].as_u64().unwrap_or(0),
+                    body: c["body"].as_str().unwrap_or_default().into(),
+                    path: c["path"].as_str().map(String::from),
+                    line: c["line"].as_u64(),
+                    name: author.login.clone(),
+                    author,
+                }
+            })
+            .filter(|c| !c.body.trim().is_empty())
+            .collect();
+        comments.sort_by_key(|c| c.id);
         Ok(Reviews {
-            comments: out,
-            state,
+            comments,
+            decisions,
         })
+    }
+
+    /// Whether the account can write to the repository. `admin` and `write`
+    /// can; GitHub gives `write` for the maintain role and `read` for triage,
+    /// and `read` for everybody on a public repository. A name that is no
+    /// account cannot. Needs the Metadata permission (read), which every app
+    /// has.
+    pub async fn can_write(&self, repo: &str, login: &str) -> Res<bool> {
+        match self
+            .get(&format!("/repos/{repo}/collaborators/{login}/permission"))
+            .await
+        {
+            Ok(v) => match v["permission"].as_str() {
+                Some("admin" | "write") => Ok(true),
+                Some(_) => Ok(false),
+                None => Err(GhError("no permission in the answer".into())),
+            },
+            Err(GhError(e)) if e.starts_with("404") => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// With the app JWT: the app's slug (its bot is `<slug>[bot]`).
@@ -483,16 +513,16 @@ impl Github {
     }
 
     /// New issues and PRs of a repository that changed since `since` (ms),
-    /// newest first (one page of 100). The caller keeps those created after
+    /// newest first (at most 2,000). The caller keeps those created after
     /// its watermark.
     pub async fn events_since(&self, repo: &str, since: u64) -> Res<Vec<HostEvent>> {
-        let v = self
-            .get(&format!(
-                "/repos/{repo}/issues?state=all&sort=created&direction=desc&per_page=100&since={}",
+        let list = self
+            .list(&format!(
+                "/repos/{repo}/issues?state=all&sort=created&direction=desc&since={}",
                 iso_of(since)
             ))
             .await?;
-        Ok(issue_events(repo, &v))
+        Ok(issue_events(repo, &Value::Array(list)))
     }
 }
 
@@ -520,38 +550,41 @@ pub fn issue_events(repo: &str, list: &Value) -> Vec<HostEvent> {
             body: i["body"].as_str().unwrap_or_default().into(),
             url: i["html_url"].as_str().unwrap_or_default().into(),
             created,
+            author: Author::github(&i["user"]),
         });
     }
     out
 }
 
-/// The review decision from GitHub reviews in the order they were given: the
-/// latest approval or request for changes of each reviewer counts; a
-/// dismissed review takes back that reviewer's decision; comments alone do
-/// not change it. Any request for changes wins over approvals.
-pub fn review_state(reviews: &[Value]) -> ReviewState {
-    let mut latest: Vec<(String, &str)> = Vec::new();
-    for r in reviews {
-        let who = r["user"]["login"].as_str().unwrap_or_default().to_string();
-        let state = r["state"].as_str().unwrap_or_default();
-        if !matches!(state, "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED") {
-            continue;
-        }
-        latest.retain(|(w, _)| *w != who);
-        latest.push((who, state));
-    }
-    if latest.iter().any(|(_, s)| *s == "CHANGES_REQUESTED") {
-        ReviewState::ChangesRequested
-    } else if latest.iter().any(|(_, s)| *s == "APPROVED") {
-        ReviewState::Approved
-    } else {
-        ReviewState::None
-    }
+/// The decisions in GitHub reviews, in the order they were given. A comment
+/// alone is no decision; a dismissed review takes one back.
+fn decisions(reviews: &[Value]) -> Vec<Decision> {
+    reviews
+        .iter()
+        .filter_map(|r| {
+            let vote = match r["state"].as_str() {
+                Some("APPROVED") => Vote::Approve,
+                Some("CHANGES_REQUESTED") => Vote::Changes,
+                Some("DISMISSED") => Vote::Dismiss,
+                _ => return None,
+            };
+            Some(Decision {
+                by: Author::github(&r["user"]),
+                vote,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::authors::review_state as state_of;
+    use crate::types::ReviewState;
+
+    fn review_state(reviews: &[Value]) -> ReviewState {
+        state_of(&decisions(reviews))
+    }
 
     fn r(login: &str, state: &str) -> Value {
         json!({"user": {"login": login}, "state": state, "body": ""})
@@ -590,7 +623,7 @@ mod tests {
             {"number": 4, "title": "Fix it", "body": null, "html_url": "u4",
              "created_at": "2100-01-01T00:00:10Z", "pull_request": {"url": "p"}},
             {"number": 3, "title": "Broken", "body": "steps", "html_url": "u3",
-             "created_at": "2100-01-01T00:00:05Z"},
+             "created_at": "2100-01-01T00:00:05Z", "user": {"login": "ben", "type": "User"}},
             {"number": 2, "title": "No time"}
         ]);
         let ev = issue_events("acme/app", &list);

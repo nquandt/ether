@@ -580,6 +580,17 @@ Choices made in the build:
 
 Research (read 2026-12-21): Vercel Sandbox, E2B, Anthropic's sandbox-runtime (`srt`) and Cloudflare's sandbox all end TLS only for the hosts they rule, with a CA per sandbox or deployment, and pass the rest; the ACA egress policy ([sandboxes.azure.com/docs: Egress](https://sandboxes.azure.com/docs/sandboxes/sandbox/egress)) has `Transform` and `Rewrite` actions, a webhook action (`hookRef`), and in full inspection a platform CA at `/etc/ssl/certs/adc-egress-proxy-ca.crt`; open issues in [microsoft/azure-container-apps](https://github.com/microsoft/azure-container-apps/issues): a stale CA in long-lived sandboxes (#1749), `egressPolicyId` not applied (#1865), a private upstream CA not trusted on static rules (#1894, set a certificates `TrustBundle` at create). Node reads extra CAs only with `NODE_EXTRA_CA_CERTS` or `NODE_USE_SYSTEM_CA=1`; Python `requests` with `REQUESTS_CA_BUNDLE`; tools on rustls with webpki-roots ignore a custom CA.
 
+## Trusted authors (2026-12-21)
+
+On a public repository a stranger can write issues, PRs, comments and reviews. An agent that can push must not take them as instructions ([issue #144](https://github.com/nquandt/ether/issues/144)).
+
+- **Who is trusted.** People who can write to the repository, the people of the Ether project whose Git account is known, Ether's own account, and the names that the project adds. Bots only by name.
+- **GitHub: the permission endpoint, not `author_association`.** The association does not say whether a person can write.
+- **Azure DevOps: the teams of the project.** The simplest check that needs no admin scope. It is wider than "can contribute to this repository": a team member with read access counts. Projects there are normally private. Identity IDs decide; display names prove nothing.
+- **Fail closed, lose nothing.** An unknown author is not trusted. A failed lookup is asked again, and neither the event nor the comment is marked as seen.
+- **A person decides about the rest.** No run starts for a stranger's issue. It waits in the project, with one Inbox line per project, so strangers cannot flood the Inbox. Starting it by hand sends its text to the agent as marked data. The mark helps the model; it is not a wall, so read the text first.
+- **Not covered.** An agent that reads issues, comments, other public repositories or web pages by itself during a run still reads text of strangers (a sandbox can read public GitHub by default). The limits of the run (its sandbox, egress rules and Git access) are the control there.
+
 ## UI v1 (locked 2026-12-19)
 
 See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/first-run-failures-2026-12-19](../design/first-run-failures-2026-12-19/README.md).

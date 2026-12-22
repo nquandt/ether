@@ -14,14 +14,16 @@
 //! for example `dev.azure.com/acme/web/app` for
 //! `https://dev.azure.com/acme/web/_git/app` ([`Ado::route_name`]).
 
+use std::collections::HashSet;
+
 use serde_json::{Value, json};
 
 use crate::api::Repo;
+use crate::authors::{Author, Decision, Vote, clip};
 use crate::config::GitHosts;
-use crate::github::{CheckSummary, Comment, GhError, Pull, PullHead, ReviewComment, Reviews, User};
+use crate::github::{CheckSummary, Comment, GhError, Pull, PullHead, ReviewComment, Reviews};
 use crate::triggers::{HostEvent, iso_of, ms_of_iso};
-use crate::types::{EventKind, ReviewState};
-use crate::types::{GitAuth, GitConn};
+use crate::types::{EventKind, GitAuth, GitConn};
 
 pub struct Ado {
     org: String,
@@ -101,10 +103,7 @@ impl Ado {
         let status = resp.status();
         let text = resp.text().await.map_err(|e| GhError(e.to_string()))?;
         if !status.is_success() {
-            return Err(GhError(format!(
-                "{status}: {}",
-                &text[..text.len().min(300)]
-            )));
+            return Err(GhError(format!("{status}: {}", clip(&text, 300))));
         }
         serde_json::from_str(&text).map_err(|e| GhError(format!("not JSON (check the token): {e}")))
     }
@@ -125,6 +124,58 @@ impl Ado {
             .as_str()
             .unwrap_or("azure-devops")
             .into())
+    }
+
+    pub fn org_url(&self) -> &str {
+        &self.org
+    }
+
+    /// The identity ID of the account that the token acts as.
+    pub async fn me(&self) -> Res<String> {
+        let url = format!("{}/_apis/connectionData", self.org);
+        let v = self.call(reqwest::Method::GET, &url, None).await?;
+        v["authenticatedUser"]["id"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| GhError("no identity in the answer".into()))
+    }
+
+    /// The entries of a list that takes `$top` and `$skip`.
+    async fn pages(&self, url: &str) -> Res<Vec<Value>> {
+        const TOP: usize = 100;
+        let mut out: Vec<Value> = Vec::new();
+        for page in 0..50 {
+            let skip = page * TOP;
+            let url = format!("{url}?$top={TOP}&$skip={skip}&{V}");
+            let v = self.call(reqwest::Method::GET, &url, None).await?;
+            let list = v["value"]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| GhError("no list in the answer".into()))?;
+            let n = list.len();
+            out.extend(list);
+            if n < TOP {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The identity IDs (lower case) of the members of every team of the
+    /// repository's project. A token needs to read projects and teams.
+    pub async fn team_members(&self, repo: &str) -> Res<HashSet<String>> {
+        let (p, _) = Self::split(repo);
+        let teams = format!("{}/_apis/projects/{}/teams", self.org, seg(p));
+        let mut out = HashSet::new();
+        for t in self.pages(&teams).await? {
+            let Some(id) = t["id"].as_str() else { continue };
+            for m in self.pages(&format!("{teams}/{id}/members")).await? {
+                if let Some(id) = m["identity"]["id"].as_str() {
+                    out.insert(id.to_lowercase());
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub async fn repos(&self) -> Res<Vec<Repo>> {
@@ -213,8 +264,9 @@ impl Ado {
     }
 
     /// The organization URL: the base of the REST API.
-    pub fn org_url(&self) -> &str {
-        &self.org
+    /// Tells the accounts of two tokens apart, without the token.
+    pub fn who(&self) -> String {
+        crate::app::sha256_hex(&self.token)[..16].into()
     }
 
     /// The clone URL that a sandbox uses through the egress layer: the
@@ -268,7 +320,7 @@ impl Ado {
         let v = self.call(reqwest::Method::GET, &url, None).await?;
         Ok(v["value"]
             .as_array()
-            .and_then(|a| a.first())
+            .and_then(|a| a.iter().find(|p| own_branch(p)))
             .map(|p| self.to_pull(repo, p)))
     }
 
@@ -284,6 +336,7 @@ impl Ado {
             .map(Vec::as_slice)
             .unwrap_or_default()
             .iter()
+            .filter(|p| own_branch(p))
             .map(|p| self.to_pull(repo, p))
             .collect())
     }
@@ -336,6 +389,7 @@ impl Ado {
                     Comment {
                         id: t["id"].as_u64().unwrap_or(0),
                         body: c["content"].as_str().unwrap_or_default().into(),
+                        author: Author::ado(&c["author"]),
                     },
                 ));
             }
@@ -361,6 +415,7 @@ impl Ado {
         Ok(Comment {
             id: v["id"].as_u64().unwrap_or(0),
             body: body.into(),
+            author: Author::ado(&v["comments"][0]["author"]),
         })
     }
 
@@ -380,6 +435,7 @@ impl Ado {
             .map(|c| Comment {
                 id: c["id"].as_u64().unwrap_or(0),
                 body: c["text"].as_str().unwrap_or_default().into(),
+                author: Author::ado(&c["createdBy"]),
             })
             .collect())
     }
@@ -397,6 +453,7 @@ impl Ado {
         Ok(Comment {
             id: v["id"].as_u64().unwrap_or(0),
             body: v["text"].as_str().unwrap_or(body).into(),
+            author: Author::ado(&v["createdBy"]),
         })
     }
 
@@ -484,8 +541,8 @@ impl Ado {
         Ok(s)
     }
 
-    /// The comments of the PR threads, and the review decision from the
-    /// reviewer votes.
+    /// The comments of the PR threads, and the votes of the reviewers, from
+    /// anybody: [`crate::authors::judge`] keeps the trusted ones.
     pub async fn reviews(&self, repo: &str, number: u64) -> Res<Reviews> {
         let url = self.api(repo, &format!("pullrequests/{number}/threads?{V}"));
         let v = self.call(reqwest::Method::GET, &url, None).await?;
@@ -506,29 +563,20 @@ impl Ado {
                     body: c["content"].as_str().unwrap_or_default().into(),
                     path: path.clone(),
                     line: t["threadContext"]["rightFileStart"]["line"].as_u64(),
-                    user: User {
-                        login: c["author"]["displayName"]
-                            .as_str()
-                            .unwrap_or("reviewer")
-                            .into(),
-                        kind: String::new(),
-                    },
+                    name: c["author"]["displayName"]
+                        .as_str()
+                        .unwrap_or("reviewer")
+                        .into(),
+                    author: Author::ado(&c["author"]),
                 });
             }
         }
         out.sort_by_key(|c| c.id);
         let url = self.api(repo, &format!("pullrequests/{number}/reviewers?{V}"));
         let v = self.call(reqwest::Method::GET, &url, None).await?;
-        let votes: Vec<i64> = v["value"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|r| r["vote"].as_i64())
-            .collect();
         Ok(Reviews {
             comments: out,
-            state: vote_state(&votes),
+            decisions: votes(v["value"].as_array().map(Vec::as_slice).unwrap_or_default()),
         })
     }
 
@@ -565,7 +613,7 @@ impl Ado {
             .collect();
         if !ids.is_empty() {
             let url = format!(
-                "{}/{p}/_apis/wit/workitems?ids={}&fields=System.Title,System.Description,System.CreatedDate&{V}",
+                "{}/{p}/_apis/wit/workitems?ids={}&fields=System.Title,System.Description,System.CreatedDate,System.CreatedBy&{V}",
                 self.org,
                 ids.join(",")
             );
@@ -673,6 +721,7 @@ pub fn pr_events(org: &str, repo: &str, v: &Value) -> Vec<HostEvent> {
             body: pr["description"].as_str().unwrap_or_default().into(),
             url: format!("{org}/{p}/_git/{r}/pullrequest/{number}"),
             created,
+            author: Author::ado(&pr["createdBy"]),
         });
     }
     out
@@ -697,6 +746,7 @@ pub fn work_item_events(org: &str, project: &str, v: &Value) -> Vec<HostEvent> {
             body: f["System.Description"].as_str().unwrap_or_default().into(),
             url: format!("{org}/{project}/_workitems/edit/{number}"),
             created,
+            author: Author::ado(&f["System.CreatedBy"]),
         });
     }
     out
@@ -813,16 +863,29 @@ fn build_policy_summary(evals: &[Value], source: Option<&str>, project_url: &str
     s
 }
 
-/// The review decision from Azure DevOps votes: 10 approved, 5 approved with
+/// The PR's branch is in the repository itself. A fork can have a branch with
+/// the same name, and its PR is not Ether's.
+fn own_branch(pr: &Value) -> bool {
+    pr["forkSource"].is_null()
+}
+
+/// The decisions in Azure DevOps votes: 10 approved, 5 approved with
 /// suggestions, 0 no vote, -5 waiting for the author, -10 rejected.
-fn vote_state(votes: &[i64]) -> ReviewState {
-    if votes.iter().any(|v| *v < 0) {
-        ReviewState::ChangesRequested
-    } else if votes.iter().any(|v| *v > 0) {
-        ReviewState::Approved
-    } else {
-        ReviewState::None
-    }
+fn votes(reviewers: &[Value]) -> Vec<Decision> {
+    reviewers
+        .iter()
+        .filter_map(|r| {
+            let vote = match r["vote"].as_i64()? {
+                0 => return None,
+                v if v > 0 => Vote::Approve,
+                _ => Vote::Changes,
+            };
+            Some(Decision {
+                by: Author::ado(r),
+                vote,
+            })
+        })
+        .collect()
 }
 
 /// The public URL of an organization URL: itself on `dev.azure.com` or
@@ -845,6 +908,17 @@ pub fn public_org(org: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::authors::review_state;
+    use crate::types::ReviewState;
+
+    fn vote_state(list: &[i64]) -> ReviewState {
+        let list: Vec<Value> = list
+            .iter()
+            .enumerate()
+            .map(|(i, v)| json!({"id": format!("id-{i}"), "vote": v}))
+            .collect();
+        review_state(&votes(&list))
+    }
 
     #[test]
     fn prs_and_work_items_become_events() {
@@ -860,7 +934,8 @@ mod tests {
         assert_eq!(ev[0].created, 4_102_444_801_123);
         assert_eq!(ev[0].url, format!("{org}/web/_git/app/pullrequest/9"));
         let items = json!({"value": [
-            {"id": 31, "fields": {"System.Title": "Bug", "System.CreatedDate": "2100-01-01T00:01:00Z"}}
+            {"id": 31, "fields": {"System.Title": "Bug", "System.CreatedDate": "2100-01-01T00:01:00Z",
+                "System.CreatedBy": {"displayName": "Ben", "uniqueName": "ben@example.test", "id": "id-ben"}}}
         ]});
         let ev = work_item_events(org, "web", &items);
         assert_eq!(ev[0].id, "ado:web:workitem:31");

@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { Link, Navigate, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import type { EventKind, ItemState, LateEvent, MissedRun, Project, Thread, WorkItem } from '../api/client';
+import type { EventKind, ItemState, LateEvent, MissedRun, OutsideItem, Project, Thread, WorkItem } from '../api/client';
 import { api, call } from '../api/client';
 import {
   useAct,
   useAgents,
+  useOutside,
   usePeople,
   useProjects,
   useSchedules,
@@ -14,6 +15,7 @@ import {
 } from '../api/hooks';
 import { ago, initials, plural, useIsPhone } from '../lib/format';
 import { canArchive } from '../lib/search';
+import { authorNames } from '../lib/project';
 import { text } from '../lib/changed';
 import { foldedOnPhone, phoneWorkLine, threadStateText, workGroups, workLine } from '../lib/work';
 import { everyText, lateText, missedText, nextText } from '../lib/schedule';
@@ -829,6 +831,8 @@ function ProjectSettings({ p }: { p: Project }) {
 
         <ScheduleList p={p} />
         <TriggerList p={p} />
+        <TrustedAuthors p={p} admin={admin} />
+        <OutsideList p={p} />
         {canArchive(p, { id: me.person.id, owner: me.person.owner }) && <ArchiveSection p={p} />}
       </div>
     </div>
@@ -970,6 +974,118 @@ function ScheduleList({ p }: { p: Project }) {
         </button>
       </div>
     </form>
+  );
+}
+
+/** Who else, besides the people who can write to the repo, may start and steer agents. */
+function TrustedAuthors({ p, admin }: { p: Project; admin: boolean }) {
+  const saved = (p.trusted_authors ?? []).join(', ');
+  const [names, setNames] = useState(saved);
+  const [was, setWas] = useState(saved);
+  // Another person changed the list: show it.
+  if (was !== saved) {
+    setWas(saved);
+    setNames(saved);
+  }
+  const save = useAct(() =>
+    call(
+      api.PATCH('/projects/{id}', {
+        params: { path: { id: p.id } },
+        body: { trusted_authors: authorNames(names), version: p.version },
+      }),
+    ),
+  );
+  const github = p.host === 'github';
+  return (
+    <form
+      className="form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate(undefined);
+      }}
+    >
+      <Field
+        label="Trusted authors"
+        hint={
+          (github
+            ? 'People who can write to the repo and the members of this project start and steer agents with issues, PRs, comments and reviews. Add more GitHub logins here, also bots, separated by commas.'
+            : 'The members of the Azure DevOps project’s teams start and steer agents with work items, PRs, comments and votes. Add more sign-in names here, separated by commas.') +
+          ' What anyone else writes starts nothing and does not reach an agent.'
+        }
+      >
+        <input
+          className="inp mono"
+          value={names}
+          disabled={!admin}
+          placeholder={github ? 'octocat, renovate[bot]' : 'ana@example.com'}
+          onChange={(e) => setNames(e.target.value)}
+        />
+      </Field>
+      <ErrorLine error={save.error} />
+      {admin && (
+        <div className="acts">
+          <button className="f-btn" disabled={save.blocked || authorNames(names).join(', ') === saved}>
+            Save
+          </button>
+        </div>
+      )}
+    </form>
+  );
+}
+
+/** New issues and PRs from people who are not trusted: a person starts or dismisses each. */
+function OutsideList({ p }: { p: Project }) {
+  const list = useOutside(p.id);
+  const items = list.data ?? [];
+  if (items.length === 0) return null;
+  return (
+    <div className="form">
+      <Group
+        label="From outside"
+        hint="New issues and PRs from people who are not trusted authors. Read one before you start it: the agent gets this text, marked as data from outside."
+      >
+        <div>
+          {items.map((i) => (
+            <OutsideRow key={i.id} p={p} i={i} />
+          ))}
+        </div>
+      </Group>
+    </div>
+  );
+}
+
+function OutsideRow({ p, i }: { p: Project; i: OutsideItem }) {
+  const act = useAct((start: boolean) =>
+    call(api.POST('/projects/{id}/outside/{oid}', { params: { path: { id: p.id, oid: i.id } }, body: { start } })),
+  );
+  return (
+    <div style={{ padding: '8px 0', display: 'grid', gap: 6 }}>
+      <details>
+        <summary>
+          #{i.number} {i.title}{' '}
+          <span className="muted">
+            · {i.author || 'unknown'} · {ago(i.at)}
+            {i.unchecked ? ' · Ether could not check the author yet' : ''}
+          </span>
+        </summary>
+        <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 320, overflow: 'auto' }}>
+          {i.body || 'No text.'}
+        </p>
+      </details>
+      <div className="acts">
+        <a className="f-btn" href={i.url} target="_blank" rel="noreferrer">
+          Open
+          <External />
+        </a>
+        <button className="f-btn" disabled={act.blocked} onClick={() => act.mutate(true)}>
+          Start a run
+        </button>
+        <button className="f-btn" disabled={act.blocked} onClick={() => act.mutate(false)}>
+          Dismiss
+        </button>
+      </div>
+      <ErrorLine error={act.error} />
+    </div>
   );
 }
 

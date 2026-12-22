@@ -11,6 +11,9 @@
 //! the event ID. The thread is inserted, and an insert of an ID that exists is
 //! refused, so a replayed tick or an event seen twice starts no second run.
 //!
+//! Only events of trusted authors fire (see [`crate::authors`]); the others
+//! wait for a person ([`crate::outside`]).
+//!
 //! The decisions are pure functions of the time that the caller gives
 //! ([`due`], [`fate`]); [`tick`] takes the time as an argument too.
 
@@ -18,7 +21,9 @@ use futures_util::future::BoxFuture;
 use serde_json::json;
 
 use crate::app::*;
+use crate::authors::{Author, Check, Verdict};
 use crate::model::DEPLOYMENT;
+use crate::outside;
 use crate::runner::{Host, git_conn, start_run_once, title_of};
 use crate::spaces::{Res, SpaceError};
 use crate::types::*;
@@ -119,6 +124,65 @@ pub struct HostEvent {
     pub url: String,
     /// When it happened on the host, in ms.
     pub created: u64,
+    /// Who opened it.
+    pub author: Author,
+}
+
+impl HostEvent {
+    pub(crate) fn source(&self, p: &Project) -> SourceRef {
+        SourceRef {
+            host: p.host,
+            repo: p.repo.clone(),
+            kind: self.kind,
+            number: self.number,
+            url: self.url.clone(),
+        }
+    }
+}
+
+/// The thread of an event for a trigger.
+pub(crate) fn thread_id(t: &Trigger, event: &str) -> String {
+    format!("th_e{}", &sha256_hex(&format!("{}:{event}", t.id))[..20])
+}
+
+/// For example `Issue #7 in o/r`.
+pub(crate) fn event_line(ev: &HostEvent, repo: &str) -> String {
+    let kind = match ev.kind {
+        EventKind::Issue => "Issue",
+        EventKind::PullRequest => "Pull request",
+    };
+    format!("{kind} #{} in {repo}", ev.number)
+}
+
+/// Fires a trigger for the event of a trusted author.
+async fn fire_event(
+    app: &App,
+    p: &Project,
+    t: &Trigger,
+    ev: &HostEvent,
+    now: u64,
+) -> Res<Option<String>> {
+    let text = format!(
+        "{}\n\n{}: {}\n{}\n\n{}\n\nIt happened at {}; Ether saw it at {}.",
+        t.task,
+        event_line(ev, &p.repo),
+        ev.title,
+        ev.url,
+        ev.body,
+        iso_of(ev.created),
+        iso_of(now)
+    );
+    let what = Fired {
+        title: title_of(&format!("{}: {}", t.name, ev.title)),
+        text,
+        source: Some(ev.source(p)),
+    };
+    let fired = fire(app, &p.space, p, &t.created_by, thread_id(t, &ev.id), what).await?;
+    if ev.kind == EventKind::PullRequest {
+        // A PR event: read the PRs again now.
+        app.wake_prs.notify_one();
+    }
+    Ok(fired)
 }
 
 // ---- The tick (on the leader) ----
@@ -242,81 +306,108 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
             .await?
             .map(|w| w.at)
             .unwrap_or(first);
-        let events = match source
-            .events_since(app, p, since.saturating_sub(OVERLAP_MS))
-            .await
-        {
-            Ok(e) => e,
+        let read = async {
+            let host = source.host(app, p).await?;
+            let since = since.saturating_sub(OVERLAP_MS);
+            let events = match &host {
+                Host::Github(gh) => gh.events_since(&p.repo, since).await,
+                Host::Ado(a) => a.events_since(&p.repo, since).await,
+            }
+            .map_err(|e| e.0)?;
+            Ok::<_, String>((host, events))
+        };
+        let (host, events) = match read.await {
+            Ok(x) => x,
             Err(e) => {
                 // The watermark stays, so the next tick asks again.
                 eprintln!("catch-up {}: {e}", p.repo);
                 continue;
             }
         };
+        let check = Check::new(app, &host, &p.repo, &p.trusted_authors, &p.members).await?;
+        let mut held = app.spaces.list::<OutsideItem>(&team, Some(&p.id)).await?;
+        // Ask again for the authors that could not be checked.
+        for i in held
+            .iter_mut()
+            .filter(|i| i.unchecked && i.resolved.is_none())
+        {
+            let ev = i.event();
+            let patch = match check.verdict(&ev.author).await {
+                Verdict::Unknown => continue,
+                Verdict::Untrusted => json!({"unchecked": false}),
+                Verdict::Trusted => {
+                    for t in mine
+                        .iter()
+                        .filter(|t| t.on == ev.kind && ev.created >= t.created)
+                    {
+                        let th = fire_event(app, p, t, &ev, now).await?;
+                        i.threads.push(thread_id(t, &ev.id));
+                        out.threads.extend(th);
+                    }
+                    i.resolved = Some(now);
+                    json!({"unchecked": false, "resolved": now, "threads": i.threads})
+                }
+            };
+            i.unchecked = false;
+            app.spaces.patch::<OutsideItem>(&team, &i.id, patch).await?;
+        }
         for ev in &events {
+            let mut new: Vec<(&Trigger, Fate)> = Vec::new();
             for t in mine
                 .iter()
                 .filter(|t| t.on == ev.kind && ev.created >= t.created)
             {
-                let id = format!("th_e{}", &sha256_hex(&format!("{}:{}", t.id, ev.id))[..20]);
-                match fate(&t.late, ev.created, now, PAUSE_LIMIT_MS) {
-                    Fate::Drop => {
-                        // Only once: a dropped event leaves no thread, so
-                        // report it only when it is new since the watermark.
-                        if ev.created > since {
-                            out.paused.push(format!(
-                                "Trigger \"{}\" dropped #{} {}: it is older than the trigger allows.",
-                                t.name, ev.number, ev.title
-                            ));
-                        }
+                let id = thread_id(t, &ev.id);
+                if let Some(th) = app.spaces.get::<Thread>(&team, &id).await? {
+                    // Fired before. If that stopped half way, it goes on; a
+                    // run that a person started goes on by hand.
+                    let half = th.run.is_none() && th.state == ThreadState::Idle;
+                    if half && !held.iter().any(|i| i.event == ev.id) {
+                        out.threads.extend(fire_event(app, p, t, ev, now).await?);
                     }
-                    f => {
-                        let text = format!(
-                            "{}\n\n{} #{} in {}: {}\n{}\n\n{}\n\nIt happened at {}; Ether saw it at {}.",
-                            t.task,
-                            match ev.kind {
-                                EventKind::Issue => "Issue",
-                                EventKind::PullRequest => "Pull request",
-                            },
-                            ev.number,
-                            p.repo,
-                            ev.title,
-                            ev.url,
-                            ev.body,
-                            iso_of(ev.created),
-                            iso_of(now)
-                        );
-                        let title = title_of(&format!("{}: {}", t.name, ev.title));
-                        let src = SourceRef {
-                            host: p.host,
-                            repo: p.repo.clone(),
-                            kind: ev.kind,
-                            number: ev.number,
-                            url: ev.url.clone(),
-                        };
-                        let what = Fired {
-                            title,
-                            text,
-                            source: Some(src),
-                        };
-                        let fired = fire(app, &team, p, &t.created_by, id, what).await?;
-                        if ev.kind == EventKind::PullRequest {
-                            // A PR event: read the PRs again now.
-                            app.wake_prs.notify_one();
-                        }
-                        if let Some(th) = fired {
-                            out.threads.push(th);
-                            if f == Fate::Late {
-                                out.paused.push(format!(
-                                    "Trigger \"{}\" ran late for #{} {}.",
-                                    t.name, ev.number, ev.title
-                                ));
-                            }
-                        }
+                    continue;
+                }
+                match fate(&t.late, ev.created, now, PAUSE_LIMIT_MS) {
+                    // A dropped event leaves no thread, so report it only
+                    // when it is new since the watermark.
+                    Fate::Drop if ev.created <= since => {}
+                    f => new.push((t, f)),
+                }
+            }
+            if new.is_empty() || held.iter().any(|i| i.event == ev.id) {
+                continue;
+            }
+            let verdict = check.verdict(&ev.author).await;
+            if verdict != Verdict::Trusted {
+                // No run and no text of a stranger in the Inbox: it waits
+                // for a person, or for an answer of the host.
+                if new.iter().any(|(_, f)| *f != Fate::Drop) {
+                    let unknown = verdict == Verdict::Unknown;
+                    outside::hold(app, p, &mut held, ev, unknown, now).await?;
+                }
+                continue;
+            }
+            for (t, f) in new {
+                if f == Fate::Drop {
+                    out.paused.push(format!(
+                        "Trigger \"{}\" dropped #{} {}: it is older than the trigger allows.",
+                        t.name, ev.number, ev.title
+                    ));
+                    continue;
+                }
+                if let Some(th) = fire_event(app, p, t, ev, now).await? {
+                    out.threads.push(th);
+                    if f == Fate::Late {
+                        out.paused.push(format!(
+                            "Trigger \"{}\" ran late for #{} {}.",
+                            t.name, ev.number, ev.title
+                        ));
                     }
                 }
             }
         }
+        outside::prune(app, p, &mut held, now).await?;
+        outside::sync_line(app, p, &held, now).await?;
         app.spaces
             .put(&team, &Watermark { id: wm_id, at: now })
             .await?;
@@ -347,49 +438,37 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
     Ok(out)
 }
 
-/// Where catch-up reads the events of a project from.
+/// Where catch-up reads the events of a project from, and asks about their
+/// authors.
 pub trait Source: Send + Sync {
-    fn events_since<'a>(
-        &'a self,
-        app: &'a App,
-        p: &'a Project,
-        since: u64,
-    ) -> BoxFuture<'a, Result<Vec<HostEvent>, String>>;
+    fn host<'a>(&'a self, app: &'a App, p: &'a Project) -> BoxFuture<'a, Result<Host, String>>;
 }
 
 /// The project's Git host, through the connection that its runs use.
 pub struct GitHosts;
 
 impl Source for GitHosts {
-    fn events_since<'a>(
-        &'a self,
-        app: &'a App,
-        p: &'a Project,
-        since: u64,
-    ) -> BoxFuture<'a, Result<Vec<HostEvent>, String>> {
+    fn host<'a>(&'a self, app: &'a App, p: &'a Project) -> BoxFuture<'a, Result<Host, String>> {
         Box::pin(async move {
-            let (_, _, host) = git_conn(app, p.host, &p.acts_as, Some(&p.repo))
+            git_conn(app, p.host, &p.acts_as, Some(&p.repo))
                 .await
-                .map_err(|e| e.to_string())?;
-            match host {
-                Host::Github(gh) => gh.events_since(&p.repo, since).await.map_err(|e| e.0),
-                Host::Ado(a) => a.events_since(&p.repo, since).await.map_err(|e| e.0),
-            }
+                .map(|(_, _, host)| host)
+                .map_err(|e| e.to_string())
         })
     }
 }
 
-/// Makes the thread `id` in the project with `text` as its first message and
-/// queues a run as `person`. None if the thread exists (fired before).
 /// What a schedule or a trigger starts: the thread's title, the first
 /// message, and the issue or PR it is for.
-struct Fired {
-    title: String,
-    text: String,
-    source: Option<SourceRef>,
+pub(crate) struct Fired {
+    pub title: String,
+    pub text: String,
+    pub source: Option<SourceRef>,
 }
 
-async fn fire(
+/// Makes the thread `id` in the project with the text as its first message
+/// and queues a run as `person`. None if the thread exists (fired before).
+pub(crate) async fn fire(
     app: &App,
     team: &str,
     p: &Project,

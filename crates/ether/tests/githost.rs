@@ -315,6 +315,10 @@ fn fake_github(state: GhS) -> Router {
         }
         Json(json!({"login": "ether-bot", "id": 7, "name": "Ether Bot"})).into_response()
     }
+    /// The reviewer can write to the repository.
+    async fn permission(UrlPath((_, _, login)): UrlPath<(String, String, String)>) -> Json<Value> {
+        Json(json!({"permission": if login == "rev" { "write" } else { "read" }}))
+    }
     async fn app_info(State(s): State<GhS>, headers: HeaderMap) -> Response {
         if let Err(r) = check_jwt(&s.lock().unwrap(), &headers) {
             return r;
@@ -456,6 +460,10 @@ fn fake_github(state: GhS) -> Router {
             get(issue_comments).post(add_comment),
         )
         .route("/repos/{o}/{r}/branches/{*b}", get(branch))
+        .route(
+            "/repos/{o}/{r}/collaborators/{login}/permission",
+            get(permission),
+        )
         .layer(axum::middleware::from_fn_with_state(state.clone(), record))
         .with_state(state)
 }
@@ -505,8 +513,15 @@ fn build_eval(status: &str, sha: &str, build: u64) -> Value {
 }
 
 fn fake_ado(state: AdoS) -> Router {
+    async fn teams() -> Json<Value> {
+        Json(json!({"count": 1, "value": [{"id": "team-1", "name": "App Team"}]}))
+    }
+    /// The reviewer is in the project's team.
+    async fn members() -> Json<Value> {
+        Json(json!({"count": 1, "value": [{"identity": {"id": "ID-rev", "displayName": "rev"}}]}))
+    }
     async fn connection() -> Json<Value> {
-        Json(json!({"authenticatedUser": {"providerDisplayName": "Ether Bot"}}))
+        Json(json!({"authenticatedUser": {"id": "id-ether", "providerDisplayName": "Ether Bot"}}))
     }
     async fn list_pulls(
         State(s): State<AdoS>,
@@ -576,7 +591,7 @@ fn fake_ado(state: AdoS) -> Router {
         let mut t = b.clone();
         t["id"] = json!(100 + a.threads.len());
         t["comments"][0]["id"] = json!(1);
-        t["comments"][0]["author"] = json!({"displayName": "Ether Bot"});
+        t["comments"][0]["author"] = json!({"displayName": "Ether Bot", "id": "id-ether"});
         a.threads.push(t.clone());
         Json(t)
     }
@@ -608,6 +623,8 @@ fn fake_ado(state: AdoS) -> Router {
     const PRS: &str = "/org/{p}/_apis/git/repositories/{r}/pullrequests";
     Router::new()
         .route("/org/_apis/connectionData", get(connection))
+        .route("/org/_apis/projects/{p}/teams", get(teams))
+        .route("/org/_apis/projects/{p}/teams/{t}/members", get(members))
         .route(PRS, get(list_pulls).post(open_pull))
         .route(&format!("{PRS}/{{n}}"), get(pull))
         .route(&format!("{PRS}/{{n}}/iterations"), get(iterations))
@@ -734,12 +751,12 @@ impl Fake {
                 a.threads.push(json!({"id": 2,
                     "threadContext": {"filePath": "/ether-notes.md", "rightFileStart": {"line": 1, "offset": 1}},
                     "comments": [
-                        {"id": 1, "commentType": "text", "content": REVIEW, "author": {"displayName": "rev"}},
+                        {"id": 1, "commentType": "text", "content": REVIEW, "author": {"displayName": "rev", "id": "id-rev"}},
                         {"id": 2, "commentType": "text", "content": "Removed", "isDeleted": true,
-                         "author": {"displayName": "rev"}}]}));
+                         "author": {"displayName": "rev", "id": "id-rev"}}]}));
                 a.threads.push(json!({"id": 3, "comments": [
                     {"id": 1, "commentType": "text", "content": "Ether's own note",
-                     "author": {"displayName": "Ether Bot"}}]}));
+                     "author": {"displayName": "Ether Bot", "id": "id-ether"}}]}));
             }
         }
     }
@@ -752,7 +769,7 @@ impl Fake {
             ),
             Fake::Ado(s) => {
                 s.lock().unwrap().reviewers = vec![
-                    json!({"displayName": "rev", "vote": -5}),
+                    json!({"displayName": "rev", "id": "id-rev", "vote": -5}),
                     json!({"displayName": "other", "vote": 0}),
                 ]
             }
@@ -767,7 +784,7 @@ impl Fake {
             ),
             Fake::Ado(s) => {
                 s.lock().unwrap().reviewers = vec![
-                    json!({"displayName": "rev", "vote": 10}),
+                    json!({"displayName": "rev", "id": "id-rev", "vote": 10}),
                     json!({"displayName": "other", "vote": 0}),
                 ]
             }

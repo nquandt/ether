@@ -531,14 +531,20 @@ async fn the_upgrade_keeps_the_owners_space_where_it_is() {
     let th = t["thread"]["id"].as_str().unwrap().to_string();
     assert!(a.app().spaces.leads(&space));
 
-    // A person from before the opt-in: no list.
+    // A person from before the opt-in: no list. The theme goes in the same
+    // write and shows that it is there; the list itself is not read here,
+    // because the node's own timer may have recorded the node already.
     a.app()
         .spaces
-        .patch::<Person>(DEPLOYMENT, &pid, json!({"space_nodes": null}))
+        .patch::<Person>(
+            DEPLOYMENT,
+            &pid,
+            json!({"space_nodes": null, "theme": "dark"}),
+        )
         .await
         .unwrap();
     let me = ana.ok("GET", "/me", None).await;
-    assert_eq!(me["person"]["space_nodes"], Value::Null);
+    assert_eq!(me["person"]["theme"], "dark");
 
     // The node that leads the space records itself, once; the other node
     // then leaves the space.
