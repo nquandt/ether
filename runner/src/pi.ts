@@ -37,7 +37,7 @@ export interface PiOptions {
 }
 
 /** Pi's models.json: one provider, the runner's loopback forward. */
-export function modelsJson(forward: string, api: string, model: string): Json {
+export function modelsJson(forward: string, api: string, model: string, entry?: { [k: string]: Json }): Json {
   return {
     providers: {
       ether: {
@@ -47,7 +47,7 @@ export function modelsJson(forward: string, api: string, model: string): Json {
         baseUrl: `${forward}/gw/run`,
         api,
         apiKey: "ether-runner",
-        models: [{ id: model, name: model, contextWindow: 200000, maxTokens: 16384 }],
+        models: [entry ?? { id: model, name: model, contextWindow: 200000, maxTokens: 16384 }],
       },
     },
   };
@@ -107,12 +107,10 @@ export class Pi {
     const { agentDir, stage } = this.o;
     const sessions = join(agentDir, "sessions");
     mkdirSync(sessions, { recursive: true });
-    writeFileSync(join(agentDir, "models.json"), JSON.stringify(modelsJson(this.o.forward, stage.api, stage.model), null, 2));
+    writeFileSync(join(agentDir, "models.json"), JSON.stringify(modelsJson(this.o.forward, stage.api, stage.model, stage.model_entry), null, 2));
     writeFileSync(join(agentDir, "ether-tools.json"), JSON.stringify({ url: this.o.forward, tools: stage.tools }, null, 2));
     writeFileSync(join(agentDir, "ether-tools.ts"), readFileSync(EXTENSION, "utf8"));
-    let instructions = stage.instructions;
-    if (stage.restore) instructions += `\n\n${stage.restore}`;
-    writeFileSync(join(agentDir, "ETHER.md"), instructions);
+    writeFileSync(join(agentDir, "ETHER.md"), stage.instructions);
     let resume = false;
     if (stage.session) {
       let s = withCwd(stage.session.data, stage.work);

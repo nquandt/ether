@@ -23,6 +23,7 @@ on:
       - "crates/ether/src/egress_gw.rs"
       - "crates/ether/src/github_public.rs"
       - "crates/ether/src/git_route.rs"
+      - "crates/ether/src/pi_models.json"
       - ".github/workflows/sandbox-image.yml"
   workflow_dispatch:
 
@@ -55,6 +56,11 @@ jobs:
           docker pull -q "$old" || echo "no published image to compare with"
           docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | tee -a "$GITHUB_STEP_SUMMARY"
           docker history --format '{{.Size}} {{.CreatedBy}}' ether-sandbox:proof
+      - name: The node's model table is of this Pi version
+        run: |
+          docker run --rm -v "$PWD/sandbox/pi-models.mjs:/m.mjs:ro" --entrypoint sh ether-sandbox:proof -c \
+            'node /m.mjs "$(npm root -g)/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai"' \
+            | diff crates/ether/src/pi_models.json -
       - name: Build a project of each kind through the egress gateway
         env:
           # For the REST reads at the gateway, as the token of a GitHub App

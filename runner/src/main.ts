@@ -147,6 +147,8 @@ export async function run(s: Settings): Promise<number> {
   let stage: Stage | null = null;
   let pi: Pi | null = null;
   let points: Points = { base: null, start: null };
+  /** What the next turn says first: this sandbox's setup and restore notes. */
+  let news = "";
   /** The step files, if the node keeps them. */
   let files: StepFiles | null = null;
   /** Pieces of a step go up now. */
@@ -211,23 +213,31 @@ export async function run(s: Settings): Promise<number> {
     return conn.sendCkpt(JSON.stringify(withSession(body, fitting(before, session(), done))));
   };
 
-  /** Sets the project up in the sandbox: what the agent must know of it, or "". */
-  const setUp = async (work: string): Promise<string> => {
-    const notes: (string | null)[] = [githubNote(process.env)];
-    const text = (): string => notes.filter(Boolean).map((n) => `\n\n${n}`).join("");
-    if (!s.mise.length) return text();
+  /**
+   * Sets the project up in the sandbox: what the agent must know of it.
+   * `always` is the same for each message of a thread and goes into the
+   * system prompt. `now` is what this start found, and goes after the text of
+   * the next turn: a system prompt that changes makes the harness edit the
+   * start of the conversation, and newer Claude models then refuse their own
+   * earlier thinking.
+   */
+  const setUp = async (work: string): Promise<{ always: string; now: string | null }> => {
+    const hints = (...l: (string | null)[]): string => l.filter(Boolean).map((n) => `\n\n${n}`).join("");
+    const github = githubNote(process.env);
+    if (!s.mise.length) return { always: hints(github), now: null };
+    const always = hints(github, INSTALL_HINT);
+    let now: string | null;
     Object.assign(process.env, miseEnv(process.env, work));
     const onStep = (step: Step): void => void conn.sendDurable({ type: "setup", ...step });
     try {
       const setup = new Setup({ work, env: process.env, limitMs: s.setupMs, signal: stopSetup.signal, onStep });
-      notes.push(await installTools(setup, s.mise));
+      now = await installTools(setup, s.mise);
     } catch (e) {
       const why = (e as Error).message;
       onStep({ state: "failed", title: "Could not set up the project", detail: why });
-      notes.push(`The runner could not set up the project: ${why}`);
+      now = `The runner could not set up the project: ${why}`;
     }
-    notes.push(INSTALL_HINT);
-    return text();
+    return { always, now };
   };
 
   const onPi = (e: PiEvent): void =>
@@ -262,8 +272,9 @@ export async function run(s: Settings): Promise<number> {
           const diff = files ? await files.change(st.diff) : st.diff;
           points = await prepare(st.work, { ...st, diff }, forward.url);
           const note = await files?.restore(points);
-          if (note) st.restore = st.restore ? `${st.restore}\n\n${note}` : note;
-          st.instructions += await setUp(st.work);
+          const setup = await setUp(st.work);
+          st.instructions += setup.always;
+          news = [st.restore, note, setup.now].filter(Boolean).join("\n\n");
           pi = new Pi({
             argv: s.pi,
             agentDir,
@@ -285,7 +296,8 @@ export async function run(s: Settings): Promise<number> {
           if (!pi?.running) throw new Error("a turn before the stage, or after the harness stopped");
           turns.add(d.id);
           turn = d.id;
-          pi.prompt(d.id, d.text);
+          pi.prompt(d.id, news ? `${d.text}\n\n(From Ether, about this sandbox)\n${news}` : d.text);
+          news = "";
         });
         return;
       case "steer":
