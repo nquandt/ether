@@ -37,7 +37,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::app::App;
@@ -185,6 +185,8 @@ struct Entry {
     egress_seq: u64,
     /// The thinking blocks that the model's service refused ([`old_thinking`]).
     refused: Refused,
+    /// Closes with the token: a model call in flight ends then.
+    live: watch::Sender<()>,
 }
 
 /// The thinking blocks that a run no longer sends, by a hash of their
@@ -261,6 +263,7 @@ fn insert(
             egress: None,
             egress_seq: 0,
             refused: Default::default(),
+            live: watch::Sender::new(()),
         },
     );
 }
@@ -451,13 +454,15 @@ pub enum Caller {
     Egress,
 }
 
-/// Ends a run token at once. Its last audit records are still written.
+/// Ends a run token at once, and its model calls in flight. Its last audit
+/// records are still written.
 pub fn close(token: &str) {
     ROUTES.lock().expect("lock").remove(token);
     WRITERS.lock().expect("lock").remove(token);
 }
 
-/// Ends a run token and waits until its audit records are written.
+/// Ends a run token, and its model calls in flight, and waits until its
+/// audit records are written.
 pub async fn finish(token: &str) {
     ROUTES.lock().expect("lock").remove(token);
     let writer = WRITERS.lock().expect("lock").remove(token);
@@ -717,6 +722,7 @@ struct Admitted {
     seq: u64,
     audit: Option<(mpsc::UnboundedSender<Record>, String)>,
     refused: Refused,
+    live: watch::Receiver<()>,
 }
 
 /// Looks up a token for a caller at `peer` and counts the call. A wrong
@@ -780,6 +786,7 @@ fn admit(token: &str, caller: Caller) -> Result<Admitted, Response> {
         seq: e.calls,
         audit: e.audit.clone().zip(e.run.clone()),
         refused: e.refused.clone(),
+        live: e.live.subscribe(),
     })
 }
 
@@ -870,6 +877,25 @@ async fn call(
         Target::Tool(op) => return ether_tool(app, route, op, &body).await,
         Target::Model(p) => p,
     };
+    // Nobody waits for the answer once the run is over. The end of the run
+    // waits for this call (its audit record), so the call must not wait for
+    // the model.
+    let mut live = a.live.clone();
+    tokio::select! {
+        r = model(app, a, rest, headers, body) => r,
+        _ = live.changed() => (StatusCode::SERVICE_UNAVAILABLE, "the run ended").into_response(),
+    }
+}
+
+/// One call of a model endpoint: the service's answer, as it comes.
+async fn model(
+    app: &App,
+    a: &Admitted,
+    rest: &str,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let route = &a.route;
     if route.kind == BackendKind::Echo {
         return echo(&body);
     }
