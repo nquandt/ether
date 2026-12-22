@@ -210,12 +210,18 @@ async fn silent_host() -> (String, tokio::sync::oneshot::Receiver<()>) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_leaves_a_run_that_does_not_hand_over() {
     let tmp = TempDir::new().unwrap();
-    // The REST API of the fake GitHub: only the user of the token.
+    // The REST API of the fake GitHub: only the user of the token
+    // and the repository that the token reaches.
     let api = {
-        let router = Router::new().route(
-            "/user",
-            get(|| async { axum::Json(json!({"login": "ether-bot", "id": 1})) }),
-        );
+        let router = Router::new()
+            .route(
+                "/user",
+                get(|| async { axum::Json(json!({"login": "ether-bot", "id": 1})) }),
+            )
+            .route(
+                "/repos/team/app",
+                get(|| async { axum::Json(json!({"default_branch": "main"})) }),
+            );
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(l, router).await.unwrap() });

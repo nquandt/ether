@@ -1,6 +1,6 @@
 # Several repositories in a project
 
-Status (2026-12-21), for [#164](https://github.com/nquandt/ether/issues/164): step 1 of the [order](#order) is built and tested with a fake GitHub. Steps 2 and 3 are not built. Nothing of it is proven live yet.
+Status (2026-12-21), for [#164](https://github.com/nquandt/ether/issues/164): steps 1 and 2 of the [order](#order) are built and tested with a fake GitHub and a fake Azure DevOps. Step 3 is not built. Nothing of it is proven live yet.
 
 ## What the owner decided
 
@@ -70,12 +70,24 @@ The path without the runner (Docker or microsandbox over stdio) stays for one re
 - A shared connection says which owner (a GitHub organization or account, or an Azure DevOps organization) it covers. A deployment can have many of them.
 - The connection for a call is the one whose owner is the repository's owner. If none fits, the call stops and names the owner to connect.
 - One GitHub App can have several installations: one connection with a list of installations. Another App is another connection.
-- For Azure DevOps in another tenant, the connection names the tenant. Agent ID works only in the tenant of the deployment.
+- A new installation counts after an owner of the deployment selects **Refresh** on the connection. Ether does not add it by itself: that would give agents more access with no decision here.
+- A personal connection comes first for its person. If it does not cover the owner, an owner of the deployment gets the shared one. A member does not.
+- A token that does not list an owner (a public repository, or a token with few rights) is tried once on the repository itself.
+- An Azure DevOps repository is `project/repo` or `organization/project/repo`. When a second organization comes, the short names stay in the first one.
+
+Limits:
+
+- Two repositories with the same last name cannot be in one project, also with two owners: each has one folder.
+- If two connections cover one owner, the oldest one is used. Of two tokens, it is the oldest one that reaches the repository. An app on "selected repositories" counts as covering its whole owner.
+- Anybody can install a public GitHub App on their own organization, and Refresh takes each installation. A strange one gives Ether access to that organization only, and not the other way round, but its repositories are in the list. Look at the owners after a Refresh.
+- After an owner or an organization gets a new name on the host, select Refresh, and change the names in the projects.
+- A node of an older version uses only the first installation of a connection. Update all nodes before you connect the second one.
+- **Azure DevOps in another Entra tenant** works with a token (PAT) only: a PAT belongs to its organization, in any tenant. A Microsoft Entra connection works only in the tenant of the deployment. For another tenant these parts are missing: a tenant on the connection; an app registration that both tenants accept, with consent in the other one; a sign-in of each person in that tenant, because Ether redeems a person's token only at the deployment's tenant; and Agent ID objects made in that tenant, because an agent user works only in its own.
 
 ## Order
 
 1. (Built.) The list, access, clones, checkpoints, changes and PRs together. A state where Ether clones a repository but loses its changes must not be in main.
-2. Several connections.
+2. (Built.) Several connections.
 3. Later: clone when needed, or a file system that downloads a file when a program opens it. Measure the start first.
 
 ## Proof

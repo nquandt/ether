@@ -102,6 +102,18 @@ export function gitAuthOptions(host: GitHostName): { value: GitAuth; label: stri
       ];
 }
 
+/**
+ * The accounts and organizations that a Git connection covers. Nothing when
+ * the node does not say it: to a member, and before the first use of a
+ * connection from an older version.
+ */
+export function ownersText(g: { owners?: { name: string }[] | null }): string {
+  if (!g.owners) return '';
+  if (g.owners.length === 0) return 'Covers no organization yet';
+  const all = g.owners.map((o) => o.name);
+  return `Covers ${all.slice(0, 4).join(', ')}${all.length > 4 ? ` and ${all.length - 4} more` : ''}`;
+}
+
 /** How a Git connection signs in, in words. */
 export function gitAuthLabel(auth: GitAuth): string {
   return auth === 'app' ? 'GitHub App' : auth === 'entra' ? 'Microsoft Entra' : 'Token';

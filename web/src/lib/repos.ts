@@ -12,6 +12,40 @@ export function folderOf(name: string): string {
   return name.split('/').pop() ?? name;
 }
 
+type Listed = { full_name: string; default_branch: string; private: boolean };
+type Conn = { id: string; host: 'github' | 'azure_devops'; login: string };
+
+export function hostLabel(host: Conn['host']): string {
+  return host === 'github' ? 'GitHub' : 'Azure DevOps';
+}
+
+/** The same repository: names on a Git host have no upper and lower case. */
+export function sameRepo(a: { host: string; name: string }, b: { host: string; name: string }): boolean {
+  return a.host === b.host && a.name.toLowerCase() === b.name.toLowerCase();
+}
+
+/**
+ * The repositories of several connections in one list, in the order of the
+ * connections. One that two connections reach is there one time: the node
+ * chooses the connection by the owner.
+ */
+export function mergeRepos<R extends Listed>(lists: { conn: Conn; repos: R[] | undefined }[]): (R & { host: Conn['host'] })[] {
+  const seen = new Set<string>();
+  return lists.flatMap(({ conn, repos }) =>
+    (repos ?? []).flatMap((r) => {
+      const key = `${conn.host}:${r.full_name.toLowerCase()}`;
+      if (seen.has(key)) return [];
+      seen.add(key);
+      return [{ ...r, host: conn.host }];
+    }),
+  );
+}
+
+/** The account or organization in a repository name; for `project/repo` the project. */
+export function ownerOf(name: string): string {
+  return name.split('/')[0] ?? name;
+}
+
 /** What is wrong with a list, in words, or null. */
 export function listProblem(repos: { name: string }[]): string | null {
   const seen = new Map<string, string>();

@@ -5,7 +5,7 @@ import { useAct, useAgents, useBackends, useCompany, useDevices, useGit, useNode
 import { agoWords, capital, initials, useIsPhone } from '../lib/format';
 import { deviceRow } from '../lib/pairing';
 import { text } from '../lib/changed';
-import { backendRow, entraActsAs, gitAuthLabel, joined, microsoftLine, removeModelEffect, spaceNodeRows } from '../lib/settings';
+import { backendRow, entraActsAs, gitAuthLabel, joined, microsoftLine, ownersText, removeModelEffect, spaceNodeRows } from '../lib/settings';
 import {
   credentialLine,
   emptyForm,
@@ -565,6 +565,8 @@ function gitDetail(g: GitConn, me: string): { title: string; detail: string } {
   const parts = [g.host === 'github' ? 'GitHub' : 'Azure DevOps'];
   if (g.org) parts.push(g.org);
   parts.push(g.auth === 'entra' ? entraActsAs() : gitAuthLabel(g.auth));
+  const owners = ownersText(g);
+  if (owners) parts.push(owners);
   if (g.person) parts.push(g.person === me ? 'Personal · you' : 'Personal');
   return { title: g.login, detail: parts.join(' · ') };
 }
@@ -574,6 +576,7 @@ function GitRow({ g }: { g: GitConn }) {
   const { me } = useCtx();
   const confirm = useConfirm();
   const del = useAct(() => call(api.DELETE('/git/{id}', { params: { path: { id: g.id } } })));
+  const refresh = useAct(() => call(api.POST('/git/{id}/refresh', { params: { path: { id: g.id } } })));
   const row = gitDetail(g, me.person.id);
   const canRemove = g.person ? g.person === me.person.id : me.person.owner;
   return (
@@ -581,6 +584,18 @@ function GitRow({ g }: { g: GitConn }) {
       <div className="list-row" style={{ cursor: 'default' }}>
         <span className="t">{row.title}</span>
         <span className="d">{row.detail}</span>
+        {canRemove && g.host === 'github' && (
+          <button
+            type="button"
+            className="f-btn"
+            title="Read again which accounts and organizations it covers"
+            aria-label={`Refresh ${row.title} (${row.detail})`}
+            disabled={refresh.blocked}
+            onClick={() => refresh.mutate(undefined)}
+          >
+            Refresh
+          </button>
+        )}
         {canRemove && (
           <button
             type="button"
@@ -593,7 +608,7 @@ function GitRow({ g }: { g: GitConn }) {
           </button>
         )}
       </div>
-      <div style={{ padding: confirm.is('del') || del.error ? '0 16px 12px' : 0 }}>
+      <div style={{ padding: confirm.is('del') || del.error || refresh.error ? '0 16px 12px' : 0 }}>
         <Confirm
           open={confirm.is('del')}
           title={`Remove ${row.title}?`}
@@ -607,7 +622,7 @@ function GitRow({ g }: { g: GitConn }) {
           onConfirm={() => del.mutate(undefined, { onSettled: confirm.close })}
           onCancel={confirm.close}
         />
-        <ErrorLine error={del.error} />
+        <ErrorLine error={del.error ?? refresh.error} />
       </div>
     </div>
   );

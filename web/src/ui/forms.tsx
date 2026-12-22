@@ -335,11 +335,11 @@ export function GitForm({ onDone, personal: mine }: { onDone?: () => void; perso
             <Field label="App ID" hint="On the app's settings page in GitHub.">
               <input className="inp" value={appId} onChange={(e) => setAppId(e.target.value)} autoComplete="off" />
             </Field>
-            <Field label="Installation ID (optional)" hint="Else Ether finds it from the repository, or the only one.">
+            <Field label="Installation ID (optional)" hint="Leave it and the repository empty to use every installation.">
               <input className="inp" value={installation} onChange={(e) => setInstallation(e.target.value)} inputMode="numeric" />
             </Field>
           </div>
-          <Field label="Repository (optional)" hint="owner/name of a repository where the app is installed.">
+          <Field label="Repository (optional)" hint="owner/name: only the installation on this repository.">
             <input className="inp" value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="owner/repo" />
           </Field>
           <Field label="Private key" hint="The .pem file that GitHub made for the app. Paste its text.">

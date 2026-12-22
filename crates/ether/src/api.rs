@@ -628,6 +628,7 @@ async fn new_person(
             created: now_ms(),
             checklist_done: false,
             agents_assigned: true,
+            ado_short: Default::default(),
         };
         app.spaces.put(DEPLOYMENT, &d).await?;
     }
@@ -2535,8 +2536,9 @@ pub struct NewGitConn {
     pub app_id: Option<String>,
     /// For a GitHub App: the private key (PEM). Ether keeps it as a secret.
     pub private_key: Option<String>,
-    /// For a GitHub App: the installation. If not given, Ether finds the
-    /// installation on `repo`, or the app's only installation.
+    /// For a GitHub App: one installation. If not given, Ether uses the
+    /// installation on `repo`; with none of both, every installation that
+    /// the app has now.
     pub installation_id: Option<u64>,
     /// For a GitHub App: a repository (`owner/name`) where the app is
     /// installed, to find the installation.
@@ -2549,8 +2551,22 @@ async fn git_conns(State(app): S, Me(p): Me) -> R<Vec<GitConn>> {
     Ok(Json(
         all.into_iter()
             .filter(|g| visible_to(g.person.as_deref(), false, &p))
+            .map(|g| shown_git(g, &p))
             .collect(),
     ))
+}
+
+/// A connection as `p` sees it: the owners behind a shared GitHub connection
+/// are for the owners of the deployment, as its repositories are.
+fn shown_git(mut g: GitConn, p: &Person) -> GitConn {
+    if g.host == GitHost::AzureDevops {
+        g.owners = Some(crate::connections::org_owner(
+            g.org.as_deref().unwrap_or_default(),
+        ));
+    } else if g.person.is_none() && !p.owner {
+        g.owners = None;
+    }
+    g
 }
 
 /// Adds a Git host connection: a token, or a GitHub App (owner only). Ether
@@ -2589,6 +2605,20 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
             login
         }
     };
+    let owners = match b.host {
+        // A token that cannot list its repositories still works: Ether asks
+        // for each repository then.
+        GitHost::Github => crate::github::Github::new(&app.git_hosts, &token)
+            .repos()
+            .await
+            .ok()
+            .map(|r| crate::connections::token_owners(&login, &r)),
+        GitHost::AzureDevops => b.org.as_deref().map(crate::connections::org_owner),
+    };
+    let person = (b.personal || !p.owner).then(|| p.id.clone());
+    if let Some(org) = &b.org {
+        crate::connections::keep_short(&app, person.as_deref(), Some(org)).await?;
+    }
     let id = new_id("git");
     app.set_secret(&id, &token).await?;
     let conn = GitConn {
@@ -2597,14 +2627,11 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
         auth: GitAuth::Pat,
         login,
         org: b.org,
-        person: if b.personal || !p.owner {
-            Some(p.id.clone())
-        } else {
-            None
-        },
+        person,
         app_id: None,
         installation_id: None,
         account,
+        owners,
         created: now_ms(),
     };
     app.spaces.put(DEPLOYMENT, &conn).await?;
@@ -2652,14 +2679,16 @@ async fn add_ado_entra(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn, 
         .await
         .map_err(|e| {
             bad(format!(
-                "Azure DevOps refused your Microsoft account (are you in the organization?): {e}"
+                "Azure DevOps refused your Microsoft account (are you in the organization?): {e}. Microsoft Entra reaches only organizations in the Entra tenant of this deployment: connect an organization of another tenant with a token"
             ))
         })?;
+    crate::connections::keep_short(app, None, Some(&org)).await?;
     let conn = GitConn {
         id: new_id("git"),
         host: GitHost::AzureDevops,
         auth: GitAuth::Entra,
         login: ENTRA_LOGIN.into(),
+        owners: Some(crate::connections::org_owner(&org)),
         org: Some(org),
         person: None,
         app_id: None,
@@ -2692,24 +2721,24 @@ async fn add_github_app(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn,
         .app_slug()
         .await
         .map_err(|e| bad(format!("GitHub refused the app ID or key: {e}")))?;
-    let installation = match (b.installation_id, b.repo.as_deref().map(str::trim)) {
-        (Some(i), _) => i,
-        (None, Some(repo)) if !repo.is_empty() => gh
-            .repo_installation(repo)
-            .await
-            .map_err(|e| bad(format!("the app is not installed on {repo}: {e}")))?,
-        _ => {
-            let list = gh.app_installations().await.map_err(|e| bad(e.0))?;
-            match list.as_slice() {
-                [one] => *one,
-                [] => return Err(bad("install the app on an account or repository first")),
-                _ => {
-                    return Err(bad(
-                        "the app has more than one installation: enter the installation ID or a repository",
-                    ));
-                }
-            }
-        }
+    let owners = match (b.installation_id, b.repo.as_deref().map(str::trim)) {
+        (Some(i), _) => vec![gh.installation(i).await.map_err(|e| {
+            bad(format!(
+                "GitHub does not know the installation {i} of the app: {e}"
+            ))
+        })?],
+        (None, Some(repo)) if !repo.is_empty() => vec![GitOwner {
+            name: repo.split('/').next().unwrap_or_default().into(),
+            installation: Some(
+                gh.repo_installation(repo)
+                    .await
+                    .map_err(|e| bad(format!("the app is not installed on {repo}: {e}")))?,
+            ),
+        }],
+        _ => gh.app_installations().await.map_err(|e| bad(e.0))?,
+    };
+    let Some(installation) = owners.first().and_then(|o| o.installation) else {
+        return Err(bad("install the app on an account or repository first"));
     };
     let id = new_id("git");
     let auth = crate::github_app::AppAuth {
@@ -2738,28 +2767,62 @@ async fn add_github_app(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn,
         app_id: Some(app_id),
         installation_id: Some(installation),
         account: None,
+        owners: Some(owners),
         created: now_ms(),
     };
     app.spaces.put(DEPLOYMENT, &conn).await?;
     Ok(conn)
 }
 
+/// A personal connection belongs to its person, a shared one to the owners.
+fn may_change_git(c: &GitConn, p: &Person, what: &str) -> Result<(), Fail> {
+    match c.person.as_deref() {
+        Some(x) if x == p.id => Ok(()),
+        Some(_) => Err(forbidden(format!(
+            "a personal token belongs to its person: only they can {what} it"
+        ))),
+        None if p.owner => Ok(()),
+        None => Err(forbidden(format!(
+            "only an owner can {what} a shared Git connection"
+        ))),
+    }
+}
+
+/// Reads again which accounts and organizations a connection covers. For a
+/// GitHub App: each installation that the app has now, so also the ones that
+/// came after the connection was made.
+#[utoipa::path(post, path = "/git/{id}/refresh", tag = "git", params(("id" = String, Path)),
+    responses((status = 200, body = GitConn), (status = 400, body = ApiError)))]
+async fn refresh_git(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<GitConn> {
+    let conn = app
+        .spaces
+        .get::<GitConn>(DEPLOYMENT, &id)
+        .await?
+        .filter(|c| visible_to(c.person.as_deref(), false, &p))
+        .ok_or_else(|| not_found("connection"))?;
+    may_change_git(&conn, &p, "refresh")?;
+    let owners = crate::connections::read_owners(&app, &conn, true)
+        .await
+        .map_err(|e| bad(format!("the Git host did not say what it covers: {e}")))?;
+    if owners.is_empty() {
+        return Err(bad("the GitHub App is on no account now: install it first"));
+    }
+    let conn = crate::connections::keep_owners(&app, &conn, owners).await?;
+    Ok(Json(shown_git(conn, &p)))
+}
+
 #[utoipa::path(delete, path = "/git/{id}", tag = "git", params(("id" = String, Path)), responses((status = 204)))]
 async fn delete_git(State(app): S, Me(p): Me, Path(id): Path<String>) -> Result<StatusCode, Fail> {
     let conn = app.spaces.get::<GitConn>(DEPLOYMENT, &id).await?;
-    match conn.as_ref().and_then(|c| c.person.as_deref()) {
-        Some(x) if x == p.id => {}
-        Some(_) => {
-            return Err(forbidden(
-                "a personal token belongs to its person: only they can remove it",
-            ));
+    if let Some(c) = &conn {
+        may_change_git(c, &p, "remove")?;
+        if c.host == GitHost::AzureDevops {
+            crate::connections::keep_short(&app, c.person.as_deref(), None).await?;
         }
-        None if !p.owner => {
-            return Err(forbidden(
-                "only an owner can remove a shared Git connection",
-            ));
-        }
-        None => {}
+    } else if !p.owner {
+        return Err(forbidden(
+            "only an owner can remove a shared Git connection",
+        ));
     }
     for kind in ["gitconn", "secret"] {
         app.spaces
@@ -2800,23 +2863,7 @@ async fn git_repos(State(app): S, Me(me): Me, Path(id): Path<String>) -> R<Vec<R
     let acts_as = ActsAs::Owner {
         person: me.id.clone(),
     };
-    let token = crate::runner::conn_token(&app, &conn, &acts_as, None).await?;
-    let repos = match conn.host {
-        GitHost::Github if conn.auth == GitAuth::App => {
-            crate::github::Github::new(&app.git_hosts, &token)
-                .installation_repos()
-                .await
-                .map_err(|e| bad(e.to_string()))?
-        }
-        GitHost::Github => crate::github::Github::new(&app.git_hosts, &token)
-            .repos()
-            .await
-            .map_err(|e| bad(e.to_string()))?,
-        GitHost::AzureDevops => crate::ado::Ado::for_conn(&app.git_hosts, &conn, &token)
-            .repos()
-            .await
-            .map_err(|e| bad(e.to_string()))?,
-    };
+    let repos = crate::connections::repos(&app, &conn, &acts_as).await?;
     Ok(Json(repos))
 }
 
@@ -2923,7 +2970,8 @@ pub struct NewProject {
 #[derive(Deserialize, ToSchema)]
 pub struct NewRepo {
     pub host: GitHost,
-    /// `owner/name` on GitHub, `project/repo` on Azure DevOps.
+    /// `owner/name` on GitHub; `project/repo` or `organization/project/repo`
+    /// on Azure DevOps.
     pub name: String,
     /// `main` if it is left out.
     pub default_branch: Option<String>,
@@ -3414,11 +3462,12 @@ async fn patch_agent(
 /// What an agent's Agent ID reaches on Azure DevOps.
 #[derive(Serialize, ToSchema)]
 pub struct AgentIdCheck {
-    /// The organization that was asked.
+    /// The organization that was asked; with several, all of them, with
+    /// commas between.
     pub org: String,
     /// The name that Azure DevOps gives the agent user.
     pub acts_as: String,
-    /// The repositories that the agent user can read there.
+    /// The repositories that the agent user can read there, together.
     pub repos: usize,
 }
 
@@ -3431,31 +3480,41 @@ async fn check_agent(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Agen
     if !p.owner {
         return Err(forbidden("only an owner can check an agent"));
     }
-    let org = app
+    let mut orgs: Vec<String> = app
         .spaces
         .list::<GitConn>(DEPLOYMENT, None)
         .await?
         .into_iter()
         .filter(|c| c.host == GitHost::AzureDevops && c.auth == GitAuth::Entra)
-        .find_map(|c| c.org)
-        .or_else(|| app.git_hosts.ado_org())
-        .ok_or_else(|| {
-            bad("connect Azure DevOps first (Settings, Git), or set ETHER_ADO_ORG in Ether's settings on the server")
-        })?;
-    let acts_as = ActsAs::Agent { agent: id };
-    let token = crate::identity::entra_token(&app, &acts_as, &crate::ado::ado_scope())
+        .filter_map(|c| c.org)
+        .collect();
+    if orgs.is_empty() {
+        orgs.extend(app.git_hosts.ado_org());
+    }
+    let mut seen = HashSet::new();
+    orgs.retain(|o| seen.insert(crate::ado::org_name(o).to_lowercase()));
+    if orgs.is_empty() {
+        return Err(bad(
+            "connect Azure DevOps first (Settings, Git), or set ETHER_ADO_ORG in Ether's settings on the server",
+        ));
+    }
+    let agent = ActsAs::Agent { agent: id };
+    let token = crate::identity::entra_token(&app, &agent, &crate::ado::ado_scope())
         .await
         .map_err(|e| bad(Fail::from(e).2))?;
-    let ado = crate::ado::Ado::bearer(&app.git_hosts, &org, &token);
-    let said = |e: crate::github::GhError| {
-        bad(format!(
-            "Entra gave the agent user a token, but Azure DevOps ({org}) refused it: {e}. Give the agent user access there (deploy/azure/ado-grant.sh)"
-        ))
-    };
-    let acts_as = ado.login().await.map_err(said)?;
-    let repos = ado.repos().await.map_err(said)?.len();
+    let (mut acts_as, mut repos) = (String::new(), 0);
+    for org in &orgs {
+        let ado = crate::ado::Ado::bearer(&app.git_hosts, org, &token);
+        let said = |e: crate::github::GhError| {
+            bad(format!(
+                "Entra gave the agent user a token, but Azure DevOps ({org}) refused it: {e}. Give the agent user access there (deploy/azure/ado-grant.sh)"
+            ))
+        };
+        acts_as = ado.login().await.map_err(said)?;
+        repos += ado.repos().await.map_err(said)?.len();
+    }
     Ok(Json(AgentIdCheck {
-        org,
+        org: orgs.join(", "),
         acts_as,
         repos,
     }))
@@ -5146,6 +5205,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(git_conns, add_git))
         .routes(routes!(delete_git))
         .routes(routes!(git_repos))
+        .routes(routes!(refresh_git))
         .routes(routes!(projects, add_project))
         .routes(routes!(patch_project))
         .routes(routes!(archive_project))

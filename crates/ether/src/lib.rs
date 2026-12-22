@@ -10,6 +10,7 @@ pub mod authors;
 pub mod checkpoint_key;
 pub mod client;
 pub mod config;
+pub mod connections;
 pub mod container;
 pub mod copilot;
 pub mod dispatch;

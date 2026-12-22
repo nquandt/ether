@@ -863,6 +863,45 @@
         }
       }
     },
+    "/git/{id}/refresh": {
+      "post": {
+        "tags": [
+          "git"
+        ],
+        "summary": "Reads again which accounts and organizations a connection covers. For a\nGitHub App: each installation that the app has now, so also the ones that\ncame after the connection was made.",
+        "operationId": "refresh_git",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitConn"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/git/{id}/repos": {
       "get": {
         "tags": [
@@ -3278,11 +3317,11 @@
           },
           "org": {
             "type": "string",
-            "description": "The organization that was asked."
+            "description": "The organization that was asked; with several, all of them, with\ncommas between."
           },
           "repos": {
             "type": "integer",
-            "description": "The repositories that the agent user can read there.",
+            "description": "The repositories that the agent user can read there, together.",
             "minimum": 0
           }
         }
@@ -3909,6 +3948,16 @@
           "created"
         ],
         "properties": {
+          "ado_short": {
+            "type": "object",
+            "description": "The Azure DevOps organization of a repository name with no\norganization (`project/repo`), kept from the time when a second one\ncame: by person ID, and \"\" for the shared connections.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "agents_assigned": {
             "type": "boolean",
             "description": "The one-time upgrade to access checks ran: each project with an agent\nis in that agent's `projects` list. New deployments start with it."
@@ -4433,7 +4482,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "For a GitHub App connection: the installation that runs use.",
+            "description": "For a GitHub App connection: its first installation. The one of a\nrepository's owner is in `owners`.",
             "minimum": 0
           },
           "login": {
@@ -4446,6 +4495,16 @@
               "null"
             ],
             "description": "For Azure DevOps: the organization URL."
+          },
+          "owners": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/GitOwner"
+            },
+            "description": "The accounts and organizations whose repositories the connection\nreaches. None: Ether did not read them yet (a connection of an older\nversion); it reads them at the first use, or at\n`POST /git/{id}/refresh`."
           },
           "person": {
             "type": [
@@ -4484,6 +4543,27 @@
             "format": "int64",
             "description": "The largest push request body, in bytes. Default 512 MiB.",
             "minimum": 0
+          }
+        }
+      },
+      "GitOwner": {
+        "type": "object",
+        "description": "An owner of repositories on a Git host: an account or an organization.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "installation": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "For a GitHub App connection: the app's installation on this owner.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
           }
         }
       },
@@ -5271,7 +5351,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "For a GitHub App: the installation. If not given, Ether finds the\ninstallation on `repo`, or the app's only installation.",
+            "description": "For a GitHub App: one installation. If not given, Ether uses the\ninstallation on `repo`; with none of both, every installation that\nthe app has now.",
             "minimum": 0
           },
           "org": {
@@ -5440,7 +5520,7 @@
           },
           "name": {
             "type": "string",
-            "description": "`owner/name` on GitHub, `project/repo` on Azure DevOps."
+            "description": "`owner/name` on GitHub; `project/repo` or `organization/project/repo`\non Azure DevOps."
           }
         }
       },
@@ -6578,7 +6658,7 @@
           },
           "name": {
             "type": "string",
-            "description": "`owner/name` on GitHub, `project/repo` on Azure DevOps."
+            "description": "`owner/name` on GitHub; `project/repo` or `organization/project/repo`\non Azure DevOps."
           }
         }
       },
@@ -6925,7 +7005,7 @@
           },
           "name": {
             "type": "string",
-            "description": "`owner/name` on GitHub, `project/repo` on Azure DevOps."
+            "description": "`owner/name` on GitHub; `project/repo` or `organization/project/repo`\non Azure DevOps."
           },
           "pr": {
             "oneOf": [
@@ -7568,7 +7648,7 @@
           },
           "name": {
             "type": "string",
-            "description": "`owner/name` on GitHub, `project/repo` on Azure DevOps."
+            "description": "`owner/name` on GitHub; `project/repo` or `organization/project/repo`\non Azure DevOps."
           }
         }
       },

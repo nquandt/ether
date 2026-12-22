@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allRepos, listProblem, listText, parseDiff, prsText, reposText, runBranch, runChanges, runPrs } from './repos';
+import { allRepos, listProblem, listText, mergeRepos, parseDiff, prsText, reposText, runBranch, runChanges, runPrs, sameRepo } from './repos';
 
 const named = (...names: string[]) => names.map((name) => ({ name }));
 const pr = (number: number) => ({ number, checks: 'none' });
@@ -13,6 +13,29 @@ describe('listProblem', () => {
     const many = (n: number) => named(...Array.from({ length: n }, (_, i) => `acme/r${i}`));
     expect(listProblem(many(20))).toBeNull();
     expect(listProblem(many(21))).toBe('21 repositories: the most is 20.');
+  });
+});
+
+describe('the repositories of several connections', () => {
+  const repo = (full_name: string) => ({ full_name, default_branch: 'main', private: true });
+  const conn = (id: string, host: 'github' | 'azure_devops' = 'github') => ({ id, host, login: id });
+  it('come in one list, each one time and with its host', () => {
+    const list = mergeRepos([
+      { conn: conn('app'), repos: [repo('acme/app'), repo('globex/app')] },
+      { conn: conn('mine'), repos: [repo('Acme/App'), repo('me/notes')] },
+      { conn: conn('waits'), repos: undefined },
+      { conn: conn('ado', 'azure_devops'), repos: [repo('acme/app')] },
+    ]);
+    expect(list.map((r) => `${r.host} ${r.full_name}`)).toEqual([
+      'github acme/app',
+      'github globex/app',
+      'github me/notes',
+      'azure_devops acme/app',
+    ]);
+  });
+  it('are the same with no regard to case, on one host', () => {
+    expect(sameRepo({ host: 'github', name: 'a/B' }, { host: 'github', name: 'A/b' })).toBe(true);
+    expect(sameRepo({ host: 'github', name: 'a/b' }, { host: 'azure_devops', name: 'a/b' })).toBe(false);
   });
 });
 

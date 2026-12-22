@@ -1,27 +1,24 @@
 import { useState } from 'react';
 import { useGit, useRepos } from '../api/hooks';
 import { ownGit } from '../lib/picker';
-import { listProblem, type FormRepo } from '../lib/repos';
+import { hostLabel, listProblem, sameRepo, type FormRepo } from '../lib/repos';
 import { useCtx } from '../shell/me';
 import { ErrorLine, Field } from './bits';
 import { Close } from './icons';
-import { Picker } from './Picker';
 
 /**
  * The repositories of a project: the chosen ones with their base branch, and
- * the repositories of a Git connection to choose from.
+ * the repositories of all Git connections to choose from. The owner in the
+ * name says which connection a run uses.
  */
 export function RepoList({ value, onChange }: { value: FormRepo[]; onChange: (v: FormRepo[]) => void }) {
   const { me } = useCtx();
   const git = useGit();
   const conns = ownGit(git.data ?? [], me.person);
-  const [conn, setConn] = useState('');
-  const current = conns.find((c) => c.id === conn) ?? conns[0];
-  const repos = useRepos(current?.id);
+  const repos = useRepos(conns);
   const [filter, setFilter] = useState('');
-  const host = current?.host ?? 'github';
-  const is = (a: FormRepo, h: string, name: string) => a.host === h && a.name.toLowerCase() === name.toLowerCase();
-  const list = (repos.data ?? []).filter((r) => r.full_name.toLowerCase().includes(filter.toLowerCase()));
+  const both = new Set(conns.map((c) => c.host)).size > 1;
+  const list = repos.list.filter((r) => r.full_name.toLowerCase().includes(filter.toLowerCase()));
   const problem = listProblem(value);
 
   return (
@@ -53,42 +50,34 @@ export function RepoList({ value, onChange }: { value: FormRepo[]; onChange: (v:
           {problem}
         </p>
       )}
-      {conns.length > 1 && (
-        <Field label="Connection">
-          <Picker
-            label="Connection"
-            value={current?.id ?? ''}
-            onChange={setConn}
-            options={conns.map((c) => ({
-              value: c.id,
-              label: c.login,
-              hint: c.host === 'github' ? 'GitHub' : 'Azure DevOps',
-            }))}
-          />
-        </Field>
-      )}
-      {git.data && !current && <p className="muted">Connect your Git account to add a repository: Settings, Git.</p>}
-      {current && (
+      {git.data && conns.length === 0 && <p className="muted">Connect your Git account to add a repository: Settings, Git.</p>}
+      {conns.length > 0 && (
         <>
           <Field label={value.length === 0 ? 'Repositories' : 'Add a repository'}>
             <input className="inp" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter the repos" />
           </Field>
           <div className="note-box" style={{ maxHeight: 220, overflowY: 'auto', padding: 4 }}>
-            {repos.isPending && <p style={{ padding: 8 }}>Loading the repos…</p>}
-            <ErrorLine error={repos.error} />
+            {repos.pending && <p style={{ padding: 8 }}>Loading the repos…</p>}
+            {repos.errors.map(({ conn, error }) => (
+              <div key={conn.id} style={{ padding: 8 }}>
+                <p>{conn.login}:</p>
+                <ErrorLine error={error} />
+              </div>
+            ))}
             {list.slice(0, 200).map((r) => {
-              const on = value.some((x) => is(x, host, r.full_name));
+              const is = (x: FormRepo) => sameRepo(x, { host: r.host, name: r.full_name });
+              const on = value.some(is);
               return (
                 <button
                   type="button"
-                  key={r.full_name}
+                  key={`${r.host}:${r.full_name}`}
                   className={'file-row' + (on ? ' on' : '')}
                   aria-pressed={on}
                   onClick={() =>
                     onChange(
                       on
-                        ? value.filter((x) => !is(x, host, r.full_name))
-                        : [...value, { host, name: r.full_name, default_branch: r.default_branch || 'main' }],
+                        ? value.filter((x) => !is(x))
+                        : [...value, { host: r.host, name: r.full_name, default_branch: r.default_branch || 'main' }],
                     )
                   }
                 >
@@ -96,12 +85,13 @@ export function RepoList({ value, onChange }: { value: FormRepo[]; onChange: (v:
                     {r.full_name}
                   </span>
                   <span className="faint" style={{ fontSize: 12 }}>
+                    {both && `${hostLabel(r.host)} · `}
                     {r.private ? 'private' : 'public'} · {r.default_branch}
                   </span>
                 </button>
               );
             })}
-            {repos.data && list.length === 0 && <p style={{ padding: 8 }}>No repo matches.</p>}
+            {!repos.pending && list.length === 0 && repos.errors.length === 0 && <p style={{ padding: 8 }}>No repo matches.</p>}
           </div>
         </>
       )}

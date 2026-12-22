@@ -300,8 +300,9 @@ pub trait CredentialSource: Send + Sync {
     }
 
     /// The `Authorization` value for reads of private Azure Artifacts feeds
-    /// by the sandbox named `sandbox`; an error says what its identity lacks.
-    async fn ado_packages(&self, _sandbox: &str) -> Result<String, String> {
+    /// of the organization `org` by the sandbox named `sandbox`; an error says
+    /// what its identity lacks.
+    async fn ado_packages(&self, _sandbox: &str, _org: &str) -> Result<String, String> {
         Err("this node has no Azure DevOps identity for a sandbox".into())
     }
 }
@@ -356,8 +357,8 @@ impl CredentialSource for GitConnections {
             })
     }
 
-    async fn ado_packages(&self, sandbox: &str) -> Result<String, String> {
-        crate::identity::ado_authorization(&self.app, sandbox)
+    async fn ado_packages(&self, sandbox: &str, org: &str) -> Result<String, String> {
+        crate::identity::ado_authorization(&self.app, sandbox, org)
             .await
             .map_err(|e| e.to_string())
     }
@@ -820,7 +821,10 @@ impl NodeEgress {
                 return refuse(host, status, &why);
             }
         };
-        let authorization = match self.source.ado_packages(sandbox).await {
+        let org = crate::ado_feeds::feed_path(host, req.uri().path())
+            .map(|p| p.org)
+            .unwrap_or_default();
+        let authorization = match self.source.ado_packages(sandbox, &org).await {
             Ok(a) => a,
             Err(e) => {
                 return refuse(
