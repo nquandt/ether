@@ -71,6 +71,8 @@ pub struct Spec {
     pub token: String,
     pub api: String,
     pub model: String,
+    /// The model in Pi's `models.json` (see [`crate::pi_models::entry`]).
+    pub model_entry: Value,
     /// The system prompt addition (the persona and the rules of the run).
     pub instructions: String,
     /// Load the recall tools: the Assistant in the person's own space.
@@ -93,23 +95,6 @@ pub struct Pi {
     errors: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
 }
 
-fn cost_of(model: &str) -> (f64, f64) {
-    let m = model.to_lowercase();
-    if m.contains("opus") {
-        (15.0, 75.0)
-    } else if m.contains("sonnet") {
-        (3.0, 15.0)
-    } else if m.contains("haiku") {
-        (1.0, 5.0)
-    } else if m.contains("echo") {
-        (0.0, 0.0)
-    } else if m.contains("mini") || m.contains("flash") {
-        (0.25, 2.0)
-    } else {
-        (2.5, 10.0)
-    }
-}
-
 /// The gateway base as a sandbox of `kind` sees it, for the gateway listener
 /// at `port` (see `gateway_http` in the node config). Each name points at the
 /// host: Docker maps `host.docker.internal` to `host-gateway` (the bridge
@@ -126,14 +111,12 @@ pub fn gateway_base(kind: SandboxKind, port: u16) -> String {
 /// Pi's `models.json` for a run: one provider, the node's gateway with the
 /// run token. The recall tools (`sandbox/recall.ts`) read the same base.
 pub fn models_json(spec: &Spec) -> Value {
-    let (ci, co) = cost_of(&spec.model);
     json!({"providers": {"ether": {
         "name": "Ether gateway",
         "baseUrl": format!("{}/gw/{}", spec.gateway, spec.token),
         "api": spec.api,
         "apiKey": spec.token,
-        "models": [{"id": spec.model, "name": spec.model, "contextWindow": 200000, "maxTokens": 16384,
-            "cost": {"input": ci, "output": co, "cacheRead": ci / 10.0, "cacheWrite": ci * 1.25}}]
+        "models": [spec.model_entry]
     }}})
 }
 
@@ -904,6 +887,7 @@ mod tests {
                 token: "tok1".into(),
                 api: "openai-completions".into(),
                 model: "echo".into(),
+                model_entry: json!({"id": "echo"}),
                 instructions: String::new(),
                 recall: true,
                 session: None,

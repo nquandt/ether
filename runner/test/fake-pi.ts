@@ -119,7 +119,7 @@ function leaveState(): void {
   gitOut("add", "staged.txt");
 }
 
-function foundState(): void {
+function foundState(text: string): void {
   const read = (p: string): string | null => (existsSync(p) ? readFileSync(p, "utf8") : null);
   const found = {
     ignored: read("local/data.txt"),
@@ -128,7 +128,8 @@ function foundState(): void {
     log: gitOut("log", "--format=%s").split("\n"),
     branch: gitOut("symbolic-ref", "--short", "HEAD"),
     status: gitOut("status", "--porcelain").split("\n"),
-    told: readFileSync(join(agentDir, "ETHER.md"), "utf8"),
+    told: text.startsWith("(From Ether, ") ? text : "",
+    system: readFileSync(join(agentDir, "ETHER.md"), "utf8"),
   };
   writeFileSync("resumed.json", JSON.stringify(found, null, 2));
 }
@@ -136,7 +137,7 @@ function foundState(): void {
 const resumed = readFileSync(sessionFile, "utf8").includes(KEEP);
 
 async function turn(id: string, text: string): Promise<void> {
-  if (resumed) foundState();
+  if (resumed) foundState(text);
   // For the test of a lost runner: the runner (this process's parent) dies.
   if (text.includes("lose the runner")) {
     process.kill(process.ppid, "SIGKILL");

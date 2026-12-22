@@ -390,6 +390,7 @@
         "work": { "description": "The work folder in the sandbox.", "type": "string" },
         "instructions": { "type": "string" },
         "model": { "type": "string" },
+        "model_entry": { "description": "The model as Pi's models.json has it: thinking, limits, prices and request settings. A runner that gets none uses a small default.", "type": "object" },
         "api": { "description": "The harness's API shape for the gateway (Pi's `api`, for example openai-completions).", "type": "string" },
         "tools": { "type": "array", "items": { "$ref": "#/$defs/tool" } },
         "session": {

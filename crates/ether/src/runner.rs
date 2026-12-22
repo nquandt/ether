@@ -2067,6 +2067,8 @@ impl Job {
             gateway::route_for(&backend, &self.run.acts_as, &self.run.model, secret)?;
         route.recall = recall_person;
         let recall = route.recall.is_some();
+        let model_entry =
+            crate::pi_models::entry(route.kind, route.provider.as_deref(), api, &self.run.model);
         let quick = self.quick_rules().await;
         // The calls of the run so far (a resumed run keeps its count): the
         // seq of its last audit record.
@@ -2229,6 +2231,7 @@ impl Job {
                         work: work.into(),
                         instructions,
                         model: self.run.model.clone(),
+                        model_entry: Some(model_entry),
                         api: api.into(),
                         tools: {
                             let mut t = vec![crate::remote::ask_person_tool()];
@@ -2263,6 +2266,7 @@ impl Job {
                     token: self.token.clone(),
                     api: api.into(),
                     model: self.run.model.clone(),
+                    model_entry,
                     instructions,
                     recall,
                     session,
