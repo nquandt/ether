@@ -4,7 +4,7 @@
 #   changes.sh [<base commit>]
 #
 # Prints `rust=true|false`, `web=true|false` and `os=[...]`, the runners of the
-# Rust job. With no base (a push to main) it is everything, on every OS.
+# Rust job. With no base (a release or a run by hand) it is everything, on every OS.
 #
 # - The Rust jobs are not needed when the change has only the web app, docs,
 #   deploy files, scripts that no crate reads, or new version numbers in

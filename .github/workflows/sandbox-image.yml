@@ -6,19 +6,16 @@ name: sandbox image
 # pinned by digest): the job summary gives the digest. Never built by a
 # cloud build task.
 #
+# A release tag builds and pushes it. For a test deployment before a release,
+# run it by hand (Actions, "sandbox image", Run workflow). A pull request only
+# proves the image. A merge to main starts nothing.
+#
 # - pi-<version>: the newest image of that Pi version (moves).
 # - pi-<version>-<commit sha>: this commit's image (does not move).
 # - <version>: the image of the Ether release tag v<version>, built from
 #   the tag (with that release's ether-runner), next to the two above.
 on:
   push:
-    branches: [main]
-    paths:
-      - "sandbox/**"
-      - "!sandbox/isolation-check.sh"
-      - "runner/**"
-      - "!runner/test/**"
-      - ".github/workflows/sandbox-image.yml"
     tags: ["v*"]
   pull_request:
     paths:
@@ -54,7 +51,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: ci
+          save-if: false
       - run: docker build -t ether-sandbox:proof -f sandbox/Dockerfile .
       - name: The image size, next to the published image
         run: |

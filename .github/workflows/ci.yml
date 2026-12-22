@@ -1,9 +1,12 @@
 name: ci
 
+# On a pull request: the jobs that the change needs. For a release tag
+# (release.yml calls this workflow) and for a run by hand: every job, on every
+# OS. A merge to main starts nothing here.
 on:
   pull_request:
-  push:
-    branches: [main]
+  workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,8 +20,7 @@ jobs:
   # What a pull request needs (.github/scripts/changes.sh). The Rust jobs do
   # not run for a change of only the web app, docs, deploy files or the
   # version. Windows and macOS run only for a change near OS-specific code or
-  # of the dependencies. Main always runs everything, on every OS, so a
-  # release waits for a green main.
+  # of the dependencies.
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -51,8 +53,9 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          # Pull requests read main's cache: the limit is 10 GB in all.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Written by cache.yml on main only: the limit is 10 GB in all.
+          shared-key: ci
+          save-if: false
       # The tests make their temp folders on the disk of the work folder
       # (D: on a Windows runner), not on the system disk C:, which is the
       # slow one there: file steps of the tests stalled for seconds on C:.
@@ -121,8 +124,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          # Pull requests read main's cache: the limit is 10 GB in all.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Written by cache.yml on main only: the limit is 10 GB in all.
+          shared-key: ci
+          save-if: false
       - run: "cargo test --locked -p ether --test it runner:: -- --nocapture"
         env:
           ETHER_TEST_RUNNER: "1"

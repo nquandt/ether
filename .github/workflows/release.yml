@@ -3,7 +3,8 @@ name: release
 # A tag `v<version>` builds the release: the `ether` binary for each target
 # with the web app, one archive per target, and the signed manifest
 # `ether-release.json` (+ `.sig`). All are assets of the GitHub release of
-# the tag. A tag with a pre-release part (v0.2.0-rc.1) is a preview release
+# the tag. Every test runs first, on every OS (ci.yml): if one fails, there
+# is no release. A tag with a pre-release part (v0.2.0-rc.1) is a preview release
 # and is marked as a pre-release. See docs/updates.md.
 
 on:
@@ -36,6 +37,10 @@ jobs:
             *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
             *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
           esac
+
+  test:
+    needs: version
+    uses: ./.github/workflows/ci.yml
 
   web:
     needs: version
@@ -116,7 +121,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [version, build]
+    needs: [version, build, test]
     runs-on: ubuntu-latest
     permissions:
       contents: write
