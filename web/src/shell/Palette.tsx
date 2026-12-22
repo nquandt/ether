@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { api, call } from '../api/client';
-import { keys, useAct, useProjects, useThreads, useWork } from '../api/hooks';
+import { keys, useAct, useCompany, useProjects, useThreads, useWork } from '../api/hooks';
 import { letter, useIsPhone, useTheme } from '../lib/format';
 import {
   actionEntries,
@@ -20,7 +20,7 @@ import {
   type Entry,
   type PaletteState,
 } from '../lib/palette';
-import { isMac, sheet } from '../lib/shortcuts';
+import { hiddenCommands, isMac, sheet } from '../lib/shortcuts';
 import { afterNewProject } from '../lib/project';
 import { hasWords, splitArchived } from '../lib/search';
 import { setThemeChoice, useThemeChoice, type ThemeChoice } from '../lib/theme';
@@ -202,6 +202,7 @@ function Palette({ close }: { close: () => void }) {
     }
   });
 
+  const company = useCompany();
   const own = spaceName(me.person.name);
   const split = splitArchived(projects.data);
   const names = new Map((projects.data ?? []).map((p) => [p.id, p.name]));
@@ -210,7 +211,7 @@ function Palette({ close }: { close: () => void }) {
     { key: 'space', tab: 'projects', title: own, target: { kind: 'space' } },
     ...[...split.active, ...split.archived].map(projectEntry),
     ...(work.data ?? []).map((i) => itemEntry(i, names.get(i.project))),
-    ...actionEntries({ offline, theme, mac: isMac(navigator.platform), recent }),
+    ...actionEntries({ offline, theme, mac: isMac(navigator.platform), recent, hidden: hiddenCommands(company, me.person.owner) }),
   ];
   const hits = query && found.data ? found.data.hits.map(hitEntry).filter((e): e is Entry => e != null) : [];
   const gs = groups(mergeEntries(local, hits), text, st.tab, { ask: !offline });
@@ -431,7 +432,8 @@ function EntryIcon({ e }: { e: Entry }) {
 function ShortcutsSheet({ close }: { close: () => void }) {
   const phone = useIsPhone();
   const id = useId();
-  const groups = sheet(isMac(navigator.platform));
+  const { me } = useCtx();
+  const groups = sheet(isMac(navigator.platform), hiddenCommands(useCompany(), me.person.owner));
   return (
     <Modal label="Keyboard shortcuts" onClose={close}>
       <div className={phone ? 'm-sheet' : 'dlg keys-dlg'} role="document" aria-labelledby={id}>

@@ -2,6 +2,7 @@
 //! local socket that the CLI uses to talk to a running node.
 
 pub mod ado;
+pub mod ado_feeds;
 pub mod agent_id;
 pub mod api;
 pub mod app;
@@ -50,6 +51,7 @@ pub mod step_files;
 pub mod storage;
 pub mod store_key;
 pub mod supervised;
+pub mod system;
 pub mod triggers;
 pub mod types;
 pub mod update;

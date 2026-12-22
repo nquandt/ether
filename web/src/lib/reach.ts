@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { MutationCache, QueryCache } from '@tanstack/react-query';
 import { ApiError, isOffline } from '../api/client';
 import { AccessError } from '../pwa/access';
+import { isCompany } from './company';
 
 /**
  * Whether the app reaches a node.
@@ -78,6 +79,7 @@ export function banner(
   copyAt: number | undefined,
   now: number,
   updating: string | null = null,
+  company = false,
 ): { lead: string; text: string } | null {
   if (updating && r !== 'no-connection' && r !== 'reauth') {
     return { lead: `Updating to ${updating},`, text: 'back in a few seconds. Changes wait until then.' };
@@ -86,7 +88,7 @@ export function banner(
   if (r === 'live' || r === 'reauth') return null;
   const copy = copyAt ? `you see the copy from ${copyLabel(copyAt, now)}` : 'you see the copy this browser kept';
   return r === 'no-node'
-    ? { lead: 'Ether is paused.', text: `No node is on: ${copy}. Changes are off; new messages wait here.` }
+    ? { lead: 'Ether is paused.', text: `${company ? 'It does not answer now' : 'No node is on'}: ${copy}. Changes are off; new messages wait here.` }
     : { lead: 'No connection.', text: `This device is offline: ${copy}. Changes are off; new messages wait here.` };
 }
 
@@ -243,7 +245,9 @@ export class WritesOffError extends Error {
     super(
       r === 'reauth'
         ? 'Your sign-in expired, so changes are off. Sign in again, then try again.'
-        : 'No node is on, so changes are off. Try again when a node answers.',
+        : isCompany()
+          ? 'Ether does not answer, so changes are off. Try again in a moment.'
+          : 'No node is on, so changes are off. Try again when a node answers.',
     );
   }
 }

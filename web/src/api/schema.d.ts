@@ -555,6 +555,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /**
+         * The nodes and a join ticket. Refused with Microsoft Entra sign-in: such a
+         *     deployment pairs no computer, and its owners have `GET /system`.
+         */
         get: operations["nodes"];
         put?: never;
         post?: never;
@@ -1178,6 +1182,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The state of a company's deployment (Microsoft Entra sign-in), for its
+         *     owners: the services, the sandboxes, the store and the problems. A
+         *     personal deployment has `GET /nodes` instead.
+         */
+        get: operations["system"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/threads": {
         parameters: {
             query?: never;
@@ -1201,7 +1226,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The update state of every node. */
+        /**
+         * The update state of every node (with Microsoft Entra sign-in: owners
+         *     only).
+         */
         get: operations["updates"];
         put?: never;
         post?: never;
@@ -2254,6 +2282,7 @@ export interface components {
              *     after an update (the settings of an older install), with the fix.
              */
             restart_settings?: string | null;
+            service?: components["schemas"]["ServiceKind"] | null;
             state: components["schemas"]["UpdateState"];
             /** @description Whether a service manager runs the node, so it can restart itself. */
             supervised: boolean;
@@ -2424,6 +2453,11 @@ export interface components {
             created: number;
             email?: string | null;
             id: string;
+            /**
+             * @description The person is in neither Entra group any more: nothing starts for
+             *     them, until a sign-in finds them in a group again.
+             */
+            inactive?: boolean;
             name: string;
             owner: boolean;
             /** @description The person's own space. */
@@ -2691,6 +2725,21 @@ export interface components {
         };
         /** @enum {string} */
         RunState: "queued" | "running" | "needs_input" | "paused" | "done" | "failed" | "stopped";
+        /** @description The sandboxes of every gateway that is on. */
+        SandboxCounts: {
+            /**
+             * Format: int32
+             * @description How many runs can work at the same time.
+             */
+            limit: number;
+            /**
+             * Format: int32
+             * @description With a run, or warm for the next message.
+             */
+            running: number;
+            /** Format: int32 */
+            suspended: number;
+        };
         /**
          * @description How a run's harness runs.
          * @enum {string}
@@ -2730,6 +2779,11 @@ export interface components {
             /** @description Spaces that no node could answer for now: their results are missing. */
             missing: string[];
         };
+        /**
+         * @description What a service of the deployment does.
+         * @enum {string}
+         */
+        ServiceKind: "web" | "gateway" | "web_and_gateway";
         SetupState: {
             checklist_done: boolean;
             /**
@@ -2816,6 +2870,33 @@ export interface components {
             referee_kind: string;
             /** @description The last ship error, if the last ship failed. */
             ship_error?: string | null;
+        };
+        /** @description One service of the deployment. */
+        SystemService: {
+            kind?: components["schemas"]["ServiceKind"] | null;
+            name: string;
+            /** @description Whether it answers now. */
+            online: boolean;
+            version?: string | null;
+        };
+        /** @description The store, as the service that answers sees it. */
+        SystemStore: {
+            /** @description Every change of this service is saved. */
+            in_sync: boolean;
+            /** @description `folder`, `azure` or `s3`. */
+            kind: string;
+            /**
+             * Format: int64
+             * @description The last save with no error (ms).
+             */
+            last_save?: number | null;
+        };
+        SystemView: {
+            /** @description What needs an owner now, in words. Empty: all is well. */
+            problems: string[];
+            sandboxes?: components["schemas"]["SandboxCounts"] | null;
+            services: components["schemas"]["SystemService"][];
+            store: components["schemas"]["SystemStore"];
         };
         /**
          * @description The theme of the web client, per person.
@@ -4062,6 +4143,14 @@ export interface operations {
                     "application/json": components["schemas"]["NodesView"];
                 };
             };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     oidc_info: {
@@ -5139,6 +5228,41 @@ export interface operations {
             };
         };
     };
+    system: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemView"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     threads: {
         parameters: {
             query?: {
@@ -5201,6 +5325,14 @@ export interface operations {
                     "application/json": components["schemas"]["NodeUpdate"][];
                 };
             };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     apply_update: {
@@ -5249,6 +5381,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NodeUpdate"][];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

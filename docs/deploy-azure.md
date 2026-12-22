@@ -145,6 +145,7 @@ Parameters that matter:
 | `sandboxSlots` | Runs at once on the group (4), when runs are on. |
 | `egressFeeds` | The public package hosts that run sandboxes may read: presets and host names. All presets by default; `''` for none ([Package feeds](#package-feeds)). |
 | `egressGithub` | The public GitHub repositories that run sandboxes may read, besides the run's own: `on` (the default), `off`, or owners and repositories, comma-separated ([Public GitHub](#public-github)). |
+| `egressAdoFeeds` | The private Azure Artifacts feeds that runs may read as their own Azure DevOps identity: `<org>/<project>/<feed>`, `<org>/<feed>` or `<org>`. Default `''`: none ([Private feeds](#private-feeds)). |
 
 The outputs name the app's URL, the vault and the identity's client ID; with the gateway app, `gatewayName`, `gatewayUrl` and `runnerUrl`.
 
@@ -311,6 +312,7 @@ The template builds none of the proxies. With runs on the group the environment 
   | `ETHER_ACA_EGRESS_GATEWAY` | none: the egress layer's Rewrite rules for the ruled hosts go to this host name of the gateway (`https://<fqdn>`, `http://<fqdn>` or a bare FQDN; no IP address, no port) ([The egress layer on ACA](#the-egress-layer-on-aca)) |
   | `ETHER_EGRESS_FEEDS` | none: a sandbox reaches no package host. Presets and host names, comma-separated; the template sets `egressFeeds`, all presets by default ([Package feeds](#package-feeds)). An unknown name stops the start with the reason |
   | `ETHER_EGRESS_GITHUB` | `on`: a sandbox may read every public GitHub repository. `off`, or owners and repositories, comma-separated (`rust-lang,acme/app`); the template sets `egressGithub` ([Public GitHub](#public-github)). An entry that is not a name stops the start with the reason |
+  | `ETHER_EGRESS_ADO_FEEDS` | none: no private feed. Azure Artifacts feeds, comma-separated; the template sets `egressAdoFeeds` ([Private feeds](#private-feeds)). A wrong entry stops the start with the reason. |
   | `ETHER_ADO_ORG` | none: the Azure DevOps organization URL for a Microsoft Entra connection when the form leaves it empty; the template sets `adoOrgUrl` |
   | `ETHER_AGENT_ID_BLUEPRINT` | none: no team agent acts on Azure DevOps. The Agent ID blueprint's client ID; the template sets `agentIdBlueprint` |
   | `ETHER_ENTRA_TOKEN_KEY_SECRET` | none: no Microsoft account tokens are kept. The token key's secret name in `ETHER_KEYVAULT_URL`; the template sets `entraTokenKeySecretName` |
@@ -467,9 +469,33 @@ An entry with a dot is a host name: `npm,rust,crates,packages.example.com`.
 
 The agent may install tools itself during a run (`mise use -g`, `apt-get`, `npm`, `pip`, `cargo`, `go`, `dotnet`); the same feeds apply. `apt-get install` needs root. The sandbox image names no user, so its processes are root in Docker and microsandbox; on Azure this is not checked.
 
-**What does not work through the presets:** a .NET channel such as `LTS` (it needs `aka.ms`; pin the SDK in `global.json`); `npm audit` (a `POST`; `npm install` works without it); packages that download a binary from their own host at install; private feeds.
+**What does not work through the presets:** a .NET channel such as `LTS` (it needs `aka.ms`; pin the SDK in `global.json`); `npm audit` (a `POST`; `npm install` works without it); packages that download a binary from their own host at install. Private Azure Artifacts feeds have their own setting (below); other private feeds do not work.
 
 **Verified:** the runner's step and a small project with one public package in Rust, Go, .NET and Node, and tools that the agent installs itself (`mise use -g`, `npm -g`, `cargo install`, `go install`, `dotnet tool install -g`, `pip`, `apt-get`), through a node's egress gateway with only the presets, in a container of the sandbox image, in the [sandbox image workflow](../.github/workflows/sandbox-image.yml). **Not verified on Azure yet:** the same through the platform's Rewrite rules, and whether a sandbox's disk has room for a large toolchain.
+
+### Private feeds
+
+`egressAdoFeeds` (`ETHER_EGRESS_ADO_FEEDS` on the gateway app; `egress.ado_feeds` in `config.json`) names the Azure Artifacts feeds whose NuGet and npm packages a run may read. Then `dotnet restore` and `npm ci` work with the repository's own `nuget.config` and `.npmrc`. The credential is never in the sandbox: the egress gateway adds it.
+
+| Entry | Opens |
+| --- | --- |
+| `acme/web/packages` | the feed `packages` of the project `web` |
+| `acme/shared` | the feed `shared` of the organization `acme` |
+| `acme` | every feed of `acme` that the run's identity can read |
+
+**Who reads.** The run's own identity: the agent user of a project run, the person of a personal run (their Microsoft account), or the account of the Azure DevOps token in Settings, Git. The repository may be on GitHub: an agent with an Agent ID, or a person who signed in with Microsoft, needs no Azure DevOps connection in Ether. Do this once for each identity:
+
+1. Add it to the Azure DevOps organization, as for repositories ([ado-grant.sh](../deploy/azure/ado-grant.sh)).
+2. Feed settings, Permissions: add it, or a group that it is in, as **Feed and Upstream Reader (Collaborator)**. **Feed Reader** is enough only if the feed has already saved every package version that the run needs: a Reader cannot make the feed save a version from an upstream source such as nuget.org or npmjs.com.
+3. A token (PAT) needs the scope Packaging (read).
+
+**What the repository needs.** The feed's URL in `nuget.config` or `.npmrc`, committed, with no password. Both `pkgs.dev.azure.com/<org>` and `<org>.pkgs.visualstudio.com` work. A feed with upstream sources can serve the public packages too; else keep the presets `npm` and `nuget`.
+
+**What is refused**, with the reason in the gateway's log and in the output of `npm` and `dotnet` (through ACA's proxy, `dotnet` may show only the number): a feed that is not in the setting (403), a write or publish (405), an identity with no access (403). `npm audit` sends a `POST`, so it does not work; `npm ci` goes on without it.
+
+**What it opens.** Only reads on the paths of these feeds. A package file comes from a storage host of Azure; the gateway gets it from there, so no storage host is open to the sandbox. An agent can read every package in the feeds that you name: prefer a feed to a whole organization.
+
+**Not verified yet** on a real private feed: the token of an agent user and of a person on Azure Artifacts, and the same through ACA's Rewrite rules.
 
 ### Public GitHub
 
@@ -660,7 +686,7 @@ These commands are from Microsoft's documentation. They were not run on a real d
 ### What a restored deployment does
 
 - **Leases and epochs.** The new node takes each space at the next epoch. After a clean stop it leads at once. After a crash it waits until the old lease ran out on its own clock, about 12 s.
-- **Old node records.** The old nodes show as offline under Nodes and get no runs. Step 10 removes them.
+- **Old node records.** The old nodes show as offline under Nodes (with Entra: as "does not answer" in Settings, System) and get no runs. Step 10 removes them.
 - **Runs that were under way** go on from their last saved step, once their run lease ended (30 s). Stop what you do not want.
 - **Kept sandboxes** are not in a backup. A thread whose sandbox is gone gets a new one from its saved step.
 - **The store opens only with the key of the backup.** With another key (such as the new one that the template made, when step 3 was left out) the node leads nothing, changes nothing and says "the store is encrypted". Put the right key into the vault and restart. A lost key cannot be replaced.

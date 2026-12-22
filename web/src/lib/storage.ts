@@ -69,7 +69,7 @@ export function azureAccount(v: string): string {
 
 export const entraModeName: Record<EntraMode, string> = {
   federated: 'Federated (this Ether is the issuer)',
-  managed: 'Managed identity (the node runs on Azure)',
+  managed: 'Managed identity (Ether runs on Azure)',
 };
 
 const idOk = (v: string) => /^[A-Za-z0-9._-]+$/.test(v);
@@ -90,7 +90,7 @@ export function credentialLine(info: Pick<StorageInfo, 'credential' | 'entra'>):
     sas: 'SAS token',
     account_key: 'Account key',
     access_key: 'Access key',
-    environment: "From the node's environment",
+    environment: "From the server's environment",
   };
   return info.credential ? (words[info.credential] ?? info.credential) : null;
 }

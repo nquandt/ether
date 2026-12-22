@@ -101,6 +101,9 @@ param egressFeeds string = 'npm,nuget,crates,rust,go,dotnet,pypi,node,apt'
 @description('The public GitHub repositories that run sandboxes may read, besides the run\'s own: on (every public one), off, or a list of owners and repositories, comma-separated (rust-lang,acme/app). Read means clone and fetch, release files, raw files, archives, and GET on api.github.com/repos. A run writes only to its own repository, and no private repository opens. A read can carry data out in its URL (docs/deploy-azure.md, "Public GitHub").')
 param egressGithub string = 'on'
 
+@description('OPTIONAL: the private Azure Artifacts feeds (NuGet and npm) that run sandboxes may read, comma-separated: <org>/<project>/<feed>, <org>/<feed> for a feed of the organization, or <org> for all its feeds. A run reads as its own Azure DevOps identity (the agent user of a project run, the person of a personal run), so give that identity a role on the feed. Empty: none (docs/deploy-azure.md, "Private feeds").')
+param egressAdoFeeds string = ''
+
 @description('OPTIONAL: the Azure DevOps organization URL, https://dev.azure.com/<org>. A project run acts as its team agent\'s Agent ID agent user, a personal run as the person (their own Microsoft account); the deployment\'s identity is never an Azure DevOps identity. An owner connects it in Settings, Git, Azure DevOps, Microsoft Entra. It needs Entra sign-in (entraClientId) and, for team agents, agentIdBlueprint; the agent users need access in the organization first: deploy/azure/ado-grant.sh.')
 param adoOrgUrl string = ''
 
@@ -411,6 +414,7 @@ var acaRunEnv = acaRuns ? [
   { name: 'ETHER_ACA_EGRESS_GATEWAY', value: gatewayFqdn }
   { name: 'ETHER_EGRESS_FEEDS', value: empty(egressFeeds) ? 'none' : egressFeeds }
   { name: 'ETHER_EGRESS_GITHUB', value: empty(egressGithub) ? 'off' : egressGithub }
+  { name: 'ETHER_EGRESS_ADO_FEEDS', value: empty(egressAdoFeeds) ? 'none' : egressAdoFeeds }
 ] : []
 // The node setting `aca`: the sandbox group, its data-plane endpoint, the
 // node identity that has the data-plane role on it, and its VNet connection.

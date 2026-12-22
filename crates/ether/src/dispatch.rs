@@ -131,8 +131,9 @@ pub fn claim(
 }
 
 /// Why no node takes the run, from the live records of every node (this one
-/// included), or none if some node can take it.
-pub fn reason(all: &[(String, Capacity)], needs: &Needs) -> Option<String> {
+/// included), or none if some node can take it. A person in a company's
+/// deployment reads of sandboxes, not of nodes.
+pub fn reason(all: &[(String, Capacity)], needs: &Needs, company: bool) -> Option<String> {
     if all.is_empty() {
         return None;
     }
@@ -142,10 +143,12 @@ pub fn reason(all: &[(String, Capacity)], needs: &Needs) -> Option<String> {
         .filter(|c| qualifies(c, needs))
         .collect();
     if fit.is_empty() {
-        return Some(format!("Waiting for a node with: {}", needs.words()));
+        let what = if company { "sandbox" } else { "node" };
+        return Some(format!("Waiting for a {what} with: {}", needs.words()));
     }
     if fit.iter().all(|c| c.free == 0) {
         return Some(match fit.len() {
+            _ if company => "Waiting for a free sandbox".to_string(),
             1 => "Waiting for a free slot (1 node, busy)".to_string(),
             n => format!("Waiting for a free slot ({n} nodes, all busy)"),
         });
@@ -212,6 +215,8 @@ mod tests {
             images: vec!["img".into()],
             labels: labels.iter().map(|l| l.to_string()).collect(),
             repos: Vec::new(),
+            idle: 0,
+            suspended: 0,
             at,
         }
     }
@@ -309,21 +314,34 @@ mod tests {
         let a = ("node-a".to_string(), cap(0, &[D], &[], 0));
         let b = ("node-b".to_string(), cap(0, &[D], &[], 0));
         assert_eq!(
-            reason(&[a.clone(), b.clone()], &gpu).as_deref(),
+            reason(&[a.clone(), b.clone()], &gpu, false).as_deref(),
             Some("Waiting for a node with: kind docker, label gpu")
         );
         let none = Needs::default();
         assert_eq!(
-            reason(&[a.clone(), b.clone()], &none).as_deref(),
+            reason(&[a.clone(), b.clone()], &none, false).as_deref(),
             Some("Waiting for a free slot (2 nodes, all busy)")
         );
         assert_eq!(
-            reason(std::slice::from_ref(&a), &none).as_deref(),
+            reason(std::slice::from_ref(&a), &none, false).as_deref(),
             Some("Waiting for a free slot (1 node, busy)")
         );
+        // A company: no nodes in the words.
+        assert_eq!(
+            reason(&[a.clone(), b.clone()], &gpu, true).as_deref(),
+            Some("Waiting for a sandbox with: kind docker, label gpu")
+        );
+        assert_eq!(
+            reason(&[a.clone(), b.clone()], &none, true).as_deref(),
+            Some("Waiting for a free sandbox")
+        );
         let free = ("node-c".to_string(), cap(1, &[D], &[], 0));
-        assert_eq!(reason(&[a, b, free], &none), None);
-        assert_eq!(reason(&[], &none), None, "no records: nothing to say");
+        assert_eq!(reason(&[a, b, free], &none, false), None);
+        assert_eq!(
+            reason(&[], &none, false),
+            None,
+            "no records: nothing to say"
+        );
     }
 
     /// Records refresh every 10 s; one older than 30 s counts as offline.

@@ -159,6 +159,8 @@ describe('the copy', () => {
       text: 'No node is on: you see the copy from 14:02. Changes are off; new messages wait here.',
     });
     expect(banner('no-connection', at, now)?.text).toBe('This device is offline: you see the copy from 14:02. Changes are off; new messages wait here.');
+    // A company's people read of no node.
+    expect(banner('no-node', at, now, null, true)?.text).toBe('It does not answer now: you see the copy from 14:02. Changes are off; new messages wait here.');
     // A sign-in that ran out is not "offline": it has its own banner.
     expect(banner('reauth', at, now)).toBeNull();
     expect(banner('no-node', undefined, now)?.text).toBe('No node is on: you see the copy this browser kept. Changes are off; new messages wait here.');

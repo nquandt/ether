@@ -124,7 +124,7 @@ export function SearchPage() {
       {res.data && hits.length === 0 && <Empty title="Nothing found">Try other words, or another kind or date.</Empty>}
       {res.data && res.data.missing.length > 0 && (
         <p className="faint" style={{ padding: '8px 12px', fontSize: 13 }}>
-          No node answers for some spaces now, so their results are missing.
+          Some spaces do not answer now, so their results are missing.
         </p>
       )}
       <ErrorLine error={res.error} />
