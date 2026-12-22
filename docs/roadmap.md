@@ -78,7 +78,7 @@ We read the shapes of real agent sessions of one project in another tool, to des
 - **Before real teams** (from the work team's ACA hand-off, 2026-12-20; project authorization is PR #72):
   - **Offboarding:** remove a person in one step. Their sessions are revoked, their memberships removed and their devices removed.
   - **An audit view** of run, Git and egress actions (`gwcall`, `gitcall`, `egresscall`), by person, project and run.
-  - **A tested backup restore:** a restore of a deployment from its bucket into an empty one, in CI.
+  - **A restore drill on Azure:** the restore into an empty deployment is tested in CI with a folder store ([deploy-azure.md](deploy-azure.md#restore-a-deployment-from-a-backup)); the Azure steps are not run yet.
   - **Separate deployments for separate trust boundaries:** one deployment per team or company, not shared spaces across them.
 - **The ACA sandbox group** (the work team): see "Work team hand-off" in [design/remote-runner.md](design/remote-runner.md#work-team-hand-off).
 

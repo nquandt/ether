@@ -109,20 +109,55 @@ async fn a_second_snapshot_of_the_same_state_succeeds() {
     assert_eq!(b.seq(), 2);
 }
 
+/// An older copy of the store is put back over the newer one: the manifest
+/// goes back, and the later objects are still there. The next leader has an
+/// epoch and sequence numbers that were used before.
 #[tokio::test]
-async fn a_snapshot_object_left_by_an_earlier_try_is_used() {
+async fn an_older_copy_over_a_newer_store_never_takes_the_newer_objects() {
     let tmp = TempDir::new().unwrap();
     let bucket = MemStore::new();
+    let manifest = "spaces/s/store/manifest";
     let mut a: Store<_> = SpaceStore::open(bucket.clone(), "s", 1, &tmp.path().join("a.db"))
         .await
         .unwrap();
-    a.write(add("1", "x")).unwrap();
-    // An earlier try put the snapshot object but never wrote the manifest.
-    let key = "s/snap/0000000001-00000000000000000001.db";
-    bucket.put(key, b"earlier", Cond::IfAbsent).await.unwrap();
-    a.snapshot().await.unwrap();
-    let (kept, _) = bucket.get(key).await.unwrap().unwrap();
-    assert_eq!(kept, b"earlier");
+    a.write(add("1", "kept")).unwrap();
+    a.ship().await.unwrap();
+    let (backup, _) = bucket.get(manifest).await.unwrap().unwrap();
+
+    // The time after the backup, at epoch 2: a segment and a snapshot.
+    let mut b: Store<_> = SpaceStore::open(bucket.clone(), "s", 2, &tmp.path().join("b.db"))
+        .await
+        .unwrap();
+    b.write(add("2", "lost")).unwrap();
+    b.snapshot().await.unwrap();
+    let before = bucket.list("spaces/s/").await.unwrap();
+
+    let (_, now) = bucket.get(manifest).await.unwrap().unwrap();
+    bucket
+        .put(manifest, &backup, Cond::IfMatch(now))
+        .await
+        .unwrap();
+
+    // Epoch 2 and sequence number 2 again, with other commands.
+    let mut c: Store<_> = SpaceStore::open(bucket.clone(), "s", 2, &tmp.path().join("c.db"))
+        .await
+        .unwrap();
+    c.write(add("2", "new")).unwrap();
+    c.ship().await.unwrap();
+    let want = vec![("1".into(), "kept".into()), ("2".into(), "new".into())];
+    let d: Store<_> = SpaceStore::open(bucket.clone(), "s", 2, &tmp.path().join("d.db"))
+        .await
+        .unwrap();
+    assert_eq!(notes(&d), want, "from the segments");
+    drop(d);
+    c.snapshot().await.unwrap();
+    let e: Store<_> = SpaceStore::open(bucket.clone(), "s", 3, &tmp.path().join("e.db"))
+        .await
+        .unwrap();
+    assert_eq!(notes(&e), want, "from the snapshot");
+    // One new segment and one new snapshot, each with a key of its own.
+    let after = bucket.list("spaces/s/").await.unwrap();
+    assert_eq!(after.len(), before.len() + 2, "{after:?}");
 }
 
 #[tokio::test]

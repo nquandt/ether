@@ -33,6 +33,7 @@ mod pairing;
 mod quick;
 mod recall;
 mod reconcile;
+mod restore;
 mod resume;
 mod runner;
 mod runpath;
