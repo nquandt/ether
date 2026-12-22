@@ -39,8 +39,6 @@ pub const MAX_PIECE: usize = 1 << 20;
 
 /// The deployment secret that seals secret files: 32 random bytes, base64.
 pub const ENV_KEY: &str = "ETHER_CHECKPOINT_KEY";
-/// What the derived key is for (the HMAC's message).
-const KEY_LABEL: &[u8] = b"ether step files v1";
 /// Deletes at the same time.
 const DELETES: usize = 8;
 
@@ -67,23 +65,15 @@ impl TryFrom<String> for CheckpointKey {
     }
 }
 
-impl From<CheckpointKey> for String {
-    fn from(k: CheckpointKey) -> String {
-        BASE64.encode(&k.0)
+impl CheckpointKey {
+    pub(crate) fn bytes(&self) -> &[u8; 32] {
+        &self.0
     }
 }
 
-/// The key that seals secret files, or none: then they are not saved. The
-/// one place that decides which key it is. It is derived from a key that is
-/// not in the store: the deployment's checkpoint key, else the Entra token
-/// key. `Err`: there is a key, but it cannot be read now.
-async fn key(app: &App) -> Result<Option<[u8; 32]>, String> {
-    if let Some(k) = &app.checkpoint_key {
-        return Ok(Some(crate::runner_token::hmac(&k.0, KEY_LABEL)));
-    }
-    match &app.entra {
-        Some(e) => e.derived_key(KEY_LABEL).await,
-        None => Ok(None),
+impl From<CheckpointKey> for String {
+    fn from(k: CheckpointKey) -> String {
+        BASE64.encode(&k.0)
     }
 }
 
@@ -183,7 +173,8 @@ impl Scope {
             .at(&r)
             .ok_or_else(|| self.log("no place for the thread"))?;
         if sealed {
-            let k = key(app).await.map_err(|e| self.log(e))?.ok_or("no_key")?;
+            let k = app.checkpoint_keys.seal_key().await;
+            let k = k.map_err(|e| self.log(e))?.ok_or("no_key")?;
             data = seal(&k, &self.aad(&r), data).map_err(|e| self.log(e))?;
         }
         // A move of the store copies its keys: no new one meanwhile.
@@ -205,8 +196,12 @@ impl Scope {
         if !r.starts_with('s') {
             return Ok(data);
         }
-        let k = key(app).await.map_err(|e| self.log(e))?.ok_or("sealed")?;
-        open(&k, &self.aad(r), &data).ok_or("sealed")
+        let (keys, err) = app.checkpoint_keys.all().await;
+        let aad = self.aad(r);
+        match keys.iter().find_map(|k| open(k, &aad, &data)) {
+            Some(d) => Ok(d),
+            None => Err(err.map_or("sealed", |e| self.log(e))),
+        }
     }
 
     /// The answer to `file_put`.
@@ -264,7 +259,7 @@ pub fn manifest_of(state: &Value) -> Option<Vec<String>> {
 
 /// The step files of a stage, for a run with this `runstate`.
 pub async fn stage(app: &App, state: &Value) -> StageFiles {
-    let secrets = match key(app).await {
+    let secrets = match app.checkpoint_keys.seal_key().await {
         Ok(k) => k.is_some(),
         Err(e) => {
             eprintln!("step files: secret files are not saved now: {e}");

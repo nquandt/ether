@@ -397,6 +397,7 @@ impl World {
         cfg.roles = roles;
         cfg.checkpoint_key = self.key.clone();
         set(&mut cfg);
+        cfg.make_checkpoint_key = false;
         let group: Arc<dyn SandboxGroup> = self.group.clone();
         Node::start_with_group(&dir, &cfg, Some(m), ManualWall::new(T0), group)
             .await

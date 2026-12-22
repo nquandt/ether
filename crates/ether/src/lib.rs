@@ -6,6 +6,7 @@ pub mod agent_id;
 pub mod api;
 pub mod app;
 pub mod authors;
+pub mod checkpoint_key;
 pub mod client;
 pub mod config;
 pub mod container;

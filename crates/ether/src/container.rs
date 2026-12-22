@@ -26,6 +26,7 @@ use ether_bucket::{CachedToken, Location};
 
 use crate::config::{NetworkKind, NodeConfig};
 use crate::sandbox::aca::{AcaAuth, AcaConfig};
+use crate::step_files::CheckpointKey;
 
 /// Turns container mode on (`1`, `true`, `yes`).
 pub const ENV_CONTAINER: &str = "ETHER_CONTAINER";
@@ -38,6 +39,9 @@ pub const IMAGE_DATA_DIR: &str = "/var/lib/ether";
 pub const KEY_VAULT_API: &str = "7.4";
 /// The default name of the node key's secret.
 pub const DEFAULT_NODE_KEY_SECRET: &str = "ether-node-key";
+/// The default name of the secret with the key for saved secret files. The
+/// template makes it.
+pub const DEFAULT_CHECKPOINT_KEY_SECRET: &str = "ether-checkpoint-key";
 /// The default name of the membership's secret.
 pub const DEFAULT_MEMBERSHIP_SECRET: &str = "ether-node-membership";
 
@@ -99,7 +103,7 @@ pub fn data_dir(env: &impl Env) -> Option<PathBuf> {
 /// | `ETHER_ROLES` | `control,gateway`: `control` (web and API), `gateway` (owns runs), or both |
 /// | `ETHER_EGRESS_FEEDS` | none: the package hosts that sandboxes may read: presets and hosts, comma-separated (see [`crate::feeds`]) |
 /// | `ETHER_EGRESS_GITHUB` | `on`: the public GitHub repositories that sandboxes may read: `on`, `off`, or owners and repositories, comma-separated (see [`crate::github_public`]) |
-/// | `ETHER_CHECKPOINT_KEY` | a key derived from the Entra token key; with neither, secret files (`.env` and such) are not in the checkpoints. Base64 of 32 random bytes, the same on every gateway node (see [`crate::step_files`]) |
+/// | `ETHER_CHECKPOINT_KEY` | a key derived from the Entra token key, else the Key Vault secret `ether-checkpoint-key`, else the key of another node; with none, secret files (`.env` and such) are not in the checkpoints. Base64 of 32 random bytes (see [`crate::checkpoint_key`]) |
 /// | `ETHER_ENTRA_*` | none: enterprise sign-in with Microsoft Entra ID (see [`crate::entra_sign_in::EntraConfig::from_env`]) |
 ///
 /// With an ACA group the node's sandbox kind is `aca`: its runs go to the
@@ -138,6 +142,7 @@ pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
     };
     let mut cfg = NodeConfig::new(referee, spaces, network);
     cfg.bucket = bucket;
+    cfg.make_checkpoint_key = false;
     cfg.http = get(env, "ETHER_HTTP").unwrap_or_else(|| "0.0.0.0:4747".into());
     cfg.base_url = get(env, "ETHER_BASE_URL").map(|u| u.trim_end_matches('/').to_string());
     cfg.gateway_http = get(env, "ETHER_GATEWAY_HTTP").map(|g| {
@@ -246,11 +251,14 @@ pub struct KeyVaultSettings {
     pub node_key: String,
     /// The secret that holds the membership from `ether owner sign`.
     pub membership: String,
+    /// The secret that holds the key for saved secret files.
+    pub checkpoint_key: String,
 }
 
 impl KeyVaultSettings {
-    /// From `ETHER_KEYVAULT_URL`, `ETHER_KEYVAULT_NODE_KEY` and
-    /// `ETHER_KEYVAULT_MEMBERSHIP`. None when no vault is set.
+    /// From `ETHER_KEYVAULT_URL`, `ETHER_KEYVAULT_NODE_KEY`,
+    /// `ETHER_KEYVAULT_MEMBERSHIP` and `ETHER_KEYVAULT_CHECKPOINT_KEY`. None
+    /// when no vault is set.
     pub fn from_env(env: &impl Env) -> Result<Option<Self>, String> {
         let Some(url) = get(env, "ETHER_KEYVAULT_URL") else {
             return Ok(None);
@@ -266,6 +274,10 @@ impl KeyVaultSettings {
             url,
             node_key: name("ETHER_KEYVAULT_NODE_KEY", DEFAULT_NODE_KEY_SECRET)?,
             membership: name("ETHER_KEYVAULT_MEMBERSHIP", DEFAULT_MEMBERSHIP_SECRET)?,
+            checkpoint_key: name(
+                "ETHER_KEYVAULT_CHECKPOINT_KEY",
+                DEFAULT_CHECKPOINT_KEY_SECRET,
+            )?,
         }))
     }
 }
@@ -402,10 +414,13 @@ pub struct NodeSecrets {
     pub key: [u8; 32],
     /// The membership text, if the store has one.
     pub membership: Option<String>,
+    /// The key for saved secret files, if the store has one.
+    pub checkpoint_key: Option<CheckpointKey>,
 }
 
-/// Reads the node key (required) and the membership (optional) from the
-/// store.
+/// Reads the node key (required), the membership and the key for saved
+/// secret files (both optional: a vault from before the template made that
+/// key has none) from the store.
 pub async fn load_node_secrets(
     store: &dyn SecretStore,
     s: &KeyVaultSettings,
@@ -422,7 +437,17 @@ pub async fn load_node_secrets(
         .await?
         .map(|m| m.trim().to_string())
         .filter(|m| !m.is_empty());
-    Ok(NodeSecrets { key, membership })
+    let checkpoint_key = store
+        .secret(&s.checkpoint_key)
+        .await?
+        .map(CheckpointKey::try_from)
+        .transpose()
+        .map_err(|e| format!("key vault: secret {}: {e}", s.checkpoint_key))?;
+    Ok(NodeSecrets {
+        key,
+        membership,
+        checkpoint_key,
+    })
 }
 
 /// A node key in base64 (what `az keyvault secret set --encoding base64
@@ -461,7 +486,14 @@ pub fn install_node_key(dir: &Path, key: &[u8; 32]) -> io::Result<KeyWrite> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => KeyWrite::New,
         Err(e) => return Err(e),
     };
-    let tmp = dir.join("node.key.new");
+    write_secret_file(dir, "node.key", key)?;
+    Ok(what)
+}
+
+/// Writes a file that only the node's user can read. It is there in full, or
+/// the old one stays.
+pub(crate) fn write_secret_file(dir: &Path, name: &str, data: &[u8]) -> io::Result<()> {
+    let tmp = dir.join(format!("{name}.new"));
     let _ = fs::remove_file(&tmp);
     {
         use std::io::Write;
@@ -473,11 +505,10 @@ pub fn install_node_key(dir: &Path, key: &[u8; 32]) -> io::Result<KeyWrite> {
             opts.mode(0o600);
         }
         let mut f = opts.open(&tmp)?;
-        f.write_all(key)?;
+        f.write_all(data)?;
         f.sync_all()?;
     }
-    fs::rename(&tmp, &path)?;
-    Ok(what)
+    fs::rename(&tmp, dir.join(name))
 }
 
 #[cfg(test)]
@@ -846,6 +877,7 @@ mod tests {
             url: url.into(),
             node_key: DEFAULT_NODE_KEY_SECRET.into(),
             membership: DEFAULT_MEMBERSHIP_SECRET.into(),
+            checkpoint_key: DEFAULT_CHECKPOINT_KEY_SECRET.into(),
         }
     }
 
@@ -863,6 +895,8 @@ mod tests {
         let got = load_node_secrets(&store, &s).await.unwrap();
         assert_eq!(got.key, [9u8; 32]);
         assert_eq!(got.membership.as_deref(), Some("ethermember1abc"));
+        // A vault from before the template made the key for secret files.
+        assert_eq!(got.checkpoint_key, None);
 
         // The membership is optional; the key is not.
         let store = Fake(HashMap::from([(DEFAULT_NODE_KEY_SECRET.to_string(), key)]));
@@ -874,6 +908,44 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains(DEFAULT_NODE_KEY_SECRET), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_key_for_secret_files_comes_from_the_store() {
+        // The value as main.bicep makes it: 42 hex digits of two new GUIDs,
+        // then `A=`. It is the base64 of 32 bytes.
+        let hex = "6fa459eaee8a3ca4894edb77e160355e0f8fad5bd9cb469fa16570867728950e";
+        let value = format!("{}A=", &hex[..42]);
+        let of = |v: &str| {
+            Fake(HashMap::from([
+                (
+                    DEFAULT_NODE_KEY_SECRET.to_string(),
+                    data_encoding::BASE64.encode(&[9u8; 32]),
+                ),
+                (DEFAULT_CHECKPOINT_KEY_SECRET.to_string(), v.to_string()),
+            ]))
+        };
+        let s = settings("https://kv.vault.azure.net");
+        let got = load_node_secrets(&of(&value), &s).await.unwrap();
+        assert_eq!(got.checkpoint_key.map(String::from), Some(value));
+        // A damaged value stops the start, and the reason does not show it.
+        let err = load_node_secrets(&of("oops"), &s).await.unwrap_err();
+        assert!(err.contains(DEFAULT_CHECKPOINT_KEY_SECRET), "{err}");
+        assert!(!err.contains("oops"), "{err}");
+
+        // The key never gets into the config file, and a container makes
+        // none of its own.
+        let mut c = config_from_env(&env_of(&[("ETHER_REFEREE", REFEREE)])).unwrap();
+        c.vault_checkpoint_key = got_key(&hex[..42]);
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(!json.contains(&hex[..42]), "{json}");
+        let back: NodeConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.vault_checkpoint_key, None);
+        assert!(!back.make_checkpoint_key);
+    }
+
+    fn got_key(hex: &str) -> Option<CheckpointKey> {
+        Some(CheckpointKey::try_from(format!("{hex}A=")).unwrap())
     }
 
     /// One request as a fake saw it.
@@ -977,7 +1049,7 @@ mod tests {
         assert_eq!(vault.secret("missing").await, Ok(None));
 
         let seen = log.lock().unwrap().clone();
-        // One token for all three reads: it is fresh.
+        // One token for all four reads: it is fresh.
         let tokens: Vec<&Seen> = seen.iter().filter(|s| s.path == "/msi/token").collect();
         assert_eq!(tokens.len(), 1);
         let t = tokens[0];
@@ -990,7 +1062,7 @@ mod tests {
         );
         assert!(t.query.contains("client_id=client-1"), "{}", t.query);
         let reads: Vec<&Seen> = seen.iter().filter(|s| s.path != "/msi/token").collect();
-        assert_eq!(reads.len(), 3);
+        assert_eq!(reads.len(), 4);
         for r in reads {
             assert_eq!(r.query, format!("api-version={KEY_VAULT_API}"));
             assert_eq!(

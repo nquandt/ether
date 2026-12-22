@@ -55,14 +55,45 @@ The newest state stays until the thread is deleted. The next run of the thread s
 - If the agent **committed** a secret file, the pack is stored sealed, and ship replaces the local commits with one commit without the file, because the history would carry it.
 - The answer to ship names the files that were kept out, and the run shows them as a step. Paths only.
 
-**Encryption.** AES-256-GCM in the node, before the bytes go to the bucket. The key is derived (HMAC-SHA-256 with a label of its own) from a key that is not in the store:
+**Encryption.** AES-256-GCM in the node, before the bytes go to the bucket. The additional data binds each piece to its deployment, space, thread, owner (the identity the run acts as) and ref. The node reads only below the run's own thread. A run that acts as someone else cannot open them.
 
-1. `ETHER_CHECKPOINT_KEY`, 32 random bytes in base64, a deployment secret that every gateway node gets (or `checkpoint_key` in the node's `config.json`). A host sandbox does not inherit it; or
-2. the Entra token key, which already seals people's refresh tokens and lives in Key Vault.
+There is no key per space today ([architecture.md](../architecture.md), "Planned"); when there is one, it takes the place of this key.
 
-The additional data binds each piece to its deployment, space, thread, owner (the identity the run acts as) and ref. The node reads only below the run's own thread. A run that acts as someone else cannot open them.
+### The key
 
-**With neither key, no secret file is saved.** A key in the deployment space would lie in the same bucket as the ciphertext, so it would protect nothing. The files are listed as not saved, with that reason. There is no key per space today ([architecture.md](../architecture.md), "Planned"); when there is one, it takes the place of the derived key.
+No person makes or copies the key. A node seals with the first of these that it has:
+
+1. `ETHER_CHECKPOINT_KEY`, 32 random bytes in base64 (or `checkpoint_key` in the node's `config.json`). Optional, for a team that wants to choose the key. A host sandbox does not inherit it.
+2. A key from the Entra token key, which already seals people's refresh tokens and lives in Key Vault.
+3. The Key Vault secret `ether-checkpoint-key`. The Azure template makes it at the first deployment and never changes it later. The container reads it at start and keeps it in memory.
+4. The key that the nodes made. The first local node of a deployment makes 32 random bytes at its first start and keeps them in `checkpoint.key` in its data folder (only the node's user can read it).
+
+The key that seals is derived from 1, 2 and 3 with HMAC-SHA-256 and a label of its own. This order is also the order in which the sources were added. So an upgrade does not change the key of a deployment that had one.
+
+**A node opens a file with any key that it has.** So files stay readable after the deployment gets another key.
+
+**The record** `checkpoint-key.json` in the referee names each key by an ID (an HMAC of the key, so it says nothing about the key) and lists the nodes that have it. It never holds the key: a key in the same bucket as the ciphertext would protect nothing. The write is conditional. When two new nodes start together, one write wins; the other node drops its key, which sealed nothing yet, and asks for the winner's.
+
+**A node that lacks a key of the record asks a node that has it, over the mesh**: at its start, then every 10 seconds until it has the key. The connection is encrypted between the two nodes. The node checks the ID of the key that it gets. So a node that joins, or that was away when the key was made, gets it while a node that has the key runs.
+
+**Who gets the key.** The node that is asked checks all of these ([mesh.rs](../../crates/ether-mesh/src/mesh.rs), [checkpoint_key.rs](../../crates/ether/src/checkpoint_key.rs)):
+
+- the connection proves the node key of the caller;
+- the caller shows a certificate for that node key, signed by the deployment's owner and not expired;
+- the owner has not removed the caller;
+- the certificate allows every space. The key opens the secret files of every space, so a node that is limited to some spaces does not get it.
+
+A runner or a sandbox has no node key and no certificate, and it does not reach the mesh. No HTTP route, no local socket and no log gives the key.
+
+**Without a key, no secret file is saved.** The files are listed as not saved, with that reason. This is so on:
+
+- a node that waits for the key, because no node that has it runs now;
+- a node that is limited to some spaces;
+- a container with no secret in Key Vault and no other node to ask. A container does not make a key, because its disk does not last.
+
+**When a key is lost.** If the owner removed every node that had a key, no node can have it any more. The next local node then makes a new key. Files that the lost key sealed stay closed. If the only computer with the key is gone, remove its node.
+
+**Not built: a new key after a removal.** A removed node had the key and may still know it. It also needs read access to the bucket to use it, so take that access away. To change the key by hand, set `ETHER_CHECKPOINT_KEY` on the nodes; old files still open.
 
 ## Restore
 

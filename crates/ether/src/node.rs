@@ -203,7 +203,6 @@ impl Node {
             CAP_REQ.to_string(),
             crate::forward::CAP_PROOF.to_string(),
         ]);
-        mesh.set_app(Arc::new(Forwarded(spaces.clone())));
         let web_dir = cfg
             .web
             .clone()
@@ -212,13 +211,24 @@ impl Node {
         let (stop, stopped) = watch::channel(false);
         let entra =
             crate::entra_sign_in::from_config(cfg.entra.as_ref(), &crate::container::process_env)?;
-        let checkpoint_key = match &cfg.checkpoint_key {
+        let setting = match &cfg.checkpoint_key {
             Some(k) => Some(k.clone()),
             None => crate::container::process_env(crate::step_files::ENV_KEY)
                 .map(crate::step_files::CheckpointKey::try_from)
                 .transpose()
                 .map_err(|e| format!("{}: {e}", crate::step_files::ENV_KEY))?,
         };
+        let from = crate::checkpoint_key::Sources {
+            setting,
+            entra: entra.clone(),
+            vault: cfg.vault_checkpoint_key.clone(),
+            make: cfg.make_checkpoint_key,
+        };
+        let checkpoint_keys = Arc::new(crate::checkpoint_key::Keys::load(dir, mesh.cert(), from)?);
+        mesh.set_app(Arc::new(crate::checkpoint_key::Handler {
+            keys: checkpoint_keys.clone(),
+            next: Forwarded(spaces.clone()),
+        }));
         let app = Arc::new(App {
             spaces: spaces.clone(),
             node_id: mesh.id().to_string(),
@@ -248,7 +258,7 @@ impl Node {
             authors: Default::default(),
             board: Default::default(),
             entra,
-            checkpoint_key,
+            checkpoint_keys,
             deployment_id: mesh.cert().deployment.clone(),
             roles: cfg.roles,
             wake_runs: Default::default(),
@@ -371,6 +381,12 @@ impl Node {
                 })
             }));
         }
+        // The key for saved secret files, before the first run can start.
+        {
+            let referee = inner.referee.lock().expect("lock").clone();
+            let learn = learn_all(&referee, &mesh, &app.board);
+            app.checkpoint_keys.sync(&referee, &mesh, learn).await;
+        }
         phases.mark("node record");
         // Every member serves the deployment space.
         inner.lease(DEPLOYMENT.to_string()).await?;
@@ -407,6 +423,8 @@ impl Node {
                                     eprintln!("the node record: {e}");
                                 }
                                 learn_all(&referee, &inner.mesh, &inner.app.board).await;
+                                let keys = &inner.app.checkpoint_keys;
+                                keys.sync(&referee, &inner.mesh, async {}).await;
                             }
                             _ = stopped.changed() => return,
                         }

@@ -15,6 +15,7 @@ mod aca_group;
 mod access;
 mod ado_enterprise;
 mod api;
+mod checkpoint_key;
 mod cli;
 mod cluster;
 mod copilot;

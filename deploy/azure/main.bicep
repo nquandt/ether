@@ -66,6 +66,15 @@ param storageSku string = 'Standard_ZRS'
 @description('The blob container of the bucket and the referee.')
 param bucketContainer string = 'ether'
 
+@description('How many days a deleted or replaced blob, or a deleted container, can be restored (soft delete, 1 to 365). A longer time costs more storage. See docs/deploy-azure.md, "Restore deleted data".')
+@minValue(1)
+@maxValue(365)
+param blobRetentionDays int = 7
+
+@description('Leave this out: the template makes it. The random part of the key for saved secret files, used only at the first deployment.')
+@secure()
+param checkpointKeySeed string = '${newGuid()}${newGuid()}'
+
 @description('Public network access of the storage account and the vault. Disabled needs private endpoints, which this template does not make.')
 @allowed(['Enabled', 'Disabled'])
 param dataPublicNetworkAccess string = 'Enabled'
@@ -227,6 +236,14 @@ resource storage 'Microsoft.Storage/storageAccounts@2023-01-01' = {
 resource blobService 'Microsoft.Storage/storageAccounts/blobServices@2023-01-01' = {
   parent: storage
   name: 'default'
+  properties: {
+    deleteRetentionPolicy: { enabled: true, days: blobRetentionDays }
+    containerDeleteRetentionPolicy: { enabled: true, days: blobRetentionDays }
+    // No versioning: the leases are written every few seconds, and only a
+    // lifecycle policy ever removes a version. Soft delete keeps the old
+    // data of a write too, and removes it by itself.
+    isVersioningEnabled: false
+  }
 }
 
 resource bucket 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-01-01' = {
@@ -246,7 +263,7 @@ resource bucketRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   }
 }
 
-// ---- Key Vault: the node key and the membership ----
+// ---- Key Vault: the node key, the membership and the key for secret files ----
 
 resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
   name: take('${namePrefix}-kv-${suffix}', 24)
@@ -260,6 +277,19 @@ resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
     softDeleteRetentionInDays: 90
     enablePurgeProtection: true
     publicNetworkAccess: dataPublicNetworkAccess
+  }
+}
+
+// The key that seals the secret files (.env and such) of saved steps. Made
+// once: a later deployment leaves the secret as it is. The value is the
+// base64 of 32 bytes: 42 hex digits are base64 digits, and `A=` ends it.
+@onlyIfNotExists()
+resource checkpointKey 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: vault
+  name: 'ether-checkpoint-key'
+  properties: {
+    value: '${take(replace(checkpointKeySeed, '-', ''), 42)}A='
+    contentType: 'The key for saved secret files. Do not change or delete it.'
   }
 }
 
@@ -455,6 +485,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
   }
   dependsOn: [
     bucketRole
+    checkpointKey
     vaultReader
   ]
 }
@@ -519,6 +550,7 @@ resource gateway 'Microsoft.App/containerApps@2024-03-01' = if (twoApps) {
   }
   dependsOn: [
     bucketRole
+    checkpointKey
     vaultReader
   ]
 }

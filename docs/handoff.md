@@ -149,7 +149,9 @@ az keyvault secret set --vault-name <vault> --name ether-gateway-membership \
   --value '<gateway membership>'
 ```
 
-Then delete the key folders: the vault is the only copy of the node keys. Restart the revision. The node log then says `container: node key from Key Vault`. No secret is in the app settings: the node reads both secrets at start with its managed identity.
+Then delete the key folders: the vault is the only copy of the node keys. Restart the revision. The node log then says `container: node key from Key Vault`. No secret is in the app settings: the node reads the secrets at start with its managed identity.
+
+The key for saved secret files (`ether-checkpoint-key`) needs no step: the template makes it ([deploy-azure.md](deploy-azure.md#4-set-the-nodes-secrets)).
 
 ### 3.6 Reach the web app
 
@@ -236,6 +238,8 @@ Status:
 | Server image built in GitHub Actions | verified in CI | PR #76, `server-image.yml` (no release-tag image yet; see section 2) |
 | Container mode: settings from `ETHER_*` variables, logs to stdout | verified in CI | PR #76, PR #87, `container.rs` unit tests (`a_bad_container_config_says_what_is_wrong`) |
 | Node key and membership from Key Vault | verified live | PR #76; test `key_vault_is_read_with_the_managed_identity` |
+| The key for saved secret files: made by the template, or made by a local node and given to the others over the mesh | built, not verified on Azure; the mesh part verified in CI | `crates/ether/tests/checkpoint_key.rs`; `az bicep build` |
+| Soft delete of blobs and containers | built, not verified | `az bicep build` |
 | Blob store with managed identity (no keys) | verified live | PR #76 (spaces opened, leader at epoch 1) |
 | Revision change: the new copy takes the leases | verified live | PR #88 and [v1-progress.md](v1-progress.md) row 1g; tests `two_copies_of_one_node_never_take_the_lease_from_each_other`, `a_clean_stop_hands_over_to_the_new_copy_within_a_second` (PR #76) |
 | Lease survives a slow open or a late renewal | verified in CI | PR #84 (`an_open_longer_than_the_lease_keeps_the_lease`), PR #87 (`a_late_renewal_keeps_the_lease_at_its_epoch`) |
@@ -314,7 +318,7 @@ From [deploy-azure.md, "What is not built"](deploy-azure.md#what-is-not-built), 
 6. **Image source.** Use the public GHCR images, or mirror them into your own registry (then add a pull credential to the template).
 7. **Sandbox size and slots.** Each run's sandbox asks for 2 cores and 4 GiB (`Size::default` in [sandbox/mod.rs](../crates/ether/src/sandbox/mod.rs)). Set `sandboxSlots` against your quota.
 8. **One deployment per trust boundary.** Do not share one deployment across teams or companies that must not see each other's data.
-9. **Backups.** The template turns on no blob soft delete and no versioning. Decide your own retention.
+9. **Backups.** The template keeps deleted and replaced blobs for 7 days (soft delete, no versioning). Decide your own retention (`blobRetentionDays`), and whether the storage account needs a delete lock ([deploy-azure.md](deploy-azure.md#restore-deleted-data)).
 
 ## 6. Operations
 
@@ -345,7 +349,7 @@ The image tag is the version. The node never updates itself in a container. To u
 - **Sandboxes** stay for the next message of their thread: 15 minutes running, then 48 hours suspended ([deploy-azure.md](deploy-azure.md#sandboxes-between-turns)). A run that fails, stops or parks deletes its sandbox. A stopped (suspended) sandbox keeps its disk and does not bill compute (documented). Sandbox pricing per hour is still an open question.
 - **Quota:** 300 active cores per region per subscription for sandboxes, and 3,000 API calls per minute (documented). At 2 cores per run, that is at most 150 runs at once in a region.
 - **Disk images** of the group are deleted by the service after 30 days by default. The node makes the image again when it needs it.
-- **Storage** is ZRS by default (`storageSku`). **Log Analytics** is pay per GB.
+- **Storage** is ZRS by default (`storageSku`). Soft-deleted data counts as storage for `blobRetentionDays` ([deploy-azure.md](deploy-azure.md#restore-deleted-data)). **Log Analytics** is pay per GB.
 
 ### Cleanup
 

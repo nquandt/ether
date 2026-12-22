@@ -322,10 +322,12 @@ impl Keeper {
         self.items.lock().expect("lock").remove(id);
     }
 
-    /// Drops what this node knows, as a crash does. For tests of failover.
+    /// Drops what this node knows and its group, as a crash does. For tests of failover.
     pub fn forget(&self) {
         self.closing.store(true, Ordering::SeqCst);
         self.items.lock().expect("lock").clear();
+        // The group ends its host sandboxes when nothing holds it any more.
+        *self.probed.lock().expect("lock") = None;
     }
 
     /// How many idle sandboxes run, and how many are suspended.
