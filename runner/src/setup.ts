@@ -182,6 +182,18 @@ export function blockedHosts(text: string): string[] {
   return feeds.length ? feeds : all;
 }
 
+/**
+ * The output says that a connection failed on the way: a time-out, a reset
+ * or no name. A refusal is an answer, not a fault: a second try gets the same.
+ */
+export function connectionFault(r: Out): boolean {
+  const text = `${r.err}\n${r.out}`;
+  if (r.code === 0 || r.ended || blockedHosts(text).length) return false;
+  return /connect error|connection (timed out|reset|closed)|operation timed out|could not (connect|resolve)|failed to connect|failed to lookup address|dns error|network is unreachable|curl: \((6|7|28|35|52|56)\)/i.test(
+    text,
+  );
+}
+
 function blockedText(hosts: string[]): string {
   const next = hosts.every((h) => GIT_HOSTS.test(h))
     ? "This tool comes from there. Besides its own repository, a run may read only the public GitHub repositories that the deployment opens (ETHER_EGRESS_GITHUB)."

@@ -14,6 +14,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 
+import { connectionFault } from "./setup.ts";
 import type { Out, Setup } from "./setup.ts";
 
 /** mise in the sandbox image. A host sandbox has none there: nothing is installed on a person's machine. */
@@ -119,6 +120,7 @@ function sources(w: Wanted[]): string {
 
 /**
  * Installs the tools that the repository declares with the `mise` command.
+ * After a connection fault it tries once more, and the step says so.
  * Returns what the agent must know, or null when there was nothing to install.
  */
 export async function installTools(s: Setup, mise: string[]): Promise<string | null> {
@@ -137,14 +139,20 @@ export async function installTools(s: Setup, mise: string[]): Promise<string | n
   const wanted = first.wanted;
   if (!wanted.length) return null;
   s.running(`Installing ${names(wanted)}`);
-  const r = await s.exec([...mise, "install", "--yes"]);
+  let r = await s.exec([...mise, "install", "--yes"]);
+  const again = connectionFault(r);
+  if (again) {
+    s.running(`Installing ${names(wanted)}, second try after a connection fault`);
+    r = await s.exec([...mise, "install", "--yes"]);
+  }
+  const tried = again ? " on the second try, after a connection fault" : "";
   if (r.code !== 0) {
     // Of several tools, some may be there.
     const after = r.ended ? null : await missing(s, mise);
     const still = after?.out.code === 0 && after.wanted.length ? after.wanted : wanted;
-    return failed(`Could not install ${names(still)}`, still, r);
+    return failed(`Could not install ${names(still)}${again ? " in two tries" : ""}`, still, r);
   }
   const from = sources(wanted);
-  s.done(`Installed ${names(wanted)}`, from ? `From ${from}` : null);
+  s.done(`Installed ${names(wanted)}${tried}`, from ? `From ${from}` : null);
   return `The project's tools are installed and on PATH through mise: ${names(wanted)}${from ? ` (from ${from})` : ""}.`;
 }
