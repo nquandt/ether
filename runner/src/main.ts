@@ -213,12 +213,14 @@ export async function run(s: Settings): Promise<number> {
     return conn.sendCkpt(JSON.stringify(withSession(body, fitting(before, session(), done))));
   };
 
-  /** Sets the project up in the sandbox: what the agent must know of it, or "". */
-  // `always` is the same for each message of a thread and goes into the
-  // system prompt. `now` is what this start found, and goes in front of the
-  // next turn: a system prompt that changes makes the harness edit the start
-  // of the conversation, and newer Claude models then refuse their own
-  // earlier thinking.
+  /**
+   * Sets the project up in the sandbox: what the agent must know of it.
+   * `always` is the same for each message of a thread and goes into the
+   * system prompt. `now` is what this start found, and goes after the text of
+   * the next turn: a system prompt that changes makes the harness edit the
+   * start of the conversation, and newer Claude models then refuse their own
+   * earlier thinking.
+   */
   const setUp = async (work: string): Promise<{ always: string; now: string | null }> => {
     const hints = (...l: (string | null)[]): string => l.filter(Boolean).map((n) => `\n\n${n}`).join("");
     const github = githubNote(process.env);
@@ -294,7 +296,7 @@ export async function run(s: Settings): Promise<number> {
           if (!pi?.running) throw new Error("a turn before the stage, or after the harness stopped");
           turns.add(d.id);
           turn = d.id;
-          pi.prompt(d.id, news ? `(From Ether, about this sandbox)\n${news}\n\n${d.text}` : d.text);
+          pi.prompt(d.id, news ? `${d.text}\n\n(From Ether, about this sandbox)\n${news}` : d.text);
           news = "";
         });
         return;

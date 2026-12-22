@@ -128,7 +128,7 @@ function foundState(text: string): void {
     log: gitOut("log", "--format=%s").split("\n"),
     branch: gitOut("symbolic-ref", "--short", "HEAD"),
     status: gitOut("status", "--porcelain").split("\n"),
-    told: text.startsWith("(From Ether, ") ? text : "",
+    told: text.includes("\n\n(From Ether, ") ? text : "",
     system: readFileSync(join(agentDir, "ETHER.md"), "utf8"),
   };
   writeFileSync("resumed.json", JSON.stringify(found, null, 2));
