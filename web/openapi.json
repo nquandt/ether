@@ -6096,6 +6096,10 @@
           "id": {
             "type": "string"
           },
+          "inactive": {
+            "type": "boolean",
+            "description": "The person is in neither Entra group any more: nothing starts for\nthem, until a sign-in finds them in a group again."
+          },
           "name": {
             "type": "string"
           },

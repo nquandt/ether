@@ -884,9 +884,26 @@ async fn entra_groups_make_owners_and_members_and_claims_are_off() {
     assert_eq!(me["person"]["owner"], false);
     let (s, _) = ben.api("GET", "/me", None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // His other session ends with it, and nothing starts for him.
+    let (s, _) = ben2.api("GET", "/me", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (_, people) = ana.api("GET", "/people", None).await;
+    let gone = people
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == ben_id);
+    assert_eq!(gone.unwrap()["inactive"], true, "{people}");
     // The session is gone, not only refused once.
     let (s, _) = ben.api("GET", "/me", None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // Back in a group, a sign-in makes him active again.
+    person(&fake, "sub-ben", "Ben", "oid-ben", Some(&[USERS]));
+    ben.oidc("").await.unwrap();
+    let (_, me) = ben.api("GET", "/me", None).await;
+    assert_eq!(me["person"]["id"], ben_id);
+    assert_eq!(me["person"]["inactive"], false, "{me}");
 
     // A renewal while Graph refuses the app ends the session: the next
     // sign-in reads the groups from the token.

@@ -2453,6 +2453,11 @@ export interface components {
             created: number;
             email?: string | null;
             id: string;
+            /**
+             * @description The person is in neither Entra group any more: nothing starts for
+             *     them, until a sign-in finds them in a group again.
+             */
+            inactive?: boolean;
             name: string;
             owner: boolean;
             /** @description The person's own space. */

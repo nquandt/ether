@@ -9,7 +9,7 @@ export function keptText(r: Pick<Run, 'state' | 'kept' | 'pr'>): { title: string
   const pr = r.pr?.state === 'open' ? r.pr : null;
   return {
     title: pr ? `Changes kept, not in PR #${pr.number}` : 'Changes kept, no PR',
-    why: `${r.kept.reason ? `${r.kept.reason}. ` : ''}The next message goes on with them.`.replace(/([.!?])\. /, '$1 '),
+    why: `${r.kept.reason ? `${r.kept.reason}. ` : ''}The next message goes on from there.`.replace(/([.!?])\. /, '$1 '),
     action: pr ? 'Update PR' : 'Open PR',
   };
 }
