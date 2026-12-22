@@ -361,6 +361,8 @@ async fn start() -> (Arc<Fake>, AcaGroup) {
         client,
         AcaOpts {
             poll: Duration::from_millis(1),
+            // What the node sets for the default keep window of 48 h.
+            delete_after: ether::kept::delete_after(48 * 3_600_000),
             ..AcaOpts::default()
         },
     );
@@ -427,7 +429,12 @@ async fn create_is_idempotent_by_name() {
     // keepalive period of a run is a third of.
     assert_eq!(
         body["lifecycle"],
-        json!({"autoSuspendPolicy": {"enabled": true, "interval": 300, "mode": "Memory"}})
+        json!({
+            "autoSuspendPolicy": {"enabled": true, "interval": 300, "mode": "Memory"},
+            // Later than the node's own window, and only once suspended.
+            "autoDeletePolicy": {"enabled": true, "deleteIntervalInSeconds": 49 * 3600,
+                "trigger": "AfterSuspend"},
+        })
     );
     assert_eq!(
         g.keepalive_every(SandboxKind::Aca),

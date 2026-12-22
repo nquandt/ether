@@ -2532,9 +2532,7 @@ impl Job {
             return Ok(End::Fenced);
         }
         if let Some(s) = state
-            && let Err(e) = self
-                .commit(None, json!({}), Some(s))
-                .await
+            && let Err(e) = self.commit(None, json!({}), Some(s)).await
             && let Some(idle) = self.idle.take()
         {
             // The checkpoint is the state: with none, the sandbox goes.
