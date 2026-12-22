@@ -173,9 +173,35 @@ struct State {
     conns: Mutex<HashMap<EndpointId, Arc<tokio::sync::Mutex<Option<Connection>>>>>,
     /// The connections that this node opened (a test and status count).
     connects: AtomicU64,
+    /// The open connections that each peer made to this node (see
+    /// [`State::drop_inbound`]).
+    inbound: Mutex<HashMap<EndpointId, Vec<Connection>>>,
 }
 
+/// A connect to a peer that is connected to this node takes milliseconds. If
+/// it takes this long, it goes to an address that the peer no longer has.
+const STALE_PATH_AFTER: Duration = Duration::from_secs(2);
+
 impl State {
+    /// Closes the connections that `id` made to this node, and returns how
+    /// many there were. `id` connects again with its next call.
+    ///
+    /// iroh sends to one address per peer, the "selected path", while any
+    /// connection to the peer is open. When a node restarts with an overlap,
+    /// its new process connects to this node while the old one still runs,
+    /// and the old address stays selected after the old process is gone: each
+    /// connect from here then goes to a dead address, for as long as the new
+    /// process stays connected. With no open connection, iroh tries every
+    /// known address.
+    fn drop_inbound(&self, id: &EndpointId) -> usize {
+        let gone = self.inbound.lock().expect("lock").remove(id);
+        let gone = gone.unwrap_or_default();
+        for c in &gone {
+            c.close(0u32.into(), b"connect again");
+        }
+        gone.len()
+    }
+
     fn hello(&self) -> Hello {
         let mut caps = vec![CAP_HTTP.to_string()];
         caps.extend(self.caps.get().cloned().unwrap_or_default());
@@ -268,16 +294,18 @@ impl Mesh {
     ) -> Result<Self, MeshError> {
         // The server picks the first of its protocols that the client
         // offers: the newest goes first.
-        Self::start_with(cfg, membership, wall, &[NODE_ALPN_2, NODE_ALPN]).await
+        Self::start_with(cfg, membership, wall, &[NODE_ALPN_2, NODE_ALPN], None).await
     }
 
     /// [`Mesh::start`], answering only the protocols in `alpns` (a test makes
-    /// a node of an earlier version with this).
+    /// a node of an earlier version with this). `bind`: only this address (a
+    /// test makes a node with one address with this, as in a cloud group).
     async fn start_with(
         cfg: MeshConfig,
         membership: Option<Membership>,
         wall: impl Wall,
         alpns: &[&[u8]],
+        bind: Option<std::net::SocketAddr>,
     ) -> Result<Self, MeshError> {
         fs::create_dir_all(&cfg.data_dir)?;
         let key = load_or_create_key(&cfg.data_dir)?;
@@ -287,6 +315,10 @@ impl Mesh {
         let builder = match cfg.network {
             Network::Public => Endpoint::builder(presets::N0),
             Network::Direct => Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled),
+        };
+        let builder = match bind {
+            Some(a) => builder.clear_ip_transports().bind_addr(a).map_err(net)?,
+            None => builder,
         };
         let endpoint = builder.secret_key(key).bind().await.map_err(net)?;
         let state = Arc::new(State {
@@ -304,6 +336,7 @@ impl Mesh {
             peer_caps: Mutex::new(HashMap::new()),
             conns: Mutex::new(HashMap::new()),
             connects: AtomicU64::new(0),
+            inbound: Mutex::new(HashMap::new()),
         });
         let mut router = Router::builder(endpoint);
         for alpn in alpns {
@@ -649,8 +682,9 @@ impl Mesh {
             return Ok((c.clone(), true));
         }
         *slot = None;
-        let opts = ConnectOptions::new().with_additional_alpns(vec![NODE_ALPN.to_vec()]);
-        let conn = async {
+        let id = addr.id;
+        let dial = |addr: EndpointAddr| async move {
+            let opts = ConnectOptions::new().with_additional_alpns(vec![NODE_ALPN.to_vec()]);
             self.state
                 .endpoint
                 .connect_with_opts(addr, NODE_ALPN_2, opts)
@@ -658,8 +692,13 @@ impl Mesh {
                 .map_err(net)?
                 .await
                 .map_err(net)
+        };
+        let mut first = std::pin::pin!(dial(addr.clone()));
+        let conn = match tokio::time::timeout(STALE_PATH_AFTER, &mut first).await {
+            Ok(r) => r,
+            Err(_) if self.state.drop_inbound(&id) > 0 => dial(addr).await,
+            Err(_) => first.await,
         }
-        .await
         .map_err(|e| match e {
             MeshError::Net(e) => MeshError::Unreachable(e),
             e => e,
@@ -809,6 +848,13 @@ impl ProtocolHandler for Handler {
     /// closes; a caller of the second form keeps the connection.
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
         let remote = conn.remote_id();
+        self.0
+            .inbound
+            .lock()
+            .expect("lock")
+            .entry(remote)
+            .or_default()
+            .push(conn.clone());
         let mut calls = tokio::task::JoinSet::new();
         while let Ok((send, recv)) = conn.accept_bi().await {
             while calls.try_join_next().is_some() {}
@@ -816,6 +862,9 @@ impl ProtocolHandler for Handler {
             calls.spawn(async move {
                 let _ = answer(&state, remote, send, recv).await;
             });
+        }
+        if let Some(open) = self.0.inbound.lock().expect("lock").get_mut(&remote) {
+            open.retain(|c| c.stable_id() != conn.stable_id());
         }
         // The connection closed. A call that is still running finishes (a
         // write is not cut halfway); its answer has no one to go to.
@@ -960,6 +1009,7 @@ mod tests {
             Some(Membership { trust, cert }),
             ManualWall::new(T0),
             alpns,
+            None,
         )
         .await
         .unwrap()
@@ -988,6 +1038,67 @@ mod tests {
             "the join and three calls, one connection each"
         );
         old.shutdown().await;
+        new.shutdown().await;
+    }
+
+    /// A node with one address, on the data folder `dir`.
+    async fn node_at_one_address(dir: &Path, membership: Option<Membership>) -> Mesh {
+        let cfg = MeshConfig {
+            data_dir: dir.to_path_buf(),
+            network: Network::Direct,
+        };
+        let one = "127.0.0.1:0".parse().unwrap();
+        let alpns: &[&[u8]] = &[NODE_ALPN_2, NODE_ALPN];
+        let mesh = Mesh::start_with(cfg, membership, ManualWall::new(T0), alpns, Some(one))
+            .await
+            .unwrap();
+        mesh.set_app(Arc::new(Echo));
+        mesh
+    }
+
+    /// A restart in a cloud group: the new process of a node starts with the
+    /// same identity while the old one still runs, and calls the others.
+    /// After the old one stops, the others reach the new one. Before, they
+    /// called the old address for as long as the new process was connected.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_that_restarts_with_an_overlap_is_reached_at_its_new_address() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let owner = OwnerKey::generate();
+        let member = |name: &str| {
+            let id = node_id(&dir.path().join(name)).unwrap().to_string();
+            Some(Membership {
+                trust: TrustRoot {
+                    deployment: "dep".into(),
+                    owners: vec![owner.id()],
+                },
+                cert: owner.certify(&CertBody::new("dep", &id, name, Spaces::All, T0)),
+            })
+        };
+        let server = node_at_one_address(&dir.path().join("server"), member("server")).await;
+        let old = node_at_one_address(&dir.path().join("gateway"), member("gateway")).await;
+        let id = old.id();
+        server.join(&old.ticket()).await.unwrap();
+        server.app_call(id, "team", b"1".to_vec()).await.unwrap();
+
+        // The same node key and membership in a second process.
+        let copy = dir.path().join("gateway-2");
+        fs::create_dir_all(&copy).unwrap();
+        for f in ["node.key", "member.json"] {
+            fs::copy(dir.path().join("gateway").join(f), copy.join(f)).unwrap();
+        }
+        let new = node_at_one_address(&copy, None).await;
+        assert_eq!(new.id(), id);
+        new.join(&server.ticket()).await.unwrap();
+
+        old.shutdown().await;
+        drop(old);
+        server.learn(id, new.signed_cert(), &new.addr()).unwrap();
+        let out = server.app_call(id, "team", b"2".to_vec()).await.unwrap();
+        assert_eq!(out, b"team/2");
+        // The new process connects again for its next call.
+        new.ping(server.id()).await.unwrap();
+
+        server.shutdown().await;
         new.shutdown().await;
     }
 }
