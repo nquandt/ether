@@ -1,6 +1,6 @@
 # Bring an existing project into Ether
 
-Status: design (2026-12-20). Not built. The decisions it depends on are in [decisions.md](../decisions.md), "Agent tools" and "Durability and joining".
+Status: design (2026-12-20). Not built. The decisions it depends on are in [decisions.md](decisions.md), "Agent tools" and "Durability and joining".
 
 A person who starts with Ether often has a project already: a repo, a tracker, and many hours of agent sessions in another tool. That history holds the plan, the decisions, the dead ends and the pages that were made. Import brings it in, so the Assistant can recall it and the project agent can read it, as if the work had happened in Ether.
 
@@ -116,5 +116,5 @@ An API route for the web app comes later: `POST /projects/{id}/import` with an u
 ## Cost
 
 - The bundle format, the cleaner and `apply` are the main work. The Claude Code converter is small once those exist.
-- Files need a place in the space: today a space holds no files. Import needs at least plain file storage and a plain viewer (see "What the import showed" in [roadmap.md](../roadmap.md)).
+- Files need a place in the space: today a space holds no files. Import needs at least plain file storage and a plain viewer (see "What the import showed" in [roadmap.md](roadmap.md)).
 - Size: without tool outputs and screenshots, a long session becomes a few MB at most.
