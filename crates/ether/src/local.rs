@@ -111,11 +111,7 @@ pub(crate) struct LocalInfo {
 
 /// The socket name of the node in `dir`.
 pub(crate) fn socket_name(dir: &Path, node_id: &str) -> String {
-    if cfg!(windows) {
-        format!(r"\\.\pipe\ether-{}", &node_id[..16])
-    } else {
-        dir.join("ether.sock").to_string_lossy().into_owned()
-    }
+    ether_os::socket::address(dir, "ether.sock", &format!("ether-{}", &node_id[..16]))
 }
 
 /// Sends one request to the running node in `dir`.
@@ -136,13 +132,8 @@ pub async fn call(dir: &Path, req: LocalRequest) -> io::Result<LocalResponse> {
     let token = fs::read_to_string(dir.join("local.token"))?;
     let mut line = serde_json::to_vec(&Envelope { token, req }).map_err(io::Error::other)?;
     line.push(b'\n');
-    #[cfg(unix)]
-    let stream = tokio::net::UnixStream::connect(&info.socket)
+    let stream = ether_os::socket::connect(&info.socket)
         .await
-        .map_err(not_running)?;
-    #[cfg(windows)]
-    let stream = tokio::net::windows::named_pipe::ClientOptions::new()
-        .open(&info.socket)
         .map_err(not_running)?;
     exchange(stream, &line).await
 }
@@ -163,14 +154,7 @@ pub async fn node_running(dir: &Path) -> io::Result<Option<String>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    #[cfg(unix)]
-    let open = tokio::net::UnixStream::connect(&info.socket)
-        .await
-        .map(drop);
-    #[cfg(windows)]
-    let open = tokio::net::windows::named_pipe::ClientOptions::new()
-        .open(&info.socket)
-        .map(drop);
+    let open = ether_os::socket::connect(&info.socket).await.map(drop);
     match open {
         Ok(()) => Ok(Some(format!("a node answers on {}", info.socket))),
         Err(e)

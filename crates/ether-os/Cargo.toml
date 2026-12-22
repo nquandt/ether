@@ -1,0 +1,20 @@
+[package]
+name = "ether-os"
+description = "What differs between Windows, macOS and Linux, behind plain functions"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+tokio = { workspace = true, features = ["fs"] }
+
+[target."cfg(windows)".dependencies]
+windows-service = "0.8.1"
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

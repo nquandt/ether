@@ -51,6 +51,8 @@ struct Inner {
 pub struct Node {
     inner: Arc<Inner>,
     dir: PathBuf,
+    /// The address of the local socket.
+    socket: String,
     stop: watch::Sender<bool>,
     /// The background tasks, by name for the log of a stop.
     tasks: Vec<(&'static str, JoinHandle<()>)>,
@@ -158,7 +160,7 @@ impl Node {
         // gateway, where `host-gateway` points.
         let bridge = if cfg.gateway_http.is_none()
             && cfg.sandbox == SandboxKind::Docker
-            && cfg!(target_os = "linux")
+            && ether_os::Os::current() == ether_os::Os::Linux
         {
             crate::harness::docker_bridge().await
         } else {
@@ -618,10 +620,12 @@ impl Node {
         }
 
         let token = new_token();
-        write_private(&dir.join("local.token"), token.as_bytes())?;
+        ether_os::files::write_private(&dir.join("local.token"), token.as_bytes())?;
         let socket = socket_name(dir, &inner.mesh.id().to_string());
         let server = serve(&socket, token, inner.clone(), stopped)?;
-        let info = serde_json::to_vec(&LocalInfo { socket })?;
+        let info = serde_json::to_vec(&LocalInfo {
+            socket: socket.clone(),
+        })?;
         fs::write(dir.join("local.json"), info)?;
         phases.mark("tasks and socket");
         crate::log_line(&phases.line());
@@ -629,6 +633,7 @@ impl Node {
         Ok(Node {
             inner,
             dir: dir.to_path_buf(),
+            socket,
             stop,
             tasks,
             runner_stop,
@@ -730,8 +735,7 @@ impl Node {
         phases.mark("tasks, ship and release");
         finish("the local socket", self.server, deadline).await;
         let _ = fs::remove_file(self.dir.join("local.json"));
-        #[cfg(unix)]
-        let _ = fs::remove_file(self.dir.join("ether.sock"));
+        ether_os::socket::remove(&self.socket);
         phases.mark("socket");
 
         // The mesh waits until each peer has the close of its connection,
@@ -823,14 +827,7 @@ pub fn show_recovery(
     fs::create_dir_all(keep)?;
     let path = keep.join(format!("recovery-key-{deployment}.txt"));
     // A new file only: a saved key is never written over.
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    std::io::Write::write_all(&mut opts.open(&path)?, format!("{text}\n").as_bytes())?;
+    ether_os::files::write_private_new(&path, format!("{text}\n").as_bytes())?;
     Ok(format!(
         "The recovery key is in {} (only this user can read it), not in this output, which a log may keep.\nMove it somewhere safe now (a password manager, or a copy offline), then delete the file.\n",
         path.display()
@@ -1870,59 +1867,22 @@ pub fn describe(role: &Role) -> String {
     }
 }
 
-#[cfg(unix)]
 fn serve(
     socket: &str,
     token: String,
     inner: Arc<Inner>,
     mut stopped: watch::Receiver<bool>,
 ) -> io::Result<JoinHandle<()>> {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = fs::remove_file(socket);
-    let listener = tokio::net::UnixListener::bind(socket)?;
-    fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
+    let mut listener = ether_os::socket::Listener::bind(socket)?;
     Ok(tokio::spawn(async move {
         loop {
             tokio::select! {
                 res = listener.accept() => {
-                    let Ok((stream, _)) = res else { continue };
-                    let (inner, token) = (inner.clone(), token.clone());
-                    tokio::spawn(async move {
-                        let _ = serve_one(stream, &token, |req| async move { inner.handle(req).await }).await;
-                    });
-                }
-                _ = stopped.changed() => return,
-            }
-        }
-    }))
-}
-
-#[cfg(windows)]
-fn serve(
-    socket: &str,
-    token: String,
-    inner: Arc<Inner>,
-    mut stopped: watch::Receiver<bool>,
-) -> io::Result<JoinHandle<()>> {
-    use tokio::net::windows::named_pipe::ServerOptions;
-    let name = socket.to_string();
-    let mut server = ServerOptions::new()
-        .first_pipe_instance(true)
-        .reject_remote_clients(true)
-        .create(&name)?;
-    Ok(tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                res = server.connect() => {
-                    if res.is_err() {
-                        continue;
-                    }
-                    // Make the next instance before this one is served, so a
-                    // client that comes after this answer always finds one.
-                    let Ok(next) = ServerOptions::new().reject_remote_clients(true).create(&name) else {
-                        return;
+                    let stream = match res {
+                        Ok(Some(stream)) => stream,
+                        Ok(None) => return,
+                        Err(_) => continue,
                     };
-                    let stream = std::mem::replace(&mut server, next);
                     let (inner, token) = (inner.clone(), token.clone());
                     tokio::spawn(async move {
                         let _ = serve_one(stream, &token, |req| async move { inner.handle(req).await }).await;
@@ -1938,20 +1898,6 @@ fn new_token() -> String {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).expect("the OS random source works");
     b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-/// Writes a file that only the current user can read (mode 0600 on Unix).
-pub(crate) fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
-    use std::io::Write;
-    let _ = fs::remove_file(path);
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    opts.open(path)?.write_all(data)
 }
 
 /// How often a node checks that its issuer key is published, and reads the
@@ -2325,12 +2271,9 @@ mod tests {
         assert!(shown.contains(&path.display().to_string()), "{shown}");
         assert!(shown.contains("Move it somewhere safe"), "{shown}");
         assert_eq!(fs::read_to_string(&path).unwrap(), format!("{key}\n"));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
+        // Windows has no mode: `None`.
+        let mode = ether_os::files::mode(&path).unwrap();
+        assert_eq!(mode.unwrap_or(0o600), 0o600);
         // A second key never overwrites a saved one.
         assert!(show_recovery("other", "dep2", dir.path(), false).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), format!("{key}\n"));

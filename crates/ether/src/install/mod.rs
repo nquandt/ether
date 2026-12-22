@@ -19,6 +19,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+pub use ether_os::Os;
 use serde_json::Value;
 
 pub mod apply;
@@ -35,61 +36,6 @@ pub const SERVICE_NAME: &str = "ether";
 pub const LAUNCHD_LABEL: &str = "ether.node";
 /// The per-user scheduled task on Windows (folder `Ether`, task `node`).
 pub const TASK_NAME: &str = r"Ether\node";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Os {
-    Windows,
-    Macos,
-    Linux,
-}
-
-impl Os {
-    pub fn current() -> Os {
-        if cfg!(windows) {
-            Os::Windows
-        } else if cfg!(target_os = "macos") {
-            Os::Macos
-        } else {
-            Os::Linux
-        }
-    }
-
-    fn sep(self) -> char {
-        match self {
-            Os::Windows => '\\',
-            _ => '/',
-        }
-    }
-
-    /// `base` joined with `rel` (written with `/`), with this OS's separator.
-    /// Plans build paths of another OS in tests, so they do not use
-    /// `Path::join`.
-    pub fn join(self, base: &Path, rel: &str) -> PathBuf {
-        let sep = self.sep();
-        let base = base.to_string_lossy();
-        let base = base.trim_end_matches(['/', '\\']);
-        let rel: String = rel
-            .trim_start_matches(['/', '\\'])
-            .chars()
-            .map(|c| if c == '/' || c == '\\' { sep } else { c })
-            .collect();
-        PathBuf::from(format!("{base}{sep}{rel}"))
-    }
-
-    pub fn exe_name(self) -> &'static str {
-        match self {
-            Os::Windows => "ether.exe",
-            _ => "ether",
-        }
-    }
-
-    pub fn msb_exe(self) -> &'static str {
-        match self {
-            Os::Windows => "msb.exe",
-            _ => "msb",
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
@@ -165,12 +111,8 @@ impl Env {
     pub fn current() -> std::io::Result<Env> {
         let os = Os::current();
         let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
-        let home = var(if os == Os::Windows {
-            "USERPROFILE"
-        } else {
-            "HOME"
-        })
-        .ok_or_else(|| std::io::Error::other("the home folder is not set"))?;
+        let home = ether_os::folders::home()
+            .ok_or_else(|| std::io::Error::other("the home folder is not set"))?;
         let user = if os == Os::Windows {
             let name = std::env::var("USERNAME").unwrap_or_default();
             match std::env::var("USERDOMAIN") {

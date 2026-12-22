@@ -991,6 +991,7 @@ dependencies = [
  "ether-bucket",
  "ether-lease",
  "ether-mesh",
+ "ether-os",
  "ether-release",
  "ether-store",
  "ether-supervisor",
@@ -1021,7 +1022,6 @@ dependencies = [
  "tower-http 0.7.1",
  "utoipa",
  "utoipa-axum",
- "windows-service",
  "zip",
 ]
 
@@ -1030,6 +1030,7 @@ name = "ether-aca"
 version = "0.1.7"
 dependencies = [
  "ether-bucket",
+ "ether-os",
  "reqwest",
  "serde",
  "serde_json",
@@ -1072,6 +1073,7 @@ name = "ether-mesh"
 version = "0.1.7"
 dependencies = [
  "data-encoding",
+ "ether-os",
  "ether-trust",
  "futures-util",
  "iroh",
@@ -1080,6 +1082,15 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "ether-os"
+version = "0.1.7"
+dependencies = [
+ "tempfile",
+ "tokio",
+ "windows-service",
 ]
 
 [[package]]

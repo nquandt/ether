@@ -8,6 +8,7 @@ version.workspace = true
 
 [dependencies]
 data-encoding = "2"
+ether-os = { path = "../ether-os" }
 ether-trust = { version = "0.1.0", path = "../ether-trust" }
 futures-util = "0.3.34"
 iroh = "1.7"
