@@ -939,6 +939,7 @@ The claim then binds the sandbox to the new run ([identity.rs](../../crates/ethe
 | Runner token | no (ACA: in the runner's memory) | stays: it only says which sandbox calls | the same one |
 | Run token (models, feeds, Git route) | never | dead (`gateway::finish`), before the sandbox is idle | a new one, bound to the runner's new connection slot |
 | Egress key | never: the egress proxy adds it | dead with the run token | a new one |
+| Step files of the thread (store and read, over the connection) | - | closed (`close_files`) | the new slot has the new run's scope |
 
 1. **End of the run.** `gateway::finish` removes the run token, its Git route and its egress key. The connection stays up but names a dead token: a model or Git call on it is refused. So is a call that the egress proxy still sends with the old key.
 2. **Idle.** The node makes a new egress key and sets it with `set_egress`. No run has this key, so it opens nothing.
@@ -964,15 +965,17 @@ Background processes that the agent left keep running. While the sandbox is idle
 
 ### What a new sandbox has
 
-When a new sandbox continues a thread or a run, the restore note in the agent's instructions says what is gone. A test holds this table ([workspace.test.ts](../../runner/test/workspace.test.ts), "what a rebuilt sandbox has and what it loses"):
+When a new sandbox continues a thread or a run, the restore note in the agent's instructions says what is gone, and the runner adds the files that were not saved or did not come back ([step-files.md](step-files.md)). A test holds this table ([kept.test.ts](../../runner/test/kept.test.ts), "what a rebuilt sandbox has and what it loses"):
 
-| | After a rebuild in the middle of a run |
+| | In a new sandbox |
 | --- | --- |
 | The session | back |
-| Changes to tracked files; new files that Git does not ignore | back, not committed |
-| Local commits that were not pushed | their content is back as an uncommitted change; the commits and messages are lost |
-| Git-ignored files (`node_modules`, build output, `.env`) | lost |
+| Changes to tracked files; new files | back, not committed |
+| Local commits that were not pushed, and the agent's other branches | back |
+| Files that Git ignores, and the keep folder `.ether/keep/` | back, up to the limits; what is over them is named |
+| Secret files (`.env` and such) | back, if the deployment has a key for them and the run acts as the same identity |
+| Cache and build folders (`node_modules`, `target`) | lost; the agent is told which |
 | Stashes | lost |
-| Installed tools, caches, processes, files outside `/work` | lost |
+| Installed tools, processes, files outside the work folder | lost |
 
-With no repository, all files in `/work` are lost. The function that writes the note takes a list of files that were not saved; it is empty now.
+With no repository, the files in the work folder come back in the same way.
