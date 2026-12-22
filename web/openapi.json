@@ -111,6 +111,45 @@
         }
       }
     },
+    "/agents/{id}/check": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Asks Entra for the agent user's token and Azure DevOps who it is: the\nsame tokens as a run's. An owner uses it after the setup, so a mistake\nshows here and not in the first run.",
+        "operationId": "check_agent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentIdCheck"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/agents/{id}/runs": {
       "get": {
         "tags": [
@@ -3099,6 +3138,30 @@
               "null"
             ],
             "description": "The month in which the 80% warning went to the Inbox."
+          }
+        }
+      },
+      "AgentIdCheck": {
+        "type": "object",
+        "description": "What an agent's Agent ID reaches on Azure DevOps.",
+        "required": [
+          "org",
+          "acts_as",
+          "repos"
+        ],
+        "properties": {
+          "acts_as": {
+            "type": "string",
+            "description": "The name that Azure DevOps gives the agent user."
+          },
+          "org": {
+            "type": "string",
+            "description": "The organization that was asked."
+          },
+          "repos": {
+            "type": "integer",
+            "description": "The repositories that the agent user can read there.",
+            "minimum": 0
           }
         }
       },

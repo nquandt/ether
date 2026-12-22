@@ -218,7 +218,7 @@ function Profile({ a }: { a: Agent }) {
             )}
           </>
         )}
-        <AgentIdPart a={a} owner={owner} />
+        <AgentIdPart key={a.id} a={a} owner={owner} />
         {mine.length > 0 && (
           <div>
             <p className="f-h" style={{ padding: '6px 0' }}>
@@ -247,6 +247,7 @@ function AgentIdPart({ a, owner }: { a: Agent; owner: boolean }) {
   const save = useAct((body: { identity_client_id: string; user: string }) =>
     call(api.PATCH('/agents/{id}', { params: { path: { id: a.id } }, body: { agent_id: body } })),
   );
+  const check = useAct(() => call(api.POST('/agents/{id}/check', { params: { path: { id: a.id } } })));
   const set = a.agent_id;
   return (
     <div>
@@ -308,14 +309,32 @@ function AgentIdPart({ a, owner }: { a: Agent; owner: boolean }) {
           </p>
           {owner && (
             <div className="acts">
-              <button className="f-btn" onClick={() => setEditing(true)}>
+              <button
+                className="f-btn"
+                onClick={() => {
+                  check.reset();
+                  setEditing(true);
+                }}
+              >
                 {set ? 'Change' : 'Set up'}
               </button>
+              {set && (
+                <button className="f-btn" disabled={check.blocked} onClick={() => check.mutate(undefined)}>
+                  {check.isPending ? 'Checking' : 'Check'}
+                </button>
+              )}
             </div>
+          )}
+          {check.data && (
+            <p className="muted" role="status" style={{ fontSize: 13 }}>
+              It works: {check.data.org} knows this agent as {check.data.acts_as}, and it can read {check.data.repos}{' '}
+              {check.data.repos === 1 ? 'repository' : 'repositories'}.
+            </p>
           )}
         </>
       )}
       <ErrorLine error={save.error} />
+      <ErrorLine error={check.error} />
     </div>
   );
 }
