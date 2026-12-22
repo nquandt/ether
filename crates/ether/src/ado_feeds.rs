@@ -276,7 +276,8 @@ fn ids_in(index: &serde_json::Value, of: &AdoFeed) -> Option<Ids> {
 }
 
 /// A refusal that the clients print: npm the `error` of a JSON body, NuGet
-/// the header `X-NuGet-Warning`.
+/// (and npm for a package file) only the reason phrase of the status line.
+/// Over HTTP/2 there is no such phrase: NuGet then shows only the status.
 pub(crate) fn refuse(host: &str, status: StatusCode, why: &str) -> Response {
     crate::log_line(&format!("egress: {host} refused: {why}"));
     let text = format!("egress: {why}");
@@ -285,8 +286,8 @@ pub(crate) fn refuse(host: &str, status: StatusCode, why: &str) -> Response {
         .map(|c| if (' '..='~').contains(&c) { c } else { '?' })
         .collect();
     let mut r = (status, axum::Json(serde_json::json!({ "error": text }))).into_response();
-    if let Ok(v) = HeaderValue::from_str(&line) {
-        r.headers_mut().insert("x-nuget-warning", v);
+    if let Ok(p) = hyper::ext::ReasonPhrase::try_from(line) {
+        r.extensions_mut().insert(p);
     }
     if status == StatusCode::METHOD_NOT_ALLOWED {
         r.headers_mut()
@@ -781,7 +782,8 @@ mod tests {
     #[test]
     fn a_refusal_is_text_that_the_clients_print() {
         let r = refuse(PKGS, StatusCode::FORBIDDEN, "n\u{e9}ver\n");
-        assert_eq!(r.headers()["x-nuget-warning"], "egress: n?ver?");
+        let p = r.extensions().get::<hyper::ext::ReasonPhrase>().unwrap();
+        assert_eq!(p.as_bytes(), b"egress: n?ver?");
         assert_eq!(r.headers()["content-type"], "application/json");
     }
 }

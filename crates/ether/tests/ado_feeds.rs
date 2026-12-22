@@ -148,6 +148,9 @@ async fn fake_feed(takes: fn(&str) -> bool) -> FakeFeed {
                     tgz().into_response()
                 };
             }
+            if rest.starts_with("open/") {
+                return "public".into_response();
+            }
             if !takes(&creds) {
                 return (
                     StatusCode::UNAUTHORIZED,
@@ -174,6 +177,7 @@ async fn fake_feed(takes: fn(&str) -> bool) -> FakeFeed {
 /// The feed `packages` of the project `web` of `acme`, and `secret` next to
 /// it, by names and by IDs.
 fn feed(host: &str, rest: &str) -> Response {
+    let rest = &*rest.to_lowercase();
     let to = |l: String| (StatusCode::SEE_OTHER, [("location", l)]).into_response();
     // The old host has the organization in its name.
     let (root, path) = match host {
@@ -183,7 +187,6 @@ fn feed(host: &str, rest: &str) -> Response {
             _ => return StatusCode::NOT_FOUND.into_response(),
         },
     };
-    let path = path.to_lowercase();
     let mut segs = path.splitn(4, '/');
     let (project, feed) = (segs.next().unwrap(), segs.nth(1).unwrap_or_default());
     let call = segs.next().unwrap_or_default();
@@ -262,7 +265,8 @@ fn allow(list: &str) -> EgressConfig {
 /// Opens a run with the egress key of `sandbox`. It has no Git route: a
 /// feed does not depend on the repository of the run.
 fn open_run(node: &Node, sandbox: &str) -> String {
-    let token = format!("ado-feeds-{sandbox}");
+    // The tests share the gateway's table of runs.
+    let token = format!("ado-feeds-{}", egress_gw::new_key());
     gateway::open_run(
         &token,
         GwRoute {
@@ -347,11 +351,12 @@ async fn send(
     (head, body.to_vec())
 }
 
-/// The text of a refusal, as npm reads it, and as NuGet does.
+/// The text of a refusal: in the body for npm, in the status line for NuGet.
 fn reason(head: &Parts, body: &[u8]) -> String {
     let v: serde_json::Value = serde_json::from_slice(body).unwrap();
     let e = v["error"].as_str().unwrap().to_string();
-    assert_eq!(head.headers["x-nuget-warning"], e.as_str());
+    let p = head.extensions.get::<hyper::ext::ReasonPhrase>().unwrap();
+    assert_eq!(p.as_bytes(), e.as_bytes());
     e
 }
 
@@ -538,7 +543,12 @@ async fn a_run_that_may_not_read_the_feed_gets_the_reason() {
     let e = with(cfg, Ok(TOKEN));
     let public = "/open/_packaging/tools/npm/registry/x";
     send(&e, "sb-1", &key, "GET", PKGS, public).await;
-    assert_eq!(up.take(), [(format!("GET {PKGS} {public}"), String::new())]);
+    let calls = up.take();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, format!("GET {PKGS} {public}"));
+    for c in ["Bearer", "Basic", "UserAuthentication"] {
+        assert!(!calls[0].1.contains(c), "{calls:?}");
+    }
     // A whole organization needs no lookup for an ID.
     let e = with(allow("acme"), Ok(TOKEN));
     let (h, _) = send(&e, "sb-1", &key, "GET", PKGS, &by_id).await;
@@ -762,12 +772,15 @@ async fn npm_ci_and_dotnet_restore_work_with_the_repositorys_normal_config() {
         }})
         .to_string(),
     );
-    write(
-        "nuget.config",
-        format!(
-            r#"<configuration><packageSources><clear /><add key="packages" value="https://{PKGS}/acme/web/_packaging/packages/nuget/v3/index.json" /></packageSources></configuration>"#
-        ),
-    );
+    let nuget = |feed: &str| {
+        write(
+            "nuget.config",
+            format!(
+                r#"<configuration><packageSources><clear /><add key="packages" value="https://{PKGS}/acme/web/_packaging/{feed}/nuget/v3/index.json" /></packageSources></configuration>"#
+            ),
+        )
+    };
+    nuget("packages");
     write(
         "app.csproj",
         r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>netMAJOR.0</TargetFramework><UseAppHost>false</UseAppHost></PropertyGroup><ItemGroup><PackageReference Include="Demo.Lib" Version="1.0.0" /></ItemGroup></Project>"#
@@ -818,7 +831,9 @@ async fn npm_ci_and_dotnet_restore_work_with_the_repositorys_normal_config() {
                 "MSYS_NO_PATHCONV=1 docker run --rm -v \"$(pwd -W 2>/dev/null || pwd):/w\" -w /w -e HTTPS_PROXY=$PROXY -e SSL_CERT_FILE=/w/ca.pem -e NUGET_PACKAGES=/w/nuget {image} sh -c '{restore}'"
             ),
         )),
-        Err(_) if ether_os::Os::current() == ether_os::Os::Linux && has("dotnet") => Some((http, restore.to_string())),
+        Err(_) if ether_os::Os::current() == ether_os::Os::Linux && has("dotnet") => {
+            Some((http, restore.to_string()))
+        }
         Err(_) => None,
     };
     if let Some((proxy, command)) = run {
@@ -832,14 +847,13 @@ async fn npm_ci_and_dotnet_restore_work_with_the_repositorys_normal_config() {
         );
         creds(&calls);
         // A refusal says why in NuGet's own output.
+        nuget("secret");
+        std::fs::remove_dir_all(dir.join("nuget")).unwrap();
         let (good, text) = client(
             &dir,
             &proxy,
             &ca,
-            &format!(
-                "sed -i s/_packaging.packages/_packaging\\\\/secret/ nuget.config && {}",
-                command.replace("dotnet restore", "dotnet restore --force --no-http-cache")
-            ),
+            &command.replace("dotnet restore", "dotnet restore --force --no-http-cache"),
         )
         .await;
         assert!(!good && text.contains("is not open to runs"), "{text}");

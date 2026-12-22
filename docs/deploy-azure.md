@@ -488,7 +488,7 @@ The agent may install tools itself during a run (`mise use -g`, `apt-get`, `npm`
 
 **What the repository needs.** The feed's URL in `nuget.config` or `.npmrc`, committed, with no password. Both `pkgs.dev.azure.com/<org>` and `<org>.pkgs.visualstudio.com` work. A feed with upstream sources can serve the public packages too; else keep the presets `npm` and `nuget`.
 
-**What is refused**, each with the reason in the output of `npm` or `dotnet`: a feed that is not in the setting (403), a write or publish (405), an identity with no access (403). `npm audit` sends a `POST`, so it does not work; `npm ci` goes on without it.
+**What is refused**, with the reason in the gateway's log and in the output of `npm` and `dotnet` (through ACA's proxy, `dotnet` may show only the number): a feed that is not in the setting (403), a write or publish (405), an identity with no access (403). `npm audit` sends a `POST`, so it does not work; `npm ci` goes on without it.
 
 **What it opens.** Only reads on the paths of these feeds. A package file comes from a storage host of Azure; the gateway gets it from there, so no storage host is open to the sandbox. An agent can read every package in the feeds that you name: prefer a feed to a whole organization.
 
