@@ -39,6 +39,8 @@ type Res<T> = Result<T, GhError>;
 
 const V: &str = "api-version=7.1";
 
+/// Policy evaluations are a preview API in 7.1.
+const EVALUATIONS: &str = "api-version=7.1-preview.1";
 /// Work item comments are a preview API in 7.1.
 const WIT_COMMENTS: &str = "api-version=7.1-preview.4";
 
@@ -523,7 +525,7 @@ impl Ado {
         if let Some(project_id) = pr["repository"]["project"]["id"].as_str() {
             let (p, _) = Self::split(repo);
             let url = format!(
-                "{}/{p}/_apis/policy/evaluations?artifactId=vstfs:///CodeReview/CodeReviewId/{project_id}/{number}&{V}",
+                "{}/{p}/_apis/policy/evaluations?artifactId=vstfs:///CodeReview/CodeReviewId/{project_id}/{number}&{EVALUATIONS}",
                 self.org
             );
             let v = self.call(reqwest::Method::GET, &url, None).await?;

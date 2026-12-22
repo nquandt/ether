@@ -771,10 +771,12 @@ The work team listed what blocks an ACA deployment for them. Each item, what the
 
 **Isolation checks for the ACA preflight** (added with this hand-off):
 
-- [ ] From a sandbox: Blob storage of the deployment is not reachable (by name and by private address).
-- [ ] From a sandbox: the identity endpoint gives no token (identity lifecycle `none`).
-- [ ] From a sandbox: no other private address in the VNet answers, only the sandbox listener.
-- [ ] HTTPS to the gateway app's FQDN through deny-mode egress with an HTTP rule for that host, a WebSocket upgrade included.
+- [x] From a sandbox: Blob storage of the deployment is not reachable (by name and by private address).
+- [x] From a sandbox: the identity endpoint gives no token (identity lifecycle `none`).
+- [x] From a sandbox: no other private address in the VNet answers, only refusals of the egress proxy.
+- [x] HTTPS to the gateway app's FQDN through deny-mode egress with an HTTP rule for that host, a WebSocket upgrade included.
+
+All four passed on the test deployment on 2026-12-21 with `sandbox/isolation-check.sh` (30 checks), run in a thread. Each deployment runs it once: [deploy-azure.md](../deploy-azure.md#check-the-isolation-of-a-sandbox).
 
 ## Build steps after the design is agreed
 

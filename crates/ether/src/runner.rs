@@ -793,12 +793,12 @@ impl Idle {
 }
 
 /// Whether a node may take run `r` at `now`: queued, or its node stopped
-/// (the lease ran out). A parked run that waits on a question waits with
+/// (the lease ran out). A taken run stays queued until its first commit, so
+/// the lease counts there too: a slow start is not a free run. A parked run that waits on a question waits with
 /// no node until the answer or a Stop comes.
 fn claimable(r: &Run, now: u64) -> bool {
     match r.state {
-        RunState::Queued => true,
-        RunState::Running => r.lease_until < now,
+        RunState::Queued | RunState::Running => r.lease_until < now,
         RunState::NeedsInput => {
             r.lease_until < now && (!r.parked || r.answer.is_some() || r.stop_requested)
         }
@@ -4311,7 +4311,15 @@ mod tests {
     #[test]
     fn which_runs_a_node_may_take() {
         let now = 1_000;
-        assert!(claimable(&a_run(RunState::Queued), now));
+        let mut q = a_run(RunState::Queued);
+        assert!(claimable(&q, now));
+        q.lease_until = now + 1;
+        assert!(!claimable(&q, now), "taken; its first commit is on the way");
+        q.lease_until = now - 1;
+        assert!(
+            claimable(&q, now),
+            "its node stopped before the first commit"
+        );
         let mut r = a_run(RunState::Running);
         r.lease_until = now + 1;
         assert!(!claimable(&r, now), "its node renews the lease");

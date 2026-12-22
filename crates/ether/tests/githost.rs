@@ -609,7 +609,7 @@ fn fake_ado(state: AdoS) -> Router {
         Query(q): Query<HashMap<String, String>>,
     ) -> Json<Value> {
         let a = s.lock().unwrap();
-        assert_eq!(q["api-version"], "7.1");
+        assert_eq!(q["api-version"], "7.1-preview.1");
         assert_eq!(
             q["artifactId"],
             format!("vstfs:///CodeReview/CodeReviewId/{ADO_PROJECT_ID}/1")

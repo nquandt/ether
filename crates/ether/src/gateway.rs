@@ -26,7 +26,7 @@
 //! The same listener serves the Git route, `/git/<run token>/...`, for the
 //! same run tokens (see [`crate::git_route`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
@@ -183,7 +183,13 @@ struct Entry {
     egress: Option<(String, String)>,
     /// The egress connections of the run so far.
     egress_seq: u64,
+    /// The thinking blocks that the model's service refused ([`old_thinking`]).
+    refused: Refused,
 }
+
+/// The thinking blocks that a run no longer sends, by a hash of their
+/// signature.
+type Refused = Arc<Mutex<HashSet<u64>>>;
 
 static ROUTES: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Default::default);
 /// The audit writer of each run token, for [`finish`].
@@ -254,6 +260,7 @@ fn insert(
             public_git: None,
             egress: None,
             egress_seq: 0,
+            refused: Default::default(),
         },
     );
 }
@@ -620,6 +627,59 @@ fn initiator(body: &Value) -> &'static str {
     }
 }
 
+/// Takes thinking blocks out of a Messages request: the ones in `refused`,
+/// and with `all` every one, which then go into `refused`. None if the
+/// request has none of them.
+///
+/// Newer Claude models bind a thinking block to all that came before it:
+/// the system prompt, the tools and the messages. A thread that goes on
+/// after an update of Ether, or after a change of its agent, can have other
+/// tools or instructions than its earlier turns, and the service refuses the
+/// whole request. Without the blocks the conversation goes on; the text and
+/// the tool calls stay. The run leaves out the same blocks in each later
+/// request, so that the blocks which came after them stay valid and the
+/// prompt cache keeps working.
+fn old_thinking(body: &[u8], refused: &mut HashSet<u64>, all: bool) -> Option<Vec<u8>> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    if !all && refused.is_empty() {
+        return None;
+    }
+    let mut v: Value = serde_json::from_slice(body).ok()?;
+    let mut found = false;
+    let messages = v["messages"].as_array_mut()?;
+    messages.retain_mut(|m| {
+        let Some(parts) = m["content"].as_array_mut() else {
+            return true;
+        };
+        let before = parts.len();
+        parts.retain(|p| {
+            let mark = match p["type"].as_str() {
+                Some("thinking") => &p["signature"],
+                Some("redacted_thinking") => &p["data"],
+                _ => return true,
+            };
+            let mut h = DefaultHasher::new();
+            mark.as_str().unwrap_or_default().hash(&mut h);
+            let h = h.finish();
+            if all {
+                refused.insert(h);
+            }
+            !refused.contains(&h)
+        });
+        found |= parts.len() < before;
+        // A turn of only thinking: the service takes no empty turn.
+        parts.len() == before || !parts.is_empty()
+    });
+    found.then(|| v.to_string().into_bytes())
+}
+
+/// The service's answer for a thinking block of another conversation.
+fn refuses_thinking(answer: &[u8]) -> bool {
+    let t = String::from_utf8_lossy(answer);
+    t.contains("Invalid `signature` in `thinking` block")
+        || t.contains("Invalid `data` in `redacted_thinking` block")
+}
+
 /// Whether a request has an image, for the Copilot vision header.
 fn has_image(body: &Value) -> bool {
     let items = body["messages"].as_array().or(body["input"].as_array());
@@ -641,6 +701,7 @@ struct Admitted {
     limits: GatewayLimits,
     seq: u64,
     audit: Option<(mpsc::UnboundedSender<Record>, String)>,
+    refused: Refused,
 }
 
 /// Looks up a token for a caller at `peer` and counts the call. A wrong
@@ -703,6 +764,7 @@ fn admit(token: &str, caller: Caller) -> Result<Admitted, Response> {
         limits: e.limits,
         seq: e.calls,
         audit: e.audit.clone().zip(e.run.clone()),
+        refused: e.refused.clone(),
     })
 }
 
@@ -821,7 +883,13 @@ async fn call(
     }
     let url = format!("{upstream}/{rest}");
     let client = reqwest::Client::new();
-    let mut out = client.post(&url).body(body.to_vec());
+    let messages = rest == "v1/messages";
+    let body = messages
+        .then(|| old_thinking(&body, &mut a.refused.lock().expect("lock"), false))
+        .flatten()
+        .map(axum::body::Bytes::from)
+        .unwrap_or(body);
+    let mut out = client.post(&url).body(body.clone());
     for (k, v) in headers.iter() {
         let name = k.as_str();
         if matches!(
@@ -872,18 +940,49 @@ async fn call(
         }
         _ => out,
     };
-    match out.send().await {
-        Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
-        Ok(resp) => {
-            let status =
-                StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-            let mut h = HeaderMap::new();
-            if let Some(ct) = resp.headers().get("content-type") {
-                h.insert("content-type", ct.clone());
-            }
-            (status, h, Body::from_stream(resp.bytes_stream())).into_response()
-        }
+    let again = if messages { out.try_clone() } else { None };
+    let resp = match out.send().await {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+    };
+    if resp.status() == StatusCode::BAD_REQUEST
+        && let Some(again) = again
+    {
+        let h = answer_headers(&resp);
+        let answer = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => return (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+        };
+        let without = refuses_thinking(&answer)
+            .then(|| old_thinking(&body, &mut a.refused.lock().expect("lock"), true))
+            .flatten();
+        let Some(without) = without else {
+            return (StatusCode::BAD_REQUEST, h, answer).into_response();
+        };
+        eprintln!(
+            "gateway: the conversation's tools or instructions changed; the run goes on without its earlier thinking"
+        );
+        return match again.body(without).send().await {
+            Ok(r) => passed_on(r),
+            Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+        };
     }
+    passed_on(resp)
+}
+
+fn answer_headers(resp: &reqwest::Response) -> HeaderMap {
+    let mut h = HeaderMap::new();
+    if let Some(ct) = resp.headers().get("content-type") {
+        h.insert("content-type", ct.clone());
+    }
+    h
+}
+
+/// The service's answer, as it comes.
+fn passed_on(resp: reqwest::Response) -> Response {
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let h = answer_headers(&resp);
+    (status, h, Body::from_stream(resp.bytes_stream())).into_response()
 }
 
 /// A model with fixed answers, in the OpenAI chat shape. It writes one file,
