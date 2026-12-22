@@ -1239,6 +1239,13 @@ impl Inner {
     /// the opted-in node, once; until then any node that the certificate
     /// allows may hold it, as before.
     async fn sync_people(self: &Arc<Self>) -> Result<(), Error> {
+        // Not in the lease of the deployment space: a node that has no key
+        // of the stores yet. It holds no space, and a request for this one
+        // would wait for the join that this task makes.
+        let roles = self.spaces.roles.lock().expect("lock").clone();
+        if !roles.contains_key(DEPLOYMENT) {
+            return Ok(());
+        }
         self.assign_agents().await?;
         let people = self.spaces.list::<Person>(DEPLOYMENT, None).await?;
         let me = self.mesh.id().to_string();

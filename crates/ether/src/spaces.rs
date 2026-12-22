@@ -637,7 +637,9 @@ impl Spaces {
         // a move of the store (which waits for joins) never waits for this.
         let unknown = !self.led.lock().expect("lock").contains_key(space)
             && !self.roles.lock().expect("lock").contains_key(space);
+        // A node that cannot open the stores joins no lease.
         if unknown
+            && self.locked().is_none()
             && self.mesh.allows(space)
             && self.may_hold(space) != Some(false)
             && let Some(tx) = self.want.get()

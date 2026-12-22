@@ -7214,9 +7214,14 @@
         "description": "The store, as the service that answers sees it.",
         "required": [
           "kind",
-          "in_sync"
+          "in_sync",
+          "encrypted"
         ],
         "properties": {
+          "encrypted": {
+            "type": "boolean",
+            "description": "Ether encrypts what it saves ([`crate::store_key`])."
+          },
           "in_sync": {
             "type": "boolean",
             "description": "Every change of this service is saved."
