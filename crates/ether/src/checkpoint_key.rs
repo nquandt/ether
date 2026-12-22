@@ -169,6 +169,18 @@ impl Keys {
         (all.into_iter().flatten().collect(), err)
     }
 
+    /// The key from a place that outlives this node's disk: a setting or Key
+    /// Vault. For the stores of the spaces ([`crate::store_key`]), which
+    /// nobody can read once it is lost. The Entra token key comes last: it
+    /// is the one that somebody may renew.
+    pub async fn durable(&self) -> Result<Option<Key>, String> {
+        let first = self.from.setting.as_ref().or(self.from.vault.as_ref());
+        match first {
+            Some(k) => Ok(Some(hmac(k.bytes(), KEY_LABEL))),
+            None => self.entra().await,
+        }
+    }
+
     /// Every key that this node has: a file opens with the key that sealed
     /// it, also after the deployment changed its key.
     pub async fn all(&self) -> (Vec<Key>, Option<String>) {

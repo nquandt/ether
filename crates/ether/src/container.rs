@@ -104,6 +104,7 @@ pub fn data_dir(env: &impl Env) -> Option<PathBuf> {
 /// | `ETHER_EGRESS_FEEDS` | none: the package hosts that sandboxes may read: presets and hosts, comma-separated (see [`crate::feeds`]) |
 /// | `ETHER_EGRESS_GITHUB` | `on`: the public GitHub repositories that sandboxes may read: `on`, `off`, or owners and repositories, comma-separated (see [`crate::github_public`]) |
 /// | `ETHER_CHECKPOINT_KEY` | a key derived from the Entra token key, else the Key Vault secret `ether-checkpoint-key`, else the key of another node; with none, secret files (`.env` and such) are not in the checkpoints. Base64 of 32 random bytes (see [`crate::checkpoint_key`]) |
+/// | `ETHER_SEAL_STORE` | `on` with a key from a setting or Key Vault: the store in the bucket is encrypted. `off` keeps a clear store clear (see [`crate::store_key`]) |
 /// | `ETHER_ENTRA_*` | none: enterprise sign-in with Microsoft Entra ID (see [`crate::entra_sign_in::EntraConfig::from_env`]) |
 ///
 /// With an ACA group the node's sandbox kind is `aca`: its runs go to the

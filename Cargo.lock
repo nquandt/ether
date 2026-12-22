@@ -1105,6 +1105,7 @@ dependencies = [
 name = "ether-store"
 version = "0.1.7"
 dependencies = [
+ "data-encoding",
  "ether-lease",
  "futures-util",
  "rusqlite",

@@ -41,24 +41,36 @@ pub struct Fence<S> {
 impl<S: ObjectStore> Fence<S> {
     /// Claims the object for `epoch` and returns the current data.
     pub async fn claim(store: S, key: &str, epoch: u64) -> Result<(Self, Vec<u8>), FenceError> {
-        let current = store.get(key).await?;
+        Self::claim_with(store, key, epoch, |data| Ok(data.to_vec())).await
+    }
+
+    /// [`Fence::claim`], but `read` looks at the current data first (empty if
+    /// there is no object). An error of `read` ends the claim before it
+    /// writes, so a node that cannot use the data does not fence the leader
+    /// that can.
+    pub async fn claim_with<T, E: From<FenceError>>(
+        store: S,
+        key: &str,
+        epoch: u64,
+        read: impl FnOnce(&[u8]) -> Result<T, E>,
+    ) -> Result<(Self, T), E> {
+        let current = store.get(key).await.map_err(FenceError::from)?;
         let (data, cond) = match current {
             None => (Vec::new(), Cond::IfAbsent),
             Some((raw, v)) => {
-                let f: Fenced = serde_json::from_slice(&raw)?;
+                let f: Fenced = serde_json::from_slice(&raw).map_err(FenceError::from)?;
                 if f.epoch > epoch {
                     return Err(FenceError::Fenced {
                         mine: epoch,
                         current: f.epoch,
-                    });
+                    }
+                    .into());
                 }
                 (f.data, Cond::IfMatch(v))
             }
         };
-        let raw = serde_json::to_vec(&Fenced {
-            epoch,
-            data: data.clone(),
-        })?;
+        let got = read(&data)?;
+        let raw = serde_json::to_vec(&Fenced { epoch, data }).map_err(FenceError::from)?;
         let version = store.put(key, &raw, cond).await.map_err(map_conflict)?;
         let fence = Self {
             store,
@@ -66,7 +78,15 @@ impl<S: ObjectStore> Fence<S> {
             epoch,
             version: Some(version),
         };
-        Ok((fence, data))
+        Ok((fence, got))
+    }
+
+    /// The current data, without a claim; empty if there is no object.
+    pub async fn read(store: &S, key: &str) -> Result<Vec<u8>, FenceError> {
+        match store.get(key).await? {
+            Some((raw, _)) => Ok(serde_json::from_slice::<Fenced>(&raw)?.data),
+            None => Ok(Vec::new()),
+        }
     }
 
     pub fn epoch(&self) -> u64 {

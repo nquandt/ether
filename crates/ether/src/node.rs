@@ -45,6 +45,8 @@ struct Inner {
     leave: Mutex<BTreeMap<String, mpsc::UnboundedSender<oneshot::Sender<()>>>>,
     referee: Mutex<Bucket>,
     elector: ElectorConfig,
+    /// The last trouble with the key of the store: logged once.
+    said: Mutex<String>,
     stopped: watch::Receiver<bool>,
 }
 
@@ -202,6 +204,7 @@ impl Node {
         mesh.set_caps(vec![
             CAP_REQ.to_string(),
             crate::forward::CAP_PROOF.to_string(),
+            crate::store_key::CAP_SEAL.to_string(),
         ]);
         let web_dir = cfg
             .web
@@ -298,6 +301,7 @@ impl Node {
             leave: Mutex::new(BTreeMap::new()),
             referee: Mutex::new(referee),
             elector: elector_config(cfg),
+            said: Default::default(),
             stopped: stopped.clone(),
         });
         // The web app and the API. The graceful shutdown waits for every open
@@ -387,6 +391,14 @@ impl Node {
             let learn = learn_all(&referee, &mesh, &app.board);
             app.checkpoint_keys.sync(&referee, &mesh, learn).await;
         }
+        // The key of the stores, before the first of them opens.
+        let seal_store = match cfg.seal_store {
+            Some(s) => Some(s),
+            None => crate::container::process_env(crate::store_key::ENV)
+                .map(|v| crate::store_key::parse_switch(&v))
+                .transpose()?,
+        };
+        inner.settle_store_key(seal_store, &cfg.spaces).await;
         phases.mark("node record");
         // Every member serves the deployment space.
         inner.lease(DEPLOYMENT.to_string()).await?;
@@ -410,6 +422,7 @@ impl Node {
         // of the other records, so each node lists the others.
         {
             let (inner, mut stopped) = (inner.clone(), stopped.clone());
+            let own_spaces = cfg.spaces.clone();
             tasks.push((
                 "the node record",
                 tokio::spawn(async move {
@@ -425,6 +438,7 @@ impl Node {
                                 learn_all(&referee, &inner.mesh, &inner.app.board).await;
                                 let keys = &inner.app.checkpoint_keys;
                                 keys.sync(&referee, &inner.mesh, async {}).await;
+                                inner.settle_store_key(seal_store, &own_spaces).await;
                             }
                             _ = stopped.changed() => return,
                         }
@@ -1273,11 +1287,80 @@ impl Inner {
         self.spaces.forget(space);
     }
 
+    /// One turn of [`crate::store_key::settle`]. A node that cannot open the
+    /// stores leaves every lease, so that a node with the key leads; it
+    /// joins those of its config again when it has the key.
+    async fn settle_store_key(self: &Arc<Self>, want: Option<bool>, own: &[String]) {
+        let referee = self.referee.lock().expect("lock").clone();
+        let old_nodes = async {
+            learn_all(&referee, &self.mesh, &self.app.board).await;
+            let answers = self.mesh.ping_peers(PEER_PING_LIMIT).await;
+            let old = |id: &ether_mesh::EndpointId| {
+                let caps = self.mesh.caps(id).unwrap_or_default();
+                !caps.iter().any(|c| c == crate::store_key::CAP_SEAL)
+            };
+            answers
+                .into_iter()
+                .filter(|(p, r)| r.is_ok() && old(&p.id))
+                .map(|(p, _)| p.name)
+                .collect()
+        };
+        let turn = crate::store_key::settle(
+            &referee,
+            &self.mesh.cert().deployment,
+            &self.app.checkpoint_keys,
+            want,
+            self.spaces.found_sealed(),
+            old_nodes,
+        )
+        .await;
+        let turn = match turn {
+            Ok(t) => t,
+            Err(e) => {
+                let mut said = self.said.lock().expect("lock");
+                if *said != e {
+                    eprintln!("the key of the store: {e}");
+                    *said = e;
+                }
+                return;
+            }
+        };
+        self.said.lock().expect("lock").clear();
+        let was = self.spaces.locked();
+        self.spaces.set_sealing(turn);
+        match self.spaces.locked() {
+            Some(why) => {
+                if was.as_ref() != Some(&why) {
+                    eprintln!("this node leads no space: {why}");
+                }
+                let leased = self.leased.lock().expect("lock").clone();
+                for space in leased {
+                    self.leave(&space).await;
+                }
+            }
+            None if was.is_some() => {
+                println!("this node has the key of the store now");
+                for space in std::iter::once(DEPLOYMENT).chain(own.iter().map(String::as_str)) {
+                    if let Err(e) = self.lease(space.to_string()).await {
+                        eprintln!("{space}: lease failed: {e}");
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
     /// Joins the lease of `space`, once. The first turn runs before this
     /// returns, for every caller: a call that comes while another one joins
     /// waits for that first turn. If the first turn fails, the space is not
     /// joined, and the next call tries again.
+    ///
+    /// A node that cannot open the stores joins none: it forwards to the
+    /// node that leads the space.
     async fn lease(self: &Arc<Self>, space: String) -> Result<(), Error> {
+        if self.spaces.locked().is_some() {
+            return Ok(());
+        }
         let gate = self
             .joining
             .lock()

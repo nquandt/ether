@@ -198,6 +198,14 @@ pub struct NodeConfig {
     /// written to `config.json`.
     #[serde(skip)]
     pub vault_checkpoint_key: Option<crate::step_files::CheckpointKey>,
+    /// Encrypt the store in the bucket. Default (or the environment variable
+    /// `ETHER_SEAL_STORE`): yes if the key is in a setting or in Key Vault,
+    /// no if the nodes made it. `true` also takes a key that a node made:
+    /// then keep a copy of `checkpoint.key`, without it all data is lost.
+    /// `false` keeps a clear store clear; it does not decrypt one. See
+    /// [`crate::store_key`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seal_store: Option<bool>,
     /// What this node does: `control` (the web app and the API), `gateway`
     /// (owns runs: the run leases, `/runner`, `/gw`, `/git`), or both (the
     /// default). See docs/design/remote-runner.md, section 14.
@@ -599,6 +607,7 @@ impl NodeConfig {
             checkpoint_key: None,
             make_checkpoint_key: true,
             vault_checkpoint_key: None,
+            seal_store: None,
             roles: Roles::BOTH,
         }
     }
