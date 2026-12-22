@@ -9,6 +9,35 @@ export const SESSION_FORMATS = [1, 2, 3];
 /** The format that Pi 1.5 writes. */
 export const SESSION_FORMAT = 3;
 
+/**
+ * The session that fits the files of a checkpoint. `before` is the session
+ * from when the runner began to look at the files, `after` the one from when
+ * it was done, `ended` the tool calls that had ended at the first point. A
+ * tool that ended in between may have files that the checkpoint lacks, so
+ * the session is cut before its result: a resumed agent must not remember a
+ * file that is not there.
+ */
+export function fitting(before: string | null, after: string | null, ended: ReadonlySet<string>): string | null {
+  if (before === null || after === null) return before;
+  // Pi only appends. Another file, or one written anew: the first is safe.
+  if (after === before || !after.startsWith(before)) return before;
+  // `before` may end in a line that Pi was still writing.
+  let at = before.lastIndexOf("\n") + 1;
+  while (at < after.length) {
+    const nl = after.indexOf("\n", at);
+    if (nl < 0) break; // a line that Pi is still writing
+    const line = after.slice(at, nl);
+    try {
+      const m = (JSON.parse(line) as { message?: { role?: string; toolCallId?: string } }).message;
+      if (at >= before.length && m?.role === "toolResult" && !ended.has(String(m.toolCallId))) break;
+    } catch {
+      if (line.trim()) break;
+    }
+    at = nl + 1;
+  }
+  return after.slice(0, at);
+}
+
 /** A saved session with its header moved to `cwd`. */
 export function withCwd(session: string, cwd: string): string {
   const nl = session.indexOf("\n");

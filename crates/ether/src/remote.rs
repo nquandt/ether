@@ -99,6 +99,8 @@ pub struct RemoteSpec {
     pub adopt: Option<Adopt>,
     /// What is acked, shared with the run's commits.
     pub acks: Arc<Acks>,
+    /// Whose step files the runner may store and read.
+    pub files: Option<crate::step_files::Scope>,
     pub stage: Stage,
     /// The egress layer of the sandbox, if its calls to ruled hosts go
     /// through it.
@@ -175,6 +177,16 @@ impl Acks {
     pub fn committed(&self, seq: u64) {
         self.committed.fetch_max(seq, Ordering::SeqCst);
     }
+}
+
+/// What the runner shipped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shipped {
+    pub head: String,
+    /// Whether the push moved the branch.
+    pub pushed: bool,
+    /// New secret files that the commit leaves out.
+    pub kept_out: Vec<String>,
 }
 
 /// Where a sandbox reaches the node's sandbox listener.
@@ -429,6 +441,7 @@ impl Remote {
             sandbox: signed.then(|| name.clone()),
             since: spec.adopt.as_ref().map_or(spec.epoch, |a| a.since),
             acked: spec.acks.committed.load(Ordering::SeqCst),
+            files: spec.files.clone(),
         });
         // A reattached runner has its stage already and ignores this one.
         let (_, state) = folders(spec.kind);
@@ -789,9 +802,15 @@ impl Remote {
         }
     }
 
-    /// The session of the newest checkpoint.
-    pub fn session(&self) -> Option<String> {
-        self.ckpt.as_ref().and_then(|c| c.session.clone())
+    /// The `runstate` of the newest checkpoint: its session and its files,
+    /// which count only together.
+    pub fn state(&self) -> Option<Value> {
+        let c = self.ckpt.as_ref()?;
+        let mut s = json!({"session": c.session.as_ref()?});
+        if let Some(f) = &c.files {
+            s["files"] = json!({"manifest": f.manifest, "change": true});
+        }
+        Some(s)
     }
 
     /// The change of the newest checkpoint: the diff object of the run (the
@@ -841,26 +860,34 @@ impl Remote {
     }
 
     /// Ship: the runner commits and pushes the run branch through the Git
-    /// route. The head and whether the push moved the branch.
-    pub async fn ship(&mut self, message: &str) -> Result<(String, bool), String> {
+    /// route.
+    pub async fn ship(&mut self, message: &str) -> Result<Shipped, String> {
         self.conn.send(&Down::Ship {
             message: message.to_string(),
         });
-        let (head, pushed, error) = self
+        let (shipped, error) = self
             .until(|u| match u {
                 Up::Shipped {
                     head,
                     pushed,
                     error,
+                    kept_out,
                     ..
-                } => Some((head.clone(), *pushed, error.clone())),
+                } => Some((
+                    Shipped {
+                        head: head.clone().unwrap_or_default(),
+                        pushed: *pushed,
+                        kept_out: kept_out.clone(),
+                    },
+                    error.clone(),
+                )),
                 _ => None,
             })
             .await?;
         if let Some(e) = error {
             return Err(e);
         }
-        Ok((head.unwrap_or_default(), pushed))
+        Ok(shipped)
     }
 
     /// Park: the runner saves the session in a last checkpoint and stops its
@@ -924,6 +951,7 @@ mod tests {
             runner_token: crate::app::random_hex(24),
             adopt: None,
             acks: Arc::new(Acks::default()),
+            files: None,
             stage: Stage::default(),
             egress: None,
         }

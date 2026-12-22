@@ -138,6 +138,8 @@ impl SandboxGroup for HostGroup {
         let child = Command::new(prog)
             .args(args)
             .current_dir(&folder)
+            // The node's own secret: not for a sandbox.
+            .env_remove(crate::step_files::ENV_KEY)
             .envs(&env)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -213,6 +215,8 @@ impl SandboxGroup for HostGroup {
         let out = Command::new(prog)
             .args(args)
             .current_dir(&folder)
+            // The node's own secret: not for a sandbox.
+            .env_remove(crate::step_files::ENV_KEY)
             .envs(&env)
             .stdin(Stdio::null())
             .output()

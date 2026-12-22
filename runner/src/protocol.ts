@@ -60,7 +60,7 @@ export interface SetupEv {
 export interface SettledEv { type: "settled"; seq: number; aborted: boolean }
 export interface ErrorEv { type: "error"; seq: number; reason: string }
 export interface ParkedEv { type: "parked"; seq: number; ckpt: number | null }
-export interface ShippedEv { type: "shipped"; seq: number; head: string | null; pushed: boolean; error: string | null }
+export interface ShippedEv { type: "shipped"; seq: number; head: string | null; pushed: boolean; error: string | null; kept_out?: string[] }
 export interface ToolCallEv { type: "tool_call"; seq: number; call: string; name: string; args: Json }
 export interface CkptPart { type: "ckpt"; seq: number; part: number; parts: number; sha256: string; data: string }
 export interface ModelCall {
@@ -102,6 +102,8 @@ export type Up =
   | GitCall
   | GitBody
   | GitEnd
+  | FilePut
+  | FileGet
   | Ping
   | Pong
   | Unknown;
@@ -124,6 +126,26 @@ export interface Checkpoint {
   sha_session: string;
   sha_diff_base: string;
   sha_diff_start: string;
+  /** The step's files, if the node takes them (docs/design/step-files.md). */
+  files?: { manifest: string[] };
+}
+
+/** A piece of a file for the store; the node seals it if `sealed`. */
+export interface FilePut { type: "file_put"; call: string; sealed: boolean; data: string }
+export interface FileGet { type: "file_get"; call: string; ref: string }
+export interface FileRef { type: "file_ref"; call: string; ref: string | null; error: "no_key" | "size" | "store" | null }
+export interface FileData { type: "file_data"; call: string; data: string | null; error: "missing" | "sealed" | "store" | null }
+
+/** What the node says about step files: the newest manifest, and the limits in bytes. */
+export interface StageFiles {
+  manifest: string[] | null;
+  change: boolean;
+  secrets: boolean;
+  max_file: number;
+  max_total: number;
+  max_secret: number;
+  max_count: number;
+  max_pack: number;
 }
 
 /**
@@ -155,6 +177,7 @@ export interface Stage {
   restore: string | null;
   git: GitBlock | null;
   diff: { base: string; start: string; patch: string } | null;
+  files?: StageFiles;
 }
 
 export interface Welcome { type: "welcome"; version: number; ops: string[]; ack: number; epoch?: number }
@@ -190,6 +213,8 @@ export type Down =
   | ModelHead
   | ModelBody
   | ModelEnd
+  | FileRef
+  | FileData
   | Ping
   | Pong
   | Unknown;
@@ -211,6 +236,8 @@ export const UP_TYPES = [
   "git_call",
   "git_body",
   "git_end",
+  "file_put",
+  "file_get",
   "ping",
   "pong",
   "unknown",
@@ -233,6 +260,8 @@ export const DOWN_TYPES = [
   "model_head",
   "model_body",
   "model_end",
+  "file_ref",
+  "file_data",
   "ping",
   "pong",
   "unknown",

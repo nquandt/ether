@@ -478,6 +478,15 @@ impl Entra {
             .await
     }
 
+    /// A key for another use, derived from the token key (HMAC-SHA-256 with
+    /// `label`); none if the deployment has no token key.
+    pub async fn derived_key(&self, label: &[u8]) -> Result<Option<[u8; 32]>, String> {
+        if self.cfg.token_key.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(crate::runner_token::hmac(self.key().await?, label)))
+    }
+
     /// Whether this deployment keeps people's refresh tokens.
     pub fn keeps_refresh_tokens(&self) -> bool {
         self.cfg.token_key.is_some()

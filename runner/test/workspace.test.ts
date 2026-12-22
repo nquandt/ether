@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { change, checkpoint, git, prepare, ship } from "../src/workspace.ts";
+import { addErrors, change, checkpoint, git, prepare, ship } from "../src/workspace.ts";
 import type { Stage } from "../src/protocol.ts";
 
 async function repo(): Promise<string> {
@@ -126,3 +126,25 @@ for (const filters of [true, false]) {
     assert.equal((await git(d, ["show", "ether/x:new.txt"])).out, "new\n");
   });
 }
+
+test("a change of the same size right after the index was written is in the diff", async () => {
+  const d = await repo();
+  const p = await prepare(d, stage(d));
+  const f = join(d, "README.md");
+  // The index and the file have the same time, as within one clock tick.
+  utimesSync(f, 1_700_000_000, 1_700_000_000);
+  await git(d, ["update-index", "--refresh"]);
+  writeFileSync(f, "HELLO\n");
+  utimesSync(f, 1_700_000_000, 1_700_000_000);
+  utimesSync(join(d, ".git", "index"), 1_700_000_000, 1_700_000_000);
+  const c = await change(d, join(mkdtempSync(join(tmpdir(), "idx-")), "index"), p);
+  assert.match(c.diff_base, /\+HELLO/);
+});
+
+test("a repository inside with no commit is no error of a checkpoint, in the words of an older and a newer Git", () => {
+  const blank = "error: 'a/blank/' does not have a commit checked out\n";
+  assert.deepEqual(addErrors(blank), { blank: ["a/blank"], other: false });
+  assert.deepEqual(addErrors(`${blank}error: unable to index file 'a/blank/'\nwarning: adding embedded git repository: lib\n`), { blank: ["a/blank"], other: false });
+  assert.equal(addErrors(`${blank}error: unable to index file 'b.txt'\n`).other, true);
+  assert.equal(addErrors("fatal: unable to write new index file\n").other, true);
+});

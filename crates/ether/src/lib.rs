@@ -43,6 +43,7 @@ pub mod sandbox;
 pub mod seed;
 pub mod service;
 pub mod spaces;
+pub mod step_files;
 pub mod storage;
 pub mod supervised;
 pub mod triggers;

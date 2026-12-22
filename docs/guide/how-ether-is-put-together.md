@@ -51,6 +51,8 @@ One node at a time is in charge of each space. Any node can take your request an
    - If the repository names its tools in a file, Ether installs them first. It reads `mise.toml`, `.tool-versions`, `rust-toolchain.toml`, `global.json`, `.nvmrc`, `.node-version`, `.go-version` and `go.mod` in the top folder. Give a full version, such as `1.24.5`. The thread shows what was installed and how long it took.
    - If an install fails, the task goes on, and the thread shows the error. "Blocked" and a host name means that your administrator must allow that host.
    - In a company deployment the sandbox can read only the package sites that the administrator allowed.
+   - Ether saves the sandbox at each step: the changes, local commits, files that Git ignores and secret files such as `.env` (encrypted). So the task can go on in a new sandbox. Caches and build output, files over 20 MB and secret files on a node with no key are not saved; the agent is told what is missing. An agent can put files that it wants to keep in `.ether/keep/`.
+   - A new secret file never goes into the changes that you see or into the pull request. The thread shows the names of the files that were kept out.
 3. The agent asks the node when it needs a model. The node adds the key, so no key is in the sandbox.
 4. If the agent needs you, the question goes to your **Inbox**.
 5. When the agent is done, Ether pushes a branch and opens a pull request. Ether never merges: people review and merge on GitHub or Azure DevOps.

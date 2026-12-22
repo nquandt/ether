@@ -349,7 +349,8 @@ async fn start_run_as(
                         id: run.id.clone(),
                         parent: None,
                         sort: 0,
-                        data: json!({"session": st["session"], "from": p.id, "fresh": true}),
+                        data: json!({"session": st["session"], "from": p.id, "fresh": true,
+                            "files": crate::step_files::carried(&st, carry.is_some())}),
                     },
                 )
                 .await?;
@@ -610,10 +611,12 @@ impl Harness {
         }
     }
 
-    pub fn session(&self) -> Option<String> {
+    /// The run's `runstate` now: the harness session, and through the
+    /// runner the files of the same step.
+    pub fn state(&self) -> Option<Value> {
         match self {
-            Harness::Local(p) => p.session(),
-            Harness::Remote(r) => r.session(),
+            Harness::Local(p) => p.session().map(|s| json!({"session": s})),
+            Harness::Remote(r) => r.state(),
         }
     }
 
@@ -1573,6 +1576,9 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 // ---- One run on this node ----
 
+/// What the agent hears of its keep folder (`KEEP` in the runner).
+const KEEP_FOLDER: &str = "- Your work folder is saved at each step, and may move to a new sandbox. Not saved: caches, build output and files above 20 MB. Put a file that must stay but is not part of the change in .ether/keep/ in the work folder.\n";
+
 struct Job {
     r: Arc<Runner>,
     space: String,
@@ -1591,6 +1597,8 @@ struct Job {
     adopt: Option<crate::remote::Adopt>,
     /// The acks of a run through the runner: each commit holds them.
     acks: Option<Arc<crate::remote::Acks>>,
+    /// Removes the step files that no commit names any more.
+    keeper: Option<crate::step_files::Keeper>,
     /// A released sandbox's connection: it gets `moved` once the lease is
     /// free (a drain).
     moving: Option<crate::runner_conn::RunnerConn>,
@@ -1630,6 +1638,7 @@ impl Job {
             idle_since: None,
             adopt: None,
             acks: None,
+            keeper: None,
             moving: None,
         }
     }
@@ -1688,6 +1697,7 @@ impl Job {
         if let Some(h) = held {
             patch["runner_ack"] = json!(h);
         }
+        let files = state.as_ref().and_then(crate::step_files::manifest_of);
         let cmd = Cmd::RunCommit {
             id: self.run.id.clone(),
             epoch: self.epoch,
@@ -1706,6 +1716,9 @@ impl Job {
             .map_err(|e| e.to_string())?;
         if let (Some(a), Some(h)) = (&self.acks, held) {
             a.committed(h);
+        }
+        if let (Some(k), Some(f)) = (&self.keeper, files) {
+            k.committed(f);
         }
         // The store may number the step after one that the leader added.
         let seq = out.as_u64().unwrap_or(seq);
@@ -1853,7 +1866,12 @@ impl Job {
             Some((StepKind::Answer, format!("You answered: {answer}"), None)),
             json!({"answer": null, "ui_request": null, "question": null, "state": RunState::Running,
                    "activity": "Setting up", "seen_message": self.run.seen_message}),
-            session.map(|s| json!({"session": s})),
+            // The files stay those of the session.
+            session.map(|s| {
+                let mut st = st.clone();
+                st["session"] = json!(s);
+                st
+            }),
         )
         .await?;
         self.thread_patch(json!({"state": ThreadState::Running}))
@@ -2135,7 +2153,7 @@ impl Job {
             }));
             gateway::open_git(&self.token, route, git_calls);
         }
-        let instructions = self.instructions(recall, quick.as_deref());
+        let mut instructions = self.instructions(recall, quick.as_deref());
         let has_session = session.is_some();
         let mut pi = match remote {
             Some((group, kind, command)) => {
@@ -2155,6 +2173,22 @@ impl Job {
                     ),
                 };
                 let since = adopt.as_ref().map_or(self.epoch, |a| a.since);
+                let scope = crate::step_files::Scope {
+                    deployment: self.r.deployment.clone(),
+                    space: self.space.clone(),
+                    thread: self.run.thread.clone(),
+                    owner: crate::identity::label(&self.run.acts_as),
+                };
+                if adopt.is_none() {
+                    crate::step_files::sweep(&app, &scope, &self.run.id, self.epoch, &st).await;
+                }
+                self.keeper = Some(crate::step_files::Keeper::start(
+                    app.clone(),
+                    scope.clone(),
+                    &st,
+                ));
+                let files = crate::step_files::stage(&app, &st).await;
+                instructions.push_str(KEEP_FOLDER);
                 let runner_token = match crate::runner_token::issue(
                     &app,
                     &self.r.deployment,
@@ -2190,6 +2224,7 @@ impl Job {
                     runner_token,
                     adopt: adopt.clone(),
                     acks: self.acks.clone().unwrap_or_default(),
+                    files: Some(scope),
                     stage: crate::runner_protocol::Stage {
                         work: work.into(),
                         instructions,
@@ -2207,6 +2242,7 @@ impl Job {
                         restore: None,
                         git: git_block,
                         diff: saved_diff,
+                        files: Some(files),
                     },
                 };
                 match Remote::start(spec).await {
@@ -2278,11 +2314,8 @@ impl Job {
                 }
                 Ok(End::Done) => {
                     if let Some(g) = &git_ctx {
-                        let session = r.session();
-                        if let Some(s) = session {
-                            let _ = self
-                                .commit(None, json!({}), Some(json!({"session": s})))
-                                .await;
+                        if let Some(s) = r.state() {
+                            let _ = self.commit(None, json!({}), Some(s)).await;
                         }
                         if let Err(e) = self.ship_remote(g, r).await {
                             res = Err(e);
@@ -2293,7 +2326,7 @@ impl Job {
             }
         }
         let shipped = matches!(pi, Harness::Remote(_));
-        let session = pi.session();
+        let state = pi.state();
         // In a shared group the sandbox outlives this node's hold on the
         // run: at a drain (or when another node took the run) it is let go,
         // not destroyed, and the next owner adopts it.
@@ -2312,10 +2345,8 @@ impl Job {
         if matches!(end, End::Fenced) {
             return Ok(End::Fenced);
         }
-        if let Some(s) = session {
-            let _ = self
-                .commit(None, json!({}), Some(json!({"session": s})))
-                .await;
+        if let Some(s) = state {
+            let _ = self.commit(None, json!({}), Some(s)).await;
         }
         if matches!(end, End::Stopped | End::Handover | End::Parked) {
             return Ok(end);
@@ -2718,7 +2749,7 @@ impl Job {
                 (!text.trim().is_empty()).then(|| text.clone()),
             )),
             patch,
-            pi.session().map(|s| json!({"session": s})),
+            pi.state(),
         )
         .await?;
         if !text.trim().is_empty() {
@@ -2837,12 +2868,8 @@ impl Job {
         } else {
             StepKind::Tool
         };
-        self.commit(
-            Some((kind, title, Some(detail))),
-            patch,
-            pi.session().map(|s| json!({"session": s})),
-        )
-        .await
+        self.commit(Some((kind, title, Some(detail))), patch, pi.state())
+            .await
     }
 
     async fn on_ui(&mut self, ev: &Value) -> Result<(), String> {
@@ -3013,7 +3040,23 @@ impl Job {
             return Ok(());
         }
         let msg = self.commit_message().await?;
-        let (head, pushed) = r.ship(&msg).await?;
+        let crate::remote::Shipped {
+            head,
+            pushed,
+            kept_out,
+        } = r.ship(&msg).await?;
+        if !kept_out.is_empty() {
+            self.commit(
+                Some((
+                    StepKind::Note,
+                    "Kept secret files out of the commit".into(),
+                    Some(kept_out.join("\n")),
+                )),
+                json!({}),
+                None,
+            )
+            .await?;
+        }
         if head.is_empty() {
             return Err("the runner shipped no commit".into());
         }

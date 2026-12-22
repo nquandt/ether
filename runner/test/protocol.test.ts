@@ -23,6 +23,7 @@ const ckpt: Checkpoint = {
   sha_session: "0".repeat(64),
   sha_diff_base: "0".repeat(64),
   sha_diff_start: "0".repeat(64),
+  files: { manifest: ["p1"] },
 };
 
 const stage: Stage = {
@@ -47,6 +48,7 @@ const stage: Stage = {
     reference: null,
   },
   diff: { base: "a".repeat(40), start: "b".repeat(40), patch: "" },
+  files: { manifest: null, change: true, secrets: true, max_file: 1, max_total: 1, max_secret: 1, max_count: 1, max_pack: 1 },
 };
 
 const UP: Up[] = [
@@ -71,13 +73,15 @@ const UP: Up[] = [
   { type: "setup", seq: 12, state: "failed", title: "Could not install go 1.24.5 (3 s)", detail: "Blocked: dl.google.com" },
   { type: "error", seq: 6, reason: "boom" },
   { type: "parked", seq: 7, ckpt: 6 },
-  { type: "shipped", seq: 8, head: "a".repeat(40), pushed: true, error: null },
+  { type: "shipped", seq: 8, head: "a".repeat(40), pushed: true, error: null, kept_out: [".env"] },
   { type: "tool_call", seq: 9, call: "k1", name: "ask_person", args: { question: "?" } },
   ...parts(10, JSON.stringify(ckpt)),
   { type: "model_call", call: "m1", path: "chat/completions", query: null, headers: { "content-type": "application/json" }, body: "e30=" },
   { type: "git_call", call: "g1", method: "GET", path: "github.com/o/r.git/info/refs", query: "service=git-upload-pack", headers: {} },
   { type: "git_body", call: "g1", data: "e30=" },
   { type: "git_end", call: "g1" },
+  { type: "file_put", call: "f1", sealed: false, data: "e30=" },
+  { type: "file_get", call: "f2", ref: "p1" },
   { type: "ping" },
   { type: "pong" },
   { type: "unknown", op: "later" },
@@ -100,6 +104,8 @@ const DOWN: Down[] = [
   { type: "model_head", call: "m1", status: 200, content_type: "text/event-stream" },
   { type: "model_body", call: "m1", data: "e30=" },
   { type: "model_end", call: "m1", error: null },
+  { type: "file_ref", call: "f1", ref: "p1", error: null },
+  { type: "file_data", call: "f2", data: "e30=", error: null },
   { type: "ping" },
   { type: "pong" },
   { type: "unknown", op: "later" },

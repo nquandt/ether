@@ -143,6 +143,11 @@ impl AzureBlob {
         match r.status() {
             StatusCode::ACCEPTED | StatusCode::OK => Ok(()),
             StatusCode::NOT_FOUND if code(&r) == "BlobNotFound" => Ok(()),
+            // A SAS with no delete permission: not worth another try.
+            s @ StatusCode::FORBIDDEN => Err(StoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                fail("delete", s, &r).to_string(),
+            ))),
             s => Err(fail("delete", s, &r)),
         }
     }

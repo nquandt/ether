@@ -180,6 +180,7 @@ The harness events in neutral form:
 - **Order.** The runner sends `ckpt` right before the event that caused it: a finished assistant message, or the end of a tool that can change files (`write`, `edit`, `bash`). These are the points where the node commits today (`on_assistant`, `on_tool`), so the step, the session and the diff still go into one store commit.
 - **Committed only with all its bytes.** A checkpoint is chunked. The node commits it only when every chunk has arrived and the hashes match, then acks. The runner drops it from the spool only after the ack.
 - **The snapshot never touches the repository's state.** The runner computes the change with a temporary index (`GIT_INDEX_FILE` set to a file outside `/work/.git`, `git add -A` into it, `git diff --cached` against base and start). The repository's refs, its index and the agent's staging stay as they are.
+- **Step files.** What the diff does not hold (ignored and secret files, local commits, the keep folder) goes with the same checkpoint, as pieces in the bucket: [step-files.md](step-files.md).
 - **A restore note.** When a run resumes from a checkpoint, `stage` carries a restore note, which the adapter adds to the session. It names the tool calls that started after that checkpoint (the node saw their `tool_start`) and marks their outcome as unknown. The agent is told to check the state before it repeats any of them. Nothing is re-run silently.
 
 **Session operations move into the adapter.** Today the node edits Pi's session format itself:
@@ -491,9 +492,9 @@ The agent's own `git` in `bash` uses the same remote, so it is under the same po
 
 ### Recovery
 
-- **Out, at each checkpoint:** the session and the diff go over the connection into the store with the step. A node that dies loses at most the steps after the last commit, as today.
+- **Out, at each checkpoint:** the session, the diff and the names of the [step files](step-files.md) go over the connection into the store with the step. A node that dies loses at most the steps after the last commit, as today.
 - **Reattach first:** if the run's sandbox still lives (a gateway restarted, not the machine), the next gateway takes the lease and adopts that sandbox; nothing is staged again (section 14).
-- **Resume elsewhere:** when the sandbox is gone (its machine stopped), the next node to take the run (lease expired, `RunTake` with a new epoch) opens a new run token. It stages a new sandbox from the store, with a restore note for the tool calls after the checkpoint. The runner clones through the proxy and applies the saved diff, and the adapter opens the saved session. Nothing is read back from the old sandbox. A run that ended its turns but lost its sandbox before ship is resumed the same way, only to ship.
+- **Resume elsewhere:** when the sandbox is gone (its machine stopped), the next node to take the run (lease expired, `RunTake` with a new epoch) opens a new run token. It stages a new sandbox from the store, with a restore note for the tool calls after the checkpoint. The runner clones through the proxy, applies the saved diff, brings the local commits and the other files back, and the adapter opens the saved session. Nothing is read back from the old sandbox. A run that ended its turns but lost its sandbox before ship is resumed the same way, only to ship.
 - **Exactly one PR.**
   - **Push.** Only the runner pushes, only on `ship`, only to the run branch (the proxy refuses every other ref, and the default and protected branches always), with a lease on the head it last saw. The old epoch's run token is closed when the run is taken, so a sandbox of an old epoch can no longer push.
   - **Push step.** The node records the Push step from the proxy's audit of that receive-pack (old and new head), marked "rewrote history" when the new head does not contain the old one.

@@ -286,6 +286,7 @@ The template builds none of the proxies. With runs on the group the environment 
   | `ETHER_KEYVAULT_URL` | none: the node key stays on the container's disk |
   | `ETHER_AZURE_CLIENT_ID` | the system identity |
   | `ETHER_MEMBERSHIP` | none: the membership from Key Vault or the data folder |
+  | `ETHER_CHECKPOINT_KEY` | a key derived from the Entra token key; with neither, secret files (`.env` and such) are not saved in checkpoints ([step-files.md](design/step-files.md#secret-files)). Base64 of 32 random bytes, the same on every gateway node; take it from a secret |
   | `ETHER_ACA_GROUP` | none: no ACA sandbox group. The group's resource ID (`/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.App/sandboxGroups/<name>`); it makes the node setting `aca` |
   | `ETHER_ACA_ENDPOINT` | none: the group's data-plane endpoint (`managementEndpoint`; the template's `sandboxGroupEndpoint`). This or `ETHER_ACA_REGION` is needed with a group |
   | `ETHER_ACA_REGION` | none: the group's region (such as `centralus`), for the regional endpoint, instead of `ETHER_ACA_ENDPOINT` |

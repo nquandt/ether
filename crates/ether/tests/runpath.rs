@@ -13,6 +13,10 @@
 //!   gone.
 //! - The runner dies in the middle of a turn: the run fails with a clear
 //!   error once the node sees that the sandbox stopped.
+//! - A node dies in the middle of a turn, after a tool call that wrote an
+//!   ignored file, a `.env` and a local commit: the run goes on on another
+//!   node, in a new sandbox, with all three. The secret is in no diff, step
+//!   or pushed commit, and only sealed in the bucket.
 //! - The Assistant (a thread with no project) runs through the runner too:
 //!   its recall tools go to the node's gateway tool route on the runner
 //!   connection, acting as the run. A search finds the person's own history
@@ -43,9 +47,12 @@ use axum::Router;
 use axum::extract::{Json, Path as UrlPath, Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use data_encoding::BASE64;
 use ether::harness::SandboxKind;
+use ether::step_files::CheckpointKey;
 use ether::types::{AuthorKind, EgressCall, GatewayCall, GitCall, Thread, ThreadState};
 use ether::{GitHosts, NetworkKind, Node, NodeConfig};
+use ether_lease::ObjectStore;
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
@@ -171,6 +178,7 @@ fn bare_repo(tmp: &Path, bare: &Path) {
     std::fs::write(seed.join("README.md"), "# App\n").unwrap();
     // A tool that the runner's setup step installs (runner/test/fake-mise.ts).
     std::fs::write(seed.join(".tool-versions"), "widget 1.2.3\n").unwrap();
+    std::fs::write(seed.join(".gitignore"), "/local/\n").unwrap();
     git(&seed, &["add", "-A"]);
     git(
         &seed,
@@ -539,6 +547,9 @@ fn files_with(dir: &Path, needle: &str) -> Vec<PathBuf> {
 struct World {
     _tmp: TempDir,
     node: Node,
+    owner: OwnerKey,
+    trust: TrustRoot,
+    cfg: NodeConfig,
     c: Client,
     bare: PathBuf,
     gh: GhS,
@@ -584,6 +595,26 @@ enum On {
     /// Azure DevOps with Microsoft Entra: the project acts as an agent
     /// with Agent ID.
     Ado,
+}
+
+/// A node of the deployment, with a folder and sandboxes of its own.
+async fn start_node(
+    tmp: &Path,
+    name: &str,
+    owner: &OwnerKey,
+    trust: &TrustRoot,
+    cfg: &NodeConfig,
+) -> Node {
+    let dir = tmp.join(name);
+    host_runner(&dir);
+    let id = node_id(&dir).unwrap().to_string();
+    let m = Membership {
+        trust: trust.clone(),
+        cert: owner.certify(&CertBody::new("dep-1", &id, name, Spaces::All, T0)),
+    };
+    Node::start(&dir, cfg, Some(m), ManualWall::new(T0))
+        .await
+        .expect("node starts")
 }
 
 async fn world() -> World {
@@ -634,14 +665,6 @@ async fn world_on(on: On) -> World {
         deployment: "dep-1".into(),
         owners: vec![owner.id()],
     };
-    let dir = tmp.path().join("node");
-    host_runner(&dir);
-    let id = node_id(&dir).unwrap().to_string();
-    let body = CertBody::new("dep-1", &id, "node", Spaces::All, T0);
-    let m = Membership {
-        trust,
-        cert: owner.certify(&body),
-    };
     let mut cfg = NodeConfig::new(
         tmp.path().join("referee"),
         vec!["default".into()],
@@ -653,9 +676,8 @@ async fn world_on(on: On) -> World {
     cfg.pr_poll_ms = 100;
     cfg.git_hosts = hosts;
     cfg.entra = entra.as_ref().map(fake_entra::config);
-    let node = Node::start(&dir, &cfg, Some(m), ManualWall::new(T0))
-        .await
-        .expect("node starts");
+    cfg.checkpoint_key = Some(CheckpointKey::try_from(BASE64.encode(&[7u8; 32])).unwrap());
+    let node = start_node(tmp.path(), "node", &owner, &trust, &cfg).await;
 
     let mut c = Client {
         http: reqwest::Client::new(),
@@ -734,6 +756,9 @@ async fn world_on(on: On) -> World {
     World {
         _tmp: tmp,
         node,
+        owner,
+        trust,
+        cfg,
         c,
         bare,
         gh,
@@ -967,6 +992,116 @@ async fn stop_while_the_runner_waits_on_a_question() {
     assert_eq!(
         git(&w.bare, &["for-each-ref", "--format=%(refname)"]),
         "refs/heads/main"
+    );
+    w.node.stop().await;
+}
+
+/// What the fake Pi writes into `.env` (runner/test/fake-pi.ts).
+const ENV_SECRET: &str = "only-in-the-env-file";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_stopped_in_a_turn_goes_on_elsewhere_with_its_files_and_commits() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    let path = w.thread("Write the notes, keep the state").await;
+    let space = w.space.clone();
+    // The tool call is committed, with the checkpoint before it. The fake Pi
+    // waits then for ever: the turn does not end.
+    let v =
+        w.c.wait("the tool call", &path, |v| {
+            v["steps"]
+                .as_array()
+                .is_some_and(|s| s.iter().any(|s| s["kind"] == "tool"))
+        })
+        .await;
+    assert_eq!(v["run"]["state"], "running", "{v:#}");
+    let run = v["run"]["id"].as_str().unwrap().to_string();
+    let changes = v["run"]["changes"].to_string();
+    assert!(changes.contains("ether-notes.md"), "{changes}");
+    assert!(!changes.contains(".env"), "{changes}");
+
+    // Node B is there; what node A committed is in the bucket. Then node A
+    // dies with its sandbox.
+    let b = start_node(w._tmp.path(), "node-b", &w.owner, &w.trust, &w.cfg).await;
+    for s in [ether::model::DEPLOYMENT, space.as_str()] {
+        let app = w.node.app();
+        let (now, _) = app.spaces.shipped(s).await.expect("led by node A");
+        let end = Instant::now() + GUARD;
+        while app.spaces.shipped(s).await.expect("led by node A").1 < now {
+            assert!(Instant::now() < end, "no ship of {s}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let a = std::mem::replace(&mut w.node, b);
+    a.abort().await;
+    let skew = w.cfg.run_lease_ms + 60_000;
+    w.node.app().set_clock(move || ether::app::now_ms() + skew);
+    w.c.base = format!("http://{}", w.node.http());
+
+    let v =
+        w.c.wait("the run with a PR on node B", &path, |v| {
+            v["run"]["state"] == "done" && v["thread"]["pr"]["number"] == 1
+        })
+        .await;
+    in_one_go(&v);
+    assert_eq!(v["run"]["id"], *run);
+    let branch = v["thread"]["pr"]["branch"].as_str().unwrap();
+    let head = head_of(&w.bare, branch).expect("the branch is pushed");
+
+    // What the agent had at its next step, as the fake Pi wrote it down.
+    let found = git(&w.bare, &["show", &format!("{head}:resumed.json")]);
+    let found: Value = serde_json::from_str(&found).unwrap();
+    assert_eq!(found["ignored"], "an ignored file\n", "{found:#}");
+    assert_eq!(found["env"], true, "{found:#}");
+    assert_eq!(found["kept"], "from the keep folder\n", "{found:#}");
+    assert_eq!(found["log"][0], "A local step", "{found:#}");
+    assert_eq!(found["branch"], branch, "{found:#}");
+    assert_eq!(
+        found["status"],
+        json!(["A  staged.txt", "?? .env", "?? ether-notes.md"]),
+        "{found:#}"
+    );
+    // The agent is told of the file that was too large, and of the cache.
+    let told = found["told"].as_str().unwrap();
+    assert!(
+        told.contains("- local/big.bin (20 MiB, too large)"),
+        "{told}"
+    );
+    assert!(told.contains("local/node_modules"), "{told}");
+
+    // The local commit is pushed as a commit; the secret file is in none.
+    let log = git(&w.bare, &["log", "--format=%s", &format!("main..{head}")]);
+    assert_eq!(log, "Write the notes, keep the state\nA local step");
+    let names = git(&w.bare, &["log", "--format=", "--name-only", &head]);
+    assert!(!names.contains(".env"), "{names}");
+    assert_eq!(files_with(&w.bare, ENV_SECRET), Vec::<PathBuf>::new());
+    // The run says that it kept the file out, by its path only.
+    let steps = v["steps"].to_string();
+    assert!(
+        steps.contains("Kept secret files out of the commit"),
+        "{steps}"
+    );
+    assert!(steps.contains(".env"), "{steps}");
+    assert!(!v.to_string().contains(ENV_SECRET), "{v:#}");
+    // No object of the bucket and no file of a node has it in the clear.
+    assert_eq!(
+        files_with(w._tmp.path(), ENV_SECRET)
+            .into_iter()
+            .filter(|p| !p.components().any(|c| c.as_os_str() == "sandboxes"))
+            .collect::<Vec<_>>(),
+        Vec::<PathBuf>::new()
+    );
+    assert!(
+        !w.node
+            .app()
+            .spaces
+            .bucket()
+            .list(&format!("files/{space}/"))
+            .await
+            .unwrap()
+            .is_empty()
     );
     w.node.stop().await;
 }

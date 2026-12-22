@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ether::{NetworkKind, Node, NodeConfig};
+use ether_lease::{Cond, ObjectStore};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
@@ -300,7 +301,14 @@ async fn a_quick_chat_closes_24_h_after_its_last_message() {
     assert!(w.sweep().await.is_empty());
     ana.ok("GET", &path, None).await;
 
-    // Stopped, the sweep closes it, with its messages and its run.
+    // Stopped, the sweep closes it, with its messages, its run and the files
+    // of its checkpoints (docs/design/step-files.md).
+    let bucket = w.node.app().spaces.bucket();
+    let files = format!("files/{space}/{id}/");
+    let other = format!("files/{space}/another/p1");
+    for k in [&format!("{files}p1"), &other] {
+        bucket.put(k, b"a piece", Cond::IfAbsent).await.unwrap();
+    }
     let v = ana.ok("POST", &format!("{path}/stop"), None).await;
     assert_eq!(v["run"]["state"], "stopped");
     let run = v["run"]["id"].as_str().unwrap().to_string();
@@ -320,6 +328,8 @@ async fn a_quick_chat_closes_24_h_after_its_last_message() {
         .await
         .unwrap();
     assert!(run.is_none());
+    assert!(bucket.list(&files).await.unwrap().is_empty());
+    assert!(bucket.get(&other).await.unwrap().is_some());
     // A sweep again finds nothing more.
     assert!(w.sweep().await.is_empty());
 }
