@@ -24,6 +24,7 @@ const ckpt: Checkpoint = {
   sha_diff_base: "0".repeat(64),
   sha_diff_start: "0".repeat(64),
   files: { manifest: ["p1"] },
+  repos: [{ folder: "app", base: "a".repeat(40), start: "a".repeat(40), diff_base: "", diff_start: "", numstat: "" }],
 };
 
 const stage: Stage = {
@@ -52,7 +53,31 @@ const stage: Stage = {
   ship_only: true,
   diff: { base: "a".repeat(40), start: "b".repeat(40), patch: "" },
   files: { manifest: null, change: true, secrets: true, max_file: 1, max_total: 1, max_secret: 1, max_count: 1, max_pack: 1 },
+  repos: [
+    {
+      folder: "app",
+      remote: "github.com/team/app",
+      base: "main",
+      branch: "ether/run-1",
+      author: { name: "Agent", email: "agent@example.invalid" },
+      partial: false,
+      reference: null,
+      diff: { base: "a".repeat(40), start: "b".repeat(40), patch: "" },
+      change: true,
+      kept: true,
+    },
+  ],
 };
+
+const shipped = {
+  type: "shipped",
+  seq: 8,
+  head: "a".repeat(40),
+  pushed: true,
+  error: null,
+  kept_out: [".env"],
+  repos: [{ folder: "app", head: null, pushed: false, error: "x", kept_out: [".env"] }],
+} as const satisfies Up;
 
 const UP: Up[] = [
   {
@@ -76,7 +101,7 @@ const UP: Up[] = [
   { type: "setup", seq: 12, state: "failed", title: "Could not install go 1.24.5 (3 s)", detail: "Blocked: dl.google.com" },
   { type: "error", seq: 6, reason: "boom" },
   { type: "parked", seq: 7, ckpt: 6 },
-  { type: "shipped", seq: 8, head: "a".repeat(40), pushed: true, error: null, kept_out: [".env"] },
+  shipped,
   { type: "ready", seq: 9, run: "run-2", head: "a".repeat(40), error: null },
   { type: "tool_call", seq: 9, call: "k1", name: "ask_person", args: { question: "?" } },
   ...parts(10, JSON.stringify(ckpt)),
@@ -142,6 +167,11 @@ test("every sample validates and names each property of its type", () => {
   type Def = { oneOf: { properties?: Record<string, unknown> }[] };
   const gitDef = (SCHEMA.$defs.stage.properties as Record<string, Def>).git;
   assert.deepEqual(Object.keys(stage.git!).sort(), Object.keys(gitDef.oneOf[1].properties!).sort());
+  type List = { items: { properties: Record<string, unknown> } };
+  for (const [def, one] of [["stage", stage.repos![0]], ["checkpoint", ckpt.repos![0]], ["shipped", shipped.repos![0]]] as const) {
+    const list = (SCHEMA.$defs[def].properties as Record<string, List>).repos;
+    assert.deepEqual(Object.keys(one).sort(), Object.keys(list.items.properties).sort(), def);
+  }
 });
 
 test("bad frames are refused", () => {

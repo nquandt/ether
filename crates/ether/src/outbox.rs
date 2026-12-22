@@ -26,7 +26,8 @@ use crate::model::{Cmd, NewEffect, Query};
 use crate::runner::Host;
 use crate::spaces::SpaceError;
 use crate::types::{
-    ActsAs, Checks, EventKind, GitHost, InboxItem, InboxKind, ItemState, PrRef, SourceRef, StepKind,
+    ActsAs, Checks, EventKind, GitHost, InboxItem, InboxKind, ItemState, PrRef, RunRepo, SourceRef,
+    StepKind, one_pr, one_repo, upgrade,
 };
 
 /// The kind of an effect that opens a PR.
@@ -364,6 +365,7 @@ pub async fn perform(host: &Host, e: &Effect) -> Result<Value, String> {
                 "url": pull.html_url,
                 "title": pull.title,
                 "head": pull.head.sha,
+                "private": pull.private(),
                 "created": created,
             }))
         }
@@ -512,8 +514,15 @@ async fn opened<I: SpaceIo>(
         // The run is gone: only the row is recorded.
         return Ok((cmds, effects, None));
     }
-    let old: Option<PrRef> = serde_json::from_value(run["pr"].clone()).ok();
+    let repos: Vec<RunRepo> = stored("run", run, "repos")?;
+    let old: Option<&PrRef> = repos
+        .iter()
+        .find(|r| r.is(p.host, &p.repo))
+        .and_then(|r| r.pr.as_ref());
+    let several = repos.len() > 1;
     let pr = PrRef {
+        host: p.host,
+        repo: p.repo.clone(),
         number,
         url: url.clone(),
         title: title.clone(),
@@ -528,17 +537,25 @@ async fn opened<I: SpaceIo>(
         head: result["head"].as_str().map(String::from),
         outside_push: false,
         branch_deleted: false,
+        private: result["private"].as_bool(),
     };
     cmds.push(Cmd::RunStep {
         id: p.run.clone(),
         step: json!({
             "kind": StepKind::Pr,
-            "title": format!("Opened PR #{number}"),
+            "title": match several {
+                true => format!("Opened PR #{number} in {}", p.repo),
+                false => format!("Opened PR #{number}"),
+            },
             "detail": url,
             "node": node,
             "created": now,
         }),
-        patch: json!({"pr": pr, "updated": now}),
+        patch: {
+            let mut patch = one_repo(p.host, &p.repo, json!({"pr": pr}));
+            patch["updated"] = json!(now);
+            patch
+        },
     });
     let thread = io
         .query(Query::Get {
@@ -550,8 +567,10 @@ async fn opened<I: SpaceIo>(
         cmds.push(Cmd::Patch {
             kind: "thread".into(),
             id: p.thread.clone(),
-            patch: json!({"pr": pr}),
+            patch: one_pr(&pr),
         });
+        let prs: Vec<PrRef> = stored("thread", thread, "prs")?;
+        effects.extend(links(io, p, &prs, &pr, now).await?);
         let item = InboxItem {
             id: key_id("ib", &[io.space(), "review", &url]),
             space: io.space().into(),
@@ -561,7 +580,10 @@ async fn opened<I: SpaceIo>(
             run: Some(p.run.clone()),
             agent: p.agent.clone(),
             person: p.person.clone(),
-            title: format!("Review PR #{number}: {title}"),
+            title: match several {
+                true => format!("Review PR #{number} in {}: {title}", p.repo),
+                false => format!("Review PR #{number}: {title}"),
+            },
             body: format!(
                 "{} opened it. Review and merge it on the Git host.",
                 p.worker
@@ -586,14 +608,87 @@ async fn opened<I: SpaceIo>(
         ));
     }
     let after = match (&p.team, &p.work_item) {
-        (Some(t), Some(w)) => Some((
-            t.clone(),
-            w.clone(),
-            json!({"pr": pr, "state": ItemState::Review, "updated": now}),
-        )),
+        (Some(t), Some(w)) => {
+            let mut patch = one_pr(&pr);
+            patch["state"] = json!(ItemState::Review);
+            patch["updated"] = json!(now);
+            Some((t.clone(), w.clone(), patch))
+        }
         _ => None,
     };
     Ok((cmds, effects, after))
+}
+
+/// The list `field` of a stored object, which can be of an older version.
+fn stored<T: serde::de::DeserializeOwned>(
+    kind: &str,
+    mut object: Value,
+    field: &str,
+) -> Result<Vec<T>, String> {
+    upgrade(kind, &mut object);
+    serde_json::from_value(object[field].take()).map_err(|x| x.to_string())
+}
+
+/// The comments that name the other open PRs of the thread on each of them,
+/// so that a reviewer sees that they belong together. They come with the last
+/// PR that the run opens: one comment on each, not one for each pair. None
+/// where [`link_body`] has nothing to name.
+async fn links<I: SpaceIo>(
+    io: &I,
+    p: &OpenPr,
+    thread_prs: &[PrRef],
+    pr: &PrRef,
+    now: u64,
+) -> Result<Vec<NewEffect>, String> {
+    let mut prs: Vec<&PrRef> = thread_prs
+        .iter()
+        .filter(|x| x.state == "open" && !x.repo.is_empty() && !x.is_of(pr.host, &pr.repo))
+        .collect();
+    if prs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let more = list(io, Some("to_do")).await?.iter().any(|e| {
+        e.kind == OPEN_PR
+            && e.payload["thread"] == p.thread.as_str()
+            && (e.payload["repo"] != p.repo.as_str() || e.payload["branch"] != p.branch.as_str())
+    });
+    if more {
+        return Ok(Vec::new());
+    }
+    prs.push(pr);
+    prs.sort_by(|a, b| a.url.cmp(&b.url));
+    let all: Vec<&str> = prs.iter().map(|x| x.url.as_str()).collect();
+    let what = format!("links {}", all.join(" "));
+    Ok(prs
+        .iter()
+        .filter_map(|on| {
+            let body = link_body(on, &prs)?;
+            let c = AddComment {
+                host: on.host,
+                acts_as: p.acts_as.clone(),
+                repo: on.repo.clone(),
+                on: CommentOn::Pr { number: on.number },
+                body,
+            };
+            let target = format!("pr:{}:{}", on.repo, on.branch);
+            Some(comment(&c, io.space(), target, &what, now))
+        })
+        .collect())
+}
+
+/// What the comment on `on` says of the other PRs. Where everybody can read
+/// it, it names no private repository. One that is not known counts as
+/// private when it is named, and as public when the comment is on it.
+fn link_body(on: &PrRef, prs: &[&PrRef]) -> Option<String> {
+    let mut body = String::from("This PR is part of one change with:\n");
+    let mut any = false;
+    for x in prs.iter().filter(|x| x.url != on.url) {
+        if on.private == Some(true) || x.private == Some(false) {
+            body.push_str(&format!("\n- {} in {}: {}", x.title, x.repo, x.url));
+            any = true;
+        }
+    }
+    any.then_some(body)
 }
 
 async fn io_patch_other<I: SpaceIo>(
@@ -739,5 +834,37 @@ pub async fn drain_led(app: &Arc<App>) {
         if let Err(e) = drain(&io, &hosts, app.now(), &app.node_name).await {
             eprintln!("outbox {space}: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// In a project with a public and a private repository, nothing that
+    /// everybody can read names the private one.
+    #[test]
+    fn a_public_pr_names_no_private_one() {
+        let pr = |repo: &str, private: Option<bool>| -> PrRef {
+            let v = json!({
+                "host": "github", "repo": repo, "number": 1, "title": format!("In {repo}"),
+                "url": format!("https://h/{repo}/pull/1"), "branch": "ether/x", "state": "open",
+                "checks": "none", "failed_checks": [], "review_comments": 0, "auto_fix": true,
+                "private": private,
+            });
+            serde_json::from_value(v).unwrap()
+        };
+        let open = pr("o/open", Some(false));
+        let hidden = pr("o/hidden", Some(true));
+        let unknown = pr("o/unknown", None);
+        let all = [&open, &hidden, &unknown];
+        assert_eq!(link_body(&open, &all), None);
+        let b = link_body(&unknown, &all).unwrap();
+        assert!(b.contains("o/open") && !b.contains("hidden"), "{b}");
+        let b = link_body(&hidden, &all).unwrap();
+        assert!(b.contains("o/open") && b.contains("o/unknown"), "{b}");
+        let more = pr("o/more", Some(false));
+        let b = link_body(&open, &[&open, &hidden, &more]).unwrap();
+        assert!(b.contains("o/more") && !b.contains("hidden"), "{b}");
     }
 }

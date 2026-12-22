@@ -136,6 +136,8 @@ Set the parameters that the script prints (`entraClientId`, `entraTenantId`, `en
 
 **Check:** open the web app, choose "Sign in with Microsoft Entra ID", and see that Settings has "This Ether". Nobody has to claim Ether and nobody needs an invite.
 
+With Entra sign-in, people see no nodes and there is no join ticket. The owners see the web app, the gateway, the sandboxes and the store in Settings, **System**.
+
 A person who leaves both groups loses access at the next check, at the latest after a day of use. Then all sessions of the person end and their schedules and triggers stop.
 
 ## 6. A model and Git
@@ -171,7 +173,7 @@ On GitHub, agents act as the GitHub App, and there is nothing more to do. On Azu
 
    This uses one Basic seat. Run it again for each more project. The agent user can then **read every repository** of the Azure DevOps project, and push only to the repositories that you name. A run reaches only the repositories of its Ether project.
 3. In Ether: Settings, Git, Azure DevOps, **Microsoft Entra**.
-4. For a private Azure Artifacts feed, also for a repository on GitHub: in the settings of the feed, add the agent user as **Feed and Upstream Reader (Collaborator)**. Each person who builds in a personal project needs the same role.
+4. For a private Azure Artifacts feed, also for a repository on GitHub: in the settings of the feed, add the agent user as **Feed and Upstream Reader (Collaborator)**. If the feed belongs to a project, add the agent user to the **Readers** of that project too; without it the feed answers 404. Each person who builds in a personal project needs the same.
 5. In Ether: Agents, the agent, **Agent ID**: enter the two printed values, and choose **Check**.
 
 **Check:** the check names the agent user and the number of repositories that it can read. Correct an error here, not in the first run.
@@ -180,7 +182,7 @@ On GitHub, agents act as the GitHub App, and there is nothing more to do. On Azu
 
 Use a repository for tests that has at least one commit on its default branch.
 
-1. New project: choose the repository and the agent.
+1. New project: choose the repository and the agent. A project can have up to 20 repositories; each gets its own folder in the sandbox, and its own pull request if the agent changed it.
 2. Start a thread: `Add a file ether-test.md with one line, and open a pull request.`
 3. After about 15 seconds the agent starts. At the end, the thread shows the pull request.
 4. Send a second message in the same thread. It starts at once.

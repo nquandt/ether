@@ -174,8 +174,8 @@ struct Entry {
     /// Where the audit records of the calls go.
     audit: Option<mpsc::UnboundedSender<Record>>,
     run: Option<String>,
-    /// The Git route of the run, if it has one.
-    git: Option<Arc<GitState>>,
+    /// The Git routes of the run: one for each of its repositories.
+    git: Vec<Arc<GitState>>,
     /// The base of the public reads of a run with no repository.
     public_git: Option<Arc<GitState>>,
     /// The sandbox's egress key and the sandbox, if its calls to ruled hosts
@@ -256,7 +256,7 @@ fn insert(
             conn: None,
             audit,
             run,
-            git: None,
+            git: Vec::new(),
             public_git: None,
             egress: None,
             egress_seq: 0,
@@ -332,12 +332,26 @@ pub(crate) fn audit_egress(sandbox: &str, rec: crate::sandbox::egress::EgressRec
 /// and audit. `calls` is the Git calls that the run made before (an earlier
 /// token). False if the token is not live.
 pub fn open_git(token: &str, route: GitRoute, calls: u64) -> bool {
+    open_gits(token, vec![route], calls)
+}
+
+/// [`open_git`] for each repository of the run. They share the audit, its
+/// count and the limit of open calls.
+pub fn open_gits(token: &str, routes_of: Vec<GitRoute>, calls: u64) -> bool {
     let mut routes = ROUTES.lock().expect("lock");
     let Some(e) = routes.get_mut(token) else {
         return false;
     };
     let audit = e.audit.clone().zip(e.run.clone());
-    e.git = Some(Arc::new(GitState::new(route, calls, audit)));
+    let mut git: Vec<Arc<GitState>> = Vec::new();
+    for route in routes_of {
+        let st = match git.first() {
+            Some(first) => first.sibling(route),
+            None => GitState::new(route, calls, audit.clone()),
+        };
+        git.push(Arc::new(st));
+    }
+    e.git = git;
     true
 }
 
@@ -348,7 +362,7 @@ pub(crate) fn public_git(token: &str, name: &str, upstream: &str) -> Option<Arc<
     let mut routes = ROUTES.lock().expect("lock");
     let e = routes.get_mut(token)?;
     let audit = e.audit.clone().zip(e.run.clone());
-    let base = e.git.clone().unwrap_or_else(|| {
+    let base = e.git.first().cloned().unwrap_or_else(|| {
         e.public_git
             .get_or_insert_with(|| {
                 // The time: a later token of the run counts on from it.
@@ -363,10 +377,10 @@ pub(crate) fn public_git(token: &str, name: &str, upstream: &str) -> Option<Arc<
     Some(Arc::new(base.public_read(name, upstream)))
 }
 
-/// The Git route of a token for a caller at `peer`. An unknown token, or one
-/// with no Git route, is a 404 (never a 401, so no credential prompt in the
+/// The Git routes of a token for a caller at `peer`, at least one. An unknown
+/// token, or one with no Git route, is a 404 (never a 401, so no credential prompt in the
 /// sandbox).
-pub(crate) fn git_state(token: &str, caller: Caller) -> Result<Arc<GitState>, Response> {
+pub(crate) fn git_states(token: &str, caller: Caller) -> Result<Vec<Arc<GitState>>, Response> {
     let routes = ROUTES.lock().expect("lock");
     let Some(e) = routes.get(token) else {
         return Err((StatusCode::NOT_FOUND, "unknown run token").into_response());
@@ -402,9 +416,10 @@ pub(crate) fn git_state(token: &str, caller: Caller) -> Result<Arc<GitState>, Re
             }
         }
     }
-    e.git
-        .clone()
-        .ok_or_else(|| (StatusCode::NOT_FOUND, "this run has no Git route").into_response())
+    if e.git.is_empty() {
+        return Err((StatusCode::NOT_FOUND, "this run has no Git route").into_response());
+    }
+    Ok(e.git.clone())
 }
 
 /// Binds a run token to the address of its sandbox: from now on the gateway
@@ -1037,14 +1052,14 @@ fn echo(body: &[u8]) -> Response {
     let read_words = read_words(&task);
 
     let first_line = task.lines().next().unwrap_or("the task").trim().to_string();
-    let (tool, text): (Option<(&str, Value)>, String) = if let Some((space, thread)) = &read_words
+    let (tools, text): (Vec<(&str, Value)>, String) = if let Some((space, thread)) = &read_words
         && !read
     {
         (
-            Some((
+            vec![(
                 "recall_read_thread",
                 json!({"space": space, "thread": thread}),
-            )),
+            )],
             String::new(),
         )
     } else if read_words.is_some() && last["role"] == "tool" {
@@ -1052,23 +1067,23 @@ fn echo(body: &[u8]) -> Response {
             .last()
             .map(|m| text_of(&m["content"]))
             .unwrap_or_default();
-        (None, format!("From the thread:\n\n{found}"))
+        (Vec::new(), format!("From the thread:\n\n{found}"))
     } else if let Some(q) = &recall_words
         && !recalled
     {
-        (Some(("recall_search", json!({"q": q}))), String::new())
+        (vec![("recall_search", json!({"q": q}))], String::new())
     } else if recall_words.is_some() && last["role"] == "tool" {
         let found = tool_results
             .last()
             .map(|m| text_of(&m["content"]))
             .unwrap_or_default();
-        (None, format!("From your history:\n\n{found}"))
+        (Vec::new(), format!("From your history:\n\n{found}"))
     } else if task.to_lowercase().contains("ask me") && !asked {
         (
-            Some((
+            vec![(
                 "ask_person",
                 json!({"question": "Keep the old route as a redirect?", "options": ["Keep as redirect", "Remove it"]}),
-            )),
+            )],
             String::new(),
         )
     } else if !wrote || last["role"] == "user" {
@@ -1084,10 +1099,13 @@ fn echo(body: &[u8]) -> Response {
             content.push_str(&format!("\nAnswer from the person: {answer}\n"));
         }
         (
-            Some((
-                "write",
-                json!({"path": "ether-notes.md", "content": content}),
-            )),
+            echo_folders(&msgs, &task)
+                .iter()
+                .map(|dir| {
+                    let path = format!("{dir}ether-notes.md");
+                    ("write", json!({"path": path, "content": content}))
+                })
+                .collect(),
             String::new(),
         )
     } else if let Some(t) = end_tool(&task)
@@ -1098,22 +1116,32 @@ fn echo(body: &[u8]) -> Response {
             "keep_changes" => json!({"reason": "You asked for no push"}),
             _ => json!({}),
         };
-        (Some((t, args)), String::new())
+        (vec![(t, args)], String::new())
     } else if task.to_lowercase().contains("markdown") {
-        (None, echo_markdown(&first_line))
+        (Vec::new(), echo_markdown(&first_line))
     } else {
-        (None, format!("I wrote `ether-notes.md` for: {first_line}"))
+        (
+            Vec::new(),
+            format!("I wrote `ether-notes.md` for: {first_line}"),
+        )
     };
 
     let id = format!("echo-{}", crate::app::random_hex(4));
     let usage = json!({"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150});
-    let (delta, finish) = match &tool {
-        Some((name, args)) => (
-            json!({"role": "assistant", "tool_calls": [{"index": 0, "id": format!("call_{id}"), "type": "function",
-                "function": {"name": name, "arguments": args.to_string()}}]}),
+    let calls: Vec<Value> = tools
+        .iter()
+        .enumerate()
+        .map(|(i, (name, args))| {
+            json!({"index": i, "id": format!("call_{id}_{i}"), "type": "function",
+                "function": {"name": name, "arguments": args.to_string()}})
+        })
+        .collect();
+    let (delta, finish) = match calls.is_empty() {
+        false => (
+            json!({"role": "assistant", "tool_calls": calls}),
             "tool_calls",
         ),
-        None => (json!({"role": "assistant", "content": text}), "stop"),
+        true => (json!({"role": "assistant", "content": text}), "stop"),
     };
     if !stream {
         let mut message = delta.clone();
@@ -1254,6 +1282,34 @@ fn echo_failure(req: &Value) -> Option<String> {
     Some("The try-out model failed on purpose: the task says \"fail me\".".into())
 }
 
+/// Where Echo writes: the folder of each repository that the instructions
+/// list (see `repos_text` of the runner), or the work folder if there is
+/// none. A task that says "only in <folder>" gets that folder alone.
+fn echo_folders(msgs: &[Value], task: &str) -> Vec<String> {
+    let system = msgs
+        .iter()
+        .filter(|m| matches!(m["role"].as_str(), Some("system" | "developer")))
+        .map(|m| text_of(&m["content"]))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let all: Vec<&str> = system
+        .lines()
+        .filter_map(|l| l.strip_prefix("- /work/")?.split_once(": "))
+        .map(|(folder, _)| folder)
+        .collect();
+    let only = task
+        .split_once("only in ")
+        .and_then(|(_, t)| t.split_whitespace().next());
+    match all.as_slice() {
+        [] => vec![String::new()],
+        l => l
+            .iter()
+            .filter(|f| only.is_none_or(|o| !l.contains(&o) || o == **f))
+            .map(|f| format!("{f}/"))
+            .collect(),
+    }
+}
+
 /// The answer to a task that says "markdown": the parts that models write.
 fn echo_markdown(first_line: &str) -> String {
     format!(
@@ -1309,6 +1365,15 @@ mod tests {
 
     fn call(task: &str) -> Value {
         json!({"messages": [{"role": "user", "content": task}]})
+    }
+
+    #[test]
+    fn echo_writes_in_each_repository() {
+        let msgs = [json!({"role": "system", "content":
+            "Folders:\n- /work/app: team/app on GitHub\n- /work/site: team/site on GitHub\n"})];
+        assert_eq!(echo_folders(&msgs, "Write"), ["app/", "site/"]);
+        assert_eq!(echo_folders(&msgs, "Write only in site now"), ["site/"]);
+        assert_eq!(echo_folders(&[], "Write"), [""]);
     }
 
     #[test]
@@ -1524,14 +1589,14 @@ mod tests {
         };
         assert!(open_git(token, route, 0));
         let lo = Caller::Http(Some([127, 0, 0, 1].into()));
-        assert!(git_state(token, lo).is_ok());
-        let r = git_state(token, Caller::Conn(11)).err().unwrap();
+        assert!(git_states(token, lo).is_ok());
+        let r = git_states(token, Caller::Conn(11)).err().unwrap();
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
         bind_conn(token, 11);
-        let r = git_state(token, lo).err().unwrap();
+        let r = git_states(token, lo).err().unwrap();
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
-        assert!(git_state(token, Caller::Conn(11)).is_ok());
-        let r = git_state(token, Caller::Conn(12)).err().unwrap();
+        assert!(git_states(token, Caller::Conn(11)).is_ok());
+        let r = git_states(token, Caller::Conn(12)).err().unwrap();
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
         close(token);
     }

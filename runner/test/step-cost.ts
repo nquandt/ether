@@ -39,7 +39,7 @@ async function measure(name: string, before: (i: number) => void | Promise<void>
     const c = await change(b.work, index, b.points);
     const t1 = performance.now();
     [puts, bytes] = [store.puts, store.bytes];
-    await b.files.step(c);
+    await b.files.step(new Map([["", c]]));
     steps.push(performance.now() - t1);
     diffs.push(t1 - t0);
     [puts, bytes] = [store.puts - puts, store.bytes - bytes];

@@ -56,7 +56,10 @@ use serde_json::{Value, json};
 
 use crate::harness::SandboxKind;
 use crate::runner_conn::{self, Expect, Incoming, Pins, RunnerConn};
-use crate::runner_protocol::{Checkpoint, Down, SavedDiff, SavedSession, Stage, Tool, Up};
+use crate::runner_protocol::{
+    Checkpoint, CheckpointRepo, Down, Hello, REPOS, SavedDiff, SavedSession, ShippedRepo, Stage,
+    Tool, Up,
+};
 use crate::sandbox::egress::{EgressPolicy, Route, Secret};
 use crate::sandbox::{self, GroupError, SandboxGroup, SandboxRef, SandboxSpec, SandboxState, Size};
 
@@ -113,6 +116,8 @@ pub struct RemoteSpec {
     /// Whose step files the runner may store and read.
     pub files: Option<crate::step_files::Scope>,
     pub stage: Stage,
+    /// The repositories whose saved change is finished work: key and folder.
+    pub finished: Vec<(String, String)>,
     /// The egress layer of the sandbox, if its calls to ruled hosts go
     /// through it.
     pub egress: Option<SandboxEgress>,
@@ -244,16 +249,6 @@ impl Acks {
     pub fn committed(&self, seq: u64) {
         self.committed.fetch_max(seq, Ordering::SeqCst);
     }
-}
-
-/// What the runner shipped.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Shipped {
-    pub head: String,
-    /// Whether the push moved the branch.
-    pub pushed: bool,
-    /// New secret files that the commit leaves out.
-    pub kept_out: Vec<String>,
 }
 
 /// Where a sandbox reaches the node's sandbox listener.
@@ -542,6 +537,11 @@ pub struct Remote {
     gave_up: bool,
     /// Whether the runner of this sandbox has connected once.
     seen: bool,
+    /// The stage has a list of repositories: the runner must take one.
+    list: bool,
+    /// The repositories whose saved change is finished work, by key and
+    /// folder (see [`crate::step_files::carried`]).
+    finished: Vec<(String, String)>,
 }
 
 impl Remote {
@@ -550,6 +550,8 @@ impl Remote {
     /// sandbox that is there at this epoch, with no create.
     pub async fn start(spec: RemoteSpec) -> Result<Remote, String> {
         let runner_token = spec.runner_token.clone();
+        // A reattached runner took its stage from an earlier owner.
+        let list = spec.adopt.is_none() && spec.stage.repos.is_some();
         let name = match &spec.adopt {
             Some(a) => a.sandbox.clone(),
             None => sandbox::sandbox_name(&spec.deployment, &spec.run, spec.epoch),
@@ -604,6 +606,8 @@ impl Remote {
                 error: None,
                 gave_up: false,
                 seen: true,
+                list,
+                finished: spec.finished,
             });
         }
         let (host, port) = spec.listener.host_port();
@@ -703,6 +707,8 @@ impl Remote {
             error: None,
             gave_up: false,
             seen: false,
+            list,
+            finished: spec.finished,
         })
     }
 
@@ -776,6 +782,8 @@ impl Remote {
             error: None,
             gave_up: false,
             seen: true,
+            list: spec.stage.repos.is_some(),
+            finished: spec.finished.clone(),
         };
         tokio::time::timeout_at(start + REUSE_CONNECT, async {
             while !matches!(r.conn.next().await, Some(Incoming::Connected(_)) | None) {}
@@ -787,6 +795,7 @@ impl Remote {
                 REUSE_CONNECT.as_secs()
             )
         })?;
+        r.fits()?;
         crate::log_line(&format!(
             "[{}] the kept sandbox's runner connected in {} ms",
             r.sb.name,
@@ -936,8 +945,24 @@ impl Remote {
         }
     }
 
+    /// Whether the runner takes the stage of this run.
+    fn fits(&self) -> Result<(), String> {
+        let ok = |h: &Hello| h.ops.iter().any(|o| o == REPOS);
+        match self.conn.hello() {
+            Some(h) if self.list && !ok(&h) => Err(format!(
+                "the runner of this sandbox (ether-runner {}) is too old for this version of \
+                 Ether: it does not know a list of repositories. Update the sandbox image",
+                h.runner.version
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// The runner is there: the grace ends.
     fn connected(&mut self) {
+        if let Err(e) = self.fits() {
+            self.error = Some(e);
+        }
         let down = self.down_since.take();
         if !std::mem::replace(&mut self.seen, true)
             && let Some(since) = down
@@ -1107,21 +1132,40 @@ impl Remote {
         let mut s = json!({"session": c.session.as_ref()?});
         if let Some(f) = &c.files {
             s["files"] = json!({"manifest": f.manifest, "change": true});
+            // One that was not there: its finished work is still in the files.
+            let there = |folder: &str| c.repos.iter().flatten().any(|r| r.folder == folder);
+            let finished: Vec<&String> = self
+                .finished
+                .iter()
+                .filter(|(_, folder)| !there(folder))
+                .map(|(key, _)| key)
+                .collect();
+            if !finished.is_empty() {
+                s["files"]["finished"] = json!(finished);
+            }
         }
         Some(s)
     }
 
-    /// The change of the newest checkpoint: the diff object of the run (the
-    /// change against the base, and against the start for a restore) and the
-    /// numstat against the base. None before the first checkpoint, or with
-    /// no repository.
-    pub fn change(&self) -> Option<(Value, String)> {
-        let c = self.ckpt.as_ref()?;
-        c.base.as_ref()?;
-        Some((
-            json!({"text": c.diff_base, "restore": c.diff_start, "start": c.start}),
-            c.numstat.clone(),
-        ))
+    /// The change of each repository in the newest checkpoint. Nothing
+    /// before the first checkpoint, and nothing of a repository that is not
+    /// there. A runner with an older stage has one, with no folder name.
+    pub fn changes(&self) -> Vec<CheckpointRepo> {
+        let Some(c) = &self.ckpt else {
+            return Vec::new();
+        };
+        match &c.repos {
+            Some(r) => r.clone(),
+            None if c.base.is_some() => vec![CheckpointRepo {
+                folder: String::new(),
+                base: c.base.clone(),
+                start: c.start.clone(),
+                diff_base: c.diff_base.clone(),
+                diff_start: c.diff_start.clone(),
+                numstat: c.numstat.clone(),
+            }],
+            None => Vec::new(),
+        }
     }
 
     /// Waits for a durable frame that `pick` takes, acking each one.
@@ -1157,35 +1201,36 @@ impl Remote {
         }
     }
 
-    /// Ship: the runner commits and pushes the run branch through the Git
-    /// route.
-    pub async fn ship(&mut self, message: &str) -> Result<Shipped, String> {
+    /// Ship: the runner commits and pushes the run branch of each repository
+    /// through the Git route. A push that fails is in its entry. A runner
+    /// with an older stage answers with one, with no folder name.
+    pub async fn ship(&mut self, message: &str) -> Result<Vec<ShippedRepo>, String> {
         self.conn.send(&Down::Ship {
             message: message.to_string(),
         });
-        let (shipped, error) = self
-            .until(|u| match u {
-                Up::Shipped {
-                    head,
-                    pushed,
-                    error,
-                    kept_out,
-                    ..
-                } => Some((
-                    Shipped {
-                        head: head.clone().unwrap_or_default(),
-                        pushed: *pushed,
-                        kept_out: kept_out.clone(),
-                    },
-                    error.clone(),
-                )),
-                _ => None,
-            })
-            .await?;
-        if let Some(e) = error {
-            return Err(e);
-        }
-        Ok(shipped)
+        self.until(|u| match u {
+            Up::Shipped {
+                head,
+                pushed,
+                error,
+                kept_out,
+                repos,
+                ..
+            } => Some(match (repos, error) {
+                // The ship as a whole failed.
+                (Some(r), Some(e)) if r.is_empty() => Err(e.clone()),
+                (Some(r), _) => Ok(r.clone()),
+                (None, _) => Ok(vec![ShippedRepo {
+                    folder: String::new(),
+                    head: head.clone(),
+                    pushed: *pushed,
+                    error: error.clone(),
+                    kept_out: kept_out.clone(),
+                }]),
+            }),
+            _ => None,
+        })
+        .await?
     }
 
     /// Park: the runner saves the session in a last checkpoint and stops its
@@ -1253,6 +1298,7 @@ mod tests {
             files: None,
             stage: Stage::default(),
             egress: None,
+            finished: Vec::new(),
         }
     }
 

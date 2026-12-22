@@ -4,6 +4,7 @@ import type { Agent, Run, Thread } from '../api/client';
 import { api, call } from '../api/client';
 import { useAct, useAgentRuns, useAgents, useBackends, useProjects, useThreads } from '../api/hooks';
 import { money, useIsPhone } from '../lib/format';
+import { runPrs } from '../lib/repos';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
 import { Dot, Empty, ErrorLine, Field } from '../ui/bits';
@@ -145,7 +146,7 @@ function Profile({ a }: { a: Agent }) {
     const t = threads.data?.find((x) => x.space === r.space && x.id === r.thread);
     if (t && !mine.includes(t)) mine.push(t);
   }
-  const prs = new Set((runs.data ?? []).flatMap((r) => (r.pr ? [r.pr.url] : []))).size;
+  const prs = new Set((runs.data ?? []).flatMap((r) => runPrs(r).map((p) => p.url))).size;
   const pct = a.budget_cents > 0 ? Math.min(100, Math.round((a.spent_cents / a.budget_cents) * 100)) : 0;
   const names = a.projects.map((id) => projects.data?.find((p) => p.id === id)?.name).filter(Boolean);
   const be = backends.data?.find((b) => b.id === a.backend);

@@ -21,7 +21,9 @@ use serde_json::{Value, json};
 use crate::api::Repo;
 use crate::authors::{Author, Decision, Vote, clip};
 use crate::config::GitHosts;
-use crate::github::{CheckSummary, Comment, GhError, Pull, PullHead, ReviewComment, Reviews};
+use crate::github::{
+    CheckSummary, Comment, GhError, Pull, PullBase, PullHead, PullRepo, ReviewComment, Reviews,
+};
 use crate::triggers::{HostEvent, iso_of, ms_of_iso};
 use crate::types::{EventKind, GitAuth, GitConn};
 
@@ -309,6 +311,12 @@ impl Ado {
                     .unwrap_or_default()
                     .trim_start_matches("refs/heads/")
                     .into(),
+            },
+            // Everybody can read a repository only in a public project.
+            base: PullBase {
+                repo: Some(PullRepo {
+                    private: Some(v["repository"]["project"]["visibility"] != "public"),
+                }),
             },
             body: v["description"].as_str().map(String::from),
         }

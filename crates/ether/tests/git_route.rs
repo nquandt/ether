@@ -625,3 +625,71 @@ async fn with_the_mirror_cache_fetches_come_from_the_node() {
     gateway::finish(token).await;
     node.stop().await;
 }
+
+/// A run with two repositories: each push goes to its own, on the run branch
+/// only; a repository outside the list is not there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_reaches_each_repository_of_its_list_and_no_other() {
+    if !has_git() {
+        eprintln!("skipped: no git");
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let up = fake_host(&tmp).await;
+    let bare = |name: &str| up.root.join("acme").join(format!("{name}.git"));
+    for name in ["site", "other"] {
+        let (from, to) = (up.repo(), bare(name));
+        let (from, to) = (from.to_string_lossy(), to.to_string_lossy());
+        ok(tmp.path(), &["clone", "-q", "--bare", &from, &to]).await;
+    }
+    let token = "git-route-list-token";
+    gateway::open_run(
+        token,
+        echo_route(),
+        GatewayLimits::default(),
+        RunAudit {
+            app: node.app().clone(),
+            space: "default".into(),
+            run: "run-git-list".into(),
+            calls: 0,
+        },
+    );
+    let routes = ["app", "site"].map(|name| GitRoute {
+        name: format!("git.example/acme/{name}"),
+        upstream: format!("{}/acme/{name}.git", up.base),
+        ..git_route(&up, GitLimits::default(), None)
+    });
+    assert!(gateway::open_gits(token, routes.into(), 0));
+
+    let url = |name: &str| {
+        let gw = node.gateway();
+        format!("http://{gw}/git/{token}/git.example/acme/{name}.git")
+    };
+    let sandbox = tmp.path().join("sandbox");
+    std::fs::create_dir_all(&sandbox).unwrap();
+    let push = format!("HEAD:refs/heads/{BRANCH}");
+    for name in ["app", "site"] {
+        ok(&sandbox, &["clone", "-q", &url(name), name]).await;
+        let work = sandbox.join(name);
+        std::fs::write(work.join("fix.txt"), name).unwrap();
+        ok(&work, &["add", "-A"]).await;
+        ok(&work, &["commit", "-q", "-m", name]).await;
+        ok(&work, &["push", "-q", "origin", &push]).await;
+        let (good, text) = git(&work, &["push", "origin", "HEAD:refs/heads/main"]).await;
+        assert!(!good && text.contains("only its run branch"), "{text}");
+        let subject = ok(&bare(name), &["log", "-1", "--format=%s", BRANCH]).await;
+        assert_eq!(subject.trim(), name);
+    }
+    // Outside the list: no read and no push, and nothing reaches the host.
+    let work = sandbox.join("app");
+    let (good, _) = git(&work, &["push", &url("other"), &push]).await;
+    assert!(!good);
+    let (good, _) = git(&work, &["ls-remote", &url("other")]).await;
+    assert!(!good);
+    assert!(!up.calls().iter().any(|c| c.0.contains("other")));
+    let (there, _) = git(&bare("other"), &["rev-parse", "--verify", "-q", BRANCH]).await;
+    assert!(!there);
+    gateway::finish(token).await;
+    node.stop().await;
+}

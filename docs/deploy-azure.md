@@ -484,7 +484,8 @@ The agent may install tools itself during a run (`mise use -g`, `apt-get`, `npm`
 
 1. Add it to the Azure DevOps organization, as for repositories ([ado-grant.sh](../deploy/azure/ado-grant.sh)).
 2. Feed settings, Permissions: add it, or a group that it is in, as **Feed and Upstream Reader (Collaborator)**. **Feed Reader** is enough only if the feed has already saved every package version that the run needs: a Reader cannot make the feed save a version from an upstream source such as nuget.org or npmjs.com.
-3. A token (PAT) needs the scope Packaging (read).
+3. A feed that belongs to a project (`acme/web/packages`): add the identity to the **Readers** of the project too. Without it Azure DevOps answers 404 with "The project ... does not exist, or you do not have permission to access it".
+4. A token (PAT) needs the scope Packaging (read).
 
 **What the repository needs.** The feed's URL in `nuget.config` or `.npmrc`, committed, with no password. Both `pkgs.dev.azure.com/<org>` and `<org>.pkgs.visualstudio.com` work. A feed with upstream sources can serve the public packages too; else keep the presets `npm` and `nuget`.
 

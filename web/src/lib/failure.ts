@@ -22,9 +22,9 @@ export function readableError(text: string): string {
   }
 }
 
-/** The line that says what is safe after a run stopped at a step. */
-export function safeLine(step: number, branch: string | null | undefined, pr: number | null | undefined): string {
+/** The line that says what is safe after a run stopped at a step. `prs`: "PR #7", "2 PRs" or ''. */
+export function safeLine(step: number, branch: string | null | undefined, prs: string): string {
   const steps = step <= 1 ? 'Nothing ran yet.' : step === 2 ? 'Step 1 is saved.' : `Steps 1 to ${step - 1} are saved.`;
-  const work = pr != null ? ` The PR #${pr} is safe.` : branch ? ` The work so far is on ${branch}. No PR yet.` : ' No PR yet.';
+  const work = prs ? ` The ${prs} ${/^\d/.test(prs) ? 'are' : 'is'} safe.` : branch ? ` The work so far is on ${branch}. No PR yet.` : ' No PR yet.';
   return `Safe: ${steps.charAt(0).toLowerCase()}${steps.slice(1)}${work}`;
 }

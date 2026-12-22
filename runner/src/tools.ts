@@ -119,12 +119,37 @@ function sources(w: Wanted[]): string {
 }
 
 /**
+ * Installs the tools of each repository, one after the other in the one time
+ * limit of `s`. Returns what the agent must know, or null.
+ */
+export async function installAll(s: Setup, mise: string[], repos: { folder: string; dir: string }[]): Promise<string | null> {
+  const notes: string[] = [];
+  const left: string[] = [];
+  const many = repos.length > 1;
+  for (const r of repos) {
+    if (notes.length && s.over) {
+      if (declares(r.dir)) left.push(r.folder);
+      continue;
+    }
+    s.at(r.dir, many ? r.folder : null);
+    const n = await installTools(s, mise);
+    if (n) notes.push(many ? `In ${r.folder}: ${n}` : n);
+  }
+  if (left.length) notes.push(`There was no time left to install the tools of these repositories: ${left.join(", ")}.`);
+  return notes.join("\n\n") || null;
+}
+
+function declares(dir: string): boolean {
+  return VERSION_FILES.some((f) => existsSync(join(dir, f)));
+}
+
+/**
  * Installs the tools that the repository declares with the `mise` command.
  * After a connection fault it tries once more, and the step says so.
  * Returns what the agent must know, or null when there was nothing to install.
  */
 export async function installTools(s: Setup, mise: string[]): Promise<string | null> {
-  if (!VERSION_FILES.some((f) => existsSync(join(s.work, f)))) return null;
+  if (!declares(s.work)) return null;
   s.begin();
   const failed = (title: string, wanted: Wanted[], r: Out): string => {
     const detail = s.failed(title, r);

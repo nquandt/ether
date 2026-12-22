@@ -1,19 +1,20 @@
-// The work folder in the sandbox. With a Git block in stage, the runner
-// clones the run's repository through its loopback forward to the node's Git
-// route (no Git credential in the sandbox), checks out the run branch (from
-// the remote if it was pushed before, else new from the base), applies the
-// saved change by the start rule, and at ship commits and pushes the run
-// branch the same way. With no Git block the work folder is used as stage
-// gives it. A checkpoint's change is made with a temporary index
+// A repository in the sandbox. With a Git block in stage, the runner clones
+// it through its loopback forward to the node's Git route (no Git credential
+// in the sandbox), checks out the run branch (from the remote if it was
+// pushed before, else new from the base), applies the saved change by the
+// start rule, and at ship commits and pushes the run branch the same way.
+// `work` is the repository's own folder here: a run may have many, each in a
+// folder of the work folder. With no Git block the work folder is used as
+// stage gives it. A checkpoint's change is made with a temporary index
 // (GIT_INDEX_FILE outside .git), so the repository's index, its refs and the
 // agent's staging stay as they are.
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
-import type { Checkpoint, GitBlock, Stage } from "./protocol.ts";
+import type { Checkpoint, GitBlock } from "./protocol.ts";
 import { holdsSecret, isSecretFile, isSecretName } from "./secrets.ts";
 
 export interface GitOut {
@@ -50,6 +51,30 @@ export function git(cwd: string, args: string[], env: Record<string, string> = {
       p.stdin!.end(input);
     }
   });
+}
+
+/**
+ * `f` for each of `all`, at most `max` at the same time; the results in the
+ * order of `all`. After a failure no new one starts, and the first failure
+ * is thrown when the ones under way have ended.
+ */
+export async function pool<T, R>(max: number, all: readonly T[], f: (t: T, i: number) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array<R>(all.length);
+  const bad: unknown[] = [];
+  let at = 0;
+  const one = async (): Promise<void> => {
+    while (at < all.length && !bad.length) {
+      const i = at++;
+      try {
+        out[i] = await f(all[i], i);
+      } catch (e) {
+        bad.push(e);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(max, all.length) }, one));
+  if (bad.length) throw bad[0];
+  return out;
 }
 
 export async function isRepo(work: string): Promise<boolean> {
@@ -123,7 +148,13 @@ async function cloneRun(work: string, g: GitBlock, url: string): Promise<string>
 async function checkoutRun(work: string, g: GitBlock): Promise<string> {
   const fail = (what: string, r: GitOut): Error => new Error(`${what} failed: ${r.err.trim()}`);
   let r = await fetchBase(work, `+refs/heads/${g.base}:refs/remotes/origin/${g.base}`);
-  if (r.code !== 0) throw fail(`fetching ${g.base}`, r);
+  if (r.code !== 0) {
+    const all = await git(work, ["ls-remote", "origin"]);
+    if (all.code === 0 && !all.out.trim()) {
+      throw new Error("the repository is empty: it has no branch yet. Push a first commit to it, and send a message again");
+    }
+    throw fail(`fetching ${g.base}`, r);
+  }
   const base = (await git(work, ["rev-parse", `refs/remotes/origin/${g.base}`])).out.trim();
   // The run branch if it was pushed before; a missing branch is no error.
   const ls = await git(work, ["ls-remote", "origin", `refs/heads/${g.branch}`]);
@@ -168,8 +199,6 @@ async function resumeKept(work: string, g: GitBlock, url: string, before: Points
   return { base: before.base, start: before.start };
 }
 
-/** Where the rest of kept changes goes when Git cannot put them back. */
-const KEPT_PATCH = ".ether/keep/kept-changes.patch";
 
 /**
  * Puts changes that no branch has back into a new clone. With no pushed
@@ -177,7 +206,7 @@ const KEPT_PATCH = ".ether/keep/kept-changes.patch";
  * Else on the branch as it is now, as a merge. What does not fit is an error
  * for a run with no turn; the agent gets it as conflicts and a note.
  */
-async function putBack(work: string, g: GitBlock, base: string, d: SavedChange, shipOnly: boolean): Promise<Points> {
+async function putBack(work: string, g: GitBlock, base: string, d: SavedChange, shipOnly: boolean, top: string): Promise<Points> {
   const pushed = readFileSync(`${work}/.git/${LEASE_FILE}`, "utf8").trim();
   if (!pushed && (await git(work, ["cat-file", "-e", `${d.start}^{commit}`])).code === 0) {
     const r = await git(work, ["checkout", "-q", "-B", g.branch, d.start]);
@@ -194,12 +223,19 @@ async function putBack(work: string, g: GitBlock, base: string, d: SavedChange, 
   if (shipOnly) {
     throw new Error("the branch has moved on, and the kept changes do not fit on it: send a message, so that the agent brings them together");
   }
+  const folder = relative(top, work);
   if (open.length) {
-    return { base, start, note: `The branch has moved on since your last changes. Ether merged them, with conflicts to solve (look for <<<<<<<) in: ${open.join(", ")}` };
+    const at = open.map((p) => (folder ? `${folder}/${p}` : p)).join(", ");
+    return { base, start, note: `The branch has moved on since your last changes. Ether merged them, with conflicts to solve (look for <<<<<<<) in: ${at}` };
   }
-  mkdirSync(`${work}/.ether/keep`, { recursive: true });
-  writeFileSync(`${work}/${KEPT_PATCH}`, d.patch);
-  return { base, start, note: `The branch has moved on since your last changes, and Git could not put them back. They are not in the work folder: they are the patch ${KEPT_PATCH}. Bring them back first.` };
+  const patch = `.ether/keep/kept-changes${folder && `-${folder}`}.patch`;
+  mkdirSync(`${top}/.ether/keep`, { recursive: true });
+  writeFileSync(`${top}/${patch}`, d.patch);
+  return {
+    base,
+    start,
+    note: `The branch${folder && ` in the folder ${folder}`} has moved on since your last changes, and Git could not put them back. They are not in the work folder: they are the patch ${patch}. Bring them back first.`,
+  };
 }
 
 /**
@@ -231,21 +267,23 @@ async function refreshRun(work: string, g: GitBlock, url: string): Promise<strin
 }
 
 /**
- * Gets the work folder ready for the harness. With a Git block: clones the
- * run's repository and checks out the run branch. Then applies the saved
+ * Gets a repository ready for the harness. With a Git block: clones the
+ * repository and checks out the run branch. Then applies the saved
  * diff by the start rule: against start if the head is the diff's start,
  * else (with no Git block) against base. Returns the base and start of the
  * run's change. With `kept`, the folder is there from the run before
  * (`next`) and is refreshed in place of a clone; `before` are the points of
  * that run. Changes that the last message kept (`git.kept`) are in no branch:
- * they are never left out.
+ * they are never left out. `top` is the run's work folder: the repository is
+ * it, or a folder in it.
  */
 export async function prepare(
   work: string,
-  stage: Omit<Stage, "diff"> & { diff: SavedChange | null },
+  stage: { git: GitBlock | null; diff: SavedChange | null; ship_only?: boolean },
   forward: string | null = null,
   kept = false,
   before: Points | null = null,
+  top = work,
 ): Promise<Points> {
   const d = stage.diff;
   if (stage.git) {
@@ -255,7 +293,7 @@ export async function prepare(
     const change = d !== null && d.patch.toString("latin1").trim() !== "";
     let points: Points = { base, start: h };
     if (change && stage.git.kept && h !== d.start) {
-      points = await putBack(work, stage.git, base, d, stage.ship_only === true);
+      points = await putBack(work, stage.git, base, d, stage.ship_only === true, top);
       h = await head(work);
     }
     // The saved change goes back only where the run left it: on the same
@@ -476,7 +514,8 @@ export async function ship(
     if (c.code !== 0) return { head: await head(work), pushed: false, error: `commit failed: ${c.err.trim()}`, ...kept };
   }
   const h = await head(work);
-  if (!g) return { head: h, pushed: false, error: null, ...kept };
+  // With nothing new since the start, the remote has it all: no push, and no new branch.
+  if (!g || (start && h === start)) return { head: h, pushed: false, error: null, ...kept };
   const ref = `refs/heads/${g.branch}`;
   const lease = await git(work, ["cat-file", "-e", "HEAD"]).then(() =>
     import("node:fs").then((fs) => {

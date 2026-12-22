@@ -32,7 +32,7 @@
 // by default the runner keeps trying while its sandbox lives).
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -42,19 +42,19 @@ import { Forward } from "./forward.ts";
 import { Relay } from "./relay.ts";
 import { HARNESS, newestJsonl, Pi } from "./pi.ts";
 import type { PiEvent } from "./pi.ts";
-import { isDownType, UP_TYPES } from "./protocol.ts";
-import type { Down, Stage } from "./protocol.ts";
+import { ABILITIES, isDownType, UP_TYPES } from "./protocol.ts";
+import type { Checkpoint, Down, GitBlock, ShippedRepo, Stage } from "./protocol.ts";
 import { fitting, SESSION_FORMAT, SESSION_FORMATS } from "./session.ts";
 import { DEFAULT_CAP, Spool } from "./spool.ts";
 import { egressEnv, githubNote, installSystemCa } from "./egress.ts";
-import { FileLink, StoreError } from "./filelink.ts";
-import { StepFiles } from "./files.ts";
-import { repoName } from "./manifest.ts";
+import { FileLink, LinkClosed, StoreError } from "./filelink.ts";
+import { safePath, StepFiles } from "./files.ts";
+import { repoName, shortName } from "./manifest.ts";
 import { DEFAULT_SETUP_MS, Setup } from "./setup.ts";
-import { IMAGE_MISE, INSTALL_HINT, installTools, miseEnv } from "./tools.ts";
-import { change, checkpoint, head, prepare, ship, withSession } from "./workspace.ts";
+import { IMAGE_MISE, INSTALL_HINT, installAll, miseEnv } from "./tools.ts";
+import { change, checkpoint, head, pool, prepare, ship, withSession } from "./workspace.ts";
 import type { Step } from "./setup.ts";
-import type { Points } from "./workspace.ts";
+import type { Change, Points } from "./workspace.ts";
 
 const PKG = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
   version: string;
@@ -111,6 +111,48 @@ export function settingsFromEnv(env: NodeJS.ProcessEnv = process.env): Settings 
   };
 }
 
+/** A repository that is there. */
+interface Live {
+  /** Its folder below the work folder; "" is the work folder itself (the older form of `stage`, or no repository). */
+  folder: string;
+  dir: string;
+  git: GitBlock | null;
+  points: Points;
+}
+
+/** A repository that could not be cloned. */
+interface Failed {
+  folder: string;
+  name: string;
+  why: string;
+}
+
+/** Repositories that Git works on at the same time. */
+const AT_ONCE = 4;
+
+interface Wanted {
+  folder: string;
+  git: GitBlock | null;
+  diff: Stage["diff"];
+  change: boolean;
+}
+
+/** What `stage` names; the older form is one repository that is the work folder itself. */
+function wanted(st: Stage): Wanted[] {
+  if (!st.repos?.length) return [{ folder: "", git: st.git, diff: st.diff, change: st.files?.change ?? true }];
+  for (const r of st.repos) {
+    if (!safePath(r.folder) || r.folder.includes("/") || r.folder.toLowerCase() === ".ether") throw new Error(`not a folder name: ${r.folder}`);
+  }
+  return st.repos.map((r) => ({ folder: r.folder, git: r, diff: r.diff, change: r.change }));
+}
+
+/** What the agent hears of repositories that are not there. */
+function failedNote(failed: Failed[]): string | null {
+  if (!failed.length) return null;
+  const l = failed.map((f) => `- ${f.name} (folder ${f.folder}): ${f.why}`);
+  return `These repositories could not be cloned, and their folders are not there. The others are. Say so if it matters for the task.\n${l.join("\n")}`;
+}
+
 /** The harness's version: `pi --version`, else the pinned one. */
 function harnessVersion(argv: string[]): Promise<string> {
   return new Promise((resolve) => {
@@ -146,7 +188,10 @@ export async function run(s: Settings): Promise<number> {
 
   let stage: Stage | null = null;
   let pi: Pi | null = null;
-  let points: Points = { base: null, start: null };
+  /** The run's repositories that are there. */
+  let repos: Live[] = [];
+  /** The ones that could not be cloned. */
+  let lost: Failed[] = [];
   /** What the next turn says first: this sandbox's setup and restore notes. */
   let news = "";
   /** The step files, if the node keeps them. */
@@ -193,15 +238,25 @@ export async function run(s: Settings): Promise<number> {
     };
     const before = session();
     const done = new Set(pi?.ended);
-    const c = await change(stage.work, join(s.state, "ckpt-index"), points);
-    const body = checkpoint(HARNESS, SESSION_FORMAT, reason, null, points, c);
+    // A repository whose folder the agent removed keeps its last checkpoint.
+    const there = repos.filter((r) => !r.folder || existsSync(join(r.dir, ".git")));
+    const made = await pool(AT_ONCE, there, (r, i) => change(r.dir, join(s.state, `ckpt-index-${i}`), r.points));
+    const body: Checkpoint = stage.repos?.length
+      ? {
+          ...checkpoint(HARNESS, SESSION_FORMAT, reason, null, { base: null, start: null }, { diff_base: "", diff_start: "", numstat: "" }),
+          repos: there.map(({ folder, points }, i) => {
+            const { diff_base, diff_start, numstat } = made[i];
+            return { folder, ...points, diff_base, diff_start, numstat };
+          }),
+        }
+      : checkpoint(HARNESS, SESSION_FORMAT, reason, null, there[0].points, made[0]);
     if (files && link.on) {
       // The harness waits, and the connection stays free for the other
       // frames. The checkpoint goes up only when the store has its files.
       saving = true;
       pi?.pause();
       try {
-        body.files = { manifest: await files.step(c) };
+        body.files = { manifest: await files.step(new Map(there.map((r, i): [string, Change] => [r.folder, made[i]]))) };
       } catch (e) {
         if (!(e instanceof StoreError)) throw e;
         // The checkpoint before this one stays, with its own files.
@@ -233,7 +288,7 @@ export async function run(s: Settings): Promise<number> {
     const onStep = (step: Step): void => void conn.sendDurable({ type: "setup", ...step });
     try {
       const setup = new Setup({ work, env: process.env, limitMs: s.setupMs, signal: stopSetup.signal, onStep });
-      now = await installTools(setup, s.mise);
+      now = await installAll(setup, s.mise, repos);
     } catch (e) {
       const why = (e as Error).message;
       onStep({ state: "failed", title: "Could not set up the project", detail: why });
@@ -257,33 +312,66 @@ export async function run(s: Settings): Promise<number> {
       }
     });
 
-  /** Gets the work folder ready for `d`. */
-  const ready = async (d: Stage, kept: boolean): Promise<Stage> => {
+  /**
+   * Gets the work folder ready for `d`: the repositories that could not be
+   * cloned come back. Fails if none could be, and if one of a kept work
+   * folder cannot be brought up to date.
+   */
+  const ready = async (d: Stage, kept: boolean): Promise<{ st: Stage; failed: Failed[] }> => {
     // A relative work folder is from the runner's working folder (a host
     // sandbox's own folder).
     const st: Stage = { ...d, work: resolve(d.work) };
     stage = st;
     forward.setTools(st.tools);
     const before = files;
-    files = st.files && link.on ? new StepFiles({ work: st.work, state: s.state, link, files: st.files, repo: st.git && repoName(st.git.remote) }) : null;
+    const want = wanted(st);
+    const places = want.map(({ folder, git, change }) => ({ folder, change, ...(git ? repoName(git.remote) : { host: "", name: "" }) }));
+    files = st.files && link.on ? new StepFiles({ work: st.work, state: s.state, link, files: st.files, repos: places }) : null;
     // A kept work folder has its files: nothing comes from the store.
     if (kept) await files?.adopt(before);
     else await files?.load();
-    const diff = files && !kept ? await files.change(st.diff) : st.diff;
-    const { note: merged, ...at } = await prepare(st.work, { ...st, diff }, forward.url, kept, points);
-    points = at;
-    const note = [merged, await files?.restore(points, kept)].filter(Boolean).join("\n\n");
+    // One that could not be cloned the last time is cloned now.
+    const stays = new Map(kept ? repos.map((r): [string, Live] => [r.folder, r]) : []);
+    const notes: string[] = [];
+    const failed: Failed[] = [];
+    const live = await pool(AT_ONCE, want, async (w): Promise<Live | null> => {
+      const dir = join(st.work, w.folder);
+      const old = stays.has(w.folder);
+      const fresh = !existsSync(dir) || !readdirSync(dir).length;
+      try {
+        const diff = files && !old ? await files.change(w.folder, w.diff) : w.diff;
+        const { note, ...points } = await prepare(dir, { git: w.git, diff, ship_only: st.ship_only }, forward.url, old, stays.get(w.folder)?.points, st.work);
+        if (note) notes.push(note);
+        return { folder: w.folder, dir, git: w.git, points };
+      } catch (e) {
+        if (!w.folder || old || e instanceof LinkClosed || e instanceof StoreError) throw e;
+        if (fresh) rmSync(dir, { recursive: true, force: true });
+        failed.push({ folder: w.folder, name: shortName(w.git!.remote), why: (e as Error).message });
+        return null;
+      }
+    });
+    repos = live.filter((r) => r !== null);
+    failed.sort((a, b) => (a.folder < b.folder ? -1 : 1));
+    lost = failed;
+    if (!repos.length) {
+      throw new Error(failed.length === 1
+        ? `could not clone ${failed[0].name}: ${failed[0].why}`
+        : `none of the ${failed.length} repositories could be cloned:\n${failed.map((f) => `- ${f.name}: ${f.why}`).join("\n")}`);
+    }
+    const told = await files?.restore(new Map(repos.map((r) => [r.folder, r.points])), kept ? new Set(stays.keys()) : null);
+    const note = [...notes.sort(), told].filter(Boolean).join("\n\n");
     if (note) st.restore = st.restore ? `${st.restore}\n\n${note}` : note;
-    return st;
+    return { st, failed };
   };
 
   /** Sets the project up and starts the harness, if a turn follows. */
-  const start = async (st: Stage): Promise<void> => {
+  const start = async ({ st, failed }: { st: Stage; failed: Failed[] }): Promise<void> => {
     if (st.ship_only) return;
+    for (const f of failed) conn.sendDurable({ type: "setup", state: "failed", title: `Could not clone ${f.name}`, detail: f.why });
     // In a kept sandbox the tools are there: a look, and no install.
     const setup = await setUp(st.work);
     st.instructions += setup.always;
-    news = [st.restore, setup.now].filter(Boolean).join("\n\n");
+    news = [failedNote(failed), st.restore, setup.now].filter(Boolean).join("\n\n");
     const p: Pi = new Pi({
       argv: s.pi,
       agentDir,
@@ -323,19 +411,19 @@ export async function run(s: Settings): Promise<number> {
           turn = null;
           turns.clear();
           parked = false;
-          let st: Stage;
+          let now: { st: Stage; failed: Failed[] };
           try {
             await old?.stop();
             // The session comes with the stage: the store has the newest one.
             rmSync(join(agentDir, "sessions"), { recursive: true, force: true });
-            st = await ready(d.stage, true);
+            now = await ready(d.stage, true);
           } catch (e) {
             conn.sendDurable({ type: "ready", run: d.run, head: null, error: (e as Error).message });
             return;
           }
           // The work folder is right: from here it is like a new sandbox.
-          conn.sendDurable({ type: "ready", run: d.run, head: await head(st.work), error: null });
-          await start(st);
+          conn.sendDurable({ type: "ready", run: d.run, head: now.st.repos?.length ? null : await head(now.st.work), error: null });
+          await start(now);
         });
         return;
       case "turn":
@@ -370,10 +458,23 @@ export async function run(s: Settings): Promise<number> {
         return;
       case "ship":
         serial(async () => {
-          const r = stage
-            ? await ship(stage.work, d.message, stage.git, forward.url, points.start)
-            : { head: null, pushed: false, error: "nothing staged" };
-          conn.sendDurable({ type: "shipped", ...r });
+          const none = { head: null, pushed: false, error: null };
+          if (!repos.length) return void conn.sendDurable({ type: "shipped", ...none, error: "nothing staged" });
+          const done: ShippedRepo[] = [];
+          for (const { folder, dir, git, points } of repos) {
+            const gone = folder && !existsSync(join(dir, ".git"));
+            const r = gone ? { ...none, error: `the folder ${folder} is gone, or it is no repository any more` } : await ship(dir, d.message, git, forward.url, points.start);
+            done.push({ folder, ...r });
+          }
+          // With no turn nobody else says that kept changes were not there to ship.
+          if (stage?.ship_only) {
+            for (const { folder, why } of lost) {
+              if (stage.repos?.find((r) => r.folder === folder)?.kept) done.push({ folder, ...none, error: why });
+            }
+          }
+          if (stage?.repos?.length) return void conn.sendDurable({ type: "shipped", ...none, repos: done });
+          const { folder: _, ...one } = done[0];
+          conn.sendDurable({ type: "shipped", ...one });
         });
         return;
       case "stop":
@@ -420,7 +521,7 @@ export async function run(s: Settings): Promise<number> {
       runner: { version: RUNNER_VERSION },
       harness: { name: HARNESS, version: piVersion, session_formats: SESSION_FORMATS },
       image: s.image,
-      ops: [...UP_TYPES],
+      ops: [...UP_TYPES, ...ABILITIES],
     }),
     state: () => ({
       staged: pi?.running ?? false,

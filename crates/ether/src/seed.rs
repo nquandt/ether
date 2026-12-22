@@ -217,9 +217,13 @@ fn put_of(
         "trigger" => typed::<Trigger>(data),
         // A marked agent, with what it spent (for the budget views).
         "agent" => typed::<Agent>(data),
-        // The diff of a run: `{id: <run ID>, text}`.
+        // The diff of a run: `{id: <run ID>, text}`, or with a list `repos`
+        // of `{key, host, name, folder, text}`.
         _ => {
-            let text = data["text"].as_str().unwrap_or_default().to_string();
+            let diff = match data["repos"].is_array() {
+                true => json!({"repos": data["repos"]}),
+                false => json!({"text": data["text"].as_str().unwrap_or_default()}),
+            };
             Ok((
                 id.clone(),
                 Cmd::Put {
@@ -227,7 +231,7 @@ fn put_of(
                     id,
                     parent: None,
                     sort: 0,
-                    data: json!({ "text": text }),
+                    data: diff,
                 },
             ))
         }

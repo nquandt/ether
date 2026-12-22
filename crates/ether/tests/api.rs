@@ -240,9 +240,88 @@ async fn claim_then_set_up_then_start_a_thread() {
     let runs = runs.as_array().unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0]["id"], view["run"]["id"]);
+    // The one repository of an older client is a list of one.
+    assert_eq!(
+        project["repos"],
+        json!([{"host": "github", "name": "acme/billing", "default_branch": "main"}])
+    );
     assert_eq!(runs[0]["thread"], view["thread"]["id"]);
     let (s, _) = c.send("GET", "/agents/ag-none/runs", None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // A list of repositories: at least one, at most 20, with a folder each.
+    let repo = |name: &str| json!({"host": "github", "name": name});
+    let many = |n: usize| {
+        (0..n)
+            .map(|i| repo(&format!("acme/r{i}")))
+            .collect::<Vec<_>>()
+    };
+    let pid = project["id"].as_str().unwrap();
+    for (list, why) in [
+        (vec![], "needs a repository"),
+        (many(21), "the most is 20"),
+        (
+            vec![repo("acme/app"), repo("other/App.git")],
+            "same folder name",
+        ),
+        (vec![repo("acme/app"), repo("Acme/app")], "two times"),
+        (vec![repo("app")], "owner/name"),
+    ] {
+        for (method, path) in [
+            ("POST", "/projects".to_string()),
+            ("PATCH", format!("/projects/{pid}")),
+        ] {
+            let mut body = json!({"name": "Many", "repos": list});
+            if method == "POST" {
+                body["agent"] = agent["id"].clone();
+            }
+            let (s, v) = c.send(method, &path, Some(body)).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{method} {v}");
+            assert!(v["message"].as_str().unwrap().contains(why), "{v}");
+        }
+    }
+    let (s, v) = c
+        .send(
+            "POST",
+            "/projects",
+            Some(json!({"name": "Many", "repos": many(20), "agent": agent["id"]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let two = json!({"repos": [
+        repo("acme/billing.git"),
+        {"host": "azure_devops", "name": "web/site", "default_branch": "dev"},
+    ]});
+    let (s, v) = c
+        .send("PATCH", &format!("/projects/{pid}"), Some(two))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["repos"][0]["name"], "acme/billing");
+    assert_eq!(v["repos"][1]["default_branch"], "dev");
+    // `default_branch` alone is only for a project with one repository.
+    let one = json!({"default_branch": "dev"});
+    let (s, v) = c
+        .send("PATCH", &format!("/projects/{pid}"), Some(one))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+
+    // A personal thread takes a list too.
+    let body = json!({"text": "Compare them", "backend": be["id"],
+        "repos": [repo("acme/app"), repo("acme/site")]});
+    let (s, t) = c.send("POST", "/threads", Some(body)).await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    assert_eq!(t["thread"]["repos"][1]["name"], "acme/site");
+    let folders: Vec<&Value> = t["run"]["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["folder"])
+        .collect();
+    assert_eq!(folders, ["app", "site"]);
+    let body = json!({"text": "Compare them", "backend": be["id"],
+        "repos": [repo("acme/app"), repo("other/app")]});
+    let (s, t) = c.send("POST", "/threads", Some(body)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{t}");
 
     let doc: Value = reqwest::get(format!("{}/api/openapi.json", c.base))
         .await
