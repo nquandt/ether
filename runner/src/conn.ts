@@ -21,7 +21,7 @@ export interface ConnOptions {
   /** The runner token, if the sandbox's egress does not add it. */
   token: string | null;
   spool: Spool;
-  hello: () => Omit<Hello, "type" | "versions" | "ack" | "state">;
+  hello: () => Omit<Hello, "type" | "versions" | "ack" | "state" | "dials">;
   state: () => RunnerState;
   /** Every frame from the node but welcome and ack. */
   onDown: (d: Down) => void;
@@ -69,6 +69,8 @@ export class Conn {
   /** When the connection was lost; null while connected. */
   private lostAt: number | null = Date.now();
   private lastFrame = Date.now();
+  /** The dials since the last `welcome`, for the next hello. */
+  private dials = { count: 0, unanswered: 0, since: 0 };
   private waiters: { ok: () => void; fail: (e: Error) => void }[] = [];
   private timer: NodeJS.Timeout | null = null;
   private pinger: NodeJS.Timeout | null = null;
@@ -210,6 +212,7 @@ export class Conn {
 
   private dial(): void {
     if (this.ended) return;
+    if (this.dials.count++ === 0) this.dials.since = Date.now();
     const headers: Record<string, string> = {};
     if (this.o.token) headers.authorization = `Bearer ${this.o.token}`;
     // Node's WebSocket (undici) takes headers in its init object.
@@ -228,7 +231,9 @@ export class Conn {
     const limit = (ms: number, what: string): void => {
       this.stopDialer();
       this.dialer = setTimeout(() => {
-        if (this.ws === ws && !this.ready) this.lost(`${what} in ${ms} ms`, this.o.backoffMs);
+        if (this.ws !== ws || this.ready) return;
+        this.dials.unanswered++;
+        this.lost(`${what} in ${ms} ms`, this.o.backoffMs);
       }, ms);
     };
     limit(this.o.dialMs, "no answer to the dial");
@@ -243,6 +248,12 @@ export class Conn {
         state: this.o.state(),
         ...this.o.hello(),
         epoch: this.currentEpoch,
+        dials: {
+          count: this.dials.count,
+          unanswered: this.dials.unanswered,
+          failed: this.dials.count - 1 - this.dials.unanswered,
+          ms: Math.max(0, Date.now() - this.dials.since),
+        },
       };
       ws.send(JSON.stringify(hello));
     };
@@ -281,6 +292,7 @@ export class Conn {
         }
         this.o.spool.ackUpTo(d.ack);
         this.ready = true;
+        this.dials = { count: 0, unanswered: 0, since: 0 };
         this.stopDialer();
         this.lostAt = null;
         this.backoff = this.o.backoffMs;

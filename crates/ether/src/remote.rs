@@ -967,10 +967,12 @@ impl Remote {
         if !std::mem::replace(&mut self.seen, true)
             && let Some(since) = down
         {
+            let dials = self.conn.hello().and_then(|h| h.dials);
             crate::log_line(&format!(
-                "[{}] the runner connected {} ms after the create",
+                "[{}] the runner connected {} ms after the create{}",
                 self.sb.name,
-                since.elapsed().as_millis()
+                since.elapsed().as_millis(),
+                dials.map(|d| format!(" ({d})")).unwrap_or_default()
             ));
         }
     }

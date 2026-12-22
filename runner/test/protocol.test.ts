@@ -91,6 +91,7 @@ const UP: Up[] = [
     ack: 0,
     ops: [...UP_TYPES],
     state: { staged: false, turn: null, pending_tools: [], parked: false },
+    dials: { count: 3, unanswered: 1, failed: 1, ms: 6000 },
   },
   { type: "text", seq: 1, delta: "Hi" },
   { type: "message", seq: 2, text: "Hi", tokens: 10, cost: 0.01, stop_reason: "stop", error: null },

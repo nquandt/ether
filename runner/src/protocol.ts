@@ -27,6 +27,20 @@ export interface Hello {
   ack: number;
   ops: string[];
   state: RunnerState;
+  /** The dials since the start, or since the connection broke. */
+  dials?: Dials;
+}
+
+/** How the runner's dials went until this one opened. */
+export interface Dials {
+  /** All of them, with the one that opened. */
+  count: number;
+  /** Those that got no answer, or no `welcome`, in their time. */
+  unanswered: number;
+  /** Those that failed or were closed. */
+  failed: number;
+  /** From the first dial to this hello. */
+  ms: number;
 }
 
 export interface TextEv { type: "text"; seq: number; delta: string }

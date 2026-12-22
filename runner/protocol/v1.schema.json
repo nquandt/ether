@@ -104,6 +104,18 @@
             "pending_tools": { "description": "Tool calls that wait for a tool_result.", "type": "array", "items": { "type": "string" } },
             "parked": { "type": "boolean" }
           }
+        },
+        "dials": {
+          "description": "How the dials went since the start, or since the connection broke, until this one opened.",
+          "type": "object",
+          "required": ["count", "unanswered", "failed", "ms"],
+          "additionalProperties": false,
+          "properties": {
+            "count": { "description": "All dials, with the one that opened.", "type": "integer", "minimum": 1 },
+            "unanswered": { "description": "Dials with no answer, or no welcome, in their time.", "type": "integer", "minimum": 0 },
+            "failed": { "description": "Dials that failed or were closed.", "type": "integer", "minimum": 0 },
+            "ms": { "description": "From the first dial to this hello.", "type": "integer", "minimum": 0 }
+          }
         }
       }
     },

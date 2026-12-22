@@ -256,7 +256,7 @@ Use a repository for tests that has at least one commit on its default branch.
 
 - Ether, not the agent, writes the comments on work items, issues and pull requests. The author is the one that the thread acts as: the agent user or the GitHub App in a project, the person in a personal chat.
 - The first message of a thread, and a message to a suspended sandbox, wait about 13 seconds for the private network.
-- A sandbox can fail to connect at its start. Ether waits 90 seconds, then makes a new one by itself. The thread shows `Failed, retrying once`. We saw this once.
+- A new sandbox on Azure usually connects in 13 to 16 seconds, but sometimes it is slow. In 9 starts, one took 83 seconds and one did not connect in 90 seconds. Then Ether makes a new sandbox by itself, one time, and the thread shows `Failed, retrying once`. The cause is not known yet ([#208](https://github.com/nquandt/ether/issues/208)).
 - After a new version starts, people wait up to about a minute.
 - A new version starts all apps together. A node of an older version may not read the data of a newer one: there is no way back except a restore.
 - Personal chats need the person's own model. They never use the shared models, so that they do not spend the team's budget.
