@@ -1,0 +1,28 @@
+name: cache
+
+# Compiles the dependencies for the Linux jobs of pull requests, which can read
+# a cache only from their own branch or from main. It runs only when a merge
+# changes the dependencies or the version (a release).
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.lock]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cache:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --all-targets --locked
+      - run: cargo test --locked --no-run
