@@ -5,9 +5,8 @@ using './main.bicep'
 
 param namePrefix = 'ether'
 // The server image of a release, pinned: ghcr.io/<owner>/ether-server:<version>
-// (each release tag v<version> pushes it; 0.1.6 is the first release with
-// one), or better @sha256:<digest>.
-param serverImage = 'ghcr.io/OWNER/ether-server:0.1.6'
+// (each release tag v<version> pushes it), or better @sha256:<digest>.
+param serverImage = 'ghcr.io/OWNER/ether-server:0.1.8'
 // Your office or VPN egress ranges; empty means no restriction at the ingress.
 param ingressAllowedCidrs = [
   '203.0.113.0/24'
@@ -25,7 +24,7 @@ param blobRetentionDays = 7
 // runs.
 param internalEnvironment = false
 param deploySandboxGroup = false
-// The run image of the same release: ghcr.io/OWNER/ether-sandbox:0.1.6
+// The run image of the same release: ghcr.io/OWNER/ether-sandbox:0.1.8
 // (each release tag v<version> pushes it), or better pinned by digest, which
 // the sandbox image workflow prints: ghcr.io/OWNER/ether-sandbox@sha256:<digest>
 param sandboxImage = ''
