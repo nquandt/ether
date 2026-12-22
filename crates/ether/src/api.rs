@@ -314,7 +314,7 @@ async fn checked_token(app: &App, token: &str) -> Result<Option<Session>, Fail> 
         // person in neither group, or whose groups cannot be read now, is
         // signed out of this session; the next sign-in reads them again.
         if let Some(entra) = &app.entra
-            && !entra_recheck(app, entra, &s.person).await?
+            && entra_recheck(app, entra, &s.person).await? != Groups::In
         {
             match app
                 .spaces
@@ -600,6 +600,7 @@ async fn new_person(
     let id = new_id("p");
     let person = Person {
         version: 0,
+        inactive: false,
         space: format!("me-{}", &id[2..]),
         id,
         name: name.into(),
@@ -720,14 +721,20 @@ async fn me(State(app): S, Me(p): Me) -> R<MeInfo> {
 #[utoipa::path(delete, path = "/me/microsoft", tag = "setup",
     responses((status = 204, description = "Forgotten")))]
 async fn forget_microsoft(State(app): S, Me(p): Me) -> Result<StatusCode, Fail> {
-    crate::identity::forget(&app, &p).await?;
+    forget_account(&app, &p).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Forgets the person's Microsoft account and the tokens made from it.
+async fn forget_account(app: &App, p: &Person) -> Result<(), Fail> {
+    crate::identity::forget(app, p).await?;
     if let Some(e) = &app.entra {
         e.delegated()
             .lock()
             .await
             .retain(|k, _| !k.starts_with(&format!("{} ", p.id)));
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -1723,6 +1730,30 @@ async fn oidc_start(State(app): S, jar: CookieJar, Q(q): Q<OidcStart>) -> (Cooki
     }
 }
 
+/// Removes sign-ins that nobody finished in time: anyone can start one.
+async fn drop_expired_logins(app: &App) -> Result<(), SpaceError> {
+    let now = now_ms();
+    let cmds: Vec<_> = app
+        .spaces
+        .list::<OidcLogin>(DEPLOYMENT, None)
+        .await?
+        .into_iter()
+        .filter(|l| l.expires <= now)
+        .map(|l| crate::model::Cmd::Delete {
+            kind: "oidclogin".into(),
+            id: l.id,
+        })
+        .collect();
+    if cmds.is_empty() {
+        return Ok(());
+    }
+    let effects = Vec::new();
+    app.spaces
+        .write(DEPLOYMENT, crate::model::Cmd::Batch { cmds, effects })
+        .await
+        .map(|_| ())
+}
+
 /// Saves a new sign-in and returns its `state` and the provider URL.
 async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String, String), String> {
     let p = sign_in_provider(app).await?;
@@ -1773,6 +1804,9 @@ async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String
         &challenge,
         scope,
     )?;
+    drop_expired_logins(app)
+        .await
+        .map_err(|e| Fail::from(e).2)?;
     let login = OidcLogin {
         id: sha256_hex(&state),
         nonce,
@@ -2051,7 +2085,7 @@ async fn set_role(
     role: crate::entra_sign_in::Role,
 ) -> Result<(), SpaceError> {
     let owner = role == crate::entra_sign_in::Role::Owner;
-    if person.owner == owner {
+    if person.owner == owner && !person.inactive {
         return Ok(());
     }
     app.spaces
@@ -2061,21 +2095,70 @@ async fn set_role(
                 kind: "person".into(),
                 id: person.id.clone(),
                 parent: None,
-                patch: json!({ "owner": owner }),
+                patch: json!({ "owner": owner, "inactive": false }),
             },
         )
         .await
         .map(|_| ())
 }
 
-/// At a session renewal: the person's Entra groups, read again from Graph.
-/// True: still in a group (the role follows it). False: in neither group,
-/// no Entra account, or Graph gave no answer; the session ends.
+/// What the Entra groups say of a person now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Groups {
+    /// In a group.
+    In,
+    /// In neither group.
+    Out,
+    /// No Entra account, or no answer.
+    Unknown,
+}
+
+/// For a schedule or a trigger, which starts work with no session: false
+/// when the person is in neither Entra group any more. With no answer from
+/// Graph, the last known state counts.
+pub(crate) async fn still_in_groups(app: &App, person: &str) -> bool {
+    match &app.entra {
+        Some(e) => !matches!(entra_recheck(app, e, person).await, Ok(Groups::Out)),
+        None => true,
+    }
+}
+
+/// The person left both Entra groups: nothing starts for them any more,
+/// all their sessions end, and Ether forgets their Microsoft account.
+async fn deactivate(app: &App, p: &Person) -> Result<(), Fail> {
+    use crate::model::Cmd;
+    app.spaces
+        .write(
+            DEPLOYMENT,
+            Cmd::Touch {
+                kind: "person".into(),
+                id: p.id.clone(),
+                parent: None,
+                patch: json!({ "inactive": true, "owner": false }),
+            },
+        )
+        .await?;
+    for s in app.spaces.list::<Session>(DEPLOYMENT, Some(&p.id)).await? {
+        app.spaces
+            .write(
+                DEPLOYMENT,
+                Cmd::Delete {
+                    kind: "session".into(),
+                    id: s.id,
+                },
+            )
+            .await?;
+    }
+    forget_account(app, p).await
+}
+
+/// At a session renewal, and before a schedule or a trigger starts work: the
+/// person's Entra groups, read again from Graph. The role follows them.
 async fn entra_recheck(
     app: &App,
     entra: &crate::entra_sign_in::Entra,
     person: &str,
-) -> Result<bool, Fail> {
+) -> Result<Groups, Fail> {
     let links = app
         .spaces
         .list::<OidcLink>(DEPLOYMENT, Some(person))
@@ -2085,23 +2168,26 @@ async fn entra_recheck(
         .filter(|l| l.issuer == entra.cfg.issuer)
         .find_map(|l| l.object_id.clone())
     else {
-        return Ok(false);
+        return Ok(Groups::Unknown);
     };
     let Some(p) = app.spaces.get::<Person>(DEPLOYMENT, person).await? else {
-        return Ok(false);
+        return Ok(Groups::Unknown);
     };
     let Ok(d) = crate::oidc::discover(&crate::oidc::http(), &entra.cfg.issuer).await else {
-        return Ok(false);
+        return Ok(Groups::Unknown);
     };
     let Ok(groups) = entra.member_groups(&d.token_endpoint, &oid).await else {
-        return Ok(false);
+        return Ok(Groups::Unknown);
     };
     match crate::entra_sign_in::role_of(&entra.cfg, &groups) {
         Some(role) => {
             set_role(app, &p, role).await?;
-            Ok(true)
+            Ok(Groups::In)
         }
-        None => Ok(false),
+        None => {
+            deactivate(app, &p).await?;
+            Ok(Groups::Out)
+        }
     }
 }
 
@@ -4386,6 +4472,13 @@ async fn answer_inbox(
         .await?
         .ok_or_else(|| not_found("inbox item"))?;
     may_read(&app, &p, item.project.as_deref()).await?;
+    if item.resolved.is_some() {
+        // Answered before (another device, a second click): once is enough.
+        return Ok(Json(item));
+    }
+    if b.answer.is_some() {
+        writable_thread(&app, item.project.as_deref()).await?;
+    }
     if let Some(until) = b.snooze_until {
         item.snoozed_until = Some(until);
     } else {
@@ -4401,7 +4494,7 @@ async fn answer_inbox(
                     crate::runner::answer(&app, &space, run, a).await?;
                 }
                 InboxKind::Failed if a == "Retry" => {
-                    crate::runner::retry(&app, &space, run).await?;
+                    crate::runner::retry(&app, &p, &space, run).await?;
                 }
                 _ => {}
             }
@@ -4959,6 +5052,17 @@ pub fn gateway_only_service(app: Arc<App>) -> axum::Router {
         .with_state(app)
 }
 
+/// Refuses a change that a page of another origin asks for with the person's
+/// cookie, also one of a sibling subdomain, which `SameSite=Lax` lets
+/// through. Browsers send `Sec-Fetch-Site`; other clients do not.
+async fn same_origin(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let site = req.headers().get("sec-fetch-site");
+    if !req.method().is_safe() && site.is_some_and(|s| s != "same-origin" && s != "none") {
+        return forbidden("this request comes from another site").into_response();
+    }
+    next.run(req).await
+}
+
 /// The whole HTTP service: `/api/v1`, `/api/openapi.json`, and the web
 /// client. The model gateway is not part of it (see [`crate::gateway::service`]).
 pub fn service(app: Arc<App>) -> axum::Router {
@@ -4969,6 +5073,7 @@ pub fn service(app: Arc<App>) -> axum::Router {
         app.clone(),
         crate::forward::layer,
     ));
+    let api = api.layer(axum::middleware::from_fn(same_origin));
     let mut r = axum::Router::new()
         .nest("/api/v1", api)
         // The model gateway has a listener of its own (`gateway_http`), never
