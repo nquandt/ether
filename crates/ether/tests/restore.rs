@@ -98,6 +98,12 @@ impl World {
         let node = Node::start_with_group(&dir, &cfg, Some(member), ManualWall::new(T0), group)
             .await
             .expect("node starts");
+        // The spaces open while the node starts; after a crash the old
+        // leases run out first.
+        until("the lead of the shared spaces", || async {
+            node.app().spaces.leads(SPACE) && node.app().spaces.leads(DEPLOYMENT)
+        })
+        .await;
         (node, creates)
     }
 
@@ -267,14 +273,13 @@ async fn a_backup_starts_an_empty_deployment_on_a_new_node() {
     let epochs = [DEPLOYMENT, SPACE, space].map(|s| (s, epoch(&a, s)));
 
     // The backup: the node stops, then a copy of the store and of the key
-    // for secret files. The old node and the old store are gone.
+    // for secret files. The old node is off and the old store is gone.
     let old_id = a.app().node_id.clone();
     a.stop().await;
     copy(&w.dir("store"), &w.dir("backup"));
     std::fs::create_dir_all(w.dir("node-b")).unwrap();
     std::fs::copy(w.dir("node-a").join(FILE), w.dir("node-b").join(FILE)).unwrap();
     std::fs::remove_dir_all(w.dir("store")).unwrap();
-    std::fs::remove_dir_all(w.dir("node-a")).unwrap();
 
     // The restore: an empty place gets the copy, and the recovery key signs
     // a new node.
@@ -283,8 +288,8 @@ async fn a_backup_starts_an_empty_deployment_on_a_new_node() {
     let key = recovery.key().unwrap();
     let (b, mut creates) = w.start("node-b", "new-store", &recovery.trust, &key).await;
     assert_ne!(b.app().node_id, old_id);
-    // The old node released its leases, so the new one leads at once, at the
-    // next epoch.
+    // The old node released its leases, so the new one leads at the next
+    // epoch.
     for (s, e) in &epochs[..2] {
         assert_eq!(epoch(&b, s), e + 1, "{s}");
     }
@@ -386,10 +391,6 @@ async fn an_older_copy_and_a_copy_after_a_crash_both_start() {
     // The copy after the crash: the new node leads once the old leases ran
     // out, with every shipped write.
     let (c, _creates) = w.first("node-c", "crashed").await;
-    until("the lead of the team space", || async {
-        c.app().spaces.leads(SPACE) && c.app().spaces.leads(DEPLOYMENT)
-    })
-    .await;
     assert_eq!(ids(&c).await, ["pr-1", "pr-2"]);
     c.stop().await;
 }

@@ -671,9 +671,9 @@ These commands are from Microsoft's documentation. They were not run on a real d
 
 ### What is proved
 
-[tests/restore.rs](../crates/ether/tests/restore.rs) runs in CI on Linux, Windows and macOS, with real nodes in one process and a store in a folder:
+[tests/restore.rs](../crates/ether/tests/restore.rs) runs in CI, with real nodes in one process and a store in a folder:
 
-- A deployment has an owner, a project, a personal space with a finished run, a model key and a sealed secret file. Its node stops, the folder is copied, and the old node and store are deleted. A new node, signed with the recovery key, starts from the copy. The owner's session and a new sign-in work, the data and the secrets are there, the personal space opens after its person adds the node, and a new message in the old thread runs from the saved session.
+- A deployment has an owner, a project, a personal space with a finished run, a model key and a sealed secret file. Its node stops, the folder is copied, and the old store is deleted. A new node, signed with the recovery key, starts from the copy. The owner's session and a new sign-in work, the data and the secrets are there, the personal space opens after its person adds the node, and a new message in the old thread runs from the saved session.
 - An older copy starts with the state of its time and takes writes, also after a restart. A copy taken after a crash starts when the old leases ran out.
 
 [tests/proof.rs](../crates/ether-store/tests/proof.rs) proves that the store never takes a left-over object of a newer time.
