@@ -3960,11 +3960,20 @@
       "Diff": {
         "type": "object",
         "required": [
-          "text"
+          "text",
+          "repos"
         ],
         "properties": {
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RepoDiff"
+            },
+            "description": "One for each repository with a change."
+          },
           "text": {
-            "type": "string"
+            "type": "string",
+            "description": "The changes of all repositories as one text."
           }
         }
       },
@@ -5169,9 +5178,7 @@
       "NewProject": {
         "type": "object",
         "required": [
-          "name",
-          "host",
-          "repo"
+          "name"
         ],
         "properties": {
           "agent": {
@@ -5188,7 +5195,15 @@
             ]
           },
           "host": {
-            "$ref": "#/components/schemas/GitHost"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GitHost",
+                "description": "`host`, `repo` and `default_branch`: one repository, for a client of\nan older version that sends no `repos`."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "key": {
             "type": [
@@ -5200,7 +5215,17 @@
             "type": "string"
           },
           "repo": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NewRepo"
+            },
+            "description": "The project's repositories: at least one, at most 20, each with a\nfolder name (the last part of its name) of its own."
           }
         }
       },
@@ -5238,6 +5263,30 @@
           },
           "text": {
             "type": "string"
+          }
+        }
+      },
+      "NewRepo": {
+        "type": "object",
+        "description": "A repository as a person gives it.",
+        "required": [
+          "host",
+          "name"
+        ],
+        "properties": {
+          "default_branch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`main` if it is left out."
+          },
+          "host": {
+            "$ref": "#/components/schemas/GitHost"
+          },
+          "name": {
+            "type": "string",
+            "description": "`owner/name` on GitHub, `project/repo` on Azure DevOps."
           }
         }
       },
@@ -5321,7 +5370,14 @@
               "string",
               "null"
             ],
-            "description": "For a personal thread: a repository to work on (`owner/name`)."
+            "description": "One GitHub repository (`owner/name`), for a client of an older version\nthat sends no `repos`."
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ThreadRepo"
+            },
+            "description": "For a personal thread: the repositories to work on, at most 20, each\nwith a folder name (the last part of its name) of its own."
           },
           "text": {
             "type": "string"
@@ -6006,6 +6062,13 @@
         "properties": {
           "auto_fix": {
             "type": "boolean"
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The repository of the PR (its name); none: every PR of the run."
           }
         }
       },
@@ -6050,6 +6113,9 @@
             ],
             "description": "The head commit of the PR when Ether last read it."
           },
+          "host": {
+            "$ref": "#/components/schemas/GitHost"
+          },
           "number": {
             "type": "integer",
             "format": "int64",
@@ -6064,6 +6130,10 @@
           "outside_push": {
             "type": "boolean",
             "description": "Someone else pushed to the branch (a force push or a new commit that\nEther did not make): the next run starts from the new head."
+          },
+          "repo": {
+            "type": "string",
+            "description": "The repository (`owner/name`, or `project/repo` on Azure DevOps).\nEmpty only for a PR of an older version whose URL does not say it."
           },
           "review": {
             "$ref": "#/components/schemas/ReviewState"
@@ -6092,9 +6162,7 @@
           "space",
           "name",
           "key",
-          "host",
-          "repo",
-          "default_branch",
+          "repos",
           "acts_as",
           "members",
           "next_item",
@@ -6118,9 +6186,6 @@
             "format": "int64",
             "minimum": 0
           },
-          "default_branch": {
-            "type": "string"
-          },
           "git": {
             "oneOf": [
               {
@@ -6131,9 +6196,6 @@
                 "type": "null"
               }
             ]
-          },
-          "host": {
-            "$ref": "#/components/schemas/GitHost"
           },
           "id": {
             "type": "string"
@@ -6167,9 +6229,12 @@
             ],
             "description": "The preferred machine for the project's runs (a node ID)."
           },
-          "repo": {
-            "type": "string",
-            "description": "`owner/name` on GitHub, `project/repo` on Azure DevOps."
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectRepo"
+            },
+            "description": "The project's repositories, at most [`MAX_REPOS`]. All are equal: a\nsandbox clones each of them, in its own folder."
           },
           "space": {
             "type": "string"
@@ -6240,7 +6305,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The default branch of a project with one repository."
           },
           "name": {
             "type": [
@@ -6273,6 +6339,16 @@
             ],
             "description": "Removes a member. The owner of the deployment and the person who made\nthe project remove anyone; a member removes themselves. The last\nmember stays."
           },
+          "repos": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/NewRepo"
+            },
+            "description": "The whole list of repositories. The owner or the person who made the\nproject. New runs only: a run that works keeps its list."
+          },
           "trusted_authors": {
             "type": [
               "array",
@@ -6291,6 +6367,27 @@
             "format": "int64",
             "description": "The `version` of the object when the form opened. If it changed\nsince, nothing is saved: 409 `changed` with the current object. Leave\nit out to save anyway (the last write wins).",
             "minimum": 0
+          }
+        }
+      },
+      "ProjectRepo": {
+        "type": "object",
+        "description": "A repository of a project.",
+        "required": [
+          "host",
+          "name",
+          "default_branch"
+        ],
+        "properties": {
+          "default_branch": {
+            "type": "string"
+          },
+          "host": {
+            "$ref": "#/components/schemas/GitHost"
+          },
+          "name": {
+            "type": "string",
+            "description": "`owner/name` on GitHub, `project/repo` on Azure DevOps."
           }
         }
       },
@@ -6331,6 +6428,30 @@
           }
         }
       },
+      "RepoDiff": {
+        "type": "object",
+        "description": "The change of one repository of a run against its base.",
+        "required": [
+          "host",
+          "name",
+          "folder",
+          "text"
+        ],
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "host": {
+            "$ref": "#/components/schemas/GitHost"
+          },
+          "name": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
       "ReviewState": {
         "type": "string",
         "description": "The review decision on a PR, from the latest review of each reviewer.",
@@ -6357,6 +6478,7 @@
           "holder_name",
           "lease_epoch",
           "lease_until",
+          "repos",
           "spent_cents",
           "tokens",
           "started",
@@ -6383,28 +6505,6 @@
           "backend": {
             "type": "string"
           },
-          "base": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "branch": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "changes": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Changes"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "error": {
             "type": [
               "string",
@@ -6414,14 +6514,8 @@
           "fix_runs": {
             "type": "integer",
             "format": "int32",
+            "description": "How many fix runs the PR loop made in a row, for all the PRs.",
             "minimum": 0
-          },
-          "fixed_sha": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "For the PR loop: the head commit whose failed checks were sent back,\nthe last review comment sent back, and how many fix runs there were."
           },
           "holder": {
             "type": "string",
@@ -6460,16 +6554,6 @@
               "$ref": "#/components/schemas/PlanItem"
             }
           },
-          "pr": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/PrRef"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "prefer_node": {
             "type": [
               "string",
@@ -6494,22 +6578,17 @@
               }
             ]
           },
-          "repo": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The repository (`owner/name`) and its base branch, if the run works\non code."
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunRepo"
+            },
+            "description": "The repositories that the run works on: the list of its project (or\nof its personal thread) when it started."
           },
           "retries": {
             "type": "integer",
             "format": "int32",
             "description": "Ether retries a failed run one time by itself.",
-            "minimum": 0
-          },
-          "seen_comment": {
-            "type": "integer",
-            "format": "int64",
             "minimum": 0
           },
           "seen_message": {
@@ -6572,6 +6651,75 @@
           },
           "worker": {
             "type": "string"
+          }
+        }
+      },
+      "RunRepo": {
+        "type": "object",
+        "description": "A repository of a run. A patch of one of them does not write the others:\nsee [`one_repo`].",
+        "required": [
+          "host",
+          "name",
+          "folder"
+        ],
+        "properties": {
+          "base": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The base branch; none until the run read it from the host."
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The run branch: the same name in each repository."
+          },
+          "changes": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Changes",
+                "description": "The files that the run changed; none until it changed one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fixed_sha": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For the PR loop: the head commit whose failed checks were sent back,\nand the last review comment sent back."
+          },
+          "folder": {
+            "type": "string",
+            "description": "Its folder in the workspace."
+          },
+          "host": {
+            "$ref": "#/components/schemas/GitHost"
+          },
+          "name": {
+            "type": "string",
+            "description": "`owner/name` on GitHub, `project/repo` on Azure DevOps."
+          },
+          "pr": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PrRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seen_comment": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -6942,10 +7090,12 @@
         "required": [
           "id",
           "space",
+          "repos",
           "title",
           "created_by",
           "worker",
           "state",
+          "prs",
           "created",
           "updated"
         ],
@@ -6977,32 +7127,29 @@
           "id": {
             "type": "string"
           },
-          "pr": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/PrRef"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "project": {
             "type": [
               "string",
               "null"
             ]
           },
+          "prs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrRef"
+            },
+            "description": "The newest PR of each repository that the thread changed."
+          },
           "quick": {
             "type": "boolean",
             "description": "A quick chat: a short chat with the Assistant from any page. It is\nnot in the thread lists, and it closes at `expires` unless the person\nkeeps it as a thread."
           },
-          "repo": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "For a personal thread: a repository to work on (`owner/name`)."
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ThreadRepo"
+            },
+            "description": "For a personal thread: the repositories to work on."
           },
           "run": {
             "type": [
@@ -7044,6 +7191,23 @@
           "worker": {
             "type": "string",
             "description": "The name of who works in it: an agent, or \"Assistant\"."
+          }
+        }
+      },
+      "ThreadRepo": {
+        "type": "object",
+        "description": "A repository of a personal thread.",
+        "required": [
+          "host",
+          "name"
+        ],
+        "properties": {
+          "host": {
+            "$ref": "#/components/schemas/GitHost"
+          },
+          "name": {
+            "type": "string",
+            "description": "`owner/name` on GitHub, `project/repo` on Azure DevOps."
           }
         }
       },
@@ -7459,6 +7623,7 @@
           "title",
           "body",
           "state",
+          "prs",
           "created",
           "updated"
         ],
@@ -7478,18 +7643,15 @@
             "type": "string",
             "description": "For example `BIL-212`."
           },
-          "pr": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/PrRef"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "project": {
             "type": "string"
+          },
+          "prs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrRef"
+            },
+            "description": "The newest PR of each repository that its threads changed."
           },
           "state": {
             "$ref": "#/components/schemas/ItemState"

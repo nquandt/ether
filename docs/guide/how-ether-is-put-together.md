@@ -47,7 +47,7 @@ One node at a time is in charge of each space. Any node can take your request an
 ## How an agent works
 
 1. You write a task in a thread, or start a work item.
-2. A node with a free place starts a **sandbox**: a small, separate machine for this one task. The agent works there on a copy of the repository.
+2. A node with a free place starts a **sandbox**: a small, separate machine for this one task. The agent works there on a copy of each repository of the project, each in its own folder. If one of them cannot be copied, the thread says so and the task goes on with the others.
    - If the repository names its tools in a file, Ether installs them first. It reads `mise.toml`, `.tool-versions`, `rust-toolchain.toml`, `global.json`, `.nvmrc`, `.node-version`, `.go-version` and `go.mod` in the top folder. Give a full version, such as `1.24.5`. The thread shows what was installed and how long it took.
    - If an install fails, the task goes on, and the thread shows the error. "Blocked" and a host name means that your administrator must allow that host.
    - In a company deployment the sandbox can read only the package sites that the administrator allowed.
@@ -55,7 +55,7 @@ One node at a time is in charge of each space. Any node can take your request an
    - A new secret file never goes into the changes that you see or into the pull request. The thread shows the names of the files that were kept out.
 3. The agent asks the node when it needs a model. The node adds the key, so no key is in the sandbox.
 4. If the agent needs you, the question goes to your **Inbox**.
-5. When the agent is done, Ether pushes a branch and opens a pull request. Ether never merges: people review and merge on GitHub or Azure DevOps.
+5. When the agent is done, Ether pushes a branch and opens a pull request. If the agent changed several repositories, each gets its own pull request, with a comment that names the others. Ether never merges: people review and merge on GitHub or Azure DevOps.
 6. If a check fails or a reviewer comments, the agent fixes the same pull request.
 7. The sandbox stays for your next message: 15 minutes ready to go on at once, then up to 48 hours asleep. In that time the tools that the agent installed and its build output are still there. After that, or when the sandbox is of no use any more, Ether starts a new one with your conversation, the changes and the other saved files; the agent knows that it must install its tools again.
 

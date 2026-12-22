@@ -8,7 +8,7 @@ At each step the runner builds a **manifest**: a small JSON document that names 
 
 | Field | Holds |
 | --- | --- |
-| `repos` | one entry for each repository: `host`, `name` (owner and name) and `folder` below the work folder, and what is saved of it (the next five rows). Today at most one entry, with the folder `""`: the work folder itself |
+| `repos` | one entry for each repository: `host`, `name` (owner and name) and `folder` below the work folder, and what is saved of it (the next five rows). A project with one repository has a list of one. In a manifest of an older version the folder is `""`: it goes back into the repository's folder |
 | `repos[].start`, `base` | the commits that the change is against |
 | `repos[].files` | the repository's ignored and secret files: path from its folder, mode, size and pieces; or the target of a symlink |
 | `repos[].patch` | the change against the start commit, as bytes (the same as the checkpoint's `diff_start`) |
@@ -19,7 +19,7 @@ At each step the runner builds a **manifest**: a small JSON document that names 
 
 Content is cut in **pieces** of 1 MiB. The runner sends a piece in `file_put`; the node writes it and answers `file_ref` with a new, random **ref**. The manifest names pieces by ref and SHA-256; a sealed piece has no hash there, because the hash of a short secret can be guessed. The manifest is itself stored as pieces, and the checkpoint carries only their refs (`files.manifest`).
 
-**Several repositories.** The format is ready for a project with a list of repositories, side by side in the work folder: `repos` gets more entries, each with its own folder, start, change, commits and files. At a restore the runner takes the entry that has the host, name and folder of a repository of the sandbox, and tells the agent about an entry with none. The limits and the lists `skipped` and `caches` stay for the whole work folder, with paths from there. A clone in `clones` that is a repository of the project moves to `repos`. The node reads only the refs, of every entry, so it needs no change.
+**Several repositories.** A project has a list of repositories, side by side in the work folder: `repos` has one entry for each, with its own folder, start, change, commits and files ([several-repositories.md](several-repositories.md)). At a restore the runner takes the entry that has the host, name and folder of a repository of the sandbox, and tells the agent about an entry with none. The limits and the lists `skipped` and `caches` stay for the whole work folder, with paths from there. A clone in `clones` that is a repository of the project moves to `repos`. The node reads only the refs, of every entry, so it needs no change.
 
 **Atomic.** The runner sends the checkpoint only after the node confirmed every piece it names. The node writes `files` into the run's `runstate` in the same `RunCommit` as the session, so session and files count together or not at all. If the manifest cannot be stored, the runner sends no checkpoint for that step: the older one, with its older session, stays the newest. A single piece that the store refuses makes that file "not saved" for this step, and the next step tries again.
 
@@ -39,7 +39,7 @@ The newest state stays until the thread is deleted. The next run of the thread s
 
 - **Ignored files**: what `git ls-files --others --ignored` lists. In a work folder with no repository: every file.
 - **Left out**: folders named `node_modules`, `.venv`, `target`, `dist`, `build`, `.next`, `.cache` and so on ([scan.ts](../../runner/src/scan.ts), `CACHES` and `BUILD`). `BUILD` names count only where Git ignores them. Another repository inside the work folder is in `clones`, with at most 20 entries: Git is asked for its URL and commit only when its `HEAD`, reflog or config changed.
-- **Keep folder**: `.ether/keep/` in the work folder, hidden through `.git/info/exclude`. The instructions tell the agent about it. Neither the size per file nor the cache names count there; the total does.
+- **Keep folder**: `.ether/keep/` in the work folder, outside of every repository. The instructions tell the agent about it. Neither the size per file nor the cache names count there; the total does.
 - **Limits**: 20 MiB per file, 500 MiB and 20,000 files in total, 1 MiB per secret file, 100 MiB for the pack. Constants in [step_files.rs](../../crates/ether/src/step_files.rs), sent in the stage.
 - **Never**: the runner's state folder, `.git`, sockets and devices, symlinks that lead out of the work folder. Ether's tokens are in none of the saved places: the runner token leaves the environment at the start, and Git and models go through the node.
 

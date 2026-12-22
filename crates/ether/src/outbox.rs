@@ -26,8 +26,8 @@ use crate::model::{Cmd, NewEffect, Query};
 use crate::runner::Host;
 use crate::spaces::SpaceError;
 use crate::types::{
-    ActsAs, Checks, EventKind, GitHost, InboxItem, InboxKind, ItemState, PrRef, Run, SourceRef,
-    StepKind, Thread, one_pr, one_repo,
+    ActsAs, Checks, EventKind, GitHost, InboxItem, InboxKind, ItemState, PrRef, RunRepo, SourceRef,
+    StepKind, one_pr, one_repo, upgrade,
 };
 
 /// The kind of an effect that opens a PR.
@@ -513,13 +513,12 @@ async fn opened<I: SpaceIo>(
         // The run is gone: only the row is recorded.
         return Ok((cmds, effects, None));
     }
-    let run: Run = serde_json::from_value(run).map_err(|x| x.to_string())?;
-    let old: Option<&PrRef> = run
-        .repos
+    let repos: Vec<RunRepo> = stored("run", run, "repos")?;
+    let old: Option<&PrRef> = repos
         .iter()
         .find(|r| r.is(p.host, &p.repo))
         .and_then(|r| r.pr.as_ref());
-    let several = run.repos.len() > 1;
+    let several = repos.len() > 1;
     let pr = PrRef {
         host: p.host,
         repo: p.repo.clone(),
@@ -568,8 +567,8 @@ async fn opened<I: SpaceIo>(
             id: p.thread.clone(),
             patch: one_pr(&pr),
         });
-        let thread: Thread = serde_json::from_value(thread).map_err(|x| x.to_string())?;
-        effects.extend(links(io, p, &thread, &pr, now).await?);
+        let prs: Vec<PrRef> = stored("thread", thread, "prs")?;
+        effects.extend(links(io, p, &prs, &pr, now).await?);
         let item = InboxItem {
             id: key_id("ib", &[io.space(), "review", &url]),
             space: io.space().into(),
@@ -618,18 +617,27 @@ async fn opened<I: SpaceIo>(
     Ok((cmds, effects, after))
 }
 
+/// The list `field` of a stored object, which can be of an older version.
+fn stored<T: serde::de::DeserializeOwned>(
+    kind: &str,
+    mut object: Value,
+    field: &str,
+) -> Result<Vec<T>, String> {
+    upgrade(kind, &mut object);
+    serde_json::from_value(object[field].take()).map_err(|x| x.to_string())
+}
+
 /// The comments that name the other open PRs of the thread on each of them,
 /// so that a reviewer sees that they belong together. They come with the last
 /// PR that the run opens: one comment on each, not one for each pair.
 async fn links<I: SpaceIo>(
     io: &I,
     p: &OpenPr,
-    thread: &Thread,
+    thread_prs: &[PrRef],
     pr: &PrRef,
     now: u64,
 ) -> Result<Vec<NewEffect>, String> {
-    let mut prs: Vec<&PrRef> = thread
-        .prs
+    let mut prs: Vec<&PrRef> = thread_prs
         .iter()
         .filter(|x| x.state == "open" && !x.repo.is_empty() && !x.is_of(pr.host, &pr.repo))
         .collect();

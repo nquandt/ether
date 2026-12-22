@@ -22,7 +22,7 @@ function fakeClient(answer: (s: Sent) => { status: number; body: unknown }) {
 }
 
 const made = { id: 'prj-9', name: 'Docs', key: 'DOC' };
-const body = { name: 'Docs', key: null, host: 'github' as const, repo: 'acme/docs', default_branch: 'main', agent: null };
+const body = { name: 'Docs', key: null, repos: [{ host: 'github' as const, name: 'acme/docs', default_branch: 'main' }], agent: null };
 
 describe('addProject', () => {
   it('posts the project to /projects', async () => {

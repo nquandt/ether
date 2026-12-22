@@ -334,7 +334,7 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
                     since = app.spaces.get::<Watermark>(&team, id).await?;
                 }
             }
-            let since = since.map(|w| w.at).unwrap_or(first);
+            let (since, from) = since.map(|w| (w.at, w.from)).unwrap_or((first, 0));
             let read = async {
                 let host = source.host(app, p, r).await?;
                 let since = since.saturating_sub(OVERLAP_MS);
@@ -382,7 +382,7 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
             }
             for ev in &events {
                 // An event of another repository in the list, which reads it too.
-                if repo_of(p, &ev.id).is_some_and(|x| x != r) {
+                if repo_of(p, &ev.id).is_some_and(|x| x != r) || ev.created < from {
                     continue;
                 }
                 let mut new: Vec<(&Trigger, Fate)> = Vec::new();
@@ -440,7 +440,14 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
                 }
             }
             app.spaces
-                .put(&team, &Watermark { id: wm_id, at: now })
+                .put(
+                    &team,
+                    &Watermark {
+                        id: wm_id,
+                        at: now,
+                        from,
+                    },
+                )
                 .await?;
         }
         outside::prune(app, p, &mut held, now).await?;

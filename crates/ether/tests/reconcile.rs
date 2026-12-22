@@ -50,11 +50,14 @@ fn fake_github(s: GhS) -> Router {
     async fn repo() -> Json<Value> {
         Json(json!({"default_branch": "main"}))
     }
-    async fn pull(State(s): State<GhS>) -> Json<Value> {
+    async fn pull(
+        State(s): State<GhS>,
+        UrlPath((o, r, _)): UrlPath<(String, String, u64)>,
+    ) -> Json<Value> {
         let g = s.lock().unwrap();
         Json(json!({
             "number": 1,
-            "html_url": "https://github.example/team/app/pull/1",
+            "html_url": format!("https://github.example/{o}/{r}/pull/1"),
             "title": "Notes",
             "state": g.state,
             "merged_at": g.merged.then_some("2027-01-01T00:00:00Z"),
@@ -579,5 +582,115 @@ async fn a_comment_whose_author_could_not_be_checked_is_read_later() {
     assert!(notes[0].ends_with("\n- cleo: Fix the typo\n- ben: And the title"));
     let review = w.thread().await.prs.remove(0).review;
     assert_eq!(serde_json::to_value(review).unwrap(), "changes_requested");
+    w.node.stop().await;
+}
+
+// ---- Lists of repositories ----
+
+impl World {
+    /// Puts an object as an older version stored it.
+    async fn put_raw(&self, space: &str, kind: &str, parent: Option<&str>, data: Value) {
+        let cmd = ether::model::Cmd::Put {
+            kind: kind.into(),
+            id: data["id"].as_str().unwrap().into(),
+            parent: parent.map(String::from),
+            sort: 1,
+            data,
+        };
+        self.node.app().spaces.write(space, cmd).await.unwrap();
+    }
+}
+
+/// `v` with the fields of its one repository, as before the lists.
+fn as_before(v: impl serde::Serialize, fields: Value) -> Value {
+    let mut v = serde_json::to_value(v).unwrap();
+    let o = v.as_object_mut().unwrap();
+    o.remove("repos");
+    o.remove("prs");
+    o.extend(fields.as_object().unwrap().clone());
+    v
+}
+
+#[tokio::test]
+async fn objects_of_an_older_version_go_on_with_their_branch_and_pr() {
+    let mut w = World::start().await;
+    let (t, r) = (w.thread().await, w.run().await);
+    let project = r.project.clone().unwrap();
+    let app = w.node.app().clone();
+    let p: ether::types::Project = app.spaces.get(&w.space, &project).await.unwrap().unwrap();
+    let pr = json!({"number": 1, "url": "https://github.example/team/app/pull/1",
+        "title": "Notes", "branch": BRANCH, "state": "open", "checks": "none",
+        "failed_checks": [], "review_comments": 0, "auto_fix": true, "head": "sha-1"});
+    let one = json!({"host": "github", "repo": "team/app", "default_branch": "main"});
+    w.put_raw(&w.space, "project", None, as_before(&p, one))
+        .await;
+    let one = json!({"repo": null, "pr": pr});
+    w.put_raw(&w.space, "thread", t.project.as_deref(), as_before(&t, one))
+        .await;
+    let one = json!({"repo": "team/app", "base": "main", "branch": BRANCH, "pr": pr,
+        "changes": null, "fixed_sha": null, "seen_comment": 7});
+    w.put_raw(&w.space, "run", Some(&t.id), as_before(&r, one))
+        .await;
+
+    // The PR loop reads its PR and writes it back.
+    w.set(|g| g.head = "sha-2".into());
+    let pr = w.check().await;
+    assert_eq!(pr.head.as_deref(), Some("sha-2"));
+    assert_eq!(pr.repo, "team/app");
+    let next = w.follow_up().await;
+    assert_ne!(next.id, r.id);
+    let [repo] = next.repos.as_slice() else {
+        panic!("one repository: {:?}", next.repos)
+    };
+    assert_eq!(
+        (repo.name.as_str(), repo.folder.as_str()),
+        ("team/app", "app")
+    );
+    assert_eq!(repo.branch.as_deref(), Some(BRANCH));
+    assert_eq!(repo.pr.as_ref().unwrap().number, 1);
+    assert_eq!(repo.seen_comment, 7);
+    w.node.stop().await;
+}
+
+#[tokio::test]
+async fn comments_on_two_prs_start_one_fix_run() {
+    let mut w = World::start().await;
+    let project = w.run().await.project.unwrap();
+    let two =
+        json!([{"host": "github", "name": "team/app"}, {"host": "github", "name": "team/site"}]);
+    w.c.ok(
+        "PATCH",
+        &format!("/projects/{project}"),
+        json!({"repos": two}),
+    )
+    .await;
+    // The run of the new list: `site` is new and takes the branch name.
+    let run = w.follow_up().await;
+    assert_eq!(run.repos.len(), 2);
+    assert_eq!(run.repos[1].branch.as_deref(), Some(BRANCH));
+    assert!(run.repos[1].pr.is_none());
+    let mut pr = serde_json::to_value(run.repos[0].pr.as_ref().unwrap()).unwrap();
+    pr["repo"] = json!("team/site");
+    pr["url"] = json!("https://github.example/team/site/pull/1");
+    let mut p = one_repo(GitHost::Github, "team/site", json!({"pr": pr}));
+    p["state"] = json!("done");
+    w.patch("run", &run.id, p).await;
+
+    w.set(|g| {
+        g.access.insert("ben", "write");
+        g.comments = vec![says(101, "ben", "Name the author")];
+    });
+    w.look().await;
+    let next = w.run().await;
+    assert_ne!(next.id, run.id);
+    assert_eq!(next.fix_runs, 1, "one fix run for both");
+    let seen: Vec<u64> = next.repos.iter().map(|r| r.seen_comment).collect();
+    assert_eq!(seen, [101, 101]);
+    let notes = w.notes().await;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("the PR in team/app") && notes[0].contains("the PR in team/site"));
+    // Both PRs are on the thread.
+    let of: Vec<String> = w.thread().await.prs.into_iter().map(|p| p.repo).collect();
+    assert_eq!(of, ["team/app", "team/site"]);
     w.node.stop().await;
 }

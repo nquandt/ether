@@ -470,6 +470,7 @@ pub const MAX_REPOS: usize = 20;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ProjectRepo {
     #[serde(default = "github")]
+    #[schema(required = true)]
     pub host: GitHost,
     /// `owner/name` on GitHub, `project/repo` on Azure DevOps.
     pub name: String,
@@ -480,6 +481,7 @@ pub struct ProjectRepo {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ThreadRepo {
     #[serde(default = "github")]
+    #[schema(required = true)]
     pub host: GitHost,
     /// `owner/name` on GitHub, `project/repo` on Azure DevOps.
     pub name: String,
@@ -1004,6 +1006,7 @@ upgraded!(Run);
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct RunRepo {
     #[serde(default = "github")]
+    #[schema(required = true)]
     pub host: GitHost,
     /// `owner/name` on GitHub, `project/repo` on Azure DevOps.
     pub name: String,
@@ -1498,6 +1501,10 @@ obj!(OutsideItem, "outside", parent: project, sort: created);
 pub struct Watermark {
     pub id: String,
     pub at: u64,
+    /// When the repository came into the list of the project; its events
+    /// from before start nothing.
+    #[serde(default)]
+    pub from: u64,
 }
 obj!(Watermark, "watermark", sort: at);
 

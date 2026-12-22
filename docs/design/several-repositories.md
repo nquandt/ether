@@ -1,6 +1,6 @@
 # Several repositories in a project
 
-Status: design (2026-12-21), for [#164](https://github.com/nquandt/ether/issues/164). Nothing of it is built yet.
+Status (2026-12-21), for [#164](https://github.com/nquandt/ether/issues/164): step 1 of the [order](#order) is built and tested with a fake GitHub. Steps 2 and 3 are not built. Nothing of it is proven live yet.
 
 ## What the owner decided
 
@@ -20,7 +20,7 @@ Status: design (2026-12-21), for [#164](https://github.com/nquandt/ether/issues/
 
 ## Data
 
-| Object | Today | New |
+| Object | Before | Now |
 |---|---|---|
 | `Project` | `host`, `repo`, `default_branch` | `repos: [{host, name, default_branch}]` |
 | `Thread` | `repo`, `pr` | `repos` (a personal thread), `prs` |
@@ -29,7 +29,7 @@ Status: design (2026-12-21), for [#164](https://github.com/nquandt/ether/issues/
 | `diff` | one text | one entry for each changed repository |
 | `PrRef` | number, URL, state | also `host` and `repo` |
 
-Stored objects of an older version load: the old fields become a list of one. A node of an older version cannot read the new objects. So all gateways of a deployment go to the new version together, as in the update steps of [deploy-azure.md](../deploy-azure.md).
+Stored objects of an older version load: the old fields become a list of one. The API answers with the new fields only; it still takes the old ones (`host`, `repo`, `default_branch`) when a project or a thread is made. A node of an older version cannot read the new objects. So all gateways of a deployment go to the new version together, as in the update steps of [deploy-azure.md](../deploy-azure.md).
 
 A run copies the list from its project when it starts. A change of the list changes the fingerprint of a kept sandbox, so the next message gets a new sandbox, and the checkpoint brings the work back. A repository that left the list is not cloned; its saved work stays in the checkpoint, and the agent is told.
 
@@ -37,13 +37,14 @@ A run copies the list from its project when it starts. A change of the list chan
 
 - The stage has a list `repos`, one Git block for each repository with its folder and its saved change. The runner clones them at the same time, four at once, with the partial clone of today.
 - **A clone that fails does not stop the others.** The thread shows which one failed and why, and the agent is told. If every clone fails, the run fails.
+- A repository whose saved change cannot be put back, or whose connection gives no token, is such a failure too. Its last saved work stays.
 - An empty repository is such a failure, with a clear text ([#177](https://github.com/nquandt/ether/issues/177)).
 
 ## Access
 
 - The Git route and the egress gateway take the run's list. A fetch or a push to a repository of the list uses the credential for that repository. The push policy is the same for each: only the run branch.
 - The run branch has the same name in each repository.
-- A GitHub App token is made for the repositories of the run that belong to the same installation, never for more.
+- A GitHub App token is made for each repository of the run, and is good for that one only.
 - Public repositories outside the list can be read as today.
 
 ## Changes and PRs
@@ -51,12 +52,16 @@ A run copies the list from its project when it starts. A change of the list chan
 - A checkpoint saves the change, the commits, the staged state and the other files of each repository. The step file manifest has this list already ([step-files.md](step-files.md)).
 - At the end of a message each repository with a change is committed, pushed and gets a PR. A repository with no change gets nothing.
 - **One push that fails does not take the others back.** The thread shows a step for each repository. A replay looks for the pushed commit and the open PR first, so it makes nothing twice.
-- Each PR names the other PRs of the thread, so a reviewer sees that they belong together.
-- The PR loop watches each PR: its checks, its reviews and its merge. A fix run gets the name of the repository in its first message. A work item is done when all its PRs are merged or closed, and at least one is merged.
+- Each PR gets one comment that names the other PRs of the thread, so a reviewer sees that they belong together. It is a comment and not a part of the text, because the first PR opens before the others have a number.
+- The PR loop watches each PR: its checks, its reviews and its merge. One fix run gets what is new on all PRs of the thread, with the name of the repository at each. A work item is done when all its PRs are merged or closed, and at least one is merged.
 
 ## Triggers
 
-An event comes with its repository. A project gets the events of each repository in its list. Issue numbers are unique in a repository only, so an event ID and a source always have the repository's name.
+An event comes with its repository. A project gets the events of each repository in its list. Issue numbers are unique in a repository only, so an event ID and a source always have the repository's name. A repository that is added to the list starts nothing for events from before that time. An Azure DevOps work item belongs to a project and not to a repository: it goes to the first repository of the list in that Azure DevOps project, once.
+
+## Run paths
+
+The path without the runner (Docker or microsandbox over stdio) stays for one repository only, because it goes away. A run with more takes the path through the runner by itself. On a node that has no runner it fails and says so.
 
 ## Several connections
 
@@ -67,7 +72,7 @@ An event comes with its repository. A project gets the events of each repository
 
 ## Order
 
-1. The list, access, clones, checkpoints, changes and PRs together. A state where Ether clones a repository but loses its changes must not be in main.
+1. (Built.) The list, access, clones, checkpoints, changes and PRs together. A state where Ether clones a repository but loses its changes must not be in main.
 2. Several connections.
 3. Later: clone when needed, or a file system that downloads a file when a program opens it. Measure the start first.
 

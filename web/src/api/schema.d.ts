@@ -1648,6 +1648,9 @@ export interface components {
             verification_uri: string;
         };
         Diff: {
+            /** @description One for each repository with a change. */
+            repos: components["schemas"]["RepoDiff"][];
+            /** @description The changes of all repositories as one text. */
             text: string;
         };
         /** @description The Entra sign-in of the store, for the view. */
@@ -2113,10 +2116,15 @@ export interface components {
             /** @description An agent ID; none means the project acts as its owner. */
             agent?: string | null;
             default_branch?: string | null;
-            host: components["schemas"]["GitHost"];
+            host?: components["schemas"]["GitHost"] | null;
             key?: string | null;
             name: string;
-            repo: string;
+            repo?: string | null;
+            /**
+             * @description The project's repositories: at least one, at most 20, each with a
+             *     folder name (the last part of its name) of its own.
+             */
+            repos?: components["schemas"]["NewRepo"][];
         };
         NewQuickChat: {
             /** @description A model backend; else the person's first one. */
@@ -2129,6 +2137,14 @@ export interface components {
             from?: string | null;
             model?: string | null;
             text: string;
+        };
+        /** @description A repository as a person gives it. */
+        NewRepo: {
+            /** @description `main` if it is left out. */
+            default_branch?: string | null;
+            host: components["schemas"]["GitHost"];
+            /** @description `owner/name` on GitHub, `project/repo` on Azure DevOps. */
+            name: string;
         };
         NewSchedule: {
             /**
@@ -2153,8 +2169,16 @@ export interface components {
             model?: string | null;
             /** @description A project ID; none means the person's own space. */
             project?: string | null;
-            /** @description For a personal thread: a repository to work on (`owner/name`). */
+            /**
+             * @description One GitHub repository (`owner/name`), for a client of an older version
+             *     that sends no `repos`.
+             */
             repo?: string | null;
+            /**
+             * @description For a personal thread: the repositories to work on, at most 20, each
+             *     with a folder name (the last part of its name) of its own.
+             */
+            repos?: components["schemas"]["ThreadRepo"][];
             text: string;
         };
         NewTrigger: {
@@ -2419,6 +2443,8 @@ export interface components {
         };
         PrPatch: {
             auto_fix: boolean;
+            /** @description The repository of the PR (its name); none: every PR of the run. */
+            repo?: string | null;
         };
         PrRef: {
             /** @description Ether fixes failed checks and review comments by itself. */
@@ -2430,6 +2456,7 @@ export interface components {
             failed_checks: string[];
             /** @description The head commit of the PR when Ether last read it. */
             head?: string | null;
+            host?: components["schemas"]["GitHost"];
             /** Format: int64 */
             number: number;
             /**
@@ -2443,6 +2470,11 @@ export interface components {
              *     Ether did not make): the next run starts from the new head.
              */
             outside_push?: boolean;
+            /**
+             * @description The repository (`owner/name`, or `project/repo` on Azure DevOps).
+             *     Empty only for a PR of an older version whose URL does not say it.
+             */
+            repo?: string;
             review?: components["schemas"]["ReviewState"];
             /** Format: int64 */
             review_comments: number;
@@ -2461,9 +2493,7 @@ export interface components {
             archived?: number | null;
             /** Format: int64 */
             created: number;
-            default_branch: string;
             git?: components["schemas"]["ProjectGit"] | null;
-            host: components["schemas"]["GitHost"];
             id: string;
             /** @description For example `BIL`; work item keys start with it. */
             key: string;
@@ -2475,8 +2505,11 @@ export interface components {
             next_item: number;
             /** @description The preferred machine for the project's runs (a node ID). */
             prefer_node?: string | null;
-            /** @description `owner/name` on GitHub, `project/repo` on Azure DevOps. */
-            repo: string;
+            /**
+             * @description The project's repositories, at most [`MAX_REPOS`]. All are equal: a
+             *     sandbox clones each of them, in its own folder.
+             */
+            repos: components["schemas"]["ProjectRepo"][];
             space: string;
             /**
              * @description Accounts on the Git host that may start and steer agents, besides the
@@ -2510,6 +2543,7 @@ export interface components {
             /** @description Adds a person (by ID) as a member. Any member, or the owner, adds. */
             add_member?: string | null;
             agent?: string | null;
+            /** @description The default branch of a project with one repository. */
             default_branch?: string | null;
             name?: string | null;
             needs?: components["schemas"]["Needs"] | null;
@@ -2525,6 +2559,11 @@ export interface components {
              */
             remove_member?: string | null;
             /**
+             * @description The whole list of repositories. The owner or the person who made the
+             *     project. New runs only: a run that works keeps its list.
+             */
+            repos?: components["schemas"]["NewRepo"][] | null;
+            /**
              * @description More accounts on the Git host whose issues, PRs, comments and reviews
              *     may start and steer agents: GitHub logins, or Azure DevOps sign-in
              *     names. The whole list. The owner or the person who made the project.
@@ -2538,6 +2577,13 @@ export interface components {
              */
             version?: number | null;
         };
+        /** @description A repository of a project. */
+        ProjectRepo: {
+            default_branch: string;
+            host: components["schemas"]["GitHost"];
+            /** @description `owner/name` on GitHub, `project/repo` on Azure DevOps. */
+            name: string;
+        };
         Question: {
             options: string[];
             text: string;
@@ -2546,6 +2592,13 @@ export interface components {
             default_branch: string;
             full_name: string;
             private: boolean;
+        };
+        /** @description The change of one repository of a run against its base. */
+        RepoDiff: {
+            folder: string;
+            host: components["schemas"]["GitHost"];
+            name: string;
+            text: string;
         };
         /**
          * @description The review decision on a PR, from the latest review of each reviewer.
@@ -2559,17 +2612,12 @@ export interface components {
             /** @description The answer to `question`, for the node that runs it. */
             answer?: string | null;
             backend: string;
-            base?: string | null;
-            branch?: string | null;
-            changes?: components["schemas"]["Changes"] | null;
             error?: string | null;
-            /** Format: int32 */
-            fix_runs?: number;
             /**
-             * @description For the PR loop: the head commit whose failed checks were sent back,
-             *     the last review comment sent back, and how many fix runs there were.
+             * Format: int32
+             * @description How many fix runs the PR loop made in a row, for all the PRs.
              */
-            fixed_sha?: string | null;
+            fix_runs?: number;
             /** @description The node that runs it now, and the session lease. */
             holder: string;
             holder_name: string;
@@ -2588,7 +2636,6 @@ export interface components {
              */
             parked?: boolean;
             plan: components["schemas"]["PlanItem"][];
-            pr?: components["schemas"]["PrRef"] | null;
             /**
              * @description The preferred machine (a node ID, from its project): other nodes
              *     wait 5 s before they take the run while it has a free slot.
@@ -2597,17 +2644,15 @@ export interface components {
             project?: string | null;
             question?: components["schemas"]["Question"] | null;
             /**
-             * @description The repository (`owner/name`) and its base branch, if the run works
-             *     on code.
+             * @description The repositories that the run works on: the list of its project (or
+             *     of its personal thread) when it started.
              */
-            repo?: string | null;
+            repos: components["schemas"]["RunRepo"][];
             /**
              * Format: int32
              * @description Ether retries a failed run one time by itself.
              */
             retries?: number;
-            /** Format: int64 */
-            seen_comment?: number;
             /**
              * Format: int64
              * @description The time of the last thread message that the run took in.
@@ -2639,6 +2684,30 @@ export interface components {
              */
             waiting?: string | null;
             worker: string;
+        };
+        /**
+         * @description A repository of a run. A patch of one of them does not write the others:
+         *     see [`one_repo`].
+         */
+        RunRepo: {
+            /** @description The base branch; none until the run read it from the host. */
+            base?: string | null;
+            /** @description The run branch: the same name in each repository. */
+            branch?: string | null;
+            changes?: components["schemas"]["Changes"] | null;
+            /**
+             * @description For the PR loop: the head commit whose failed checks were sent back,
+             *     and the last review comment sent back.
+             */
+            fixed_sha?: string | null;
+            /** @description Its folder in the workspace. */
+            folder: string;
+            host: components["schemas"]["GitHost"];
+            /** @description `owner/name` on GitHub, `project/repo` on Azure DevOps. */
+            name: string;
+            pr?: components["schemas"]["PrRef"] | null;
+            /** Format: int64 */
+            seen_comment?: number;
         };
         /** @enum {string} */
         RunState: "queued" | "running" | "needs_input" | "paused" | "done" | "failed" | "stopped";
@@ -2788,16 +2857,17 @@ export interface components {
              */
             expires?: number | null;
             id: string;
-            pr?: components["schemas"]["PrRef"] | null;
             project?: string | null;
+            /** @description The newest PR of each repository that the thread changed. */
+            prs: components["schemas"]["PrRef"][];
             /**
              * @description A quick chat: a short chat with the Assistant from any page. It is
              *     not in the thread lists, and it closes at `expires` unless the person
              *     keeps it as a thread.
              */
             quick?: boolean;
-            /** @description For a personal thread: a repository to work on (`owner/name`). */
-            repo?: string | null;
+            /** @description For a personal thread: the repositories to work on. */
+            repos: components["schemas"]["ThreadRepo"][];
             run?: string | null;
             source?: components["schemas"]["SourceRef"] | null;
             space: string;
@@ -2808,6 +2878,12 @@ export interface components {
             work_item?: string | null;
             /** @description The name of who works in it: an agent, or "Assistant". */
             worker: string;
+        };
+        /** @description A repository of a personal thread. */
+        ThreadRepo: {
+            host: components["schemas"]["GitHost"];
+            /** @description `owner/name` on GitHub, `project/repo` on Azure DevOps. */
+            name: string;
         };
         /** @enum {string} */
         ThreadState: "idle" | "running" | "needs_you" | "failed" | "done";
@@ -2925,8 +3001,9 @@ export interface components {
             id: string;
             /** @description For example `BIL-212`. */
             key: string;
-            pr?: components["schemas"]["PrRef"] | null;
             project: string;
+            /** @description The newest PR of each repository that its threads changed. */
+            prs: components["schemas"]["PrRef"][];
             state: components["schemas"]["ItemState"];
             thread?: string | null;
             title: string;

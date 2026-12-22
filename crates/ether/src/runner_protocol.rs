@@ -951,7 +951,7 @@ mod tests {
         assert_eq!(types_of(&root, "up"), UP_TYPES);
         assert_eq!(types_of(&root, "down"), DOWN_TYPES);
         // Every type has a sample below.
-        let up: Vec<String> = ups()
+        let mut up: Vec<String> = ups()
             .iter()
             .map(|u| {
                 serde_json::to_value(u).unwrap()["type"]
@@ -960,6 +960,7 @@ mod tests {
                     .to_string()
             })
             .collect();
+        up.dedup();
         assert_eq!(up, UP_TYPES);
         let mut down: Vec<String> = downs()
             .iter()

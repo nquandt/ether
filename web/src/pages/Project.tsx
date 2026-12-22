@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import type { EventKind, ItemState, LateEvent, MissedRun, OutsideItem, Project, Thread, WorkItem } from '../api/client';
 import { api, call } from '../api/client';
@@ -17,6 +17,7 @@ import { ago, initials, plural, useIsPhone } from '../lib/format';
 import { canArchive } from '../lib/search';
 import { authorNames } from '../lib/project';
 import { text } from '../lib/changed';
+import { allRepos, listProblem, listText, reposText, type FormRepo } from '../lib/repos';
 import { foldedOnPhone, phoneWorkLine, threadStateText, workGroups, workLine } from '../lib/work';
 import { everyText, lateText, missedText, nextText } from '../lib/schedule';
 import { useCtx } from '../shell/me';
@@ -27,6 +28,7 @@ import { StartComposer } from '../ui/Composer';
 import { ProjectForm } from '../ui/forms';
 import { AskIc, Close, External, FilterIc, Plus } from '../ui/icons';
 import { Picker } from '../ui/Picker';
+import { RepoList } from '../ui/RepoList';
 import { ThreadRow } from '../ui/rows';
 import { AgentRow } from './Agents';
 
@@ -156,7 +158,7 @@ export function ProjectPage() {
   return (
     <div className="f-col">
       <div className="f-head">
-        <span className="f-proj p-chip" title={`${p.name} · ${p.repo}`}>
+        <span className="f-proj p-chip" title={`${p.name} · ${allRepos(p.repos)}`}>
           <span className="l">{p.name.slice(0, 1).toUpperCase()}</span>
           <b role="heading" aria-level={1}>
             {p.name}
@@ -238,12 +240,14 @@ function ProjectOverview({ p }: { p: Project }) {
           </div>
         )}
         <div className="f-kv">
-          <span>Repo</span>
+          <span>{(p.repos ?? []).length > 1 ? 'Repos' : 'Repo'}</span>
           <span className="mono">
-            {p.host === 'github' ? 'GitHub' : 'Azure DevOps'} · {p.repo}
+            {(p.repos ?? []).map((r) => (
+              <span key={`${r.host}:${r.name}`} style={{ display: 'block' }}>
+                {r.host === 'github' ? 'GitHub' : 'Azure DevOps'} · {r.name} · {r.default_branch}
+              </span>
+            ))}
           </span>
-          <span>Branch</span>
-          <span className="mono">{p.default_branch}</span>
           <span>Acts as</span>
           <span>{actsAsName(p, crew, people.data)}</span>
           <span>Members</span>
@@ -403,7 +407,7 @@ function WorkBoard({ p }: { p: Project }) {
           {t?.state === 'failed' && <Dot tone="danger" />}
         </span>
         <span className="tt">{i.title}</span>
-        {(t || i.pr) && <span className="mt">{workLine(i, t) || t?.worker}</span>}
+        {(t || (i.prs ?? []).length > 0) && <span className="mt">{workLine(i, t) || t?.worker}</span>}
       </button>
     );
   };
@@ -455,8 +459,8 @@ function WorkBoard({ p }: { p: Project }) {
           <span className="grow" />
           {/* The repo and the count. The boards show "Synced with GitHub"
               here; work items are Ether's own for now, with no issue sync. */}
-          <span className="faint w-count" title={p.repo}>
-            <span className="mono">{p.repo}</span> · {plural(items.length, 'item')}
+          <span className="faint w-count" title={allRepos(p.repos)}>
+            <span className="mono">{reposText(p.repos)}</span> · {plural(items.length, 'item')}
           </span>
         </div>
         {adding && <NewItem p={p} close={() => setAdding(false)} />}
@@ -662,16 +666,16 @@ function Peek({ i, t, close }: { i: WorkItem; t: Thread | undefined; close: () =
               </span>
             </>
           )}
-          {i.pr && (
-            <>
+          {(i.prs ?? []).map((pr) => (
+            <Fragment key={pr.url}>
               <span>Pull request</span>
               <span>
-                <a href={i.pr.url} target="_blank" rel="noreferrer">
-                  #{i.pr.number} · checks {i.pr.checks} <External />
+                <a href={pr.url} target="_blank" rel="noreferrer">
+                  {(i.prs ?? []).length > 1 && `${pr.repo} `}#{pr.number} · checks {pr.checks} <External />
                 </a>
               </span>
-            </>
-          )}
+            </Fragment>
+          ))}
           <span>Updated</span>
           <span>{ago(i.updated)}</span>
         </div>
@@ -703,23 +707,25 @@ function ProjectSettings({ p }: { p: Project }) {
   const agents = useAgents();
   const people = usePeople();
   const [name, setName] = useState(p.name);
-  const [branch, setBranch] = useState(p.default_branch);
+  const [repos, setRepos] = useState<FormRepo[]>(p.repos ?? []);
   const [member, setMember] = useState('');
+  // The list goes along only when it changed: only an admin of the project may change it.
+  const sameRepos = listText(repos) === listText(p.repos);
   const save = useEdit(p.version, (version) =>
     call(
       api.PATCH('/projects/{id}', {
         params: { path: { id: p.id } },
-        body: { name: name.trim(), default_branch: branch.trim(), version },
+        body: { name: name.trim(), ...(sameRepos ? {} : { repos }), version },
       }),
     ),
   );
   const fields = [
     { label: 'Name', mine: name, of: text('name') },
-    { label: 'Default branch', mine: branch, of: text('default_branch') },
+    { label: 'Repositories', mine: listText(repos), of: (o: Record<string, unknown>) => listText(o.repos) },
   ];
   const load = (c: Record<string, unknown>) => {
     setName(text('name')(c));
-    setBranch(text('default_branch')(c));
+    setRepos((c.repos as FormRepo[] | undefined) ?? []);
   };
   const setActs = useAct((v: string) =>
     call(
@@ -747,23 +753,27 @@ function ProjectSettings({ p }: { p: Project }) {
             save.save();
           }}
         >
-          <div className="two">
-            <Field label="Name">
-              <input className="inp" value={name} onChange={(e) => setName(e.target.value)} />
-            </Field>
-            <Field label="Default branch">
-              <input className="inp mono" value={branch} onChange={(e) => setBranch(e.target.value)} />
-            </Field>
-          </div>
+          <Field label="Name">
+            <input className="inp" value={name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+          {admin ? (
+            <>
+              <p className="muted">
+                Repositories: a run has all of them, each in its own folder, and opens one PR in each that it changes. A
+                change here is for new runs.
+              </p>
+              <RepoList value={repos} onChange={setRepos} />
+            </>
+          ) : (
+            <p className="mono">{listText(p.repos)}</p>
+          )}
           <div className="f-kv">
-            <span>Repo</span>
-            <span className="mono">{p.repo}</span>
             <span>Key</span>
             <span className="mono">{p.key}</span>
           </div>
           <Changed edit={save} fields={fields} load={load} />
           <div className="acts">
-            <button className="f-btn pri" disabled={save.blocked || (name === p.name && branch === p.default_branch)}>
+            <button className="f-btn pri" disabled={save.blocked || repos.length === 0 || listProblem(repos) != null || (name === p.name && sameRepos)}>
               Save
             </button>
           </div>
@@ -995,7 +1005,7 @@ function TrustedAuthors({ p, admin }: { p: Project; admin: boolean }) {
       }),
     ),
   );
-  const github = p.host === 'github';
+  const github = (p.repos ?? []).some((r) => r.host === 'github');
   return (
     <form
       className="form"
@@ -1111,7 +1121,8 @@ function TriggerList({ p }: { p: Project }) {
   const remove = useAct((tid: string) =>
     call(api.DELETE('/projects/{id}/triggers/{tid}', { params: { path: { id: p.id, tid } } })),
   );
-  const issue = p.host === 'azure_devops' ? 'New work item' : 'New issue';
+  const ado = (p.repos ?? []).filter((r) => r.host === 'azure_devops').length;
+  const issue = ado === 0 ? 'New issue' : ado === (p.repos ?? []).length ? 'New work item' : 'New issue or work item';
   return (
     <form
       className="form"

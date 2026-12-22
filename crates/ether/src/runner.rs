@@ -4343,8 +4343,103 @@ mod tests {
         .expect("a run")
     }
 
-    /// A parked run waits with no node: only its answer or a Stop brings it
-    /// back. Other runs as before.
+    fn pr(repo: &str, state: &str) -> PrRef {
+        serde_json::from_value(json!({
+            "host": "github", "repo": repo, "number": 1, "url": format!("https://h/{repo}/1"),
+            "title": "T", "branch": "ether/x", "state": state, "checks": "none",
+            "failed_checks": [], "review_comments": 0, "auto_fix": true
+        }))
+        .expect("a PR")
+    }
+
+    fn a_project(repos: &[&str]) -> Project {
+        let repos: Vec<Value> = repos
+            .iter()
+            .map(|n| json!({"host": "github", "name": n, "default_branch": "main"}))
+            .collect();
+        serde_json::from_value(json!({
+            "id": "p1", "space": "s1", "name": "Notes", "key": "NOT", "repos": repos,
+            "acts_as": {"kind": "owner", "person": "ana"},
+            "members": ["ana"], "next_item": 1, "created": 1
+        }))
+        .expect("a project")
+    }
+
+    /// Each repository goes on or starts again by its own PR; one that is new
+    /// takes the branch name of the others.
+    #[test]
+    fn each_repository_goes_on_from_its_own_pr() {
+        let thread: Thread = serde_json::from_value(json!({
+            "id": "t1", "space": "s1", "project": "p1", "title": "T", "created_by": "ana",
+            "worker": "Dev", "state": "done", "run": "r1", "work_item": null,
+            "created": 1, "updated": 1
+        }))
+        .unwrap();
+        let mut prev = a_run(RunState::Done);
+        let old = |name: &str, state: &str| {
+            let mut r = RunRepo::new(GitHost::Github, name, Some("main".into()));
+            r.branch = Some("ether/x".into());
+            r.pr = Some(pr(name, state));
+            r.seen_comment = 5;
+            r
+        };
+        prev.repos = vec![
+            old("o/a", "open"),
+            old("o/b", "merged"),
+            old("o/gone", "open"),
+        ];
+        let p = a_project(&["o/a", "o/b", "o/c"]);
+        let (now, finished) = repos_of(Some(&p), &thread, Some(&prev));
+        assert_eq!(finished, ["github:o/b"]);
+        let of: Vec<_> = now
+            .iter()
+            .map(|r| {
+                (
+                    r.name.as_str(),
+                    r.branch.as_deref(),
+                    r.pr.is_some(),
+                    r.seen_comment,
+                )
+            })
+            .collect();
+        assert_eq!(
+            of,
+            [
+                ("o/a", Some("ether/x"), true, 5),
+                ("o/b", None, false, 0),
+                ("o/c", Some("ether/x"), false, 0),
+            ]
+        );
+        assert!(now.iter().all(|r| r.base.as_deref() == Some("main")));
+    }
+
+    #[test]
+    fn a_work_item_is_done_when_all_its_prs_are() {
+        let two = [pr("o/a", "open"), pr("o/b", "open")];
+        assert_eq!(item_state(&two, &pr("o/a", "merged")), ItemState::Review);
+        let two = [pr("o/a", "merged"), pr("o/b", "open")];
+        assert_eq!(item_state(&two, &pr("o/b", "closed")), ItemState::Done);
+        let two = [pr("o/a", "closed"), pr("o/b", "open")];
+        assert_eq!(item_state(&two, &pr("o/b", "closed")), ItemState::Review);
+        assert_eq!(item_state(&[], &pr("o/a", "merged")), ItemState::Done);
+    }
+
+    #[test]
+    fn the_diff_of_an_older_run_is_that_of_its_repository() {
+        let mut run = a_run(RunState::Done);
+        run.repos = vec![RunRepo::new(GitHost::Github, "o/a", None)];
+        let old = json!({"text": "d", "restore": "r", "start": "s"});
+        let new = diff_repos(&old, &run);
+        assert_eq!(new.len(), 1);
+        assert_eq!(diff_key(&new[0]), "github:o/a");
+        assert_eq!(
+            (&new[0]["restore"], &new[0]["folder"]),
+            (&json!("r"), &json!("a"))
+        );
+        assert_eq!(diff_repos(&json!({"repos": new}), &run), new);
+        assert!(diff_repos(&Value::Null, &run).is_empty());
+    }
+
     /// Any change of whom a sandbox works for, or with which project
     /// settings, changes its fingerprint.
     #[test]

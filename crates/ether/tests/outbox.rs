@@ -166,6 +166,8 @@ async fn serve(router: Router) -> String {
 struct Gh {
     /// (number, head branch, body)
     pulls: Vec<(u64, String, String)>,
+    /// The repository of each of these.
+    repos: Vec<String>,
     /// Comments by issue or PR number: (id, body).
     comments: HashMap<u64, Vec<(u64, String)>>,
     /// Comments of a stranger, on every issue and PR.
@@ -180,8 +182,8 @@ struct Gh {
 
 type GhS = Arc<Mutex<Gh>>;
 
-fn gh_pull(p: &(u64, String, String)) -> Value {
-    json!({"number": p.0, "html_url": format!("https://github.example/team/app/pull/{}", p.0),
+fn gh_pull(repo: &str, p: &(u64, String, String)) -> Value {
+    json!({"number": p.0, "html_url": format!("https://github.example/{repo}/pull/{}", p.0),
         "title": "Notes", "state": "open", "merged_at": null, "body": p.2,
         "head": {"sha": "abc", "ref": p.1}})
 }
@@ -197,20 +199,30 @@ fn fake_github(state: GhS) -> Router {
         }
         Json(json!({"login": "ether-bot"})).into_response()
     }
-    async fn list(State(s): State<GhS>, Query(q): Query<HashMap<String, String>>) -> Json<Value> {
+    async fn list(
+        State(s): State<GhS>,
+        UrlPath((o, r)): UrlPath<(String, String)>,
+        Query(q): Query<HashMap<String, String>>,
+    ) -> Json<Value> {
         let g = s.lock().unwrap();
+        let repo = format!("{o}/{r}");
         assert_eq!(q["state"], "all");
         let head = q["head"].split_once(':').unwrap().1.to_string();
         let list: Vec<Value> = g
             .pulls
             .iter()
+            .zip(&g.repos)
             .rev()
-            .filter(|p| p.1 == head)
-            .map(gh_pull)
+            .filter(|(p, of)| p.1 == head && **of == repo)
+            .map(|(p, of)| gh_pull(of, p))
             .collect();
         Json(json!(list))
     }
-    async fn create(State(s): State<GhS>, Json(b): Json<Value>) -> Response {
+    async fn create(
+        State(s): State<GhS>,
+        UrlPath((o, r)): UrlPath<(String, String)>,
+        Json(b): Json<Value>,
+    ) -> Response {
         let mut g = s.lock().unwrap();
         g.creates += 1;
         if g.fail_creates > 0 {
@@ -227,7 +239,9 @@ fn fake_github(state: GhS) -> Router {
             b["body"].as_str().unwrap().to_string(),
         );
         g.pulls.push(p.clone());
-        (StatusCode::CREATED, Json(gh_pull(&p))).into_response()
+        let repo = format!("{o}/{r}");
+        g.repos.push(repo.clone());
+        (StatusCode::CREATED, Json(gh_pull(&repo, &p))).into_response()
     }
     async fn comments(
         State(s): State<GhS>,
@@ -430,7 +444,8 @@ fn seed(l: &Leader) {
         id: "run_1".into(),
         parent: None,
         sort: 1,
-        data: json!({"id": "run_1", "step": 2, "state": "done"}),
+        data: json!({"id": "run_1", "step": 2, "state": "done", "repo": "team/app",
+            "base": "main", "branch": "ether/notes-abc123"}),
     });
     l.write(Cmd::Put {
         kind: "thread".into(),
@@ -589,6 +604,11 @@ async fn a_crash_after_the_call_opens_one_pr_and_posts_one_comment_on_azure_devo
 
     let l1 = Leader::open(&bucket, 1, tmp.path()).await;
     seed(&l1);
+    l1.write(Cmd::Patch {
+        kind: "run".into(),
+        id: "run_1".into(),
+        patch: json!({"repos": [{"host": "azure_devops", "name": "proj/app", "folder": "app"}]}),
+    });
     enqueue(
         &l1,
         vec![open_pr(GitHost::AzureDevops, "proj/app", Some(source))],
@@ -924,4 +944,68 @@ async fn a_forged_marker_does_not_stop_a_comment() {
     let d = outbox::drain(&l, &fake, T, "node-1").await.unwrap();
     assert_eq!(d.done, 2);
     assert_eq!(ado.lock().unwrap().posts, 2);
+}
+
+/// A run with two repositories: the last PR that opens brings one comment on
+/// each PR that names the other, and a crash in between makes nothing twice.
+#[tokio::test(start_paused = true)]
+async fn the_prs_of_two_repositories_link_to_each_other_once() {
+    let tmp = TempDir::new().unwrap();
+    let gh: GhS = Arc::default();
+    let fake = Fake::Github(serve(fake_github(gh.clone())).await);
+    let bucket = MemStore::new();
+    let l1 = Leader::open(&bucket, 1, tmp.path()).await;
+    seed(&l1);
+    let repo = |name: &str, folder: &str| {
+        json!({"host": "github", "name": name, "folder": folder,
+               "base": "main", "branch": "ether/notes-abc123"})
+    };
+    l1.write(Cmd::Patch {
+        kind: "run".into(),
+        id: "run_1".into(),
+        patch: json!({"repos": [repo("team/app", "app"), repo("team/site", "site")]}),
+    });
+    let prs = || {
+        vec![
+            open_pr(GitHost::Github, "team/app", None),
+            open_pr(GitHost::Github, "team/site", None),
+        ]
+    };
+    enqueue(&l1, prs()).await;
+    let due = outbox::due(&l1, T).await.unwrap();
+    assert_eq!(due.len(), 2);
+    let host = fake.host(GitHost::Github, &acts(), "").await.unwrap();
+    for e in &due {
+        outbox::perform(&host, e).await.unwrap();
+    }
+    drop(l1);
+
+    let l2 = Leader::open(&bucket, 2, tmp.path()).await;
+    assert_eq!(
+        outbox::drain(&l2, &fake, T, "node-2").await.unwrap().done,
+        2
+    );
+    assert_eq!(gh.lock().unwrap().creates, 2, "no second PR");
+    // The replay of the run asks again: the keys are there.
+    enqueue(&l2, prs()).await;
+    outbox::drain(&l2, &fake, T, "node-2").await.unwrap();
+    outbox::drain(&l2, &fake, T, "node-2").await.unwrap();
+    let g = gh.lock().unwrap();
+    assert_eq!((g.creates, g.posts), (2, 2));
+    assert!(
+        g.comments[&1][0]
+            .1
+            .contains("https://github.example/team/site/pull/2")
+    );
+    assert!(
+        g.comments[&2][0]
+            .1
+            .contains("https://github.example/team/app/pull/1")
+    );
+    let run = l2.get("run", "run_1");
+    assert_eq!(run["repos"][0]["pr"]["number"], 1);
+    assert_eq!(run["repos"][1]["pr"]["number"], 2);
+    assert_eq!(l2.get("thread", "th_1")["prs"].as_array().unwrap().len(), 2);
+    let t = step_titles(&l2);
+    assert_eq!(t, ["Opened PR #1 in team/app", "Opened PR #2 in team/site"]);
 }

@@ -468,7 +468,8 @@ This also changes the tool design in "Agent tools" in [decisions.md](../decision
 
 The runner makes `/work` in the sandbox. The node holds no working clone.
 
-1. **Clone through the proxy.** `git clone <forward>/git/<host>/<owner>/<repo>.git /work`. The clone uses `--filter=blob:none` when `stage` asks for a partial clone, or `--reference` to the read-only mirror when the local group mounted one (section 6). The remote in `/work/.git/config` is the runner's local forward, with no token and no credential. The forward adds the run token on the way to the node, and the node adds the Git credential.
+0. **A list of repositories.** The stage has a list `repos`. The steps below are for each of them, four at once; each has its own folder in `/work` ([several-repositories.md](several-repositories.md)). `ready`, `ckpt` and `shipped` have a list too.
+1. **Clone through the proxy.** `git clone <forward>/git/<host>/<owner>/<repo>.git /work/<repo>`. The clone uses `--filter=blob:none` when `stage` asks for a partial clone, or `--reference` to the read-only mirror when the local group mounted one (section 6). The remote in `/work/<repo>/.git/config` is the runner's local forward, with no token and no credential. The forward adds the run token on the way to the node, and the node adds the Git credential.
 2. **Check out.** The runner fetches the base, and the run branch if it exists on the remote. It checks out the run branch from the remote if it exists, else creates it from the base.
 3. **Apply the saved diff** by the same start rule as `run_inner` today:
    - if the head equals the diff's start, the runner applies the diff against start;
@@ -517,7 +518,7 @@ Every other path is a 404. The dumb HTTP protocol, other services and Git LFS ar
 
 **Policy, per run token:**
 
-- **The repository.** Only the run's project repository. `<host>/<owner>/<repo>` must equal it, or the call is a 404.
+- **The repository.** Only the repositories of the run. `<host>/<owner>/<repo>` must equal one of them, or the call is a 404.
 - **Fetch.** Upload-pack serves any ref of that repository.
 - **Push.** The proxy reads the ref-update commands at the start of the receive-pack request: the pkt-lines before the pack, at most 64 KiB, or the call is refused. It allows exactly one command, for `refs/heads/<run branch>`.
   - Refused: a push to the repository's default branch or a protected branch (from the host API, cached per run), even if a run branch were named so; any other branch; any tag; a delete (new commit all zeros); and push options.
@@ -645,7 +646,7 @@ The local group's backends and the ACA group, behind the same interface:
   - a partial clone (`--filter=blob:none`) costs the history's commits and trees plus the blobs of the checked-out files;
   - a reference to the read-only mirror costs about the working tree plus the objects the run makes. The local group mounts the mirror read-only; the runner clones with `--reference`.
 - **Between turns.** The sandbox stays up for the idle window (10 min by default), and a turn or an answer within it reuses the sandbox. After the window, or on a node restart, the run is parked. The next turn then boots a new sandbox (under 100 ms for microsandbox [docs]) and clones from the mirror.
-- **Runs stay apart.** Each run token reaches only its run's repository and pushes only its run's branch. Two runs of the same repository share the mirror but never a working tree, and neither can push the other's branch.
+- **Runs stay apart.** Each run token reaches only its run's repositories and pushes only its run's branch. Two runs of the same repository share the mirror but never a working tree, and neither can push the other's branch.
 - **A crash.** A node that crashes leaves sandboxes behind. The next leader's sweep removes them by label.
 - **Host kind (tests).** The runner is a plain process on the computer. Its `/work` is a folder of its own under the node's work folder, and it dials the node on loopback. The flow is the same, and it can use the mirror folder as a reference directly. Host gives no isolation and stays for tests only.
 - **With the cache off,** each sandbox start fetches from the host through the proxy. It is slower, and correct.
@@ -925,12 +926,12 @@ All of these must hold; else the run gets a new sandbox:
 
 - the run is new (not a retry or a move) and continues the thread's session;
 - the record is idle, in its windows, in the same space and thread, and this node holds it (or its holder is gone);
-- the fingerprint is equal: deployment, space, thread, project and its settings (repository, host, base branch, acting identity, Git policy, needs), repository, agent and its Agent ID, acting identity and person, sandbox kind, image, node version, the gateway's stable name, and egress policy;
+- the fingerprint is equal: deployment, space, thread, project and its settings (the list of repositories with host and base branch, acting identity, Git policy, needs), repository, agent and its Agent ID, acting identity and person, sandbox kind, image, node version, the gateway's stable name, and egress policy;
 - the project is not archived, and the person or the agent still has access.
 
 The claim then binds the sandbox to the new run ([identity.rs](../../crates/ether/src/identity.rs)), and only within the same space and acting identity.
 
-**The working tree.** The node sends `next` with the new stage. The runner stops the old harness, and brings the repository to what a new clone would have: it fetches the base, asks the remote for the run branch, and checks out the pushed branch, or the base if the branch is gone (merged and deleted). A push or a merge by a person is thus taken in. The tree must be clean before and after (Git-ignored files stay), with no merge or rebase under way. Then it answers `ready` with the head, runs the project's setup and starts the harness with the session of the checkpoint. The setup costs little in a kept sandbox: it asks mise what is missing, and installs nothing when the tools are there. The agent's instructions still have the install hint. An error in `ready`, a runner that does not connect in 45 s, or no `ready` in 120 s ends in a new sandbox.
+**The working tree.** The node sends `next` with the new stage. The runner stops the old harness, and brings each repository to what a new clone would have: it fetches the base, asks the remote for the run branch, and checks out the pushed branch, or the base if the branch is gone (merged and deleted). A push or a merge by a person is thus taken in. The tree must be clean before and after (Git-ignored files stay), with no merge or rebase under way. Then it answers `ready` with the head, runs the project's setup and starts the harness with the session of the checkpoint. The setup costs little in a kept sandbox: it asks mise what is missing, and installs nothing when the tools are there. The agent's instructions still have the install hint. An error in `ready`, a runner that does not connect in 45 s, or no `ready` in 120 s ends in a new sandbox.
 
 `next` and `ready` are additive: the runner names `ready` in the `ops` of its hello, and a sandbox whose runner does not know it is not kept.
 

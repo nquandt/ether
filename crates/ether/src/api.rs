@@ -3088,7 +3088,7 @@ async fn patch_project(
     for r in saved.repos.iter().filter(|r| !had(r)) {
         let id = crate::triggers::watermark_id(&saved.id, r.host, &r.name);
         let at = now_ms();
-        app.spaces.put(&t, &Watermark { id, at }).await?;
+        app.spaces.put(&t, &Watermark { id, at, from: at }).await?;
     }
     Ok(Json(saved))
 }
