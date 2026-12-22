@@ -30,9 +30,11 @@
 # (Privileged Role Administrator or Global Administrator) for the two
 # grants. The Azure CLI's own Graph token may lack the delegated
 # permissions AgentIdentityBlueprint.Create, AgentIdentityBlueprint.AddRemoveCreds.All
-# and AgentIdentityBlueprintPrincipal.Create; then set GRAPH_TOKEN to a
-# Graph token of a management app that has them (Microsoft's guide: "Create
-# an agent identity blueprint", "Set up the management client").
+# and AgentIdentityBlueprintPrincipal.Create (a 403 at the blueprint); then
+# give --management-app: the client ID of an app registration of your own
+# that has them. The script shows a code, and you sign in with it. How to make
+# the app: docs/deploy-azure.md, "The management app". GRAPH_TOKEN with such a
+# token works too.
 #
 # Nothing in this file names a tenant, a subscription or an object: every
 # name comes from the arguments, every ID from the tenant.
@@ -43,6 +45,7 @@
 #     --identity-principal-id <the template's output nodeIdentityPrincipalId> \
 #     --user-domain <a verified domain of the tenant> \
 #     [--sponsor <object ID of the accountable user; default: you>] \
+#     [--management-app <client ID>] \
 #     <agent name> [<agent name> ...]
 #
 # An agent name is a short name (letters, digits, - and .), e.g. fixer:
@@ -60,6 +63,7 @@ blueprint_name=""
 principal=""
 domain=""
 sponsor=""
+mgmt_app=""
 agents=()
 
 usage() {
@@ -73,6 +77,7 @@ while [ $# -gt 0 ]; do
     --identity-principal-id) principal="$2"; shift 2 ;;
     --user-domain) domain="$2"; shift 2 ;;
     --sponsor) sponsor="$2"; shift 2 ;;
+    --management-app) mgmt_app="$2"; shift 2 ;;
     -h|--help) usage 0 ;;
     -*) echo "unknown argument: $1" >&2; usage 2 ;;
     *) agents+=("$1"); shift ;;
@@ -148,6 +153,33 @@ if [ -z "$sponsor" ]; then
 fi
 say "Sponsor: $sponsor"
 
+# ---- The Agent ID permissions: a sign-in with the management app ----
+
+if [ -n "$mgmt_app" ] && [ -z "${GRAPH_TOKEN:-}" ]; then
+  login="https://login.microsoftonline.com/$tenant/oauth2/v2.0"
+  dc=$(curl -sS -X POST "$login/devicecode" --data-urlencode "client_id=$mgmt_app" \
+    --data-urlencode "scope=$GRAPH/AgentIdentityBlueprint.Create $GRAPH/AgentIdentityBlueprint.AddRemoveCreds.All $GRAPH/AgentIdentityBlueprintPrincipal.Create")
+  code=$(printf '%s' "$dc" | json_get 'r.get("device_code")')
+  [ -n "$code" ] || { printf '%s' "$dc" | json_get 'r.get("error_description")' >&2; exit 1; }
+  printf '%s' "$dc" | json_get 'r["message"]' >&2
+  every=$(printf '%s' "$dc" | json_get 'r.get("interval", 5)')
+  while :; do
+    # The device sign-in asks at the interval that Entra gives.
+    sleep "$every"
+    t=$(curl -sS -X POST "$login/token" --data-urlencode "client_id=$mgmt_app" \
+      --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:device_code" \
+      --data-urlencode "device_code=$code")
+    GRAPH_TOKEN=$(printf '%s' "$t" | json_get 'r.get("access_token")')
+    [ -n "$GRAPH_TOKEN" ] && break
+    case "$(printf '%s' "$t" | json_get 'r.get("error")')" in
+      authorization_pending) ;;
+      slow_down) every=$((every + 5)) ;;
+      *) printf '%s' "$t" | json_get 'r.get("error_description")' >&2; exit 1 ;;
+    esac
+  done
+  say "Signed in with the management app"
+fi
+
 # ---- The blueprint ----
 
 bp_json=$(admin GET "$GRAPH/v1.0/applications?\$filter=$(q "displayName eq '$blueprint_name'")&\$select=id,appId,displayName")
@@ -173,15 +205,17 @@ fi
 # Its federated credential: the deployment's identity.
 fc_name="ether-deployment-identity"
 fcs=$(admin GET "$GRAPH/v1.0/applications/$bp_id/federatedIdentityCredentials")
-fc_subject=$(printf '%s' "$fcs" | json_get "next((c['subject'] for c in r['value'] if c['name']=='$fc_name'), '')")
-if [ -z "$fc_subject" ]; then
+fc_have=$(printf '%s' "$fcs" | json_get "next((c['name'] for c in r['value'] if c['subject']=='$principal'), '')")
+fc_other=$(printf '%s' "$fcs" | json_get "next((c['subject'] for c in r['value'] if c['name']=='$fc_name'), '')")
+if [ -z "$fc_have" ]; then
+  if [ -n "$fc_other" ]; then
+    say "The credential $fc_name trusts another identity ($fc_other): remove it when that deployment is gone"
+    fc_name="$fc_name-${principal%%-*}"
+  fi
   body=$(printf '{"name":"%s","issuer":"https://login.microsoftonline.com/%s/v2.0","subject":"%s","audiences":["api://AzureADTokenExchange"],"description":"Ether deployment identity"}' \
     "$fc_name" "$tenant" "$principal")
   agent_admin POST "$GRAPH/v1.0/applications/$bp_id/federatedIdentityCredentials" "$body" >/dev/null
   say "MADE  the blueprint's federated credential for the deployment identity $principal"
-elif [ "$fc_subject" != "$principal" ]; then
-  echo "the blueprint's federated credential $fc_name trusts $fc_subject, not $principal: fix it by hand" >&2
-  exit 1
 else
   say "FOUND the blueprint's federated credential for the deployment identity"
 fi
@@ -255,8 +289,8 @@ for a in "${agents[@]}"; do
   upn="$a@$domain"
 
   ids=$(admin GET "$GRAPH/beta/servicePrincipals?\$filter=$(q "displayName eq '$name'")&\$select=id,appId,displayName,agentIdentityBlueprintId")
-  ai_id=$(printf '%s' "$ids" | json_get "next((s['id'] for s in r['value'] if s.get('agentIdentityBlueprintId') in ('$bp_app', None)), '')")
-  ai_app=$(printf '%s' "$ids" | json_get "next((s.get('appId') or s['id'] for s in r['value'] if s.get('agentIdentityBlueprintId') in ('$bp_app', None)), '')")
+  ai_id=$(printf '%s' "$ids" | json_get "next((s['id'] for s in r['value'] if s.get('agentIdentityBlueprintId') == '$bp_app'), '')")
+  ai_app=$(printf '%s' "$ids" | json_get "next((s.get('appId') or s['id'] for s in r['value'] if s.get('agentIdentityBlueprintId') == '$bp_app'), '')")
   if [ -z "$ai_id" ]; then
     made=$(as_blueprint POST "$GRAPH/beta/servicePrincipals/microsoft.graph.agentIdentity" \
       "$(printf '{"displayName":"%s","agentIdentityBlueprintId":"%s","sponsors@odata.bind":["%s/v1.0/users/%s"]}' "$name" "$bp_app" "$GRAPH" "$sponsor")")
@@ -275,9 +309,11 @@ for a in "${agents[@]}"; do
     au_id=$(printf '%s' "$made" | json_get 'r["id"]')
     say "MADE  the agent user $upn ($au_id)"
   else
-    parent=$(admin GET "$GRAPH/v1.0/users/$au_id/microsoft.graph.agentUser?\$select=identityParentId" | json_get 'r.get("identityParentId")') || parent=""
-    if [ -n "$parent" ] && [ "$parent" != "$ai_id" ]; then
-      echo "$upn belongs to another agent identity ($parent), not $ai_id: pick another agent name" >&2
+    # Only the agent user of this identity: any other account of that name
+    # belongs to someone else, or cannot be checked.
+    parent=$(admin GET "$GRAPH/v1.0/users/$au_id/microsoft.graph.agentUser?\$select=identityParentId" 2>/dev/null | json_get 'r.get("identityParentId")' 2>/dev/null) || parent=""
+    if [ "$parent" != "$ai_id" ]; then
+      echo "the account $upn exists and is not the agent user of $name: pick another agent name" >&2
       exit 1
     fi
     say "FOUND the agent user $upn ($au_id)"

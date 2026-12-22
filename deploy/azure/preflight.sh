@@ -56,7 +56,7 @@ for t in managedEnvironments containerApps; do
   fi
 done
 
-echo "== The sandbox group resource type (optional: runs on the group need it)"
+echo "== The sandbox group resource type (runs need it)"
 # The template uses Microsoft.App/sandboxGroups@2026-07-01.
 for t in sandboxGroups sandboxGroups/vnetConnections; do
   vers=$(az provider show -n Microsoft.App \
@@ -66,12 +66,19 @@ for t in sandboxGroups sandboxGroups/vnetConnections; do
   elif [ -n "$vers" ]; then
     note "Microsoft.App/$t exists without 2026-07-01: $(echo $vers); change the module's API version"
   else
-    note "no Microsoft.App/$t in this subscription"
+    bad "no Microsoft.App/$t in this subscription: no runs"
   fi
 done
 locs=$(az provider show -n Microsoft.App \
   --query "resourceTypes[?resourceType=='sandboxGroups'].locations[]" -o tsv 2>/dev/null)
-[ -n "$locs" ] && echo "      sandbox group regions: $(echo "$locs" | paste -sd ',' -)"
+if [ -n "$locs" ]; then
+  if echo "$locs" | tr -d ' ' | tr 'A-Z' 'a-z' | grep -qx "$(echo "$REGION" | tr -d ' ' | tr 'A-Z' 'a-z')"; then
+    ok "sandbox groups are offered in $REGION"
+  else
+    bad "sandbox groups are not offered in $REGION: no runs"
+  fi
+  echo "      sandbox group regions: $(echo "$locs" | paste -sd ',' -)"
+fi
 
 echo "== Quota (read only)"
 if az containerapp env list-usages -h >/dev/null 2>&1; then

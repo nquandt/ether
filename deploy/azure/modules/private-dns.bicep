@@ -16,6 +16,9 @@ param staticIp string
 @description('The VNet to link the zone to.')
 param vnetId string
 
+@description('Other VNets to link the zone to (resource IDs).')
+param otherVnetIds array = []
+
 param tags object = {}
 
 resource zone 'Microsoft.Network/privateDnsZones@2020-06-01' = {
@@ -52,3 +55,14 @@ resource link 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2020-06-01'
     virtualNetwork: { id: vnetId }
   }
 }
+
+resource otherLinks 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2020-06-01' = [for id in otherVnetIds: {
+  parent: zone
+  name: 'vnet-${uniqueString(id)}'
+  location: 'global'
+  tags: tags
+  properties: {
+    registrationEnabled: false
+    virtualNetwork: { id: id }
+  }
+}]

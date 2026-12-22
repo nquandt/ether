@@ -26,24 +26,29 @@ There is no storage key, no Git token of a person and no client secret in the se
 
 | Right | For |
 | --- | --- |
+| Contributor on the subscription | To register the resource providers, once, and to make the resource group |
 | Contributor, and User Access Administrator (or Owner), on the resource group | The template: it also makes role assignments |
-| Key Vault Secrets Officer on the new vault | The node keys. The template gives it to `vaultAdminPrincipalId` |
-| May make app registrations and groups, and consent for the tenant | Sign-in |
-| Agent ID Administrator who may consent for the tenant | Agent identities (Azure DevOps only) |
+| Key Vault Secrets Officer on the new vault | Parts 4 and 5. The template gives it to `vaultAdminPrincipalId`: a person, or a group with `vaultAdminPrincipalType` `Group` |
+| May make app registrations and groups. Privileged Role Administrator or Global Administrator for the consent | Sign-in |
+| Agent ID Administrator, and the same right to consent | Agent identities (Azure DevOps only) |
 | Organization admin (Project Collection Administrator) | Access of the agent to Azure DevOps |
 | Owner of the GitHub organization | The GitHub App |
 
 **Decisions.** Make them before the first deployment.
 
-1. **Region.** Sandbox groups are seen to work in **Central US** only.
-2. **How people reach the web app.** The deployment is private. Use a VPN or a peering into the VNet, or a proxy such as Azure Front Door with Private Link. For a test, a tunnel connector in the VNet is enough. Never make the gateway public.
+1. **Region.** Azure offers sandbox groups in many regions, and the preflight checks yours. Ether was tried in **Central US** only.
+2. **How people reach the web app.** The deployment is private. Use a VPN or a peering into the VNet, or a proxy such as Azure Front Door with Private Link. For a test, a tunnel connector in the VNet is enough. Never make the gateway public. Choose the network ranges now too: they must be free in your network, and a subnet in use cannot change its range.
 3. **The host name** for people, if you use a proxy ([Your own host name](deploy-azure.md#your-own-host-name)).
 4. **Models.** One API key of a provider, or an endpoint that has the OpenAI chat shape and takes a bearer token. Set a hard budget at the provider: Ether's own cost is an estimate. Azure AI Foundry and Azure AI Gateway are not tested.
-5. **Seats.** On Azure DevOps each agent needs one Basic seat.
+5. **Azure DevOps.** The organization must be connected to the Entra tenant of the deployment. Each agent needs one Basic seat.
 6. **What sandboxes may read.** By default the public package feeds and every public GitHub repository. Both are settings ([feeds](deploy-azure.md#package-feeds), [public GitHub](deploy-azure.md#public-github)). Your private Azure Artifacts feeds are closed: name the feeds that builds need in `egressAdoFeeds` ([private feeds](deploy-azure.md#private-feeds)). A read can also carry data out in its address.
 7. **Who is an owner.** An owner sees every team project, and sets models, Git and agents. A member sees only the projects that they are a member of. Keep the owners group small.
 
-**Tools** on an admin computer: the Azure CLI with Bicep 0.38 or later, a Bash shell, a clone of this repository at the release tag, and the `ether` program of the same release ([install.md](install.md)). In Git Bash on Windows, set `MSYS_NO_PATHCONV=1` for `az` commands.
+**Tools** on an admin computer: the Azure CLI with Bicep 0.38 or later, a Bash shell, `curl`, Python 3, Docker with buildx (only to read the digests), a clone of this repository at the release tag, and the `ether` program of the same release.
+
+Get `ether` from the [release page](https://github.com/nquandt/ether/releases): Windows, Linux, and macOS on Apple silicon. Unpack it and run it from there. Do not install a node on the admin computer.
+
+In Git Bash on Windows, write file paths as `C:/...`. Put `MSYS_NO_PATHCONV=1` before a command only when one of its values starts with `/`, such as a resource ID.
 
 **Images.** Each release pushes `ghcr.io/nquandt/ether-server:<version>` and `ghcr.io/nquandt/ether-sandbox:<version>`. Both are public. Use the digests, not the tags:
 
@@ -53,6 +58,15 @@ docker buildx imagetools inspect ghcr.io/nquandt/ether-sandbox:<version>
 ```
 
 A private registry needs a pull credential that the template does not have.
+
+**The resource group and the providers.** The region of the group is the region of everything in it.
+
+```sh
+az group create -n <resource group> -l <region>
+for p in Microsoft.App Microsoft.OperationalInsights Microsoft.Network Microsoft.ManagedIdentity Microsoft.Storage Microsoft.KeyVault; do
+  az provider register -n $p --wait
+done
+```
 
 **Check:** the preflight has no `FAIL`. It only reads.
 
@@ -74,22 +88,26 @@ ether owner --dir <owner folder> sign --node <gateway node ID> --name gateway-1
 
 `init` makes the owner key and a recovery key. Store both away from Azure, as you store a root password: who has one of them can add servers to your deployment. Each `sign` prints a membership (`ethermember1…`) for part 4.
 
+**Write down the two node IDs** with the owner folder. You need them each year to renew the memberships, and the key folders are gone by then.
+
 **Check:** you have two folders with a `node.key`, and two memberships.
 
 ## 3. First deployment
 
-Copy [main.example.bicepparam](../deploy/azure/main.example.bicepparam) and set:
+Copy [main.example.bicepparam](../deploy/azure/main.example.bicepparam). Its first line names the template: keep the copy in `deploy/azure`, or correct the path. Set:
 
 | Parameter | Value |
 | --- | --- |
-| `namePrefix` | 3 to 11 letters and digits |
+| `namePrefix` | 3 to 11 lower-case letters and digits, a letter first |
+| `vnetAddressPrefix`, `appsSubnetPrefix`, `sandboxSubnetPrefix` | Your free ranges. The example has `10.40.0.0/16`, `10.40.0.0/23` and `10.40.2.0/23` |
 | `serverImage` | `ghcr.io/nquandt/ether-server@sha256:…` |
 | `sandboxImage` | `ghcr.io/nquandt/ether-sandbox@sha256:…` |
 | `internalEnvironment` | `true` |
 | `deploySandboxGroup` | `true` |
 | `sandboxSlots` | Runs at the same time. Each uses 2 cores and 4 GiB |
-| `ingressAllowedCidrs` | The ranges that people come from |
-| `vaultAdminPrincipalId` | Who sets the secrets in part 4 |
+| `ingressAllowedCidrs` | The source addresses as the app sees them: the ranges of the people with a VPN or a peering, the subnet of the proxy or the tunnel with one of these. `[]` allows everything that can reach the VNet |
+| `vaultAdminPrincipalId`, `vaultAdminPrincipalType` | The object ID of who does parts 4 and 5, and `User` or `Group` |
+| `extraSubnets`, `dnsVnetIds` | For [Reach the web app](#reach-the-web-app) |
 | `adoOrgUrl` | `https://dev.azure.com/<org>`, if you use Azure DevOps. Use this form also if your people open `https://<org>.visualstudio.com`: it is the same organization |
 | `tags` | For cost and cleanup |
 
@@ -97,9 +115,30 @@ Copy [main.example.bicepparam](../deploy/azure/main.example.bicepparam) and set:
 az deployment group create -g <resource group> -f deploy/azure/main.bicep -p <your file>.bicepparam
 ```
 
-Keep the outputs. The apps do not start yet: the log says `key vault: no secret ether-node-key`. That is correct.
+Keep the outputs. To read them again: `az deployment group show -g <resource group> -n main --query properties.outputs`.
 
-**From now on, change the deployment only through this file.** A deployment replaces what somebody set by hand on the apps.
+The apps do not start yet: the log says `key vault: no secret ether-node-key`. That is correct. If the deployment itself fails only because an app does not become ready, do part 4, then deploy again.
+
+**From now on, change the deployment only through this file.** A deployment replaces what somebody set by hand on the apps, and it sets the whole list of subnets of the VNet.
+
+**Check:** the outputs have `gatewayUrl` and `runnerUrl`. If they are empty, `internalEnvironment`, `deploySandboxGroup` or `sandboxImage` is not set.
+
+### Reach the web app
+
+The web app has a private address, and only the VNet of the deployment knows its name. So a browser needs a way in and the name.
+
+1. **The way in.** Choose one:
+   - Peer your hub VNet (the one with your VPN) with the VNet in the output `vnetId`.
+   - Put the proxy or the tunnel connector in a subnet of the deployment's VNet, and add this subnet to `extraSubnets`. Else the next deployment removes it.
+2. **The name.** Every name under the output `environmentDomain` must lead to the output `environmentStaticIp`. Choose one:
+   - Set `dnsVnetIds` to the resource ID of the VNet whose DNS your people use, and deploy again. This links the private DNS zone to it. VPN clients need a DNS resolver in that VNet.
+   - Or add in your own DNS server the zone `environmentDomain` with the record `*` to `environmentStaticIp`.
+   - A proxy or a tunnel in the VNet needs nothing.
+3. **Your own host name**, if you want one: do [these steps](deploy-azure.md#your-own-host-name) now, before the sign-in. They set `customDomain` and `customDomainCertificateId`. If a proxy has the host name and sends the app's own name on, set only `baseUrl` to `https://<host>`.
+
+**Check:** on the computer of a person, `nslookup` of the host in `appUrl` shows `environmentStaticIp`, or your proxy. The app itself answers after part 4.
+
+We ran this with a tunnel connector in the VNet. The peering and the links to other VNets are not tried. After the first later deployment, check that a peering is still there.
 
 ## 4. Secrets
 
@@ -111,9 +150,20 @@ az keyvault secret set --vault-name $V --name ether-gateway-node-key --encoding 
 az keyvault secret set --vault-name $V --name ether-gateway-membership --value '<gateway membership>'
 ```
 
-Delete the two key folders. Restart both apps, or wait for the platform to do it.
+Restart both apps, or wait for the platform to do it. For each of `<prefix>-server` and `<prefix>-gateway`:
 
-**Check:** the log of both apps says `container: node key from Key Vault`, and `GET <appUrl>/api/v1/version` answers from inside the VNet.
+```sh
+R=$(az containerapp revision list -g <resource group> -n <app> --query "[?properties.active].name | [0]" -o tsv)
+az containerapp revision restart -g <resource group> -n <app> --revision "$R"
+```
+
+**Save the key of the store now**, in a safe place outside Azure. Without it nobody can read the data, also not from a backup:
+
+```sh
+az keyvault secret download --vault-name $V --name ether-checkpoint-key --encoding utf-8 --file <safe place>/ether-checkpoint-key
+```
+
+**Check:** the log of both apps says `container: node key from Key Vault`, and `<appUrl>/api/v1/version` answers in the browser of a person. Then delete the two key folders.
 
 ```sh
 az containerapp logs show -g <resource group> -n <prefix>-server --container ether --tail 50 --format text
@@ -124,7 +174,7 @@ az containerapp logs show -g <resource group> -n <prefix>-server --container eth
 Two Entra groups say who gets in. The first group has the owners, the second the members.
 
 ```sh
-deploy/azure/entra-setup.sh --app-name "<name>" --redirect-uri <entraRedirectUri> \
+deploy/azure/entra-setup.sh --app-name "<name of the sign-in app>" --redirect-uri <entraRedirectUri> \
   --admin-group "<owners group>" --users-group "<members group>" \
   --identity-principal-id <nodeIdentityPrincipalId> \
   --grant-graph --grant-ado --ado-admin-consent --token-key-vault <keyVaultName>
@@ -132,7 +182,9 @@ deploy/azure/entra-setup.sh --app-name "<name>" --redirect-uri <entraRedirectUri
 
 Leave out `--grant-ado --ado-admin-consent --token-key-vault` if you do not use Azure DevOps. If a group or the app registration exists already and is yours, add `--use-existing`. Add it for each later run too.
 
-Set the parameters that the script prints (`entraClientId`, `entraTenantId`, `entraAdminGroupId`, `entraUsersGroupId`, `entraTokenKeySecretName`), and deploy again as in part 3. Add yourself to the owners group.
+The script prints the IDs before it writes to the vault. If only the vault fails, correct the role and run it again with `--use-existing`.
+
+Set the parameters that the script prints (`entraClientId`, `entraTenantId`, `entraAdminGroupId`, `entraUsersGroupId`, `entraTokenKeySecretName`), and deploy again as in part 3. Add yourself to the owners group. If you use Azure DevOps, save `ether-entra-token-key` as you saved the key of the store.
 
 **Check:** open the web app, choose "Sign in with Microsoft Entra ID", and see that Settings has "This Ether". Nobody has to claim Ether and nobody needs an invite.
 
@@ -148,7 +200,7 @@ As an owner, in the web app:
 2. **Settings, Git for this Ether, GitHub:** make or connect the GitHub App, and install it on the organization. Start with selected repositories. One app for all agents is enough.
 3. **Azure DevOps:** part 7.
 
-**Check:** Settings shows both connections as good, and New project lists the repositories.
+**Check:** Settings shows the connections as good, and New project lists the repositories.
 
 ## 7. The agent and its identity
 
@@ -156,13 +208,17 @@ As an owner, in the web app:
 
 On GitHub, agents act as the GitHub App, and there is nothing more to do. On Azure DevOps each agent has its own identity (Microsoft Entra Agent ID, a preview): the pushes and the pull requests are the agent's.
 
+In Ether: **Agents, New agent**. Give it a name, the model of part 6 and a budget per month. Leave the projects empty: you choose the agent when you make a project. Then, for Azure DevOps:
+
 1. Make the identity of the agent:
 
    ```sh
-   deploy/azure/agent-id-setup.sh --blueprint-name "<name>" \
+   deploy/azure/agent-id-setup.sh --blueprint-name "<another name than the sign-in app>" \
      --identity-principal-id <nodeIdentityPrincipalId> --user-domain <verified domain> \
      --sponsor <object ID of a responsible person> "Ether"
    ```
+
+   A 403 at the first step means that the Azure CLI may not make a blueprint in your tenant. Make [the management app](deploy-azure.md#the-management-app) once, and add `--management-app <client ID>`.
 
    Keep the printed values. Set `agentIdBlueprint`, and deploy again as in part 3.
 2. Give it access, as the organization admin:
@@ -215,27 +271,34 @@ Use a repository for tests that has at least one commit on its default branch.
 
 ## Regular work
 
-**Update.** Set the two new digests, read the release notes, make a backup, deploy. The apps never update themselves.
+**Update.** The apps never update themselves.
 
-**Costs.** Each app runs all the time with 1 core and 2 GiB. A sandbox costs compute while it runs: during a message and 15 minutes after it. That is about $0.11 for each hour, so about $0.03 for the 15 minutes. A suspended one costs only its storage ([prices](deploy-azure.md#what-a-kept-sandbox-costs)). Ether shows tokens and an estimated cost per run, and has a monthly budget per agent; the provider's bill is the truth.
+1. Read the release notes and [make a backup](deploy-azure.md#make-a-backup).
+2. Check out the tag of the new release: the template belongs to the image. Compare `main.example.bicepparam` with your file, and add what is new.
+3. Set the two new digests, and deploy as in part 3.
+4. See both apps with the new version in Settings, **System**.
+
+Do not go back to an older image: it cannot always read what a newer one wrote. Go forward, or restore the backup.
+
+**Costs.** Each app runs all the time with 1 core and 2 GiB. A sandbox costs compute while it runs: during a message and 15 minutes after it. That is about $0.22 for each hour, so about $0.05 for the 15 minutes. A suspended one costs only its storage ([prices](deploy-azure.md#what-a-kept-sandbox-costs)). Ether shows tokens and an estimated cost per run, and has a monthly budget per agent; the provider's bill is the truth.
 
 **State.** Settings, **System** shows an owner both apps with their versions, the sandboxes, the store and the problems.
 
 **Logs.** `az containerapp logs show`, or the Log Analytics workspace, table `ContainerAppConsoleLogs_CL`, for 30 days.
 
-**The key of the store.** Ether encrypts what it keeps in the Blob container: chats, model keys, Git tokens and saved files. The template makes the key: the secret `ether-checkpoint-key`. **Save a copy outside the vault now** (and of `ether-entra-token-key`, if you use it). Without it all data is lost. Never change or delete it: a change of the key is not built. Who can only read the container sees IDs, object names, sizes and times. Who can read the vault's secrets can read everything. Give write access to the container to the apps only.
+**The key of the store.** Ether encrypts what it keeps in the Blob container: chats, model keys, Git tokens and saved files. The template makes the key: the secret `ether-checkpoint-key`. You saved a copy in part 4 (and of `ether-entra-token-key` in part 5). Without it all data is lost. Never change or delete it: a change of the key is not built. Who can only read the container sees IDs, object names, sizes and times. Who can read the vault's secrets can read everything. Give write access to the container to the apps only.
 
-**Backup.** Ether makes none by itself. Copy the whole Blob container on a schedule, and keep the owner folder (or the recovery key). Keep the key of the store in another place than the copy. Steps and the restore: [Restore a deployment from a backup](deploy-azure.md#restore-a-deployment-from-a-backup). Stop the old deployment before you start a restored one.
+**Backup.** Ether makes none by itself. **Stop both apps before each copy**: a copy under a running app can be of no use. Then copy the whole Blob container, and start the apps again. Keep the owner folder (or the recovery key). Keep the key of the store in another place than the copy. Steps and the restore: [Restore a deployment from a backup](deploy-azure.md#restore-a-deployment-from-a-backup). Stop the old deployment before you start a restored one.
 
 **Deleted or damaged data in storage:** [Restore deleted data](deploy-azure.md#restore-deleted-data), for 7 days by default.
 
-**Renew a membership.** Sign the same node ID again as in part 2, set the new membership secret as in part 4, and restart the app.
+**Renew a membership.** Run `ether owner sign` of part 2 with the node ID that you wrote down (not `ether node id`: it would make a new node). Then set the new membership secret as in part 4, and restart the app.
 
 **A model key or the GitHub App key.** Make the new key at the provider, enter it in Settings, then remove the old one at the provider.
 
 **A person leaves.** Remove them from the two groups.
 
-**Remove a deployment.** Delete the resource group, the app registration, the agent identities, the two groups, the GitHub App and the seat. The name of the vault stays taken for 90 days.
+**Remove a deployment.** Delete the resource group, the app registration, the agent identities, the two groups, the GitHub App and the seat. The vault can be recovered for 90 days, so its name stays taken: a new deployment with the same prefix in a resource group of the same name fails until then. Choose another prefix.
 
 ### Later: one agent for each team
 

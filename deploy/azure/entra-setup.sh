@@ -116,6 +116,9 @@ if [ -z "$principal" ] && [ -z "$vault" ]; then
   exit 2
 fi
 
+if command -v python3 >/dev/null && python3 -c '' 2>/dev/null; then PY=python3; else PY=python; fi
+# A temporary file's path as the Azure CLI reads it: on Windows a Windows path.
+az_path() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 say() { printf '%s\n' "$*" >&2; }
 
 tenant=$(az account show --query tenantId -o tsv)
@@ -201,14 +204,19 @@ fi
 # (object) ID.
 if [ -n "$principal" ]; then
   fc_name="ether-node-identity"
-  have=$(az ad app federated-credential list --id "$app_id" --query "[?name=='$fc_name'].name | [0]" -o tsv)
+  have=$(az ad app federated-credential list --id "$app_id" --query "[?subject=='$principal'].name | [0]" -o tsv)
+  taken=$(az ad app federated-credential list --id "$app_id" --query "[?name=='$fc_name'].subject | [0]" -o tsv)
   if [ -z "$have" ]; then
+    if [ -n "$taken" ]; then
+      say "The credential $fc_name trusts another identity ($taken): remove it when that deployment is gone"
+      fc_name="$fc_name-${principal%%-*}"
+    fi
     params=$(printf '{"name":"%s","issuer":"https://login.microsoftonline.com/%s/v2.0","subject":"%s","audiences":["api://AzureADTokenExchange"],"description":"Ether deployment identity"}' \
       "$fc_name" "$tenant" "$principal")
     az ad app federated-credential create --id "$app_id" --parameters "$params" -o none
     say "Made the federated credential for the deployment identity"
   else
-    say "Found the federated credential $fc_name (check that its subject is $principal)"
+    say "Found the federated credential $have for the deployment identity"
   fi
 fi
 
@@ -219,7 +227,7 @@ if [ -n "$vault" ]; then
   trap 'rm -f "$tmp"' EXIT
   az ad app credential reset --id "$app_id" --append --display-name ether-node --years 1 \
     --query password -o tsv > "$tmp"
-  az keyvault secret set --vault-name "$vault" --name "$secret_name" --file "$tmp" -o none
+  az keyvault secret set --vault-name "$vault" --name "$secret_name" --file "$(az_path "$tmp")" -o none
   rm -f "$tmp"
   say "Stored a new client secret as $secret_name in $vault (it expires in a year)"
 fi
@@ -284,20 +292,6 @@ if [ "$grant_ado" = 1 ]; then
   fi
 fi
 
-# The key that seals refresh tokens: made once, never printed.
-if [ -n "$key_vault" ]; then
-  if az keyvault secret show --vault-name "$key_vault" --name "$key_name" --query id -o tsv >/dev/null 2>&1; then
-    say "Found the token key $key_name in $key_vault"
-  else
-    umask 077
-    ktmp=$(mktemp)
-    "$(command -v python3 || command -v python)" -c 'import base64, os; print(base64.b64encode(os.urandom(32)).decode(), end="")' > "$ktmp"
-    az keyvault secret set --vault-name "$key_vault" --name "$key_name" --file "$ktmp" -o none
-    rm -f "$ktmp"
-    say "Made the token key $key_name in $key_vault"
-  fi
-fi
-
 cat <<EOF
 
 The Bicep parameters (deploy/azure/main.bicep):
@@ -315,3 +309,18 @@ if [ -n "$key_vault" ]; then
 fi
 echo
 echo "Add people to the groups: owners to $admin_group, members to $users_group."
+
+# The key that seals refresh tokens: made once, never printed.
+# After the IDs: a missing role on the vault must not hide them.
+if [ -n "$key_vault" ]; then
+  if az keyvault secret show --vault-name "$key_vault" --name "$key_name" --query id -o tsv >/dev/null 2>&1; then
+    say "Found the token key $key_name in $key_vault"
+  else
+    umask 077
+    ktmp=$(mktemp)
+    "$PY" -c 'import base64, os; print(base64.b64encode(os.urandom(32)).decode(), end="")' > "$ktmp"
+    az keyvault secret set --vault-name "$key_vault" --name "$key_name" --file "$(az_path "$ktmp")" -o none
+    rm -f "$ktmp"
+    say "Made the token key $key_name in $key_vault"
+  fi
+fi

@@ -1,6 +1,8 @@
 // An example: copy it, change the values, and deploy with
 //   az deployment group create -g <resource-group> -f deploy/azure/main.bicep -p <your copy>
 // Placeholders only: no real names here.
+// The path is from this file: with a copy in another folder, write the path to
+// main.bicep of the release that you deploy.
 using './main.bicep'
 
 param namePrefix = 'ether'
@@ -14,6 +16,20 @@ param ingressAllowedCidrs = [
 // Set when an access proxy or a custom domain fronts the app.
 param baseUrl = ''
 param spaces = 'default'
+// The network. Choose free ranges before the first deployment: a subnet in use
+// cannot change its range.
+param vnetAddressPrefix = '10.40.0.0/16'
+param appsSubnetPrefix = '10.40.0.0/23'
+param sandboxSubnetPrefix = '10.40.2.0/23'
+// Every subnet that you add to the VNet, and the other VNets that find the web
+// app by its name.
+param extraSubnets = []
+param dnsVnetIds = []
+// The object ID of the person or the group that sets the secrets, and its kind:
+// 'User', 'Group' or 'ServicePrincipal'.
+param vaultAdminPrincipalId = ''
+param vaultAdminPrincipalType = 'User'
+param tags = {}
 // How many days deleted and replaced data can be restored (docs/deploy-azure.md,
 // "Restore deleted data").
 param blobRetentionDays = 7

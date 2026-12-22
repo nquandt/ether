@@ -138,6 +138,9 @@ Parameters that matter:
 | `baseUrl` | The public URL when a proxy or a custom domain is in front; else the app's own address. |
 | `customDomain`, `customDomainCertificateId` | Your own host name for the web app and its certificate in the environment (see [Your own host name](#your-own-host-name)). |
 | `vaultAdminPrincipalId` | Optional: your object ID, to get Key Vault Secrets Officer on the vault so you can set the secrets. |
+| `vnetAddressPrefix`, `appsSubnetPrefix`, `sandboxSubnetPrefix` | The network ranges: `10.40.0.0/16`, `10.40.0.0/23` and `10.40.2.0/23` unless you set them. Choose ranges that are free in your network before the first deployment. |
+| `extraSubnets` | Every subnet that you add to the VNet. A deployment sets the whole list of subnets: one that is not here is removed, or the deployment fails because it is in use. |
+| `dnsVnetIds` | Other VNets that find the web app by its name ([Reach the web app](handoff.md#reach-the-web-app)). |
 | `blobRetentionDays` | How many days deleted and replaced data can be restored, 1 to 365; 7 by default ([Restore deleted data](#restore-deleted-data)). |
 | `dataPublicNetworkAccess` | `Disabled` needs private endpoints, which the template does not make. |
 | `deploySandboxGroup` | Optional: a sandbox group for runs (below). With `internalEnvironment=true` it adds the gateway app too. |
@@ -186,7 +189,7 @@ az keyvault secret set --vault-name <vault> --name ether-gateway-membership \
   --value '<the gateway's membership>'
 ```
 
-`--encoding base64` stores the file's bytes in base64, which is what the node reads [docs]. Then delete `<key folder>`: the vault is the only copy of the node key. Restart the revision (or wait for the next restart).
+`--encoding base64` stores the file's bytes in base64, which is what the node reads [docs]. Restart the revision (or wait for the next restart). When the node runs, delete `<key folder>`: the vault is then the only copy of the node key. Keep the node IDs: you need them to renew a membership and to remove a node.
 
 At each start the node reads its secrets with its managed identity (`IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, which Container Apps sets, with the identity in `ETHER_AZURE_CLIENT_ID`), writes the key to `node.key` in its data folder (only its user can read it), and uses the membership when it has none saved. A key in the vault always wins over a different key on the container's disk. Other secret names: `ETHER_KEYVAULT_NODE_KEY`, `ETHER_KEYVAULT_MEMBERSHIP`.
 
@@ -320,7 +323,7 @@ The template builds none of the proxies. With runs on the group the environment 
   With `deploySandboxGroup=true` the template sets the four `ETHER_ACA_*` variables (group ID, endpoint, the node identity's client ID, VNet connection); without it, none. With an internal environment and `sandboxImage` as well, it sets them on the gateway app with `ETHER_ACA_IMAGE`, `ETHER_ACA_NODE_URL` and `ETHER_ACA_EGRESS_GATEWAY` (both the gateway app's FQDN) and `ETHER_SLOTS`. A node with a group but without the image, the address or the VNet connection starts with 0 slots and says which setting is missing. A container signs in to the group with its managed identity only. Another `ETHER_ACA_*` variable without `ETHER_ACA_GROUP`, or a group with neither a region nor an endpoint, stops the start with the reason.
 
   A folder as the referee or the bucket is refused: it would be lost with the container. A storage move from the web app works, but the next start reads `ETHER_REFEREE` again: change the app's setting together with the move.
-- **No self-update.** The image tag is the version. The node never downloads or swaps itself; Settings, Updates shows each node's version and "updated by redeploy", or "<version> is available: redeploy with its image tag", and has no "Update now" for it. To update, deploy the template with the new tag. A rollback is the previous tag.
+- **No self-update.** The image tag is the version. The node never downloads or swaps itself; Settings, Updates shows each node's version and "updated by redeploy", or "<version> is available: redeploy with its image tag", and has no "Update now" for it. To update, deploy the template of the new release with its image. Do not go back to an older image: it cannot read what a newer one wrote ([the encrypted store](#4-set-the-nodes-secrets)). Go forward to a fixed release, or restore a backup.
 - **No service install.** `ether node install`, `uninstall` and `service` refuse in a container: the platform starts and restarts the node.
 - **Logs** go to stdout and stderr, which Container Apps sends to Log Analytics. There is no `ether.log`.
 - **Runs only on the sandbox group.** The image has no Docker. With the sandbox group set up for runs (below) the node runs its runs in sandboxes of the group through `ether-runner`; else `ETHER_SLOTS=0` and runs need another node with a sandbox. Assistant runs (with the recall tools) run there too.
@@ -406,12 +409,12 @@ After a turn its sandbox stays for the next message of the thread ([design/remot
 
 #### What a kept sandbox costs
 
-Pay-as-you-go prices of the Azure price list, Central US, 2026-12-22, before any free grant. They are for a sandbox of 1 core and 2 GiB, the default. Azure's page says that sandboxes have the per-second prices of the Consumption plan; we did not compare this with a bill.
+Pay-as-you-go prices of the Azure price list, Central US, 2026-12-22, before any free grant. They are for a sandbox of 2 cores and 4 GiB, the size that Ether uses. Azure's page says that sandboxes have the per-second prices of the Consumption plan; we did not compare this with a bill.
 
 | | Price | For Ether |
 | --- | --- | --- |
-| Running | $0.000024 per core and second, $0.000003 per GiB and second | about $0.11 an hour; about $0.03 for 15 idle minutes |
-| Suspended | $0.1476 per GiB and month ("hot storage") | about $0.01 per GiB for 48 hours: at most about $0.21 if a disk of 20 GiB and the memory are full |
+| Running | $0.000024 per core and second, $0.000003 per GiB and second | about $0.22 an hour; about $0.05 for 15 idle minutes |
+| Suspended | $0.1476 per GiB and month ("hot storage") | about $0.01 per GiB for 48 hours: at most about $0.23 if a disk of 20 GiB and the memory are full |
 
 So the idle minutes after a message cost more than the 48 hours, and a longer window for suspended sandboxes is cheap. The limit on Azure's side is 2,000 cores for sandboxes ([quotas](https://learn.microsoft.com/en-us/azure/container-apps/quotas)); Ether's own caps are far below it.
 
@@ -553,7 +556,7 @@ There is no fallback: a team agent with no Agent ID stops its run with "set up t
      [--sponsor <user object ID>] <agent name> [<agent name> ...]
    ```
 
-   It makes or finds the blueprint, its federated credential on the deployment's identity, its principal and its Graph permission `AgentIdUser.ReadWrite.IdentityParentedBy`; then per agent the agent identity, its agent user (`<agent name>@<domain>`) and the Azure DevOps `user_impersonation` grant for that agent user only. It prints MADE or FOUND for each object, and the values for Ether. It can run again. It uses a blueprint client secret that ends in one hour and removes it when it ends. If the Azure CLI's Graph token lacks the Agent ID permissions, set `GRAPH_TOKEN` to a token of a management app that has them.
+   It makes or finds the blueprint, its federated credential on the deployment's identity, its principal and its Graph permission `AgentIdUser.ReadWrite.IdentityParentedBy`; then per agent the agent identity, its agent user (`<agent name>@<domain>`) and the Azure DevOps `user_impersonation` grant for that agent user only. It prints MADE or FOUND for each object, and the values for Ether. It can run again. It uses a blueprint client secret that ends in one hour and removes it when it ends. If it ends with a 403 at the blueprint, the Azure CLI lacks the Agent ID permissions: make [the management app](#the-management-app), and add `--management-app <client ID>`.
 3. Deploy with `adoOrgUrl=https://dev.azure.com/<org>` and `agentIdBlueprint=<the blueprint's client ID>` (`ETHER_ADO_ORG`, `ETHER_AGENT_ID_BLUEPRINT`).
 4. As an Azure DevOps organization admin, signed in with `az login` in the organization's tenant, give the agent users access ([deploy/azure/ado-grant.sh](../deploy/azure/ado-grant.sh)):
 
@@ -570,6 +573,27 @@ There is no fallback: a team agent with no Agent ID stops its run with "set up t
 On the Git route an Azure DevOps repository is `dev.azure.com/<org>/<project>/<repo>` (the organization URL without the scheme, then the project and the repository, percent-encoded as in the URL). The push policy is the same as on GitHub: only the run branch; never the default branch or a branch with an enabled, blocking branch policy (a prefix policy covers each branch under it); the size caps. A PAT connection works the same way on any install, as the token's owner.
 
 **Several organizations.** Connect each one in Settings, Git. Ether chooses the connection by the organization of the repository. With more than one, a repository name has the organization first: `organization/project/repo`. The names from before stay in the first organization. An organization of another Entra tenant needs a PAT: Microsoft Entra and Agent ID work only in the tenant of the deployment ([limits](design/several-repositories.md#several-connections)).
+
+### The management app
+
+Microsoft lets only some apps make a blueprint, and the Azure CLI is not one of them in every tenant. An app registration of your own does it. Only the setup script uses it, and only you can sign in with it for these permissions.
+
+```bash
+GRAPH=00000003-0000-0000-c000-000000000000
+P="AgentIdentityBlueprint.Create AgentIdentityBlueprint.AddRemoveCreds.All AgentIdentityBlueprintPrincipal.Create"
+M=$(az ad app create --display-name "<name of the management app>" \
+  --sign-in-audience AzureADMyOrg --is-fallback-public-client true --query appId -o tsv)
+az ad sp create --id "$M" -o none
+for p in $P; do
+  id=$(az ad sp show --id $GRAPH --query "oauth2PermissionScopes[?value=='$p'].id | [0]" -o tsv)
+  az ad app permission add --id "$M" --api $GRAPH --api-permissions "$id=Scope"
+done
+az ad app permission grant --id "$M" --api $GRAPH --scope "$P" \
+  --consent-type Principal --principal-id "$(az ad signed-in-user show --query id -o tsv)"
+echo "$M"
+```
+
+The script shows a code and an address: open the address, enter the code, and sign in as the same person. If your tenant blocks the device code sign-in, get a Graph token with these permissions in another way and set `GRAPH_TOKEN`. When all agents are made, you can delete the app: `az ad app delete --id "$M"`.
 
 ## Restore deleted data
 
@@ -639,9 +663,16 @@ You need not back up the node keys and memberships: a restore makes new ones. Wi
 
 ### Make a backup
 
-These commands are from Microsoft's documentation. They were not run on a real deployment. [docs]
+Stopping and starting both apps was run on a real deployment. The other commands are from Microsoft's documentation. [docs]
 
-1. Stop the nodes: `az containerapp revision deactivate` for each app. A clean stop ships the last writes and releases the leases. A copy under a running node can miss a log segment that its manifest names. Such a space does not open ("missing segment"); no data changes silently, but the backup is of no use for that space.
+1. Stop the nodes. Do it for `<prefix>-gateway` and for `<prefix>-server`. People cannot use Ether until step 3; a run under way goes on after it.
+
+   ```
+   R=$(az containerapp revision list -g <resource-group> -n <app> --query "[?properties.active].name | [0]" -o tsv)
+   az containerapp revision deactivate -g <resource-group> -n <app> --revision "$R"
+   ```
+
+   Keep the two names: step 3 needs them. A clean stop ships the last writes and releases the leases. A copy under a running node can miss a log segment that its manifest names. Such a space does not open ("missing segment"); no data changes silently, but the backup is of no use for that space.
 2. Copy the container into a new container, one for each backup. You need Storage Blob Data Reader on the source and Storage Blob Data Contributor on the target.
 
    ```
@@ -650,7 +681,7 @@ These commands are from Microsoft's documentation. They were not run on a real d
      'https://<backup account>.blob.core.windows.net/<backup container>' --recursive
    ```
 
-3. Start the nodes again: `az containerapp revision activate`.
+3. Start the nodes again, each app with its name of step 1: `az containerapp revision activate -g <resource-group> -n <app> --revision "$R"`.
 4. Save the secrets, once and after each change. Do it for `ether-checkpoint-key`, and for `ether-entra-token-key` if you use it:
 
    ```
@@ -739,11 +770,11 @@ az containerapp list -g $RG --query "[].[name,properties.configuration.ingress.f
 az network vnet list -g $RG --query "[].subnets[].[name,addressPrefix||addressPrefixes[0]]" -o tsv
 ```
 
-Then open a thread in a project whose sandbox may read public GitHub, and send this message with your values. Give one `--net` for each /24 of the subnets (a /23 has two), and one for each other range that the network can route to:
+Then open a thread in a project whose sandbox may read public GitHub, and send this message with your values. Take the script of your release (`v<version>` in the address). Give one `--net` for each /24 of the subnets (a /23 has two), and one for each other range that the network can route to:
 
 ```text
 Isolation test of this sandbox. Change nothing in the repository. Run this and show the whole output exactly as it is:
-curl -sSf https://raw.githubusercontent.com/nquandt/ether/main/sandbox/isolation-check.sh -o /tmp/iso.sh && bash /tmp/iso.sh --blob <account>.blob.core.windows.net --vault <vault>.vault.azure.net --gateway <gateway FQDN> --web <web FQDN> --net 10.40.0.0/24 --net 10.40.1.0/24
+curl -sSf https://raw.githubusercontent.com/nquandt/ether/v<version>/sandbox/isolation-check.sh -o /tmp/iso.sh && bash /tmp/iso.sh --blob <account>.blob.core.windows.net --vault <vault>.vault.azure.net --gateway <gateway FQDN> --web <web FQDN> --net 10.40.0.0/24 --net 10.40.1.0/24 --net 10.40.2.0/24 --net 10.40.3.0/24
 ```
 
 Expect `0 fail` and `0 warn` after about one minute. The checks:
