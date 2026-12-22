@@ -754,7 +754,7 @@ Stopping and starting both apps was run on a real deployment. The other commands
 
 [tests/proof.rs](../crates/ether-store/tests/proof.rs) proves that the store never takes a left-over object of a newer time.
 
-**Not run:** any of these steps on real Azure (`azcopy`, Key Vault, the template in a second resource group, Entra and Agent ID with a new identity). The runs in the test use a fake sandbox group and a runner that the test plays. A run under way at the time of the backup, and the old deployment running next to the new one, are not tested.
+**Not run:** any of these steps on real Azure (`azcopy`, the copy of the Key Vault secrets). A new deployment in another resource group, with a new identity for Entra and Agent ID, did run (2026-12-22). The runs in the test use a fake sandbox group and a runner that the test plays. A run under way at the time of the backup, and the old deployment running next to the new one, are not tested.
 
 ## Check the isolation of a sandbox
 

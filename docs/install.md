@@ -230,7 +230,7 @@ What happens when a node goes away:
 - **The node comes back**: it starts as a follower of the new leader (the lease epoch went up, so its old leases are fenced) and serves again at once. Each node logs `space <space>: leader, epoch N` or `space <space>: follower of <node ID>` when its role changes.
 - **No sandbox**: a node where neither microsandbox nor Docker runs starts with 0 slots: it serves and leads, and runs no agents. The other nodes take the runs.
 
-Update the nodes one by one: v0.1.7 and v0.1.8 work on one store, and a run goes on when its node stops for the update. Until every node has the new version, keep one repository in each project. With `ETHER_CHECKPOINT_KEY` set, the store is encrypted only when no old node is left; after that, there is no way back to the old version.
+Update the nodes one by one: v0.1.7 and later work on one store, and a run goes on when its node stops for the update. Until every node has the new version, keep one repository in each project. With `ETHER_CHECKPOINT_KEY` set, the store is encrypted only when no old node is left; after that, there is no way back to the old version.
 
 Checked on 2026-12-21 on one computer, with two or three Linux machines in containers (each with its own sandbox engine, data folder and node key) and a folder store, and with the runner path on (`ETHER_SANDBOX_RUNNER=1`):
 
