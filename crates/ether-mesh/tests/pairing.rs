@@ -277,17 +277,13 @@ fn a_ticket_reads_back_from_text() {
     assert!("ether1notbase32!".parse::<ether_mesh::Ticket>().is_err());
 }
 
-#[cfg(unix)]
 #[test]
 fn only_the_node_user_can_read_the_node_key() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new().unwrap();
     node_id(dir.path()).unwrap();
-    let mode = std::fs::metadata(dir.path().join("node.key"))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o600);
+    let mode = ether_os::files::mode(&dir.path().join("node.key")).unwrap();
+    // Windows has no mode: `None`.
+    assert_eq!(mode.unwrap_or(0o600), 0o600);
 }
 
 /// The leader's side: echoes the caller's name, the space and the body.

@@ -348,7 +348,7 @@ pub fn save_keys(dir: &Path, keys: &Keys) -> io::Result<()> {
         };
     }
     let raw = serde_json::to_vec(keys).map_err(io::Error::other)?;
-    crate::node::write_private(&dir.join(KEY_FILE), &raw)
+    ether_os::files::write_private(&dir.join(KEY_FILE), &raw)
 }
 
 /// Opens a location of the node config: with the stored keys when they are

@@ -194,7 +194,7 @@ impl Keys {
         let mut held = s.held.clone();
         change(&mut held);
         let text: String = held.iter().map(|k| BASE64.encode(k) + "\n").collect();
-        crate::container::write_secret_file(&self.dir, FILE, text.as_bytes())
+        ether_os::files::replace_private(&self.dir.join(FILE), text.as_bytes())
             .map_err(|e| format!("{FILE}: {e}"))?;
         s.held = held;
         Ok(())

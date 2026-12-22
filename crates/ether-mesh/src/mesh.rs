@@ -779,26 +779,11 @@ fn load_or_create_key(dir: &Path) -> Result<SecretKey, MeshError> {
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let key = SecretKey::generate();
-            write_private(&path, &key.to_bytes())?;
+            ether_os::files::write_private_new(&path, &key.to_bytes())?;
             Ok(key)
         }
         Err(e) => Err(e.into()),
     }
-}
-
-/// Writes a new file that only the current user can read (mode 0600). On
-/// Windows the file takes the access list of its folder: keep the data folder
-/// in the service user's profile.
-fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
-    use std::io::Write;
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    opts.open(path)?.write_all(data)
 }
 
 struct Handler(Arc<State>);
