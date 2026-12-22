@@ -1679,6 +1679,111 @@
         }
       }
     },
+    "/people/{id}/access": {
+      "put": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Lets a removed person back in (owners only): they can sign in again. With\nEntra sign-in their groups still decide.",
+        "operationId": "restore_person",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The person's ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Person"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Removes a person at once (owners only): all their sessions end, Ether\nforgets their Microsoft account, and nothing new starts for them, also\nnot their schedules and triggers. They cannot sign in, whatever their\nEntra groups say, until an owner lets them back in. What they made stays.",
+        "operationId": "remove_person",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The person's ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Person"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/pi-logins": {
       "get": {
         "tags": [
@@ -6241,6 +6346,10 @@
           },
           "owner": {
             "type": "boolean"
+          },
+          "removed": {
+            "type": "boolean",
+            "description": "An owner removed the person: they cannot sign in and nothing starts\nfor them, whatever their groups say, until an owner lets them back in."
           },
           "space": {
             "type": "string",

@@ -20,6 +20,7 @@
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
+use crate::api::MayStart;
 use crate::app::*;
 use crate::authors::{Author, Check, Verdict};
 use crate::model::DEPLOYMENT;
@@ -554,8 +555,13 @@ pub(crate) async fn fire(
         eprintln!("{title}: the person who added it is gone");
         return Ok(None);
     };
-    if starter.inactive || !crate::api::still_in_groups(app, &starter.id).await {
-        eprintln!("{title}: the person who added it is in none of the groups any more");
+    let may = if starter.inactive || starter.removed {
+        MayStart::No
+    } else {
+        crate::api::may_start(app, &starter.id).await
+    };
+    if matches!(may, MayStart::No) {
+        eprintln!("{title}: the person who added it has no access any more");
         return Ok(None);
     }
     let now = now_ms();
@@ -594,7 +600,15 @@ pub(crate) async fn fire(
     }
     app.system_message_once(team, &id, &key_id("msg", &[&id, "fired"]), &text)
         .await?;
-    if let Err(e) = start_run_once(app, &starter, team, &id, key_id("run", &[&id, "fired"])).await {
+    let started = if matches!(may, MayStart::SignIn) {
+        Err(refused(format!(
+            "Ether could not check the Microsoft account of {} for more than three days. {} signs in to Ether again, then the next one starts",
+            starter.name, starter.name
+        )))
+    } else {
+        start_run_once(app, &starter, team, &id, key_id("run", &[&id, "fired"])).await
+    };
+    if let Err(e) = started {
         let SpaceError::Refused(why) = e else {
             return Err(e);
         };

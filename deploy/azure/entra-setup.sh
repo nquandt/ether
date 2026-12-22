@@ -2,31 +2,37 @@
 # Makes (or finds) the Microsoft Entra objects that Ether's enterprise
 # sign-in needs, and prints the IDs for the Bicep parameters. Run it with the
 # Azure CLI signed in to the tenant (`az login --tenant <tenant>`), as someone
-# who may create app registrations and groups; granting the Graph permission
-# needs an admin who may consent for the tenant. See docs/deploy-azure.md,
-# "Sign-in with Microsoft Entra ID".
+# who may create app registrations and groups. The sign-in needs no Microsoft
+# Graph permission and no admin consent. See docs/deploy-azure.md, "Sign-in
+# with Microsoft Entra ID".
 #
 # It makes:
 #   - two security groups (owners and members), unless they exist;
 #   - the app registration (single tenant) with a Web redirect URI, the
-#     groups claim in the ID token (SecurityGroup or ApplicationGroup) and
-#     the optional email claim, and its service principal;
+#     optional email claim, its service principal, and the groups claim in
+#     the ID token: ApplicationGroup (default) lists only the two groups,
+#     which it assigns to the app (needs Entra ID P1; direct members only);
+#     SecurityGroup lists every security group of the person, and refuses a
+#     person in more than 200;
 #   - with --identity-principal-id: a federated credential on the app
 #     registration that trusts the deployment's identity (its shared
 #     user-assigned managed identity; no secret);
 #   - with --secret-vault: a client secret, stored in that Key Vault only;
 #   - with --grant-graph: the Graph application permissions
 #     GroupMember.Read.All and User.ReadBasic.All, with admin consent (for
-#     accounts in more groups than a token lists, and for the group check at
-#     a session renewal);
+#     nested groups, or accounts in more groups than a token lists). They
+#     open every group of the tenant, and Ether does not need them. It uses
+#     them only with the template's entraGraphGroups=true;
 #   - with --grant-ado: the Azure DevOps delegated permission
 #     user_impersonation as a requested permission, so that a person's
 #     personal runs act as them on Azure DevOps; with --ado-admin-consent
 #     also the admin consent for the whole tenant (an oauth2PermissionGrant,
 #     made only when there is none), so no one sees a consent prompt;
-#   - with --token-key-vault: the key that seals each person's Microsoft
-#     refresh token, a random 32-byte secret in that Key Vault (made only
-#     when it is not there; never printed).
+#   - with --token-key-vault (use it always): the key that seals each
+#     person's Microsoft refresh token, a random 32-byte secret in that Key
+#     Vault (made only when it is not there; never printed). With it Ether
+#     reads a person's groups again with no sign-in; without it people sign
+#     in each day and schedules stop.
 #
 # Nothing in this file names a tenant, a subscription or an object: every
 # name comes from the arguments, every ID from the tenant.
@@ -38,7 +44,7 @@
 #     --admin-group <name of the owners group> \
 #     --users-group <name of the members group> \
 #     [--identity-principal-id <the template's output nodeIdentityPrincipalId>] \
-#     [--groups-claim SecurityGroup|ApplicationGroup] \
+#     [--groups-claim ApplicationGroup|SecurityGroup] \
 #     [--secret-vault <Key Vault name> [--secret-name <name>]] \
 #     [--grant-graph] \
 #     [--grant-ado [--ado-admin-consent]] \
@@ -57,7 +63,7 @@ redirect=""
 admin_group=""
 users_group=""
 principal=""
-claim="SecurityGroup"
+claim="ApplicationGroup"
 vault=""
 secret_name="ether-entra-client-secret"
 grant_graph=0
@@ -172,10 +178,9 @@ else
     say "Added the redirect URI"
   fi
 fi
-az ad app update --id "$app_id" --set groupMembershipClaims="$claim"
 optional='{"idToken":[{"name":"email","essential":false}]}'
 az ad app update --id "$app_id" --optional-claims "$optional"
-say "Groups claim: $claim; optional claim: email"
+say "Optional claim: email"
 
 sp_id=$(az ad sp list --filter "appId eq '$app_id'" --query "[0].id" -o tsv)
 if [ -z "$sp_id" ]; then
@@ -197,6 +202,12 @@ if [ "$claim" = "ApplicationGroup" ]; then
       say "Assigned the group $g to the app"
     fi
   done
+fi
+# After the assignment: a claim with no assigned group would let nobody in.
+az ad app update --id "$app_id" --set groupMembershipClaims="$claim"
+say "Groups claim: $claim"
+if [ "$(az ad sp show --id "$sp_id" --query appRoleAssignmentRequired -o tsv)" = "true" ]; then
+  say "Note: 'Assignment required' is on for this app. Then a person cannot consent for themselves: an admin gives the consent once, or turns it off (Ether checks the groups itself)."
 fi
 
 # The federated credential: the deployment identity's token is the client
@@ -306,6 +317,11 @@ if [ -n "$vault" ] && [ -z "$principal" ]; then
 fi
 if [ -n "$key_vault" ]; then
   echo "  entraTokenKeySecretName = '$key_name'"
+else
+  say "Note: no --token-key-vault. Unless entraTokenKeySecretName is set already, people sign in again each day, and schedules stop three days after a sign-in."
+fi
+if [ "$grant_graph" = 1 ]; then
+  echo "  entraGraphGroups = true"
 fi
 echo
 echo "Add people to the groups: owners to $admin_group, members to $users_group."

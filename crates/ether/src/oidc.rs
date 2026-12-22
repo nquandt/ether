@@ -353,13 +353,14 @@ pub async fn jwks(http: &reqwest::Client, d: &Discovery) -> Result<JwkSet, Strin
 }
 
 /// Checks an ID token: signature (a key of `keys`, by `kid`), `iss`, `aud`,
-/// `azp`, `exp` against `now_s` (seconds since 1970) and `nonce`.
+/// `azp`, `exp` against `now_s` (seconds since 1970) and `nonce`. `nonce` is
+/// None only for a renewed ID token (from a refresh token), which has none.
 pub fn verify(
     token: &str,
     keys: &JwkSet,
     issuer: &str,
     client_id: &str,
-    nonce: &str,
+    nonce: Option<&str>,
     now_s: u64,
 ) -> Result<IdClaims, String> {
     let bad = |why: &str| format!("the ID token is not valid: {why}");
@@ -413,7 +414,7 @@ pub fn verify(
     {
         return Err(bad("it is for another client"));
     }
-    if c.nonce.as_deref() != Some(nonce) {
+    if nonce.is_some() && c.nonce.as_deref() != nonce {
         return Err(bad("the nonce does not match"));
     }
     if c.sub.is_empty() {
@@ -474,7 +475,15 @@ mod tests {
     #[test]
     fn a_good_token_passes() {
         let k = key("k1");
-        let c = verify(&sign(&k, "k1", claims()), &k.jwks, ISS, "client-1", "n1", T).unwrap();
+        let c = verify(
+            &sign(&k, "k1", claims()),
+            &k.jwks,
+            ISS,
+            "client-1",
+            Some("n1"),
+            T,
+        )
+        .unwrap();
         assert_eq!(c.sub, "s1");
     }
 
@@ -482,7 +491,7 @@ mod tests {
     fn exp_is_checked_against_the_given_time() {
         let k = key("k1");
         let t = sign(&k, "k1", claims());
-        let ok = |now| verify(&t, &k.jwks, ISS, "client-1", "n1", now);
+        let ok = |now| verify(&t, &k.jwks, ISS, "client-1", Some("n1"), now);
         assert!(ok(T + 300 + LEEWAY_S).is_ok());
         assert!(ok(T + 300 + LEEWAY_S + 1).unwrap_err().contains("expired"));
     }
@@ -492,27 +501,27 @@ mod tests {
         let k = key("k1");
         let other = key("k1");
         let t = sign(&other, "k1", claims());
-        let e = verify(&t, &k.jwks, ISS, "client-1", "n1", T).unwrap_err();
+        let e = verify(&t, &k.jwks, ISS, "client-1", Some("n1"), T).unwrap_err();
         assert!(e.contains("signature"), "{e}");
 
         let t = sign(&k, "k1", claims());
-        let e = verify(&t, &k.jwks, "https://other.test", "client-1", "n1", T).unwrap_err();
+        let e = verify(&t, &k.jwks, "https://other.test", "client-1", Some("n1"), T).unwrap_err();
         assert!(e.contains("issuer"), "{e}");
-        let e = verify(&t, &k.jwks, ISS, "client-2", "n1", T).unwrap_err();
+        let e = verify(&t, &k.jwks, ISS, "client-2", Some("n1"), T).unwrap_err();
         assert!(e.contains("client"), "{e}");
-        let e = verify(&t, &k.jwks, ISS, "client-1", "n2", T).unwrap_err();
+        let e = verify(&t, &k.jwks, ISS, "client-1", Some("n2"), T).unwrap_err();
         assert!(e.contains("nonce"), "{e}");
 
         let mut c = claims();
         c["aud"] = json!(["client-1", "client-9"]);
         let t = sign(&k, "k1", c.clone());
-        assert!(verify(&t, &k.jwks, ISS, "client-1", "n1", T).is_err());
+        assert!(verify(&t, &k.jwks, ISS, "client-1", Some("n1"), T).is_err());
         c["azp"] = json!("client-1");
         let t = sign(&k, "k1", c);
-        assert!(verify(&t, &k.jwks, ISS, "client-1", "n1", T).is_ok());
+        assert!(verify(&t, &k.jwks, ISS, "client-1", Some("n1"), T).is_ok());
 
         let t = sign(&k, "k-unknown", claims());
-        let e = verify(&t, &k.jwks, ISS, "client-1", "n1", T).unwrap_err();
+        let e = verify(&t, &k.jwks, ISS, "client-1", Some("n1"), T).unwrap_err();
         assert!(e.contains("no provider key"), "{e}");
     }
 
@@ -525,7 +534,7 @@ mod tests {
             &EncodingKey::from_secret(b"client-secret").unwrap(),
         )
         .unwrap();
-        let e = verify(&t, &k.jwks, ISS, "client-1", "n1", T).unwrap_err();
+        let e = verify(&t, &k.jwks, ISS, "client-1", Some("n1"), T).unwrap_err();
         assert!(e.contains("algorithm"), "{e}");
     }
 

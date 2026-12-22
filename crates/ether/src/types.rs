@@ -101,6 +101,10 @@ pub struct Person {
     /// them, until a sign-in finds them in a group again.
     #[serde(default)]
     pub inactive: bool,
+    /// An owner removed the person: they cannot sign in and nothing starts
+    /// for them, whatever their groups say, until an owner lets them back in.
+    #[serde(default)]
+    pub removed: bool,
     /// Goes up by one with each save from an edit form. Send it back as
     /// `version` in the PATCH: if the object changed since, the answer is
     /// 409 `changed` with the current object.
@@ -248,6 +252,9 @@ pub struct OidcLink {
     /// at a session renewal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object_id: Option<String>,
+    /// Entra: when Entra last said which groups the person is in (ms).
+    #[serde(default)]
+    pub checked: u64,
 }
 obj!(OidcLink, "oidclink", parent: person, sort: created);
 

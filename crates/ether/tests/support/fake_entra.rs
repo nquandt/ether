@@ -8,7 +8,8 @@
 //!   an ID token with `oid` and `groups`, and a refresh token when the
 //!   sign-in asked for `offline_access`.
 //! - `refresh_token`: the person's refresh token for the Azure DevOps scope,
-//!   with the sign-in app's assertion. Each one works once: the answer has a
+//!   or for a new ID token (`openid`) with the groups that the person is in
+//!   now, with the sign-in app's assertion. Each one works once: the answer has a
 //!   new (rotated) refresh token and a delegated access token.
 //! - The Agent ID chain: T1 (`client_credentials` of the blueprint with
 //!   `fmi_path`), T2 (`client_credentials` of the agent identity with T1)
@@ -105,6 +106,15 @@ pub struct State0 {
     pub oid: String,
     pub groups: Vec<String>,
     codes: HashMap<String, Pending>,
+    /// The directory now: `oid` → subject, name and groups. A sign-in
+    /// writes it; a test changes the groups.
+    pub directory: HashMap<String, (String, String, Vec<String>)>,
+    /// What a refresh token answers instead: status, error, description.
+    pub refresh_error: Option<(u16, &'static str, &'static str)>,
+    /// How often it answered `refresh_error`.
+    pub refresh_errors: u32,
+    /// ID tokens renewed from a refresh token.
+    pub renewed: u32,
     /// Live refresh tokens: token → the person's `oid`.
     pub refresh: HashMap<String, String>,
     n: u64,
@@ -174,6 +184,10 @@ async fn authorize(State(f): State<F>, Query(q): Query<HashMap<String, String>>)
         name: f.name.clone(),
         groups: f.groups.clone(),
     };
+    f.directory.insert(
+        p.oid.clone(),
+        (p.sub.clone(), p.name.clone(), p.groups.clone()),
+    );
     f.codes.insert(code.clone(), p);
     let mut to = reqwest::Url::parse(&q["redirect_uri"]).unwrap();
     to.query_pairs_mut()
@@ -277,8 +291,16 @@ async fn token(
             if let Err(e) = app_auth(&form, &headers) {
                 return refuse(f, format!("refresh_token: {e}"));
             }
-            if let Err(e) = want(&form, "scope", &format!("{ADO_SCOPE} offline_access")) {
+            let renew =
+                form.get("scope").map(String::as_str) == Some("openid profile offline_access");
+            if !renew && let Err(e) = want(&form, "scope", &format!("{ADO_SCOPE} offline_access")) {
                 return refuse(f, format!("refresh_token: {e}"));
+            }
+            if let Some((s, error, why)) = f.refresh_error {
+                f.refresh_errors += 1;
+                let s = StatusCode::from_u16(s).unwrap();
+                return (s, Json(json!({"error": error, "error_description": why})))
+                    .into_response();
             }
             let rt = form.get("refresh_token").cloned().unwrap_or_default();
             // A refresh token works once: the old one after a rotation is
@@ -293,6 +315,29 @@ async fn token(
             f.log.redeemed += 1;
             let new = format!("rt-{oid}-{}", f.n);
             f.refresh.insert(new.clone(), oid.clone());
+            if renew {
+                f.renewed += 1;
+                let (sub, name, groups) = f.directory[&oid].clone();
+                let now = now();
+                // No nonce: only a sign-in has one.
+                let mut claims = json!({
+                    "iss": f.base, "sub": sub, "aud": CLIENT, "iat": now, "exp": now + 300,
+                    "name": name, "oid": oid,
+                });
+                // As Entra: no claim at all for a person in none of them.
+                if !groups.is_empty() {
+                    claims["groups"] = json!(groups);
+                }
+                let mut h = Header::new(Algorithm::ES256);
+                h.kid = Some("test-key".into());
+                let id_token =
+                    jsonwebtoken::encode(&h, &claims, &EncodingKey::from_ec_der(&f.key)).unwrap();
+                return Json(json!({
+                    "access_token": "graph-at", "refresh_token": new, "id_token": id_token,
+                    "token_type": "Bearer", "expires_in": 300,
+                }))
+                .into_response();
+            }
             Json(json!({
                 "access_token": format!("ado-user-{oid}-{}", f.n),
                 "refresh_token": new,
@@ -442,6 +487,10 @@ pub async fn start() -> F {
         oid: String::new(),
         groups: Vec::new(),
         codes: HashMap::new(),
+        directory: HashMap::new(),
+        refresh_error: None,
+        refresh_errors: 0,
+        renewed: 0,
         refresh: HashMap::new(),
         n: 0,
         t1s: HashMap::new(),
@@ -477,7 +526,9 @@ pub fn config(f: &F) -> EntraConfig {
         credential: EntraCredential::ManagedIdentity {
             identity_client_id: Some(MI_CLIENT.into()),
         },
+        // No Graph: the fake has none, so a call to it would fail.
         graph: Some(base.clone()),
+        graph_groups: false,
         identity_endpoint: Some(format!("{base}/msi")),
         agent_id_blueprint: Some(BLUEPRINT.into()),
         token_key: Some(TokenKeySource::Value {

@@ -4,7 +4,7 @@ For a person who works in a company's Ether. You need the address of the web app
 
 ## Sign in
 
-Open the address and choose **Sign in with Microsoft Entra ID**. There is no code and no invite. Do the same on your phone.
+Open the address and choose **Sign in with Microsoft Entra ID**. There is no code and no invite. Do the same on your phone. You stay signed in while you use it.
 
 ## Your first task
 
@@ -59,6 +59,7 @@ Use one thread for one task. For a new task start a new thread: the agent then r
 | "Waiting for a free sandbox" | All places are in use. The task starts by itself |
 | "Blocked" and a host name | Ask the people who run Ether to allow that host |
 | "set up the agent" | The agent has no identity for Azure DevOps yet. Tell the people who run Ether |
+| "could not check the Microsoft account" in a thread of a schedule | The person who added the schedule signs in to Ether again. The next start works |
 | Your groups are not known | Ask for a place in one of the two groups, then sign in again |
 | Ether is paused, or does not answer | Wait a minute, for example during an update. Your message waits in the browser and goes out later |
 

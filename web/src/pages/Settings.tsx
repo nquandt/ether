@@ -1,5 +1,5 @@
 import { useId, useState, type ReactNode } from 'react';
-import type { Backend, Device, GitConn, MeInfo, Mode } from '../api/client';
+import type { Backend, Device, GitConn, MeInfo, Mode, Person } from '../api/client';
 import { api, call } from '../api/client';
 import { useAct, useAgents, useBackends, useCompany, useDevices, useGit, useNodes, useOidc, usePairings, usePeople, useStorage, useSystem, useVersion } from '../api/hooks';
 import { agoWords, capital, initials, useIsPhone } from '../lib/format';
@@ -772,19 +772,59 @@ function PeopleSection() {
       <ErrorLine error={invite.error} />
       <QueryState q={people} what="the people" />
       {(people.data ?? []).map((x) => (
-        <div key={x.id} className="list-row" style={{ margin: 0, width: '100%' }}>
-          <span className="f-av" style={{ width: 26, height: 26, borderRadius: 13, fontSize: 10 }} aria-hidden="true">
-            {initials(x.name)}
-          </span>
-          <span className="t">{x.name}</span>
-          <span className="d">
-            {x.owner ? 'Owner' : 'Member'}
-            {x.id === me.person.id ? ' · you' : ''}
-          </span>
-          <span className="w">{joined(x.created)}</span>
-        </div>
+        <PersonRow key={x.id} x={x} />
       ))}
     </Section>
+  );
+}
+
+/** A person. An owner can remove the others, and let them back in. */
+function PersonRow({ x }: { x: Person }) {
+  const { me } = useCtx();
+  const confirm = useConfirm();
+  const path = { params: { path: { id: x.id } } };
+  const remove = useAct(() => call(api.DELETE('/people/{id}/access', path)));
+  const restore = useAct(() => call(api.PUT('/people/{id}/access', path)));
+  const mine = x.id === me.person.id;
+  const role = x.removed ? 'Removed' : x.inactive ? 'No access' : x.owner ? 'Owner' : 'Member';
+  const error = remove.error ?? restore.error;
+  return (
+    <div>
+      <div className="list-row" style={{ margin: 0, width: '100%', cursor: 'default' }}>
+        <span className="f-av" style={{ width: 26, height: 26, borderRadius: 13, fontSize: 10 }} aria-hidden="true">
+          {initials(x.name)}
+        </span>
+        <span className="t">{x.name}</span>
+        <span className="d">
+          {role}
+          {mine ? ' · you' : ''}
+        </span>
+        <span className="w">{joined(x.created)}</span>
+        {me.person.owner && !mine && (
+          <button
+            type="button"
+            className={x.removed ? 'f-btn' : 'f-btn danger'}
+            aria-label={x.removed ? `Let ${x.name} back in` : `Remove ${x.name}`}
+            disabled={remove.blocked || restore.blocked}
+            onClick={() => (x.removed ? restore.mutate(undefined) : confirm.ask('del'))}
+          >
+            {x.removed ? 'Let back in' : 'Remove'}
+          </button>
+        )}
+      </div>
+      <div style={{ padding: confirm.is('del') || error ? '0 16px 12px' : 0 }}>
+        <Confirm
+          open={confirm.is('del')}
+          title={`Remove ${x.name}?`}
+          effect="They are signed out everywhere now and cannot sign in again until an owner lets them back in. Their schedules and triggers start nothing. What they made stays."
+          action="Remove"
+          busy={remove.blocked}
+          onConfirm={() => remove.mutate(undefined, { onSettled: confirm.close })}
+          onCancel={confirm.close}
+        />
+        <ErrorLine error={error} />
+      </div>
+    </div>
   );
 }
 

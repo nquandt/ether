@@ -9,17 +9,27 @@
 //!   sign-in from the name and email in the ID token (no invite);
 //! - anyone else is refused.
 //!
-//! The groups come from the ID token's `groups` claim. When the token has no
-//! `groups` claim, or only the overage marker (`_claim_names.groups` or
-//! `hasgroups`, for an account in more than 200 groups), Ether asks Microsoft
-//! Graph (`checkMemberGroups`) with the app's own credential. That needs the
-//! application permissions `GroupMember.Read.All` and `User.ReadBasic.All`
-//! with admin consent; without them such a sign-in is refused with a reason.
-//! Each sign-in checks the groups again, and so does each session renewal
-//! (at most once a day per session, through Graph): an owner who left the
-//! admin group becomes a member, and someone in neither group is signed out.
-//! A renewal that cannot ask Graph ends the session: the next sign-in reads
-//! the groups from the token again.
+//! The groups come from the ID token's `groups` claim, and from nowhere else
+//! by default: Ether needs no Microsoft Graph permission. With the groups
+//! claim `ApplicationGroup` the token lists only the two groups, so they
+//! always fit; with `SecurityGroup` a token of an account in more than 200
+//! groups has only the overage marker (`_claim_names.groups` or
+//! `hasgroups`), and that sign-in is refused with a reason.
+//!
+//! Each sign-in reads the groups again, and so does each session renewal (at
+//! most once a day per session) and each start of a schedule or a trigger:
+//! Ether redeems the person's kept refresh token for a new ID token
+//! ([`crate::identity::renewed_claims`]). An owner who left the admin group
+//! becomes a member, and someone in neither group is signed out and nothing
+//! starts for them. When Entra gives no answer, the last known groups count
+//! for [`GRACE_MS`]; when it wants the person to sign in again, the session
+//! ends.
+//!
+//! Optional ([`EntraConfig::graph_groups`]): Ether asks Microsoft Graph
+//! (`checkMemberGroups`) with the app's own credential, for nested groups or
+//! the overage case. That needs the application permissions
+//! `GroupMember.Read.All` and `User.ReadBasic.All` with admin consent, which
+//! open every group of the tenant.
 //!
 //! The client credential: by default no secret at all. A federated
 //! credential on the app registration trusts the deployment's identity (on
@@ -58,6 +68,12 @@ pub const BUTTON: &str = "Microsoft Entra ID";
 /// another user.
 pub const GRAPH_PERMISSIONS: &str = "GroupMember.Read.All and User.ReadBasic.All";
 
+/// How long the last known groups of a person count while Entra gives no
+/// answer, or wants the person to sign in again before a schedule starts.
+pub const GRACE_MS: u64 = 3 * 24 * 3600 * 1000;
+/// The scope of a renewed ID token.
+pub const RENEW_SCOPE: &str = "openid profile";
+
 /// Why claim codes and invites are refused.
 pub const CLAIM_OFF: &str = "this Ether signs people in with Microsoft Entra ID: claim codes and invites are off. Owners are the members of the deployment's Entra admin group, members the members of its users group; they sign in with Microsoft Entra ID";
 
@@ -86,6 +102,11 @@ pub struct EntraConfig {
     /// own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph: Option<String>,
+    /// Ask Microsoft Graph for the groups that a token does not list
+    /// (`ETHER_ENTRA_GRAPH_GROUPS`): needs [`GRAPH_PERMISSIONS`] with admin
+    /// consent. Default: off, no Graph call at all.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub graph_groups: bool,
     /// The managed identity endpoint, in the IMDS form. Default: from the
     /// environment (`IDENTITY_ENDPOINT` on Container Apps, else IMDS). For
     /// tests.
@@ -96,7 +117,9 @@ pub struct EntraConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id_blueprint: Option<String>,
     /// The key that seals people's refresh tokens. None: Ether keeps no
-    /// refresh token, so personal runs cannot reach Azure DevOps.
+    /// refresh token, so personal runs cannot reach Azure DevOps, people sign
+    /// in again each day, and schedules stop [`GRACE_MS`] after the last
+    /// sign-in of the person who added them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_key: Option<TokenKeySource>,
 }
@@ -233,6 +256,7 @@ impl EntraConfig {
     /// | `ETHER_ENTRA_CREDENTIAL` | `managed_identity` (default) or `key_vault_secret` |
     /// | `ETHER_ENTRA_SECRET_NAME` | with `key_vault_secret`: the secret in `ETHER_KEYVAULT_URL` |
     /// | `ETHER_ENTRA_GRAPH` | default `https://graph.microsoft.com` |
+    /// | `ETHER_ENTRA_GRAPH_GROUPS` | `true`: also ask Graph for the groups; default `false` |
     /// | `ETHER_ENTRA_TOKEN_KEY_SECRET` | the token key: a secret in `ETHER_KEYVAULT_URL` |
     /// | `ETHER_AGENT_ID_BLUEPRINT` | the Agent ID blueprint's client ID |
     ///
@@ -244,7 +268,7 @@ impl EntraConfig {
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
         };
-        const ALL: [&str; 10] = [
+        const ALL: [&str; 11] = [
             "ETHER_ENTRA_TENANT",
             "ETHER_ENTRA_ISSUER",
             "ETHER_ENTRA_AUTHORITY",
@@ -254,6 +278,7 @@ impl EntraConfig {
             "ETHER_ENTRA_CREDENTIAL",
             "ETHER_ENTRA_SECRET_NAME",
             "ETHER_ENTRA_GRAPH",
+            "ETHER_ENTRA_GRAPH_GROUPS",
             "ETHER_ENTRA_TOKEN_KEY_SECRET",
         ];
         if ALL.iter().all(|k| get(k).is_none()) {
@@ -302,6 +327,15 @@ impl EntraConfig {
             )?,
             credential,
             graph: get("ETHER_ENTRA_GRAPH"),
+            graph_groups: match get("ETHER_ENTRA_GRAPH_GROUPS").as_deref() {
+                None | Some("false") => false,
+                Some("true") => true,
+                Some(other) => {
+                    return Err(format!(
+                        "ETHER_ENTRA_GRAPH_GROUPS is {other}: give true or false"
+                    ));
+                }
+            },
             identity_endpoint: None,
             agent_id_blueprint: get("ETHER_AGENT_ID_BLUEPRINT"),
             token_key: match get("ETHER_ENTRA_TOKEN_KEY_SECRET") {
@@ -362,6 +396,59 @@ impl GraphError {
     }
 }
 
+/// Why a refresh token gave no token.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RedeemError {
+    /// Entra says that the person is no longer let in: the account is
+    /// disabled or deleted, or not assigned to the app any more.
+    Gone(String),
+    /// Entra refuses the refresh token: the person signs in again.
+    SignIn(String),
+    /// No answer, or a problem that is not the person's (the app's
+    /// credential, a limit, an outage): the refresh token stays.
+    Failed(String),
+}
+
+impl RedeemError {
+    pub fn words(&self) -> &str {
+        match self {
+            RedeemError::Gone(w) | RedeemError::SignIn(w) | RedeemError::Failed(w) => w,
+        }
+    }
+
+    /// What the token endpoint's error answer means.
+    fn of(status: u16, body: &str) -> Self {
+        let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let words = az::error_words(body);
+        // AADSTS50057 disabled, 50034 not in the tenant, 50105 not assigned.
+        const GONE: [&str; 3] = ["AADSTS50057:", "AADSTS50034:", "AADSTS50105:"];
+        let desc = v["error_description"].as_str().unwrap_or_default();
+        if status >= 500 || status == 429 {
+            return RedeemError::Failed(format!("Entra answered {status} ({words})"));
+        }
+        if GONE.iter().any(|c| desc.starts_with(c)) {
+            return RedeemError::Gone(format!("Entra no longer lets this account in ({words})"));
+        }
+        match v["error"].as_str().unwrap_or_default() {
+            "invalid_grant" | "interaction_required" | "login_required" | "consent_required" => {
+                RedeemError::SignIn(format!(
+                    "Entra did not renew your Microsoft account's token ({words}): sign in again to connect it"
+                ))
+            }
+            _ => RedeemError::Failed(format!("Entra answered {status} ({words})")),
+        }
+    }
+}
+
+/// What a refresh token gave.
+pub struct Redeemed {
+    pub token: Token,
+    /// The new refresh token, if Entra rotated it.
+    pub refresh_token: Option<String>,
+    /// With `openid` in the scope: a new ID token.
+    pub id_token: Option<String>,
+}
+
 /// Entra sign-in at run time: the settings, the deployment's identity, and
 /// a Graph token.
 pub struct Entra {
@@ -384,6 +471,11 @@ pub struct Entra {
     /// sealed refresh token, kept until five minutes before they expire.
     delegated: tokio::sync::Mutex<HashMap<String, Token>>,
     token_endpoint: tokio::sync::OnceCell<String>,
+    /// One check of a person's groups at a time (a page sends many requests
+    /// at once when its session is due). Holds when a check last got no
+    /// answer (ms; 0: never), so that in an outage the sessions do not each
+    /// wait for their own timeout.
+    pub(crate) recheck: tokio::sync::Mutex<u64>,
 }
 
 impl Entra {
@@ -443,6 +535,7 @@ impl Entra {
             token_key: tokio::sync::OnceCell::new(),
             delegated: tokio::sync::Mutex::new(HashMap::new()),
             token_endpoint: tokio::sync::OnceCell::new(),
+            recheck: tokio::sync::Mutex::new(0),
         })
     }
 
@@ -510,17 +603,16 @@ impl Entra {
         open(self.key().await?, person, sealed)
     }
 
-    /// The person's delegated token for `scope` from their refresh token,
-    /// with the sign-in app's credential, at `token_endpoint`: the token,
-    /// and the new refresh token if Entra rotated it.
+    /// The person's tokens for `scope` from their refresh token, with the
+    /// sign-in app's credential, at `token_endpoint`.
     pub async fn redeem(
         &self,
         token_endpoint: &str,
         refresh_token: &str,
         scope: &str,
-    ) -> Result<(Token, Option<String>), String> {
+    ) -> Result<Redeemed, RedeemError> {
         let now = (self.clock)();
-        let auth = self.client_auth().await?;
+        let auth = self.client_auth().await.map_err(RedeemError::Failed)?;
         let scope = format!("{scope} offline_access");
         let mut form = vec![
             ("grant_type", "refresh_token"),
@@ -537,21 +629,23 @@ impl Entra {
             .body(crate::oidc::form_body(&form))
             .send()
             .await
-            .map_err(|e| format!("Entra did not answer: {}", e.without_url()))?;
+            .map_err(|e| {
+                RedeemError::Failed(format!("Entra did not answer: {}", e.without_url()))
+            })?;
         let status = r.status();
         let body = r.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(format!(
-                "Entra did not renew your Microsoft account's token ({}): sign in again to connect it",
-                az::error_words(&body)
-            ));
+            return Err(RedeemError::of(status.as_u16(), &body));
         }
-        let t = az::parse_token(&body, now).map_err(|e| format!("Entra's token answer: {e}"))?;
-        let rotated = serde_json::from_str::<Value>(&body)
-            .ok()
-            .and_then(|v| v["refresh_token"].as_str().map(str::to_string))
-            .filter(|r| !r.is_empty());
-        Ok((t, rotated))
+        let token = az::parse_token(&body, now)
+            .map_err(|e| RedeemError::Failed(format!("Entra's token answer: {e}")))?;
+        let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let text = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+        Ok(Redeemed {
+            token,
+            refresh_token: text("refresh_token"),
+            id_token: text("id_token"),
+        })
     }
 
     /// People's delegated tokens, by person (see [`crate::identity`]).
@@ -738,6 +832,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_refusal_of_the_person_ends_their_refresh_token() {
+        let of = |s: u16, e: &str, d: &str| {
+            RedeemError::of(s, &json!({"error": e, "error_description": d}).to_string())
+        };
+        let gone = of(
+            400,
+            "invalid_grant",
+            "AADSTS50057: The user account is disabled.",
+        );
+        assert!(matches!(gone, RedeemError::Gone(_)), "{gone:?}");
+        let gone = of(400, "invalid_grant", "AADSTS50105: not assigned to a role");
+        assert!(matches!(gone, RedeemError::Gone(_)), "{gone:?}");
+        let old = of(
+            400,
+            "invalid_grant",
+            "AADSTS700082: The refresh token has expired.",
+        );
+        assert!(matches!(old, RedeemError::SignIn(_)), "{old:?}");
+        // The app's own credential, a limit, an outage: not the person.
+        for e in [
+            of(
+                401,
+                "invalid_client",
+                "AADSTS700213: no matching federated identity",
+            ),
+            of(429, "invalid_grant", "slow down"),
+            RedeemError::of(503, "<html>"),
+        ] {
+            assert!(matches!(e, RedeemError::Failed(_)), "{e:?}");
+        }
+    }
+
     const ADMIN: &str = "00000000-0000-0000-0000-00000000000a";
     const USERS: &str = "00000000-0000-0000-0000-00000000000b";
 
@@ -891,6 +1018,7 @@ mod tests {
                 identity_client_id: None,
             },
             graph: None,
+            graph_groups: false,
             identity_endpoint: None,
             agent_id_blueprint: None,
             token_key: None,

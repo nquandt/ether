@@ -653,6 +653,7 @@ fn entra_config(issuer: &str, credential: EntraCredential) -> EntraConfig {
         users_group: USERS.into(),
         credential,
         graph: Some(issuer.into()),
+        graph_groups: true,
         identity_endpoint: Some(format!("{issuer}/msi")),
         agent_id_blueprint: None,
         token_key: None,

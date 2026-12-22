@@ -507,7 +507,19 @@ Decided by the owner, for a deployment run by a company (the Azure template).
 - **Claim codes stay for personal installs only.** With Entra set, `ether node claim`, the claim page and invites refuse with the reason.
 - **No secret by default.** The node proves itself as the app registration with the deployment's identity (on Azure the deployment's managed identity, a federated credential on the app registration); a client secret in Key Vault is the fallback.
 - **The template makes no Entra objects.** A script with names as arguments makes the app registration, its redirect URI, the groups claim and the federated credential, and prints the IDs for the template.
-- **Groups that do not fit in the token** (more than 200, or none of those the app sends) are read from Microsoft Graph with the app's own token (`GroupMember.Read.All`, `User.ReadBasic.All`, admin consent). Without that grant such a sign-in is refused with the reason, and a session ends at its renewal (the person signs in again).
+- **Groups that do not fit in the token**: replaced on 2026-12-22, see the next section.
+
+## Entra groups with no Microsoft Graph permission (2026-12-22)
+
+Decided by the owner after the first hand-off. `GroupMember.Read.All` and `User.ReadBasic.All` open every group and user of a tenant, and a company does not approve that for one tool.
+
+- **The sign-in needs no Graph permission and no admin consent.** The groups come from the ID token, which lists only the two groups assigned to the app (`ApplicationGroup`).
+- **Ether reads the groups again with the person's kept refresh token**: at the daily session renewal and before each start of a schedule or a trigger. The refresh gives a new ID token. People do not sign in for it.
+- **A removal may take up to a day of use.** An owner can remove a person at once in Settings. Faster removal by itself is open: [#216](https://github.com/nquandt/ether/issues/216).
+- **An outage signs nobody out at once.** The last good answer counts for three days. After that, a session ends, and a schedule shows a failed thread that says who must sign in.
+- **No app roles.** Assigned groups in the token give the same result, and the groups stay the one place that says who is in.
+- **Graph stays as an option**, off by default, for nested groups.
+- **Agent ID stays a requirement** for the agents on Azure DevOps. Its permission is limited to the agent users of one blueprint, so a company can approve it.
 
 ## Agent ID for Azure DevOps (2026-12-21)
 

@@ -29,12 +29,31 @@ There is no storage key, no Git token of a person and no client secret in the se
 | Contributor on the subscription | To register the resource providers, once, and to make the resource group |
 | Contributor, and User Access Administrator (or Owner), on the resource group | The template: it also makes role assignments |
 | Key Vault Secrets Officer on the new vault | Parts 4 and 5. The template gives it to `vaultAdminPrincipalId`: a person, or a group with `vaultAdminPrincipalType` `Group` |
-| May make app registrations and groups. Privileged Role Administrator or Global Administrator for the consent | Sign-in |
-| Agent ID Administrator, and the same right to consent | Agent identities (Azure DevOps only) |
+| May make app registrations and groups. **No admin consent and no Microsoft Graph permission** | Sign-in |
+| Agent ID Administrator, and Privileged Role Administrator or Global Administrator for the consent ([what to ask for](#what-to-ask-your-tenant-admin-for)) | Agent identities, and people as themselves on Azure DevOps (Azure DevOps only) |
 | Organization admin (Project Collection Administrator) | Access of the agent to Azure DevOps |
 | Owner of the GitHub organization | The GitHub App |
 
-**Decisions.** Make them before the first deployment.
+The tenant needs Entra ID P1: the sign-in assigns two groups to an app.
+
+### What to ask your tenant admin for
+
+Only Azure DevOps needs an admin. You can send this text:
+
+> We run an internal tool, Ether, in our Azure subscription. Its agents work on Azure DevOps with Microsoft Entra Agent ID. Please approve:
+>
+> 1. One **agent identity blueprint**, made by a person with the role Agent ID Administrator.
+> 2. For this blueprint, the application permission `AgentIdUser.ReadWrite.IdentityParentedBy`. It can manage only the agent users that this blueprint made. It reads no other user and no group.
+> 3. For each agent user, the delegated Azure DevOps permission `user_impersonation`, for that agent user only. What it can reach is set in Azure DevOps.
+> 4. For the sign-in app, the delegated Azure DevOps permission `user_impersonation`, so that a person's own runs act as that person. It gives nobody more access than they have.
+>
+> The app does not ask for `GroupMember.Read.All`, `User.Read.All`, `User.ReadBasic.All` or `Directory.Read.All`.
+
+Point 3 is needed again for each new agent. Without point 4 the agents still work; only personal chats on Azure DevOps do not.
+
+### Decisions
+
+Make them before the first deployment.
 
 1. **Region.** Azure offers sandbox groups in many regions, and the preflight checks yours. Ether was tried in **Central US** only.
 2. **How people reach the web app.** The deployment is private. Use a VPN or a peering into the VNet, or a proxy such as Azure Front Door with Private Link. For a test, a tunnel connector in the VNet is enough. Never make the gateway public. Choose the network ranges now too: they must be free in your network, and a subnet in use cannot change its range.
@@ -177,20 +196,22 @@ Two Entra groups say who gets in. The first group has the owners, the second the
 deploy/azure/entra-setup.sh --app-name "<name of the sign-in app>" --redirect-uri <entraRedirectUri> \
   --admin-group "<owners group>" --users-group "<members group>" \
   --identity-principal-id <nodeIdentityPrincipalId> \
-  --grant-graph --grant-ado --ado-admin-consent --token-key-vault <keyVaultName>
+  --token-key-vault <keyVaultName> --grant-ado --ado-admin-consent
 ```
 
-Leave out `--grant-ado --ado-admin-consent --token-key-vault` if you do not use Azure DevOps. If a group or the app registration exists already and is yours, add `--use-existing`. Add it for each later run too.
+Leave out `--grant-ado --ado-admin-consent` if you do not use Azure DevOps, or if point 4 of [the request](#what-to-ask-your-tenant-admin-for) is not approved. Always keep `--token-key-vault`: with it Ether reads the groups again with no sign-in. If a group or the app registration exists already and is yours, add `--use-existing`. Add it for each later run too.
 
 The script prints the IDs before it writes to the vault. If only the vault fails, correct the role and run it again with `--use-existing`.
 
-Set the parameters that the script prints (`entraClientId`, `entraTenantId`, `entraAdminGroupId`, `entraUsersGroupId`, `entraTokenKeySecretName`), and deploy again as in part 3. Add yourself to the owners group. If you use Azure DevOps, save `ether-entra-token-key` as you saved the key of the store.
+Set the parameters that the script prints (`entraClientId`, `entraTenantId`, `entraAdminGroupId`, `entraUsersGroupId`, `entraTokenKeySecretName`), and deploy again as in part 3. Add yourself to the owners group. Add people directly: Ether does not see a group inside a group. Save `ether-entra-token-key` as you saved the key of the store.
 
 **Check:** open the web app, choose "Sign in with Microsoft Entra ID", and see that Settings has "This Ether". Nobody has to claim Ether and nobody needs an invite.
 
 With Entra sign-in, people see no nodes and there is no join ticket. The owners see the web app, the gateway, the sandboxes and the store in Settings, **System**.
 
-A person who leaves both groups loses access at the next check, at the latest after a day of use. Then all sessions of the person end and their schedules and triggers stop.
+People stay signed in: Ether reads the groups again once a day, with no question to the person. A person who leaves both groups loses access at that check, at the latest after a day of use, and their schedules and triggers stop at the next start. To remove somebody at once, use Settings, **People**, **Remove**.
+
+If the sign-in fails, read the code that starts with `AADSTS` on the page of Microsoft, and see [Sign-in with Microsoft Entra ID](deploy-azure.md#sign-in-with-microsoft-entra-id).
 
 ## 6. A model and Git
 
@@ -267,6 +288,8 @@ Use a repository for tests that has at least one commit on its default branch.
 - Ether asks GitHub and Azure DevOps for news about once a minute. It has no webhooks.
 - Docker does not run inside a sandbox.
 - Private packages work from Azure Artifacts (NuGet and npm). GitHub Packages and private container registries do not work yet.
+- A removal from a group takes effect within a day of use, not at once ([#216](https://github.com/nquandt/ether/issues/216)). An owner can remove a person at once in Settings.
+- A Conditional Access rule on the location or the device can stop the silent check of the groups. Then people sign in each day ([details](deploy-azure.md#sign-in-with-microsoft-entra-id)).
 - The membership of a node ends after a year. Renew it by hand ([below](#regular-work)).
 - The template has no private endpoints for Blob and Key Vault, no firewall and no NAT gateway.
 
@@ -278,6 +301,8 @@ Use a repository for tests that has at least one commit on its default branch.
 2. Check out the tag of the new release: the template belongs to the image. Compare `main.example.bicepparam` with your file, and add what is new.
 3. Set the two new digests, and deploy as in part 3. A deployment removes each app secret and setting that you added by hand and that is not in the template. If you put your own sign-in (Easy Auth) in front of the web app, set its client secret again, and restart the app.
 4. See both apps with the new version in Settings, **System**.
+
+**From 0.1.10 or older:** Ether no longer asks Microsoft Graph. Run `entra-setup.sh` of part 5 again with `--use-existing` and `--token-key-vault`, set `entraTokenKeySecretName` if it is empty, and deploy. If you granted `GroupMember.Read.All` and `User.ReadBasic.All`, remove them from the app registration.
 
 Do not go back to an older image: it cannot always read what a newer one wrote. Go forward, or restore the backup.
 
@@ -297,7 +322,7 @@ Do not go back to an older image: it cannot always read what a newer one wrote. 
 
 **A model key or the GitHub App key.** Make the new key at the provider, enter it in Settings, then remove the old one at the provider.
 
-**A person leaves.** Remove them from the two groups.
+**A person leaves.** Remove them from the two groups. If it must take effect now, also remove them in Settings, **People**.
 
 **Remove a deployment.** Delete the resource group, the app registration, the agent identities, the two groups, the GitHub App and the seat. The vault can be recovered for 90 days, so its name stays taken: a new deployment with the same prefix in a resource group of the same name fails until then. Choose another prefix.
 

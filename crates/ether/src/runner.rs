@@ -77,8 +77,9 @@ fn slug(text: &str) -> String {
 /// Why a personal chat of a team does not start on a shared model.
 const OWN_MODEL: &str = "a personal chat uses a model of your own, not the shared models of the agents: add one in Settings, You";
 
-/// Why nothing starts for a person who left the Entra groups.
-const INACTIVE: &str = "this person is in neither of this Ether's Microsoft Entra groups any more";
+/// Why nothing starts for a person who left the Entra groups, or whom an
+/// owner removed.
+const INACTIVE: &str = "this person has no access to this Ether any more";
 
 /// Who a run acts as, its backend and its worker name.
 async fn actor(
@@ -89,7 +90,7 @@ async fn actor(
     backend: Option<String>,
     model: Option<String>,
 ) -> Res<(ActsAs, Backend, String, String)> {
-    if starter.inactive {
+    if starter.inactive || starter.removed {
         return Err(refused(INACTIVE));
     }
     let deployment = app.deployment().await?;

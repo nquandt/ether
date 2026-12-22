@@ -230,7 +230,8 @@ For an enterprise deployment (owner decision 2026-12-21, [decisions.md](decision
 - **The deployment is for a team**: new projects act as an agent, and the first owner is not asked who Ether is for. An owner can change it in Settings, This Ether.
 - A member of the **users group** is a member. The person is made at their first sign-in, with the name and email from the token; nobody invites them.
 - Anyone else is refused: "your Microsoft Entra account is in neither of this Ether's groups".
-- The groups are read again at **each sign-in** and at each **session renewal** (once a day of use). Leaving the admin group makes an owner a member; leaving both groups ends the session. So a removal takes effect at the latest a day after it, sooner if the person signs in again.
+- The groups are read again at **each sign-in**, at each **session renewal** (once a day of use) and before each start of a **schedule or a trigger**. The renewal is silent: nobody signs in for it. Leaving the admin group makes an owner a member; leaving both groups ends all sessions, and the person's schedules and triggers stop. So a removal from a group takes effect at the latest a day of use after it.
+- **An owner can remove a person at once** in Settings, People. The person is signed out everywhere and cannot sign in, whatever the groups say, until an owner chooses "Let back in".
 - Claim codes and invites are off: there is no claim link at start, `ether node claim` and `POST /api/v1/claim` refuse with the reason, and `GET /api/v1/setup` says the deployment is claimed (`claimed: true`, `entra: true`). Settings, How people sign in shows the provider read-only. A signed-in device cannot approve a new one, because the tenant's rules (more factors, a managed device) hold for each device only at Microsoft: open the app there and sign in. So `ether login` of the CLI is off too.
 
 **What the template needs.** The template makes no Entra objects. [entra-setup.sh](../deploy/azure/entra-setup.sh) makes them with the Azure CLI, names from its arguments, and prints the IDs:
@@ -241,12 +242,12 @@ For an enterprise deployment (owner decision 2026-12-21, [decisions.md](decision
    ```
    deploy/azure/entra-setup.sh --app-name <name> --redirect-uri <entraRedirectUri> \
      --admin-group <owners group name> --users-group <members group name> \
-     --identity-principal-id <nodeIdentityPrincipalId> [--groups-claim SecurityGroup] [--grant-graph]
+     --identity-principal-id <nodeIdentityPrincipalId> --token-key-vault <keyVaultName>
    ```
 
    The script stops at a group or an app registration that already has the name, and shows its owners. In many tenants anyone can make a group, and the people who control the admin group are the owners of this Ether. If the object is yours, run the script again with `--use-existing`. Use that option also for each later run.
 
-   It makes (or finds) the two security groups, the app registration (single tenant, a Web redirect URI, the groups claim `SecurityGroup` or `ApplicationGroup` in the ID token, the optional `email` claim), its service principal, and a **federated credential** on the app registration that trusts the deployment's identity (the managed identity every node has): issuer `https://login.microsoftonline.com/<tenant>/v2.0`, subject the identity's principal ID, audience `api://AzureADTokenExchange`. With `ApplicationGroup` it assigns both groups to the app (then the token lists only those two).
+   It makes (or finds) the two security groups, the app registration (single tenant, a Web redirect URI, the groups claim `ApplicationGroup` in the ID token, the optional `email` claim), its service principal, and a **federated credential** on the app registration that trusts the deployment's identity (the managed identity every node has): issuer `https://login.microsoftonline.com/<tenant>/v2.0`, subject the identity's principal ID, audience `api://AzureADTokenExchange`. It assigns both groups to the app, so the token lists only those two. And it makes the **token key** in the Key Vault.
 3. Set the parameters it prints and deploy again:
 
    | Parameter | Value |
@@ -257,17 +258,34 @@ For an enterprise deployment (owner decision 2026-12-21, [decisions.md](decision
    | `entraUsersGroupId` | The users group's object ID |
    | `entraCredential` | `managed_identity` (default): the federated credential, no secret. `key_vault_secret`: a client secret in the deployment's Key Vault |
    | `entraSecretName` | With `key_vault_secret`: the secret's name (default `ether-entra-client-secret`) |
+   | `entraTokenKeySecretName` | The token key's name in the Key Vault. Set it always: without it people sign in again each day, and schedules stop three days after the last sign-in of the person who added them |
+   | `entraGraphGroups` | `false` (default). `true` only for [the option with Graph](#option-graph) |
 
 4. Add people to the groups. The first person in the admin group to sign in finds Ether ready, with no claim.
 
 **The client credential.** With `managed_identity` the node asks its managed identity for a token for `api://AzureADTokenExchange` and sends it as the client assertion (`client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer`) to the tenant's token endpoint: no secret exists anywhere. The fallback, `key_vault_secret`, reads a client secret from the deployment's Key Vault with the same identity (`entra-setup.sh --secret-vault <vault>` makes one and stores it there; it expires in a year, so renew it). Change `entraCredential` with the script's matching option.
 
-**Many groups (the overage case) and Graph.** An ID token lists at most 200 groups. A person in more groups gets a token that says so (`_claim_names`) and lists none; a person in none of the groups that the app registration sends gets no `groups` claim at all. Then, and at each session renewal, the node asks Microsoft Graph (`POST /v1.0/users/<object ID>/checkMemberGroups` with the two group IDs) with an app-only token of the app registration. That needs the Graph **application** permissions `GroupMember.Read.All` and `User.ReadBasic.All` with admin consent (`entra-setup.sh --grant-graph`; a group with hidden membership also needs `Member.Read.Hidden`). Without them:
+**No Microsoft Graph permission.** The groups come from the ID token. At a sign-in Microsoft also gives Ether a refresh token of the person; Ether seals it with the token key. To read the groups again, Ether redeems it for a new ID token, which has the groups of that moment, and checks this token as at a sign-in. The person sees nothing. This also works for a schedule while nobody is online.
 
-- a sign-in that needs Graph is refused with the reason, which names the two permissions;
-- a session renewal cannot check the groups, so it ends the session, and the person signs in again (the token then has the groups, if they fit).
+What to know about the groups:
 
-With `ApplicationGroup` the token lists only the groups assigned to the app, so the overage case does not happen; renewal still needs Graph to keep a session past a day.
+- **Entra ID P1** is needed to assign a group to an app.
+- **Direct members only.** A person in a group inside one of the two groups is not in the token.
+- Keep **Assignment required** off on the enterprise application. If it is on, a person cannot consent for themselves, and an admin gives the consent once. Ether refuses people outside the groups in each case.
+- At the first sign-in Microsoft can ask the person to agree to the basic sign-in: name, email, and access while they are away. If your tenant lets nobody agree to an app, an admin agrees once to `openid`, `profile`, `email` and `offline_access` for this app. These permissions open no data of the tenant.
+
+What happens when Microsoft does not give the groups:
+
+| Microsoft says | Sessions | Schedules and triggers |
+| --- | --- | --- |
+| The account is disabled, deleted or not let in | End at once | Stop |
+| Sign in again (the refresh token ended, a password was reset, a Conditional Access rule wants it) | The next renewal ends the session; the person signs in | Go on for three days after the last good check, then each start shows a failed thread that says who must sign in |
+| Nothing (an outage) | Go on for three days after the last good check | The same |
+
+**Conditional Access.** Ether redeems the refresh token from Azure, not from the person's device. A rule on the location or the device can refuse that. Then people sign in each day, and the schedules stop after three days. Exclude the sign-in app from such a rule, or accept this.
+
+<a id="option-graph"></a>
+**Option: Graph.** Use this only if you must have nested groups, or if your tenant has no P1 and people are in more than 200 groups. Run the script with `--grant-graph`, and set `entraGraphGroups` to `true`. Then Ether asks Graph (`POST /v1.0/users/<object ID>/checkMemberGroups` with the two group IDs) at each renewal, and at a sign-in when the token lists no groups. It needs the **application** permissions `GroupMember.Read.All` and `User.ReadBasic.All` with admin consent, and these read every group and every user of the tenant. A group with hidden membership also needs `Member.Read.Hidden`. With `--groups-claim SecurityGroup` and no Graph, a person in more than 200 groups is refused with the reason.
 
 ### In front of the web app
 
@@ -310,6 +328,7 @@ The template builds none of the proxies. With runs on the group the environment 
   | `ETHER_ACA_IMAGE` | none: the run image (an OCI image pinned by digest, `disk:<id>` or `public:<name>`). Runs on the group need it |
   | `ETHER_ENTRA_TENANT` (or `ETHER_ENTRA_ISSUER`, `ETHER_ENTRA_AUTHORITY`), `ETHER_ENTRA_CLIENT_ID`, `ETHER_ENTRA_ADMIN_GROUP`, `ETHER_ENTRA_USERS_GROUP` | none: no Entra sign-in. All four together turn on [Sign-in with Microsoft Entra ID](#sign-in-with-microsoft-entra-id); one without the others stops the start with the reason |
   | `ETHER_ENTRA_CREDENTIAL` | `managed_identity` (the federated credential with `ETHER_AZURE_CLIENT_ID`'s identity); or `key_vault_secret`, with `ETHER_ENTRA_SECRET_NAME` in `ETHER_KEYVAULT_URL` |
+  | `ETHER_ENTRA_GRAPH_GROUPS` | `false`: no call to Microsoft Graph for the sign-in. `true`: also ask Graph for the groups ([the option with Graph](#option-graph)); the template sets `entraGraphGroups` |
   | `ETHER_ENTRA_GRAPH` | `https://graph.microsoft.com` (a national cloud sets its own) |
   | `ETHER_ACA_NODE_URL` | none: the gateway's stable name as a sandbox reaches it: `https://<gateway app FQDN>` (port 443 by default; the egress rule is an HTTPS rule for the host), or `http://<IPv4 address>:<port>` (a TCP rule; it cannot sit next to the egress layer's HTTP rules). Runs on the group need it |
   | `ETHER_ACA_EGRESS_GATEWAY` | none: the egress layer's Rewrite rules for the ruled hosts go to this host name of the gateway (`https://<fqdn>`, `http://<fqdn>` or a bare FQDN; no IP address, no port) ([The egress layer on ACA](#the-egress-layer-on-aca)) |
@@ -318,7 +337,7 @@ The template builds none of the proxies. With runs on the group the environment 
   | `ETHER_EGRESS_ADO_FEEDS` | none: no private feed. Azure Artifacts feeds, comma-separated; the template sets `egressAdoFeeds` ([Private feeds](#private-feeds)). A wrong entry stops the start with the reason. |
   | `ETHER_ADO_ORG` | none: the Azure DevOps organization URL for a Microsoft Entra connection when the form leaves it empty; the template sets `adoOrgUrl` |
   | `ETHER_AGENT_ID_BLUEPRINT` | none: no team agent acts on Azure DevOps. The Agent ID blueprint's client ID; the template sets `agentIdBlueprint` |
-  | `ETHER_ENTRA_TOKEN_KEY_SECRET` | none: no Microsoft account tokens are kept. The token key's secret name in `ETHER_KEYVAULT_URL`; the template sets `entraTokenKeySecretName` |
+  | `ETHER_ENTRA_TOKEN_KEY_SECRET` | none: no Microsoft account tokens are kept, so the groups are read only at a sign-in. The token key's secret name in `ETHER_KEYVAULT_URL`; the template sets `entraTokenKeySecretName` |
 
   With `deploySandboxGroup=true` the template sets the four `ETHER_ACA_*` variables (group ID, endpoint, the node identity's client ID, VNet connection); without it, none. With an internal environment and `sandboxImage` as well, it sets them on the gateway app with `ETHER_ACA_IMAGE`, `ETHER_ACA_NODE_URL` and `ETHER_ACA_EGRESS_GATEWAY` (both the gateway app's FQDN) and `ETHER_SLOTS`. A node with a group but without the image, the address or the VNet connection starts with 0 slots and says which setting is missing. A container signs in to the group with its managed identity only. Another `ETHER_ACA_*` variable without `ETHER_ACA_GROUP`, or a group with neither a region nor an endpoint, stops the start with the reason.
 
