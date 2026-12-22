@@ -29,3 +29,13 @@ export function afterNewProject<T>(p: { id: string }, close: () => void, navigat
   close();
   return navigate(projectWork(p));
 }
+
+/** The logins in a field: separated by commas, spaces or new lines, with no `@` in front, each once. */
+export function authorNames(text: string): string[] {
+  const out: string[] = [];
+  for (const part of text.split(/[\s,;]+/)) {
+    const n = part.replace(/^@+/, '');
+    if (n && !out.some((o) => o.toLowerCase() === n.toLowerCase())) out.push(n);
+  }
+  return out;
+}

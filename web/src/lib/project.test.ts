@@ -2,7 +2,7 @@ import createClient from 'openapi-fetch';
 import { describe, expect, it } from 'vitest';
 import type { paths } from '../api/schema';
 import type { Agent } from '../api/client';
-import { addProject, afterNewProject, projectWork } from './project';
+import { addProject, afterNewProject, authorNames, projectWork } from './project';
 
 type Sent = { method: string; path: string; body: unknown };
 
@@ -61,5 +61,16 @@ describe('afterNewProject', () => {
     expect(order).toEqual(['close', 'navigate']);
     expect(to).toEqual({ to: '/projects/$id/$tab', params: { id: 'prj-9', tab: 'work' }, search: {} });
     expect(projectWork({ id: 'x' }).params.tab).toBe('work');
+  });
+});
+
+describe('authorNames', () => {
+  it('reads logins, without @ and doubles', () => {
+    expect(authorNames(' @octocat, renovate[bot]\nOctoCat  ana@example.test,')).toEqual([
+      'octocat',
+      'renovate[bot]',
+      'ana@example.test',
+    ]);
+    expect(authorNames(' , ')).toEqual([]);
   });
 });

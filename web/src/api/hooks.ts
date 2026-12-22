@@ -28,6 +28,7 @@ export const keys = {
   pairings: ['pairings'] as const,
   schedules: (id: string) => ['schedules', id] as const,
   triggers: (id: string) => ['triggers', id] as const,
+  outside: (id: string) => ['outside', id] as const,
   storage: ['storage'] as const,
   search: (q: Record<string, string>) => ['search', q] as const,
 };
@@ -100,6 +101,14 @@ export function useTriggers(id: string) {
   return useQuery({
     queryKey: keys.triggers(id),
     queryFn: () => call(api.GET('/projects/{id}/triggers', { params: { path: { id } } })),
+  });
+}
+
+/** The issues and PRs from outside that wait for a person of the project. */
+export function useOutside(id: string) {
+  return useQuery({
+    queryKey: keys.outside(id),
+    queryFn: () => call(api.GET('/projects/{id}/outside', { params: { path: { id } } })),
   });
 }
 

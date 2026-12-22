@@ -1770,6 +1770,114 @@
         }
       }
     },
+    "/projects/{id}/outside": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "The new issues, work items and PRs from authors who are not trusted:\nthose that wait, newest first.",
+        "operationId": "outside_items",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OutsideItem"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/{id}/outside/{oid}": {
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Starts a run for an item from outside by hand, or dismisses it. The agent\ngets its text marked as data from outside.",
+        "operationId": "answer_outside",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "oid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OutsideAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutsideItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/projects/{id}/schedules": {
       "get": {
         "tags": [
@@ -4078,6 +4186,13 @@
           "created"
         ],
         "properties": {
+          "account": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For an Azure DevOps token: the identity ID of its account. The login\nis only a display name, which proves nothing."
+          },
           "app_id": {
             "type": [
               "string",
@@ -5473,6 +5588,109 @@
           }
         }
       },
+      "OutsideAnswer": {
+        "type": "object",
+        "required": [
+          "start"
+        ],
+        "properties": {
+          "start": {
+            "type": "boolean",
+            "description": "Start a run for each trigger of its kind, as the signed-in person;\nfalse dismisses the item."
+          }
+        }
+      },
+      "OutsideItem": {
+        "type": "object",
+        "description": "A new issue, work item or PR that would start a run, from an author who\nis not trusted: it waits for a person of the project, who starts it by\nhand or dismisses it. It stays after that, so it does not come back.",
+        "required": [
+          "id",
+          "space",
+          "project",
+          "event",
+          "on",
+          "number",
+          "title",
+          "body",
+          "url",
+          "author",
+          "unchecked",
+          "at",
+          "created"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it happened on the host, in ms.",
+            "minimum": 0
+          },
+          "author": {
+            "type": "string",
+            "description": "The author's account on the Git host."
+          },
+          "author_id": {
+            "type": "string",
+            "description": "The author's identity ID on Azure DevOps."
+          },
+          "body": {
+            "type": "string",
+            "description": "The text as Ether read it first. A run that starts by hand gets this\ntext, not a later edit."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "event": {
+            "type": "string",
+            "description": "The event's ID, for example `github:o/r:issue:7`."
+          },
+          "id": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "on": {
+            "$ref": "#/components/schemas/EventKind"
+          },
+          "project": {
+            "type": "string"
+          },
+          "resolved": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was started or dismissed.",
+            "minimum": 0
+          },
+          "space": {
+            "type": "string"
+          },
+          "threads": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The threads that it started."
+          },
+          "title": {
+            "type": "string"
+          },
+          "unchecked": {
+            "type": "boolean",
+            "description": "Ether could not check the author yet: it asks again, and starts the\nrun if the author is trusted."
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
       "PairAnswer": {
         "type": "object",
         "required": [
@@ -5774,6 +5992,12 @@
             "format": "int64",
             "minimum": 0
           },
+          "outside_comments": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Comments of people who are not trusted authors, or whom Ether could\nnot check: they do not go to the agent.",
+            "minimum": 0
+          },
           "outside_push": {
             "type": "boolean",
             "description": "Someone else pushed to the branch (a force push or a new commit that\nEther did not make): the next run starts from the new head."
@@ -5887,6 +6111,13 @@
           "space": {
             "type": "string"
           },
+          "trusted_authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Accounts on the Git host that may start and steer agents, besides the\npeople who can write to the repository and the people of the project:\nGitHub logins, or Azure DevOps sign-in names (see [`crate::authors`])."
+          },
           "version": {
             "type": "integer",
             "format": "int64",
@@ -5978,6 +6209,16 @@
               "null"
             ],
             "description": "Removes a member. The owner of the deployment and the person who made\nthe project remove anyone; a member removes themselves. The last\nmember stays."
+          },
+          "trusted_authors": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "More accounts on the Git host whose issues, PRs, comments and reviews\nmay start and steer agents: GitHub logins, or Azure DevOps sign-in\nnames. The whole list. The owner or the person who made the project."
           },
           "version": {
             "type": [

@@ -292,6 +292,11 @@ function ItemView({ i, where, onDone }: { i: InboxItem; where: string; onDone: (
           Open the agent
         </Link>
       )}
+      {i.kind === 'paused' && i.project && !i.thread && (
+        <Link className="f-btn" to="/projects/$id/$tab" params={{ id: i.project, tab: 'settings' }} search={{}}>
+          Open the project
+        </Link>
+      )}
       {!done && (
         <button className="f-ib" disabled={act.blocked} onClick={() => send({})} aria-label="Dismiss" title="Dismiss">
           <Close />

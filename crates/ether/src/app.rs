@@ -46,6 +46,8 @@ pub struct App {
     pub storage: crate::storage::Ctl,
     /// The outbox drain of this node (see [`crate::outbox`]).
     pub outbox: crate::outbox::Ctl,
+    /// What the Git hosts said about authors (see [`crate::authors`]).
+    pub authors: crate::authors::Cache,
     /// Wakes the PR loop at once, for example after a PR event.
     pub wake_prs: tokio::sync::Notify,
     /// The sandbox capacities of this node and the others, for dispatch.

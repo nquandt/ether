@@ -2476,6 +2476,7 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
     if token.is_empty() {
         return Err(bad("enter the token"));
     }
+    let mut account = None;
     let login = match b.host {
         GitHost::Github => crate::github::Github::new(&app.git_hosts, &token)
             .login()
@@ -2486,10 +2487,14 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
                 .org
                 .clone()
                 .ok_or_else(|| bad("enter the organization URL"))?;
-            crate::ado::Ado::new(&app.git_hosts, &org, &token)
+            let ado = crate::ado::Ado::new(&app.git_hosts, &org, &token);
+            let login = ado
                 .login()
                 .await
-                .map_err(|e| bad(format!("Azure DevOps refused the token: {e}")))?
+                .map_err(|e| bad(format!("Azure DevOps refused the token: {e}")))?;
+            // Who it is, for the trusted authors of the person's projects.
+            account = ado.me().await.ok();
+            login
         }
     };
     let id = new_id("git");
@@ -2507,6 +2512,7 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
         },
         app_id: None,
         installation_id: None,
+        account,
         created: now_ms(),
     };
     app.spaces.put(DEPLOYMENT, &conn).await?;
@@ -2566,6 +2572,7 @@ async fn add_ado_entra(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn, 
         person: None,
         app_id: None,
         installation_id: None,
+        account: None,
         created: now_ms(),
     };
     app.spaces.put(DEPLOYMENT, &conn).await?;
@@ -2638,6 +2645,7 @@ async fn add_github_app(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn,
         person: None,
         app_id: Some(app_id),
         installation_id: Some(installation),
+        account: None,
         created: now_ms(),
     };
     app.spaces.put(DEPLOYMENT, &conn).await?;
@@ -2865,6 +2873,7 @@ async fn add_project(State(app): S, Me(p): Me, Json(b): Json<NewProject>) -> R<P
         git: None,
         needs: Default::default(),
         prefer_node: None,
+        trusted_authors: Vec::new(),
     };
     app.spaces.put(&t, &project).await?;
     // The owner assigns the agent at once; for anyone else, an owner adds
@@ -2898,6 +2907,28 @@ pub struct ProjectPatch {
     /// The preferred machine for new runs (a node ID); "" clears it. The
     /// owner or the person who made the project.
     pub prefer_node: Option<String>,
+    /// More accounts on the Git host whose issues, PRs, comments and reviews
+    /// may start and steer agents: GitHub logins, or Azure DevOps sign-in
+    /// names. The whole list. The owner or the person who made the project.
+    pub trusted_authors: Option<Vec<String>>,
+}
+
+/// The names as Ether keeps them: no `@`, no empty or double ones.
+fn author_names(list: Vec<String>) -> Result<Vec<String>, Fail> {
+    let mut out: Vec<String> = Vec::new();
+    for n in list {
+        let n = n.trim().trim_start_matches('@').to_string();
+        if n.chars().count() > 200 || n.chars().any(char::is_control) {
+            return Err(bad("a trusted author is a login of at most 200 characters"));
+        }
+        if !n.is_empty() && !out.iter().any(|o| o.to_lowercase() == n.to_lowercase()) {
+            out.push(n);
+        }
+    }
+    if out.len() > 100 {
+        return Err(bad("a project takes at most 100 trusted authors"));
+    }
+    Ok(out)
 }
 
 /// Changes a project. Only a member, or the owner of the deployment.
@@ -2971,6 +3002,14 @@ async fn patch_project(
         return Err(forbidden(
             "only the owner or the person who made the project sets where its runs go",
         ));
+    }
+    if let Some(list) = b.trusted_authors {
+        if !admin_of(&p, &pr) {
+            return Err(forbidden(
+                "only the owner or the person who made the project sets its trusted authors",
+            ));
+        }
+        pr.trusted_authors = author_names(list)?;
     }
     if let Some(n) = b.needs {
         pr.needs = n;
@@ -3383,6 +3422,65 @@ async fn delete_trigger(
         )
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The new issues, work items and PRs from authors who are not trusted:
+/// those that wait, newest first.
+#[utoipa::path(get, path = "/projects/{id}/outside", tag = "projects", params(("id" = String, Path)),
+    responses((status = 200, body = Vec<OutsideItem>), (status = 403, body = ApiError)))]
+async fn outside_items(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Vec<OutsideItem>> {
+    let (t, _) = readable_project(&app, &p, &id).await?;
+    let mut list = app.spaces.list::<OutsideItem>(&t, Some(&id)).await?;
+    list.retain(|i| i.resolved.is_none());
+    list.sort_by_key(|i| std::cmp::Reverse(i.at));
+    Ok(Json(list))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct OutsideAnswer {
+    /// Start a run for each trigger of its kind, as the signed-in person;
+    /// false dismisses the item.
+    pub start: bool,
+}
+
+/// Starts a run for an item from outside by hand, or dismisses it. The agent
+/// gets its text marked as data from outside.
+#[utoipa::path(post, path = "/projects/{id}/outside/{oid}", tag = "projects",
+    params(("id" = String, Path), ("oid" = String, Path)), request_body = OutsideAnswer,
+    responses((status = 200, body = OutsideItem), (status = 400, body = ApiError), (status = 403, body = ApiError)))]
+async fn answer_outside(
+    State(app): S,
+    Me(p): Me,
+    Path((id, oid)): Path<(String, String)>,
+    Json(b): Json<OutsideAnswer>,
+) -> R<OutsideItem> {
+    let (t, pr) = member_project(&app, &p, &id).await?;
+    let mut item = app
+        .spaces
+        .get::<OutsideItem>(&t, &oid)
+        .await?
+        .filter(|i| i.project == pr.id)
+        .ok_or_else(|| not_found("item"))?;
+    if item.resolved.is_some() {
+        return Ok(Json(item));
+    }
+    if b.start {
+        let triggers = app.spaces.list::<Trigger>(&t, Some(&pr.id)).await?;
+        if !triggers.iter().any(|x| x.on == item.on) {
+            return Err(bad(
+                "the project has no trigger for this kind of event: add one first",
+            ));
+        }
+        item.threads = crate::outside::start(&app, &pr, &item, &triggers, &p).await?;
+    }
+    item.resolved = Some(now_ms());
+    // Its text is not needed any more; the row stays, so it does not come
+    // back.
+    item.body = String::new();
+    app.spaces.put(&t, &item).await?;
+    let held = app.spaces.list::<OutsideItem>(&t, Some(&pr.id)).await?;
+    crate::outside::sync_line(&app, &pr, &held, now_ms()).await?;
+    Ok(Json(item))
 }
 
 // ---- Threads ----
@@ -4682,6 +4780,8 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(schedules, add_schedule))
         .routes(routes!(delete_schedule))
         .routes(routes!(triggers, add_trigger))
+        .routes(routes!(outside_items))
+        .routes(routes!(answer_outside))
         .routes(routes!(delete_trigger))
         .routes(routes!(threads, new_thread))
         .routes(routes!(get_thread))
