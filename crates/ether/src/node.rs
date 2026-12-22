@@ -36,7 +36,7 @@ struct Inner {
     /// One join of a lease at a time per space: a second `lease` call waits
     /// until the first turn of the first one is done.
     joining: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    leases: Mutex<Vec<JoinHandle<()>>>,
+    leases: Mutex<LeaseTasks>,
     /// Ends the lease task of a space for good, for a move of the store.
     retire: Mutex<BTreeMap<String, mpsc::UnboundedSender<Retire>>>,
     /// Ends the lease task of a space that this node may no longer hold (a
@@ -48,6 +48,24 @@ struct Inner {
     /// The last trouble with the key of the store: logged once.
     said: Mutex<String>,
     stopped: watch::Receiver<bool>,
+}
+
+/// The lease tasks of a node.
+#[derive(Default)]
+struct LeaseTasks {
+    tasks: Vec<JoinHandle<()>>,
+    /// The node stops or is aborted: no new lease task starts. A lease task
+    /// ships the led spaces when the node stops, so one that starts after
+    /// the stop took the list would write to the store after the stop.
+    closed: bool,
+}
+
+impl LeaseTasks {
+    /// The tasks to end; none starts after this.
+    fn close(&mut self) -> Vec<JoinHandle<()>> {
+        self.closed = true;
+        std::mem::take(&mut self.tasks)
+    }
 }
 
 pub struct Node {
@@ -301,7 +319,7 @@ impl Node {
             app: app.clone(),
             leased: Mutex::new(BTreeSet::new()),
             joining: Mutex::new(BTreeMap::new()),
-            leases: Mutex::new(Vec::new()),
+            leases: Default::default(),
             retire: Mutex::new(BTreeMap::new()),
             leave: Mutex::new(BTreeMap::new()),
             referee: Mutex::new(referee),
@@ -742,7 +760,7 @@ impl Node {
         // tasks ship the last writes before they release. One after the
         // other, such a task waited out the whole bound, and the leases got
         // none of it left.
-        let leases = std::mem::take(&mut *self.inner.leases.lock().expect("lock"));
+        let leases = self.inner.leases.lock().expect("lock").close();
         let tasks = self
             .tasks
             .into_iter()
@@ -920,8 +938,14 @@ impl Node {
         self.runner.abort();
         let _ = self.runner.await;
         self.inner.app.keeper.forget();
-        let leases = std::mem::take(&mut *self.inner.leases.lock().expect("lock"));
-        for t in self.tasks.into_iter().map(|(_, t)| t).chain(leases) {
+        // The tasks first: one of them joins leases, and would else add a
+        // lease task after the list was taken.
+        for (_, t) in self.tasks {
+            t.abort();
+            let _ = t.await;
+        }
+        let leases = self.inner.leases.lock().expect("lock").close();
+        for t in leases {
             t.abort();
             let _ = t.await;
         }
@@ -1422,15 +1446,29 @@ impl Inner {
         // The first turn ends when its role is in: a new leader has opened
         // the space. The lease renews in the meantime.
         let (joined_tx, joined) = oneshot::channel();
-        let task = tokio::spawn(run_lease(
-            elector,
-            space,
-            self.spaces.clone(),
-            first,
-            joined_tx,
-            control,
-        ));
-        self.leases.lock().expect("lock").push(task);
+        // The check and the start are one step under the lock, so a stop
+        // either gets this task or prevents it.
+        let late = {
+            let mut leases = self.leases.lock().expect("lock");
+            if leases.closed {
+                Some(elector)
+            } else {
+                leases.tasks.push(tokio::spawn(run_lease(
+                    elector,
+                    space,
+                    self.spaces.clone(),
+                    first,
+                    joined_tx,
+                    control,
+                )));
+                None
+            }
+        };
+        if let Some(mut elector) = late {
+            // The node stops: give the lease back. Nothing opened the space.
+            elector.release().await?;
+            return Ok(());
+        }
         let _ = joined.await;
         Ok(())
     }
@@ -1911,6 +1949,12 @@ pub(crate) async fn run_lease<S, C, H>(
                 if let Err(e) = elector.release().await {
                     eprintln!("{space}: release failed: {e}");
                 }
+                // An open that is under way claims the manifest: it ends
+                // before the stop does, so nothing writes to the store
+                // after it. The lease is free already.
+                if let Some(h) = applying.take() {
+                    let _ = h.await;
+                }
                 return;
             }
         }
@@ -2328,6 +2372,59 @@ mod tests {
         let (raw, _) = referee.get(key).await.unwrap().unwrap();
         let record: LeaseRecord = serde_json::from_slice(&raw).unwrap();
         assert!(record.released && record.epoch == 1, "{record:?}");
+    }
+
+    /// A node that stopped (or was aborted) writes nothing to the led
+    /// stores any more, also when a join of a lease ends after that. The
+    /// lease task of such a join found the node stopped, and shipped the
+    /// led spaces while a backup copied them: the copy had the new manifest
+    /// without the log segment that it names ("missing segment").
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_join_that_ends_after_the_stop_ships_nothing() {
+        for abort in [false, true] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let dir = tmp.path().join("node");
+            let owner = ether_trust::OwnerKey::generate();
+            let id = ether_mesh::node_id(&dir).unwrap().to_string();
+            let all = ether_trust::Spaces::All;
+            let member = Membership {
+                trust: ether_trust::TrustRoot {
+                    deployment: "dep".into(),
+                    owners: vec![owner.id()],
+                },
+                cert: owner.certify(&ether_trust::CertBody::new("dep", &id, "n", all, 0)),
+            };
+            let mut cfg = NodeConfig::new(tmp.path().join("store"), vec![], NetworkKind::Direct);
+            cfg.http = "127.0.0.1:0".into();
+            cfg.slots = 0;
+            let wall = ether_trust::ManualWall::new(0);
+            let node = Node::start(&dir, &cfg, Some(member), wall).await.unwrap();
+            let inner = node.inner.clone();
+            if abort {
+                node.abort().await;
+            } else {
+                node.stop().await;
+            }
+
+            // A write that no ship took: a late ship would show it.
+            let led = inner.spaces.led_store(DEPLOYMENT).expect("led");
+            led.lock().await.write(a_write(1)).unwrap();
+            let before = led.lock().await.shipped_seq();
+
+            inner.lease("late".into()).await.unwrap();
+            let late = std::mem::take(&mut inner.leases.lock().unwrap().tasks);
+            let started = late.len();
+            for t in late {
+                t.await.unwrap();
+            }
+            assert_eq!(led.lock().await.shipped_seq(), before, "abort: {abort}");
+            assert_eq!(started, 0, "abort: {abort}");
+            // The late lease is free for the next node.
+            let bucket = inner.referee.lock().unwrap().clone();
+            let (raw, _) = bucket.get("spaces/late/lease").await.unwrap().unwrap();
+            let record: LeaseRecord = serde_json::from_slice(&raw).unwrap();
+            assert!(record.released, "{record:?}");
+        }
     }
 
     #[test]

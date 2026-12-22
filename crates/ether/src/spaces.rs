@@ -495,6 +495,12 @@ impl Spaces {
         self.led.lock().expect("lock").contains_key(space)
     }
 
+    /// The led store of `space`, for tests of what happens to its writes.
+    #[cfg(test)]
+    pub(crate) fn led_store(&self, space: &str) -> Option<Arc<tokio::sync::Mutex<Store>>> {
+        self.led.lock().expect("lock").get(space).cloned()
+    }
+
     /// For a space that this node leads: the last sequence number and the
     /// last one in the bucket.
     pub async fn shipped(&self, space: &str) -> Option<(u64, u64)> {

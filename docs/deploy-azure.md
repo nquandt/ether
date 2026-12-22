@@ -672,6 +672,12 @@ Stopping and starting both apps was run on a real deployment. The other commands
    az containerapp revision deactivate -g <resource-group> -n <app> --revision "$R"
    ```
 
+   The command can return before the node has ended [unverified], and the node ships its last writes in that time. Wait until no replica is left; for each app this must print `0` (or nothing) before step 2:
+
+   ```
+   az containerapp revision show -g <resource-group> -n <app> --revision "$R" --query properties.replicas
+   ```
+
    Keep the two names: step 3 needs them. A clean stop ships the last writes and releases the leases. A copy under a running node can miss a log segment that its manifest names. Such a space does not open ("missing segment"); no data changes silently, but the backup is of no use for that space.
 2. Copy the container into a new container, one for each backup. You need Storage Blob Data Reader on the source and Storage Blob Data Contributor on the target.
 
