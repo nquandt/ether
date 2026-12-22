@@ -804,12 +804,15 @@ async fn a_run_through_the_runner_pushes_through_the_git_route() {
     let path = w.thread("Write the notes").await;
     let v =
         w.c.wait("the run with a PR", &path, |v| {
-            v["run"]["state"] == "done" && v["thread"]["pr"]["number"] == 1
+            v["run"]["state"] == "done" && v["thread"]["prs"][0]["number"] == 1
         })
         .await;
     in_one_go(&v);
     let run = v["run"]["id"].as_str().unwrap().to_string();
-    let branch = v["thread"]["pr"]["branch"].as_str().unwrap().to_string();
+    let branch = v["thread"]["prs"][0]["branch"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert!(branch.starts_with("ether/write-the-notes-"), "{branch}");
 
     // The branch reached the host with the file that the agent wrote.
@@ -838,7 +841,10 @@ async fn a_run_through_the_runner_pushes_through_the_git_route() {
     assert_egress(&w, &run, "github.com").await;
 
     // The run's changes came from the runner's checkpoints.
-    assert_eq!(v["run"]["changes"]["files"][0]["path"], "ether-notes.md");
+    assert_eq!(
+        v["run"]["repos"][0]["changes"]["files"][0]["path"],
+        "ether-notes.md"
+    );
     // The steps: set up, the push and the PR.
     let titles: Vec<String> = v["steps"]
         .as_array()
@@ -936,15 +942,18 @@ async fn a_run_on_azure_devops_pushes_and_opens_its_pr_as_the_agent_user() {
     let path = w.thread("Write the notes").await;
     let v =
         w.c.wait("the run with a PR", &path, |v| {
-            v["run"]["state"] == "done" && v["thread"]["pr"]["number"] == 1
+            v["run"]["state"] == "done" && v["thread"]["prs"][0]["number"] == 1
         })
         .await;
     in_one_go(&v);
     let run = v["run"]["id"].as_str().unwrap().to_string();
-    let branch = v["thread"]["pr"]["branch"].as_str().unwrap().to_string();
+    let branch = v["thread"]["prs"][0]["branch"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert!(branch.starts_with("ether/write-the-notes-"), "{branch}");
     assert!(
-        v["thread"]["pr"]["url"]
+        v["thread"]["prs"][0]["url"]
             .as_str()
             .unwrap_or_default()
             .ends_with("/org/proj/_git/app/pullrequest/1"),
@@ -1082,7 +1091,7 @@ async fn a_run_stopped_in_a_turn_goes_on_elsewhere_with_its_files_and_commits() 
         .await;
     assert_eq!(v["run"]["state"], "running", "{v:#}");
     let run = v["run"]["id"].as_str().unwrap().to_string();
-    let changes = v["run"]["changes"].to_string();
+    let changes = v["run"]["repos"][0]["changes"].to_string();
     assert!(changes.contains("ether-notes.md"), "{changes}");
     assert!(!changes.contains(".env"), "{changes}");
 
@@ -1106,12 +1115,12 @@ async fn a_run_stopped_in_a_turn_goes_on_elsewhere_with_its_files_and_commits() 
 
     let v =
         w.c.wait("the run with a PR on node B", &path, |v| {
-            v["run"]["state"] == "done" && v["thread"]["pr"]["number"] == 1
+            v["run"]["state"] == "done" && v["thread"]["prs"][0]["number"] == 1
         })
         .await;
     in_one_go(&v);
     assert_eq!(v["run"]["id"], *run);
-    let branch = v["thread"]["pr"]["branch"].as_str().unwrap();
+    let branch = v["thread"]["prs"][0]["branch"].as_str().unwrap();
     let head = head_of(&w.bare, branch).expect("the branch is pushed");
 
     // What the agent had at its next step, as the fake Pi wrote it down.

@@ -5,7 +5,15 @@
 // `write` itself in its folder, and keeps a session file.
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -52,12 +60,18 @@ function out(v: unknown): void {
 
 let aborted = false;
 
+/** The instructions, as Pi sends them. */
+function system(): Msg[] {
+  const p = join(agentDir, "ETHER.md");
+  return existsSync(p) ? [{ role: "system", content: readFileSync(p, "utf8") }] : [];
+}
+
 /** One model call through the forward, streamed. */
 async function call(): Promise<{ text: string; calls: { id: string; name: string; args: string }[]; tokens: number }> {
   const r = await fetch(`${provider.baseUrl}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${provider.apiKey}` },
-    body: JSON.stringify({ model, stream: true, messages }),
+    body: JSON.stringify({ model, stream: true, messages: [...system(), ...messages] }),
   });
   if (r.status !== 200) throw new Error(`model call: ${r.status} ${await r.text()}`);
   const body = await r.text();
@@ -102,28 +116,38 @@ async function runTool(name: string, a: Record<string, unknown>): Promise<{ text
 // of the next sandbox writes down what it finds.
 const KEEP = "keep the state";
 const ENV = "TOKEN=only-in-the-env-file\n";
-const gitOut = (...a: string[]): string => execFileSync("git", a, { encoding: "utf8" }).trimEnd();
+let dir = ".";
+const gitOut = (...a: string[]): string => execFileSync("git", a, { cwd: dir, encoding: "utf8" }).trimEnd();
+
+/** Runs `f` for each repository in the work folder; `dir` is its folder. */
+function each(f: () => void): void {
+  for (const e of readdirSync(".", { withFileTypes: true })) {
+    if (!e.isDirectory() || !existsSync(join(e.name, ".git"))) continue;
+    dir = e.name;
+    f();
+  }
+}
 
 function leaveState(): void {
-  mkdirSync("local/node_modules/x", { recursive: true });
-  writeFileSync("local/node_modules/x/index.js", "x\n");
-  writeFileSync("local/data.txt", "an ignored file\n");
-  writeFileSync("local/big.bin", "");
-  truncateSync("local/big.bin", 20 * 1024 * 1024 + 1);
-  writeFileSync(".env", ENV);
+  mkdirSync(join(dir, "local/node_modules/x"), { recursive: true });
+  writeFileSync(join(dir, "local/node_modules/x/index.js"), "x\n");
+  writeFileSync(join(dir, "local/data.txt"), "an ignored file\n");
+  writeFileSync(join(dir, "local/big.bin"), "");
+  truncateSync(join(dir, "local/big.bin"), 20 * 1024 * 1024 + 1);
+  writeFileSync(join(dir, ".env"), ENV);
   writeFileSync(".ether/keep/note.txt", "from the keep folder\n");
-  writeFileSync("committed.txt", "committed\n");
+  writeFileSync(join(dir, "committed.txt"), "committed\n");
   gitOut("add", "committed.txt");
   gitOut("-c", "user.name=Agent", "-c", "user.email=agent@example.invalid", "commit", "-q", "-m", "A local step");
-  writeFileSync("staged.txt", "staged\n");
+  writeFileSync(join(dir, "staged.txt"), "staged\n");
   gitOut("add", "staged.txt");
 }
 
 function foundState(text: string): void {
   const read = (p: string): string | null => (existsSync(p) ? readFileSync(p, "utf8") : null);
   const found = {
-    ignored: read("local/data.txt"),
-    env: read(".env") === ENV,
+    ignored: read(join(dir, "local/data.txt")),
+    env: read(join(dir, ".env")) === ENV,
     kept: read(".ether/keep/note.txt"),
     log: gitOut("log", "--format=%s").split("\n"),
     branch: gitOut("symbolic-ref", "--short", "HEAD"),
@@ -131,13 +155,13 @@ function foundState(text: string): void {
     told: text.includes("\n\n(From Ether, ") ? text : "",
     system: readFileSync(join(agentDir, "ETHER.md"), "utf8"),
   };
-  writeFileSync("resumed.json", JSON.stringify(found, null, 2));
+  writeFileSync(join(dir, "resumed.json"), JSON.stringify(found, null, 2));
 }
 
 const resumed = readFileSync(sessionFile, "utf8").includes(KEEP);
 
 async function turn(id: string, text: string): Promise<void> {
-  if (resumed) foundState(text);
+  if (resumed) each(() => foundState(text));
   // For the test of a lost runner: the runner (this process's parent) dies.
   if (text.includes("lose the runner")) {
     process.kill(process.ppid, "SIGKILL");
@@ -172,12 +196,12 @@ async function turn(id: string, text: string): Promise<void> {
       const a = JSON.parse(c.args) as Record<string, unknown>;
       out({ type: "tool_execution_start", toolCallId: c.id, toolName: c.name, args: a });
       const r = await runTool(c.name, a);
-      if (text.includes(KEEP)) leaveState();
+      if (text.includes(KEEP) && c === m.calls.at(-1)) each(leaveState);
       const result = { content: [{ type: "text", text: r.text }] };
       record({ role: "toolResult", toolCallId: c.id, toolName: c.name, content: result.content, isError: r.isError });
       out({ type: "tool_execution_end", toolCallId: c.id, toolName: c.name, result, isError: r.isError });
       messages.push({ role: "tool", tool_call_id: c.id, content: r.text });
-      if (text.includes(KEEP)) await new Promise(() => {});
+      if (text.includes(KEEP) && c === m.calls.at(-1)) await new Promise(() => {});
     }
   }
   out({ type: "agent_settled", aborted });

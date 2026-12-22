@@ -1006,11 +1006,11 @@ async fn pr_loop(kind: Kind) {
     // PR: no checks yet.
     let v = c
         .wait("the first run with a PR", &path, |v| {
-            v["run"]["state"] == "done" && v["thread"]["pr"]["checks"] == "none"
+            v["run"]["state"] == "done" && v["thread"]["prs"][0]["checks"] == "none"
         })
         .await;
     let run1 = run_id(&v);
-    let pr = v["thread"]["pr"].clone();
+    let pr = v["thread"]["prs"][0].clone();
     let branch = pr["branch"].as_str().unwrap().to_string();
     assert!(branch.starts_with("ether/write-the-notes-"), "{branch}");
     assert_eq!(pr["number"], 1);
@@ -1033,7 +1033,7 @@ async fn pr_loop(kind: Kind) {
         .wait("the fix run", &path, |v| {
             run_id(v) != run1
                 && v["run"]["state"] == "done"
-                && v["thread"]["pr"]["checks"] == "none"
+                && v["thread"]["prs"][0]["checks"] == "none"
         })
         .await;
     let run2 = run_id(&v);
@@ -1069,11 +1069,11 @@ async fn pr_loop(kind: Kind) {
     fake.pass_ci(&branch);
     let v = c
         .wait("passed checks", &path, |v| {
-            v["thread"]["pr"]["checks"] == "passed"
+            v["thread"]["prs"][0]["checks"] == "passed"
         })
         .await;
     assert_eq!(run_id(&v), run2);
-    assert_eq!(v["thread"]["pr"]["failed_checks"], json!([]));
+    assert_eq!(v["thread"]["prs"][0]["failed_checks"], json!([]));
 
     // 4. A review comment reaches a new run in the same thread.
     fake.review_comment();
@@ -1083,7 +1083,7 @@ async fn pr_loop(kind: Kind) {
             r != run1
                 && r != run2
                 && v["run"]["state"] == "done"
-                && v["thread"]["pr"]["checks"] == "none"
+                && v["thread"]["prs"][0]["checks"] == "none"
         })
         .await;
     let run3 = run_id(&v);
@@ -1108,18 +1108,18 @@ async fn pr_loop(kind: Kind) {
     // 5. The review decision shows on the PR card.
     fake.request_changes();
     c.wait("changes requested", &path, |v| {
-        v["thread"]["pr"]["review"] == "changes_requested"
+        v["thread"]["prs"][0]["review"] == "changes_requested"
     })
     .await;
     fake.approve();
     let v = c
         .wait("approval", &path, |v| {
-            v["thread"]["pr"]["review"] == "approved"
+            v["thread"]["prs"][0]["review"] == "approved"
         })
         .await;
     // A decision with no comment starts no run.
     assert_eq!(run_id(&v), run3);
-    assert_eq!(v["run"]["pr"]["review"], "approved");
+    assert_eq!(v["run"]["repos"][0]["pr"]["review"], "approved");
     assert_eq!(fake.pulls().len(), 1);
     assert_eq!(commits(&bare, &branch).len(), 3);
 

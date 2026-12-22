@@ -16,7 +16,7 @@ use ether::app::App;
 use ether::github::Github;
 use ether::runner::Host;
 use ether::triggers::{OVERLAP_MS, Source, iso_of, tick_with};
-use ether::types::Project;
+use ether::types::{Project, ProjectRepo};
 use ether::{NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -111,7 +111,12 @@ fn issue_by(login: &str, number: u64, created: u64) -> Value {
 struct FakeHost(String);
 
 impl Source for FakeHost {
-    fn host<'a>(&'a self, _: &'a App, _: &'a Project) -> BoxFuture<'a, Result<Host, String>> {
+    fn host<'a>(
+        &'a self,
+        _: &'a App,
+        _: &'a Project,
+        _: &'a ProjectRepo,
+    ) -> BoxFuture<'a, Result<Host, String>> {
         Box::pin(async move {
             let gh = Github::with_base("test-token", &self.0).acting_as("ether-bot");
             Ok(Host::Github(gh))

@@ -19,7 +19,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use ether::harness::SandboxKind;
 use ether::runner::{Runner, continues_pr};
-use ether::types::{Run, Thread};
+use ether::types::{GitHost, Run, Thread, one_repo};
 use ether::{GitHosts, NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -278,16 +278,21 @@ impl World {
         };
         // The run finished: it pushed the branch and its PR is open.
         let pr = json!({"number": 1, "url": "https://github.example/team/app/pull/1",
-            "title": "Notes", "branch": BRANCH, "state": "open", "checks": "none",
+            "host": "github", "repo": "team/app", "title": "Notes", "branch": BRANCH, "state": "open", "checks": "none",
             "failed_checks": [], "review_comments": 0, "auto_fix": true, "head": "sha-1"});
         let run = w.run().await;
-        w.patch(
-            "run",
-            &run.id,
-            json!({"state": "done", "branch": BRANCH, "pr": pr}),
-        )
+        w.patch("run", &run.id, {
+            let mut p = one_repo(
+                GitHost::Github,
+                "team/app",
+                json!({"branch": BRANCH, "pr": pr}),
+            );
+            p["state"] = json!("done");
+            p
+        })
         .await;
-        w.patch("thread", &w.thread, json!({"pr": pr})).await;
+        let shown = json!({"prs": {"set": [pr]}});
+        w.patch("thread", &w.thread, shown).await;
         w
     }
 
@@ -328,8 +333,8 @@ impl World {
             .check_pr(&self.space, &self.thread)
             .await
             .unwrap();
-        let pr = self.run().await.pr.unwrap();
-        let shown = self.thread().await.pr.unwrap();
+        let pr = self.run().await.repos.remove(0).pr.unwrap();
+        let shown = self.thread().await.prs.remove(0);
         assert_eq!(
             serde_json::to_value(&pr).unwrap(),
             serde_json::to_value(&shown).unwrap()
@@ -364,16 +369,16 @@ async fn a_merged_pr_ends_the_branch_and_the_next_run_starts_a_new_one() {
     });
     let pr = w.check().await;
     assert_eq!(pr.state, "merged");
-    assert!(!continues_pr(&w.run().await));
+    assert!(!continues_pr(&w.run().await.repos[0]));
     // A merged PR is not read again.
     w.set(|g| g.branch = false);
     assert!(!w.check().await.branch_deleted);
 
     let next = w.follow_up().await;
     assert_ne!(next.id, first.id);
-    assert_eq!(next.branch, None, "a new branch");
-    assert!(next.pr.is_none(), "a new PR");
-    assert_eq!(next.base.as_deref(), Some("main"));
+    assert_eq!(next.repos[0].branch, None, "a new branch");
+    assert!(next.repos[0].pr.is_none(), "a new PR");
+    assert_eq!(next.repos[0].base.as_deref(), Some("main"));
     w.node.stop().await;
 }
 
@@ -383,17 +388,21 @@ async fn a_closed_pr_is_read_until_it_is_reopened() {
     w.set(|g| g.state = "closed");
     let pr = w.check().await;
     assert_eq!(pr.state, "closed");
-    assert!(!continues_pr(&w.run().await));
+    assert!(!continues_pr(&w.run().await.repos[0]));
 
     w.set(|g| g.state = "open");
     let pr = w.check().await;
     assert_eq!(pr.state, "open");
     let run = w.run().await;
-    assert!(continues_pr(&run));
+    assert!(continues_pr(&run.repos[0]));
     let next = w.follow_up().await;
     assert_ne!(next.id, run.id);
-    assert_eq!(next.branch.as_deref(), Some(BRANCH), "the same branch");
-    assert_eq!(next.pr.unwrap().number, 1, "the same PR");
+    assert_eq!(
+        next.repos[0].branch.as_deref(),
+        Some(BRANCH),
+        "the same branch"
+    );
+    assert_eq!(next.repos[0].pr.as_ref().unwrap().number, 1, "the same PR");
     w.node.stop().await;
 }
 
@@ -410,8 +419,8 @@ async fn a_push_from_outside_is_seen_and_the_next_run_goes_on_from_it() {
     assert!(again.outside_push);
     assert_eq!(again.head.as_deref(), Some("sha-forced"));
     let next = w.follow_up().await;
-    assert_eq!(next.branch.as_deref(), Some(BRANCH));
-    assert!(next.pr.unwrap().outside_push);
+    assert_eq!(next.repos[0].branch.as_deref(), Some(BRANCH));
+    assert!(next.repos[0].pr.as_ref().unwrap().outside_push);
     w.node.stop().await;
 }
 
@@ -422,7 +431,7 @@ async fn a_deleted_branch_ends_the_pr_for_later_runs() {
     let pr = w.check().await;
     assert!(pr.branch_deleted);
     assert_eq!(pr.state, "open");
-    assert!(!continues_pr(&w.run().await));
+    assert!(!continues_pr(&w.run().await.repos[0]));
     // Closed with the branch gone: the loop stops reading it.
     w.set(|g| g.state = "closed");
     assert_eq!(w.check().await.state, "closed");
@@ -430,8 +439,8 @@ async fn a_deleted_branch_ends_the_pr_for_later_runs() {
     assert_eq!(w.check().await.state, "closed");
 
     let next = w.follow_up().await;
-    assert_eq!(next.branch, None);
-    assert!(next.pr.is_none());
+    assert_eq!(next.repos[0].branch, None);
+    assert!(next.repos[0].pr.is_none());
     w.node.stop().await;
 }
 
@@ -513,8 +522,8 @@ async fn a_comment_of_a_trusted_author_reaches_the_agent_alone() {
     w.look().await;
     let next = w.run().await;
     assert_ne!(next.id, first.id, "a fix run");
-    assert_eq!(next.seen_comment, 102);
-    let shown = w.thread().await.pr.unwrap();
+    assert_eq!(next.repos[0].seen_comment, 102);
+    let shown = w.thread().await.prs.remove(0);
     assert_eq!(
         serde_json::to_value(shown.review).unwrap(),
         "changes_requested"
@@ -557,7 +566,7 @@ async fn a_comment_whose_author_could_not_be_checked_is_read_later() {
     assert_eq!(serde_json::to_value(pr.review).unwrap(), "approved");
     assert_eq!(pr.outside_comments, 1);
     let run = w.run().await;
-    assert_eq!((run.id, run.seen_comment), (first.id.clone(), 0));
+    assert_eq!((&run.id, run.repos[0].seen_comment), (&first.id, 0));
 
     w.set(|g| {
         g.access.insert("cleo", "admin");
@@ -565,10 +574,10 @@ async fn a_comment_whose_author_could_not_be_checked_is_read_later() {
     w.look().await;
     let next = w.run().await;
     assert_ne!(next.id, first.id);
-    assert_eq!(next.seen_comment, 102);
+    assert_eq!(next.repos[0].seen_comment, 102);
     let notes = w.notes().await;
     assert!(notes[0].ends_with("\n- cleo: Fix the typo\n- ben: And the title"));
-    let review = w.thread().await.pr.unwrap().review;
+    let review = w.thread().await.prs.remove(0).review;
     assert_eq!(serde_json::to_value(review).unwrap(), "changes_requested");
     w.node.stop().await;
 }

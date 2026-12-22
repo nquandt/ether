@@ -951,14 +951,14 @@ fn echo(body: &[u8]) -> Response {
     let read_words = read_words(&task);
 
     let first_line = task.lines().next().unwrap_or("the task").trim().to_string();
-    let (tool, text): (Option<(&str, Value)>, String) = if let Some((space, thread)) = &read_words
+    let (tools, text): (Vec<(&str, Value)>, String) = if let Some((space, thread)) = &read_words
         && !read
     {
         (
-            Some((
+            vec![(
                 "recall_read_thread",
                 json!({"space": space, "thread": thread}),
-            )),
+            )],
             String::new(),
         )
     } else if read_words.is_some() && last["role"] == "tool" {
@@ -966,23 +966,23 @@ fn echo(body: &[u8]) -> Response {
             .last()
             .map(|m| text_of(&m["content"]))
             .unwrap_or_default();
-        (None, format!("From the thread:\n\n{found}"))
+        (Vec::new(), format!("From the thread:\n\n{found}"))
     } else if let Some(q) = &recall_words
         && !recalled
     {
-        (Some(("recall_search", json!({"q": q}))), String::new())
+        (vec![("recall_search", json!({"q": q}))], String::new())
     } else if recall_words.is_some() && last["role"] == "tool" {
         let found = tool_results
             .last()
             .map(|m| text_of(&m["content"]))
             .unwrap_or_default();
-        (None, format!("From your history:\n\n{found}"))
+        (Vec::new(), format!("From your history:\n\n{found}"))
     } else if task.to_lowercase().contains("ask me") && !asked {
         (
-            Some((
+            vec![(
                 "ask_person",
                 json!({"question": "Keep the old route as a redirect?", "options": ["Keep as redirect", "Remove it"]}),
-            )),
+            )],
             String::new(),
         )
     } else if !wrote || last["role"] == "user" {
@@ -998,27 +998,40 @@ fn echo(body: &[u8]) -> Response {
             content.push_str(&format!("\nAnswer from the person: {answer}\n"));
         }
         (
-            Some((
-                "write",
-                json!({"path": "ether-notes.md", "content": content}),
-            )),
+            echo_folders(&msgs, &task)
+                .iter()
+                .map(|dir| {
+                    let path = format!("{dir}ether-notes.md");
+                    ("write", json!({"path": path, "content": content}))
+                })
+                .collect(),
             String::new(),
         )
     } else if task.to_lowercase().contains("markdown") {
-        (None, echo_markdown(&first_line))
+        (Vec::new(), echo_markdown(&first_line))
     } else {
-        (None, format!("I wrote `ether-notes.md` for: {first_line}"))
+        (
+            Vec::new(),
+            format!("I wrote `ether-notes.md` for: {first_line}"),
+        )
     };
 
     let id = format!("echo-{}", crate::app::random_hex(4));
     let usage = json!({"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150});
-    let (delta, finish) = match &tool {
-        Some((name, args)) => (
-            json!({"role": "assistant", "tool_calls": [{"index": 0, "id": format!("call_{id}"), "type": "function",
-                "function": {"name": name, "arguments": args.to_string()}}]}),
+    let calls: Vec<Value> = tools
+        .iter()
+        .enumerate()
+        .map(|(i, (name, args))| {
+            json!({"index": i, "id": format!("call_{id}_{i}"), "type": "function",
+                "function": {"name": name, "arguments": args.to_string()}})
+        })
+        .collect();
+    let (delta, finish) = match calls.is_empty() {
+        false => (
+            json!({"role": "assistant", "tool_calls": calls}),
             "tool_calls",
         ),
-        None => (json!({"role": "assistant", "content": text}), "stop"),
+        true => (json!({"role": "assistant", "content": text}), "stop"),
     };
     if !stream {
         let mut message = delta.clone();
@@ -1139,6 +1152,34 @@ fn echo_failure(req: &Value) -> Option<String> {
     Some("The try-out model failed on purpose: the task says \"fail me\".".into())
 }
 
+/// Where Echo writes: the folder of each repository that the instructions
+/// list (see `repos_text` of the runner), or the work folder if there is
+/// none. A task that says "only in <folder>" gets that folder alone.
+fn echo_folders(msgs: &[Value], task: &str) -> Vec<String> {
+    let system = msgs
+        .iter()
+        .filter(|m| matches!(m["role"].as_str(), Some("system" | "developer")))
+        .map(|m| text_of(&m["content"]))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let all: Vec<&str> = system
+        .lines()
+        .filter_map(|l| l.strip_prefix("- /work/")?.split_once(": "))
+        .map(|(folder, _)| folder)
+        .collect();
+    let only = task
+        .split_once("only in ")
+        .and_then(|(_, t)| t.split_whitespace().next());
+    match all.as_slice() {
+        [] => vec![String::new()],
+        l => l
+            .iter()
+            .filter(|f| only.is_none_or(|o| !l.contains(&o) || o == **f))
+            .map(|f| format!("{f}/"))
+            .collect(),
+    }
+}
+
 /// The answer to a task that says "markdown": the parts that models write.
 fn echo_markdown(first_line: &str) -> String {
     format!(
@@ -1194,6 +1235,15 @@ mod tests {
 
     fn call(task: &str) -> Value {
         json!({"messages": [{"role": "user", "content": task}]})
+    }
+
+    #[test]
+    fn echo_writes_in_each_repository() {
+        let msgs = [json!({"role": "system", "content":
+            "Folders:\n- /work/app: team/app on GitHub\n- /work/site: team/site on GitHub\n"})];
+        assert_eq!(echo_folders(&msgs, "Write"), ["app/", "site/"]);
+        assert_eq!(echo_folders(&msgs, "Write only in site now"), ["site/"]);
+        assert_eq!(echo_folders(&[], "Write"), [""]);
     }
 
     #[test]

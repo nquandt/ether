@@ -4518,7 +4518,7 @@ mod tests {
     /// fetched the files without the token and git asked for a username.
     #[test]
     fn the_workspace_is_a_full_clone_with_the_token() {
-        let args = clone_args("http.extraheader=AUTHORIZATION: x", "https://h/r.git");
+        let args = clone_args("http.extraheader=AUTHORIZATION: x", "https://h/r.git", "r");
         assert!(!args.iter().any(|a| a.starts_with("--filter")), "{args:?}");
         assert_eq!(&args[..2], &["-c", "http.extraheader=AUTHORIZATION: x"]);
         assert!(args.contains(&"https://h/r.git"));

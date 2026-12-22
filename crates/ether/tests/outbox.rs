@@ -530,11 +530,11 @@ async fn a_crash_after_the_call_opens_one_pr_and_posts_one_comment_on_github() {
     assert_eq!(rows[0].result["number"], 1);
     assert_eq!(rows[0].result["created"], false);
     let run = l2.get("run", "run_1");
-    assert_eq!(run["pr"]["number"], 1);
-    assert_eq!(run["pr"]["state"], "open");
+    assert_eq!(run["repos"][0]["pr"]["number"], 1);
+    assert_eq!(run["repos"][0]["pr"]["state"], "open");
     assert_eq!(run["step"], 3);
     assert_eq!(step_titles(&l2), vec!["Opened PR #1"]);
-    assert_eq!(l2.get("thread", "th_1")["pr"]["number"], 1);
+    assert_eq!(l2.get("thread", "th_1")["prs"][0]["number"], 1);
     let inbox = l2.list("inbox");
     assert_eq!(inbox.len(), 1);
     assert_eq!(inbox[0]["kind"], "review");
@@ -599,7 +599,7 @@ async fn a_crash_after_the_call_opens_one_pr_and_posts_one_comment_on_azure_devo
     outbox::drain(&l2, &fake, T, "node-2").await.unwrap();
     assert_eq!(ado.lock().unwrap().pulls.len(), 1, "no second PR");
     assert_eq!(ado.lock().unwrap().creates, 1);
-    assert_eq!(l2.get("run", "run_1")["pr"]["number"], 1);
+    assert_eq!(l2.get("run", "run_1")["repos"][0]["pr"]["number"], 1);
 
     // The comment on the work item: posted, then a crash, then found.
     l2.ship().await;
