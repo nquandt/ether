@@ -16,7 +16,7 @@ use ether::app::App;
 use ether::github::Github;
 use ether::runner::Host;
 use ether::triggers::{OVERLAP_MS, Source, iso_of, tick_with};
-use ether::types::Project;
+use ether::types::{InboxItem, Project, Run, Thread};
 use ether::{NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -648,5 +648,66 @@ async fn an_agent_reads_events_only_for_a_project_that_an_owner_gave_it() {
     let (s, _) = w.c.send("DELETE", &format!("{path}/{tid}"), None).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
 
+    w.node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_starts_only_the_newest_run_that_failed() {
+    let mut w = world().await;
+    w.triage().await;
+    w.add(issue(1, T + 1000));
+    let threads = w.tick(T + MIN).await;
+    let path = format!("/s/default/threads/{}", threads[0]);
+    let view = w.c.ok("GET", &path, None).await;
+    let run = view["run"]["id"].as_str().unwrap().to_string();
+    let item = |id: &str| {
+        json!({"id": id, "space": "default", "kind": "failed", "project": w.pid,
+               "thread": threads[0], "run": run, "person": null, "title": "Stopped",
+               "body": "", "options": ["Retry"], "answer": null, "resolved": null,
+               "snoozed_until": null, "created": T})
+    };
+    for id in ["ib_a", "ib_b"] {
+        let item: InboxItem = serde_json::from_value(item(id)).unwrap();
+        w.app.spaces.put("default", &item).await.unwrap();
+    }
+    let retry = Some(json!({"answer": "Retry"}));
+
+    // The run waits for a node: it did not fail.
+    let (s, v) =
+        w.c.send("POST", "/s/default/inbox/ib_a", retry.clone())
+            .await;
+    assert!(s.is_client_error(), "{s}: {v}");
+    assert_eq!(w.lines().await.len(), 2, "the item stays open");
+
+    let failed = json!({"state": "failed"});
+    w.app
+        .spaces
+        .patch::<Run>("default", &run, failed.clone())
+        .await
+        .unwrap();
+    let done = w.c.ok("POST", "/s/default/inbox/ib_a", retry.clone()).await;
+    assert_eq!(done["answer"], "Retry");
+    let view = w.c.ok("GET", &path, None).await;
+    assert_eq!(view["run"]["state"], "queued", "{view}");
+
+    // The same item again changes nothing, also when the run failed again.
+    w.app
+        .spaces
+        .patch::<Run>("default", &run, failed)
+        .await
+        .unwrap();
+    let again = w.c.ok("POST", "/s/default/inbox/ib_a", retry.clone()).await;
+    assert_eq!(again["resolved"], done["resolved"]);
+    let view = w.c.ok("GET", &path, None).await;
+    assert_eq!(view["run"]["state"], "failed", "{view}");
+
+    // The thread has a newer run: the old one does not start.
+    w.app
+        .spaces
+        .patch::<Thread>("default", &threads[0], json!({"run": "rn_newer"}))
+        .await
+        .unwrap();
+    let (s, v) = w.c.send("POST", "/s/default/inbox/ib_b", retry).await;
+    assert!(s.is_client_error(), "{s}: {v}");
     w.node.stop().await;
 }

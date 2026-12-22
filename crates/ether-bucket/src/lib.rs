@@ -622,12 +622,14 @@ fn norm_prefix(p: &str) -> String {
 }
 
 /// Keys use only ASCII letters, digits and `-`, `_`, `.`, `/`, the same set
-/// on every store.
+/// on every store. No part is `.` or `..`: a URL would collapse it to the
+/// key of another object.
 fn check_key(key: &str) -> Result<(), StoreError> {
     let ok = !key.is_empty()
         && key
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b));
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+        && !key.split('/').any(|p| p == "." || p == "..");
     if ok {
         Ok(())
     } else {
@@ -689,6 +691,30 @@ pub fn parse_http_date(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_has_no_dot_parts() {
+        for ok in [
+            "spaces/s1/store/manifest",
+            "files/s/t/p1",
+            "a.b/c..d",
+            "nodes/n.json",
+        ] {
+            assert!(check_key(ok).is_ok(), "{ok}");
+        }
+        for no in [
+            "",
+            "..",
+            "a/../b",
+            "files/s/t/../../../x",
+            "./a",
+            "a/.",
+            "a b",
+            "a%2e",
+        ] {
+            assert!(check_key(no).is_err(), "{no}");
+        }
+    }
 
     #[test]
     fn locations_parse_and_print() {

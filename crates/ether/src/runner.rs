@@ -71,6 +71,9 @@ fn slug(text: &str) -> String {
 /// Why a personal chat of a team does not start on a shared model.
 const OWN_MODEL: &str = "a personal chat uses a model of your own, not the shared models of the agents: add one in Settings, You";
 
+/// Why nothing starts for a person who left the Entra groups.
+const INACTIVE: &str = "this person is in neither of this Ether's Microsoft Entra groups any more";
+
 /// Who a run acts as, its backend and its worker name.
 async fn actor(
     app: &App,
@@ -80,6 +83,9 @@ async fn actor(
     backend: Option<String>,
     model: Option<String>,
 ) -> Res<(ActsAs, Backend, String, String)> {
+    if starter.inactive {
+        return Err(refused(INACTIVE));
+    }
     let deployment = app.deployment().await?;
     let is_team = deployment.as_ref().and_then(|d| d.mode) == Some(crate::types::Mode::Team);
     let team = deployment.map(|d| d.team_space).unwrap_or_default();
@@ -526,7 +532,8 @@ pub async fn request_stop(app: &App, space: &str, run: &str) -> Res<()> {
         .await
 }
 
-pub async fn retry(app: &App, space: &str, run: &str) -> Res<()> {
+/// `person` starts a failed run again: with the same checks as a new run.
+pub async fn retry(app: &App, person: &Person, space: &str, run: &str) -> Res<()> {
     let r = app
         .spaces
         .get::<Run>(space, run)
@@ -546,6 +553,18 @@ pub async fn retry(app: &App, space: &str, run: &str) -> Res<()> {
     {
         return Err(refused(crate::api::ARCHIVED));
     }
+    if r.state != RunState::Failed {
+        return Err(refused("only a failed run starts again"));
+    }
+    let thread = app
+        .spaces
+        .get::<Thread>(space, &r.thread)
+        .await?
+        .ok_or_else(|| refused("no such thread"))?;
+    if thread.run.as_deref() != Some(run) {
+        return Err(refused("the thread has a newer run: send a message there"));
+    }
+    actor(app, person, space, &thread, Some(r.backend.clone()), None).await?;
     app.spaces
         .patch::<Run>(
             space,
@@ -3291,9 +3310,10 @@ impl Job {
         let usage = &msg["usage"];
         let cost = usage["cost"]["total"].as_f64().unwrap_or(0.0);
         let tokens = usage["totalTokens"].as_u64().unwrap_or(0);
-        let cents = (cost * 100.0).ceil() as i64;
+        // The runner reports it, from the sandbox: never less than nothing.
+        let cents = (cost * 100.0).ceil().clamp(0.0, 1e9) as i64;
         let mut patch = json!({
-            "tokens": self.run.tokens + tokens,
+            "tokens": self.run.tokens.saturating_add(tokens),
             "spent_cents": self.run.spent_cents + cents,
         });
         let plan = plan_of(&text);
@@ -3753,7 +3773,7 @@ impl Job {
                         body: format!(
                             "{} pushed `{}` to this PR (run `{}`).",
                             self.run.worker,
-                            &head[..head.len().min(12)],
+                            head.chars().take(12).collect::<String>(),
                             self.run.id
                         ),
                     };

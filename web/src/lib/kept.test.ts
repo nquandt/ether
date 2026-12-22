@@ -8,13 +8,13 @@ describe('keptText', () => {
   it('offers the PR for kept changes, with the reason of the agent', () => {
     expect(keptText({ state: 'done', kept: { reason: 'You asked for no push' }, pr: null })).toEqual({
       title: 'Changes kept, no PR',
-      why: 'You asked for no push. The next message goes on with them.',
+      why: 'You asked for no push. The next message goes on from there.',
       action: 'Open PR',
     });
-    expect(keptText({ state: 'done', kept: { reason: 'Not yet.' }, pr: null })?.why).toBe('Not yet. The next message goes on with them.');
+    expect(keptText({ state: 'done', kept: { reason: 'Not yet.' }, pr: null })?.why).toBe('Not yet. The next message goes on from there.');
     expect(keptText({ state: 'done', kept: { reason: null }, pr: pr('merged') })).toEqual({
       title: 'Changes kept, no PR',
-      why: 'The next message goes on with them.',
+      why: 'The next message goes on from there.',
       action: 'Open PR',
     });
   });

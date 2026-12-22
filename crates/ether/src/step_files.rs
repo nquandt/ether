@@ -235,7 +235,9 @@ impl Scope {
     }
 }
 
-/// The refs in a manifest's text.
+/// The refs in a manifest's text. The runner wrote it, so a ref that no
+/// piece can have makes the whole manifest unreadable: nothing is deleted
+/// by it.
 fn refs_of(json: &[u8]) -> Option<BTreeSet<String>> {
     let m: Value = serde_json::from_slice(json).ok()?;
     let mut blobs: Vec<&Value> = m["files"].as_array()?.iter().collect();
@@ -246,7 +248,7 @@ fn refs_of(json: &[u8]) -> Option<BTreeSet<String>> {
     let mut out = BTreeSet::new();
     for b in blobs {
         for p in b["pieces"].as_array().into_iter().flatten() {
-            out.insert(p["ref"].as_str()?.to_string());
+            out.insert(p["ref"].as_str().filter(|r| is_ref(r))?.to_string());
         }
     }
     Some(out)
@@ -290,7 +292,7 @@ pub fn carried(state: &Value, change: bool) -> Value {
 async fn delete(app: &App, prefix: &str, refs: impl IntoIterator<Item = String>) {
     let bucket = app.spaces.bucket();
     let bucket = &bucket;
-    futures_util::stream::iter(refs)
+    futures_util::stream::iter(refs.into_iter().filter(|r| is_ref(r)))
         .for_each_concurrent(DELETES, |r| async move {
             // What stays goes with the next sweep.
             if let Err(e) = bucket.delete(&format!("{prefix}{r}")).await {
@@ -493,22 +495,40 @@ mod tests {
 
     #[test]
     fn the_refs_of_a_manifest_are_those_of_files_patch_and_pack() {
+        let id = |k: &str, n: u8| format!("{k}{n:032x}");
         let m = json!({
-            "files": [{"path": "a", "pieces": [{"ref": "p1"}, {"ref": "p2"}]}, {"path": "l", "link": "a"}],
+            "files": [
+                {"path": "a", "pieces": [{"ref": id("p", 1)}, {"ref": id("p", 2)}]},
+                {"path": "l", "link": "a"},
+            ],
             "repos": [
                 {
-                    "files": [{"path": ".env", "sealed": true, "pieces": [{"ref": "s5"}]}],
-                    "patch": {"pieces": [{"ref": "p3"}]},
-                    "git": {"pack": {"sealed": true, "pieces": [{"ref": "s4"}]}},
+                    "files": [{"path": ".env", "sealed": true, "pieces": [{"ref": id("s", 5)}]}],
+                    "patch": {"pieces": [{"ref": id("p", 3)}]},
+                    "git": {"pack": {"sealed": true, "pieces": [{"ref": id("s", 4)}]}},
                 },
-                {"files": [], "patch": {"pieces": [{"ref": "p6"}]}, "git": null},
+                {"files": [], "patch": {"pieces": [{"ref": id("p", 6)}]}, "git": null},
             ],
         });
         let refs = refs_of(m.to_string().as_bytes()).unwrap();
         assert_eq!(
             refs.into_iter().collect::<Vec<_>>(),
-            ["p1", "p2", "p3", "p6", "s4", "s5"]
+            [
+                id("p", 1),
+                id("p", 2),
+                id("p", 3),
+                id("p", 6),
+                id("s", 4),
+                id("s", 5)
+            ]
         );
+        // A ref that is no piece of the thread: the manifest counts for
+        // nothing, so nothing is deleted by it.
+        for bad in ["../../../spaces/x/store/manifest", "p1", "", "p/.."] {
+            let mut b = m.clone();
+            b["files"][0]["pieces"][1]["ref"] = json!(bad);
+            assert_eq!(refs_of(b.to_string().as_bytes()), None, "{bad}");
+        }
         let none = json!({"files": [], "repos": []});
         assert!(refs_of(none.to_string().as_bytes()).unwrap().is_empty());
         // Not a manifest: nothing may be deleted by it.

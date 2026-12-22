@@ -647,3 +647,35 @@ async fn a_forwarded_write_needs_the_persons_own_proof() {
     b.stop().await;
     a.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_from_another_site_is_refused() {
+    let w = World::new();
+    let node = w.start("node-a").await;
+    let http = reqwest::Client::new();
+    let url = format!("http://{}/api/v1/sign-out", node.http());
+    for (site, refused) in [
+        (Some("cross-site"), true),
+        (Some("same-site"), true),
+        (Some("same-origin"), false),
+        (Some("none"), false),
+        (None, false),
+    ] {
+        let mut req = http.post(&url);
+        if let Some(s) = site {
+            req = req.header("sec-fetch-site", s);
+        }
+        let status = req.send().await.unwrap().status();
+        assert_eq!(
+            status == StatusCode::FORBIDDEN,
+            refused,
+            "{site:?}: {status}"
+        );
+    }
+    // Reads are not affected: a link from another site opens the page.
+    let read = http
+        .get(format!("http://{}/api/v1/version", node.http()))
+        .header("sec-fetch-site", "cross-site");
+    assert_eq!(read.send().await.unwrap().status(), StatusCode::OK);
+    node.stop().await;
+}
