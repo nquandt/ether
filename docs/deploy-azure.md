@@ -2,7 +2,7 @@
 
 This guide puts one Ether server node on Azure Container Apps (ACA), with its store in Blob storage and its node key in Key Vault. Nothing holds a storage key or a password: the node reads Blob and Key Vault with its managed identity.
 
-A team that takes over a deployment: start with the checklist in [handoff.md](handoff.md) (prerequisites, steps, what is verified, gaps, operations).
+A team that takes over a deployment: start with [handoff.md](handoff.md): the steps in order, the known limits and the regular work. This page has the details.
 
 **Status (2026-12-21).** The image, container mode, the Key Vault reader and the template are in the repository and tested locally (unit tests, `bicep build`). A first test deployment on Azure (image `test-2ac1a15`, 2026-12-21) proved the parts marked **[verified]**: the node read its key from Key Vault with the user-assigned identity, opened its spaces in Blob with the managed identity (leader at epoch 1), and served 923 ms after the process started; the sandbox group deployed. A second test (2026-12-21) with an internal environment proved the runs' network path: a sandbox of the group, from the run image's disk image, reached the node's `/runner` on the internal load balancer through deny-by-default egress (section "The sandbox listener and the sandbox group"). Marks in this guide and in the template:
 
@@ -70,8 +70,8 @@ Then the checks that need a deployment (the [remote runner design](https://githu
 
 - [x] The node's managed identity reads its key from Key Vault (the node's log says `container: node key from Key Vault`). [verified]
 - [x] The node reads and writes the blob container with its managed identity (its spaces open and it leads them). [verified]
-- [ ] The app reaches the Git host and the model providers outbound from the VNet (no route or firewall in the way).
-- [x] Only for runs: in an internal environment, a sandbox in the sandbox subnet reaches a port at the environment's internal load balancer. [verified 2026-12-21, on the old single-app port 4748] The gateway app's HTTPS ingress by its FQDN is not tried live yet. (Below: why an external environment cannot do it.) In an internal environment the web app, and so the claim page, is reachable only from the VNet: claim the node from a machine in the VNet or through a tunnel.
+- [x] The app reaches the Git host and the model providers outbound from the VNet (no route or firewall in the way). [verified, with no firewall] Check it again if your VNet has one.
+- [x] Only for runs: in an internal environment, a sandbox in the sandbox subnet reaches a port at the environment's internal load balancer. [verified 2026-12-21] So does the gateway app's HTTPS ingress by its FQDN. [verified 2026-12-21] (Below: why an external environment cannot do it.) In an internal environment the web app, and so the claim page, is reachable only from the VNet: claim the node from a machine in the VNet or through a tunnel.
 
 For the sandbox group (the driver and runs on the group are built; see [Runs on the sandbox group](#runs-on-the-sandbox-group)):
 
@@ -349,7 +349,7 @@ What we know from the earlier single-app layout (a second TCP port, 4748, on the
 
 - **Exposed port 80 breaks the app.** [verified] An additional port mapping with `exposedPort: 80` next to the HTTP ingress: the new revision was never made. The two apps need no additional port.
 - **`external: false` cannot reach a sandbox.** [docs] It is reachable only from other apps in the same environment. A sandbox is not an app of the environment. So the gateway's ingress is `external: true` in an internal environment: the VNet only.
-- **An internal environment works.** [verified 2026-12-21] A sandbox of the group, with its VNet connection, reached `<internal load balancer IP>:4748/runner` and the node answered. The gateway app's HTTPS ingress by name, through the private DNS zone, is not tried live yet.
+- **An internal environment works.** [verified 2026-12-21] A sandbox of the group, with its VNet connection, reached `<internal load balancer IP>:4748/runner` and the node answered. The gateway app's HTTPS ingress by name, through the private DNS zone, carries each run today. [verified 2026-12-21]
 - **The ingress allowlist counts.** [verified] With an allowlist, a sandbox's call was refused until the sandbox subnet was on it. The gateway's IP rules allow the sandbox subnet only.
 - **A TCP rule drops the HTTP rules.** [verified] With `defaultAction: Deny` HTTP rules match the host only, on ports 80 and 443. A TCP transport rule to another port works, but then the HTTP rules are dropped. So the runner's route is HTTPS on 443 by name. The runner token stays in the sandbox's environment (`ETHER_RUNNER_TOKEN`, which the runner removes from the environment of what it starts): a Transform on a WebSocket upgrade is not proven.
 - **Why not public.** [verified] A sandbox's outbound address is a shared address of the platform, so allowing it on a public ingress would open the gateway to other tenants' sandboxes.
@@ -717,11 +717,12 @@ A `FAIL` names what answered. Correct it before you connect a real repository. I
 
 ## What is not built
 
-- **A full run on the ACA sandbox group.** Built and checked up to the runner's connection (above); a run end to end (stage, turns, Git through the route, the PR) on Azure needs a claimed node with a space. The node-kill proof of the design is not done.
-- **The egress layer's rewrite on ACA.** Built and tested against the fake data plane; the template sets it to the gateway app's FQDN, but it is not tried live ([The egress layer on ACA](#the-egress-layer-on-aca)).
-- **The two apps on Azure.** The gateway app, its HTTPS ingress, the private DNS zone and a reattach after a gateway restart are tested in one process with a fake group ([tests/owner.rs](../crates/ether/tests/owner.rs)) and checked with `bicep build`; not deployed.
-- **The key for saved secret files and soft delete on Azure.** The template passes `bicep build`; the secret, a second deployment that must leave it as it is, and a restore ([steps](#restore-a-deployment-from-a-backup)) are not tried on Azure.
 - **Private endpoints** for Blob and Key Vault, and a NAT gateway or firewall for outbound traffic.
-- **The access proxy**, DNS and certificates.
-- **Azure DevOps with the node's identity against a real organization.** Tested with a fake identity endpoint and a fake Azure DevOps only.
-- **Certificate renewal**: a node certificate from `ether owner sign` expires; renew it with `ether owner sign` and a new `ether-node-membership` secret.
+- **The access proxy** and its DNS.
+- **Certificate renewal**: a node certificate from `ether owner sign` ends after a year; renew it with `ether owner sign` and a new membership secret.
+
+Built, but not tried on Azure:
+
+- a restore from a backup, and the restore of deleted data ([steps](#restore-a-deployment-from-a-backup));
+- a gateway that stops with no warning (a planned restart, and a sandbox that is gone in the middle of a run, are seen live);
+- a personal run on Azure DevOps as the person, and an organization on `*.visualstudio.com`.

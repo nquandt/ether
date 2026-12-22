@@ -9,6 +9,7 @@ For how the code works, see [architecture.md](../architecture.md). For setup det
 | Page | What it covers | Status |
 | --- | --- | --- |
 | [How Ether is put together](how-ether-is-put-together.md) | Nodes, spaces, the store, and who acts, in plain words | written |
+| [Start in your team's Ether](start-in-a-team.md) | For a member of a company's Ether: sign in, the first task, the pull request, the Inbox, your own chats, common problems | written |
 | Who Ether is for | One person on one computer, a household, a small team, a company | to write |
 | Install | Install Ether in the user scope or the system scope, on Windows, macOS or Linux | to write |
 | Run Ether in the cloud | Azure Container Apps: a web app (control) and a gateway app that runs the agents, keys in Key Vault, updates by redeploy (today: [deploy-azure.md](../deploy-azure.md)) | to write |
