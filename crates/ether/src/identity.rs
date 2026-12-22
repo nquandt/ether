@@ -95,6 +95,16 @@ pub async fn token_for_sandbox(
     crate::runner::git_conn(app, host, &acts_as, repo).await
 }
 
+/// The token for `sandbox`'s REST reads of public GitHub repositories, when
+/// there is one that opens no private repository but `repo`, the run's own.
+pub async fn public_read_token(app: &App, sandbox: &str, repo: &str) -> Res<Option<String>> {
+    if !app.roles.gateway {
+        return Ok(None);
+    }
+    let acts_as = acting(app, sandbox).await?;
+    crate::runner::public_read_token(app, &acts_as, repo).await
+}
+
 /// An Entra token of `acts_as` for `scope`: the agent user's, or the
 /// person's delegated token. Refused, before any call to the host, when the
 /// identity is not set up.

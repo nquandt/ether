@@ -9,6 +9,7 @@
 //   ETHER_EGRESS_CA        the CA certificate (base64 of the PEM): public
 //   ETHER_EGRESS_CA_FILE   or a CA file that the platform put in the sandbox
 //   ETHER_EGRESS_PROXY     the proxy (`http://host:port`), local groups only
+//   ETHER_EGRESS_GITHUB    which public GitHub repositories it may read
 //
 // The CA goes into a bundle with the system's roots, which the usual
 // variables name (OpenSSL, curl, Python, pip, npm, Cargo, Git); Node takes
@@ -83,6 +84,27 @@ export function egressEnv(
     out.GIT_CONFIG_VALUE_0 = "openssl";
   }
   return out;
+}
+
+/**
+ * For the agent: what of GitHub this sandbox may read and write
+ * (`ETHER_EGRESS_GITHUB`, the deployment's setting: `on`, `off`, or owners
+ * and repositories). Null when the node says nothing: no egress layer.
+ */
+export function githubNote(env: NodeJS.ProcessEnv): string | null {
+  const open = env.ETHER_EGRESS_GITHUB;
+  if (!open) return null;
+  const how =
+    "clone and fetch over https, release files, raw files, archives, " +
+    "and GET on api.github.com/repos/<owner>/<repo>. No token is needed";
+  const write =
+    "You may write only to this run's own repository, if it has one. " +
+    "Another private repository answers as if it does not exist; do not look for a way around it.";
+  if (open === "off") {
+    return "GitHub from this sandbox: you may read and write only this run's own repository. An administrator can open public repositories (ETHER_EGRESS_GITHUB).";
+  }
+  const which = open === "on" ? "any public repository" : `the public repositories of this list: ${open.replaceAll(",", ", ")}`;
+  return `GitHub from this sandbox: you may read ${which} (${how}). ${write}`;
 }
 
 /** Adds the CA to the system store where the runner may (root in an image); false where it may not. */

@@ -10,9 +10,9 @@
 //!
 //! What is left out on purpose: `aka.ms` (it redirects anywhere, and only
 //! channel names such as `LTS` need it: a pinned SDK version does not),
-//! `crates.io` (its API; a build reads the index and `static.crates.io`),
-//! and `github.com` releases (a ruled Git host, only for the run's own
-//! repository).
+//! and `crates.io` (its API; a build reads the index and
+//! `static.crates.io`). GitHub is no feed: public repositories and their
+//! releases have their own rule ([`crate::github_public`]).
 
 use crate::config::FeedHost;
 use crate::egress_gw;

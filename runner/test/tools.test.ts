@@ -76,7 +76,7 @@ test("a blocked host is named, with the error and without the noise", async () =
 test("a tool from GitHub says that a feed does not help", async () => {
   const p = project({ ".tool-versions": "x 1\n" }, "github");
   await p.install();
-  assert.match(p.steps.at(-1)!.detail!, /^Blocked: github\.com\. .*only for its own repository/);
+  assert.match(p.steps.at(-1)!.detail!, /^Blocked: github\.com\. .*ETHER_EGRESS_GITHUB/);
   assert.doesNotMatch(p.steps.at(-1)!.detail!, /ETHER_EGRESS_FEEDS/);
 });
 

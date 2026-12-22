@@ -430,12 +430,16 @@ impl Github {
         &self,
         installation: u64,
         repos: &[&str],
+        permissions: Option<Value>,
     ) -> Res<(String, String)> {
-        let body = if repos.is_empty() {
+        let mut body = if repos.is_empty() {
             json!({})
         } else {
             json!({"repositories": repos})
         };
+        if let Some(p) = permissions {
+            body["permissions"] = p;
+        }
         let v = self
             .call(
                 reqwest::Method::POST,

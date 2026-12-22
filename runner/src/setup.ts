@@ -154,8 +154,8 @@ export function excerpt(text: string): string {
   return [...new Set(from.map((l) => (l.length > MAX_LINE ? `${l.slice(0, MAX_LINE)}…` : l)))].slice(-MAX_LINES).join("\n");
 }
 
-/** The Git hosts of the egress layer: open to a run only for its own repository, never as a feed. */
-const GIT_HOSTS = /^(github\.com|api\.github\.com|dev\.azure\.com|.*\.visualstudio\.com)$/;
+/** The Git hosts of the egress layer. They have their own rule and are never a feed. */
+const GIT_HOSTS = /^(github\.com|api\.github\.com|codeload\.github\.com|raw\.githubusercontent\.com|dev\.azure\.com|.*\.visualstudio\.com)$/;
 
 /**
  * The hosts that the egress layer refused, from mise's output: a 403 on the
@@ -184,7 +184,7 @@ export function blockedHosts(text: string): string[] {
 
 function blockedText(hosts: string[]): string {
   const next = hosts.every((h) => GIT_HOSTS.test(h))
-    ? "This tool comes from there, and a run may reach a Git host only for its own repository."
+    ? "This tool comes from there. Besides its own repository, a run may read only the public GitHub repositories that the deployment opens (ETHER_EGRESS_GITHUB)."
     : "An administrator can allow it with the deployment's package feeds (ETHER_EGRESS_FEEDS).";
   return `Blocked: ${hosts.join(", ")}. ${next}`;
 }

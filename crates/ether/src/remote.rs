@@ -111,6 +111,10 @@ pub struct SandboxEgress {
     /// The ruled hosts and the ones that pass through all the same.
     pub ruled: Vec<String>,
     pub bypass: Vec<String>,
+    /// The public GitHub repositories that the sandbox may read
+    /// ([`crate::github_public::PublicGithub`]), for what the runner tells
+    /// the agent.
+    pub github: String,
     /// The sandbox's egress key (never in the sandbox).
     pub key: Secret,
     /// What the sandbox trusts for the ruled hosts: the deployment CA's
@@ -490,6 +494,7 @@ impl Remote {
             if let Some(to) = &e.rewrite_to {
                 egress.ruled_to = Some(to.clone());
             }
+            env.insert("ETHER_EGRESS_GITHUB".to_string(), e.github.clone());
             match &e.trust {
                 Trust::Pem(pem) => {
                     env.insert("ETHER_EGRESS_CA".to_string(), crate::egress_gw::ca_env(pem));

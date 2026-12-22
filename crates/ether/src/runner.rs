@@ -1287,13 +1287,7 @@ pub(crate) async fn conn_token(
     if conn.auth != GitAuth::App {
         return Ok(secret);
     }
-    let auth = crate::github_app::AppAuth {
-        app_id: conn.app_id.clone().unwrap_or_default(),
-        pem: secret,
-        installation: conn
-            .installation_id
-            .ok_or_else(|| refused("the GitHub App connection has no installation"))?,
-    };
+    let auth = app_auth(conn, secret)?;
     crate::github_app::installation_token(
         &app.git_hosts,
         &crate::github_app::TOKENS,
@@ -1303,6 +1297,46 @@ pub(crate) async fn conn_token(
         now_ms() / 1000,
     )
     .await
+    .map_err(|e| refused(format!("GitHub App token: {e}")))
+}
+
+fn app_auth(conn: &GitConn, pem: String) -> Res<crate::github_app::AppAuth> {
+    Ok(crate::github_app::AppAuth {
+        app_id: conn.app_id.clone().unwrap_or_default(),
+        pem,
+        installation: conn
+            .installation_id
+            .ok_or_else(|| refused("the GitHub App connection has no installation"))?,
+    })
+}
+
+/// The token for REST reads of public GitHub repositories by a run on
+/// `repo`: only from a GitHub App connection, and one that opens no private
+/// repository but `repo` ([`crate::github_app::public_token`]). None for any
+/// other connection: a person's token could open their private repositories.
+pub(crate) async fn public_read_token(
+    app: &App,
+    acts_as: &ActsAs,
+    repo: &str,
+) -> Res<Option<String>> {
+    let conn = pick_conn(app, GitHost::Github, acts_as).await?;
+    if conn.auth != GitAuth::App {
+        return Ok(None);
+    }
+    let pem = app
+        .secret(&conn.id)
+        .await?
+        .ok_or_else(|| refused("the Git token is gone"))?;
+    crate::github_app::public_token(
+        &app.git_hosts,
+        &crate::github_app::TOKENS,
+        &conn.id,
+        &app_auth(&conn, pem)?,
+        repo,
+        now_ms() / 1000,
+    )
+    .await
+    .map(Some)
     .map_err(|e| refused(format!("GitHub App token: {e}")))
 }
 
@@ -1318,12 +1352,22 @@ pub async fn git_conn(
     acts_as: &ActsAs,
     repo: Option<&str>,
 ) -> Res<(GitConn, String, Host)> {
+    let conn = pick_conn(app, host_kind, acts_as).await?;
+    let token = conn_token(app, &conn, acts_as, repo).await?;
+    let host = match conn.host {
+        GitHost::Github => Host::Github(crate::github::Github::new(&app.git_hosts, &token)),
+        GitHost::AzureDevops => Host::Ado(crate::ado::Ado::for_conn(&app.git_hosts, &conn, &token)),
+    };
+    Ok((conn, token, host))
+}
+
+async fn pick_conn(app: &App, host_kind: GitHost, acts_as: &ActsAs) -> Res<GitConn> {
     let conns = app.spaces.list::<GitConn>(DEPLOYMENT, None).await?;
     let person = match acts_as {
         ActsAs::Owner { person } => Some(person.clone()),
         ActsAs::Agent { .. } => None,
     };
-    let conn = conns
+    conns
         .iter()
         .filter(|c| c.host == host_kind)
         .find(|c| c.person == person)
@@ -1342,13 +1386,7 @@ pub async fn git_conn(
                 GitHost::Github => "connect GitHub first: Settings, Git",
                 GitHost::AzureDevops => "connect Azure DevOps first: Settings, Git",
             })
-        })?;
-    let token = conn_token(app, &conn, acts_as, repo).await?;
-    let host = match conn.host {
-        GitHost::Github => Host::Github(crate::github::Github::new(&app.git_hosts, &token)),
-        GitHost::AzureDevops => Host::Ado(crate::ado::Ado::for_conn(&app.git_hosts, &conn, &token)),
-    };
-    Ok((conn, token, host))
+        })
 }
 
 pub enum Host {
@@ -2314,6 +2352,7 @@ impl Job {
         Ok(Some(crate::remote::SandboxEgress {
             ruled: crate::egress_gw::ruled_hosts(cfg),
             bypass: cfg.bypass.clone(),
+            github: cfg.github.to_string(),
             key: crate::sandbox::Secret::new(crate::egress_gw::new_key()),
             trust,
             rewrite_to,

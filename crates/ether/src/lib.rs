@@ -19,6 +19,7 @@ pub mod gateway;
 pub mod git_route;
 pub mod github;
 pub mod github_app;
+pub mod github_public;
 pub mod harness;
 pub mod identity;
 pub mod install;
