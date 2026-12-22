@@ -15,7 +15,7 @@ Checked against main on 2026-12-21 (after PR #73, with the access checks of PR #
 
 | Status | Rows |
 | --- | --- |
-| on track | 37 |
+| on track | 38 |
 | changed on purpose | 8 |
 | drift | 0 |
 | not built yet | 11 |
@@ -40,6 +40,7 @@ Project access, the personal space opt-in and the signed forward are built ([dec
 | Forward | Any node forwards writes to the leader ([build spec](v1-build-spec.md#v1-scope)) | A follower sends the whole HTTP request in one mesh call and streams the answer; the request carries the person's own session credential ([forward.rs](../crates/ether/src/forward.rs)) | `changed on purpose` ([decisions.md](decisions.md#durability-and-joining-2026-12-20)) |
 | Person check in a personal space | A forwarded request carries the person's own signed session token; the leader checks it, so a shared node cannot act as a person ([build spec, Node trust](v1-build-spec.md#node-trust-owner-2026-12-19)) | The follower sends the person's own session credential (`proof`); the leader checks it and answers 401 if it is not valid; a person ID from a follower is not trusted ([forward.rs](../crates/ether/src/forward.rs) `Leader::run`, [api.rs](../crates/ether/src/api.rs) `Me`). Calls forwarded one by one (`req/1`) carry no proof yet | `on track` ([decisions.md, Access in V1](decisions.md#access-in-v1-2026-12-20)) |
 | Space keys in the bucket | Each space's log and objects are encrypted with a space key, encrypted to each node that may serve it; in build step 2 ([build spec](v1-build-spec.md#node-trust-owner-2026-12-19)) | No encryption; snapshots and log segments are plain ([ether-store](../crates/ether-store/src/lib.rs)). Decided: personal spaces get a key that only opted-in nodes hold (a separate V1 slice); the team space relies on storage access control in V1 and gets encryption after V1 | `not built yet` ([decisions.md, Access in V1](decisions.md#access-in-v1-2026-12-20)) |
+| Key for saved secret files | Every deployment gets the key with no hand work; never through the bucket or a log ([design/step-files.md](design/step-files.md#the-key)) | The template makes a Key Vault secret; else the first local node makes the key, and the other nodes whose certificate allows every space get it over the mesh ([checkpoint_key.rs](../crates/ether/src/checkpoint_key.rs), [tests](../crates/ether/tests/checkpoint_key.rs)). The Key Vault part has not run on Azure yet. A removal does not change the key | `on track` |
 | Node certificates and removals | Owner-signed certificates, no signing key on nodes, a removal list that spreads with each call ([build spec](v1-build-spec.md#node-trust-owner-2026-12-19)) | As designed ([ether-trust](../crates/ether-trust/src/lib.rs), [ether-mesh](../crates/ether-mesh/src/mesh.rs)) | `on track` |
 | Owner key | A synced passkey, a recovery key, Key Vault as an option ([decisions.md](decisions.md#v1-build-2026-12-19)) | `ether owner` keeps `owner.key` in a file; recovery key works ([main.rs](../crates/ether/src/main.rs)) | `changed on purpose` (passkeys After V1 in [roadmap.md](roadmap.md#after-v1)) |
 | Certificate renewal | The app renews certificates; the Inbox warns from 30 days before expiry ([build spec](v1-build-spec.md#node-trust-owner-2026-12-19)) | `InboxKind::Certificate` exists, but nothing makes such an item or renews ([types.rs](../crates/ether/src/types.rs)) | `not built yet` |

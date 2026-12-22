@@ -214,7 +214,7 @@ Checked on 2026-12-21 with two Linux nodes in containers on two computers and an
 
 4. **Start B** with it: `ether --data <data B> run --member <membership>`. B saves the membership; later starts need no `--member`.
 
-5. **B joins on its own.** Each node writes its certificate and address to the referee (`nodes/<node ID>.json`). B finds the leader there and calls it; the leader checks that the owner key signed B's certificate, takes the call and lists B under Nodes. No ticket is needed. A removed node stays refused. `ether join` still works (on A, `ether --data <data A> ticket`; on B, `ether --data <data B> join <ticket>`), for example when the two nodes cannot read the same referee yet.
+5. **B joins on its own.** Each node writes its certificate and address to the referee (`nodes/<node ID>.json`). B finds the leader there and calls it; the leader checks that the owner key signed B's certificate, takes the call and lists B under Nodes. No ticket is needed. B also gets the key for saved secret files (`.env` and such) from a node that has it; there is nothing to copy ([step-files.md](design/step-files.md#the-key)). A removed node stays refused. `ether join` still works (on A, `ether --data <data A> ticket`; on B, `ether --data <data B> join <ticket>`), for example when the two nodes cannot read the same referee yet.
 
 6. **Check**: `ether --data <data> node status` on each node shows each space as `leader, epoch N` on one node and `follower of <node ID>` on the other, and the peer `online`. Settings, Nodes shows the same. Sign in on either node's address: the session, the data and the writes are the same.
 

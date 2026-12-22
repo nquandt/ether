@@ -168,10 +168,19 @@ pub struct NodeConfig {
     /// Seals the secret files (`.env` and such) in the checkpoints of runs:
     /// the base64 of 32 random bytes, the same on every gateway node.
     /// Default: the environment variable `ETHER_CHECKPOINT_KEY`, else a key
-    /// derived from the Entra token key; with none of them, secret files are
-    /// not saved. See [`crate::step_files`].
+    /// derived from the Entra token key, else the Key Vault secret of a
+    /// container, else the key that the nodes make and share. See
+    /// [`crate::checkpoint_key`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint_key: Option<crate::step_files::CheckpointKey>,
+    /// Make the key for secret files if the deployment has none. Default on.
+    /// Off in a container, whose disk does not last: Key Vault has its key.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub make_checkpoint_key: bool,
+    /// The key for secret files from Key Vault (container mode). It is never
+    /// written to `config.json`.
+    #[serde(skip)]
+    pub vault_checkpoint_key: Option<crate::step_files::CheckpointKey>,
     /// What this node does: `control` (the web app and the API), `gateway`
     /// (owns runs: the run leases, `/runner`, `/gw`, `/git`), or both (the
     /// default). See docs/design/remote-runner.md, section 14.
@@ -304,6 +313,13 @@ fn default_max_fetch_bytes() -> u64 {
 }
 fn default_max_open() -> u32 {
     4
+}
+
+fn default_true() -> bool {
+    true
+}
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 fn default_max_calls() -> u64 {
@@ -555,6 +571,8 @@ impl NodeConfig {
             aca: None,
             entra: None,
             checkpoint_key: None,
+            make_checkpoint_key: true,
+            vault_checkpoint_key: None,
             roles: Roles::BOTH,
         }
     }

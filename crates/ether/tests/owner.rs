@@ -326,6 +326,7 @@ impl World {
         cfg.stop_drain_ms = GUARD.as_millis() as u64;
         cfg.roles = roles;
         cfg.checkpoint_key = self.key.clone();
+        cfg.make_checkpoint_key = false;
         let group: Arc<dyn SandboxGroup> = self.group.clone();
         Node::start_with_group(&dir, &cfg, Some(m), ManualWall::new(T0), group)
             .await
