@@ -48,7 +48,9 @@ pub fn replace_private(path: &Path, data: &[u8]) -> io::Result<()> {
 }
 
 /// Writes a new file that only the current user can read, in any folder:
-/// mode 0600 on Unix; on Windows, an access list with the current user only.
+/// mode 0600 on Unix; on Windows, an access list that takes nothing from the
+/// folder. SYSTEM and the administrators may stay on it: Windows puts them on
+/// a new file itself when the folder passes no access on.
 pub fn write_user_only(path: &Path, data: &[u8]) -> io::Result<()> {
     #[cfg(windows)]
     {
@@ -216,7 +218,6 @@ mod tests {
         assert_mode(&p, 0o600);
     }
 
-    /// The access list has the user and nobody else.
     #[cfg(windows)]
     #[test]
     fn a_user_only_file_inherits_no_access() {
@@ -228,9 +229,9 @@ mod tests {
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
-        // One entry, `<user>:(F)`; an inherited one has `(I)`.
-        assert_eq!(text.matches(":(").count(), 1, "{text}");
-        assert!(text.contains(":(F)"), "{text}");
+        assert!(!text.contains("(I)"), "an inherited entry: {text}");
+        let user = format!("{}:(F)", std::env::var("USERNAME").unwrap());
+        assert!(text.contains(&user), "{text}");
     }
 
     #[test]
