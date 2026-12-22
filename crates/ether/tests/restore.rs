@@ -112,13 +112,19 @@ impl World {
     }
 }
 
-/// The copy of a store folder, as `cp -r` makes it.
+/// The copy of a store folder, as `cp -r` makes it. The last write of a node
+/// that died can still end here, on a thread that no abort stops: its
+/// temporary file is then gone, and only that file may be.
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap() {
         let e = e.unwrap();
         assert!(e.file_type().unwrap().is_file(), "a store folder is flat");
-        std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        match std::fs::copy(e.path(), to.join(e.file_name())) {
+            Ok(_) => {}
+            Err(x) if x.kind() == std::io::ErrorKind::NotFound && !e.path().exists() => {}
+            Err(x) => panic!("{}: {x}", e.path().display()),
+        }
     }
 }
 

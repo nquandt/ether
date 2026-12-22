@@ -74,6 +74,10 @@ pub struct Person {
     /// leads the space then records itself here, once.
     #[serde(default)]
     pub space_nodes: Option<Vec<String>>,
+    /// The person is in neither Entra group any more: nothing starts for
+    /// them, until a sign-in finds them in a group again.
+    #[serde(default)]
+    pub inactive: bool,
     /// Goes up by one with each save from an edit form. Send it back as
     /// `version` in the PATCH: if the object changed since, the answer is
     /// 409 `changed` with the current object.
