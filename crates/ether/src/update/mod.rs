@@ -818,7 +818,19 @@ impl Updater {
             service: Some(app.roles.into()),
             ..NodeUpdate::default()
         };
-        let res = self.turn(app, now, &mut l, &mut report).await;
+        // The settings are in the deployment space. Without its leader, as in
+        // the first seconds of a start, there is nothing to check yet: this is
+        // no failed update, so it is not kept and not shown.
+        let (settings, ask) = match self.asked(app).await {
+            Ok(v) => v,
+            Err(e) => {
+                crate::log_line(&format!("updates: not checked yet: {e}"));
+                return report;
+            }
+        };
+        let res = self
+            .turn(app, now, &mut l, &mut report, &settings, &ask)
+            .await;
         if let Err(e) = res {
             report.state = UpdateState::Failed;
             report.error = Some(e.clone());
@@ -831,13 +843,8 @@ impl Updater {
         report
     }
 
-    async fn turn(
-        &self,
-        app: &App,
-        now: u64,
-        l: &mut Local,
-        report: &mut NodeUpdate,
-    ) -> Result<(), String> {
+    /// What the deployment asks: the settings and the last request.
+    async fn asked(&self, app: &App) -> Result<(UpdateSettings, UpdateAsk), String> {
         let settings = self.settings(app).await.map_err(|e| e.to_string())?;
         let ask = app
             .spaces
@@ -845,12 +852,24 @@ impl Updater {
             .await
             .map_err(|e| e.to_string())?
             .unwrap_or_default();
+        Ok((settings, ask))
+    }
+
+    async fn turn(
+        &self,
+        app: &App,
+        now: u64,
+        l: &mut Local,
+        report: &mut NodeUpdate,
+        settings: &UpdateSettings,
+        ask: &UpdateAsk,
+    ) -> Result<(), String> {
         let seen = *l.seen_check.get_or_insert(ask.check);
         if now >= l.next_check || ask.check > seen {
             l.seen_check = Some(ask.check);
             l.next_check = now + CHECK_EVERY_MS;
             l.last_error = None;
-            match source::check(&self.client, &settings, &self.upstream).await {
+            match source::check(&self.client, settings, &self.upstream).await {
                 Ok(o) => l.offer = Some(o),
                 Err(e) => {
                     l.offer = None;
@@ -891,7 +910,7 @@ impl Updater {
         let offered = l.offer.as_ref().map(|o| &o.manifest);
         let want = decide(&Facts {
             current: app.version,
-            settings: &settings,
+            settings,
             offered,
             failed: &failed,
             ask: ask.apply.as_ref(),
