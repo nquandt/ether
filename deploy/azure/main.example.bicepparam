@@ -39,6 +39,10 @@ param egressFeeds = 'npm,nuget,crates,rust,go,dotnet,pypi,node,apt'
 // (every public one), 'off', or a list such as 'rust-lang,acme/app'. A run
 // writes only to its own repository (docs/deploy-azure.md, "Public GitHub").
 param egressGithub = 'on'
+// The private Azure Artifacts feeds that a run may read as its own Azure
+// DevOps identity, such as 'acme/web/packages,acme/shared', or '' for none
+// (docs/deploy-azure.md, "Private feeds").
+param egressAdoFeeds = ''
 // Enterprise sign-in with Microsoft Entra ID: empty here (the first person
 // claims Ether with a code). deploy/azure/entra-setup.sh prints these values;
 // then the deployment's Entra groups own Ether and claim codes are off.

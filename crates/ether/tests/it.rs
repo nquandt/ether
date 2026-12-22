@@ -14,6 +14,7 @@ mod fake_entra;
 mod aca_group;
 mod access;
 mod ado_enterprise;
+mod ado_feeds;
 mod api;
 mod checkpoint_key;
 mod cli;
