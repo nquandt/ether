@@ -36,6 +36,27 @@ export interface paths {
         patch: operations["patch_agent"];
         trace?: never;
     };
+    "/agents/{id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Asks Entra for the agent user's token and Azure DevOps who it is: the
+         *     same tokens as a run's. An owner uses it after the setup, so a mistake
+         *     shows here and not in the first run.
+         */
+        post: operations["check_agent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents/{id}/runs": {
         parameters: {
             query?: never;
@@ -1318,6 +1339,15 @@ export interface components {
             version?: number;
             /** @description The month in which the 80% warning went to the Inbox. */
             warned?: string | null;
+        };
+        /** @description What an agent's Agent ID reaches on Azure DevOps. */
+        AgentIdCheck: {
+            /** @description The name that Azure DevOps gives the agent user. */
+            acts_as: string;
+            /** @description The organization that was asked. */
+            org: string;
+            /** @description The repositories that the agent user can read there. */
+            repos: number;
         };
         /**
          * @description An agent's Microsoft Entra Agent ID: the agent identity of the
@@ -3002,6 +3032,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChangedError"];
+                };
+            };
+        };
+    };
+    check_agent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentIdCheck"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
