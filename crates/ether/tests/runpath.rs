@@ -1134,6 +1134,10 @@ async fn a_run_stopped_in_a_turn_goes_on_elsewhere_with_its_files_and_commits() 
         "{told}"
     );
     assert!(told.contains("local/node_modules"), "{told}");
+    // Not in the system prompt: a change there makes newer Claude models
+    // refuse the conversation so far.
+    let system = found["system"].as_str().unwrap();
+    assert!(!system.contains("big.bin"), "{system}");
 
     // The local commit is pushed as a commit; the secret file is in none.
     let log = git(&w.bare, &["log", "--format=%s", &format!("main..{head}")]);

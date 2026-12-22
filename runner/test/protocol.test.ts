@@ -31,6 +31,7 @@ const stage: Stage = {
   work: "/work",
   instructions: "Be brief.",
   model: "echo",
+  model_entry: { id: "echo" },
   api: "openai-completions",
   tools: [
     { name: "ask_person", description: "Ask the person.", parameters: { type: "object" } },

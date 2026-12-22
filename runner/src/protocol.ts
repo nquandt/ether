@@ -172,6 +172,8 @@ export interface Stage {
   work: string;
   instructions: string;
   model: string;
+  /** The model in Pi's models.json. A node before 0.1.8 does not send it. */
+  model_entry?: { [k: string]: Json };
   api: string;
   tools: Tool[];
   session: { harness: string; format: number; data: string } | null;

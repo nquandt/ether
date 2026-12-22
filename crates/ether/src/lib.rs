@@ -32,6 +32,7 @@ pub mod node;
 pub mod oidc;
 pub mod outbox;
 pub mod outside;
+pub mod pi_models;
 pub mod quick;
 pub mod recall;
 pub mod release;

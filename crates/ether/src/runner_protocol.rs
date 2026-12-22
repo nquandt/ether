@@ -355,6 +355,9 @@ pub struct Stage {
     pub work: String,
     pub instructions: String,
     pub model: String,
+    /// The model in Pi's `models.json` (see [`crate::pi_models::entry`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_entry: Option<Value>,
     pub api: String,
     pub tools: Vec<Tool>,
     pub session: Option<SavedSession>,
@@ -740,6 +743,7 @@ mod tests {
                 work: "/work".into(),
                 instructions: "Be brief".into(),
                 model: "echo".into(),
+                model_entry: Some(json!({"id": "echo"})),
                 api: "openai-completions".into(),
                 tools: vec![
                     Tool {

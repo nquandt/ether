@@ -71,7 +71,7 @@ The runner clones as before, then:
 1. applies the patch, if the branch is still at the start of the manifest;
 2. brings the local commits back: it unpacks the pack, sets the branches and HEAD, and reads the staged tree into the index. The work tree is not touched, so if this step fails, the content is there as an uncommitted change, as before;
 3. writes the files. An existing file is never overwritten: the branch may have it by now;
-4. puts a note in the agent's instructions: what was not saved, what could not be restored, which cache folders are gone.
+4. puts a note after the text of the next turn: what was not saved, what could not be restored, which cache folders are gone.
 
 A path must be relative, without `..`, `.git`, a drive, a backslash or a reserved name on Windows. No parent may be a symlink. A file is written next to its place under a new name and renamed. Modes come back without setuid, setgid and sticky. A symlink comes back last, and only if it stays in the work folder. Each piece is checked against its hash, a sealed one by its encryption.
 
