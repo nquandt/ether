@@ -486,29 +486,8 @@ pub fn install_node_key(dir: &Path, key: &[u8; 32]) -> io::Result<KeyWrite> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => KeyWrite::New,
         Err(e) => return Err(e),
     };
-    write_secret_file(dir, "node.key", key)?;
+    ether_os::files::replace_private(&dir.join("node.key"), key)?;
     Ok(what)
-}
-
-/// Writes a file that only the node's user can read. It is there in full, or
-/// the old one stays.
-pub(crate) fn write_secret_file(dir: &Path, name: &str, data: &[u8]) -> io::Result<()> {
-    let tmp = dir.join(format!("{name}.new"));
-    let _ = fs::remove_file(&tmp);
-    {
-        use std::io::Write;
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.open(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, dir.join(name))
 }
 
 #[cfg(test)]
@@ -852,15 +831,9 @@ mod tests {
         );
         assert_eq!(fs::read(dir.join("node.key")).unwrap(), [2; 32]);
         assert!(!dir.join("node.key.new").exists());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(dir.join("node.key"))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
+        // Windows has no mode: `None`.
+        let mode = ether_os::files::mode(&dir.join("node.key")).unwrap();
+        assert_eq!(mode.unwrap_or(0o600), 0o600);
     }
 
     /// A store in memory.

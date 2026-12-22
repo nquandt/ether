@@ -85,14 +85,7 @@ impl TokenSource for AzureCli {
                 "--output",
                 "json",
             ];
-            // On Windows `az` is a batch file, which only `cmd` runs.
-            let mut cmd = if cfg!(windows) {
-                let mut c = tokio::process::Command::new("cmd");
-                c.arg("/C").arg("az");
-                c
-            } else {
-                tokio::process::Command::new("az")
-            };
+            let mut cmd = tokio::process::Command::from(ether_os::process::script("az"));
             let out = cmd
                 .args(args)
                 .stdin(std::process::Stdio::null())

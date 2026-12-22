@@ -585,6 +585,7 @@ sequenceDiagram
 | Storage location and moves | [crates/ether/src/storage.rs](../crates/ether/src/storage.rs) |
 | Self-update | [crates/ether/src/update/](../crates/ether/src/update/) |
 | Supervisor: app start, channel, listeners, verify, switch, rollback | [crates/ether-supervisor/](../crates/ether-supervisor/src/lib.rs), [crates/ether/src/supervised.rs](../crates/ether/src/supervised.rs) |
+| What differs between Windows, macOS and Linux: private files, the user's folders, local sockets, process start and signals, the Windows service | [crates/ether-os/](../crates/ether-os/src/lib.rs) |
 | Release manifest, keys, archives | [crates/ether-release/](../crates/ether-release/src/lib.rs) |
 | The key for saved secret files: sources, record, mesh questions | [crates/ether/src/checkpoint_key.rs](../crates/ether/src/checkpoint_key.rs) |
 | Container mode, node key from Key Vault | [crates/ether/src/container.rs](../crates/ether/src/container.rs) |
@@ -595,6 +596,10 @@ sequenceDiagram
 | Web app shell: sidebar (New chat first), Quick chat and its floating (+) button | [web/src/shell/Shell.tsx](../web/src/shell/Shell.tsx), [web/src/shell/Quick.tsx](../web/src/shell/Quick.tsx), [web/src/lib/quick.ts](../web/src/lib/quick.ts) `fabPlace` |
 | Keyboard shortcuts, command palette, shortcuts sheet: one list for the keys, the palette rows and the tooltips | [web/src/lib/shortcuts.ts](../web/src/lib/shortcuts.ts), [web/src/shell/commands.ts](../web/src/shell/commands.ts), [web/src/lib/palette.ts](../web/src/lib/palette.ts), [web/src/shell/Palette.tsx](../web/src/shell/Palette.tsx) |
 | Demo data (`--allow-seed` only) | [crates/ether/src/seed.rs](../crates/ether/src/seed.rs), [scripts/seed-demo.mjs](../scripts/seed-demo.mjs) |
+
+### Code for one OS
+
+Code for one OS (`cfg(windows)`, `cfg(unix)`, `target_os`, `std::os::`) is only in `ether-os`, `ether-supervisor` and `ether-release`; the other crates call plain functions of `ether-os`. `ether-os` does not depend on the node. The CI job `lint` checks it, tests included ([os-boundary.sh](../.github/scripts/os-boundary.sh)). So a pull request runs on Linux, and also tests those three crates on Windows and macOS (job `os`) when it changes one of them ([changes.sh](../.github/scripts/changes.sh)). A release tag and a run by hand test every crate on every OS. The installer's plans for each OS ([crates/ether/src/install/](../crates/ether/src/install/mod.rs)) are data, not code for one OS: their tests check every OS's plan on Linux.
 
 ## Keep this page current
 
