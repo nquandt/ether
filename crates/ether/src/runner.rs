@@ -25,6 +25,11 @@ pub fn running_count(app: &App) -> usize {
     app.running.load(Ordering::SeqCst)
 }
 
+/// What a queued run says until a node takes it.
+fn waiting_text(app: &App) -> &'static str {
+    app.words("Waiting for a free node", "Waiting for a free sandbox")
+}
+
 /// Ether fixes a PR by itself at most this many times.
 const MAX_FIX_RUNS: u32 = 3;
 
@@ -369,7 +374,7 @@ async fn start_run_as(
         tokens: 0,
         question: None,
         error: None,
-        activity: Some("Waiting for a free node".into()),
+        activity: Some(waiting_text(app).into()),
         started: now,
         updated: now,
         stop_requested: false,
@@ -570,7 +575,7 @@ pub async fn retry(app: &App, person: &Person, space: &str, run: &str) -> Res<()
             space,
             run,
             json!({"state": RunState::Queued, "holder": "", "lease_until": 0, "error": null,
-                   "stop_requested": false, "activity": "Waiting for a free node"}),
+                   "stop_requested": false, "activity": waiting_text(app)}),
         )
         .await?;
     app.spaces
@@ -1091,7 +1096,7 @@ impl Runner {
             m.free = m.slots.saturating_sub(running_count(&self.app) as u32);
             all.push((self.app.node_id.clone(), m));
         }
-        let why = crate::dispatch::reason(&all, &r.needs);
+        let why = crate::dispatch::reason(&all, &r.needs, self.app.company());
         if why == r.waiting {
             return;
         }
@@ -1495,6 +1500,20 @@ pub async fn git_conn(
 }
 
 async fn pick_conn(app: &App, host_kind: GitHost, acts_as: &ActsAs) -> Res<GitConn> {
+    conn_of(app, host_kind, acts_as).await?.ok_or_else(|| {
+        refused(match host_kind {
+            GitHost::Github => "connect GitHub first: Settings, Git",
+            GitHost::AzureDevops => "connect Azure DevOps first: Settings, Git",
+        })
+    })
+}
+
+/// The connection of [`pick_conn`], if there is one.
+pub(crate) async fn conn_of(
+    app: &App,
+    host_kind: GitHost,
+    acts_as: &ActsAs,
+) -> Res<Option<GitConn>> {
     let conns = app.spaces.list::<GitConn>(DEPLOYMENT, None).await?;
     let person = match acts_as {
         ActsAs::Owner { person } => Some(person.clone()),
@@ -1508,7 +1527,7 @@ async fn pick_conn(app: &App, host_kind: GitHost, acts_as: &ActsAs) -> Res<GitCo
             .is_some_and(|p| p.owner),
         None => false,
     };
-    conns
+    Ok(conns
         .iter()
         .filter(|c| c.host == host_kind)
         .find(|c| c.person == person)
@@ -1520,13 +1539,7 @@ async fn pick_conn(app: &App, host_kind: GitHost, acts_as: &ActsAs) -> Res<GitCo
                 .filter(|c| c.host == host_kind && c.person.is_none())
                 .find(|c| owner || c.auth == GitAuth::Entra)
         })
-        .cloned()
-        .ok_or_else(|| {
-            refused(match host_kind {
-                GitHost::Github => "connect GitHub first: Settings, Git",
-                GitHost::AzureDevops => "connect Azure DevOps first: Settings, Git",
-            })
-        })
+        .cloned())
 }
 
 pub enum Host {
@@ -2288,6 +2301,8 @@ impl Job {
             std::fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
         }
         let setup_title = match adopt {
+            Some(_) if app.company() => "Reattached to the sandbox".to_string(),
+            None if app.company() => "Set up the sandbox".to_string(),
             Some(_) => format!("Reattached on {}", app.node_name),
             None => format!("Set up on {}", app.node_name),
         };
@@ -2784,7 +2799,10 @@ impl Job {
             Ok(r) => {
                 let step = (
                     StepKind::Setup,
-                    format!("Continued in the same sandbox on {}", app.node_name),
+                    match app.company() {
+                        true => "Continued in the same sandbox".to_string(),
+                        false => format!("Continued in the same sandbox on {}", app.node_name),
+                    },
                     note,
                 );
                 let ready = crate::kept::edit(&rec, json!({"ready": true}));
@@ -3886,7 +3904,8 @@ impl Job {
                 let _ = self
                     .commit(
                         None,
-                        json!({"lease_until": 0, "activity": "Moving to another node"}),
+                        json!({"lease_until": 0, "activity": self.r.app.words(
+                            "Moving to another node", "Moving to another gateway")}),
                         None,
                     )
                     .await;

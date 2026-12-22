@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState, type CSSProperties } from 'react';
 import { Link, useParams } from '@tanstack/react-router';
 import type { InboxItem, Message, PrRef, Run, Step, ThreadView } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, useDiff, useInbox, useThread } from '../api/hooks';
+import { useAct, useCompany, useDiff, useInbox, useThread } from '../api/hooks';
 import { liveText } from '../lib/runline';
 import { keptText } from '../lib/kept';
 import { agoWords, capital, clock, money, plural, since, useIsPhone } from '../lib/format';
@@ -220,7 +220,9 @@ function Conversation({
   const { me } = useCtx();
   const run = v.run ?? undefined;
   const setup = v.steps.filter((s) => s.kind === 'setup');
-  const node = setup[0]?.node ?? run?.holder_name;
+  // A company's servers are no news to the people who work in it.
+  const company = useCompany();
+  const node = company ? undefined : (setup[0]?.node ?? run?.holder_name);
   // Messages after the run started come after its steps; earlier ones before.
   const before = run ? v.messages.filter((m) => m.created <= run.started) : v.messages;
   const after = run ? v.messages.filter((m) => m.created > run.started) : [];
@@ -765,13 +767,14 @@ function DiffLines({ lines }: { lines: string[] }) {
 function DetailsPane({ v, close, phone }: { v: ThreadView; close: () => void; phone: boolean }) {
   const { me } = useCtx();
   const run = v.run;
+  const company = useCompany();
   const rows: [string, string][] = [];
   rows.push(['Where', v.project?.name ?? spaceName(me.person.name)]);
   if (v.thread.repo) rows.push(['Repo', v.thread.repo]);
   if (run) {
     rows.push(['Worker', run.worker]);
     rows.push(['Model', run.model]);
-    if (run.holder_name) rows.push(['Node', run.holder_name]);
+    if (run.holder_name && !company) rows.push(['Node', run.holder_name]);
     if (run.branch) rows.push(['Branch', run.branch]);
     rows.push(['Spent', money(run.spent_cents)]);
     rows.push(['Tokens', run.tokens.toLocaleString()]);

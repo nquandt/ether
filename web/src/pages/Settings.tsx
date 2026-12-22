@@ -1,7 +1,7 @@
 import { useId, useState, type ReactNode } from 'react';
 import type { Backend, Device, GitConn, MeInfo, Mode } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, useAgents, useBackends, useDevices, useGit, useNodes, useOidc, usePairings, usePeople, useStorage, useVersion } from '../api/hooks';
+import { useAct, useAgents, useBackends, useCompany, useDevices, useGit, useNodes, useOidc, usePairings, usePeople, useStorage, useSystem, useVersion } from '../api/hooks';
 import { agoWords, capital, initials, useIsPhone } from '../lib/format';
 import { deviceRow } from '../lib/pairing';
 import { text } from '../lib/changed';
@@ -21,12 +21,13 @@ import {
   type Provider,
   type StorageForm,
 } from '../lib/storage';
+import { sandboxLine, serviceLine, storeStateLine } from '../lib/system';
 import { setThemeChoice, useThemeChoice, type ThemeChoice } from '../lib/theme';
 import { useCtx } from '../shell/me';
 import { PhoneTop, useSignOut } from '../shell/Shell';
 import { oidcStart } from './SignIn';
 import { UpdatesSection } from './Updates';
-import { Confirm, ErrorLine, Field, Group, QueryState, Seg, useConfirm } from '../ui/bits';
+import { Confirm, Dot, ErrorLine, Field, Group, QueryState, Seg, useConfirm } from '../ui/bits';
 import { Picker } from '../ui/Picker';
 import { Changed, useEdit } from '../ui/changed';
 import { GitForm, kindName, ModelForm, useCopilotSignIn } from '../ui/forms';
@@ -79,12 +80,14 @@ function AddButton({ open, onClick, children }: { open: boolean; onClick: () => 
 /**
  * Settings, in three parts: You (your account and your own logins and
  * token), This Ether (the shared models and Git, people, sign-in, the name
- * and who it is for), and This browser.
+ * and who it is for; in a company's deployment also System), and This
+ * browser.
  */
 export function SettingsPage() {
   const { me } = useCtx();
   const phone = useIsPhone();
   const owner = me.person.owner;
+  const company = useCompany();
 
   const body = (
     <div className="page" style={{ padding: phone ? '8px 16px 32px' : '32px 24px 48px', gap: 36 }}>
@@ -94,7 +97,9 @@ export function SettingsPage() {
       <PeopleSection />
       <SignInSection />
       {owner && <DeploymentSection />}
-      <UpdatesSection />
+      {owner && company && <SystemSection />}
+      {/* A company's services are for its owners. */}
+      {(owner || company === false) && <UpdatesSection />}
       <BrowserSection />
     </div>
   );
@@ -136,6 +141,7 @@ function YouSection() {
   const hasCopilot = mine.some((b) => b.kind === 'github_copilot');
   const myGit = (git.data ?? []).filter((g) => g.person === me.person.id);
   const info = oidc.data;
+  const company = useCompany();
 
   return (
     <Section title="You">
@@ -162,7 +168,7 @@ function YouSection() {
           <LoginRow key={b.id} b={b} onSignInAgain={copilot.begin} signInBlocked={copilot.blocked} />
         ))}
         {backends.data && mine.length === 0 && !copilot.panel && (
-          <EmptyLine>Your own chats run on a model of your own: your Copilot plan, your API key, or a Pi login on a node. Agents never use it.</EmptyLine>
+          <EmptyLine>Your own chats run on a model of your own: {company ? 'your Copilot plan or your API key' : 'your Copilot plan, your API key, or a Pi login on a node'}. Agents never use it.</EmptyLine>
         )}
         {!copilot.panel && (
           <div className="acts">
@@ -927,6 +933,46 @@ function DeploymentSection() {
   );
 }
 
+/**
+ * What an owner of a company's deployment needs to run it: the services, the
+ * sandboxes, the store and the problems (GET /system; members are refused).
+ */
+function SystemSection() {
+  const system = useSystem();
+  const d = system.data;
+  return (
+    <Section title="System">
+      <QueryState q={system} what="the state of the system" />
+      {d && (
+        <>
+          {d.problems.map((p) => (
+            <p key={p} className="err">
+              {p}
+            </p>
+          ))}
+          <div>
+            {d.services.map((s, i) => (
+              <div key={i} className="list-row" style={{ margin: 0, width: '100%', cursor: 'default' }}>
+                <Dot tone={s.online ? 'ok' : 'danger'} />
+                <span className="t">{s.name}</span>
+                <span className="d">{serviceLine(s)}</span>
+              </div>
+            ))}
+          </div>
+          <div className="f-kv">
+            <span>Sandboxes</span>
+            <span>{sandboxLine(d.sandboxes)}</span>
+            <span>Store</span>
+            <span>{storeStateLine(d.store)}</span>
+            <span>Problems</span>
+            <span>{d.problems.length === 0 ? 'None' : d.problems.length}</span>
+          </div>
+        </>
+      )}
+    </Section>
+  );
+}
+
 const kindText: Record<string, string> = { folder: 'A folder on this computer', azure: 'Azure Blob', s3: 'S3-compatible' };
 
 /**
@@ -1164,6 +1210,7 @@ function BrowserSection() {
   const { me } = useCtx();
   const version = useVersion();
   const signOut = useSignOut();
+  const company = useCompany();
   return (
     <Section title="This browser">
       <div className="f-kv">
@@ -1171,9 +1218,9 @@ function BrowserSection() {
         <span>{me.person.name}</span>
         {version.data && (
           <>
-            <span>Node</span>
+            <span>{company ? 'Ether' : 'Node'}</span>
             <span>
-              {version.data.node_name} · Ether {version.data.version}
+              {company ? version.data.version : `${version.data.node_name} · Ether ${version.data.version}`}
             </span>
           </>
         )}

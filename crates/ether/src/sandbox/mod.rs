@@ -499,6 +499,12 @@ pub struct Capacity {
     /// The repositories in its Git mirror cache (none until the cache is
     /// built).
     pub repos: Vec<String>,
+    /// The warm sandboxes with no run, and the suspended ones (0 from an
+    /// older node). For the System view only.
+    #[serde(default)]
+    pub idle: u32,
+    #[serde(default)]
+    pub suspended: u32,
     /// When the node wrote it (ms since 1970). A record older than 30 s
     /// counts as offline.
     #[serde(default)]
@@ -526,6 +532,8 @@ pub fn configured_capacity(cfg: &crate::NodeConfig) -> Option<Capacity> {
         images: images_of(cfg.sandbox),
         labels: cfg.labels.clone(),
         repos: Vec::new(),
+        idle: 0,
+        suspended: 0,
         at: 0,
     })
 }

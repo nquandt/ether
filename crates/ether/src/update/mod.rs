@@ -269,6 +269,9 @@ pub struct NodeUpdate {
     /// after an update (the settings of an older install), with the fix.
     #[serde(default)]
     pub restart_settings: Option<String>,
+    /// What the node does (none from an older node).
+    #[serde(default)]
+    pub service: Option<crate::system::ServiceKind>,
 }
 
 impl Obj for NodeUpdate {
@@ -812,6 +815,7 @@ impl Updater {
                 && self.program.is_some(),
             image: self.supervisor == Supervisor::Image,
             restart_settings: self.restart_settings.clone(),
+            service: Some(app.roles.into()),
             ..NodeUpdate::default()
         };
         let res = self.turn(app, now, &mut l, &mut report).await;

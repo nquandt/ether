@@ -1237,6 +1237,7 @@
         "tags": [
           "nodes"
         ],
+        "summary": "The nodes and a join ticket. Refused with Microsoft Entra sign-in: such a\ndeployment pairs no computer, and its owners have `GET /system`.",
         "operationId": "nodes",
         "responses": {
           "200": {
@@ -1244,6 +1245,15 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/NodesView"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -2752,6 +2762,44 @@
         }
       }
     },
+    "/system": {
+      "get": {
+        "tags": [
+          "nodes"
+        ],
+        "summary": "The state of a company's deployment (Microsoft Entra sign-in), for its\nowners: the services, the sandboxes, the store and the problems. A\npersonal deployment has `GET /nodes` instead.",
+        "operationId": "system",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemView"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/threads": {
       "get": {
         "tags": [
@@ -2817,7 +2865,7 @@
         "tags": [
           "updates"
         ],
-        "summary": "The update state of every node.",
+        "summary": "The update state of every node (with Microsoft Entra sign-in: owners\nonly).",
         "operationId": "updates",
         "responses": {
           "200": {
@@ -2828,6 +2876,15 @@
                   "items": {
                     "$ref": "#/components/schemas/NodeUpdate"
                   }
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -2890,6 +2947,15 @@
                   "items": {
                     "$ref": "#/components/schemas/NodeUpdate"
                   }
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -5601,6 +5667,17 @@
             ],
             "description": "Set when the service manager waits before it starts the node again\nafter an update (the settings of an older install), with the fix."
           },
+          "service": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ServiceKind",
+                "description": "What the node does (none from an older node)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "state": {
             "$ref": "#/components/schemas/UpdateState"
           },
@@ -6720,6 +6797,34 @@
           "stopped"
         ]
       },
+      "SandboxCounts": {
+        "type": "object",
+        "description": "The sandboxes of every gateway that is on.",
+        "required": [
+          "running",
+          "suspended",
+          "limit"
+        ],
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many runs can work at the same time.",
+            "minimum": 0
+          },
+          "running": {
+            "type": "integer",
+            "format": "int32",
+            "description": "With a run, or warm for the next message.",
+            "minimum": 0
+          },
+          "suspended": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "SandboxKind": {
         "type": "string",
         "description": "How a run's harness runs.",
@@ -6818,6 +6923,15 @@
             "description": "Spaces that no node could answer for now: their results are missing."
           }
         }
+      },
+      "ServiceKind": {
+        "type": "string",
+        "description": "What a service of the deployment does.",
+        "enum": [
+          "web",
+          "gateway",
+          "web_and_gateway"
+        ]
       },
       "SetupState": {
         "type": "object",
@@ -7058,6 +7172,104 @@
               "null"
             ],
             "description": "The last ship error, if the last ship failed."
+          }
+        }
+      },
+      "SystemService": {
+        "type": "object",
+        "description": "One service of the deployment.",
+        "required": [
+          "name",
+          "online"
+        ],
+        "properties": {
+          "kind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ServiceKind",
+                "description": "None for a service that has not said it yet (it just started, or it\nruns an older version)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean",
+            "description": "Whether it answers now."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SystemStore": {
+        "type": "object",
+        "description": "The store, as the service that answers sees it.",
+        "required": [
+          "kind",
+          "in_sync"
+        ],
+        "properties": {
+          "in_sync": {
+            "type": "boolean",
+            "description": "Every change of this service is saved."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`folder`, `azure` or `s3`."
+          },
+          "last_save": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The last save with no error (ms).",
+            "minimum": 0
+          }
+        }
+      },
+      "SystemView": {
+        "type": "object",
+        "required": [
+          "services",
+          "store",
+          "problems"
+        ],
+        "properties": {
+          "problems": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What needs an owner now, in words. Empty: all is well."
+          },
+          "sandboxes": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SandboxCounts",
+                "description": "None while no gateway with sandboxes is on."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SystemService"
+            }
+          },
+          "store": {
+            "$ref": "#/components/schemas/SystemStore"
           }
         }
       },
