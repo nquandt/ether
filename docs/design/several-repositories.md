@@ -46,13 +46,15 @@ A run copies the list from its project when it starts. A change of the list chan
 - The run branch has the same name in each repository.
 - A GitHub App token is made for each repository of the run, and is good for that one only.
 - Public repositories outside the list can be read as today.
+- An agent in a project can read all its repositories, so a public repository with authors from outside and a private one do not belong in one project, unless people trust that.
 
 ## Changes and PRs
 
 - A checkpoint saves the change, the commits, the staged state and the other files of each repository. The step file manifest has this list already ([step-files.md](step-files.md)).
 - At the end of a message each repository with a change is committed, pushed and gets a PR. A repository with no change gets nothing.
 - **One push that fails does not take the others back.** The thread shows a step for each repository. A replay looks for the pushed commit and the open PR first, so it makes nothing twice.
-- Each PR gets one comment that names the other PRs of the thread, so a reviewer sees that they belong together. It is a comment and not a part of the text, because the first PR opens before the others have a number.
+- Each PR gets one comment that names the other PRs of the thread, so a reviewer sees that they belong together. It is a comment and not a part of the text, because the first PR opens before the others have a number. A comment that everybody can read (the PR's repository is public, or the host does not say) names only PRs of public repositories; a comment on a private repository names all. With nothing to name there is no comment.
+- A message that keeps its changes ("When a message is done", or as the agent was asked) pushes to no repository, also where a PR is open. Each repository of the run has its own mark `kept`. The next message goes on with the changes of all. "Open PR" makes one PR for each repository that has kept changes; one that Ether could not clone or push to keeps its changes, and the person can press the button again.
 - The PR loop watches each PR: its checks, its reviews and its merge. One fix run gets what is new on all PRs of the thread, with the name of the repository at each. A work item is done when all its PRs are merged or closed, and at least one is merged.
 
 ## Triggers

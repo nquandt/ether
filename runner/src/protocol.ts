@@ -187,6 +187,8 @@ export interface GitBlock {
   author: { name: string; email: string };
   partial?: boolean;
   reference?: string | null;
+  /** The last message kept its changes: no branch has them, so they must come back. */
+  kept?: boolean;
 }
 
 export interface SavedDiff { base: string; start: string; patch: string }
@@ -216,6 +218,8 @@ export interface Stage {
   files?: StageFiles;
   /** The run's repositories; `git` and `diff` are then null. Only to a runner whose `ops` name `repos`. */
   repos?: StageRepo[];
+  /** Only a `ship` follows, and no turn: no project setup and no harness. */
+  ship_only?: boolean;
 }
 
 export interface Welcome { type: "welcome"; version: number; ops: string[]; ack: number; epoch?: number }

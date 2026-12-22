@@ -50,7 +50,7 @@ use axum::routing::get;
 use data_encoding::BASE64;
 use ether::harness::SandboxKind;
 use ether::step_files::CheckpointKey;
-use ether::types::{AuthorKind, EgressCall, GatewayCall, GitCall, Thread, ThreadState};
+use ether::types::{AuthorKind, EgressCall, GatewayCall, GitCall, Run, Thread, ThreadState};
 use ether::{GitHosts, NetworkKind, Node, NodeConfig};
 use ether_lease::ObjectStore;
 use ether_mesh::node_id;
@@ -226,6 +226,8 @@ struct Gh {
     comments: Vec<(String, u64, String)>,
     /// Repositories (by path) that take no push now.
     no_push: Vec<String>,
+    /// The public repositories; the others are private.
+    public: Vec<String>,
 }
 
 type Pull = (u64, String, String, String, String);
@@ -241,7 +243,7 @@ fn gh_pull(g: &Gh, p: &Pull) -> Value {
         "state": "open",
         "merged_at": null,
         "head": {"sha": head_of(&bare, &p.1).unwrap_or_default(), "ref": p.1},
-        "base": {"ref": p.2},
+        "base": {"ref": p.2, "repo": {"private": !g.public.contains(&p.4)}},
     })
 }
 
@@ -613,6 +615,44 @@ impl World {
             .unwrap_or_default()
     }
 
+    /// Sends `text` in the thread at `path`, and waits for the end of its
+    /// run.
+    async fn message(&mut self, path: &str, text: &str) -> Value {
+        let to = format!("{path}/messages");
+        let v = self.c.ok("POST", &to, json!({"text": text})).await;
+        self.done(path, v["run"]["id"].as_str().unwrap()).await
+    }
+
+    /// The thread when `run` is done, in one go.
+    async fn done(&mut self, path: &str, run: &str) -> Value {
+        let v = self
+            .c
+            .wait("the end of the run", path, |v| {
+                // The thread's own state is the write after the run's.
+                v["run"]["id"] == run
+                    && v["run"]["state"] == "done"
+                    && v["thread"]["state"] != "running"
+            })
+            .await;
+        in_one_go(&v);
+        v
+    }
+
+    /// The branches of the repository on the host.
+    fn branches(&self) -> Vec<String> {
+        git(&self.bare, &["branch", "--format=%(refname:short)"])
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    /// The model calls of a run.
+    async fn model_calls(&self, run: &str) -> usize {
+        let spaces = &self.node.app().spaces;
+        let calls = spaces.list::<GatewayCall>(&self.space, Some(run)).await;
+        calls.unwrap().len()
+    }
+
     /// A thread of the project with `text`; its path.
     async fn thread(&mut self, text: &str) -> String {
         let t = self
@@ -662,6 +702,10 @@ async fn world() -> World {
 }
 
 async fn world_on(on: On) -> World {
+    world_with(on, |_| {}).await
+}
+
+async fn world_with(on: On, set: impl FnOnce(&mut NodeConfig)) -> World {
     let tmp = TempDir::new().unwrap();
     let repos = tmp.path().join("git");
     let bare = match on {
@@ -717,6 +761,7 @@ async fn world_on(on: On) -> World {
     cfg.git_hosts = hosts;
     cfg.entra = entra.as_ref().map(fake_entra::config);
     cfg.checkpoint_key = Some(CheckpointKey::try_from(BASE64.encode(&[7u8; 32])).unwrap());
+    set(&mut cfg);
     let node = start_node(tmp.path(), "node", &owner, &trust, &cfg).await;
 
     let mut c = Client {
@@ -1376,6 +1421,212 @@ async fn the_assistant_recalls_through_the_runner_within_its_scope() {
     w.node.stop().await;
 }
 
+/// The changes of the message at `v` stay in the thread: nothing about it
+/// looks broken, and the diff is there.
+async fn assert_kept(w: &mut World, v: &Value, title: &str, reason: Value) {
+    assert_eq!(v["run"]["kept"], json!({"reason": reason}), "{v:#}");
+    assert_eq!(v["thread"]["state"], "done", "{v:#}");
+    let steps = v["steps"].as_array().unwrap();
+    let note = steps.iter().find(|s| s["title"] == title);
+    let note = note.unwrap_or_else(|| panic!("no step {title}: {steps:#?}"));
+    assert_eq!(note["detail"], reason);
+    assert!(!steps.iter().any(|s| s["kind"] == "push"), "{steps:#?}");
+    let run = v["run"]["id"].as_str().unwrap();
+    let (s, d) =
+        w.c.send("GET", &format!("/s/{}/runs/{run}/diff", w.space), None)
+            .await;
+    assert_eq!(s, StatusCode::OK);
+    let d = d["text"].as_str().unwrap();
+    assert!(d.contains("ether-notes.md"), "{d}");
+}
+
+const NO_PR: &str = "Kept the changes: no push, no PR";
+const ASKED: &str = "You asked for no push";
+
+/// The agent calls `keep_changes`: no push and no PR, message after message.
+/// "Open PR" then ships it all with no model call. A PR that is open gets no
+/// push from a message that keeps its changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_keeps_its_changes_until_a_person_opens_the_pr() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    let text = "Write the notes in two files, keep the changes";
+    let path = w.thread(text).await;
+    let v = w.c.ok("GET", &path, Value::Null).await;
+    let first = v["run"]["id"].as_str().unwrap().to_string();
+    let v = w.done(&path, &first).await;
+    assert_kept(&mut w, &v, NO_PR, json!(ASKED)).await;
+    let files = v["run"]["repos"][0]["changes"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{files:?}");
+    assert_eq!(
+        (w.branches(), w.pulls().len()),
+        (vec!["main".to_string()], 0)
+    );
+
+    // The next message goes on in the same sandbox, with the changes.
+    let v = w
+        .message(&path, "Write the notes again, keep the changes")
+        .await;
+    let steps = v["steps"].to_string();
+    assert!(
+        steps.contains("Continued in the same sandbox on "),
+        "{steps}"
+    );
+    assert_kept(&mut w, &v, NO_PR, json!(ASKED)).await;
+    let files = v["run"]["repos"][0]["changes"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{files:?}");
+    assert_eq!(
+        (w.branches(), w.pulls().len()),
+        (vec!["main".to_string()], 0)
+    );
+
+    // Ben is in the team, but not in the project.
+    let (_, inv) = w.c.send("POST", "/invites", None).await;
+    let mut ben = Client {
+        http: reqwest::Client::new(),
+        base: w.c.base.clone(),
+        cookie: None,
+    };
+    let claim = json!({"code": inv["code"], "name": "Ben"});
+    ben.ok("POST", "/claim", claim).await;
+    let open = format!("{path}/pr");
+    let (s, e) = ben.send("POST", &open, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    ben.cookie = None;
+    let (s, e) = ben.send("POST", &open, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "{e}");
+    assert_eq!(w.pulls().len(), 0);
+
+    // Ana opens the PR: a run with no turn, in the same sandbox.
+    let v = w.c.ok("POST", &open, Value::Null).await;
+    let run = v["run"]["id"].as_str().unwrap().to_string();
+    assert_eq!(v["run"]["ship_only"], true);
+    let v = w.done(&path, &run).await;
+    assert_eq!(v["thread"]["prs"][0]["number"], 1, "{v:#}");
+    assert_eq!(v["run"]["kept"], Value::Null);
+    assert_eq!(w.model_calls(&run).await, 0);
+    assert!(w.model_calls(&first).await > 0);
+    let branch = v["thread"]["prs"][0]["branch"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let head = head_of(&w.bare, &branch).expect("the branch is pushed");
+    let names = git(&w.bare, &["diff", "--name-only", &format!("main..{head}")]);
+    assert_eq!(names, "ether-notes.md\nsecond.txt");
+    let notes = git(&w.bare, &["show", &format!("{head}:ether-notes.md")]);
+    assert!(notes.contains("Task: Write the notes again"), "{notes}");
+    // Nothing is left to ship.
+    let (s, e) = w.c.send("POST", &open, None).await;
+    assert_eq!((s, &e["code"]), (StatusCode::CONFLICT, &json!("refused")));
+
+    // With the PR open, a message that keeps its changes does not push.
+    let v = w
+        .message(&path, "Write the notes anew, keep the changes")
+        .await;
+    let title = "Kept the changes: no push to PR #1";
+    assert_kept(&mut w, &v, title, json!(ASKED)).await;
+    assert_eq!(head_of(&w.bare, &branch).as_ref(), Some(&head));
+    // The choice was for that message only: the next one ships.
+    let v = w.message(&path, "Write the notes at last").await;
+    assert_eq!(v["run"]["kept"], Value::Null);
+    let head2 = head_of(&w.bare, &branch).unwrap();
+    assert_eq!(git(&w.bare, &["rev-parse", &format!("{head2}^")]), head);
+    assert_eq!(w.pulls().len(), 1);
+    w.node.stop().await;
+}
+
+/// A project that keeps changes until a person asks, with no sandbox that
+/// stays: each run restores the checkpoint, also after the base moved on.
+/// `open_pr` ships when the person asks in the message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_can_keep_changes_until_a_person_asks() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world_with(On::Github, |c| {
+        c.sandbox_warm_ms = 0;
+        c.sandbox_keep_ms = 0;
+    })
+    .await;
+    let project = format!("/projects/{}", w.project);
+    let p =
+        w.c.ok("PATCH", &project, json!({"when_done": "keep"}))
+            .await;
+    assert_eq!(p["when_done"], "keep");
+    let path = w.thread("Write the notes in two files").await;
+    let v = w.c.ok("GET", &path, Value::Null).await;
+    let first = v["run"]["id"].as_str().unwrap().to_string();
+    let v = w.done(&path, &first).await;
+    assert_kept(&mut w, &v, NO_PR, Value::Null).await;
+    assert_eq!(
+        (w.branches(), w.pulls().len()),
+        (vec!["main".to_string()], 0)
+    );
+
+    // Someone pushes to the base.
+    let seed = w._tmp.path().join("seed").join(w.bare.file_name().unwrap());
+    std::fs::write(seed.join("other.txt"), "other\n").unwrap();
+    git(&seed, &["add", "-A"]);
+    let who = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+    git(&seed, &[&who[..], &["commit", "-qm", "Other"]].concat());
+    let url = w.bare.to_string_lossy().into_owned();
+    git(&seed, &["push", "-q", &url, "HEAD:refs/heads/main"]);
+
+    // A new sandbox has the changes; then the PR, from one more sandbox.
+    let v = w.message(&path, "Write the notes again").await;
+    let steps = v["steps"].to_string();
+    assert!(!steps.contains("Continued in the same sandbox"), "{steps}");
+    assert_kept(&mut w, &v, NO_PR, Value::Null).await;
+    let files = v["run"]["repos"][0]["changes"]["files"].to_string();
+    assert!(files.contains("second.txt"), "{files}");
+    assert!(!files.contains("other.txt"), "{files}");
+    assert_eq!(w.sandboxes(), Vec::<String>::new());
+    let v = w.c.ok("POST", &format!("{path}/pr"), Value::Null).await;
+    let run = v["run"]["id"].as_str().unwrap().to_string();
+    let v = w.done(&path, &run).await;
+    assert_eq!(v["thread"]["prs"][0]["number"], 1, "{v:#}");
+    assert_eq!(w.model_calls(&run).await, 0);
+    let branch = v["thread"]["prs"][0]["branch"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let head = head_of(&w.bare, &branch).expect("the branch is pushed");
+    let second = git(&w.bare, &["show", &format!("{head}:second.txt")]);
+    assert_eq!(second, "from the first message");
+    let names = git(&w.bare, &["diff", "--name-only", &format!("main...{head}")]);
+    assert_eq!(names, "ether-notes.md\nsecond.txt");
+
+    // Kept again by default, and shipped when the message asks for it.
+    let v = w.message(&path, "Write the notes anew").await;
+    let title = "Kept the changes: no push to PR #1";
+    assert_kept(&mut w, &v, title, Value::Null).await;
+    assert_eq!(head_of(&w.bare, &branch).as_ref(), Some(&head));
+    let v = w.message(&path, "Write the notes at last, ship it").await;
+    assert_eq!(v["run"]["kept"], Value::Null);
+    assert_eq!(v["run"]["end_choice"]["what"], "open_pr");
+    let head2 = head_of(&w.bare, &branch).unwrap();
+    assert_eq!(git(&w.bare, &["rev-parse", &format!("{head2}^")]), head);
+    assert_eq!(w.pulls().len(), 1);
+
+    // While Ether opens the PR, no turn would read a message, so it is
+    // refused. (The run stands still here: it is parked.)
+    let run = v["run"]["id"].as_str().unwrap();
+    let still = json!({"state": "needs_input", "parked": true, "ship_only": true});
+    let spaces = &w.node.app().spaces;
+    spaces.patch::<Run>(&w.space, run, still).await.unwrap();
+    let to = format!("{path}/messages");
+    let text = json!({"text": "One more thing"});
+    let (s, e) = w.c.send("POST", &to, Some(text)).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    let (s, e) = w.c.send("POST", &format!("{path}/pr"), None).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    let v = w.c.ok("GET", &path, Value::Null).await;
+    assert!(!v["messages"].to_string().contains("One more thing"));
+    w.node.stop().await;
+}
+
 /// The body of the thread's last message from the agent.
 fn last_agent_message(v: &Value) -> String {
     v["messages"]
@@ -1636,6 +1887,146 @@ async fn a_refused_push_loses_nothing_and_a_replay_makes_no_second_pr() {
     assert!(notes.starts_with("# Notes from Ether"), "{notes}");
     assert_ne!(head_of(&w.bare_of("site"), &branch), Some(site));
     assert_eq!(w.pulls(), one_each(&["app", "site"]), "{:?}", titles(&v));
+    w.node.stop().await;
+}
+
+fn kept_in(v: &Value) -> Vec<bool> {
+    let repos = v["run"]["repos"].as_array().unwrap();
+    repos.iter().map(|r| r["kept"] == true).collect()
+}
+
+/// A message that keeps its changes pushes to no repository. "Open PR" then
+/// ships each one with its own PR, and the next message goes on with all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_keeps_the_changes_of_every_repository() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    w.set_repos(&["site"], &["app", "site"]).await;
+    w.gh.lock().unwrap().public = vec!["app".into()];
+    let path = w.thread("Write the notes, keep the changes").await;
+    let v = w.c.ok("GET", &path, Value::Null).await;
+    let first = v["run"]["id"].as_str().unwrap().to_string();
+    let v = w.done(&path, &first).await;
+    assert_eq!(v["run"]["kept"], json!({"reason": ASKED}), "{v:#}");
+    assert_eq!(kept_in(&v), [true, true]);
+    assert!(titles(&v).contains(&NO_PR.to_string()), "{:?}", titles(&v));
+
+    // The next message changes one; the change in the other one stays.
+    let text = "Go on, only in site please, keep the changes";
+    let v = w.message(&path, text).await;
+    assert_eq!(kept_in(&v), [true, true], "{v:#}");
+    let branch = v["run"]["repos"][0]["branch"].as_str().unwrap().to_string();
+    assert_eq!(w.pulls(), []);
+    for n in ["app", "site"] {
+        assert_eq!(head_of(&w.bare_of(n), &branch), None, "{n}");
+    }
+
+    let v = w.c.ok("POST", &format!("{path}/pr"), Value::Null).await;
+    let run = v["run"]["id"].as_str().unwrap().to_string();
+    let v = w.done(&path, &run).await;
+    assert_eq!(w.model_calls(&run).await, 0);
+    assert_eq!(w.pulls(), one_each(&["app", "site"]));
+    assert_eq!(v["run"]["kept"], Value::Null);
+    assert_eq!(kept_in(&v), [false, false]);
+    let mut heads = Vec::new();
+    for (n, task) in [("app", "Write the notes"), ("site", "Go on")] {
+        let head = head_of(&w.bare_of(n), &branch).expect("pushed");
+        let notes = git(&w.bare_of(n), &["show", &format!("{head}:ether-notes.md")]);
+        assert!(notes.contains(&format!("Task: {task}")), "{n}: {notes}");
+        heads.push(head);
+    }
+
+    // `app` is public: the comment there would name the private `site`. The
+    // comments are made in one commit, so one on `app` would be in the
+    // outbox too.
+    let all = ether::model::Query::Outbox {
+        due: None,
+        state: None,
+        key: None,
+        limit: None,
+    };
+    let end = Instant::now() + GUARD;
+    while w.gh.lock().unwrap().comments.is_empty() {
+        assert!(Instant::now() < end, "no link");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let rows = w.node.app().spaces.query(&w.space, all).await.unwrap();
+    let links: Vec<&Value> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["payload"])
+        .filter(|p| {
+            p["body"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("one change")
+        })
+        .collect();
+    assert_eq!(links.len(), 1, "{links:#?}");
+    assert_eq!(links[0]["repo"], "team/site");
+    assert!(
+        links[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("team/app/pull/1")
+    );
+
+    // With PRs open, a message that keeps its changes pushes to none.
+    let text = "Late notes, only in site please, keep the changes";
+    let v = w.message(&path, text).await;
+    let title = "Kept the changes: no push to PR #1 in team/site".to_string();
+    assert!(titles(&v).contains(&title), "{:?}", titles(&v));
+    assert_eq!(kept_in(&v), [false, true]);
+    let now = |w: &World| -> Vec<String> {
+        let of = |n: &&str| head_of(&w.bare_of(n), &branch).unwrap();
+        ["app", "site"].iter().map(of).collect()
+    };
+    assert_eq!(now(&w), heads);
+    // The next one ships it with its own change.
+    let v = w.message(&path, "At last, only in app please").await;
+    assert_eq!(kept_in(&v), [false, false]);
+    let last = now(&w);
+    assert!(last[0] != heads[0] && last[1] != heads[1], "{last:?}");
+    assert_eq!(w.pulls(), one_each(&["app", "site"]));
+    w.node.stop().await;
+}
+
+/// "Open PR" while one host repository takes no push: the other one gets its
+/// PR, and the changes that were not pushed are still kept for a second try.
+#[tokio::test(flavor = "multi_thread")]
+async fn kept_changes_that_a_host_refuses_stay_kept() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    w.set_repos(&["site"], &["app", "site"]).await;
+    let path = w.thread("Write the notes, keep the changes").await;
+    let v = w.c.ok("GET", &path, Value::Null).await;
+    let first = v["run"]["id"].as_str().unwrap().to_string();
+    w.done(&path, &first).await;
+
+    w.gh.lock().unwrap().no_push = vec!["team/app".into()];
+    let open = format!("{path}/pr");
+    w.c.ok("POST", &open, Value::Null).await;
+    let v =
+        w.c.wait("the failed run", &path, |v| {
+            v["run"]["state"] == "failed" && v["thread"]["prs"].as_array().unwrap().len() == 1
+        })
+        .await;
+    assert_eq!(w.pulls(), one_each(&["site"]));
+    assert_eq!(kept_in(&v), [true, false], "{v:#}");
+    assert_eq!(v["run"]["kept"], json!({"reason": ASKED}));
+
+    w.gh.lock().unwrap().no_push.clear();
+    let v = w.c.ok("POST", &open, Value::Null).await;
+    let run = v["run"]["id"].as_str().unwrap().to_string();
+    let v = w.done(&path, &run).await;
+    assert_eq!(w.pulls(), one_each(&["app", "site"]));
+    assert_eq!(v["run"]["kept"], Value::Null);
+    assert_eq!(kept_in(&v), [false, false]);
     w.node.stop().await;
 }
 

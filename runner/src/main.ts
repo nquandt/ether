@@ -190,6 +190,8 @@ export async function run(s: Settings): Promise<number> {
   let pi: Pi | null = null;
   /** The run's repositories that are there. */
   let repos: Live[] = [];
+  /** The ones that could not be cloned. */
+  let lost: Failed[] = [];
   /** What the next turn says first: this sandbox's setup and restore notes. */
   let news = "";
   /** The step files, if the node keeps them. */
@@ -329,7 +331,8 @@ export async function run(s: Settings): Promise<number> {
     if (kept) await files?.adopt(before);
     else await files?.load();
     // One that could not be cloned the last time is cloned now.
-    const stays = new Set(kept ? repos.map((r) => r.folder) : []);
+    const stays = new Map(kept ? repos.map((r): [string, Live] => [r.folder, r]) : []);
+    const notes: string[] = [];
     const failed: Failed[] = [];
     const live = await pool(AT_ONCE, want, async (w): Promise<Live | null> => {
       const dir = join(st.work, w.folder);
@@ -337,7 +340,9 @@ export async function run(s: Settings): Promise<number> {
       const fresh = !existsSync(dir) || !readdirSync(dir).length;
       try {
         const diff = files && !old ? await files.change(w.folder, w.diff) : w.diff;
-        return { folder: w.folder, dir, git: w.git, points: await prepare(dir, { git: w.git, diff }, forward.url, old) };
+        const { note, ...points } = await prepare(dir, { git: w.git, diff, ship_only: st.ship_only }, forward.url, old, stays.get(w.folder)?.points, st.work);
+        if (note) notes.push(note);
+        return { folder: w.folder, dir, git: w.git, points };
       } catch (e) {
         if (!w.folder || old || e instanceof LinkClosed || e instanceof StoreError) throw e;
         if (fresh) rmSync(dir, { recursive: true, force: true });
@@ -347,18 +352,21 @@ export async function run(s: Settings): Promise<number> {
     });
     repos = live.filter((r) => r !== null);
     failed.sort((a, b) => (a.folder < b.folder ? -1 : 1));
+    lost = failed;
     if (!repos.length) {
       throw new Error(failed.length === 1
         ? `could not clone ${failed[0].name}: ${failed[0].why}`
         : `none of the ${failed.length} repositories could be cloned:\n${failed.map((f) => `- ${f.name}: ${f.why}`).join("\n")}`);
     }
-    const note = await files?.restore(new Map(repos.map((r) => [r.folder, r.points])), kept ? stays : null);
+    const told = await files?.restore(new Map(repos.map((r) => [r.folder, r.points])), kept ? new Set(stays.keys()) : null);
+    const note = [...notes.sort(), told].filter(Boolean).join("\n\n");
     if (note) st.restore = st.restore ? `${st.restore}\n\n${note}` : note;
     return { st, failed };
   };
 
-  /** Sets the project up and starts the harness. */
+  /** Sets the project up and starts the harness, if a turn follows. */
   const start = async ({ st, failed }: { st: Stage; failed: Failed[] }): Promise<void> => {
+    if (st.ship_only) return;
     for (const f of failed) conn.sendDurable({ type: "setup", state: "failed", title: `Could not clone ${f.name}`, detail: f.why });
     // In a kept sandbox the tools are there: a look, and no install.
     const setup = await setUp(st.work);
@@ -457,6 +465,12 @@ export async function run(s: Settings): Promise<number> {
             const gone = folder && !existsSync(join(dir, ".git"));
             const r = gone ? { ...none, error: `the folder ${folder} is gone, or it is no repository any more` } : await ship(dir, d.message, git, forward.url, points.start);
             done.push({ folder, ...r });
+          }
+          // With no turn nobody else says that kept changes were not there to ship.
+          if (stage?.ship_only) {
+            for (const { folder, why } of lost) {
+              if (stage.repos?.find((r) => r.folder === folder)?.kept) done.push({ folder, ...none, error: why });
+            }
           }
           if (stage?.repos?.length) return void conn.sendDurable({ type: "shipped", ...none, repos: done });
           const { folder: _, ...one } = done[0];

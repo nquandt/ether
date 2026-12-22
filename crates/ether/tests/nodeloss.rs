@@ -60,21 +60,21 @@ const RUN_LEASE_MS: u64 = 600_000;
 const TASK: &str = "Write the notes";
 const S1: &str = "{\"turn\":1,\"after\":\"message\"}\n";
 const S2: &str = "{\"turn\":1,\"after\":\"write\"}\n";
-const S3: &str = "{\"turn\":2,\"after\":\"message\"}\n";
+pub(crate) const S3: &str = "{\"turn\":2,\"after\":\"message\"}\n";
 
 // ---- The shared sandbox group ----
 
 /// One sandbox create, as the group got it.
-struct Created {
-    spec: SandboxSpec,
+pub(crate) struct Created {
+    pub(crate) spec: SandboxSpec,
     /// The sandboxes in the group at the create.
     before: Vec<String>,
 }
 
 /// The fake group, shared by both nodes, that tells the test of each create.
-struct Spy {
-    fake: FakeGroup,
-    created: mpsc::UnboundedSender<Created>,
+pub(crate) struct Spy {
+    pub(crate) fake: FakeGroup,
+    pub(crate) created: mpsc::UnboundedSender<Created>,
 }
 
 #[async_trait::async_trait]
@@ -112,13 +112,13 @@ type Ws =
 
 /// What one runner got from its node: every frame, in order.
 #[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<Value>>>);
+pub(crate) struct Log(Arc<Mutex<Vec<Value>>>);
 
 impl Log {
     fn push(&self, v: Value) {
         self.0.lock().unwrap().push(v);
     }
-    fn of(&self, kind: &str) -> Vec<Value> {
+    pub(crate) fn of(&self, kind: &str) -> Vec<Value> {
         self.0
             .lock()
             .unwrap()
@@ -180,7 +180,7 @@ async fn send(ws: &mut Ws, up: &Up) {
 /// The runner of one sandbox: it connects to its node as the sandbox's
 /// environment and egress say, says hello, and plays its part of the turn
 /// when the turn comes. It logs every frame until the connection ends.
-async fn runner(spec: SandboxSpec, log: Log, half: Half) {
+pub(crate) async fn runner(spec: SandboxSpec, log: Log, half: Half) {
     let url = &spec.env["ETHER_RUNNER_URL"];
     let token = spec.egress.transform[0].value.expose().to_string();
     let mut req = url.as_str().into_client_request().unwrap();
@@ -214,7 +214,7 @@ async fn runner(spec: SandboxSpec, log: Log, half: Half) {
 }
 
 /// The runner's part of the turn.
-enum Half {
+pub(crate) enum Half {
     First,
     Second,
 }
@@ -313,7 +313,7 @@ impl World {
 }
 
 /// Waits until `ok` holds. The time limit is only a guard.
-async fn until<F: Future<Output = bool>>(what: &str, mut ok: impl FnMut() -> F) {
+pub(crate) async fn until<F: Future<Output = bool>>(what: &str, mut ok: impl FnMut() -> F) {
     let end = Instant::now() + GUARD;
     while !ok().await {
         assert!(Instant::now() < end, "no {what}");
@@ -321,7 +321,7 @@ async fn until<F: Future<Output = bool>>(what: &str, mut ok: impl FnMut() -> F) 
     }
 }
 
-async fn next_create(rx: &mut mpsc::UnboundedReceiver<Created>) -> Created {
+pub(crate) async fn next_create(rx: &mut mpsc::UnboundedReceiver<Created>) -> Created {
     tokio::time::timeout(GUARD, rx.recv())
         .await
         .expect("a sandbox create in time")
@@ -370,7 +370,7 @@ fn epoch_of(node: &Node, space: &str) -> Option<u64> {
 }
 
 /// Waits until the bucket has every write of `space` up to now.
-async fn shipped(node: &Node, space: &str) {
+pub(crate) async fn shipped(node: &Node, space: &str) {
     let (now, _) = node.app().spaces.shipped(space).await.expect("led here");
     until(&format!("ship of {space}"), move || async move {
         node.app().spaces.shipped(space).await.expect("led here").1 >= now

@@ -36,7 +36,29 @@ pub struct Pull {
     pub merged_at: Option<String>,
     pub head: PullHead,
     #[serde(default)]
+    pub base: PullBase,
+    #[serde(default)]
     pub body: Option<String>,
+}
+
+/// The repository that a PR goes to.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct PullBase {
+    #[serde(default)]
+    pub repo: Option<PullRepo>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PullRepo {
+    #[serde(default)]
+    pub private: Option<bool>,
+}
+
+impl Pull {
+    /// Whether its repository is private; none: the host does not say.
+    pub fn private(&self) -> Option<bool> {
+        self.base.repo.as_ref().and_then(|r| r.private)
+    }
 }
 
 /// A comment on an issue, a PR or a work item.

@@ -735,6 +735,14 @@ function ProjectSettings({ p }: { p: Project }) {
       }),
     ),
   );
+  const setDone = useAct((v: string) =>
+    call(
+      api.PATCH('/projects/{id}', {
+        params: { path: { id: p.id } },
+        body: { when_done: v === 'keep' ? 'keep' : 'open_pr' },
+      }),
+    ),
+  );
   const add = useAct(() => call(api.PATCH('/projects/{id}', { params: { path: { id: p.id } }, body: { add_member: member } })));
   const remove = useAct((m: string) => call(api.PATCH('/projects/{id}', { params: { path: { id: p.id } }, body: { remove_member: m } })));
   // The owner and the person who made the project remove anyone; a member removes themselves.
@@ -760,7 +768,8 @@ function ProjectSettings({ p }: { p: Project }) {
             <>
               <p className="muted">
                 Repositories: a run has all of them, each in its own folder, and opens one PR in each that it changes. A
-                change here is for new runs.
+                change here is for new runs. An agent can read all of them: do not put a public repository with authors
+                from outside and a private one in one project, unless people trust that.
               </p>
               <RepoList value={repos} onChange={setRepos} />
             </>
@@ -796,6 +805,22 @@ function ProjectSettings({ p }: { p: Project }) {
             />
           </Field>
           <ErrorLine error={setActs.error} />
+          <Field
+            label="When a message is done"
+            hint="What happens with its changes. You can ask for the other one in a message, and open the PR from the thread later."
+          >
+            <Picker
+              label="When a message is done"
+              value={p.when_done ?? 'open_pr'}
+              disabled={setDone.blocked}
+              onChange={(v) => setDone.mutate(v)}
+              options={[
+                { value: 'open_pr', label: 'Push and open a PR' },
+                { value: 'keep', label: 'Keep the changes until a person asks' },
+              ]}
+            />
+          </Field>
+          <ErrorLine error={setDone.error} />
         </div>
 
         <div className="form">

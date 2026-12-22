@@ -1087,6 +1087,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/s/{space}/threads/{id}/pr": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Opens the PR (or updates the open one) with the changes that the thread
+         *     keeps. It starts a run that ships them with no turn of the model. For the
+         *     people who can send a message in the thread. 409 while the thread works,
+         *     or when it keeps no changes.
+         */
+        post: operations["open_thread_pr"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/s/{space}/threads/{id}/stop": {
         parameters: {
             query?: never;
@@ -1653,6 +1675,15 @@ export interface components {
             /** @description The changes of all repositories as one text. */
             text: string;
         };
+        /**
+         * @description What the agent chose for the end of this message, with its tools
+         *     `keep_changes` and `open_pr`; the last call counts.
+         */
+        EndChoice: {
+            /** @description Why the changes stay, in the agent's words. */
+            reason?: string | null;
+            what: components["schemas"]["WhenDone"];
+        };
         /** @description The Entra sign-in of the store, for the view. */
         EntraView: {
             audience?: string | null;
@@ -1915,6 +1946,14 @@ export interface components {
         };
         /** @enum {string} */
         ItemState: "todo" | "doing" | "review" | "done";
+        /** @description Changes of a thread that are not on its branch yet. */
+        KeptChanges: {
+            /**
+             * @description The agent's reason; none: the project keeps changes until a person
+             *     asks.
+             */
+            reason?: string | null;
+        };
         /**
          * @description What a search finds: one kind of record.
          * @enum {string}
@@ -2470,6 +2509,8 @@ export interface components {
              *     Ether did not make): the next run starts from the new head.
              */
             outside_push?: boolean;
+            /** @description The repository is private; none: not known. */
+            private?: boolean | null;
             /**
              * @description The repository (`owner/name`, or `project/repo` on Azure DevOps).
              *     Empty only for a PR of an older version whose URL does not say it.
@@ -2524,6 +2565,8 @@ export interface components {
              *     409 `changed` with the current object.
              */
             version?: number;
+            /** @description What happens with the changes at the end of a message. */
+            when_done?: components["schemas"]["WhenDone"];
         };
         /**
          * @description What a project narrows on the Git route of its runs (see
@@ -2576,6 +2619,7 @@ export interface components {
              *     it out to save anyway (the last write wins).
              */
             version?: number | null;
+            when_done?: components["schemas"]["WhenDone"] | null;
         };
         /** @description A repository of a project. */
         ProjectRepo: {
@@ -2612,6 +2656,7 @@ export interface components {
             /** @description The answer to `question`, for the node that runs it. */
             answer?: string | null;
             backend: string;
+            end_choice?: components["schemas"]["EndChoice"] | null;
             error?: string | null;
             /**
              * Format: int32
@@ -2622,6 +2667,7 @@ export interface components {
             holder: string;
             holder_name: string;
             id: string;
+            kept?: components["schemas"]["KeptChanges"] | null;
             /** Format: int64 */
             lease_epoch: number;
             /** Format: int64 */
@@ -2658,6 +2704,11 @@ export interface components {
              * @description The time of the last thread message that the run took in.
              */
             seen_message?: number;
+            /**
+             * @description The run pushes the kept changes and opens the PR, with no turn of the
+             *     model.
+             */
+            ship_only?: boolean;
             space: string;
             /** Format: int64 */
             spent_cents: number;
@@ -2703,6 +2754,11 @@ export interface components {
             /** @description Its folder in the workspace. */
             folder: string;
             host: components["schemas"]["GitHost"];
+            /**
+             * @description It has changes that no push had: a message kept them (see
+             *     [`Run::kept`]).
+             */
+            kept?: boolean;
             /** @description `owner/name` on GitHub, `project/repo` on Azure DevOps. */
             name: string;
             pr?: components["schemas"]["PrRef"] | null;
@@ -2989,6 +3045,13 @@ export interface components {
             node_name: string;
             version: string;
         };
+        /**
+         * @description What Ether does with the changes at the end of a message: push the branch
+         *     and open the PR (or update the open one), or keep them in the thread until
+         *     a person asks for the PR.
+         * @enum {string}
+         */
+        WhenDone: "open_pr" | "keep";
         /** @description A time window in UTC, `HH:MM` to `HH:MM`; it may cross midnight. */
         Window: {
             end: string;
@@ -5009,6 +5072,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ThreadView"];
+                };
+            };
+        };
+    };
+    open_thread_pr: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadView"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

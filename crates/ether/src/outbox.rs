@@ -365,6 +365,7 @@ pub async fn perform(host: &Host, e: &Effect) -> Result<Value, String> {
                 "url": pull.html_url,
                 "title": pull.title,
                 "head": pull.head.sha,
+                "private": pull.private(),
                 "created": created,
             }))
         }
@@ -536,6 +537,7 @@ async fn opened<I: SpaceIo>(
         head: result["head"].as_str().map(String::from),
         outside_push: false,
         branch_deleted: false,
+        private: result["private"].as_bool(),
     };
     cmds.push(Cmd::RunStep {
         id: p.run.clone(),
@@ -629,7 +631,8 @@ fn stored<T: serde::de::DeserializeOwned>(
 
 /// The comments that name the other open PRs of the thread on each of them,
 /// so that a reviewer sees that they belong together. They come with the last
-/// PR that the run opens: one comment on each, not one for each pair.
+/// PR that the run opens: one comment on each, not one for each pair. None
+/// where [`link_body`] has nothing to name.
 async fn links<I: SpaceIo>(
     io: &I,
     p: &OpenPr,
@@ -658,11 +661,8 @@ async fn links<I: SpaceIo>(
     let what = format!("links {}", all.join(" "));
     Ok(prs
         .iter()
-        .map(|on| {
-            let mut body = String::from("This PR is part of one change with:\n");
-            for x in prs.iter().filter(|x| x.url != on.url) {
-                body.push_str(&format!("\n- {} in {}: {}", x.title, x.repo, x.url));
-            }
+        .filter_map(|on| {
+            let body = link_body(on, &prs)?;
             let c = AddComment {
                 host: on.host,
                 acts_as: p.acts_as.clone(),
@@ -671,9 +671,24 @@ async fn links<I: SpaceIo>(
                 body,
             };
             let target = format!("pr:{}:{}", on.repo, on.branch);
-            comment(&c, io.space(), target, &what, now)
+            Some(comment(&c, io.space(), target, &what, now))
         })
         .collect())
+}
+
+/// What the comment on `on` says of the other PRs. Where everybody can read
+/// it, it names no private repository. One that is not known counts as
+/// private when it is named, and as public when the comment is on it.
+fn link_body(on: &PrRef, prs: &[&PrRef]) -> Option<String> {
+    let mut body = String::from("This PR is part of one change with:\n");
+    let mut any = false;
+    for x in prs.iter().filter(|x| x.url != on.url) {
+        if on.private == Some(true) || x.private == Some(false) {
+            body.push_str(&format!("\n- {} in {}: {}", x.title, x.repo, x.url));
+            any = true;
+        }
+    }
+    any.then_some(body)
 }
 
 async fn io_patch_other<I: SpaceIo>(
@@ -819,5 +834,37 @@ pub async fn drain_led(app: &Arc<App>) {
         if let Err(e) = drain(&io, &hosts, app.now(), &app.node_name).await {
             eprintln!("outbox {space}: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// In a project with a public and a private repository, nothing that
+    /// everybody can read names the private one.
+    #[test]
+    fn a_public_pr_names_no_private_one() {
+        let pr = |repo: &str, private: Option<bool>| -> PrRef {
+            let v = json!({
+                "host": "github", "repo": repo, "number": 1, "title": format!("In {repo}"),
+                "url": format!("https://h/{repo}/pull/1"), "branch": "ether/x", "state": "open",
+                "checks": "none", "failed_checks": [], "review_comments": 0, "auto_fix": true,
+                "private": private,
+            });
+            serde_json::from_value(v).unwrap()
+        };
+        let open = pr("o/open", Some(false));
+        let hidden = pr("o/hidden", Some(true));
+        let unknown = pr("o/unknown", None);
+        let all = [&open, &hidden, &unknown];
+        assert_eq!(link_body(&open, &all), None);
+        let b = link_body(&unknown, &all).unwrap();
+        assert!(b.contains("o/open") && !b.contains("hidden"), "{b}");
+        let b = link_body(&hidden, &all).unwrap();
+        assert!(b.contains("o/open") && b.contains("o/unknown"), "{b}");
+        let more = pr("o/more", Some(false));
+        let b = link_body(&open, &[&open, &hidden, &more]).unwrap();
+        assert!(b.contains("o/more") && !b.contains("hidden"), "{b}");
     }
 }

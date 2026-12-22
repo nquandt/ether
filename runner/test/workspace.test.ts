@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
 import { addErrors, change, checkpoint, git, prepare, ship } from "../src/workspace.ts";
+import type { Points, SavedChange } from "../src/workspace.ts";
 import type { Stage } from "../src/protocol.ts";
 
 async function repo(): Promise<string> {
@@ -246,4 +247,80 @@ test("a kept work folder that is not clean is refused", async () => {
   await assert.rejects(again(), /fetching main failed/);
   // No repository at all.
   await assert.rejects(prepare(mkdtempSync(join(tmpdir(), "none-")), st, null, true), /no repository/);
+});
+
+/** A change on `a.txt` that the last message kept: the diff as the node has it. */
+async function keptChange(work: string, st: Stage): Promise<{ st: Stage; p: Points }> {
+  const p = await prepare(work, st);
+  writeFileSync(join(work, "README.md"), "hello\nkept\n");
+  const c = await change(work, join(mkdtempSync(join(tmpdir(), "idx-")), "index"), p);
+  const next = { ...st, git: { ...st.git!, kept: true }, diff: { base: p.base!, start: p.start!, patch: c.patch.toString("utf8") } };
+  return { st: next, p };
+}
+
+const empty = (): string => mkdtempSync(join(tmpdir(), "run-"));
+
+test("kept changes go on from the commit where they started, also when the base moved on", async () => {
+  const { remote, work, st: first } = await remoteRun();
+  const { st, p } = await keptChange(work, first);
+  writeFileSync(join(remote, "README.md"), "other\n");
+  await commit(remote, "main moves on");
+
+  const again = empty();
+  assert.deepEqual(await prepare(again, { ...st, diff: { ...st.diff!, patch: Buffer.from(st.diff!.patch) } }), { base: p.start, start: p.start });
+  assert.equal(readFileSync(join(again, "README.md"), "utf8"), "hello\nkept\n");
+  assert.equal((await ship(again, "Ship the kept", st.git, null, p.start)).error, null);
+  assert.equal((await git(remote, ["show", "ether/x:README.md"])).out, "hello\nkept\n");
+});
+
+/** A pushed branch, a change on it that was kept, and a person's push after that. */
+async function movedBranch(theirs: string): Promise<{ st: Stage; pushed: string; remote: string }> {
+  const { remote, work, st: first } = await remoteRun();
+  await prepare(work, first);
+  writeFileSync(join(work, "README.md"), "1\n2\n3\n4\n5\n");
+  assert.equal((await ship(work, "First", first.git)).error, null);
+  const p = await prepare(work, first, null, true);
+  writeFileSync(join(work, "README.md"), "kept\n2\n3\n4\n5\n");
+  const c = await change(work, join(mkdtempSync(join(tmpdir(), "idx-")), "index"), p);
+  await git(remote, ["checkout", "-q", "ether/x"]);
+  writeFileSync(join(remote, "README.md"), theirs);
+  const pushed = await commit(remote, "by a person");
+  await git(remote, ["checkout", "-q", "main"]);
+  const st = { ...first, git: { ...first.git!, kept: true }, diff: { base: p.base!, start: p.start!, patch: c.patch.toString("utf8") } };
+  // The kept sandbox itself is refused: its work folder has the old branch.
+  await assert.rejects(prepare(work, st, null, true, p), /moved on since the changes were kept/);
+  return { st, pushed, remote };
+}
+
+const bytes = (st: Stage): Omit<Stage, "diff"> & { diff: SavedChange } => ({ ...st, diff: { ...st.diff!, patch: Buffer.from(st.diff!.patch) } });
+
+test("kept changes are merged on a branch that someone pushed to, and overwrite nothing", async () => {
+  const { st, pushed, remote } = await movedBranch("1\n2\n3\n4\ntheirs\n");
+  const work = empty();
+  const p = await prepare(work, { ...bytes(st), ship_only: true });
+  assert.equal(p.start, pushed);
+  assert.equal(p.note, undefined);
+  assert.equal(readFileSync(join(work, "README.md"), "utf8"), "kept\n2\n3\n4\ntheirs\n");
+  assert.equal((await ship(work, "Ship", st.git, null, p.start)).error, null);
+  assert.equal((await git(remote, ["rev-parse", "ether/x~1"])).out.trim(), pushed);
+});
+
+test("kept changes in conflict go to the agent, and stop a run with no turn", async () => {
+  const { st, pushed } = await movedBranch("theirs\n2\n3\n4\n5\n");
+  await assert.rejects(prepare(empty(), { ...bytes(st), ship_only: true }), /do not fit on it: send a message/);
+  const work = empty();
+  const p = await prepare(work, bytes(st));
+  assert.equal(p.start, pushed);
+  assert.match(p.note!, /conflicts to solve .* in: README\.md/);
+  assert.match(readFileSync(join(work, "README.md"), "utf8"), /<<<<<<<[^]*theirs[^]*kept/);
+});
+
+test("kept changes that Git cannot merge are a patch for the agent", async () => {
+  const { st } = await movedBranch("theirs\n2\n3\n4\n5\n");
+  // The commits that the change was made on are gone.
+  const patch = st.diff!.patch.replace(/^index .*$/m, `index ${"1".repeat(40)}..${"2".repeat(40)} 100644`);
+  const work = empty();
+  const p = await prepare(work, bytes({ ...st, diff: { ...st.diff!, patch } }));
+  assert.match(p.note!, /not in the work folder/);
+  assert.equal(readFileSync(join(work, ".ether/keep/kept-changes.patch"), "utf8"), patch);
 });

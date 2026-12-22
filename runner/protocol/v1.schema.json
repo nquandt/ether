@@ -202,7 +202,7 @@
         "error": { "type": ["string", "null"] },
         "kept_out": { "description": "New secret files that the commit leaves out.", "type": "array", "items": { "type": "string" } },
         "repos": {
-          "description": "One entry for each repository that `stage.repos` named and that is there. One that fails does not stop the others. The fields above are then empty.",
+          "description": "One entry for each repository that `stage.repos` named and that is there. One that fails does not stop the others. With `ship_only` also one, with its error, for each repository with kept changes that could not be made ready. The fields above are then empty.",
           "type": "array",
           "items": {
             "type": "object",
@@ -460,6 +460,7 @@
           ]
         },
         "answer": { "description": "The answer to the open ask_person of the saved session.", "type": ["string", "null"] },
+        "ship_only": { "description": "Only a `ship` follows, and no turn: the runner prepares the work folder, and starts no project setup and no harness.", "type": "boolean" },
         "restore": { "description": "The restore note: tool calls that started after the checkpoint, with an unknown outcome.", "type": ["string", "null"] },
         "git": {
           "oneOf": [
@@ -478,7 +479,8 @@
                   "properties": { "name": { "type": "string" }, "email": { "type": "string" } }
                 },
                 "partial": { "type": "boolean" },
-                "reference": { "type": ["string", "null"] }
+                "reference": { "type": ["string", "null"] },
+                "kept": { "description": "The last message of the thread kept its changes: no branch on the remote has them. The runner goes on from the commit they started at (or puts them on the pushed branch if that moved on), and a kept sandbox may have them in its work folder.", "type": "boolean" }
               }
             }
           ]
@@ -541,7 +543,8 @@
                   }
                 ]
               },
-              "change": { "type": "boolean" }
+              "change": { "type": "boolean" },
+              "kept": { "description": "As in `git`: the last message of the thread kept its changes in this repository.", "type": "boolean" }
             }
           }
         }

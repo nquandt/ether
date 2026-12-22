@@ -23,6 +23,7 @@ use futures_util::{StreamExt, stream};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// The data model of a space: its tables and its commands.
 pub trait Machine {
@@ -386,15 +387,7 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
             self.seq
         );
         let data = serde_json::to_vec(&self.pending)?;
-        // One leader per epoch, and the key names the commands: a key that
-        // is there already holds the same commands (an earlier try whose
-        // answer was lost), so it is used as it is.
-        if let Err(e) = self.bucket.put(&key, &data, Cond::IfAbsent).await {
-            match self.bucket.get(&key).await? {
-                Some((there, _)) if there == data => {}
-                _ => return Err(e.into()),
-            }
-        }
+        let key = put_new(&self.bucket, key, &data).await?;
         let mut next = self.manifest.clone();
         next.segments.push(key);
         next.last_seq = self.seq;
@@ -433,14 +426,7 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
             self.epoch(),
             self.seq
         );
-        // One leader per epoch, and a sequence number names one state: a key
-        // that is there already (an earlier try that did not reach the
-        // manifest) holds the same data, so it is used as it is.
-        if let Err(e) = self.bucket.put(&key, &data, Cond::IfAbsent).await
-            && self.bucket.get(&key).await?.is_none()
-        {
-            return Err(e.into());
-        }
+        let key = put_new(&self.bucket, key, &data).await?;
         let next = Manifest {
             last_seq: self.seq,
             snapshot: Some(Snap { key, seq: self.seq }),
@@ -464,6 +450,43 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
                 Err(e)
             }
         }
+    }
+}
+
+/// Puts a new object, and returns the key it has. A key that is there
+/// already with the same data (an earlier try whose answer was lost) is
+/// used as it is. With other data it is left over from before an older
+/// copy of the store was put back into this bucket: the epochs and the
+/// sequence numbers went back, so they name the same keys again. The
+/// manifest must never name that object, so the new one gets a key with
+/// the hash of its data.
+async fn put_new<S: ObjectStore>(bucket: &S, key: String, data: &[u8]) -> Result<String, Error> {
+    let Err(e) = put_same(bucket, &key, data).await? else {
+        return Ok(key);
+    };
+    if bucket.get(&key).await?.is_none() {
+        return Err(e.into());
+    }
+    let hash = Sha256::digest(data);
+    let hash: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let own = format!("{key}-{hash}");
+    put_same(bucket, &own, data).await??;
+    Ok(own)
+}
+
+/// Puts an object that is not there, or is there with the same data. The
+/// inner error is the one of the put.
+async fn put_same<S: ObjectStore>(
+    bucket: &S,
+    key: &str,
+    data: &[u8],
+) -> Result<Result<(), ObjError>, Error> {
+    let Err(e) = bucket.put(key, data, Cond::IfAbsent).await else {
+        return Ok(Ok(()));
+    };
+    match bucket.get(key).await? {
+        Some((there, _)) if there == data => Ok(Ok(())),
+        _ => Ok(Err(e)),
     }
 }
 

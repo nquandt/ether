@@ -110,6 +110,12 @@ A manifest that is missing falls back to the saved diff, with a note. A store th
 
 When the turn was shipped, the branch is past the start of the manifest. Then the run branch has the commits already, and only the agent's other local branches come back. "Local commits" is in the note only if their last one is not in the branch.
 
+**When the message kept its changes** (`git.kept` in the stage), the change is in no branch, so it must come back:
+
+- no run branch on the remote: the runner checks out the saved start commit and applies the patch there, also when the base has moved on. The local commits fit too;
+- a run branch that has moved on: a three-way merge onto it. Conflicts go to the agent in the note; a run that only ships stops with an error;
+- a patch that Git cannot merge goes to `.ether/keep/kept-changes.patch`, and the note says so.
+
 ## In a kept sandbox
 
 The next turn of a thread can go on in the sandbox of the last one ([remote-runner.md, section 15](remote-runner.md#15-keep-the-sandbox-between-turns)). Its work folder has the files already, and they may be newer than the store: a background process of the agent may have written after the last checkpoint.
@@ -120,6 +126,7 @@ The next turn of a thread can go on in the sandbox of the last one ([remote-runn
 - **No sweep before a reuse.** Pieces that no commit named stay until the thread gets a new sandbox or is deleted.
 - **The owner is the same.** The acting identity and the person are in the fingerprint of the kept sandbox, so another owner gets a new sandbox, where the sealed pieces of the first one do not open. The secret files in the first sandbox go with it.
 - **An idle sandbox has no step files.** The node takes no piece from it and gives it none until the next run.
+- **Changes that the message kept** stay in the work folder, with their local commits, and are saved again ([remote-runner.md, section 15](remote-runner.md#15-keep-the-sandbox-between-turns)).
 - **What the run did not ship.** The agent's other branches in the kept repository count as local commits of the new run and are saved again. If the run branch has a commit that was never pushed (made after the ship), the runner refuses, and a new sandbox is used.
 
 Tests: [kept.test.ts](../../runner/test/kept.test.ts), [next.test.ts](../../runner/test/next.test.ts), and on the node [kept.rs](../../crates/ether/tests/kept.rs) (`step_files_go_on_with_a_kept_sandbox_but_not_to_another_person`).

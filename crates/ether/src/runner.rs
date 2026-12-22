@@ -203,7 +203,8 @@ pub async fn start_run(
     backend: Option<String>,
     model: Option<String>,
 ) -> Res<Run> {
-    start_run_as(app, starter, space, thread_id, backend, model, None).await
+    let why = Why::Message;
+    start_run_as(app, starter, space, thread_id, backend, model, None, why).await
 }
 
 /// Queues a run with the ID `key` (see [`key_id`]), once: a step that runs
@@ -215,9 +216,64 @@ pub async fn start_run_once(
     thread_id: &str,
     key: String,
 ) -> Res<Run> {
-    start_run_as(app, starter, space, thread_id, None, None, Some(key)).await
+    let why = Why::Message;
+    start_run_as(app, starter, space, thread_id, None, None, Some(key), why).await
 }
 
+/// Opens the PR (or updates the open one) with the changes that the thread
+/// keeps: a run that takes the thread's sandbox, or a new one from the
+/// checkpoint, and ships with no turn of the model.
+pub async fn open_pr(app: &App, starter: &Person, space: &str, thread_id: &str) -> Res<Run> {
+    let thread = app
+        .spaces
+        .get::<Thread>(space, thread_id)
+        .await?
+        .ok_or_else(|| refused("no such thread"))?;
+    let last = match &thread.run {
+        Some(r) => app.spaces.get::<Run>(space, r).await?,
+        None => None,
+    };
+    let last = last.ok_or_else(|| refused(NOTHING_KEPT))?;
+    if last.state.active() {
+        return Err(refused(
+            "the thread still works: open the PR when it is done, or ask for it in a message",
+        ));
+    }
+    if last.kept.is_none() {
+        return Err(refused(NOTHING_KEPT));
+    }
+    // Two people who press at the same time get the same run.
+    let key = Some(key_id("run", &[&last.id, "open-pr"]));
+    let why = Why::OpenPr;
+    let run = start_run_as(app, starter, space, thread_id, None, None, key, why).await?;
+    // The thread shows who asked, and the agent reads it before its next turn.
+    app.system_message_once(
+        space,
+        thread_id,
+        &key_id("msg", &[&run.id, "open-pr"]),
+        &format!(
+            "{} asked for the PR: Ether ships the changes that the thread kept.",
+            starter.name
+        ),
+    )
+    .await?;
+    Ok(run)
+}
+
+const NOTHING_KEPT: &str = "this thread has no changes that wait for a PR";
+
+/// What a run is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Why {
+    Message,
+    /// A fix that the PR loop asks for: it goes to the PR, whatever the
+    /// project's default is.
+    FixPr,
+    /// Only to ship the kept changes.
+    OpenPr,
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn start_run_as(
     app: &App,
     starter: &Person,
@@ -226,6 +282,7 @@ async fn start_run_as(
     backend: Option<String>,
     model: Option<String>,
     key: Option<String>,
+    why: Why,
 ) -> Res<Run> {
     if crate::seed::is_seed(thread_id) {
         return Err(refused(
@@ -313,6 +370,12 @@ async fn start_run_as(
         parked: false,
         runner_sandbox: String::new(),
         runner_ack: 0,
+        end_choice: (why != Why::Message).then_some(EndChoice {
+            what: WhenDone::OpenPr,
+            reason: None,
+        }),
+        kept: prev.as_ref().and_then(|p| p.kept.clone()),
+        ship_only: why == Why::OpenPr,
     };
     if key.is_some() {
         app.spaces.insert(space, &run).await?;
@@ -386,7 +449,7 @@ pub fn continues_pr(prev: &RunRepo) -> bool {
 /// personal thread. Each goes on from `prev`, the thread's run before. A
 /// merged or closed PR, or a deleted branch, is finished work: that
 /// repository gets a new branch from the base and a new PR. Also the keys of
-/// these.
+/// these, except where the thread keeps changes.
 fn repos_of(
     project: Option<&Project>,
     thread: &Thread,
@@ -427,6 +490,12 @@ fn repos_of(
                     pr.repo = r.name.clone();
                 }
                 *r = o;
+            }
+            // Kept changes are in no PR: they go on also when that PR is
+            // finished.
+            Some(o) if o.kept => {
+                r.changes = o.changes.clone();
+                r.kept = true;
             }
             Some(_) => finished.push(r.key()),
             None => new.push(i),
@@ -1206,12 +1275,15 @@ impl Runner {
         app.system_message_once(space, &t.id, &key_id("msg", &[&run.id, &what]), note)
             .await
             .map_err(|e| e.to_string())?;
-        let new = start_run_once(
+        let new = start_run_as(
             app,
             &starter,
             space,
             &t.id,
-            key_id("run", &[&run.id, &what]),
+            None,
+            None,
+            Some(key_id("run", &[&run.id, &what])),
+            Why::FixPr,
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -1287,6 +1359,7 @@ impl Runner {
             pull.state.clone()
         };
         next.branch_deleted = !branch;
+        next.private = pull.private().or(next.private);
         if !pull.head.sha.is_empty() {
             // A head that Ether did not push: someone pushed or force-pushed
             // to the branch. The next run starts from it (it fetches the
@@ -1346,9 +1419,11 @@ impl Runner {
                 }
             }
         }
+        // A fix would push the changes that the thread keeps with it.
         if next.state != "open"
             || next.branch_deleted
             || !pr.auto_fix
+            || run.kept.is_some()
             || run.fix_runs >= MAX_FIX_RUNS
         {
             return Ok(None);
@@ -1785,6 +1860,8 @@ struct Job {
     no_reuse: bool,
     /// The entries of the run's diff object (see [`diff_repos`]).
     diff: Vec<Value>,
+    /// The project's default for the changes at the end of a message.
+    when_done: WhenDone,
 }
 
 enum End {
@@ -1830,6 +1907,7 @@ impl Job {
             again: false,
             no_reuse: false,
             diff: Vec::new(),
+            when_done: WhenDone::default(),
         }
     }
 
@@ -2159,6 +2237,7 @@ impl Job {
             Some(p) => app.spaces.get::<Project>(&team, p).await.ok().flatten(),
             None => None,
         };
+        self.when_done = project.as_ref().map(|p| p.when_done).unwrap_or_default();
         let sandbox_egress = match &remote {
             Some((_, kind, _)) => self.sandbox_egress(*kind).await?,
             None => None,
@@ -2264,7 +2343,13 @@ impl Job {
         if remote.is_none()
             && let Some(g) = gits.first()
         {
-            self.clone_here(g, &ws).await?;
+            if let Some(merged) = self.clone_here(g, &ws).await? {
+                // Besides the answer of the person, if there is one.
+                self.note = Some(match self.note.take() {
+                    Some(n) => format!("{n}\n\n{merged}"),
+                    None => merged,
+                });
+            }
         }
         let branch = gits.first().and_then(|g| g.repo.branch.clone());
         for g in &gits {
@@ -2339,6 +2424,14 @@ impl Job {
                 None,
             )
             .await?;
+        }
+
+        // Only to ship: the stdio path has all it needs in the clone.
+        if self.run.ship_only && remote.is_none() {
+            if let Some(g) = gits.first() {
+                self.ship(g, &ws).await?;
+            }
+            return Ok(End::Done);
         }
 
         // The harness.
@@ -2453,6 +2546,7 @@ impl Job {
                         crate::remote::saved_diff(e["restore"].as_str(), e["start"].as_str())
                     }),
                     change: crate::step_files::change_of(&st, &key),
+                    kept: g.repo.kept,
                 });
                 routes.push(route);
             }
@@ -2544,6 +2638,9 @@ impl Job {
                         api: api.into(),
                         tools: {
                             let mut t = vec![crate::remote::ask_person_tool()];
+                            if !self.run.repos.is_empty() {
+                                t.extend(crate::remote::end_tools());
+                            }
                             if recall {
                                 t.extend(crate::remote::recall_tools());
                             }
@@ -2556,6 +2653,7 @@ impl Job {
                         diff: None,
                         files: Some(files),
                         repos: (!stage_repos.is_empty()).then_some(stage_repos),
+                        ship_only: self.run.ship_only,
                     },
                     finished,
                 };
@@ -2587,6 +2685,7 @@ impl Job {
                     model_entry,
                     instructions,
                     recall,
+                    repo: !self.run.repos.is_empty(),
                     session,
                     msb_home: self.r.msb_home.clone(),
                 };
@@ -2630,9 +2729,14 @@ impl Job {
                 None => told,
             });
         }
-        let res = self
-            .drive(&mut pi, &ws, resumed && !fresh_from_prev, has_session, lost)
-            .await;
+        let res = if self.run.ship_only {
+            self.commit(None, json!({"activity": "Opening the PR"}), None)
+                .await
+                .map(|()| End::Done)
+        } else {
+            self.drive(&mut pi, &ws, resumed && !fresh_from_prev, has_session, lost)
+                .await
+        };
         // Through the runner, the end of a run happens while the sandbox is
         // still there: park saves the session, ship pushes through the Git
         // route (which needs the run token).
@@ -2653,7 +2757,11 @@ impl Job {
                     if let Some(s) = r.state() {
                         let _ = self.commit(None, json!({}), Some(s)).await;
                     }
-                    if let Err(e) = self.ship_remote(&gits, r).await {
+                    let end = match self.keeps() {
+                        true => self.keep(&r.changes()).await,
+                        false => self.ship_remote(&gits, r).await,
+                    };
+                    if let Err(e) = end {
                         res = Err(e);
                     }
                 }
@@ -2705,7 +2813,12 @@ impl Job {
             return Ok(end);
         }
         if !shipped && let Some(g) = gits.first() {
-            self.ship(g, &ws).await?;
+            if self.keeps() {
+                let now = self.diff(&ws).await?;
+                self.keep(&[now]).await?;
+            } else {
+                self.ship(g, &ws).await?;
+            }
         }
         Ok(End::Done)
     }
@@ -2770,8 +2883,9 @@ impl Job {
     }
 
     /// The stdio path: a fresh full clone of the run's one repository in its
-    /// folder of `ws`, with the saved change on top.
-    async fn clone_here(&self, g: &RepoGit, ws: &Path) -> Result<(), String> {
+    /// folder of `ws`, with the saved change on top. Also what the agent must
+    /// know of kept changes that did not fit.
+    async fn clone_here(&self, g: &RepoGit, ws: &Path) -> Result<Option<String>, String> {
         let (url, header) = g.ctx.auth(&g.repo.name);
         let (base, branch) = (
             g.repo.base.clone().unwrap_or_default(),
@@ -2782,31 +2896,51 @@ impl Job {
         git(&dir, &["checkout", "-q", &base]).await?;
         git(&dir, &["checkout", "-q", "-B", &branch]).await?;
         // A pushed branch: start from it.
-        if git(&dir, &["-c", &header, "fetch", "-q", "origin", &branch])
+        let pushed = git(&dir, &["-c", &header, "fetch", "-q", "origin", &branch])
             .await
-            .is_ok()
-        {
+            .is_ok();
+        if pushed {
             git(&dir, &["reset", "-q", "--hard", "FETCH_HEAD"]).await?;
         }
-        let base_sha = git(&dir, &["rev-parse", &format!("origin/{base}")])
+        let mut base_sha = git(&dir, &["rev-parse", &format!("origin/{base}")])
             .await?
             .trim()
             .to_string();
+        let key = g.repo.key();
+        let diff = self.diff.iter().find(|e| diff_key(e) == key);
+        // Kept changes are in no branch: they go on from the commit where
+        // they started, also when the base has moved on.
+        let kept = g.repo.kept;
+        if kept
+            && !pushed
+            && let Some(s) = diff.and_then(|e| e["start"].as_str())
+            && git(&dir, &["cat-file", "-e", &format!("{s}^{{commit}}")])
+                .await
+                .is_ok()
+        {
+            git(&dir, &["reset", "-q", "--hard", s]).await?;
+            base_sha = s.to_string();
+        }
         std::fs::write(self.work.join("base"), &base_sha).map_err(|e| e.to_string())?;
         let start = git(&dir, &["rev-parse", "HEAD"]).await?.trim().to_string();
         std::fs::write(self.work.join("start"), &start).map_err(|e| e.to_string())?;
         // The saved change goes back on top only when the branch is where the
-        // run started; else it is pushed already.
-        let key = g.repo.key();
-        if let Some(e) = self.diff.iter().find(|e| diff_key(e) == key)
-            && let Some(text) = e["restore"].as_str().filter(|t| !t.is_empty())
-            && e["start"].as_str() == Some(start.as_str())
+        // run started; else it is pushed already, or it is kept and goes on
+        // the branch as it is now.
+        let same = diff.is_some_and(|e| e["start"].as_str() == Some(start.as_str()));
+        if let Some(text) = diff
+            .and_then(|e| e["restore"].as_str())
+            .filter(|t| !t.is_empty())
+            && (same || kept)
         {
             std::fs::write(self.work.join("saved.diff"), text).map_err(|e| e.to_string())?;
             let p = self.work.join("saved.diff").to_string_lossy().into_owned();
+            if !same {
+                return merge_kept(&dir, &g.repo.folder, &p, text, self.run.ship_only).await;
+            }
             git(&dir, &["apply", "--index", "--whitespace=nowarn", &p]).await?;
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Takes in the change of each repository that is there: the run's diff
@@ -3192,11 +3326,13 @@ impl Job {
         s.push_str(&repos_text(&self.run.repos));
         s.push_str(
             "- Do the task completely. Run the tests if the project has them.\n\
-             - Do not commit or push: Ether commits your changes, pushes the branch and opens a PR for each repository that you changed when you finish.\n\
              - Start your first answer with a short plan as a checklist (`- [ ] step`), and send the checklist again with `- [x]` as you finish steps.\n\
              - Use ask_person only when you cannot decide safely by yourself.\n\
              - End with a short summary of what you changed.\n",
         );
+        if !self.run.repos.is_empty() {
+            s.push_str(end_rules(self.when_done));
+        }
         if recall {
             s.push_str(
                 "\nYou are the person's Assistant, in their own space. You can look back at their whole history: \
@@ -3586,6 +3722,11 @@ impl Job {
             out
         };
         let mut patch = json!({"activity": "Thinking"});
+        if ev["isError"] != true
+            && let Some(c) = end_choice(name, &ev["args"])
+        {
+            patch["end_choice"] = json!(c);
+        }
         if matches!(name, "write" | "edit" | "bash") && !self.run.repos.is_empty() {
             let now = match pi {
                 Harness::Local(_) => self.diff(ws).await.into_iter().collect(),
@@ -3701,7 +3842,7 @@ impl Job {
         self.commit(None, saved, None).await?;
         let pr = repo_in(&self.run, &now.folder).is_some_and(|r| r.pr.is_some());
         if now.diff_base.trim().is_empty() && !pr {
-            return Ok(());
+            return self.settle(Vec::new(), &[]).await;
         }
         let ws = &ws.join(&now.folder);
         let (url, header) = g.ctx.auth(&g.repo.name);
@@ -3751,12 +3892,92 @@ impl Job {
             )
             .await?;
         }
-        self.shipped(vec![Pushed {
+        let one = Pushed {
             git: g,
             head,
             pushed,
-        }])
-        .await
+        };
+        self.shipped(vec![one], &[]).await
+    }
+
+    /// Whether the changes stay in the thread at the end of this message: as
+    /// the agent chose, else the project's default.
+    fn keeps(&self) -> bool {
+        let what = self.run.end_choice.as_ref().map(|c| c.what);
+        what.unwrap_or(self.when_done) == WhenDone::Keep
+    }
+
+    /// The end of a message that keeps its changes: no push, no PR, in no
+    /// repository. The next message, or [`open_pr`], goes on from the saved
+    /// changes. `now`: what is in the work folder; a repository that is not
+    /// there stays as it was.
+    async fn keep(&mut self, now: &[CheckpointRepo]) -> Result<(), String> {
+        let saved = self.save_changes(now).await?;
+        self.commit(None, saved, None).await?;
+        let (mut set, mut prs, mut any) = (Vec::new(), Vec::new(), false);
+        for r in &self.run.repos {
+            // Against the start: what the branch on the host does not have.
+            let kept = match now.iter().find(|c| is_at(&self.run, r, &c.folder)) {
+                Some(c) => !c.diff_start.trim().is_empty(),
+                None => r.kept,
+            };
+            any |= kept;
+            if kept && let Some(pr) = r.open_pr() {
+                prs.push(match self.run.repos.len() {
+                    1 => format!("PR #{}", pr.number),
+                    _ => format!("PR #{} in {}", pr.number, r.name),
+                });
+            }
+            if kept != r.kept {
+                set.push(json!({"host": r.host, "name": r.name, "kept": kept}));
+            }
+        }
+        let mut patch = json!({"kept": null});
+        if !set.is_empty() {
+            patch["repos"] = json!({"set": set});
+        }
+        if !any {
+            if self.run.kept.is_some() || !set.is_empty() {
+                self.commit(None, patch, None).await?;
+            }
+            return Ok(());
+        }
+        let reason = self.run.end_choice.as_ref().and_then(|c| c.reason.clone());
+        patch["kept"] = json!(KeptChanges {
+            reason: reason.clone()
+        });
+        let title = match prs.is_empty() {
+            true => "Kept the changes: no push, no PR".into(),
+            false => format!("Kept the changes: no push to {}", prs.join(", ")),
+        };
+        self.commit(Some((StepKind::Note, title, reason)), patch, None)
+            .await
+    }
+
+    /// The end of a message that ships: no change waits any more, except in
+    /// the repositories `stay` (by key), whose changes no push took. In one
+    /// commit with `effects`.
+    async fn settle(
+        &mut self,
+        effects: Vec<crate::model::NewEffect>,
+        stay: &[String],
+    ) -> Result<(), String> {
+        let kept = || self.run.repos.iter().filter(|r| r.kept);
+        let set: Vec<Value> = kept()
+            .filter(|r| !stay.contains(&r.key()))
+            .map(|r| json!({"host": r.host, "name": r.name, "kept": false}))
+            .collect();
+        let mut patch = json!({});
+        if self.run.kept.is_some() && set.len() == kept().count() {
+            patch["kept"] = Value::Null;
+        }
+        if !set.is_empty() {
+            patch["repos"] = json!({"set": set});
+        }
+        if effects.is_empty() && patch == json!({}) {
+            return Ok(());
+        }
+        self.commit_with(None, patch, None, effects).await
     }
 
     /// The commit message of the run's changes: the thread's title.
@@ -3785,19 +4006,40 @@ impl Job {
         let now = r.changes();
         let saved = self.save_changes(&now).await?;
         self.commit(None, saved, None).await?;
-        let changed: Vec<String> = now
-            .iter()
-            .filter(|c| !c.diff_base.trim().is_empty())
-            .filter_map(|c| repo_in(&self.run, &c.folder).map(RunRepo::key))
-            .collect();
+        let changed: Vec<String> = match now.is_empty() && self.run.ship_only {
+            // With no turn there is no checkpoint: the changes are the saved
+            // ones.
+            true => self
+                .diff
+                .iter()
+                .filter(|e| !e["text"].as_str().unwrap_or_default().trim().is_empty())
+                .map(diff_key)
+                .collect(),
+            false => now
+                .iter()
+                .filter(|c| !c.diff_base.trim().is_empty())
+                .filter_map(|c| repo_in(&self.run, &c.folder).map(RunRepo::key))
+                .collect(),
+        };
         if changed.is_empty() && !self.run.repos.iter().any(|r| r.pr.is_some()) {
-            return Ok(());
+            let stay: Vec<String> = self
+                .run
+                .repos
+                .iter()
+                .filter(|r| {
+                    !self.run.ship_only && !now.iter().any(|c| is_at(&self.run, r, &c.folder))
+                })
+                .map(RunRepo::key)
+                .collect();
+            return self.settle(Vec::new(), &stay).await;
         }
         let several = self.run.repos.len() > 1;
         let msg = self.commit_message().await?;
         let mut failed: Vec<(String, String)> = Vec::new();
         let mut kept_out = Vec::new();
         let mut done = Vec::new();
+        // The kept changes that no push takes now stay kept.
+        let mut stay: Vec<String> = self.run.repos.iter().map(RunRepo::key).collect();
         for s in r.ship(&msg).await? {
             let Some(repo) = repo_in(&self.run, &s.folder).cloned() else {
                 continue;
@@ -3810,6 +4052,7 @@ impl Job {
                 failed.push((repo.name, e));
                 continue;
             }
+            stay.retain(|k| *k != repo.key());
             // One with no change gets nothing.
             if !changed.contains(&repo.key()) && repo.pr.is_none() {
                 continue;
@@ -3823,7 +4066,18 @@ impl Job {
                     head,
                     pushed: s.pushed,
                 }),
-                None => failed.push((repo.name, "the runner shipped no commit".into())),
+                None => {
+                    stay.push(repo.key());
+                    failed.push((repo.name, "the runner shipped no commit".into()));
+                }
+            }
+        }
+        if self.run.ship_only {
+            // Asked for its PR, and Ether could not reach it.
+            for r in self.run.repos.iter().filter(|r| r.kept) {
+                if stay.contains(&r.key()) && !failed.iter().any(|(n, _)| *n == r.name) {
+                    failed.push((r.name.clone(), "Ether could not clone it".into()));
+                }
             }
         }
         if !kept_out.is_empty() {
@@ -3838,7 +4092,7 @@ impl Job {
             )
             .await?;
         }
-        self.shipped(done).await?;
+        self.shipped(done, &stay).await?;
         if failed.is_empty() {
             return Ok(());
         }
@@ -3857,8 +4111,8 @@ impl Job {
     }
 
     /// After the pushes: a push step for each repository, and its PR (opened
-    /// or commented on) through the outbox.
-    async fn shipped(&mut self, done: Vec<Pushed<'_>>) -> Result<(), String> {
+    /// or commented on) through the outbox. `stay`: see [`Job::settle`].
+    async fn shipped(&mut self, done: Vec<Pushed<'_>>, stay: &[String]) -> Result<(), String> {
         let thread = self
             .app()
             .spaces
@@ -3954,8 +4208,8 @@ impl Job {
                     of(format!("Pushed {branch}"), "to"),
                     Some(head.clone()),
                 );
-                self.commit_with(Some(step), json!({}), None, effects)
-                    .await?;
+                let patch = one_repo(host, &repo, json!({"kept": false}));
+                self.commit_with(Some(step), patch, None, effects).await?;
             }
             // With several repositories, only the ones that got something.
             if let Some(mut pr) = pr_open
@@ -3973,9 +4227,7 @@ impl Job {
                 self.thread_patch(one_pr(&pr)).await;
             }
         }
-        if !open.is_empty() {
-            self.commit_with(None, json!({}), None, open).await?;
-        }
+        self.settle(open, stay).await?;
         self.app().outbox.kick.notify_one();
         Ok(())
     }
@@ -4118,6 +4370,71 @@ impl Job {
     }
 }
 
+/// What the agent hears about the end of its message, in a run with a
+/// repository. It is part of the system prompt, so it depends on the
+/// project's setting only: the same text for each message of a thread.
+fn end_rules(when_done: WhenDone) -> &'static str {
+    match when_done {
+        WhenDone::OpenPr => {
+            "- Do not commit or push yourself. When your message ends, Ether commits your changes, pushes the branch and opens the PR (or updates the open one), one for each repository that you changed.\n\
+             - If the person does not want a push or a PR now, call keep_changes. Ether then pushes nothing for this message, and the changes stay in the thread. It counts for one message: call it again in the next one while the person still wants no push. The last call of keep_changes or open_pr counts.\n\
+             - Never say that nothing is pushed if you did not call keep_changes.\n"
+        }
+        WhenDone::Keep => {
+            "- Do not commit or push yourself. In this project Ether keeps your changes in the thread when your message ends: it pushes nothing and opens no PR. The person can open the PR from the thread.\n\
+             - If the person asks for a push or a PR, call open_pr. When your message ends, Ether then commits the changes, pushes the branch and opens the PR (or updates the open one), one for each repository that you changed. It counts for one message. The last call of keep_changes or open_pr counts.\n\
+             - Never say that a PR is opened or updated if you did not call open_pr, or if the message is not from Ether about its PR.\n"
+        }
+    }
+}
+
+/// What a tool call says about the end of the message (`remote::end_tools`).
+fn end_choice(tool: &str, args: &Value) -> Option<EndChoice> {
+    let what = match tool {
+        "keep_changes" => WhenDone::Keep,
+        "open_pr" => WhenDone::OpenPr,
+        _ => return None,
+    };
+    let reason = args["reason"]
+        .as_str()
+        .map(|r| r.trim().chars().take(500).collect::<String>())
+        .filter(|r| !r.is_empty());
+    Some(EndChoice { what, reason })
+}
+
+/// Puts kept changes on a branch that moved on, in the node's clone (as
+/// `putBack` in runner/src/workspace.ts). The answer is what the agent must
+/// know: conflicts, or a patch that Git could not merge. With no turn after
+/// it (`ship_only`) both are errors.
+async fn merge_kept(
+    ws: &Path,
+    folder: &str,
+    patch: &str,
+    text: &str,
+    ship_only: bool,
+) -> Result<Option<String>, String> {
+    let args = ["apply", "--3way", "--whitespace=nowarn", patch];
+    if git(ws, &args).await.is_ok() {
+        return Ok(None);
+    }
+    if ship_only {
+        return Err("the branch has moved on, and the kept changes do not fit on it: send a message, so that the agent brings them together".into());
+    }
+    let open = git(ws, &["diff", "--name-only", "--diff-filter=U"]).await?;
+    let open: Vec<String> = open.lines().map(|f| format!("{folder}/{f}")).collect();
+    if !open.is_empty() {
+        return Ok(Some(format!(
+            "(From Ether) The branch has moved on since your last changes. Ether merged them, with conflicts to solve (look for <<<<<<<) in: {}",
+            open.join(", ")
+        )));
+    }
+    let to = ".git/kept-changes.patch";
+    std::fs::write(ws.join(to), text).map_err(|e| e.to_string())?;
+    Ok(Some(format!(
+        "(From Ether) The branch has moved on since your last changes, and Git could not put them back. They are not in the work folder: they are the patch {folder}/{to}. Bring them back first."
+    )))
+}
+
 /// Whom and what a sandbox works for, in its fingerprint.
 fn print_for(run: &Run, person: &str, agent: Option<&Agent>, project: Option<&Project>) -> Value {
     json!({
@@ -4137,6 +4454,11 @@ fn print_for(run: &Run, person: &str, agent: Option<&Agent>, project: Option<&Pr
 
 /// The repository of the run in `folder`. The empty folder is that of a
 /// runner which took its stage from an older version: the only one.
+/// Whether an answer for `folder` is of the repository `r`.
+fn is_at(run: &Run, r: &RunRepo, folder: &str) -> bool {
+    repo_in(run, folder).is_some_and(|x| x.key() == r.key())
+}
+
 fn repo_in<'a>(run: &'a Run, folder: &str) -> Option<&'a RunRepo> {
     match folder.is_empty() {
         true => run.repos.first(),
@@ -4309,6 +4631,11 @@ fn tool_title(name: &Value, args: &Value, done: bool) -> String {
         "write" => format!("{} {path}", if done { "Wrote" } else { "Writing" }),
         "edit" => format!("{} {path}", if done { "Edited" } else { "Editing" }),
         "read" => format!("{} {path}", if done { "Read" } else { "Reading" }),
+        "keep_changes" => format!(
+            "{} the changes in the thread",
+            if done { "Will keep" } else { "Keeping" }
+        ),
+        "open_pr" => format!("{} the PR", if done { "Will open" } else { "Opening" }),
         "bash" => {
             let c = args["command"].as_str().unwrap_or_default();
             let c: String = c.chars().take(80).collect();
@@ -4663,6 +4990,84 @@ mod tests {
             client_id: None,
             created,
         }
+    }
+
+    /// The stdio path's tools are the ones of the runner path, in words too:
+    /// the agent hears the same on both.
+    #[test]
+    fn the_tools_for_the_end_of_a_message_are_the_same_on_both_paths() {
+        let ts = crate::harness::END_EXTENSION;
+        for t in crate::remote::end_tools() {
+            assert!(ts.contains(&format!("name: \"{}\"", t.name)), "{}", t.name);
+            assert!(ts.contains(&t.description), "{}", t.description);
+            assert!(end_choice(&t.name, &json!({})).is_some());
+        }
+        assert!(ts.contains(crate::remote::KEEP_ANSWER));
+        assert!(ts.contains(crate::remote::OPEN_PR_ANSWER));
+        let c = end_choice("keep_changes", &json!({"reason": " Not yet "})).unwrap();
+        assert_eq!(c.what, WhenDone::Keep);
+        assert_eq!(c.reason.as_deref(), Some("Not yet"));
+        assert_eq!(end_choice("write", &json!({"reason": "x"})), None);
+    }
+
+    /// Kept changes in the node's clone, on a branch that moved on: merged,
+    /// or conflicts for the agent, or an error with no agent to solve them.
+    #[tokio::test]
+    async fn kept_changes_go_on_a_branch_that_moved_on() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let commit = [
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-qam",
+            "x",
+        ];
+        let file = ws.join("a.txt");
+        git(&ws, &["init", "-q"]).await.unwrap();
+        git(&ws, &["config", "core.autocrlf", "false"])
+            .await
+            .unwrap();
+        std::fs::write(&file, "1\n2\n3\n4\n5\n6\n7\n8\n9\n").unwrap();
+        git(&ws, &["add", "-A"]).await.unwrap();
+        git(&ws, &commit).await.unwrap();
+        std::fs::write(&file, "one\n2\n3\n4\n5\n6\n7\n8\n9\n").unwrap();
+        let text = git(&ws, &["diff", "--binary"]).await.unwrap();
+        let patch = tmp.path().join("kept.diff");
+        std::fs::write(&patch, &text).unwrap();
+        let patch = patch.to_string_lossy().into_owned();
+
+        // Another line changed on the branch.
+        std::fs::write(&file, "1\n2\n3\n4\n5\n6\n7\n8\nnine\n").unwrap();
+        git(&ws, &commit).await.unwrap();
+        assert_eq!(merge_kept(&ws, "app", &patch, &text, true).await, Ok(None));
+        let now = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(now, "one\n2\n3\n4\n5\n6\n7\n8\nnine\n");
+
+        // The same line changed on the branch.
+        git(&ws, &["reset", "-q", "--hard"]).await.unwrap();
+        std::fs::write(&file, "uno\n2\n3\n4\n5\n6\n7\n8\nnine\n").unwrap();
+        git(&ws, &commit).await.unwrap();
+        let e = merge_kept(&ws, "app", &patch, &text, true)
+            .await
+            .unwrap_err();
+        assert!(e.contains("send a message"), "{e}");
+        git(&ws, &["reset", "-q", "--hard"]).await.unwrap();
+        let note = merge_kept(&ws, "app", &patch, &text, false).await.unwrap();
+        assert!(note.as_deref().unwrap().contains("app/a.txt"), "{note:?}");
+        let now = std::fs::read_to_string(&file).unwrap();
+        assert!(now.contains("uno") && now.contains("one"), "{now}");
+    }
+
+    /// Runs and projects from before this field read as they worked then.
+    #[test]
+    fn stored_runs_with_no_choice_for_their_changes_load() {
+        let r = a_run(RunState::Done);
+        assert!(r.end_choice.is_none() && r.kept.is_none() && !r.ship_only);
+        assert_eq!(WhenDone::default(), WhenDone::OpenPr);
     }
 
     /// A retry or a move that goes on from the saved session with nothing

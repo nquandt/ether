@@ -404,6 +404,9 @@ pub struct Stage {
     /// then none. Only to a runner that says [`REPOS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repos: Option<Vec<StageRepo>>,
+    /// Only a `ship` follows, and no turn: no project setup, no harness.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ship_only: bool,
 }
 
 /// The ability of a runner, in the `ops` of its `hello`, to take
@@ -421,6 +424,10 @@ pub struct StageRepo {
     pub diff: Option<SavedDiff>,
     /// The saved change and commits belong to this run's branch.
     pub change: bool,
+    /// The last message kept its changes here: no branch on the remote has
+    /// them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -867,6 +874,7 @@ mod tests {
                     max_pack: 5,
                 }),
                 repos: None,
+                ship_only: true,
             })),
             Down::Stage(Box::new(Stage {
                 repos: Some(vec![StageRepo {
@@ -884,6 +892,7 @@ mod tests {
                         patch: "p".into(),
                     }),
                     change: true,
+                    kept: true,
                 }]),
                 ..Stage::default()
             })),

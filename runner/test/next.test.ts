@@ -6,10 +6,11 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { run } from "../src/main.ts";
 import type { Settings } from "../src/main.ts";
+import { git } from "../src/workspace.ts";
 import { DOWN_TYPES } from "../src/protocol.ts";
 import type { Checkpoint, Hello, Stage, Up } from "../src/protocol.ts";
 import { Gateway } from "./gateway.ts";
@@ -154,6 +155,40 @@ test("next goes on with the step files of the run before, and refuses a manifest
 
   p.send({ type: "next", run: "run-3", stage: staged(["p9"]) });
   assert.match((await until(p, "ready")).error ?? "", /newest saved step/);
+  p.send({ type: "stop" });
+  assert.equal(await code, 0);
+  g.close();
+});
+
+test("a stage that only ships installs nothing, starts no harness, and pushes the kept change", async () => {
+  const g = new Gateway();
+  await g.listen();
+  const remote = mkdtempSync(join(tmpdir(), "remote-"));
+  await git(remote, ["init", "-q", "-b", "main"]);
+  writeFileSync(join(remote, ".tool-versions"), "go 1.24.5\n");
+  await git(remote, ["add", "."]);
+  await git(remote, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "first"]);
+  const start = (await git(remote, ["rev-parse", "HEAD"])).out.trim();
+  const work = join(mkdtempSync(join(tmpdir(), "ship-")), "work");
+  const set = settings(g, mkdtempSync(join(tmpdir(), "state-")), ["node", fileURLToPath(new URL("./fake-mise.ts", import.meta.url))]);
+  // A harness that is started fails the run.
+  set.pi = ["node", "-e", "process.exit(1)"];
+  const code = run(set);
+  const p = await g.peers.next();
+  await p.frames.next();
+  p.send({ type: "welcome", version: 2, ops: [], ack: 0, epoch: 1 });
+  const patch = "diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+new\n";
+  p.send({
+    ...stage(work, SESSION),
+    git: { remote: pathToFileURL(remote).href, base: "main", branch: "ether/x", author: { name: "t", email: "t@example.invalid" }, kept: true },
+    diff: { base: start, start, patch },
+    ship_only: true,
+  });
+  p.send({ type: "ship", message: "Add new" });
+  const f = await p.frames.next();
+  assert.ok(f.type === "shipped", JSON.stringify(f));
+  assert.deepEqual([f.pushed, f.error], [true, null]);
+  assert.equal((await git(remote, ["show", "ether/x:new.txt"])).out, "new\n");
   p.send({ type: "stop" });
   assert.equal(await code, 0);
   g.close();

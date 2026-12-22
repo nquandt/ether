@@ -2919,6 +2919,7 @@ async fn add_project(State(app): S, Me(p): Me, Json(b): Json<NewProject>) -> R<P
         needs: Default::default(),
         prefer_node: None,
         trusted_authors: Vec::new(),
+        when_done: WhenDone::default(),
     };
     app.spaces.put(&t, &project).await?;
     // The owner assigns the agent at once; for anyone else, an owner adds
@@ -2960,6 +2961,9 @@ pub struct ProjectPatch {
     /// may start and steer agents: GitHub logins, or Azure DevOps sign-in
     /// names. The whole list. The owner or the person who made the project.
     pub trusted_authors: Option<Vec<String>>,
+    /// What happens with the changes at the end of a message: `open_pr`
+    /// pushes and opens the PR, `keep` keeps them until a person asks.
+    pub when_done: Option<WhenDone>,
 }
 
 /// The names as Ether keeps them: no `@`, no empty or double ones.
@@ -3008,6 +3012,9 @@ async fn patch_project(
             ));
         }
         pr.repos = project_repos(list)?;
+    }
+    if let Some(w) = b.when_done {
+        pr.when_done = w;
     }
     if let Some(a) = b.agent {
         let mut agent = app
@@ -3849,6 +3856,18 @@ async fn post_message(
             return Ok(Json(view));
         }
     }
+    // Such a run has no turn, so nothing would read the message.
+    if view
+        .run
+        .as_ref()
+        .is_some_and(|r| r.ship_only && r.state.active())
+    {
+        return Err(Fail::new(
+            StatusCode::CONFLICT,
+            "refused",
+            "Ether opens the PR of this thread now: send the message again when that is done",
+        ));
+    }
     let m = Message {
         id: new_id("msg"),
         thread: id.clone(),
@@ -3861,12 +3880,7 @@ async fn post_message(
         created: now_ms(),
     };
     app.put_message(&space, &m).await?;
-    let active = view.run.as_ref().is_some_and(|r| {
-        matches!(
-            r.state,
-            RunState::Queued | RunState::Running | RunState::NeedsInput
-        )
-    });
+    let active = view.run.as_ref().is_some_and(|r| r.state.active());
     if !active {
         crate::runner::start_run(&app, &p, &space, &id, None, None).await?;
     } else if let Some(r) = &view.run
@@ -3874,6 +3888,31 @@ async fn post_message(
     {
         crate::runner::answer(&app, &space, &r.id, text).await?;
     }
+    Ok(Json(thread_view(&app, &p, &space, &id).await?))
+}
+
+/// Opens the PR (or updates the open one) with the changes that the thread
+/// keeps. It starts a run that ships them with no turn of the model. For the
+/// people who can send a message in the thread. 409 while the thread works,
+/// or when it keeps no changes.
+#[utoipa::path(post, path = "/s/{space}/threads/{id}/pr", tag = "threads",
+    params(("space" = String, Path), ("id" = String, Path)),
+    responses((status = 200, body = ThreadView), (status = 403, body = ApiError), (status = 409, body = ApiError)))]
+async fn open_thread_pr(
+    State(app): S,
+    Me(p): Me,
+    Path((space, id)): Path<(String, String)>,
+) -> R<ThreadView> {
+    let view = thread_view(&app, &p, &space, &id).await?;
+    if let Some(pr) = &view.project {
+        writable(pr)?;
+    }
+    crate::runner::open_pr(&app, &p, &space, &id)
+        .await
+        .map_err(|e| match e {
+            SpaceError::Refused(w) => Fail::new(StatusCode::CONFLICT, "refused", w),
+            e => e.into(),
+        })?;
     Ok(Json(thread_view(&app, &p, &space, &id).await?))
 }
 
@@ -4967,6 +5006,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(get_thread))
         .routes(routes!(post_message))
         .routes(routes!(stop_thread))
+        .routes(routes!(open_thread_pr))
         .routes(routes!(quick_chats, new_quick_chat))
         .routes(routes!(keep_quick_chat))
         .routes(routes!(run_diff))
