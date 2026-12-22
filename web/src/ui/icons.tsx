@@ -212,3 +212,12 @@ export const SelectionIc = ({ size = 16 }: P) => (
     <path d="M4 6h10M4 12h7M4 18h5M17 12v8M13 16h8" />
   </Svg>
 );
+/** A pull request: a branch that joins another. */
+export const PrIc = ({ size = 16 }: P) => (
+  <Svg size={size}>
+    <circle cx="6.5" cy="6" r="2.2" />
+    <circle cx="6.5" cy="18" r="2.2" />
+    <circle cx="17.5" cy="18" r="2.2" />
+    <path d="M6.5 8.2v7.6M17.5 15.8V9.5a3 3 0 0 0-3-3H12M14.2 4 11.7 6.5 14.2 9" />
+  </Svg>
+);

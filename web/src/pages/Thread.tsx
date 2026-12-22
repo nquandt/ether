@@ -1,12 +1,16 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Link, useParams } from '@tanstack/react-router';
-import type { InboxItem, Message, PrRef, Run, Step, ThreadView } from '../api/client';
+import type { InboxItem, Message, PrRef, Run, ThreadView } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, useCompany, useDiff, useInbox, useThread } from '../api/hooks';
+import { useAct, useDiff, useInbox, useThread } from '../api/hooks';
 import { follows } from '../lib/follow';
 import { liveText } from '../lib/runline';
 import { keptText } from '../lib/kept';
-import { agoWords, capital, clock, money, plural, since, useIsPhone } from '../lib/format';
+import { clock, plural, since, useIsPhone } from '../lib/format';
+import { feedOf, LEVELS, nextLevel, type Level } from '../lib/feed';
+import { checksText, checksTone, outputsOf, outputsText, reviewText } from '../lib/outputs';
+import { planProgress, splitPlan } from '../lib/plan';
+import { panelShown, readPrefs, useIsWide, writePrefs, type ThreadPrefs } from '../lib/threadPrefs';
 import { outbox, useQueued, type QueuedView } from '../lib/outbox';
 import { useReach } from '../lib/reach';
 import { spaceName, useCtx } from '../shell/me';
@@ -14,23 +18,45 @@ import { COMPOSE_EVENT } from '../shell/commands';
 import { Dot, ErrorLine, PlanList, QueryState, Seg, useEscape } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
 import { Markdown } from '../ui/Markdown';
-import { answeredQuestions } from '../lib/answers';
+import { StepGroup } from '../ui/steps';
+import { panelContent, PlanBar, ThreadPanel } from './ThreadPanel';
 import { readableError, safeLine, sentence } from '../lib/failure';
 import { hostName } from '../lib/host';
-import { allRepos, parseDiff, prsText, runBranch, runChanges, runPrs } from '../lib/repos';
-import { ArrowUp, Back, Close, DetailsIc, External, FileIc, Retry, StopIc } from '../ui/icons';
-
-type Pane = 'diff' | 'details' | null;
+import { parseDiff, prsText, runBranch, runChanges, runPrs } from '../lib/repos';
+import { ArrowUp, Back, ChevRight, Close, DetailsIc, External, FileIc, Retry, StopIc } from '../ui/icons';
 
 export function ThreadPage() {
   const { space, id } = useParams({ from: '/threads/$space/$id' });
+  // Another thread starts anew: its panel, its open groups, its place.
+  return <OneThread key={`${space}/${id}`} space={space} id={id} />;
+}
+
+/** How this person reads threads; a change is kept for the next visit. */
+function useThreadPrefs(person: string): [ThreadPrefs, (p: Partial<ThreadPrefs>) => void] {
+  const [prefs, setPrefs] = useState(() => readPrefs(window.localStorage, person));
+  const change = (p: Partial<ThreadPrefs>) => {
+    const next = { ...prefs, ...p };
+    writePrefs(window.localStorage, person, next);
+    setPrefs(next);
+  };
+  return [prefs, change];
+}
+
+function OneThread({ space, id }: { space: string; id: string }) {
   const phone = useIsPhone();
+  const wide = useIsWide();
   const { me } = useCtx();
   const q = useThread(space, id);
-  const [detail, setDetail] = useState<'compact' | 'detailed'>('compact');
-  const [pane, setPane] = useState<Pane>(null);
-  const closePane = useCallback(() => setPane(null), []);
-  useEscape(pane != null, closePane);
+  const [prefs, setPrefs] = useThreadPrefs(me.person.id);
+  const { level } = prefs;
+  const setLevel = (l: Level) => setPrefs({ level: l });
+  const [asked, setAsked] = useState<boolean | null>(null);
+  const [diff, setDiff] = useState(false);
+  const closeTop = useCallback(() => {
+    setDiff(false);
+    setAsked((a) => (phone ? false : a));
+  }, [phone]);
+  useEscape(diff || (phone && asked === true), closeTop);
 
   if (!q.data) {
     // The phone hides the tab bar on a thread: the back link is the way out,
@@ -46,7 +72,7 @@ export function ThreadPage() {
             <div className="mid">{state}</div>
           </div>
         ) : (
-          <div className="f-head">{state}</div>
+          <div className="f-head th-head">{state}</div>
         )}
       </div>
     );
@@ -54,8 +80,22 @@ export function ThreadPage() {
   const v = q.data;
   const run = v.run ?? undefined;
   const files = runChanges(run).files.length;
-
-  const toggle = (p: Pane) => setPane(pane === p ? null : p);
+  const plan = run?.plan ?? [];
+  const panel = panelShown({ asked, closed: prefs.panelClosed, content: panelContent(v), wide: wide && !phone });
+  const showPanel = (on: boolean) => {
+    setAsked(on);
+    // The sheet of a phone closes after each look: that says nothing about the panel.
+    if (!phone) setPrefs({ panelClosed: !on });
+  };
+  // The changes lie over the panel; closed, the panel is back.
+  const togglePanel = () => {
+    showPanel(diff || !panel);
+    setDiff(false);
+  };
+  const openDiff = () => {
+    if (phone) setAsked(false);
+    setDiff(true);
+  };
 
   return (
     <div style={{ display: 'flex', flex: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
@@ -70,12 +110,12 @@ export function ThreadPage() {
               <span>{stateText(v)}</span>
             </div>
             <span className="grow" />
-            <button className="f-ib" onClick={() => toggle('details')} aria-label="Details">
+            <button className="f-ib" onClick={togglePanel} aria-label="About this thread">
               <DetailsIc />
             </button>
           </div>
         ) : (
-          <div className="f-head">
+          <div className="f-head th-head">
             {/* The breadcrumb of the board: where, its threads, then the title.
                 One span, so a narrow header cuts it as a whole, not to bare slashes. */}
             <span className="crumb">
@@ -105,25 +145,23 @@ export function ThreadPage() {
             {/* A narrow column shows one button that switches the view. */}
             <span className="hd-wide">
               <Seg
-                value={detail}
-                options={[
-                  { value: 'compact', label: 'Compact' },
-                  { value: 'detailed', label: 'Detailed' },
-                ]}
-                onChange={setDetail}
+                label="Detail of the steps"
+                value={level}
+                options={LEVELS}
+                onChange={setLevel}
               />
             </span>
             <button
               className="f-btn hd-narrow"
-              onClick={() => setDetail(detail === 'compact' ? 'detailed' : 'compact')}
-              title="Switch between compact and detailed"
+              onClick={() => setLevel(nextLevel(level))}
+              title="Detail of the steps: compact, detailed or verbose"
             >
-              {detail === 'compact' ? 'Compact' : 'Detailed'}
+              {LEVELS.find((l) => l.value === level)?.label}
             </button>
             {files > 0 && (
               <button
-                className={'f-btn' + (pane === 'diff' ? ' on' : '')}
-                onClick={() => toggle('diff')}
+                className={'f-btn' + (diff ? ' on' : '')}
+                onClick={() => setDiff(!diff)}
                 aria-label={`Changes, ${plural(files, 'file')}`}
                 title="Changes"
               >
@@ -133,13 +171,20 @@ export function ThreadPage() {
               </button>
             )}
             {run && isLive(run) && <StopButton v={v} />}
-            <button className={'f-ib' + (pane === 'details' ? ' on' : '')} onClick={() => toggle('details')} aria-label="Details">
+            <button
+              className={'f-ib' + (panel && !diff ? ' on' : '')}
+              onClick={togglePanel}
+              aria-label="About this thread"
+              aria-pressed={panel && !diff}
+              title={plan.length > 0 ? `Plan (${planProgress(plan)}), outputs and details` : 'Outputs and details'}
+            >
               <DetailsIc />
             </button>
           </div>
         )}
-        <ThreadScroll key={`${space}/${id}`} v={v} detail={detail}>
-          <Conversation v={v} detail={detail} setDetail={setDetail} openDiff={() => setPane('diff')} />
+        {phone && <PhoneStrip v={v} open={() => showPanel(true)} />}
+        <ThreadScroll v={v} level={level}>
+          <Conversation v={v} level={level} setLevel={setLevel} openDiff={openDiff} />
         </ThreadScroll>
         {v.project?.archived != null ? (
           <p className="muted" style={{ textAlign: 'center', padding: '10px 24px 18px', fontSize: 14 }}>
@@ -149,9 +194,42 @@ export function ThreadPage() {
           <ThreadComposer v={v} />
         )}
       </div>
-      {pane === 'diff' && run && <DiffPane space={space} run={run} close={() => setPane(null)} />}
-      {pane === 'details' && <DetailsPane v={v} close={() => setPane(null)} phone={phone} />}
+      {diff && run ? (
+        <DiffPane space={space} run={run} close={() => setDiff(false)} />
+      ) : (
+        panel && (
+          <ThreadPanel
+            v={v}
+            close={() => showPanel(false)}
+            phone={phone}
+            openDiff={openDiff}
+            level={level}
+            setLevel={setLevel}
+            stop={run && isLive(run) ? <StopButton v={v} /> : undefined}
+          />
+        )
+      )}
     </div>
+  );
+}
+
+/** The plan and the outputs under the header of a phone, as on the ThreadPhone board: a tap opens the sheet. */
+function PhoneStrip({ v, open }: { v: ThreadView; open: () => void }) {
+  const plan = v.run?.plan ?? [];
+  const out = outputsText(outputsOf(v));
+  if (plan.length === 0 && !out) return null;
+  return (
+    <button type="button" className="ph-strip" onClick={open}>
+      {plan.length > 0 && v.run && (
+        <>
+          <PlanBar plan={plan} runState={v.run.state} />
+          <span>Plan {planProgress(plan)}</span>
+        </>
+      )}
+      <span className="grow" />
+      {out && <span className="muted">{out}</span>}
+      <ChevRight />
+    </button>
   );
 }
 
@@ -160,7 +238,7 @@ export function ThreadPage() {
  * view while content arrives, until the reader scrolls up. A message that the
  * reader sends brings the end back.
  */
-function ThreadScroll({ v, detail, children }: { v: ThreadView; detail: string; children: ReactNode }) {
+function ThreadScroll({ v, level, children }: { v: ThreadView; level: Level; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const last = useRef(0);
@@ -168,7 +246,10 @@ function ThreadScroll({ v, detail, children }: { v: ThreadView; detail: string; 
 
   const toEnd = useCallback(() => {
     const el = box.current;
-    if (!el || !follow.current) return;
+    if (!el) return;
+    // With no way to scroll, the reader is at the end.
+    if (el.scrollHeight <= el.clientHeight) follow.current = true;
+    if (!follow.current) return;
     el.scrollTop = el.scrollHeight;
     last.current = el.scrollTop;
   }, []);
@@ -185,12 +266,12 @@ function ThreadScroll({ v, detail, children }: { v: ThreadView; detail: string; 
   }, [toEnd]);
 
   // The steps open where the reader is: the page does not jump to the end.
-  const shown = useRef(detail);
+  const shown = useRef(level);
   useLayoutEffect(() => {
-    if (shown.current === detail) return;
-    shown.current = detail;
+    if (shown.current === level) return;
+    shown.current = level;
     follow.current = false;
-  }, [detail]);
+  }, [level]);
 
   const newest = queued.at(-1)?.cid;
   useLayoutEffect(() => {
@@ -204,6 +285,10 @@ function ThreadScroll({ v, detail, children }: { v: ThreadView; detail: string; 
       ref={box}
       className="scroll"
       style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}
+      // What the reader opens stays where it is: the page does not jump to the end.
+      onClickCapture={(e) => {
+        if ((e.target as Element).closest('[aria-expanded="false"], .st-o button')) follow.current = false;
+      }}
       onScroll={(e) => {
         const el = e.currentTarget;
         follow.current = follows(follow.current, last.current, { top: el.scrollTop, height: el.clientHeight, full: el.scrollHeight });
@@ -270,51 +355,44 @@ function useRunItem(run: Run | undefined, kind: InboxItem['kind']): InboxItem | 
 
 function Conversation({
   v,
-  detail,
-  setDetail,
+  level,
+  setLevel,
   openDiff,
 }: {
   v: ThreadView;
-  detail: 'compact' | 'detailed';
-  setDetail: (d: 'compact' | 'detailed') => void;
+  level: Level;
+  setLevel: (l: Level) => void;
   openDiff: () => void;
 }) {
   const { me } = useCtx();
   const run = v.run ?? undefined;
   const prs = runPrs(run);
   const changes = runChanges(run);
-  const setup = v.steps.filter((s) => s.kind === 'setup');
-  // A company's servers are no news to the people who work in it.
-  const company = useCompany();
-  const node = company ? undefined : (setup[0]?.node ?? run?.holder_name);
-  // Messages after the run started come after its steps; earlier ones before.
-  const before = run ? v.messages.filter((m) => m.created <= run.started) : v.messages;
-  const after = run ? v.messages.filter((m) => m.created > run.started) : [];
-  const asked = answeredQuestions(v.steps, v.messages);
+  const feed = useMemo(() => feedOf(v.messages, v.steps, v.run), [v.messages, v.steps, v.run]);
 
   return (
     <div className="convo" style={{ padding: '32px 24px 20px' }}>
-      {before.map((m) => (
-        <MessageView key={m.id} m={m} mine={m.author_id === me.person.id} />
-      ))}
+      {feed.map((i) => {
+        if (i.type === 'line') {
+          return (
+            <p key={i.key} className="sys-msg">
+              {i.text}
+            </p>
+          );
+        }
+        if (i.type !== 'message') return <StepGroup key={`${level}:${i.key}`} g={i} level={level} />;
+        const { m } = i;
+        const mine = m.author_id === me.person.id;
+        if (i.asked == null) return <MessageView key={i.key} m={m} mine={mine} named={i.named} />;
+        return (
+          <p key={i.key} className="sys-msg">
+            {run?.worker} asked: {i.asked} {mine ? 'You' : m.author_name} answered
+            {m.from === 'phone' ? ' from the phone' : ''}: <span style={{ color: 'var(--foreground)' }}>{m.body}</span>
+          </p>
+        );
+      })}
       {run && (
         <>
-          {detail === 'compact' ? (
-            <>
-              {v.steps.length > 0 && (
-                <button className="f-fold q" style={{ background: 'none', cursor: 'pointer' }} onClick={() => setDetail('detailed')}>
-                  {node ? `Set up on ${node}` : 'Run'} · {plural(v.steps.length, 'step')}
-                </button>
-              )}
-              {/* A step that failed while the run went on, such as an install
-                  of the project's tools; a failed run has its own box. */}
-              {run.state !== 'failed' &&
-                v.steps.filter((s) => s.kind === 'error').map((s) => <FailedStep key={s.id} step={s} />)}
-            </>
-          ) : (
-            <StepList steps={v.steps} />
-          )}
-          {run.plan.length > 0 && <PlanList plan={run.plan} runState={run.state} />}
           {changes.files.length > 0 && (
             <button className="f-fold" style={{ background: 'none', cursor: 'pointer' }} onClick={openDiff}>
               <FileIc />
@@ -323,27 +401,21 @@ function Conversation({
               <span style={{ color: 'var(--danger)' }}>−{changes.deletions}</span>
             </button>
           )}
-          {after.map((m) =>
-            asked.has(m.id) ? (
-              <p key={m.id} className="sys-msg">
-                {run.worker} asked: {asked.get(m.id)} {m.author_id === me.person.id ? 'You' : m.author_name} answered
-                {m.from === 'phone' ? ' from the phone' : ''}: <span style={{ color: 'var(--foreground)' }}>{m.body}</span>
-              </p>
-            ) : (
-              <MessageView key={m.id} m={m} mine={m.author_id === me.person.id} />
-            ),
-          )}
           {prs.map((pr) => (
             <PrCard key={pr.url} v={v} pr={pr} run={run} inRepo={(run.repos ?? []).length > 1} />
           ))}
           <KeptBox v={v} run={run} openDiff={openDiff} />
           {run.state === 'needs_input' && run.question && <QuestionBox v={v} run={run} />}
-          {run.state === 'failed' && <FailedBox v={v} run={run} showDetails={() => setDetail('detailed')} />}
+          {run.state === 'failed' && <FailedBox v={v} run={run} showDetails={() => setLevel('detailed')} />}
           {run.state === 'stopped' && <p className="sys-msg">Stopped. The work so far is saved on the branch.</p>}
           {(run.state === 'running' || run.state === 'queued') && (
             <div className="live-line">
               <span className="f-live" />
-              <span>{liveText(run)}</span>
+              <span>
+                {liveText(run)
+                  .split('`')
+                  .map((t, i) => (i % 2 ? <span key={i} className="mono">{t}</span> : t))}
+              </span>
             </div>
           )}
         </>
@@ -353,24 +425,51 @@ function Conversation({
   );
 }
 
-function MessageView({ m, mine }: { m: Message; mine: boolean }) {
+/** `named`: say who writes and when; the next message of the same writer leaves it out. */
+function MessageView({ m, mine, named }: { m: Message; mine: boolean; named: boolean }) {
   if (m.author === 'system') return <SystemMessage body={m.body} />;
   if (mine) return <div className="me-msg">{m.body}</div>;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-      <span className="faint" style={{ fontSize: 13 }}>
-        {m.author_name} · {clock(m.created)}
-      </span>
+      {named && (
+        <span className="faint" style={{ fontSize: 13 }}>
+          {m.author_name} · {clock(m.created)}
+        </span>
+      )}
       {m.author === 'agent' ? (
-        <div className="ag-msg md-msg">
-          <Markdown text={m.body} />
-        </div>
+        <AgentText body={m.body} />
       ) : (
         <div className="me-msg" style={{ alignSelf: 'flex-start' }}>
           {m.body}
         </div>
       )}
     </div>
+  );
+}
+
+/** The words of an agent. Its plan is in the side panel; here it is one line that opens. */
+function AgentText({ body }: { body: string }) {
+  const { text, plan } = useMemo(() => splitPlan(body), [body]);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      {text && (
+        <div className="ag-msg md-msg">
+          <Markdown text={text} />
+        </div>
+      )}
+      {plan.length > 0 && (
+        <div className="stg">
+          <button type="button" className="stg-h" aria-expanded={open} onClick={() => setOpen(!open)}>
+            <span className="l">Plan · {planProgress(plan)} done</span>
+            <span className="ch">
+              <ChevRight />
+            </span>
+          </button>
+          {open && <PlanList plan={plan} runState="done" />}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -394,50 +493,6 @@ function SystemMessage({ body }: { body: string }) {
     </div>
   );
 }
-
-function FailedStep({ step }: { step: Step }) {
-  return (
-    <div className="sys-msg">
-      <p>{step.title}</p>
-      {step.detail && (
-        <details className="sys-more">
-          <summary>Show the error</summary>
-          <pre>{step.detail}</pre>
-        </details>
-      )}
-    </div>
-  );
-}
-
-function StepList({ steps }: { steps: Step[] }) {
-  return (
-    <div className="steps">
-      {steps.map((s) => (
-        <div key={s.id} className="sp">
-          <span className="k">{s.kind}</span>
-          <span className="x">
-            {s.title}
-            {s.detail && <pre>{s.detail}</pre>}
-          </span>
-          <time>{clock(s.created)}</time>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-const reviewText: Record<NonNullable<PrRef['review']>, string | null> = {
-  none: null,
-  approved: 'Approved',
-  changes_requested: 'Changes requested',
-};
-
-const checkText: Record<PrRef['checks'], string> = {
-  none: 'No checks',
-  pending: 'Checks running',
-  passed: 'Checks passed',
-  failed: 'Checks failed',
-};
 
 /** Changes that stay in the thread, with no push: the diff, and the way to a PR. */
 function KeptBox({ v, run, openDiff }: { v: ThreadView; run: Run; openDiff: () => void }) {
@@ -476,8 +531,8 @@ function PrCard({ v, pr, run, inRepo }: { v: ThreadView; pr: PrRef; run: Run; in
       }),
     ),
   );
-  const tone = pr.checks === 'failed' ? 'danger' : pr.checks === 'passed' ? 'ok' : pr.checks === 'pending' ? 'info' : 'faint';
-  const review = reviewText[pr.review ?? 'none'];
+  const tone = checksTone(pr.checks);
+  const review = reviewText(pr);
   return (
     <div className="box">
       <div className="bt">
@@ -500,7 +555,7 @@ function PrCard({ v, pr, run, inRepo }: { v: ThreadView; pr: PrRef; run: Run; in
         <Dot tone={tone} />
         <span>
           {[
-            checkText[pr.checks] + (pr.failed_checks.length > 0 ? `: ${pr.failed_checks.join(', ')}` : ''),
+            checksText(pr),
             pr.state.charAt(0).toUpperCase() + pr.state.slice(1),
             pr.review_comments > 0 ? plural(pr.review_comments, 'review comment') : null,
             (pr.outside_comments ?? 0) > 0 ? `${plural(pr.outside_comments ?? 0, 'comment')} from outside left out` : null,
@@ -822,65 +877,6 @@ function DiffLines({ lines }: { lines: string[] }) {
           </div>
         );
       })}
-    </div>
-  );
-}
-
-function DetailsPane({ v, close, phone }: { v: ThreadView; close: () => void; phone: boolean }) {
-  const { me } = useCtx();
-  const run = v.run;
-  const changes = runChanges(run);
-  const company = useCompany();
-  const rows: [string, string][] = [];
-  rows.push(['Where', v.project?.name ?? spaceName(me.person.name)]);
-  const repos = run?.repos ?? v.thread.repos ?? [];
-  if (repos.length > 0) rows.push([repos.length > 1 ? 'Repos' : 'Repo', allRepos(repos)]);
-  if (run) {
-    rows.push(['Worker', run.worker]);
-    rows.push(['Model', run.model]);
-    if (run.holder_name && !company) rows.push(['Node', run.holder_name]);
-    const branch = runBranch(run);
-    if (branch) rows.push(['Branch', branch]);
-    rows.push(['Spent', money(run.spent_cents)]);
-    rows.push(['Tokens', run.tokens.toLocaleString()]);
-    rows.push(['Step', String(run.step)]);
-    rows.push(['Started', capital(agoWords(run.started))]);
-  }
-  if (v.work_item) rows.push(['Work item', `${v.work_item.key} · ${v.work_item.title}`]);
-  const kv = (
-    <div className="f-kv">
-      {rows.map(([k, val]) => [<span key={k}>{k}</span>, <span key={k + 'v'}>{val}</span>])}
-    </div>
-  );
-  if (phone) {
-    return (
-      <>
-        <div className="m-scrim" onClick={close} />
-        <div className="m-sheet">
-          <span className="m-grab" />
-          <b style={{ fontSize: 17 }}>Details</b>
-          {kv}
-          {run && isLive(run) && <StopButton v={v} />}
-          {changes.files.length > 0 && (
-            <p className="muted" style={{ fontSize: 14 }}>
-              {plural(changes.files.length, 'file')} changed · +{changes.additions} −{changes.deletions}
-            </p>
-          )}
-        </div>
-      </>
-    );
-  }
-  return (
-    <div className="side-pane narrow">
-      <div className="pane-head">
-        <b style={{ fontSize: 14, flex: 1 }}>Details</b>
-        <button className="f-ib" onClick={close} aria-label="Close">
-          <Close />
-        </button>
-      </div>
-      <div className="scroll" style={{ padding: '8px 20px' }}>
-        {kv}
-      </div>
     </div>
   );
 }

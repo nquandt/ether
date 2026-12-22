@@ -19,7 +19,7 @@ The `renders/` folder has a PNG of each board (dark theme). The `boards/` folder
 | Overview | Main | |
 | 1 Threads home | Start | StartPhone, MenuPhone |
 | 2 Inbox | Inbox | InboxPhone |
-| 3 Thread with a live run | Thread, ThreadDiff | ThreadPhone, ThreadPhoneSession |
+| 3 Thread with a live run (three detail levels, and the plan in the side panel: see [decisions.md](../../docs/decisions.md#reading-a-thread-owner-2026-12-22)) | Thread, ThreadDiff | ThreadPhone, ThreadPhoneSession |
 | 4 Work item and the PR loop | WorkItem | WorkItemPhone |
 | 5 Project work | Project | ProjectPhone |
 | 6 Agent profile | Agent | AgentPhone |

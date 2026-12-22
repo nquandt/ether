@@ -121,6 +121,10 @@ body {
   background: var(--primary);
   filter: brightness(1.08);
 }
+.o .f-ib.on {
+  background: var(--selection);
+  color: var(--foreground);
+}
 .o .f-ib:hover {
   background: var(--accent);
   color: var(--foreground);
@@ -812,42 +816,352 @@ body {
   left: 14px;
   background: #fff;
 }
-.o .steps {
-  display: flex;
-  flex-direction: column;
-}
-.o .steps .sp {
-  display: flex;
-  gap: 12px;
-  padding: 6px 0;
+/* The agent's steps in the feed: a group is one line that opens (.stg), with a
+   row for each step (.st-r) and its output (.st-o). */
+.o .stg {
+  min-width: 0;
   font-size: 14px;
   line-height: 20px;
-  border-bottom: 1px solid var(--border);
+  color: var(--muted-foreground);
 }
-.o .steps .sp .k {
-  width: 64px;
+.o .stg-h,
+.o .st-h {
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.o .stg-h:disabled,
+.o .st-h:disabled {
+  cursor: default;
+  opacity: 1;
+}
+.o .stg-h {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 2px 8px;
+  margin-left: -8px;
+  border-radius: 6px;
+}
+.o .stg-h:hover:not(:disabled),
+.o .st-h:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.o .stg-h:focus-visible,
+.o .st-h:focus-visible,
+.o .st-o button:focus-visible,
+.o .tp-r:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.o .stg-h .mk {
+  display: inline-flex;
+  flex: none;
+  color: var(--ok);
+}
+.o .stg.bad .stg-h .mk {
+  width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  align-items: center;
+  justify-content: center;
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 11px;
+  font-weight: 700;
+}
+.o .stg-h .f {
+  flex: none;
+  color: var(--danger);
+  font-weight: 500;
+}
+.o .stg-h .ch,
+.o .st-h .ch {
+  display: inline-flex;
+  flex: none;
+  color: var(--faint);
+  transition: transform 0.12s;
+}
+.o .stg-h[aria-expanded='true'] .ch,
+.o .st-h[aria-expanded='true'] .ch {
+  transform: rotate(90deg);
+}
+.o .stg-p {
+  margin: 0;
+  padding-left: 24px;
+  font-size: 13px;
+  color: var(--danger);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.o .stg-p .mono {
+  font-size: 12px;
+}
+.o .stg > .plan {
+  padding: 4px 0 0 8px;
+}
+.o .stg-rows {
+  margin: 4px 0 0 7px;
+  padding-left: 9px;
+  border-left: 1px solid var(--border);
+}
+.o .st-h {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.o .st-h .k {
+  width: 60px;
   flex: none;
   color: var(--faint);
   font-size: 12px;
 }
-.o .steps .sp .x {
+.o .st-h .x {
+  flex: 1;
+  min-width: 0;
+  color: var(--foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.o .st-h .x.mono {
+  font-size: 12px;
+}
+.o .st-h .h {
+  flex: none;
+  font-size: 12px;
+  color: var(--ok);
+}
+.o .st-r.bad .st-h .h,
+.o .st-r.bad .st-h .k {
+  color: var(--danger);
+}
+.o .st-h time {
+  flex: none;
+  font-size: 12px;
+  color: var(--faint);
+}
+.o .st-h .ch {
+  width: 14px;
+}
+.o .st-o {
+  margin: 2px 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--code);
+  overflow: hidden;
+}
+.o .st-r.bad .st-o {
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+}
+.o .st-o pre {
+  margin: 0;
+  padding: 8px 12px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--foreground);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.o .st-o button {
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 12px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.o .st-o button:hover {
+  color: var(--foreground);
+  background: var(--accent);
+}
+
+/* The panel of a thread (.tp): plan, outputs, related, details. */
+.o .tp {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+.o .scroll.tp {
+  padding: 18px 20px 24px;
+}
+.o .tp > * {
+  flex: none;
+}
+.o .tp-s h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 6px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--faint);
+}
+.o .tp-s h2 span {
+  font-weight: 400;
+}
+.o .tp .plan .pl {
+  font-size: 14px;
+  line-height: 20px;
+  align-items: flex-start;
+  padding: 5px 0;
+}
+.o .tp .plan .pm {
+  margin-top: 1px;
+}
+.o .plan-bar {
+  display: flex;
+  gap: 3px;
+}
+.o .plan-bar > span {
+  height: 4px;
+  border-radius: 2px;
+  flex: 1;
+  background: var(--input);
+}
+.o .plan-bar > .done {
+  background: var(--ok);
+}
+.o .plan-bar > .stuck {
+  background: var(--danger);
+}
+.o .plan-bar > .doing {
+  background: var(--info);
+}
+.o .tp .plan-bar {
+  margin: 4px 0 8px;
+}
+.o .tp-r {
+  display: flex;
+  gap: 10px;
+  width: calc(100% + 16px);
+  margin: 0 -8px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  font: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--foreground);
+  text-align: left;
+}
+.o a.tp-r:hover,
+.o button.tp-r:hover {
+  background: var(--accent);
+}
+.o button.tp-r {
+  cursor: pointer;
+}
+.o .tp-r .i,
+.o .tp-r .go {
+  display: inline-flex;
+  flex: none;
+  height: 20px;
+  align-items: center;
+  color: var(--faint);
+}
+.o .tp-r .tx {
   flex: 1;
   min-width: 0;
 }
-.o .steps .sp .x pre {
-  margin: 4px 0 0;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--muted-foreground);
-  white-space: pre-wrap;
+.o .tp-r .t {
+  display: block;
   overflow-wrap: anywhere;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  max-height: 160px;
-  overflow-y: auto;
 }
-.o .steps .sp time {
+.o .tp-r .d {
+  display: block;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.o .tp-r .d.s {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.o .tp-r .d.s > :first-child {
+  flex: none;
+}
+.o .tp-r.one .t {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.o .tp-r.one .t.mono {
   font-size: 12px;
+}
+.o .tp-r.one .n {
+  flex: none;
+  font-size: 13px;
   color: var(--faint);
+}
+.o.ph-app .m-sheet.tp {
+  gap: 20px;
+}
+.o .tp-lv .f-seg {
+  display: flex;
+}
+.o .tp-lv .f-seg button {
+  flex: 1;
+  height: 34px;
+}
+.o .ph-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  height: 40px;
+  margin: 2px 16px 0;
+  padding: 0 12px 0 14px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--field);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 14px;
+}
+.o .ph-strip .grow {
+  flex: 1;
+}
+.o .ph-strip .plan-bar > span {
+  width: 14px;
+  flex: 0 1 14px;
+}
+.o.ph-app .st-h time {
+  display: none;
+}
+.o.ph-app .st-h {
+  gap: 8px;
+}
+.o.ph-app .st-h .k {
+  width: 52px;
+}
+.o.ph-app .stg-h,
+.o.ph-app .st-h {
+  min-height: 36px;
 }
 
 /* The side panes: changes and details */
@@ -1413,7 +1727,17 @@ body {
     display: none;
   }
 }
-@container (max-width: 600px) {
+/* The header of a thread has the detail levels too, and the changes are in its panel. */
+@container (max-width: 880px) {
+  .o .th-head .hd-label {
+    display: none;
+  }
+  /* The title gives way, not what the run does. */
+  .o .th-head > .st {
+    flex-shrink: 0;
+  }
+}
+@container (max-width: 680px) {
   .o .f-head .hd-wide {
     display: none;
   }

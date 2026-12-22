@@ -1,6 +1,6 @@
 # Decisions and open questions
 
-This file lists the owner's decisions up to 2026-12-21. The architecture page gives the detail and the reasons. "Draft" means a proposal that the owner has not decided yet.
+This file lists the owner's decisions up to 2026-12-22. The architecture page gives the detail and the reasons. "Draft" means a proposal that the owner has not decided yet.
 
 ## Product
 
@@ -612,6 +612,13 @@ Ether pushed the branch and opened a PR at the end of each message with a diff, 
 - **Automatic fixes.** While a thread keeps changes, no fix run starts: it would push what nobody released. In a project that keeps changes, a fix run does push. "Fix failed checks by itself" on the PR card is a standing request for that.
 - **The instructions depend on the project's setting only**, so the system prompt stays the same for each message of a thread.
 - **The limit.** The agent makes the call. If it changes a file and does not call `keep_changes` when the person asks for no push, Ether ships. A person who must be sure uses the project's setting.
+
+## Reading a thread (owner, 2026-12-22)
+
+- **Three detail levels:** Compact, Detailed and Verbose (the boards have the first two). A level changes what is open, not what is in the feed. The choice is per person, kept in the browser.
+- **Steps are groups that fold** between the messages, in the order they happened, with one line that says what the group did and what failed.
+- **The plan is in the side panel,** not in the feed (the boards have it in the feed). On a phone it is in the sheet, with the strip of the ThreadPhone board.
+- **Outputs are in the side panel too.** A pull request is one kind of output; files and artifacts ([#156](https://github.com/nquandt/ether/issues/156)) come later in the same list. The PR card at the end of the feed stays.
 
 ## UI v1 (locked 2026-12-19)
 

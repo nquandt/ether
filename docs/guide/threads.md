@@ -1,0 +1,36 @@
+# Threads
+
+A thread is one conversation about one task. You write what you want, an agent or the Assistant works on it, and the thread keeps the messages, the steps and the results together.
+
+This page covers how to read a thread. How to start, steer and stop one is still to write.
+
+## How much detail you see
+
+Between the messages, a thread shows what the agent did. Choose how much of it you see with the switch in the header. When the page is narrow, the switch is one button that goes to the next level. On a phone, the switch is in the sheet of the thread.
+
+| Level | What it shows |
+| --- | --- |
+| Compact | The messages, and one line for each group of steps, such as "Changed 2 files · ran 3 commands · thought 48s" |
+| Detailed | Each step as a row: the tool, the file or command, the result |
+| Verbose | The same rows with every output open, and a row for each time the agent stopped to think |
+
+At every level you can click a line to open or close it. A long output shows its first lines and a button for the rest. The setup of the sandbox is one line that opens the same way.
+
+A failed step is red. When its group is closed, the line says how many steps failed and names the last one. A failed step is not a failed run: agents often run a test that fails, then fix it.
+
+While a run works, the last line of the thread says what it does now.
+
+Ether remembers your level in this browser.
+
+## The panel
+
+The panel button at the top right opens a panel next to the thread. It shows:
+
+- **Plan**: the agent's own to-do list, and how much of it is done. In the messages, a plan is only one line; click it to see the plan as it was then.
+- **Outputs**: what the thread made. Each pull request is here with its repository, its state and its checks; click it to open it on GitHub or Azure DevOps. "Files changed" opens the changes.
+- **Related**: the project, the work item, the issue or pull request that started the thread, and the branch.
+- **Details**: the repositories, the model, the cost and the other facts of the run.
+
+On a wide window the panel opens by itself when it has a plan, an output or a link to show. If you close it, it stays closed in every thread until you open it again.
+
+On a phone, a strip under the title shows the plan and the outputs in short. Tap it to open the panel as a sheet.
