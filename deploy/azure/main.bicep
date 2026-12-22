@@ -11,7 +11,8 @@
 //   [docs]        from Microsoft's documentation, not tried by Ether yet;
 //   [unverified]  neither; the preflight (deploy/azure/preflight.sh) or the
 //                 first deployment settles it.
-// Nothing here was deployed by the Ether project yet.
+// The Ether project runs a deployment of this template with the gateway app
+// and the sandbox group.
 
 targetScope = 'resourceGroup'
 
@@ -58,6 +59,12 @@ param appsSubnetPrefix string = '10.40.0.0/23'
 
 @description('Subnet of the sandbox group (only with deploySandboxGroup).')
 param sandboxSubnetPrefix string = '10.40.2.0/23'
+
+@description('OPTIONAL: more subnets of the VNet, in the form of the VNet resource ({ name, properties: { addressPrefix, ... } }). A deployment sets the whole list of subnets, so name here each one that you add.')
+param extraSubnets array = []
+
+@description('OPTIONAL: the resource IDs of other VNets that find the web app by its name (a hub with your VPN or your DNS resolver, a peered VNet). The private DNS zone is linked to each. Only with the gateway app.')
+param dnsVnetIds array = []
 
 @description('Blob storage redundancy.')
 @allowed(['Standard_LRS', 'Standard_ZRS', 'Standard_GRS', 'Standard_GZRS'])
@@ -203,7 +210,7 @@ resource vnet 'Microsoft.Network/virtualNetworks@2023-09-01' = {
   tags: tags
   properties: {
     addressSpace: { addressPrefixes: [vnetAddressPrefix] }
-    subnets: deploySandboxGroup ? [appsSubnet, sandboxSubnet] : [appsSubnet]
+    subnets: concat(deploySandboxGroup ? [appsSubnet, sandboxSubnet] : [appsSubnet], extraSubnets)
   }
 }
 
@@ -568,6 +575,7 @@ module dns 'modules/private-dns.bicep' = if (twoApps) {
     zoneName: env.properties.defaultDomain
     staticIp: env.properties.staticIp
     vnetId: vnet.id
+    otherVnetIds: dnsVnetIds
     tags: tags
   }
 }
@@ -587,6 +595,10 @@ module sandboxes 'modules/sandbox-group.bicep' = if (deploySandboxGroup) {
 
 output appUrl string = publicUrl
 output appName string = app.name
+// Where the web app's name must lead (docs/handoff.md, "Reach the web app").
+output environmentDomain string = env.properties.defaultDomain
+output environmentStaticIp string = env.properties.staticIp
+output vnetId string = vnet.id
 output nodeIdentityClientId string = nodeId.properties.clientId
 // Entra sign-in: the redirect URI that the app registration needs (a Web
 // platform redirect).
