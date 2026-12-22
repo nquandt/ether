@@ -386,7 +386,8 @@ impl CopilotHosts {
 /// The addresses of the Git hosts, for a test or a self-hosted host, and the
 /// Azure DevOps organization of a deployment. Each one falls back to its
 /// environment variable (`ETHER_GITHUB_API`, `ETHER_GITHUB_GIT`,
-/// `ETHER_GITHUB_FILES`, `ETHER_ADO_GIT`, `ETHER_ADO_ORG`), then to the public host. Who signs in
+/// `ETHER_GITHUB_FILES`, `ETHER_ADO_GIT`, `ETHER_ADO_PKGS`,
+/// `ETHER_ADO_ORG`), then to the public host. Who signs in
 /// to Azure DevOps is not here: the run's acting identity decides (see
 /// [`crate::identity`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -406,6 +407,10 @@ pub struct GitHosts {
     /// `https://<host>`: `{base}/{host}/...` (a test, a mirror).
     #[serde(default)]
     pub github_files: Option<String>,
+    /// The base of the Azure Artifacts hosts and their storage, in place of
+    /// `https://<host>`: `{base}/{host}/...` (a test).
+    #[serde(default)]
+    pub ado_pkgs: Option<String>,
     /// The Azure DevOps organization URL of the deployment
     /// (`https://dev.azure.com/<org>`): the default of a Microsoft Entra
     /// connection.
@@ -446,6 +451,18 @@ impl GitHosts {
         format!("{base}{}{q}", public.path())
     }
 
+    /// Where the node calls a public URL of Azure Artifacts or its storage.
+    pub(crate) fn ado_pkgs_url(&self, public: &reqwest::Url) -> String {
+        match Self::pick(&self.ado_pkgs, "ETHER_ADO_PKGS") {
+            Some(b) => {
+                let q = public.query().map(|q| format!("?{q}")).unwrap_or_default();
+                let host = public.host_str().unwrap_or_default();
+                format!("{b}/{host}{}{q}", public.path())
+            }
+            None => public.to_string(),
+        }
+    }
+
     /// The clone base of Azure DevOps, if it is not the organization URL.
     pub fn ado_git(&self) -> Option<String> {
         Self::pick(&self.ado_git, "ETHER_ADO_GIT")
@@ -470,11 +487,17 @@ pub struct EgressConfig {
     #[serde(default)]
     pub bypass: Vec<String>,
     /// Package feeds: ruled hosts whose reads (GET and HEAD) the gateway
-    /// forwards (to `upstream` if set, else `https://<host>`), with the
-    /// credential of a feed once a credential source has one. A container
-    /// sets them with `ETHER_EGRESS_FEEDS` (`crate::feeds`).
+    /// forwards (to `upstream` if set, else `https://<host>`), with no
+    /// credential. A container sets them with `ETHER_EGRESS_FEEDS`
+    /// (`crate::feeds`).
     #[serde(default)]
     pub feeds: Vec<FeedHost>,
+    /// The private Azure Artifacts feeds that a sandbox may read (NuGet and
+    /// npm), with its run's own Azure DevOps identity: `<org>/<project>/<feed>`,
+    /// `<org>/<feed>` or `<org>`. None by default. A container sets them with
+    /// `ETHER_EGRESS_ADO_FEEDS`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ado_feeds: Vec<crate::ado_feeds::AdoFeed>,
     /// The public GitHub repositories that a sandbox may read, besides its
     /// run's own: `on` (the default), `off`, or a list of owners and
     /// repositories. A container sets it with `ETHER_EGRESS_GITHUB`.
@@ -492,6 +515,7 @@ impl Default for EgressConfig {
             intercept: true,
             bypass: Vec::new(),
             feeds: Vec::new(),
+            ado_feeds: Vec::new(),
             github: Default::default(),
         }
     }

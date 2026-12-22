@@ -119,6 +119,32 @@ pub async fn token_for_sandbox(
     crate::runner::git_conn(app, host, &acts_as, repo).await
 }
 
+/// The `Authorization` value for `sandbox`'s reads of private Azure Artifacts
+/// feeds ([`crate::ado_feeds`]): the Azure DevOps token of the identity that
+/// it acts as, whatever Git host its run is on. From its Azure DevOps
+/// connection; with none, from Microsoft Entra (an agent with an Agent ID, or
+/// a person with a Microsoft account, on a deployment with GitHub only).
+pub async fn ado_authorization(app: &App, sandbox: &str) -> Res<String> {
+    if !app.roles.gateway {
+        return Err(refused(
+            "this node has no gateway role: it serves no sandbox",
+        ));
+    }
+    let acts_as = acting(app, sandbox).await?;
+    match crate::runner::conn_of(app, GitHost::AzureDevops, &acts_as).await? {
+        Some(conn) => {
+            let token = crate::runner::conn_token(app, &conn, &acts_as, None).await?;
+            Ok(crate::ado::Ado::for_conn(&app.git_hosts, &conn, &token).authorization(&token))
+        }
+        None if app.entra.is_some() => entra_token(app, &acts_as, &crate::ado::ado_scope())
+            .await
+            .map(|t| format!("Bearer {t}")),
+        None => Err(refused(
+            "connect Azure DevOps first (Settings, Git), with a token that may read packages",
+        )),
+    }
+}
+
 /// The token for `sandbox`'s REST reads of public GitHub repositories, when
 /// there is one that opens no private repository but `repo`, the run's own.
 pub async fn public_read_token(app: &App, sandbox: &str, repo: &str) -> Res<Option<String>> {

@@ -1001,6 +1001,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonwebtoken",
+ "percent-encoding",
  "rcgen",
  "reqwest",
  "rusqlite",

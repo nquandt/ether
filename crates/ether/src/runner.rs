@@ -1476,6 +1476,20 @@ pub async fn git_conn(
 }
 
 async fn pick_conn(app: &App, host_kind: GitHost, acts_as: &ActsAs) -> Res<GitConn> {
+    conn_of(app, host_kind, acts_as).await?.ok_or_else(|| {
+        refused(match host_kind {
+            GitHost::Github => "connect GitHub first: Settings, Git",
+            GitHost::AzureDevops => "connect Azure DevOps first: Settings, Git",
+        })
+    })
+}
+
+/// The connection of [`pick_conn`], if there is one.
+pub(crate) async fn conn_of(
+    app: &App,
+    host_kind: GitHost,
+    acts_as: &ActsAs,
+) -> Res<Option<GitConn>> {
     let conns = app.spaces.list::<GitConn>(DEPLOYMENT, None).await?;
     let person = match acts_as {
         ActsAs::Owner { person } => Some(person.clone()),
@@ -1489,7 +1503,7 @@ async fn pick_conn(app: &App, host_kind: GitHost, acts_as: &ActsAs) -> Res<GitCo
             .is_some_and(|p| p.owner),
         None => false,
     };
-    conns
+    Ok(conns
         .iter()
         .filter(|c| c.host == host_kind)
         .find(|c| c.person == person)
@@ -1501,13 +1515,7 @@ async fn pick_conn(app: &App, host_kind: GitHost, acts_as: &ActsAs) -> Res<GitCo
                 .filter(|c| c.host == host_kind && c.person.is_none())
                 .find(|c| owner || c.auth == GitAuth::Entra)
         })
-        .cloned()
-        .ok_or_else(|| {
-            refused(match host_kind {
-                GitHost::Github => "connect GitHub first: Settings, Git",
-                GitHost::AzureDevops => "connect Azure DevOps first: Settings, Git",
-            })
-        })
+        .cloned())
 }
 
 pub enum Host {

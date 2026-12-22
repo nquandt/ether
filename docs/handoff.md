@@ -109,6 +109,7 @@ Copy `main.example.bicepparam` and set:
 | `sandboxSlots` | Runs at once (default 4) |
 | `egressFeeds` | The public package hosts that runs may read. All presets by default; cut it to what your projects use, `''` for none. Reads can carry data out in their URL ([deploy-azure.md, "Package feeds"](deploy-azure.md#package-feeds)) |
 | `egressGithub` | The public GitHub repositories that runs may read, besides their own. `on` by default; `off`, or a list of owners and repositories. With a GitHub App connection the REST limit is the app's, else 60 calls an hour ([deploy-azure.md, "Public GitHub"](deploy-azure.md#public-github)) |
+| `egressAdoFeeds` | The private Azure Artifacts feeds that runs may read, `''` for none. Give each agent user a role on the feed ([deploy-azure.md, "Private feeds"](deploy-azure.md#private-feeds)) |
 | `ingressAllowedCidrs` | Your VNet or VPN ranges, for the web app. The gateway app's ingress allows the sandbox subnet only |
 | `vaultAdminPrincipalId` | The object ID of the person or group that sets the node secrets |
 | `tags` | Tags for every resource, for cost and cleanup |
