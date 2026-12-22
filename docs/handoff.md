@@ -222,7 +222,7 @@ Use a repository for tests that has at least one commit on its default branch.
 
 **Logs.** `az containerapp logs show`, or the Log Analytics workspace, table `ContainerAppConsoleLogs_CL`, for 30 days.
 
-**The key of the store.** Ether encrypts what it keeps in the Blob container: chats, model keys, Git tokens and saved files. The template makes the key: the secret `ether-checkpoint-key`. **Save a copy outside the vault now** (and of `ether-entra-token-key`, if you use it: then the key comes from that secret). Without it all data is lost. Never change or delete it: a change of the key is not built. Who can only read the container sees IDs, object names, sizes and times. Who can read the vault's secrets can read everything. Give write access to the container to the apps only.
+**The key of the store.** Ether encrypts what it keeps in the Blob container: chats, model keys, Git tokens and saved files. The template makes the key: the secret `ether-checkpoint-key`. **Save a copy outside the vault now** (and of `ether-entra-token-key`, if you use it). Without it all data is lost. Never change or delete it: a change of the key is not built. Who can only read the container sees IDs, object names, sizes and times. Who can read the vault's secrets can read everything. Give write access to the container to the apps only.
 
 **Backup.** Ether makes none by itself. Copy the whole Blob container on a schedule, and keep the owner folder (or the recovery key). Keep the key of the store in another place than the copy. Steps and the restore: [Restore a deployment from a backup](deploy-azure.md#restore-a-deployment-from-a-backup). Stop the old deployment before you start a restored one.
 
