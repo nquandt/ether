@@ -1,8 +1,9 @@
 import { useId, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, call } from '../api/client';
-import { useAct, useCompany } from '../api/hooks';
+import { useAct } from '../api/hooks';
 import { newestAvailable, nodeLine, policyText, type UpdatePolicy, type UpdateSettings } from '../lib/updates';
+import { isCompany } from '../lib/company';
 import { text } from '../lib/changed';
 import { useCtx } from '../shell/me';
 import { Changed, useEdit } from '../ui/changed';
@@ -189,7 +190,7 @@ function UpdateForm({ current, onDone }: { current: UpdateSettings; onDone: () =
         </Field>
       )}
       {policy === 'pinned' && (
-        <Field label="Version" hint={`Every ${useCompany() ? 'service' : 'node'} goes to this version, up or down.`}>
+        <Field label="Version" hint={`Every ${isCompany() ? 'service' : 'node'} goes to this version, up or down.`}>
           <input className="inp" value={pin} onChange={(e) => setPin(e.target.value)} placeholder="0.2.0" />
         </Field>
       )}

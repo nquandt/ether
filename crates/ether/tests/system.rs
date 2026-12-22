@@ -198,15 +198,27 @@ async fn a_company_shows_its_owners_the_system_and_no_one_a_node() {
 async fn a_personal_deployment_keeps_its_nodes_and_its_ticket() {
     let w = World::new();
     let node = w.start("mini-1", |_| {}).await;
-    let mut ana = Browser::new(&format!("http://{}", node.http()));
+    let http = reqwest::Client::new();
+    let api = format!("http://{}/api/v1", node.http());
     let (code, _) = node.app().new_claim(true).await.unwrap();
-    let (s, v) = ana
-        .api("POST", "/claim", Some(json!({"code": code, "name": "Ana"})))
-        .await;
-    assert_eq!(s, 200, "{v}");
+    let r = http
+        .post(format!("{api}/claim"))
+        .json(&json!({"code": code, "name": "Ana"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let cookie = r.headers()["set-cookie"].to_str().unwrap().to_string();
+    let cookie = cookie.split(';').next().unwrap();
+    let get = |path: &str| {
+        http.get(format!("{api}{path}"))
+            .header("cookie", cookie)
+            .send()
+    };
 
-    let (s, v) = ana.api("GET", "/nodes", None).await;
-    assert_eq!(s, 200, "{v}");
+    let r = get("/nodes").await.unwrap();
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
     assert_eq!(v["nodes"][0]["name"], "mini-1");
     assert!(v["ticket"].as_str().is_some_and(|t| !t.is_empty()), "{v}");
     let r = call(&w.tmp.path().join("mini-1"), LocalRequest::Ticket)
@@ -214,6 +226,6 @@ async fn a_personal_deployment_keeps_its_nodes_and_its_ticket() {
         .unwrap();
     assert!(matches!(r, LocalResponse::Ticket(_)));
     // Its owner has the Nodes page, not the system view.
-    assert_eq!(ana.api("GET", "/system", None).await.0, 404);
+    assert_eq!(get("/system").await.unwrap().status(), 404);
     node.stop().await;
 }

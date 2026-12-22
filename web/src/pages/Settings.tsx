@@ -951,8 +951,8 @@ function SystemSection() {
             </p>
           ))}
           <div>
-            {d.services.map((s) => (
-              <div key={s.name} className="list-row" style={{ margin: 0, width: '100%', cursor: 'default' }}>
+            {d.services.map((s, i) => (
+              <div key={i} className="list-row" style={{ margin: 0, width: '100%', cursor: 'default' }}>
                 <Dot tone={s.online ? 'ok' : 'danger'} />
                 <span className="t">{s.name}</span>
                 <span className="d">{serviceLine(s)}</span>
