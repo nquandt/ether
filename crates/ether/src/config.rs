@@ -677,48 +677,21 @@ impl NodeConfig {
 
 /// The default data folder of a node, in the user's own profile.
 pub fn default_data_dir() -> PathBuf {
-    let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
-    if cfg!(windows) {
-        if let Some(d) = env("LOCALAPPDATA") {
-            return d.join("ether");
-        }
-    } else if cfg!(target_os = "macos") {
-        if let Some(h) = env("HOME") {
-            return h.join("Library/Application Support/ether");
-        }
-    } else if let Some(d) = env("XDG_DATA_HOME") {
-        return d.join("ether");
-    } else if let Some(h) = env("HOME") {
-        return h.join(".local/share/ether");
-    }
-    PathBuf::from("ether-data")
+    ether_os::folders::data().map_or_else(|| PathBuf::from("ether-data"), |d| d.join("ether"))
 }
 
 /// Makes the data folder private to the node's user. On Unix it sets mode
 /// 0700. On Windows a folder takes the access list of its parent, so this
 /// returns a warning when the folder is not inside the user's profile.
 pub fn secure_dir(dir: &Path) -> io::Result<Option<String>> {
-    fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-        Ok(None)
+    ether_os::files::make_private_dir(dir)?;
+    if ether_os::files::dir_is_private(dir)? {
+        return Ok(None);
     }
-    #[cfg(not(unix))]
-    {
-        let dir = fs::canonicalize(dir)?;
-        let profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
-        let inside = profile
-            .and_then(|p| fs::canonicalize(p).ok())
-            .is_some_and(|p| dir.starts_with(p));
-        Ok((!inside).then(|| {
-            format!(
-                "the data folder {} is not inside the user's profile; make sure only this user can read it",
-                dir.display()
-            )
-        }))
-    }
+    Ok(Some(format!(
+        "the data folder {} is not inside the user's profile; make sure only this user can read it",
+        fs::canonicalize(dir)?.display()
+    )))
 }
 
 #[cfg(test)]

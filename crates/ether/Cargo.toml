@@ -40,6 +40,7 @@ ether-aca = { path = "../ether-aca" }
 ether-bucket = { path = "../ether-bucket" }
 ether-lease = { path = "../ether-lease" }
 ether-mesh = { path = "../ether-mesh" }
+ether-os = { path = "../ether-os" }
 ether-store = { version = "0.1.0", path = "../ether-store" }
 ether-trust = { version = "0.1.0", path = "../ether-trust" }
 futures-util = "0.3.34"
@@ -77,6 +78,3 @@ ether-trust = { path = "../ether-trust" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = "0.29"
-
-[target."cfg(windows)".dependencies]
-windows-service = "0.8.1"

@@ -359,7 +359,7 @@ fn load_or_create(path: &Path) -> io::Result<KeyPair> {
             let der = pair
                 .as_der()
                 .map_err(|_| io::Error::other("RSA key encoding failed"))?;
-            crate::node::write_private(path, der.as_ref())?;
+            ether_os::files::write_private(path, der.as_ref())?;
             Ok(pair)
         }
         Err(e) => Err(e),

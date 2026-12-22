@@ -17,6 +17,7 @@ When you open a pull request, you agree to these terms.
 
 - Do not commit private information: no email addresses, tenant or subscription IDs, keys, tokens, internal host names or names of real people.
 - Do not commit screenshots of real systems unless you checked that they show no private data.
+- Put code for one OS (`cfg(windows)`, `cfg(unix)`, `target_os`, `std::os::`) into `crates/ether-os`, behind a plain function. CI refuses it in the other crates, because a pull request tests those on Linux only ([docs/architecture.md](docs/architecture.md#code-for-one-os)).
 
 ## Architecture changes
 
