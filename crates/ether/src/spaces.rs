@@ -623,7 +623,7 @@ impl Spaces {
         let ask = match ask {
             Ask::Write(cmd) => Ask::WriteOnce {
                 req: crate::app::new_id("rq"),
-                cmd,
+                cmd: cmd.both_forms(),
             },
             a => a,
         };

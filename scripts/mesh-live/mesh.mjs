@@ -235,15 +235,19 @@ async function mesh(n, ether = "new") {
   await ms[0].ok("POST", "/git", { host: "github", token: "test-token" });
   project = (await ms[0].ok("POST", "/projects", { name: "App", host: "github", repo: "team/app" })).id;
   for (const m of ms) await m.joined();
-  // Dispatch sees the other machines once each node read their records: a node
-  // writes its own and reads the others in one pass, so after two passes.
+  await fresh(ms);
+  log(`${n} machines are up (${ether} version, ${opt.kind}${opt.stdio ? ", stdio" : ""}${key ? ", with a key" : ""})`);
+  return ms;
+}
+
+/** Dispatch sees the other machines once each node read their records: a node
+ * writes its own and reads the others in one pass, so after two passes. */
+async function fresh(ms) {
   for (let pass = 0; pass < 2; pass++) {
     const records = () => ms.map((m) => ms[0].sh(`cat /store/nodes~${m.id}.json.obj | tr -d '\\0'`));
     const before = records();
     await until("new node records", () => records().every((r, i) => r !== before[i]));
   }
-  log(`${n} machines are up (${ether} version, ${opt.kind}${opt.stdio ? ", stdio" : ""}${key ? ", with a key" : ""})`);
-  return ms;
 }
 
 // ---- Threads and runs ----
@@ -399,7 +403,16 @@ async function update() {
   const count = ms.length;
   for (let i = 1; i <= count; i++) {
     const n = `stage${i}`;
-    const m = old.shift();
+    // Both mixed pairs: first a new node under an old leader, last an old
+    // node under a new leader (an old one restarts to give the lead away).
+    if (i === count && leader(ms) === old[0]) {
+      await old[0].stop();
+      await old[0].run();
+      await old[0].joined();
+      await fresh(ms);
+    }
+    const m = old.find((x) => (i === 1 ? x !== leader(ms) : i < count ? x === leader(ms) : true)) ?? old[0];
+    old.splice(old.indexOf(m), 1);
     await ms[0].ok("PATCH", `/projects/${project}`, { prefer_node: m.id });
     const p = await thread(ms[i % count], `Task ${n}\n$ cd app; echo ${n} > ${n}.txt\ngate ${n}\n$ cat app/${n}.txt`);
     await atGate(n, ms[0], p);
@@ -417,6 +430,9 @@ async function update() {
     const v = await done(ms[0], p);
     log(`the steps:\n${steps(v)}\n${lastText(v)}`);
     check(v.run.id === v1.run.id && lastText(v).includes(`\n${n}`) && errors(v) === 0, `run "${n}" is done on ${holder(ms, v)?.name}, epoch ${v.run.lease_epoch}`);
+    // The run in either form: the last release has one repository per run.
+    const repo = v.run.repos?.[0] ?? v.run;
+    check(repo.branch && repo.pr?.number, `it has its branch and its PR ${repo.pr?.number}`);
     if (key && old.length) {
       const waits = ms.filter((x) => x.logs().includes("the encryption of the store waits")).map((x) => x.name);
       log(`the log says that the encryption waits: ${waits.join(" ") || "none"}`);

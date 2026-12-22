@@ -1203,8 +1203,11 @@ pub fn merge_set(list: &mut Vec<Value>, key: &str, set: &[Value]) {
 
 /// Brings a stored object of an older version to the form of this one: its
 /// one repository and its one PR become lists of one. The old fields are
-/// used only while the new ones are not there.
+/// used while the new ones are not there; with both there, what a node of an
+/// older version changed in the old ones goes into the new ones (see
+/// [`both`]).
 pub fn upgrade(kind: &str, v: &mut Value) {
+    absorb(kind, v);
     let Some(o) = v.as_object_mut() else { return };
     let have = |o: &serde_json::Map<String, Value>, k: &str| o.get(k).is_some_and(Value::is_array);
     let take = |o: &mut serde_json::Map<String, Value>, k: &str| {
@@ -1265,6 +1268,93 @@ pub fn upgrade(kind: &str, v: &mut Value) {
             false => json!([]),
         };
         o.insert("prs".into(), list);
+    }
+}
+
+/// The fields of a run in v0.1.7 that are now in the entry of its repository.
+const RUN_REPO: [&str; 6] = [
+    "base",
+    "branch",
+    "changes",
+    "fixed_sha",
+    "seen_comment",
+    "pr",
+];
+
+/// The fields of v0.1.7 that the list `list` of an object replaced.
+pub fn old_fields(kind: &str, list: &str) -> Vec<&'static str> {
+    match (kind, list) {
+        ("project", "repos") => vec!["host", "repo", "default_branch"],
+        ("thread", "repos") => vec!["repo"],
+        ("run", "repos") => [&["repo"], &RUN_REPO[..]].concat(),
+        ("thread" | "workitem", "prs") => vec!["pr"],
+        _ => Vec::new(),
+    }
+}
+
+/// The lists that replaced fields of v0.1.7.
+pub const LISTS: [&str; 2] = ["repos", "prs"];
+
+/// Adds the fields of v0.1.7 to an object or a patch of the new form: its
+/// first repository and its first PR. While the nodes are updated one by one,
+/// the versions share one store, and each applies the commands with its own
+/// code: a node of v0.1.7 finds here what it reads, and changes only these.
+/// Remove it (with [`absorb`]) when no v0.1.7 can be there.
+pub fn both(kind: &str, v: &mut Value) {
+    for list in LISTS {
+        let first = match &v[list] {
+            Value::Array(a) => a.first().cloned(),
+            Value::Object(o) => o.get("set").and_then(|s| s.get(0)).cloned(),
+            _ => continue,
+        };
+        for f in old_fields(kind, list) {
+            let of = match f {
+                "repo" => "name",
+                f => f,
+            };
+            match (&first, list) {
+                (Some(pr), "prs") => v[f] = pr.clone(),
+                (Some(r), _) if r.get(of).is_some() => v[f] = r[of].clone(),
+                (None, _) if matches!(f, "repo" | "pr") && kind != "project" => v[f] = Value::Null,
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Takes the fields of v0.1.7 out of an object that has the new form too. A
+/// writer of this version keeps the two equal, so one that differs is the
+/// change of an older node: it goes into the first entry.
+fn absorb(kind: &str, v: &mut Value) {
+    for list in LISTS {
+        if !v[list].is_array() {
+            continue;
+        }
+        let mut same = json!({ list: v[list] });
+        both(kind, &mut same);
+        for f in old_fields(kind, list) {
+            let Some(mut old) = v.as_object_mut().and_then(|o| o.remove(f)) else {
+                continue;
+            };
+            if old.is_null() || old == same[f] {
+                continue;
+            }
+            if f == "pr" {
+                pr_repo(&mut old);
+            }
+            let all = v[list].as_array_mut().expect("a list");
+            match (list, f, all.first_mut()) {
+                ("prs", ..) => merge_set(all, "repo", &[old]),
+                (_, "pr", Some(r)) if r["pr"]["number"] == old["number"] => {
+                    if let (Some(to), Value::Object(from)) = (r["pr"].as_object_mut(), old) {
+                        to.extend(from);
+                    }
+                }
+                (_, "repo", Some(r)) => r["name"] = old,
+                (_, f, Some(r)) => r[f] = old,
+                _ => {}
+            }
+        }
     }
 }
 
@@ -1704,6 +1794,84 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(w.prs[0].repo, "o/r");
+    }
+
+    /// An update, one node at a time: v0.1.7 reads what this version wrote,
+    /// each changes its own form, and the other sees it.
+    #[test]
+    fn a_node_of_v0_1_7_and_this_one_work_on_the_same_objects() {
+        use crate::model::merge_obj;
+        // What a leader of v0.1.7 does with a patch: it knows no `set`.
+        let old_merge = crate::model::merge;
+        let patch = |mut p: Value| {
+            both("run", &mut p);
+            p
+        };
+        let entry = json!({"host": "github", "name": "o/r", "folder": "r", "base": null,
+            "branch": null, "pr": null, "changes": null, "kept": false, "fixed_sha": null,
+            "seen_comment": 0});
+        let new = patch(json!({"id": "r1", "repos": [entry]}));
+        assert_eq!(new["repo"], "o/r");
+
+        // This version leads: the fields of an older node go into the entry,
+        // and those of a newer patch win over the old form that is there.
+        let mut run = new.clone();
+        merge_obj(
+            "run",
+            &mut run,
+            &json!({"branch": "ether/x", "changes": {"additions": 1}}),
+        );
+        assert_eq!(run["repos"][0]["branch"], "ether/x");
+        let set = one_repo(GitHost::Github, "o/r", json!({"changes": {"additions": 2}}));
+        merge_obj("run", &mut run, &patch(set.clone()));
+        assert_eq!(
+            (&run["changes"]["additions"], &run["branch"]),
+            (&json!(2), &json!("ether/x"))
+        );
+        upgrade("run", &mut run);
+        assert_eq!(run["repos"][0]["changes"]["additions"], 2);
+        assert_eq!(run["repos"][0]["branch"], "ether/x");
+        assert!(run.get("repo").is_none() && run.get("changes").is_none());
+
+        // v0.1.7 leads: nothing of the patch is lost.
+        let mut run = new;
+        old_merge(&mut run, &json!({"branch": "ether/x"}));
+        old_merge(&mut run, &patch(set));
+        upgrade("run", &mut run);
+        assert_eq!(run["repos"][0]["name"], "o/r");
+        assert_eq!(run["repos"][0]["branch"], "ether/x");
+        assert_eq!(run["repos"][0]["changes"]["additions"], 2);
+
+        // The PR of a thread: v0.1.7 updates it, and does not know its host.
+        let mut thread = json!({"id": "t1", "repos": [], "prs": [
+            {"host": "github", "repo": "o/r", "number": 7, "state": "open", "outside_comments": 3}]});
+        both("thread", &mut thread);
+        assert_eq!(
+            (&thread["repo"], &thread["pr"]["number"]),
+            (&Value::Null, &json!(7))
+        );
+        old_merge(
+            &mut thread,
+            &json!({"pr": {"number": 7, "state": "merged",
+            "url": "https://github.com/o/r/pull/7"}}),
+        );
+        upgrade("thread", &mut thread);
+        assert_eq!(thread["prs"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            (
+                &thread["prs"][0]["state"],
+                &thread["prs"][0]["outside_comments"]
+            ),
+            (&json!("merged"), &json!(3))
+        );
+
+        // A project must have its one repository for v0.1.7 to read it.
+        let mut p = json!({"repos": [{"host": "github", "name": "o/r", "default_branch": "main"}]});
+        both("project", &mut p);
+        assert_eq!(
+            (&p["host"], &p["repo"], &p["default_branch"]),
+            (&json!("github"), &json!("o/r"), &json!("main"))
+        );
     }
 
     /// Writers of one repository, and of other fields of it, lose nothing.
