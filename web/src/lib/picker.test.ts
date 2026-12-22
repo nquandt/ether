@@ -5,6 +5,7 @@ import {
   groupOptions,
   modelOptions,
   moveActive,
+  ownGit,
   ownModels,
   placeMenu,
   shownOrder,
@@ -90,6 +91,18 @@ describe('placeMenu', () => {
   it('opens above a trigger near the bottom, and stays inside the edge', () => {
     const p = placeMenu({ top: 700, bottom: 730, left: 900, width: 80 }, vp, { width: 240, height: 300 });
     expect(p).toEqual({ bottom: 106, left: 752, maxHeight: 686 });
+  });
+});
+
+describe('ownGit', () => {
+  const app = { id: 'app', auth: 'app', person: null };
+  const entra = { id: 'entra', auth: 'entra', person: null };
+  const mine = { id: 'mine', auth: 'pat', person: 'ben' };
+  const other = { id: 'other', auth: 'pat', person: 'ana' };
+  it('leaves a shared connection to the owners, but not a Microsoft Entra one', () => {
+    const all = [app, entra, mine, other];
+    expect(ownGit(all, { id: 'ben', owner: false })).toEqual([entra, mine]);
+    expect(ownGit(all, { id: 'ana', owner: true })).toEqual([app, entra, other]);
   });
 });
 

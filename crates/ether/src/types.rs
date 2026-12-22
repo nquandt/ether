@@ -1653,6 +1653,11 @@ mod tests {
             (x.fixed_sha.as_deref(), x.seen_comment, r.fix_runs),
             (Some("abc"), 9, 2)
         );
+        assert!(!x.kept);
+        let mut old = run(json!("o/r"));
+        old["kept"] = json!({"reason": "Not yet"});
+        let r: Run = serde_json::from_value(old).unwrap();
+        assert!(r.repos[0].kept && r.kept.is_some());
         let r: Run = serde_json::from_value(run(Value::Null)).unwrap();
         assert!(r.repos.is_empty());
 

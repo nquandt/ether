@@ -19,13 +19,13 @@ concurrency:
 jobs:
   # What a pull request needs (.github/scripts/changes.sh). The Rust jobs do
   # not run for a change of only the web app, docs, deploy files or the
-  # version. Windows and macOS run only for a change near OS-specific code or
-  # of the dependencies.
+  # version. A pull request runs on Linux only, but for the job `os`.
   changes:
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.c.outputs.rust }}
       os: ${{ steps.c.outputs.os }}
+      os_crates: ${{ steps.c.outputs.os_crates }}
       web: ${{ steps.c.outputs.web }}
     steps:
       - uses: actions/checkout@v5
@@ -49,8 +49,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
           # Written by cache.yml on main only: the limit is 10 GB in all.
@@ -66,9 +64,52 @@ jobs:
         run: |
           echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - run: cargo test --locked
+
+  # Beside the tests, not before them.
+  lint:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    strategy:
+      matrix:
+        os: ${{ fromJSON(needs.changes.outputs.os) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+          save-if: false
+      - run: bash .github/scripts/os-boundary.sh
+        shell: bash
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+
+  # The crates with the code for one OS, on the systems that the jobs above
+  # leave out on a pull request. They do not compile the node.
+  os:
+    needs: changes
+    if: needs.changes.outputs.os_crates == 'true'
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CRATES: -p ether-os -p ether-supervisor -p ether-release
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      # No cache: cache.yml keeps one for Linux only.
+      - run: cargo clippy $CRATES --all-targets --locked -- -D warnings
+      - run: cargo test $CRATES --locked
 
   web:
     needs: changes

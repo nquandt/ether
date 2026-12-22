@@ -138,6 +138,15 @@ export function ownModels<B extends { kind: string; person?: string | null }>(ba
 }
 
 /**
+ * The Git connections that the person can act with: their own ones, a shared
+ * Microsoft Entra one (it acts as the person), and for an owner every shared
+ * one. The node refuses the others.
+ */
+export function ownGit<C extends { auth: string; person?: string | null }>(conns: C[], me: { id: string; owner: boolean }): C[] {
+  return conns.filter((c) => (c.person ? c.person === me.id : me.owner || c.auth === 'entra'));
+}
+
+/**
  * The models of the backends as picker options, `backend|model`, grouped by
  * backend when there is more than one; the default model of each is marked.
  */

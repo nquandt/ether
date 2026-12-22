@@ -185,7 +185,7 @@ type GhS = Arc<Mutex<Gh>>;
 fn gh_pull(repo: &str, p: &(u64, String, String)) -> Value {
     json!({"number": p.0, "html_url": format!("https://github.example/{repo}/pull/{}", p.0),
         "title": "Notes", "state": "open", "merged_at": null, "body": p.2,
-        "head": {"sha": "abc", "ref": p.1}})
+        "head": {"sha": "abc", "ref": p.1}, "base": {"repo": {"private": true}}})
 }
 
 fn fake_github(state: GhS) -> Router {

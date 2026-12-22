@@ -327,7 +327,7 @@ flowchart LR
 | Where it runs | A thread in the person's space, no project ([runner.rs](../crates/ether/src/runner.rs) `actor`) | A thread of a project that acts as an agent |
 | Who it acts as | The person (`ActsAs::Owner`) | The agent (`ActsAs::Agent`) |
 | Model | A model of the person's own first (a login or their own API key). A shared backend only when the deployment is one person's (`just_me`); in a team it is refused, at the create and at each start of the run (`serves_person` in [types.rs](../crates/ether/src/types.rs)), so a personal chat never uses the agents' spend. The try-out model is free and stays open | The agent's backend; a personal model is refused |
-| Git | The person's own connection, else the shared connection (`git_conn` in [runner.rs](../crates/ether/src/runner.rs)); a personal thread may name a repository | A shared connection with no person; a GitHub App token for each repository of the run, narrowed to that one ([github_app.rs](../crates/ether/src/github_app.rs)), or on an Azure DevOps Entra connection the agent's Agent ID agent user ([identity.rs](../crates/ether/src/identity.rs)); a personal run there acts as the person with their own Microsoft account |
+| Git | The person's own connection. Only an owner of the deployment falls back to the shared connection; a shared Azure DevOps Entra connection is for everyone, because it acts as the person (`git_conn` in [runner.rs](../crates/ether/src/runner.rs)); a personal thread may name a repository | A shared connection with no person; a GitHub App token for each repository of the run, narrowed to that one ([github_app.rs](../crates/ether/src/github_app.rs)), or on an Azure DevOps Entra connection the agent's Agent ID agent user ([identity.rs](../crates/ether/src/identity.rs)); a personal run there acts as the person with their own Microsoft account |
 | What it can read | Recall over the person's space and the team-space projects the person is a member of, archived ones too ([recall.rs](../crates/ether/src/recall.rs)) | Only its workspace and the thread's messages; no recall tools |
 | Limits | None of its own | Monthly budget (warn at 80%, stop at 100%), kill switch checked at each step |
 
@@ -584,6 +584,7 @@ sequenceDiagram
 | Storage location and moves | [crates/ether/src/storage.rs](../crates/ether/src/storage.rs) |
 | Self-update | [crates/ether/src/update/](../crates/ether/src/update/) |
 | Supervisor: app start, channel, listeners, verify, switch, rollback | [crates/ether-supervisor/](../crates/ether-supervisor/src/lib.rs), [crates/ether/src/supervised.rs](../crates/ether/src/supervised.rs) |
+| What differs between Windows, macOS and Linux: private files, the user's folders, local sockets, process start and signals, the Windows service | [crates/ether-os/](../crates/ether-os/src/lib.rs) |
 | Release manifest, keys, archives | [crates/ether-release/](../crates/ether-release/src/lib.rs) |
 | The key for saved secret files: sources, record, mesh questions | [crates/ether/src/checkpoint_key.rs](../crates/ether/src/checkpoint_key.rs) |
 | Container mode, node key from Key Vault | [crates/ether/src/container.rs](../crates/ether/src/container.rs) |
@@ -594,6 +595,10 @@ sequenceDiagram
 | Web app shell: sidebar (New chat first), Quick chat and its floating (+) button | [web/src/shell/Shell.tsx](../web/src/shell/Shell.tsx), [web/src/shell/Quick.tsx](../web/src/shell/Quick.tsx), [web/src/lib/quick.ts](../web/src/lib/quick.ts) `fabPlace` |
 | Keyboard shortcuts, command palette, shortcuts sheet: one list for the keys, the palette rows and the tooltips | [web/src/lib/shortcuts.ts](../web/src/lib/shortcuts.ts), [web/src/shell/commands.ts](../web/src/shell/commands.ts), [web/src/lib/palette.ts](../web/src/lib/palette.ts), [web/src/shell/Palette.tsx](../web/src/shell/Palette.tsx) |
 | Demo data (`--allow-seed` only) | [crates/ether/src/seed.rs](../crates/ether/src/seed.rs), [scripts/seed-demo.mjs](../scripts/seed-demo.mjs) |
+
+### Code for one OS
+
+Code for one OS (`cfg(windows)`, `cfg(unix)`, `target_os`, `std::os::`) is only in `ether-os`, `ether-supervisor` and `ether-release`; the other crates call plain functions of `ether-os`. `ether-os` does not depend on the node. The CI job `lint` checks it, tests included ([os-boundary.sh](../.github/scripts/os-boundary.sh)). So a pull request runs on Linux, and also tests those three crates on Windows and macOS (job `os`) when it changes one of them ([changes.sh](../.github/scripts/changes.sh)). A release tag and a run by hand test every crate on every OS. The installer's plans for each OS ([crates/ether/src/install/](../crates/ether/src/install/mod.rs)) are data, not code for one OS: their tests check every OS's plan on Linux.
 
 ## Keep this page current
 

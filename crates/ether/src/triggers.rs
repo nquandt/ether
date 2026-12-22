@@ -227,6 +227,17 @@ pub async fn tick(app: &App, now: u64) -> Res<Tick> {
     tick_with(app, now, &GitHosts).await
 }
 
+/// Whether the project's agent may work for it: an owner added the project on
+/// the agent. A project that acts as a person has no agent to ask.
+pub(crate) fn assigned(p: &Project, agents: &[Agent]) -> bool {
+    match &p.acts_as {
+        ActsAs::Owner { .. } => true,
+        ActsAs::Agent { agent } => agents
+            .iter()
+            .any(|a| &a.id == agent && a.projects.contains(&p.id)),
+    }
+}
+
 /// [`tick`] with another event source.
 pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
     let mut out = Tick::default();
@@ -319,7 +330,13 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
             .await?;
     }
 
+    let agents = app.spaces.list::<Agent>(&team, None).await?;
     for p in &projects {
+        // The same rule as at the start of a run: an agent reads only for
+        // the projects that an owner gave it.
+        if !assigned(p, &agents) {
+            continue;
+        }
         let mine: Vec<&Trigger> = triggers.iter().filter(|t| t.project == p.id).collect();
         let Some(first) = mine.iter().map(|t| t.created).min() else {
             continue;

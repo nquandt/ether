@@ -499,13 +499,7 @@ fn newest_jsonl(dir: &Path) -> Option<PathBuf> {
 }
 
 fn pi_bin() -> String {
-    std::env::var("ETHER_PI").unwrap_or_else(|_| {
-        if cfg!(windows) {
-            "pi.cmd".into()
-        } else {
-            "pi".into()
-        }
-    })
+    std::env::var("ETHER_PI").unwrap_or_else(|_| ether_os::Os::current().pi_command().into())
 }
 
 /// The `msb` command: env `ETHER_MSB`, then `bin/msb` in the configured
@@ -515,7 +509,7 @@ pub fn msb_bin(msb_home: Option<&Path>) -> String {
     if let Ok(m) = std::env::var("ETHER_MSB") {
         return m;
     }
-    let exe = if cfg!(windows) { "msb.exe" } else { "msb" };
+    let exe = ether_os::Os::current().msb_exe();
     if let Some(h) = msb_home {
         return h.join("bin").join(exe).to_string_lossy().into_owned();
     }
@@ -527,10 +521,9 @@ pub fn msb_bin(msb_home: Option<&Path>) -> String {
     {
         return p.to_string_lossy().into_owned();
     }
-    let home = std::env::var_os("MSB_HOME").map(PathBuf::from).or_else(|| {
-        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-            .map(|h| PathBuf::from(h).join(".microsandbox"))
-    });
+    let home = std::env::var_os("MSB_HOME")
+        .map(PathBuf::from)
+        .or_else(|| ether_os::folders::home().map(|h| h.join(".microsandbox")));
     match home {
         Some(h) if h.join("bin").join(exe).is_file() => {
             h.join("bin").join(exe).to_string_lossy().into_owned()

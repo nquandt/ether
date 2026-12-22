@@ -6,7 +6,8 @@
 //! store, so the test needs no Pi and no GitHub.
 
 use ether::model::DEPLOYMENT;
-use ether::types::{Backend, BackendKind, GitAuth, GitConn, GitHost};
+use ether::runner::git_conn;
+use ether::types::{ActsAs, Backend, BackendKind, GitAuth, GitConn, GitHost};
 use ether::{NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -250,6 +251,13 @@ async fn personal_logins_and_tokens_are_their_persons_only() {
     assert_eq!(ids(&list), ["git-shared"]);
     let list = ben.ok("GET", "/git", None).await;
     assert_eq!(ids(&list), ["git-ben", "git-shared"]);
+
+    // Nobody lists repositories with another person's connection, and a
+    // member not with the shared one.
+    let (s, _) = ana.send("GET", "/git/git-ben/repos", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = ben.send("GET", "/git/git-shared/repos", None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
     let (s, _) = ana.send("DELETE", "/git/git-ben", None).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     let (s, _) = ben.send("DELETE", "/git/git-shared", None).await;
@@ -258,6 +266,18 @@ async fn personal_logins_and_tokens_are_their_persons_only() {
     assert_eq!(s, StatusCode::NO_CONTENT);
     let list = ben.ok("GET", "/git", None).await;
     assert_eq!(ids(&list), ["git-shared"]);
+
+    // With no connection of his own, Ben does not act with the shared one;
+    // the owner does.
+    let as_person = |id: &str| ActsAs::Owner { person: id.into() };
+    let e = git_conn(&app, GitHost::Github, &as_person(&ben_id), None)
+        .await
+        .err()
+        .expect("a member has no shared connection");
+    assert!(e.to_string().contains("connect GitHub first"), "{e}");
+    if let Err(e) = git_conn(&app, GitHost::Github, &as_person(&ana_id), None).await {
+        assert!(!e.to_string().contains("connect GitHub first"), "{e}");
+    }
 
     // Ben removes his own login.
     let (s, _) = ben.send("DELETE", "/backends/be-ben", None).await;

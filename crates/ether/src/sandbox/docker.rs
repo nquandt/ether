@@ -252,7 +252,7 @@ impl DockerGroup {
             .await?;
         }
         let mut binds = vec![IpAddr::from([127, 0, 0, 1])];
-        if cfg!(target_os = "linux")
+        if ether_os::Os::current() == ether_os::Os::Linux
             && let Some(b) = crate::harness::docker_bridge().await
         {
             binds.push(b);

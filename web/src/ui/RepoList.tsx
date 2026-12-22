@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { useGit, useRepos } from '../api/hooks';
+import { ownGit } from '../lib/picker';
 import { listProblem, type FormRepo } from '../lib/repos';
+import { useCtx } from '../shell/me';
 import { ErrorLine, Field } from './bits';
 import { Close } from './icons';
 import { Picker } from './Picker';
@@ -10,8 +12,9 @@ import { Picker } from './Picker';
  * the repositories of a Git connection to choose from.
  */
 export function RepoList({ value, onChange }: { value: FormRepo[]; onChange: (v: FormRepo[]) => void }) {
+  const { me } = useCtx();
   const git = useGit();
-  const conns = git.data ?? [];
+  const conns = ownGit(git.data ?? [], me.person);
   const [conn, setConn] = useState('');
   const current = conns.find((c) => c.id === conn) ?? conns[0];
   const repos = useRepos(current?.id);
@@ -64,6 +67,7 @@ export function RepoList({ value, onChange }: { value: FormRepo[]; onChange: (v:
           />
         </Field>
       )}
+      {git.data && !current && <p className="muted">Connect your Git account to add a repository: Settings, Git.</p>}
       {current && (
         <>
           <Field label={value.length === 0 ? 'Repositories' : 'Add a repository'}>

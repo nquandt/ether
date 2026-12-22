@@ -6,6 +6,7 @@ import { keys, useAct, useAgents, useBackends, useGit, usePiLogins, useSetup } f
 import { addProject } from '../lib/project';
 import { listProblem, type FormRepo } from '../lib/repos';
 import { text } from '../lib/changed';
+import { ownGit } from '../lib/picker';
 import { defaultGitAuth, gitAuthOptions, type GitAuth, type GitHostName } from '../lib/settings';
 import { useCtx } from '../shell/me';
 import { ErrorLine, Field, Seg } from './bits';
@@ -413,7 +414,7 @@ export function ProjectForm({ onDone }: { onDone?: (p: Project) => void }) {
   const team = me.deployment.mode === 'team';
   const git = useGit();
   const agents = useAgents();
-  const conns = git.data ?? [];
+  const conns = ownGit(git.data ?? [], me.person);
   const [repos, setRepos] = useState<FormRepo[]>([]);
   const first = repos[0] ? shortName(repos[0].name) : '';
   const [name, setName] = useState('');
@@ -435,7 +436,7 @@ export function ProjectForm({ onDone }: { onDone?: (p: Project) => void }) {
     );
   });
 
-  if (conns.length === 0) return <p className="muted">Connect a Git host first.</p>;
+  if (conns.length === 0) return <p className="muted">Connect your Git account first: Settings, Git.</p>;
 
   return (
     <form

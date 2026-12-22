@@ -1595,7 +1595,8 @@ pub(crate) async fn public_read_token(
 /// The Git host connection that a run acting as `acts_as` uses, its token,
 /// and the adapter. `repo` narrows a GitHub App token to one repository.
 ///
-/// A person uses their own connection, else (an owner) the shared one. A
+/// A person uses their own connection. Only an owner of the deployment falls
+/// back to the shared one, which reads and pushes with the agents' rights. A
 /// shared Microsoft Entra connection is for everyone: the token is the
 /// acting identity's own (the agent user's, or the person's).
 pub async fn git_conn(
@@ -1621,6 +1622,14 @@ async fn pick_conn(app: &App, host_kind: GitHost, acts_as: &ActsAs) -> Res<GitCo
         ActsAs::Owner { person } => Some(person.clone()),
         ActsAs::Agent { .. } => None,
     };
+    let owner = match &person {
+        Some(id) => app
+            .spaces
+            .get::<Person>(DEPLOYMENT, id)
+            .await?
+            .is_some_and(|p| p.owner),
+        None => false,
+    };
     conns
         .iter()
         .filter(|c| c.host == host_kind)
@@ -1628,7 +1637,6 @@ async fn pick_conn(app: &App, host_kind: GitHost, acts_as: &ActsAs) -> Res<GitCo
         .or_else(|| {
             // An owner may use the shared connection as their own; anyone
             // may use a shared Entra one (it acts as them).
-            let owner = person.is_some();
             conns
                 .iter()
                 .filter(|c| c.host == host_kind && c.person.is_none())
@@ -2342,14 +2350,13 @@ impl Job {
         let (gits, no_git) = self.gits(&sandbox).await?;
         if remote.is_none()
             && let Some(g) = gits.first()
+            && let Some(merged) = self.clone_here(g, &ws).await?
         {
-            if let Some(merged) = self.clone_here(g, &ws).await? {
-                // Besides the answer of the person, if there is one.
-                self.note = Some(match self.note.take() {
-                    Some(n) => format!("{n}\n\n{merged}"),
-                    None => merged,
-                });
-            }
+            // Besides the answer of the person, if there is one.
+            self.note = Some(match self.note.take() {
+                Some(n) => format!("{n}\n\n{merged}"),
+                None => merged,
+            });
         }
         let branch = gits.first().and_then(|g| g.repo.branch.clone());
         for g in &gits {
@@ -4713,9 +4720,17 @@ mod tests {
             old("o/b", "merged"),
             old("o/gone", "open"),
         ];
-        let p = a_project(&["o/a", "o/b", "o/c"]);
-        let (now, finished) = repos_of(Some(&p), &thread, Some(&prev));
+        // Kept changes go on also when the PR before them is finished: on a
+        // new branch, with no PR.
+        let mut kept = old("o/k", "merged");
+        kept.kept = true;
+        prev.repos.push(kept);
+        let p = a_project(&["o/a", "o/b", "o/c", "o/k"]);
+        let (mut now, finished) = repos_of(Some(&p), &thread, Some(&prev));
         assert_eq!(finished, ["github:o/b"]);
+        let k = now.pop().unwrap();
+        assert!(k.kept && k.branch.is_none() && k.pr.is_none());
+        assert!(now.iter().all(|r| !r.kept));
         let of: Vec<_> = now
             .iter()
             .map(|r| {

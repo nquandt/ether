@@ -3,7 +3,7 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { api, call } from '../api/client';
 import { useAct, useBackends, useGit, useProjects, useRepos } from '../api/hooks';
 import { letter } from '../lib/format';
-import { modelOptions, ownModels } from '../lib/picker';
+import { modelOptions, ownGit, ownModels } from '../lib/picker';
 import { allRepos, listProblem, reposText } from '../lib/repos';
 import { useReach } from '../lib/reach';
 import { spaceName, useCtx } from '../shell/me';
@@ -94,7 +94,8 @@ export function StartComposer({
   const [picked, setPicked] = useState<string[]>([]);
   const [backend, setBackend] = useState('');
   const [model, setModel] = useState('');
-  const conn = git.data?.find((c) => c.person === me.person.id) ?? git.data?.[0];
+  const conns = ownGit(git.data ?? [], me.person);
+  const conn = conns.find((c) => c.person === me.person.id) ?? conns[0];
   const repos = useRepos(scope === PERSONAL ? conn?.id : undefined);
   const project = projects.data?.find((p) => p.id === scope);
   const mine = ownModels(backends.data ?? [], me.person.id, me.deployment.mode === 'team');

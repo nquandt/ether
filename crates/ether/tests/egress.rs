@@ -446,7 +446,7 @@ async fn a_sandbox_reaches_github_with_no_token_and_the_node_adds_it() {
             ca_file.to_string_lossy().replace('\\', "/")
         ),
     ];
-    if cfg!(windows) {
+    if ether_os::Os::current() == ether_os::Os::Windows {
         extra.push("http.sslBackend=openssl".into());
     }
 
@@ -1210,7 +1210,7 @@ async fn git_clones_another_public_repository_and_cannot_push_to_it() {
             ca_file.to_string_lossy().replace('\\', "/")
         ),
     ];
-    if cfg!(windows) {
+    if ether_os::Os::current() == ether_os::Os::Windows {
         extra.push("http.sslBackend=openssl".into());
     }
 

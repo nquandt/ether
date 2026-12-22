@@ -486,7 +486,7 @@ pub fn program_dir() -> Option<PathBuf> {
 
 /// The program file name on this OS.
 pub fn exe_name() -> &'static str {
-    if cfg!(windows) { "ether.exe" } else { "ether" }
+    ether_os::Os::current().exe_name()
 }
 
 /// Runs before the node starts, under a service manager: counts an attempt
@@ -592,14 +592,12 @@ pub fn exit_for_restart(cfg: &crate::NodeConfig, sup: Supervisor, stop_began: Op
         write_restart_note(cfg, stop_began);
     }
     let program = cfg.update_program.clone().or_else(program_dir);
-    #[cfg(unix)]
     if matches!(sup, Supervisor::Systemd | Supervisor::Launchd)
         && let Some(program) = &program
+        && let Some(err) = ether_os::process::replace(
+            std::process::Command::new(program.join(exe_name())).args(std::env::args_os().skip(1)),
+        )
     {
-        use std::os::unix::process::CommandExt;
-        let err = std::process::Command::new(program.join(exe_name()))
-            .args(std::env::args_os().skip(1))
-            .exec();
         eprintln!(
             "update: could not run the new program in place ({err}); exiting for the service manager"
         );
@@ -609,26 +607,7 @@ pub fn exit_for_restart(cfg: &crate::NodeConfig, sup: Supervisor, stop_began: Op
     {
         let mut c = std::process::Command::new(program.join(exe_name()));
         c.args(std::env::args_os().skip(1));
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const DETACHED_PROCESS: u32 = 0x0000_0008;
-            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-            c.creation_flags(
-                DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
-            );
-            if let Err(e) = c.spawn() {
-                // The job of the task may not allow a breakaway.
-                c.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-                if let Err(e2) = c.spawn() {
-                    eprintln!("update: could not start the new program: {e}; {e2}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        #[cfg(not(windows))]
-        if let Err(e) = c.spawn() {
+        if let Err(e) = ether_os::process::spawn_detached(&mut c) {
             eprintln!("update: could not start the new program: {e}");
             std::process::exit(1);
         }

@@ -732,6 +732,16 @@ async fn entra_groups_make_owners_and_members_and_claims_are_off() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
     let e = anon.oidc("?code=ABCD-EFGH").await.unwrap_err();
     assert!(e.contains("claim codes"), "{e}");
+    // A new device signs in at Microsoft itself: no other device approves it.
+    let (s, v) = anon.api("POST", "/pair", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("sign in with Microsoft"),
+        "{v}"
+    );
 
     // The admin group: an owner at the first sign-in, with no claim. The
     // token endpoint got the managed identity token as the client
