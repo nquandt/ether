@@ -57,6 +57,7 @@ One node at a time is in charge of each space. Any node can take your request an
 4. If the agent needs you, the question goes to your **Inbox**.
 5. When the agent is done, Ether pushes a branch and opens a pull request. Ether never merges: people review and merge on GitHub or Azure DevOps.
 6. If a check fails or a reviewer comments, the agent fixes the same pull request.
+7. The sandbox stays for your next message: 15 minutes ready to go on at once, then up to 48 hours asleep. In that time the tools that the agent installed and its build output are still there. After that, or when the sandbox is of no use any more, Ether starts a new one with your conversation, the changes and the other saved files; the agent knows that it must install its tools again.
 
 ## Updates
 

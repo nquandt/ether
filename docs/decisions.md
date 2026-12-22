@@ -548,7 +548,7 @@ Measured on one group, in one region:
 - A public gateway would save the wait, but its ingress could not be limited to our sandboxes: their outbound addresses are shared with other tenants.
 - A relay (iroh) in the VNet waits for the same path; a sandbox takes no inbound connection, so a direct path is not possible. A public relay would need Git, model and package traffic to move to it too.
 
-What shortens the wait instead: keep the sandbox running for a short time between messages (in progress). Later: start the sandbox when a person begins to type a first message; ready-made empty sandboxes, which cost money while they wait. There is one base image for every project: tools come from mise or other install commands, run by the bootstrap or by the agent, so no saved image per project for now.
+What shortens the wait instead: keep the sandbox running for a short time between messages. Decided by the owner and built (2026-12-21): 15 minutes warm after each turn, then 48 hours suspended, then deleted; each window is a setting, and 0 turns it off. A suspended sandbox takes no run slot and has a cap of its own, and the checkpoint stays the state ([design/remote-runner.md, section 15](design/remote-runner.md#15-keep-the-sandbox-between-turns)). This replaces "the cloud parks after each turn" and "a sandbox serves one run attempt" in [Runner in the sandbox](#runner-in-the-sandbox-2026-12-20). Later: start the sandbox when a person begins to type a first message; ready-made empty sandboxes, which cost money while they wait. There is one base image for every project: tools come from mise or other install commands, run by the bootstrap or by the agent, so no saved image per project for now.
 
 ## Egress layer (2026-12-21)
 

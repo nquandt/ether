@@ -923,12 +923,12 @@ All of these must hold; else the run gets a new sandbox:
 
 - the run is new (not a retry or a move) and continues the thread's session;
 - the record is idle, in its windows, in the same space and thread, and this node holds it (or its holder is gone);
-- the fingerprint is equal: deployment, space, thread, project and its settings (repository, host, base branch, acting identity, Git policy, needs), repository, agent and its Agent ID, acting identity and person, sandbox kind, image, node version, listener, and egress policy;
+- the fingerprint is equal: deployment, space, thread, project and its settings (repository, host, base branch, acting identity, Git policy, needs), repository, agent and its Agent ID, acting identity and person, sandbox kind, image, node version, the gateway's stable name, and egress policy;
 - the project is not archived, and the person or the agent still has access.
 
 The claim then binds the sandbox to the new run ([identity.rs](../../crates/ether/src/identity.rs)), and only within the same space and acting identity.
 
-**The working tree.** The node sends `next` with the new stage. The runner stops the old harness, and brings the repository to what a new clone would have: it fetches the base, asks the remote for the run branch, and checks out the pushed branch, or the base if the branch is gone (merged and deleted). A push or a merge by a person is thus taken in. The tree must be clean before and after (Git-ignored files stay), with no merge or rebase under way. Then it starts the harness with the session of the checkpoint and answers `ready` with the head. An error in `ready`, a runner that does not connect in 45 s, or no `ready` in 120 s ends in a new sandbox.
+**The working tree.** The node sends `next` with the new stage. The runner stops the old harness, and brings the repository to what a new clone would have: it fetches the base, asks the remote for the run branch, and checks out the pushed branch, or the base if the branch is gone (merged and deleted). A push or a merge by a person is thus taken in. The tree must be clean before and after (Git-ignored files stay), with no merge or rebase under way. Then it answers `ready` with the head, runs the project's setup and starts the harness with the session of the checkpoint. The setup costs little in a kept sandbox: it asks mise what is missing, and installs nothing when the tools are there. The agent's instructions still have the install hint. An error in `ready`, a runner that does not connect in 45 s, or no `ready` in 120 s ends in a new sandbox.
 
 `next` and `ready` are additive: the runner names `ready` in the `ops` of its hello, and a sandbox whose runner does not know it is not kept.
 
@@ -958,7 +958,7 @@ Background processes that the agent left keep running. While the sandbox is idle
 ### The end of a kept sandbox
 
 - **On time:** the holder deletes it at the end of its window.
-- **Early:** every 30 s the holder checks its idle ones. It deletes a sandbox whose thread is gone (a closed quick chat), whose project is archived, whose agent is stopped or gone or no longer in the project, or whose person is gone or no longer a member.
+- **Early:** every 30 s the holder checks its idle ones. It deletes a sandbox whose thread is gone (a closed quick chat), whose project is archived, whose agent is stopped or gone or no longer in the project, or whose person is gone or no longer a member. (Ether has no archive state for a thread.)
 - **The holder stops or moves:** on a shared group a stop frees the record (`node` is empty), and another gateway takes it over within 30 s. The same goes for a holder with no live node record. On a machine's own group a stop deletes them, and a start deletes what a crash left.
 - **The sweep** reads the record of each sandbox whose creating run has ended. It keeps an idle one in its window, and one that its present run uses. It deletes the rest.
 - **Azure's own auto-delete** is the safety net if no gateway runs: `keep` + 1 h after the suspend. It counts from the suspend, so it never ends a long run.

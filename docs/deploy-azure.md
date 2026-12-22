@@ -81,7 +81,7 @@ For the sandbox group (the driver and runs on the group are built; see [Runs on 
 - [x] The group pulls the public sandbox image by digest: the node makes the group's disk image from it at start (not in CI). [verified]
 - [x] Deny-mode egress: HTTP rules match the host only and go through the proxy on ports 80 and 443 only; a TCP transport rule to `<address>/32` and one port reaches the node's listener, and everything else is dropped. [verified]
 - [x] A Transform egress rule on a WebSocket upgrade to a private VNet address: not needed. The listener's port is not 80 or 443, so the route is a TCP rule that the proxy cannot add a header to; the runner token goes in the sandbox's environment instead (a Transform on that upgrade was never tried).
-- [x] The idle timer: an exec resets it, outbound traffic does not, so the node calls `keepalive` (an exec) every third of the auto-suspend interval while a run uses its sandbox, and sets the interval on each create (`aca.auto_suspend_secs`, 300 s by default). [verified for the timer; the keepalive in a run is tested on the fake group] The auto-suspend range and the maximum sandbox lifetime are still open.
+- [x] The idle timer: an exec resets it, outbound traffic does not, so the node calls `keepalive` (an exec) every third of the auto-suspend interval while a run uses its sandbox and in the warm window after it, and sets the interval on each create (`aca.auto_suspend_secs`, 300 s by default). [verified for the timer; the keepalive in a run is tested on the fake group] The auto-suspend range and the maximum sandbox lifetime are still open.
 - [ ] Identity lifecycle `none` blocks the identity endpoint inside a sandbox.
 - [ ] From a sandbox: the deployment's Blob storage and any other private address in the VNet do not answer, only the sandbox listener.
 - [ ] Cold start to the runner's `hello` under 15 s, and 20 creates in parallel (with 429 handling).
@@ -375,6 +375,22 @@ Set `internalEnvironment=true`, `deploySandboxGroup=true` and `sandboxImage`. Th
 
 Sources (read on 2026-12-21): the [sandbox quickstart with Bicep](https://sandboxes.azure.com/docs/sandboxes/quickstart/setup-bicep), [Container Apps sandboxes overview](https://learn.microsoft.com/en-us/azure/container-apps/sandboxes-overview).
 
+### Sandboxes between turns
+
+After a turn its sandbox stays for the next message of the thread ([design/remote-runner.md, section 15](design/remote-runner.md#15-keep-the-sandbox-between-turns)). Tested on the fake group, not live yet.
+
+| Setting on the gateway app | Default | What it costs |
+| --- | --- | --- |
+| `ETHER_SANDBOX_WARM_MS` (`sandbox_warm_ms`) | `900000` (15 min) | A warm sandbox runs: it costs compute for up to 15 minutes after each last turn of a thread. A follow-up in this time starts at once |
+| `ETHER_SANDBOX_KEEP_MS` (`sandbox_keep_ms`) | `172800000` (48 h) | A suspended sandbox keeps its disk and memory state and bills no compute (documented by Azure, not measured). A follow-up resumes it: installed tools and build output are there, but the private path takes 11 to 14 s again |
+| `ETHER_SANDBOX_KEPT_MAX` (`sandbox_kept_max`) | 20 per gateway | The most suspended ones; at the cap the one that is idle longest is deleted |
+
+`0` turns a window off. To save compute, make the warm window shorter; `0` suspends the sandbox right after the turn.
+
+- The auto-suspend interval (`aca.auto_suspend_secs`, 300 s) does not end the warm window early: the gateway's `keepalive` goes on until the window ends, then the gateway suspends the sandbox itself. If the gateway is gone, the sandbox suspends after the interval.
+- The gateway deletes a suspended sandbox at the end of its window. Azure deletes it an hour later by itself (the auto-delete policy that each create sets, counted from the suspend), if no gateway runs.
+- A suspended sandbox takes no run slot of the gateway, but the group's own quota may count it: when a create meets it, the gateway deletes the one that is idle longest and tries again.
+
 ## The egress layer on ACA
 
 A run's sandbox reaches GitHub and Azure DevOps at their real URLs, and the node adds the credential ([architecture.md, 3b](architecture.md#3b-the-egress-layer)). On the group, the platform's egress proxy does the TLS part: there is no Ether CA in the sandbox.
@@ -408,7 +424,7 @@ The egress policy that the driver writes with the setting on ([sandbox/aca.rs](.
 
 - **Inspection.** `Full`: the platform's proxy opens the TLS of every allowed call. The service refuses `Partial` with a default Deny or with an Allow rule (400, "Use trafficInspection 'Full' for allow-listing") [seen live, 2026-12-21]. The platform puts its CA in the sandbox at start: the file `/etc/ssl/certs/adc-egress-proxy-ca.crt`, the system store, and the variables `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`; `curl`, `git` and Node trust it with no more setup [seen live]. The runner also points the CA variables of the tools at that file (`ETHER_EGRESS_CA_FILE`).
 - **The gateway's side.** A request with `x-ether-egress` on the gateway app goes to the egress gateway: the key finds the run (it is bound at the sandbox's create and ends with the run), the sandbox's `Authorization` is dropped, the run's Git rules apply, and the node adds the credential. A wrong or old key is 403.
-- **Open ACA issues** ([microsoft/azure-container-apps](https://github.com/microsoft/azure-container-apps/issues)): a long-lived sandbox can keep a stale platform CA after the platform rotates it (#1749; a run's sandbox is short-lived, and a parked run gets a new one); a named policy by `egressPolicyId` was not applied (#1865; the driver sends the policy inline); a private upstream's CA is not trusted on static rules (#1894; set a certificates `TrustBundle` at create if a feed has a private CA).
+- **Open ACA issues** ([microsoft/azure-container-apps](https://github.com/microsoft/azure-container-apps/issues)): a long-lived sandbox can keep a stale platform CA after the platform rotates it (#1749; a sandbox lives at most 6 days, and a follow-up whose sandbox does not connect gets a new one); a named policy by `egressPolicyId` was not applied (#1865; the driver sends the policy inline); a private upstream's CA is not trusted on static rules (#1894; set a certificates `TrustBundle` at create if a feed has a private CA).
 - **Labels.** The service refuses a label value over 63 characters [seen live]. The driver cuts a longer value (a node ID has 64) and ends it with a hash ([sandbox/mod.rs](../crates/ether/src/sandbox/mod.rs) `label_value`).
 - **Verified on Azure** (2026-12-21): a complete project run on GitHub. The gateway app made the sandbox, the real runner connected through the proxy, the repository was cloned, the agent called its model and answered, and the sandbox was deleted at the end. A second run changed a file, pushed and opened a PR, 21 s after the sandbox was created. A new sandbox's network needs 11 to 13 s: the proxy takes TCP and TLS at once, but holds every request until the VNet connection is ready; after that a request takes 35 ms. The first run's start took about 95 s: its first connection stayed dead, and the runner then had no limit for a dial. Why it stayed dead is not known.
 - **Verified on Azure** (2026-12-21, with a test sandbox in the group): the runner's WebSocket upgrade reaches the gateway app through the proxy; the group's identity gives the sandbox no token; a Rewrite to the gateway app's internal FQDN with `routingMode: Vnet` reaches the egress gateway with the two `x-ether-` headers, for `curl` and for `git`; a host with no rule gets a 403 from the platform.
