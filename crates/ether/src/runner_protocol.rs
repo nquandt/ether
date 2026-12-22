@@ -368,6 +368,9 @@ pub struct Stage {
     pub diff: Option<SavedDiff>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<StageFiles>,
+    /// Only a `ship` follows, and no turn: no project setup, no harness.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ship_only: bool,
 }
 
 /// The step files of a stage: the newest manifest, and what the node takes
@@ -783,6 +786,7 @@ mod tests {
                     max_count: 4,
                     max_pack: 5,
                 }),
+                ship_only: true,
             })),
             Down::Stage(Box::default()),
             Down::Next {

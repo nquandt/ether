@@ -400,6 +400,36 @@ pub enum ActsAs {
     Agent { agent: String },
 }
 
+/// What Ether does with the changes at the end of a message: push the branch
+/// and open the PR (or update the open one), or keep them in the thread until
+/// a person asks for the PR.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WhenDone {
+    #[default]
+    OpenPr,
+    Keep,
+}
+
+/// What the agent chose for the end of this message, with its tools
+/// `keep_changes` and `open_pr`; the last call counts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct EndChoice {
+    pub what: WhenDone,
+    /// Why the changes stay, in the agent's words.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Changes of a thread that are not on its branch yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct KeptChanges {
+    /// The agent's reason; none: the project keeps changes until a person
+    /// asks.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct Project {
     pub id: String,
@@ -438,6 +468,9 @@ pub struct Project {
     /// GitHub logins, or Azure DevOps sign-in names (see [`crate::authors`]).
     #[serde(default)]
     pub trusted_authors: Vec<String>,
+    /// What happens with the changes at the end of a message.
+    #[serde(default)]
+    pub when_done: WhenDone,
 }
 obj!(Project, "project", sort: created);
 
@@ -658,6 +691,13 @@ pub enum RunState {
     Stopped,
 }
 
+impl RunState {
+    /// The run works, or waits for a node or an answer.
+    pub fn active(self) -> bool {
+        matches!(self, Self::Queued | Self::Running | Self::NeedsInput)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Checks {
@@ -854,6 +894,18 @@ pub struct Run {
     #[serde(default)]
     #[schema(ignore)]
     pub runner_ack: u64,
+    /// What happens with the changes at the end of this message, if not the
+    /// project's default.
+    #[serde(default)]
+    pub end_choice: Option<EndChoice>,
+    /// The thread has changes that no push had: a message kept them. A
+    /// person opens the PR with them later, or a later message ships them.
+    #[serde(default)]
+    pub kept: Option<KeptChanges>,
+    /// The run pushes the kept changes and opens the PR, with no turn of the
+    /// model.
+    #[serde(default)]
+    pub ship_only: bool,
 }
 obj!(Run, "run", opt_parent: project, sort: started);
 

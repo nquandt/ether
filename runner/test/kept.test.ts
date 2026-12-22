@@ -36,7 +36,7 @@ class Box {
   }
 
   /** The next run: the first one in a new sandbox, a later one in the kept one. */
-  async run(manifest: string[] | null, goesOn = true): Promise<void> {
+  async run(manifest: string[] | null, goesOn = true, unshipped = false): Promise<void> {
     const before = this.files;
     const files = new StepFiles({
       work: this.work, state: this.state, link: this.store.link(), files: { ...LIMITS, manifest, change: goesOn },
@@ -44,7 +44,9 @@ class Box {
     });
     if (before) await files.adopt(before);
     else await files.load();
-    this.points = await prepare(this.work, { ...this.stage, diff: before ? null : await files.change(null) }, null, before !== null);
+    const st = this.stage;
+    if (st.git) st.git.kept = unshipped;
+    this.points = await prepare(this.work, { ...st, diff: before ? null : await files.change(null) }, null, before !== null, this.points);
     this.told = await files.restore(this.points, before !== null);
     this.files = files;
   }
@@ -248,4 +250,35 @@ test("what a rebuilt sandbox has and what it loses", async () => {
   assert.equal(existsSync(join(b.work, "node_modules")), false);
   assert.match(b.told, /Make these again if you need them: node_modules/);
   assert.equal(await must(b.work, "stash", "list"), "");
+});
+
+test("changes that a message kept outlive the kept sandbox and the new one after it, with their commits", async () => {
+  const store = new Store();
+  const from = await origin();
+  const a = new Box(store, from);
+  await a.run(null);
+  put(a.work, "one.txt", "one\n");
+  await must(a.work, "add", "one.txt");
+  await must(a.work, "commit", "-q", "-m", "one");
+  put(a.work, "two.txt", "two\n");
+  const check = async (b: Box): Promise<void> => {
+    assert.equal(b.told, "");
+    assert.equal(await must(b.work, "log", "--format=%s"), "one\nfirst");
+    assert.equal(await must(b.work, "status", "--porcelain"), "?? two.txt");
+    assert.equal(read(b.work, "two.txt"), "two\n");
+  };
+  const first = await a.step();
+  // No ship: a run that does not know of it refuses the folder.
+  await assert.rejects(a.run(first), /did not ship/);
+  await a.run(first, true, true);
+  await check(a);
+  // A step in the kept sandbox has the commit too: the new one gets it.
+  const second = await a.step();
+  complete(store, second);
+  store.keepOnly(second);
+  const b = new Box(store, from);
+  await b.run(second, true, true);
+  await check(b);
+  await b.ship();
+  assert.equal(await must(from, "log", "--format=%s", "ether/x"), "Ship it\none\nfirst");
 });

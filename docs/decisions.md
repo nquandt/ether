@@ -252,6 +252,7 @@ How it works today: the node makes a random 32-byte run token for each run (`new
 | Work items | `ether_work_list`, `ether_work_read`, `ether_work_create`, `ether_work_comment` | Core; small writes logged | Core; this project |
 | Threads and runs | `ether_thread_list`, `ether_run_status`, `ether_handover` (start work in a project with a written brief) | Core; hand-over with a confirm | Read this project's threads; no hand-over |
 | Ask | `ask_person` | Core | Core |
+| End of the message | `keep_changes`, `open_pr` ([built](#the-end-of-a-message-open-the-pr-or-keep-the-changes-2026-12-21)) | Core, with a repository | Core |
 | Outputs | `ether_output` (the run's result: a summary and at most 3 next-step hints) | Core | Core |
 | Schedules and triggers | `ether_schedule_*`, `ether_trigger_*` | Long tail; writes with a confirm | Long tail; read only |
 | Deployment | `ether_deployment_read` (nodes, version, models in words; no secrets) | Long tail; read only | No |
@@ -590,6 +591,22 @@ On a public repository a stranger can write issues, PRs, comments and reviews. A
 - **Fail closed, lose nothing.** An unknown author is not trusted. A failed lookup is asked again, and neither the event nor the comment is marked as seen.
 - **A person decides about the rest.** No run starts for a stranger's issue. It waits in the project, with one Inbox line per project, so strangers cannot flood the Inbox. Starting it by hand sends its text to the agent as marked data. The mark helps the model; it is not a wall, so read the text first.
 - **Not covered.** An agent that reads issues, comments, other public repositories or web pages by itself during a run still reads text of strangers (a sandbox can read public GitHub by default). The limits of the run (its sandbox, egress rules and Git access) are the control there.
+
+## The end of a message: open the PR or keep the changes (2026-12-21)
+
+Ether pushed the branch and opened a PR at the end of each message with a diff, also when the person wrote "do not push" ([issue #174](https://github.com/nquandt/ether/issues/174)).
+
+**What others do.** [OpenAI Codex cloud](https://developers.openai.com/codex/cloud) ends a task with a diff, and the person presses "Create PR". [Claude Code on the web](https://code.claude.com/docs/en/claude-code-on-the-web) pushes a branch and shows the diff; the person makes the PR from there. The [GitHub Copilot coding agent](https://docs.github.com/en/copilot/concepts/agents/coding-agent/about-coding-agent) works on a branch, and the PR comes when the person asks for it, in the prompt or after a review. An earlier internal project pushes, and opens the PR in a step of its own.
+
+- **The PR stays the default.** Ether's loop is a work item that ends in a PR with CI and review. A project can choose the other default, "keep the changes until a person asks" (`Project.when_done`).
+- **Two tools, `keep_changes(reason)` and `open_pr`.** The agent reads what the person wants; a rule on words would miss it. One tool with a mode was the other choice, but two plain names are harder to get wrong. A run with a repository always has both, also when one is the project's default: then the tool list is the same for each message of a thread, and the last call can take back an earlier one ("keep it" and then, in the same message, "no, open the PR").
+- **A call counts for one message.** The next message follows the project's default again, and then ships the kept changes too. A choice that lasts would hide in the thread and surprise the next person. The instructions tell the agent to call the tool again while the person still wants no push.
+- **"Keep" means no push at all**, not a push without a PR. "Do not push" is what people write, and a pushed branch starts CI. The changes are safe without it: they are in the checkpoint. With an open PR, a kept message does not push to it either.
+- **"Open PR" starts a run with no turn.** It takes the thread's sandbox, or a new one from the checkpoint, and ships. So there is one way to push (the run branch, its lease, the audit, the secret-file check), and no model call. The people who can write in the thread can press it.
+- **When the branch moved on**, the kept changes go on it with a three-way merge. If they conflict, the next message's agent gets the conflict to solve; "Open PR" fails and says to send a message, because no agent is there to solve it.
+- **Automatic fixes.** While a thread keeps changes, no fix run starts: it would push what nobody released. In a project that keeps changes, a fix run does push. "Fix failed checks by itself" on the PR card is a standing request for that.
+- **The instructions depend on the project's setting only**, so the system prompt stays the same for each message of a thread.
+- **The limit.** The agent makes the call. If it does not call `keep_changes` when the person asks for no push, Ether ships. A person who must be sure uses the project's setting.
 
 ## UI v1 (locked 2026-12-19)
 

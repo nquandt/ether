@@ -143,6 +143,8 @@ async function turn(id: string, text: string): Promise<void> {
     process.kill(process.ppid, "SIGKILL");
     return;
   }
+  // For the tests of kept changes: a file that only this message writes.
+  if (text.includes("in two files")) writeFileSync("second.txt", "from the first message\n");
   out({ id, type: "response", command: "prompt", success: true });
   aborted = false;
   messages.push({ role: "user", content: text });

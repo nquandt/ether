@@ -22,6 +22,9 @@ pub const IMAGE_REGISTRY: &str = "ghcr.io/nquandt/ether-sandbox:pi-1.5.2";
 
 /// The `ask_person` tool for Pi (`sandbox/ask.ts`).
 pub const ASK_EXTENSION: &str = include_str!("../../../sandbox/ask.ts");
+/// The tools for the end of a message (`sandbox/end.ts`), for a run with
+/// [`Spec::repo`].
+pub const END_EXTENSION: &str = include_str!("../../../sandbox/end.ts");
 /// The recall tools for the Assistant (`sandbox/recall.ts`): loaded only for
 /// a run with [`Spec::recall`].
 pub const RECALL_EXTENSION: &str = include_str!("../../../sandbox/recall.ts");
@@ -77,6 +80,8 @@ pub struct Spec {
     pub instructions: String,
     /// Load the recall tools: the Assistant in the person's own space.
     pub recall: bool,
+    /// The run has a repository: load `keep_changes` and `open_pr`.
+    pub repo: bool,
     /// A saved session to resume.
     pub session: Option<String>,
     /// The microsandbox home (`MSB_HOME`) of the node, if set in the config.
@@ -197,6 +202,9 @@ impl Pi {
             serde_json::to_vec_pretty(&models_json(spec))?,
         )?;
         std::fs::write(spec.home.join("ask.ts"), ASK_EXTENSION)?;
+        if spec.repo {
+            std::fs::write(spec.home.join("end.ts"), END_EXTENSION)?;
+        }
         if spec.recall {
             std::fs::write(spec.home.join("recall.ts"), RECALL_EXTENSION)?;
         }
@@ -234,6 +242,10 @@ impl Pi {
             "--session-dir".into(),
             format!("{agent_dir}/sessions"),
         ];
+        if spec.repo {
+            pi_args.push("-e".into());
+            pi_args.push(format!("{agent_dir}/end.ts"));
+        }
         if spec.recall {
             pi_args.push("-e".into());
             pi_args.push(format!("{agent_dir}/recall.ts"));
@@ -890,6 +902,7 @@ mod tests {
                 model_entry: json!({"id": "echo"}),
                 instructions: String::new(),
                 recall: true,
+                repo: true,
                 session: None,
                 msb_home: None,
             };

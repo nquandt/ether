@@ -165,6 +165,8 @@ export interface GitBlock {
   author: { name: string; email: string };
   partial?: boolean;
   reference?: string | null;
+  /** The last message kept its changes: no branch has them, so they must come back. */
+  kept?: boolean;
 }
 
 export interface Stage {
@@ -182,6 +184,8 @@ export interface Stage {
   git: GitBlock | null;
   diff: { base: string; start: string; patch: string } | null;
   files?: StageFiles;
+  /** Only a `ship` follows, and no turn: no project setup and no harness. */
+  ship_only?: boolean;
 }
 
 export interface Welcome { type: "welcome"; version: number; ops: string[]; ack: number; epoch?: number }
