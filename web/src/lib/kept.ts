@@ -19,5 +19,5 @@ export function keptText(r: KeptRun): { title: string; why: string; action: stri
   // With one repository there is no other place that they can be in.
   const where = (r.repos ?? []).length > 1 && repos.length > 0 ? `In ${repos.map((x) => x.name).join(', ')}. ` : '';
   const reason = r.kept.reason ? `${r.kept.reason}. `.replace(/([.!?])\. $/, '$1 ') : '';
-  return { title, why: `${reason}${where}The next message goes on with them.`, action };
+  return { title, why: `${reason}${where}The next message goes on from there.`, action };
 }

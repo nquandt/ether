@@ -554,6 +554,10 @@ pub(crate) async fn fire(
         eprintln!("{title}: the person who added it is gone");
         return Ok(None);
     };
+    if starter.inactive || !crate::api::still_in_groups(app, &starter.id).await {
+        eprintln!("{title}: the person who added it is in none of the groups any more");
+        return Ok(None);
+    }
     let now = now_ms();
     let thread = Thread {
         source,

@@ -8,13 +8,13 @@ describe('keptText', () => {
     const repos = [repo('acme/app', true)];
     expect(keptText({ state: 'done', kept: { reason: 'You asked for no push' }, repos })).toEqual({
       title: 'Changes kept, no PR',
-      why: 'You asked for no push. The next message goes on with them.',
+      why: 'You asked for no push. The next message goes on from there.',
       action: 'Open PR',
     });
-    expect(keptText({ state: 'done', kept: { reason: 'Not yet.' }, repos })?.why).toBe('Not yet. The next message goes on with them.');
+    expect(keptText({ state: 'done', kept: { reason: 'Not yet.' }, repos })?.why).toBe('Not yet. The next message goes on from there.');
     expect(keptText({ state: 'done', kept: { reason: null }, repos: [repo('acme/app', true, 'merged')] })).toEqual({
       title: 'Changes kept, no PR',
-      why: 'The next message goes on with them.',
+      why: 'The next message goes on from there.',
       action: 'Open PR',
     });
   });
@@ -30,7 +30,7 @@ describe('keptText', () => {
     const of = (...repos: ReturnType<typeof repo>[]) => keptText({ state: 'done', kept: {}, repos });
     expect(of(repo('acme/app', true), repo('acme/web', true), repo('acme/docs', false))).toEqual({
       title: 'Changes kept, no PR',
-      why: 'In acme/app, acme/web. The next message goes on with them.',
+      why: 'In acme/app, acme/web. The next message goes on from there.',
       action: 'Open PRs',
     });
     expect(of(repo('acme/app', false, 'open'), repo('acme/web', true))).toMatchObject({ title: 'Changes kept, no PR', action: 'Open PR' });
