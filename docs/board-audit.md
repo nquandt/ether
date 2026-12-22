@@ -60,7 +60,7 @@ Ranked by value to a person who uses Ether every day. V1 unless noted.
 5. **Store-degraded banner** with "Check the store" (Degraded; in "Not in V1 yet"). Needs a store health field that members can read. S.
 6. **Inbox problem kinds**: "GitHub connection expired · Connect again" and "Model sign-in expired · Sign in again", and actions on the budget item ("Raise the budget", open the agent) (Problems). M.
 7. **Inbox detail**: the footer with the wait limit and the run line, CI state and budget amounts on rows, the header with the agent and key, a "CI fixed · N tries" update (Inbox, InboxPhone). Wait limit and the CI-fixed event need server work. M.
-8. **Phone run sheet and plan strip**: the plan, "acts as", a linked work item, spend of budget, "N changes" and a red "Stop run" in the sheet; "Plan 3 of 4" under the thread header (ThreadPhone, ThreadPhoneSession). Run number needs server work. M.
+8. **Phone run sheet**: "acts as", spend of budget and a red "Stop run" in the sheet (ThreadPhoneSession). The plan strip, the plan, the linked work item and the changes are built. Run number needs server work. M.
 9. **Failure box details**: the commit count on the branch, the node of the retry, the node handoff line, and "Retry with more memory" (ThreadFailed, ThreadFailedPhone, Problems). Server work for each. M.
 10. **Assignee, owner and spend on work items** (WorkItem, Project, ProjectPhone). Needs fields on work items. M.
 11. **Diff split polish**: "N files +a −d" title, the file path label, "not pushed yet", a header that fits at 1440 px (ThreadDiff). S.
@@ -182,16 +182,16 @@ After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 y
 | QuickChatDock | Code block in the answer | present | Markdown code blocks. | S | no | V1 |
 | QuickChatDock | Decision box "Start a thread with Rook", "Keep as thread" | partial | "Keep as thread" is built; "Start a thread with <agent>" is in "Not in V1 yet". | M | yes: hand a chat to an agent | V1 |
 | QuickChatDock | Field "Ask a follow-up", model, note "Docked chats stay open" | present (not in screenshot) | Exact text; the model is the Assistant's. | S | no | V1 |
-| Thread | Breadcrumb header (project / Threads / title) | present | Matches at full width. With the Details pane open the breadcrumb goes and the status is cut. | S | no | V1 |
+| Thread | Breadcrumb header (project / Threads / title) | present | Matches at full width. With the panel open the breadcrumb goes and a long title is cut. | S | no | V1 |
 | Thread | Status in header (blue dot, "Rook is working · 13m") | present | Matches. | S | no | V1 |
-| Thread | Compact / Detailed switch | present | Matches; on a narrow header it becomes one "Compact" button. | S | no | V1 |
+| Thread | Compact / Detailed switch | present | Has a third level, Verbose (decision of 2026-12-22); on a narrow header it becomes one button. | S | no | V1 |
 | Thread | Changes button with file count | present | Shown when the run changed files. | S | no | V1 |
 | Thread | Stop button | partial | Neutral button; the board has a red Stop. | S | no | V1 |
-| Thread | Details button (panel icon) | present | Opens a Details pane (where, repo, worker, model, node, spent, tokens, step, started, work item). | S | no | V1 |
-| Thread | Setup fold "Set up on node · N steps" | partial | Text matches; no check icon or chevron; it sits after the first message, not above it; a click switches to Detailed instead of opening in place. | S | no | V1 |
+| Thread | Details button (panel icon) | present | Opens the panel: plan, outputs, related, details. It opens by itself on a wide window when it has something to show. | S | no | V1 |
+| Thread | Setup fold "Set up on node · N steps" | present | Check icon and chevron; opens in place. It sits after the first message, not above it. | S | no | V1 |
 | Thread | Person message bubble | present | Matches. | S | no | V1 |
-| Thread | Agent intro paragraph before the plan | partial | Agent messages have a "Rook · time" label. An agent message that repeats the plan as a checklist shows the plan twice. | S | no | V1 |
-| Thread | Plan list (done / doing / todo marks) | present | Green checks, blue live dot, empty circles. | S | no | V1 |
+| Thread | Agent intro paragraph before the plan | partial | Agent messages have a "Rook · time" label, once in a row. A checklist in a message is one line, "Plan · 3 of 5 done". | S | no | V1 |
+| Thread | Plan list (done / doing / todo marks) | present | In the panel, not in the feed (decision of 2026-12-22). | S | no | V1 |
 | Thread | Changes fold "Edited 6 files · 212 tests passed >" | partial | "3 files changed +91 −7", no test count, no chevron. Opens the diff. | M | yes: a test result count on the run | V1 |
 | Thread | Answered question line ("You answered from the phone: ...") | present (not in screenshot) | In code. | S | no | V1 |
 | Thread | Live activity line | present | Matches. | S | no | V1 |
@@ -213,8 +213,8 @@ After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 y
 | ThreadPhone | Back chevron | present | Matches. | S | no | V1 |
 | ThreadPhone | Title and status "Rook is working ⌄" | partial | Present; no chevron, a tap on the status does not open the run sheet. | S | no | V1 |
 | ThreadPhone | Right header icon (changes) | partial | A Details icon that opens the sheet. | S | no | V1 |
-| ThreadPhone | Plan strip "Plan 3 of 4 · ..." under the header | missing | The full plan list is inline instead. | S | no | V1 |
-| ThreadPhone | Changes line "Edited 6 files · 212 tests passed" | partial | A boxed "3 files changed" with no test count; setup fold and plan inline (the board leaves them out on the phone). | S | yes: test count | V1 |
+| ThreadPhone | Plan strip "Plan 3 of 4 · ..." under the header | present | Also names the outputs ("2 PRs · 4 files"); a tap opens the sheet. | S | no | V1 |
+| ThreadPhone | Changes line "Edited 6 files · 212 tests passed" | partial | A boxed "3 files changed" with no test count; setup fold inline (the board leaves it out on the phone). | S | yes: test count | V1 |
 | ThreadPhone | "You answered: ..." line | present (not in screenshot) | Same code as the desktop. | S | no | V1 |
 | ThreadPhone | Live line | present | Matches. | S | no | V1 |
 | ThreadPhone | Composer with mic and round stop while running | partial | Send arrow only; Stop is in the sheet; no mic. | S | no | V1 (mic after V1) |
@@ -438,6 +438,6 @@ The Reference board collects patterns from other products (screens of their apps
 | Inbox keys (E done, H snooze, J/K move) | missing | No Inbox keys | S | no | after V1 |
 | Snooze with presets | present | In an hour, Tomorrow | S | no | V1 |
 | Updates kept apart from what needs you | present | The Inbox Updates section | S | no | V1 |
-| Detail levels | partial | Compact and Detailed; no third "Verbose" level with raw tool output | M | no | after V1 |
+| Detail levels | present | Compact, Detailed and Verbose | M | no | V1 |
 | Fixed reading widths (760 / 1120 / 1600 px) | partial | The panel uses its own widths; the thread column is narrower than 720 px | S | no | V1 |
 | A sponsor person for each agent | missing | No sponsor field | S | yes: sponsor on the agent | after V1 |

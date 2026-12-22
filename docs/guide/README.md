@@ -16,7 +16,7 @@ For how the code works, see [architecture.md](../architecture.md). For setup det
 | First run | Claim Ether (a personal install), or sign in with Microsoft Entra ID (a company's deployment: no claim, the Entra groups say who is an owner or a member; today: [deploy-azure.md](../deploy-azure.md#sign-in-with-microsoft-entra-id)); add a model, connect GitHub or Azure DevOps (a token, a GitHub App, or on Azure the server's managed identity), start the first thread | to write |
 | Sign in on a new device | Approve from a signed-in device, enter a code, sign in with the deployment's provider (with Microsoft Entra ID, no code: your groups decide), your devices | to write |
 | Projects | Make a project, add members, choose who it acts as, what happens when a message is done, archive it | to write |
-| Threads | Start a thread, steer a run, read the steps and the changes, stop and retry | to write |
+| [Threads](threads.md) | How much detail you see, the panel with the plan and the outputs. Still to write: start a thread, steer a run, stop and retry | started |
 | Work items and pull requests | Start work from an item, the PR card, keep the changes and open the PR later, auto-fix of checks and review comments | to write |
 | Inbox | Questions, reviews, failures, budgets, "While Ether was paused"; answer and snooze | to write |
 | Agents | Make an agent, its model, budget and kill switch, which projects it works on | to write |

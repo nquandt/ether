@@ -106,7 +106,7 @@ describe('desktop headers', () => {
 
   it('drop the less important parts in a narrow column', () => {
     expect(app).toMatch(/@container \(max-width: 720px\) \{\s*\.o \.f-head \.hd-label \{\s*display: none/);
-    expect(app).toMatch(/@container \(max-width: 600px\) \{\s*\.o \.f-head \.hd-wide \{\s*display: none/);
+    expect(app).toMatch(/@container \(max-width: 680px\) \{\s*\.o \.f-head \.hd-wide \{\s*display: none/);
     expect(thread).toContain('className="hd-label"');
     expect(thread).toContain('className="hd-wide"');
     expect(thread).toContain('hd-narrow');
