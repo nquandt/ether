@@ -15,6 +15,9 @@ param ingressAllowedCidrs = [
 // Set when an access proxy or a custom domain fronts the app.
 param baseUrl = ''
 param spaces = 'default'
+// How many days deleted and replaced data can be restored (docs/deploy-azure.md,
+// "Restore deleted data").
+param blobRetentionDays = 7
 // Runs on the ACA sandbox group need all of: an internal environment (the
 // web app is then reachable in the VNet only), the group, and the run image.
 // Then a second app, the gateway, owns the runs (docs/deploy-azure.md, "Two

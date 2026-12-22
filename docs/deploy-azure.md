@@ -34,7 +34,7 @@ flowchart LR
   end
   app <-.->|mesh| gw
   app -->|managed identity| blob[(Blob container<br/>bucket and referee)]
-  app -->|managed identity, at start| kv[(Key Vault<br/>node keys, memberships)]
+  app -->|managed identity, at start| kv[(Key Vault<br/>node keys, memberships,<br/>key for secret files)]
   app --> logs[(Log Analytics)]
   sbx -.->|HTTPS to the gateway's FQDN, VNet only| gw
 ```
@@ -42,8 +42,8 @@ flowchart LR
 - **The app** `<prefix>-server`: the server image, one replica, single revision mode, ingress on port 4747 (the web app and the API), probes on `GET /api/v1/version`.
 - **The gateway app** `<prefix>-gateway`, only for runs on the sandbox group (an internal environment and the group): the same image with `ETHER_ROLES=gateway`, its own node key, ingress on port 4748 for the VNet only, and a private DNS zone for the environment's domain. See [Two apps: the web app and the gateway](#two-apps-the-web-app-and-the-gateway).
 - **A user-assigned managed identity** `<prefix>-node`, with Storage Blob Data Contributor on the blob container only and Key Vault Secrets User on the vault only.
-- **A storage account** with shared keys off, no public blobs, TLS 1.2, and one container (`ether`) for the bucket and the referee.
-- **A Key Vault** with RBAC (no access policies), soft delete and purge protection.
+- **A storage account** with shared keys off, no public blobs, TLS 1.2, and one container (`ether`) for the bucket and the referee. Deleted and replaced data can be restored for 7 days ([Restore deleted data](#restore-deleted-data)).
+- **A Key Vault** with RBAC (no access policies), soft delete and purge protection. The template puts one secret in it: `ether-checkpoint-key`, the key that seals saved secret files (`.env` and such).
 - **A Log Analytics workspace** for the container's stdout and stderr.
 - **A VNet** with the environment's subnet (delegated to `Microsoft.App/environments`), and a second subnet only when the optional sandbox group is on.
 
@@ -138,6 +138,7 @@ Parameters that matter:
 | `baseUrl` | The public URL when a proxy or a custom domain is in front; else the app's own address. |
 | `customDomain`, `customDomainCertificateId` | Your own host name for the web app and its certificate in the environment (see [Your own host name](#your-own-host-name)). |
 | `vaultAdminPrincipalId` | Optional: your object ID, to get Key Vault Secrets Officer on the vault so you can set the secrets. |
+| `blobRetentionDays` | How many days deleted and replaced data can be restored, 1 to 365; 7 by default ([Restore deleted data](#restore-deleted-data)). |
 | `dataPublicNetworkAccess` | `Disabled` needs private endpoints, which the template does not make. |
 | `deploySandboxGroup` | Optional: a sandbox group for runs (below). With `internalEnvironment=true` it adds the gateway app too. |
 | `sandboxImage` | The run image for the group: the sandbox image pinned by digest (`ghcr.io/<owner>/ether-sandbox@sha256:<digest>`), or `disk:<id>` of a group disk image. Empty: no runs (`ETHER_SLOTS=0`). |
@@ -186,7 +187,11 @@ az keyvault secret set --vault-name <vault> --name ether-gateway-membership \
 
 `--encoding base64` stores the file's bytes in base64, which is what the node reads [docs]. Then delete `<key folder>`: the vault is the only copy of the node key. Restart the revision (or wait for the next restart).
 
-At each start the node reads both secrets with its managed identity (`IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, which Container Apps sets, with the identity in `ETHER_AZURE_CLIENT_ID`), writes the key to `node.key` in its data folder (only its user can read it), and uses the membership when it has none saved. A key in the vault always wins over a different key on the container's disk. Other secret names: `ETHER_KEYVAULT_NODE_KEY`, `ETHER_KEYVAULT_MEMBERSHIP`.
+At each start the node reads its secrets with its managed identity (`IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, which Container Apps sets, with the identity in `ETHER_AZURE_CLIENT_ID`), writes the key to `node.key` in its data folder (only its user can read it), and uses the membership when it has none saved. A key in the vault always wins over a different key on the container's disk. Other secret names: `ETHER_KEYVAULT_NODE_KEY`, `ETHER_KEYVAULT_MEMBERSHIP`.
+
+**The key for saved secret files needs no step.** The template makes the secret `ether-checkpoint-key` when the vault has none (`@onlyIfNotExists`, Bicep 0.38 or later), from new random GUIDs (at least 122 random bits). Later deployments leave it as it is [docs]. The node reads it at each start. Do not change or delete it: files that it sealed would not open any more. A deleted secret can be recovered for 90 days (`az keyvault secret recover`); until then a deployment fails, because the name is taken [docs]. A deployment that has the Entra token key or `ETHER_CHECKPOINT_KEY` goes on with that key; the secret is then only a spare ([step-files.md](design/step-files.md#the-key)).
+
+**An earlier deployment** gets the secret when you deploy the new template with the new image. With only a new image, the vault has no secret and the node works as before.
 
 Without `ETHER_KEYVAULT_URL` the node makes its own key on the container's disk and warns: a new container would then be a new node with no membership. Use Key Vault.
 
@@ -286,7 +291,8 @@ The template builds none of the proxies. With runs on the group the environment 
   | `ETHER_KEYVAULT_URL` | none: the node key stays on the container's disk |
   | `ETHER_AZURE_CLIENT_ID` | the system identity |
   | `ETHER_MEMBERSHIP` | none: the membership from Key Vault or the data folder |
-  | `ETHER_CHECKPOINT_KEY` | a key derived from the Entra token key; with neither, secret files (`.env` and such) are not saved in checkpoints ([step-files.md](design/step-files.md#secret-files)). Base64 of 32 random bytes, the same on every gateway node; take it from a secret |
+  | `ETHER_CHECKPOINT_KEY` | a key derived from the Entra token key, else the Key Vault secret, else the key of another node; with none, secret files (`.env` and such) are not saved in checkpoints ([step-files.md](design/step-files.md#the-key)). Base64 of 32 random bytes, the same on every node; take it from a secret. You do not need it |
+  | `ETHER_KEYVAULT_CHECKPOINT_KEY` | `ether-checkpoint-key`: the name of the secret in `ETHER_KEYVAULT_URL` with the key for saved secret files. A value that is not the base64 of 32 bytes stops the start |
   | `ETHER_ACA_GROUP` | none: no ACA sandbox group. The group's resource ID (`/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.App/sandboxGroups/<name>`); it makes the node setting `aca` |
   | `ETHER_ACA_ENDPOINT` | none: the group's data-plane endpoint (`managementEndpoint`; the template's `sandboxGroupEndpoint`). This or `ETHER_ACA_REGION` is needed with a group |
   | `ETHER_ACA_REGION` | none: the group's region (such as `centralus`), for the regional endpoint, instead of `ETHER_ACA_ENDPOINT` |
@@ -504,11 +510,60 @@ There is no fallback: a team agent with no Agent ID stops its run with "set up t
 
 On the Git route an Azure DevOps repository is `dev.azure.com/<org>/<project>/<repo>` (the organization URL without the scheme, then the project and the repository, percent-encoded as in the URL). The push policy is the same as on GitHub: only the run branch; never the default branch or a branch with an enabled, blocking branch policy (a prefix policy covers each branch under it); the size caps. A PAT connection works the same way on any install, as the token's owner.
 
+## Restore deleted data
+
+The template turns on **soft delete** for blobs and for containers. `blobRetentionDays` sets the time for both: 7 days by default, from 1 to 365. In that time you can bring back:
+
+- a deleted container, with everything in it;
+- a deleted blob;
+- the old content of a blob that was written again. Azure keeps it as a soft-deleted snapshot.
+
+Azure removes the old data by itself when the time is over. Soft delete does not protect from a deleted storage account: put a lock on the account or its resource group for that (`az lock create --lock-type CanNotDelete`).
+
+**Versioning is off.** Ether writes its lease records every few seconds: about 26,000 writes a day for each space, and about 8,600 for each node's record. With versioning, each write makes a version that stays until a lifecycle policy removes it, and Microsoft advises against versioning for data that is written often. Soft delete keeps the old data of a write too, and it cleans up.
+
+**What it costs.** Azure bills soft-deleted data as normal storage. There is no charge for making it [docs]. The parts:
+
+- The old lease and node records are small, under 1 KB each. At 7 days that is up to about 180 MB for each space and 60 MB for each node.
+- The saved files of a run are up to 500 MB per step. Ether deletes the pieces that a newer step does not need, and they stay for the retention. A thread that rewrites large files often costs the most.
+- The old snapshots of each space also stay for the retention.
+
+For most deployments this is less than a few GB. A longer retention grows it in proportion. These numbers come from the write rates of the code; they are not measured on a real account. Microsoft also says that lists can get slower with many soft-deleted snapshots. If you see that, use a shorter retention.
+
+**Privacy.** A deleted thread stays in the account for the retention too, with its saved files. Its secret files stay sealed.
+
+**How to restore.** You need Storage Blob Data Contributor on the storage account. These commands are from Microsoft's documentation; Ether has not tried them on a real deployment.
+
+1. Stop the nodes first: deactivate the active revision of both apps (`az containerapp revision deactivate`). Nodes that run write to the store, and a restore under them mixes old and new data.
+2. **A deleted container.** Restore it before you deploy the template again: a restore needs the old name free, and the template would make a new, empty container.
+
+   ```
+   az storage container list --account-name <account> --auth-mode login --include-deleted
+   az storage container restore --account-name <account> --auth-mode login \
+     --name ether --deleted-version <version>
+   ```
+
+   Then deploy the template: it gives the node its role on the container.
+3. **Deleted blobs.** List them, then bring back each one that you need:
+
+   ```
+   az storage blob list --account-name <account> --auth-mode login \
+     --container-name ether --prefix <prefix> --include d
+   az storage blob undelete --account-name <account> --auth-mode login \
+     --container-name ether --name <blob>
+   ```
+
+4. **Old content of a blob.** Undelete the blob: that brings back its snapshots. Then copy the snapshot that you want over the blob, and delete the other snapshots.
+5. Start the nodes again (`az containerapp revision activate`). Each node opens its spaces from the bucket.
+
+To bring one space back to an earlier time, its manifest, its log and its snapshot must fit together. There is no tested procedure for that yet.
+
 ## What is not built
 
 - **A full run on the ACA sandbox group.** Built and checked up to the runner's connection (above); a run end to end (stage, turns, Git through the route, the PR) on Azure needs a claimed node with a space. The node-kill proof of the design is not done.
 - **The egress layer's rewrite on ACA.** Built and tested against the fake data plane; the template sets it to the gateway app's FQDN, but it is not tried live ([The egress layer on ACA](#the-egress-layer-on-aca)).
 - **The two apps on Azure.** The gateway app, its HTTPS ingress, the private DNS zone and a reattach after a gateway restart are tested in one process with a fake group ([tests/owner.rs](../crates/ether/tests/owner.rs)) and checked with `bicep build`; not deployed.
+- **The key for saved secret files and soft delete on Azure.** The template passes `bicep build`; the secret, a second deployment that must leave it as it is, and a restore are not tried on Azure.
 - **Private endpoints** for Blob and Key Vault, and a NAT gateway or firewall for outbound traffic.
 - **The access proxy**, DNS and certificates.
 - **Azure DevOps with the node's identity against a real organization.** Tested with a fake identity endpoint and a fake Azure DevOps only.

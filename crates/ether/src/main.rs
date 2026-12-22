@@ -637,7 +637,7 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
                 return run_service(data, name, sup);
             }
             ether::update::set_supervisor(sup);
-            run(&data, member, sup).await
+            run(&data, member, sup, None).await
         }
         NodeCmd::Install {
             scope,
@@ -1317,10 +1317,16 @@ fn setup(
     Ok(())
 }
 
-async fn run(data: &Path, member: Option<String>, sup: Supervisor) -> Res {
+async fn run(
+    data: &Path,
+    member: Option<String>,
+    sup: Supervisor,
+    vault_key: Option<ether::step_files::CheckpointKey>,
+) -> Res {
     ether::update::mark_process_start();
     let began = std::time::Instant::now();
     let mut cfg = NodeConfig::load(data)?;
+    cfg.vault_checkpoint_key = vault_key;
     if ether::update::startup(&cfg, sup) {
         ether::update::exit_for_restart(&cfg, sup, None);
     }
@@ -1372,6 +1378,7 @@ async fn run_container(data: &Path, member: Option<String>) -> Res {
     let cfg = container::config_from_env(&process_env)?;
     cfg.save(data)?;
     let mut member = member.or_else(|| process_env("ETHER_MEMBERSHIP"));
+    let mut vault_key = None;
     match KeyVaultSettings::from_env(&process_env)? {
         Some(kv) => {
             let vault = KeyVault::managed(&kv.url, &process_env);
@@ -1385,6 +1392,7 @@ async fn run_container(data: &Path, member: Option<String>) -> Res {
             if member.is_none() {
                 member = secrets.membership;
             }
+            vault_key = secrets.checkpoint_key;
             ether::log_line(&format!(
                 "container: node key from Key Vault (secret {})",
                 kv.node_key
@@ -1394,7 +1402,7 @@ async fn run_container(data: &Path, member: Option<String>) -> Res {
             "warning: no ETHER_KEYVAULT_URL: the node key is on the container's disk and a new container gets a new node identity"
         ),
     }
-    run(data, member, Supervisor::Image).await
+    run(data, member, Supervisor::Image, vault_key).await
 }
 
 /// The flags of `ether up` that belong in `config.json`. A flag that is
