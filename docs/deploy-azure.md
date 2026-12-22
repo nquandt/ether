@@ -452,7 +452,7 @@ The egress policy that the driver writes with the setting on ([sandbox/aca.rs](.
 - **Labels.** The service refuses a label value over 63 characters [seen live]. The driver cuts a longer value (a node ID has 64) and ends it with a hash ([sandbox/mod.rs](../crates/ether/src/sandbox/mod.rs) `label_value`).
 - **Verified on Azure** (2026-12-21): a complete project run on GitHub. The gateway app made the sandbox, the real runner connected through the proxy, the repository was cloned, the agent called its model and answered, and the sandbox was deleted at the end. A second run changed a file, pushed and opened a PR, 21 s after the sandbox was created. A new sandbox's network needs 11 to 13 s: the proxy takes TCP and TLS at once, but holds every request until the VNet connection is ready; after that a request takes 35 ms. The first run's start took about 95 s: its first connection stayed dead, and the runner then had no limit for a dial. Why it stayed dead is not known.
 - **Verified on Azure** (2026-12-21, with a test sandbox in the group): the runner's WebSocket upgrade reaches the gateway app through the proxy; the group's identity gives the sandbox no token; a Rewrite to the gateway app's internal FQDN with `routingMode: Vnet` reaches the egress gateway with the two `x-ether-` headers, for `curl` and for `git`; a host with no rule gets a 403 from the platform.
-- **Not verified on Azure:** a pattern host such as `*.visualstudio.com` (the `Host` that the node gets); the package feeds and the install of a project's tools; the read of a public GitHub repository; a private feed.
+- **Not verified on Azure:** a pattern host such as `*.visualstudio.com` (the `Host` that the node gets).
 
 ### Package feeds
 
@@ -767,5 +767,5 @@ A `FAIL` names what answered. Correct it before you connect a real repository. I
 Built, but not tried on Azure:
 
 - a restore from a backup, and the restore of deleted data ([steps](#restore-a-deployment-from-a-backup));
-- a personal run on Azure DevOps as the person, and an organization on `*.visualstudio.com`;
+- an organization on `*.visualstudio.com` (use `https://dev.azure.com/<org>`, which is the same organization);
 - a project with repositories of several GitHub organizations.
