@@ -35,7 +35,7 @@ export interface Hello {
 export interface Dials {
   /** All of them, with the one that opened. */
   count: number;
-  /** Those that got no answer, or no `welcome`, in their time. */
+  /** Those with no answer, or no `welcome`, until now. */
   unanswered: number;
   /** Those that failed or were closed. */
   failed: number;

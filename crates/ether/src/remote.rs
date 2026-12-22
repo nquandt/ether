@@ -687,9 +687,15 @@ impl Remote {
                 sspec.name
             ),
         }
+        let start = tokio::time::Instant::now();
         let sb = create_patiently(spec.app.as_ref(), spec.group.as_ref(), &sspec)
             .await
             .map_err(|e| format!("the sandbox did not start: {e}"))?;
+        crate::log_line(&format!(
+            "[{}] the create took {} ms",
+            sspec.name,
+            start.elapsed().as_millis()
+        ));
         let keepalive = Keepalive::start(spec.group.clone(), sb.clone());
         Ok(Remote {
             conn,
