@@ -493,7 +493,7 @@ The agent may install tools itself during a run (`mise use -g`, `apt-get`, `npm`
 
 **What it opens.** Only reads on the paths of these feeds. A package file comes from a storage host of Azure; the gateway gets it from there, so no storage host is open to the sandbox. An agent can read every package in the feeds that you name: prefer a feed to a whole organization.
 
-**Not verified yet** on a real private feed: the token of an agent user and of a person on Azure Artifacts, and the same through ACA's Rewrite rules.
+**Verified live on Azure** (2026-12-21), as an agent user in a project on GitHub: a private npm and a private NuGet package, a public package that the feed gets from its upstream source, the refusal of another feed (403) and of a write (405), and no token in the sandbox. **Not verified yet:** the token of a person in a personal run, and `<org>.pkgs.visualstudio.com`.
 
 ### Public GitHub
 

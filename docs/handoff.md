@@ -192,9 +192,9 @@ Use a repository for tests that has at least one commit on its default branch.
 
 ## Known limits
 
-**Seen live on Azure (2026-12-21):** the two private apps, runs on GitHub and on Azure DevOps with their pull requests, an agent identity on Azure DevOps, builds in Rust, .NET, Go and Node, a second message in a running and in a suspended sandbox, saved files after a sandbox was gone, a restart of both apps and the delete of a sandbox in the middle of a run, and the isolation of a sandbox.
+**Seen live on Azure (2026-12-21):** the two private apps, runs on GitHub and on Azure DevOps with their pull requests, an agent identity on Azure DevOps, builds in Rust, .NET, Go and Node, NuGet and npm packages from a private Azure Artifacts feed as the agent user, a second message in a running and in a suspended sandbox, saved files after a sandbox was gone, a restart of both apps and the delete of a sandbox in the middle of a run, and the isolation of a sandbox.
 
-**Not seen live, only tested in CI:** a personal run on Azure DevOps as the person, an organization on `*.visualstudio.com`, a private Azure Artifacts feed, a restore of a backup on Azure, and a gateway that stops with no warning.
+**Not seen live, only tested in CI:** a personal run on Azure DevOps as the person, an organization on `*.visualstudio.com`, a restore of a backup on Azure, and a gateway that stops with no warning.
 
 **Good to know:**
 
