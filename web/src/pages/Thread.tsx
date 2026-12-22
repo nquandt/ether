@@ -1,8 +1,9 @@
-import { useCallback, useMemo, useState, type CSSProperties } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Link, useParams } from '@tanstack/react-router';
 import type { InboxItem, Message, PrRef, Run, Step, ThreadView } from '../api/client';
 import { api, call } from '../api/client';
 import { useAct, useCompany, useDiff, useInbox, useThread } from '../api/hooks';
+import { follows } from '../lib/follow';
 import { liveText } from '../lib/runline';
 import { keptText } from '../lib/kept';
 import { agoWords, capital, clock, money, plural, since, useIsPhone } from '../lib/format';
@@ -137,9 +138,9 @@ export function ThreadPage() {
             </button>
           </div>
         )}
-        <div className="scroll" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+        <ThreadScroll key={`${space}/${id}`} v={v} detail={detail}>
           <Conversation v={v} detail={detail} setDetail={setDetail} openDiff={() => setPane('diff')} />
-        </div>
+        </ThreadScroll>
         {v.project?.archived != null ? (
           <p className="muted" style={{ textAlign: 'center', padding: '10px 24px 18px', fontSize: 14 }}>
             {v.project.name} is archived: this thread is read-only.
@@ -150,6 +151,66 @@ export function ThreadPage() {
       </div>
       {pane === 'diff' && run && <DiffPane space={space} run={run} close={() => setPane(null)} />}
       {pane === 'details' && <DetailsPane v={v} close={() => setPane(null)} phone={phone} />}
+    </div>
+  );
+}
+
+/**
+ * The scrolling part of a thread. It opens at the end, and keeps the end in
+ * view while content arrives, until the reader scrolls up. A message that the
+ * reader sends brings the end back.
+ */
+function ThreadScroll({ v, detail, children }: { v: ThreadView; detail: string; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const last = useRef(0);
+  const queued = useWaiting(v);
+
+  const toEnd = useCallback(() => {
+    const el = box.current;
+    if (!el || !follow.current) return;
+    el.scrollTop = el.scrollHeight;
+    last.current = el.scrollTop;
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = box.current;
+    const content = el?.firstElementChild;
+    if (!el || !content) return;
+    toEnd();
+    const sizes = new ResizeObserver(toEnd);
+    sizes.observe(el);
+    sizes.observe(content);
+    return () => sizes.disconnect();
+  }, [toEnd]);
+
+  // The steps open where the reader is: the page does not jump to the end.
+  const shown = useRef(detail);
+  useLayoutEffect(() => {
+    if (shown.current === detail) return;
+    shown.current = detail;
+    follow.current = false;
+  }, [detail]);
+
+  const newest = queued.at(-1)?.cid;
+  useLayoutEffect(() => {
+    if (!newest) return;
+    follow.current = true;
+    toEnd();
+  }, [newest, toEnd]);
+
+  return (
+    <div
+      ref={box}
+      className="scroll"
+      style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        follow.current = follows(follow.current, last.current, { top: el.scrollTop, height: el.clientHeight, full: el.scrollHeight });
+        last.current = el.scrollTop;
+      }}
+    >
+      {children}
     </div>
   );
 }
@@ -468,9 +529,14 @@ function PrCard({ v, pr, run, inRepo }: { v: ThreadView; pr: PrRef; run: Run; in
 }
 
 /** The messages of this thread that wait in the browser, after the rest. */
-function QueuedList({ v }: { v: ThreadView }) {
+/** The messages of this browser that the thread does not have yet. */
+function useWaiting(v: ThreadView): QueuedView[] {
   const sent = useMemo(() => v.messages.map((m) => m.client_id), [v.messages]);
-  const queued = useQueued(v.thread.space, v.thread.id, sent);
+  return useQueued(v.thread.space, v.thread.id, sent);
+}
+
+function QueuedList({ v }: { v: ThreadView }) {
+  const queued = useWaiting(v);
   return (
     <>
       {queued.map((q) => (

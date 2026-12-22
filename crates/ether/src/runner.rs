@@ -1536,10 +1536,11 @@ pub(crate) async fn spaces_of(app: &App) -> Res<Vec<String>> {
         return Ok(Vec::new());
     };
     let mut out = vec![d.team_space];
-    // A personal space only on a node that its person opted in.
+    // A personal space only on a node that its person opted in. A company's
+    // servers serve everyone's space, and nobody opts them in.
     let me = &app.node_id;
     for p in app.spaces.list::<Person>(DEPLOYMENT, None).await? {
-        if p.opted_in(me) {
+        if app.company() || p.opted_in(me) {
             out.push(p.space);
         }
     }

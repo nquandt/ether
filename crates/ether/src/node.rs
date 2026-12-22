@@ -1083,6 +1083,10 @@ async fn find(
     board: &crate::dispatch::Board,
     id: ether_mesh::EndpointId,
 ) -> bool {
+    // During an update the old process of this node can still lead a space.
+    if id == mesh.id() {
+        return false;
+    }
     let raw = match referee.get(&record_key(&id.to_string())).await {
         Ok(Some((raw, _))) => raw,
         Ok(None) => return false,

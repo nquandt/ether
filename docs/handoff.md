@@ -192,9 +192,9 @@ Use a repository for tests that has at least one commit on its default branch.
 
 ## Known limits
 
-**Seen live on Azure (2026-12-21):** the two private apps, runs on GitHub and on Azure DevOps with their pull requests, two agents with their own identities on Azure DevOps, a project whose agent was changed, a project with two repositories, builds in Rust, .NET, Go and Node, NuGet and npm packages from a private Azure Artifacts feed as the agent user, a second message in a running and in a suspended sandbox, saved files after a sandbox was gone, a restart of both apps and the delete of a sandbox in the middle of a run, and the isolation of a sandbox.
+**Seen live on Azure (2026-12-22):** the two private apps, runs on GitHub and on Azure DevOps with their pull requests, two agents with their own identities on Azure DevOps, a project whose agent was changed, a project with two repositories, builds in Rust, .NET, Go and Node, NuGet and npm packages from a private Azure Artifacts feed as the agent user, a second message in a running and in a suspended sandbox, saved files after a sandbox was gone, a restart of both apps and the delete of a sandbox in the middle of a run, a gateway that stops with no warning, the encryption of a store that had data, and the isolation of a sandbox.
 
-**Not seen live, only tested in CI:** the encryption of the store, a personal run on Azure DevOps as the person, an organization on `*.visualstudio.com`, a restore of a backup on Azure, and a gateway that stops with no warning.
+**Not seen live, only tested in CI:** a personal run on Azure DevOps as the person, an organization on `*.visualstudio.com`, a project with repositories of several GitHub organizations, and a restore of a backup on Azure.
 
 **Good to know:**
 
@@ -216,7 +216,7 @@ Use a repository for tests that has at least one commit on its default branch.
 
 **Update.** Set the two new digests, read the release notes, make a backup, deploy. The apps never update themselves.
 
-**Costs.** Each app runs all the time with 1 core and 2 GiB. A sandbox costs compute while it runs: during a message and 15 minutes after it. A suspended one keeps only its disk. Ether shows tokens and an estimated cost per run, and has a monthly budget per agent; the provider's bill is the truth.
+**Costs.** Each app runs all the time with 1 core and 2 GiB. A sandbox costs compute while it runs: during a message and 15 minutes after it. That is about $0.11 for each hour, so about $0.03 for the 15 minutes. A suspended one costs only its storage ([prices](deploy-azure.md#what-a-kept-sandbox-costs)). Ether shows tokens and an estimated cost per run, and has a monthly budget per agent; the provider's bill is the truth.
 
 **State.** Settings, **System** shows an owner both apps with their versions, the sandboxes, the store and the problems.
 
