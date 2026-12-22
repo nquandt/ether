@@ -1031,6 +1031,8 @@ fn echo(body: &[u8]) -> Response {
             .as_array()
             .is_some_and(|c| c.iter().any(|t| t["function"]["name"] == "ask_person"))
     });
+    // A task that only asks: no file changes.
+    let nothing = task.to_lowercase().contains("change nothing");
     let wrote = msgs.iter().any(|m| {
         m["tool_calls"]
             .as_array()
@@ -1086,7 +1088,7 @@ fn echo(body: &[u8]) -> Response {
             )],
             String::new(),
         )
-    } else if !wrote || last["role"] == "user" {
+    } else if !nothing && (!wrote || last["role"] == "user") {
         let answer = tool_results
             .iter()
             .rev()
@@ -1109,7 +1111,7 @@ fn echo(body: &[u8]) -> Response {
             String::new(),
         )
     } else if let Some(t) = end_tool(&task)
-        && last["tool_call_id"].as_str().is_some()
+        && (nothing || last["tool_call_id"].as_str().is_some())
         && !called_now(&msgs, t)
     {
         let args = match t {

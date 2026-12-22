@@ -1087,6 +1087,11 @@ pub struct RunRepo {
     /// [`Run::kept`]).
     #[serde(default)]
     pub kept: bool,
+    /// What it kept (`kept_print` in the runner): a message that changes
+    /// nothing of it does not ship it. Internal: not in the API.
+    #[serde(default)]
+    #[schema(ignore)]
+    pub kept_print: Option<String>,
     /// For the PR loop: the head commit whose failed checks were sent back,
     /// and the last review comment sent back.
     #[serde(default)]
@@ -1106,6 +1111,7 @@ impl RunRepo {
             pr: None,
             changes: None,
             kept: false,
+            kept_print: None,
             fixed_sha: None,
             seen_comment: 0,
         }

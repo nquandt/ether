@@ -1492,6 +1492,16 @@ async fn a_message_keeps_its_changes_until_a_person_opens_the_pr() {
         (vec!["main".to_string()], 0)
     );
 
+    // A message that changes nothing, with no word about the push, does not
+    // ship what an earlier one kept.
+    let v = w.message(&path, "What is in it? Change nothing").await;
+    assert_eq!(v["run"]["end_choice"], Value::Null);
+    assert_kept(&mut w, &v, NO_PR, json!(ASKED)).await;
+    assert_eq!(
+        (w.branches(), w.pulls().len()),
+        (vec!["main".to_string()], 0)
+    );
+
     // Ben is in the team, but not in the project.
     let (_, inv) = w.c.send("POST", "/invites", None).await;
     let mut ben = Client {
@@ -1538,6 +1548,16 @@ async fn a_message_keeps_its_changes_until_a_person_opens_the_pr() {
     let title = "Kept the changes: no push to PR #1";
     assert_kept(&mut w, &v, title, json!(ASKED)).await;
     assert_eq!(head_of(&w.bare, &branch).as_ref(), Some(&head));
+    // Asked for in a message that changes nothing, the push comes.
+    let v = w.message(&path, "Change nothing, but ship it").await;
+    assert_eq!(v["run"]["kept"], Value::Null);
+    let old = head;
+    let head = head_of(&w.bare, &branch).unwrap();
+    assert_eq!(git(&w.bare, &["rev-parse", &format!("{head}^")]), old);
+    let v = w
+        .message(&path, "Write the notes once more, keep the changes")
+        .await;
+    assert_kept(&mut w, &v, title, json!(ASKED)).await;
     // The choice was for that message only: the next one ships.
     let v = w.message(&path, "Write the notes at last").await;
     assert_eq!(v["run"]["kept"], Value::Null);
@@ -1988,6 +2008,9 @@ async fn a_message_keeps_the_changes_of_every_repository() {
     let text = "Late notes, only in site please, keep the changes";
     let v = w.message(&path, text).await;
     let title = "Kept the changes: no push to PR #1 in team/site".to_string();
+    assert!(titles(&v).contains(&title), "{:?}", titles(&v));
+    assert_eq!(kept_in(&v), [false, true]);
+    let v = w.message(&path, "Tell me more, change nothing").await;
     assert!(titles(&v).contains(&title), "{:?}", titles(&v));
     assert_eq!(kept_in(&v), [false, true]);
     let now = |w: &World| -> Vec<String> {
