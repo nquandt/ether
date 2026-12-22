@@ -18,7 +18,8 @@ use std::path::Path;
 use axum::extract::Request;
 use axum::http::HeaderValue;
 use axum::http::header::{
-    CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED,
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH,
+    LAST_MODIFIED, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
 };
 use axum::middleware::Next;
 use axum::response::Response;
@@ -58,6 +59,19 @@ async fn headers(mut req: Request, next: Next) -> Response {
     }
     res.headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static(cache));
+    // No other site shows the app in a frame, and the browser takes each file
+    // only as its content type.
+    for (k, v) in [
+        (
+            CONTENT_SECURITY_POLICY,
+            "script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+        ),
+        (X_FRAME_OPTIONS, "DENY"),
+        (X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (REFERRER_POLICY, "strict-origin-when-cross-origin"),
+    ] {
+        res.headers_mut().insert(k, HeaderValue::from_static(v));
+    }
     res
 }
 
@@ -130,6 +144,20 @@ mod tests {
             cache: h(CACHE_CONTROL),
             last_modified: h(LAST_MODIFIED),
         }
+    }
+
+    #[tokio::test]
+    async fn no_other_site_shows_the_app_in_a_frame() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("index.html"), "<!doctype html>").unwrap();
+        let res = service(tmp.path())
+            .oneshot(Request::get("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let h = |n| res.headers().get(n).unwrap().to_str().unwrap().to_string();
+        assert!(h(CONTENT_SECURITY_POLICY).contains("frame-ancestors 'none'"));
+        assert_eq!(h(X_FRAME_OPTIONS), "DENY");
+        assert_eq!(h(X_CONTENT_TYPE_OPTIONS), "nosniff");
     }
 
     #[tokio::test]

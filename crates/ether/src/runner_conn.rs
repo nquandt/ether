@@ -47,7 +47,7 @@
 //! `docs/design/remote-runner.md`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -69,6 +69,10 @@ use crate::types::{KeptSandbox, Run, RunState};
 
 /// The largest frame the node takes: a stage with a big session.
 pub const MAX_FRAME: usize = 80 << 20;
+/// The most bytes that the parts of one checkpoint may hold together.
+const MAX_CKPT: usize = 256 << 20;
+/// The most bytes of Git bodies that may wait for the host, for one run.
+const MAX_GIT_WAITING: usize = 256 << 20;
 /// How long the node waits for the hello after the upgrade.
 const HELLO_WAIT: Duration = Duration::from_secs(15);
 /// The largest part of a model answer in one frame.
@@ -174,6 +178,44 @@ struct Partial {
     got: Vec<Option<Vec<u8>>>,
 }
 
+impl Partial {
+    /// Keeps one part. `Ok(true)` when all are here; an error when the parts
+    /// hold more than `max` bytes.
+    fn put(&mut self, part: u64, bytes: Vec<u8>, max: usize) -> Result<bool, String> {
+        self.got[part as usize] = Some(bytes);
+        let size: usize = self.got.iter().flatten().map(Vec::len).sum();
+        if size > max {
+            return Err(format!("its parts hold more than {max} bytes"));
+        }
+        Ok(self.got.iter().all(Option::is_some))
+    }
+}
+
+/// A part of a Git body that waits for the host. Its bytes count in `waiting`
+/// until it is dropped.
+struct Piece {
+    bytes: Vec<u8>,
+    waiting: Arc<AtomicUsize>,
+}
+
+impl Piece {
+    fn new(bytes: Vec<u8>, waiting: &Arc<AtomicUsize>) -> Self {
+        waiting.fetch_add(bytes.len(), Ordering::Relaxed);
+        Piece {
+            bytes,
+            waiting: waiting.clone(),
+        }
+    }
+}
+
+impl Drop for Piece {
+    fn drop(&mut self) {
+        self.waiting.fetch_sub(self.bytes.len(), Ordering::Relaxed);
+    }
+}
+
+type GitBody = Result<Piece, std::io::Error>;
+
 #[derive(Default)]
 struct Inner {
     conn: Option<Live>,
@@ -191,7 +233,9 @@ struct Inner {
     /// The protocol version of the current (or last) connection.
     version: u64,
     /// The request bodies of the Git calls in flight on this connection.
-    git: HashMap<String, mpsc::UnboundedSender<Result<Vec<u8>, std::io::Error>>>,
+    git: HashMap<String, mpsc::UnboundedSender<GitBody>>,
+    /// The bytes of Git bodies that the host has not taken yet.
+    git_waiting: Arc<AtomicUsize>,
 }
 
 struct Slot {
@@ -804,8 +848,17 @@ fn on_text(
             let bytes = data_encoding::BASE64
                 .decode(data.as_bytes())
                 .map_err(|e| format!("git call {call}: {e}"))?;
-            if let Some(b) = slot.inner.lock().expect("lock").git.get(&call) {
-                let _ = b.send(Ok(bytes));
+            let mut inner = slot.inner.lock().expect("lock");
+            let piece = Piece::new(bytes, &inner.git_waiting);
+            if inner.git_waiting.load(Ordering::Relaxed) > MAX_GIT_WAITING {
+                // The call fails, so no cut-off pack reaches the host.
+                if let Some(b) = inner.git.remove(&call) {
+                    let _ = b.send(Err(std::io::Error::other(
+                        "the Git host takes the data too slowly",
+                    )));
+                }
+            } else if let Some(b) = inner.git.get(&call) {
+                let _ = b.send(Ok(piece));
             }
             Ok(())
         }
@@ -925,9 +978,13 @@ fn on_part(
             });
         }
         let p = inner.partial.as_mut().expect("set above");
-        p.got[part as usize] = Some(bytes);
-        if p.got.iter().any(Option::is_none) {
-            return Ok(());
+        match p.put(part, bytes, MAX_CKPT) {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(e) => {
+                inner.partial = None;
+                return Err(format!("checkpoint {seq}: {e}"));
+            }
         }
         let p = inner.partial.take().expect("set above");
         p.got.into_iter().flatten().flatten().collect::<Vec<u8>>()
@@ -1074,7 +1131,7 @@ async fn git_call(
     path: String,
     query: Option<String>,
     headers: std::collections::BTreeMap<String, String>,
-    body: mpsc::UnboundedReceiver<Result<Vec<u8>, std::io::Error>>,
+    body: mpsc::UnboundedReceiver<GitBody>,
 ) {
     let fail = |status: StatusCode, e: &str| (status, e.to_string()).into_response();
     let resp = match build_git_request(slot, &method, &path, query.as_deref(), &headers, body) {
@@ -1090,7 +1147,7 @@ fn build_git_request(
     path: &str,
     query: Option<&str>,
     headers: &std::collections::BTreeMap<String, String>,
-    body: mpsc::UnboundedReceiver<Result<Vec<u8>, std::io::Error>>,
+    body: mpsc::UnboundedReceiver<GitBody>,
 ) -> Result<Request<Body>, String> {
     let token = slot
         .expect
@@ -1108,7 +1165,8 @@ fn build_git_request(
     for (k, v) in headers {
         req = req.header(k.as_str(), v.as_str());
     }
-    let stream = tokio_stream::wrappers::UnboundedReceiverStream::new(body);
+    let stream = tokio_stream::wrappers::UnboundedReceiverStream::new(body)
+        .map(|p| p.map(|mut p| std::mem::take(&mut p.bytes)));
     req.body(Body::from_stream(stream))
         .map_err(|_| "the Git route does not take this path".to_string())
 }
@@ -1135,6 +1193,34 @@ mod tests {
             files: None,
         };
         serde_json::to_vec(&c).unwrap()
+    }
+
+    #[test]
+    fn a_checkpoint_in_parts_has_a_limit_of_bytes() {
+        let mut p = Partial {
+            seq: 1,
+            parts: 3,
+            sha256: String::new(),
+            got: vec![None; 3],
+        };
+        assert_eq!(p.put(0, vec![0; 4], 10), Ok(false));
+        // The same part again counts once.
+        assert_eq!(p.put(0, vec![0; 4], 10), Ok(false));
+        assert_eq!(p.put(1, vec![0; 4], 10), Ok(false));
+        assert!(p.put(2, vec![0; 3], 10).is_err());
+        assert_eq!(p.put(2, vec![0; 2], 10), Ok(true));
+    }
+
+    #[test]
+    fn a_waiting_git_piece_counts_until_it_goes() {
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let a = Piece::new(vec![0; 5], &waiting);
+        let b = Piece::new(vec![0; 7], &waiting);
+        assert_eq!(waiting.load(Ordering::Relaxed), 12);
+        drop(a);
+        assert_eq!(waiting.load(Ordering::Relaxed), 7);
+        drop(b);
+        assert_eq!(waiting.load(Ordering::Relaxed), 0);
     }
 
     #[test]

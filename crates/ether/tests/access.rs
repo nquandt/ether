@@ -286,6 +286,7 @@ async fn a_project_is_for_its_members_and_the_owner() {
         ),
         ("POST", format!("/s/default/threads/{th}/stop"), None),
         ("GET", format!("/s/default/runs/{run}/diff"), None),
+        ("GET", format!("/s/default/runs/{run}/gateway"), None),
         (
             "PATCH",
             format!("/projects/{p1_id}"),
