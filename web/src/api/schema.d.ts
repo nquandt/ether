@@ -379,6 +379,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/git/{id}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reads again which accounts and organizations a connection covers. For a
+         *     GitHub App: each installation that the app has now, so also the ones that
+         *     came after the connection was made.
+         */
+        post: operations["refresh_git"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/git/{id}/repos": {
         parameters: {
             query?: never;
@@ -1394,9 +1415,12 @@ export interface components {
         AgentIdCheck: {
             /** @description The name that Azure DevOps gives the agent user. */
             acts_as: string;
-            /** @description The organization that was asked. */
+            /**
+             * @description The organization that was asked; with several, all of them, with
+             *     commas between.
+             */
             org: string;
-            /** @description The repositories that the agent user can read there. */
+            /** @description The repositories that the agent user can read there, together. */
             repos: number;
         };
         /**
@@ -1617,6 +1641,14 @@ export interface components {
         };
         /** @description The settings of the deployment (one object, ID `deployment`). */
         Deployment: {
+            /**
+             * @description The Azure DevOps organization of a repository name with no
+             *     organization (`project/repo`), kept from the time when a second one
+             *     came: by person ID, and "" for the shared connections.
+             */
+            ado_short?: {
+                [key: string]: string;
+            };
             /**
              * @description The one-time upgrade to access checks ran: each project with an agent
              *     is in that agent's `projects` list. New deployments start with it.
@@ -1870,13 +1902,21 @@ export interface components {
             id: string;
             /**
              * Format: int64
-             * @description For a GitHub App connection: the installation that runs use.
+             * @description For a GitHub App connection: its first installation. The one of a
+             *     repository's owner is in `owners`.
              */
             installation_id?: number | null;
             /** @description The account name on the host. */
             login: string;
             /** @description For Azure DevOps: the organization URL. */
             org?: string | null;
+            /**
+             * @description The accounts and organizations whose repositories the connection
+             *     reaches. None: Ether did not read them yet (a connection of an older
+             *     version); it reads them at the first use, or at
+             *     `POST /git/{id}/refresh`.
+             */
+            owners?: components["schemas"]["GitOwner"][] | null;
             /** @description The person who owns a personal connection; none for an agent connection. */
             person?: string | null;
         };
@@ -1902,6 +1942,15 @@ export interface components {
              * @description The largest push request body, in bytes. Default 512 MiB.
              */
             max_push_bytes?: number;
+        };
+        /** @description An owner of repositories on a Git host: an account or an organization. */
+        GitOwner: {
+            /**
+             * Format: int64
+             * @description For a GitHub App connection: the app's installation on this owner.
+             */
+            installation?: number | null;
+            name: string;
         };
         Hit: {
             /** @description The project is archived (read-only). */
@@ -2147,8 +2196,9 @@ export interface components {
             host: components["schemas"]["GitHost"];
             /**
              * Format: int64
-             * @description For a GitHub App: the installation. If not given, Ether finds the
-             *     installation on `repo`, or the app's only installation.
+             * @description For a GitHub App: one installation. If not given, Ether uses the
+             *     installation on `repo`; with none of both, every installation that
+             *     the app has now.
              */
             installation_id?: number | null;
             /**
@@ -2210,7 +2260,10 @@ export interface components {
             /** @description `main` if it is left out. */
             default_branch?: string | null;
             host: components["schemas"]["GitHost"];
-            /** @description `owner/name` on GitHub, `project/repo` on Azure DevOps. */
+            /**
+             * @description `owner/name` on GitHub; `project/repo` or `organization/project/repo`
+             *     on Azure DevOps.
+             */
             name: string;
         };
         NewSchedule: {
@@ -2659,7 +2712,10 @@ export interface components {
         ProjectRepo: {
             default_branch: string;
             host: components["schemas"]["GitHost"];
-            /** @description `owner/name` on GitHub, `project/repo` on Azure DevOps. */
+            /**
+             * @description `owner/name` on GitHub; `project/repo` or `organization/project/repo`
+             *     on Azure DevOps.
+             */
             name: string;
         };
         Question: {
@@ -2793,7 +2849,10 @@ export interface components {
              *     [`Run::kept`]).
              */
             kept?: boolean;
-            /** @description `owner/name` on GitHub, `project/repo` on Azure DevOps. */
+            /**
+             * @description `owner/name` on GitHub; `project/repo` or `organization/project/repo`
+             *     on Azure DevOps.
+             */
             name: string;
             pr?: components["schemas"]["PrRef"] | null;
             /** Format: int64 */
@@ -3021,7 +3080,10 @@ export interface components {
         /** @description A repository of a personal thread. */
         ThreadRepo: {
             host: components["schemas"]["GitHost"];
-            /** @description `owner/name` on GitHub, `project/repo` on Azure DevOps. */
+            /**
+             * @description `owner/name` on GitHub; `project/repo` or `organization/project/repo`
+             *     on Azure DevOps.
+             */
             name: string;
         };
         /** @enum {string} */
@@ -3896,6 +3958,35 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    refresh_git: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GitConn"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
         };
     };

@@ -14,7 +14,7 @@ import { Dot, ErrorLine, PlanList, QueryState, Seg, useEscape } from '../ui/bits
 import { TextBox } from '../ui/Composer';
 import { Markdown } from '../ui/Markdown';
 import { answeredQuestions } from '../lib/answers';
-import { readableError, safeLine } from '../lib/failure';
+import { readableError, safeLine, sentence } from '../lib/failure';
 import { hostName } from '../lib/host';
 import { allRepos, parseDiff, prsText, runBranch, runChanges, runPrs } from '../lib/repos';
 import { ArrowUp, Back, Close, DetailsIc, External, FileIc, Retry, StopIc } from '../ui/icons';
@@ -612,7 +612,7 @@ function FailedBox({ v, run, showDetails }: { v: ThreadView; run: Run; showDetai
         The run stopped at step {step}
       </div>
       <div className="bb">
-        {readableError(run.error || 'The run failed.')}
+        {sentence(readableError(run.error || 'The run failed.'))}
         {(run.retries ?? 0) > 0 ? ' Ether tried once more, and it failed in the same way.' : ''}
       </div>
       <span className="bs">{safeLine(step, runBranch(run), prsText(runPrs(run)))}</span>

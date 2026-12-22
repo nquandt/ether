@@ -304,7 +304,7 @@ impl CredentialSource for Fixed {
     ) -> Result<Option<Credential>, String> {
         Ok(None)
     }
-    async fn ado_packages(&self, _: &str) -> Result<String, String> {
+    async fn ado_packages(&self, _: &str, _: &str) -> Result<String, String> {
         self.0.map(String::from).map_err(String::from)
     }
 }
@@ -672,6 +672,7 @@ async fn a_run_reads_the_feed_with_the_token_of_its_azure_devops_connection() {
         app_id: None,
         installation_id: None,
         account: None,
+        owners: None,
         created: T0,
     };
     app.spaces.put(DEPLOYMENT, &conn).await.unwrap();

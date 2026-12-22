@@ -22,6 +22,11 @@ export function readableError(text: string): string {
   }
 }
 
+/** The text with an end mark, so that another sentence can follow it. */
+export function sentence(text: string): string {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
 /** The line that says what is safe after a run stopped at a step. `prs`: "PR #7", "2 PRs" or ''. */
 export function safeLine(step: number, branch: string | null | undefined, prs: string): string {
   const steps = step <= 1 ? 'Nothing ran yet.' : step === 2 ? 'Step 1 is saved.' : `Steps 1 to ${step - 1} are saved.`;

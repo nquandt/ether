@@ -1,5 +1,7 @@
 //! The Azure DevOps adapter, behind the same calls as GitHub. A project's
-//! repository is `project/repo` in the connection's organization.
+//! repository is `project/repo` in the connection's organization, or
+//! `organization/project/repo` ([`crate::connections`] chooses the connection
+//! by the organization).
 //!
 //! Two ways to sign in, the same for REST and for Git over HTTPS:
 //!
@@ -113,7 +115,7 @@ impl Ado {
     }
 
     fn split(repo: &str) -> (&str, &str) {
-        repo.split_once('/').unwrap_or((repo, repo))
+        split(repo)
     }
 
     pub async fn login(&self) -> Res<String> {
@@ -628,7 +630,8 @@ impl Ado {
                 ids.join(",")
             );
             let items = self.call(reqwest::Method::GET, &url, None).await?;
-            out.extend(work_item_events(&self.org, p, &items));
+            let named = repo.rsplit_once('/').map_or(repo, |(n, _)| n);
+            out.extend(work_item_events(&self.org, named, &items));
         }
         Ok(out)
     }
@@ -712,9 +715,34 @@ pub fn ado_scope() -> String {
     format!("{ADO_RESOURCE}/.default")
 }
 
+/// The project and the repository of a name, with or without the
+/// organization before them.
+pub fn split(repo: &str) -> (&str, &str) {
+    let (project, r) = repo.rsplit_once('/').unwrap_or((repo, repo));
+    (project.rsplit('/').next().unwrap_or(project), r)
+}
+
+/// The organization in a repository name, if the name has one.
+pub fn org_in(repo: &str) -> Option<&str> {
+    let (project, _) = repo.rsplit_once('/')?;
+    project.split_once('/').map(|(org, _)| org)
+}
+
+/// The name of an organization from its URL (`https://dev.azure.com/<name>`
+/// or `https://<name>.visualstudio.com`).
+pub fn org_name(org: &str) -> String {
+    let public = public_org(org);
+    let rest = public.strip_prefix("https://").unwrap_or(&public);
+    match rest.split_once('/') {
+        Some((_, path)) => path.split('/').next().unwrap_or(path),
+        None => rest.split('.').next().unwrap_or(rest),
+    }
+    .to_string()
+}
+
 /// Events from an Azure DevOps PR list.
 pub fn pr_events(org: &str, repo: &str, v: &Value) -> Vec<HostEvent> {
-    let (p, r) = repo.split_once('/').unwrap_or((repo, repo));
+    let (p, r) = split(repo);
     let mut out = Vec::new();
     for pr in v["value"].as_array().map(Vec::as_slice).unwrap_or_default() {
         let (Some(number), Some(created)) = (
@@ -738,7 +766,11 @@ pub fn pr_events(org: &str, repo: &str, v: &Value) -> Vec<HostEvent> {
 }
 
 /// Events from an Azure DevOps work item list (`_apis/wit/workitems`).
+/// `project` is the project as the repository's name has it: with the
+/// organization when the name has one, so that the items of two projects of
+/// one name do not get one ID.
 pub fn work_item_events(org: &str, project: &str, v: &Value) -> Vec<HostEvent> {
+    let p = project.rsplit('/').next().unwrap_or(project);
     let mut out = Vec::new();
     for w in v["value"].as_array().map(Vec::as_slice).unwrap_or_default() {
         let f = &w["fields"];
@@ -754,7 +786,7 @@ pub fn work_item_events(org: &str, project: &str, v: &Value) -> Vec<HostEvent> {
             number,
             title: f["System.Title"].as_str().unwrap_or_default().into(),
             body: f["System.Description"].as_str().unwrap_or_default().into(),
-            url: format!("{org}/{project}/_workitems/edit/{number}"),
+            url: format!("{org}/{p}/_workitems/edit/{number}"),
             created,
             author: Author::ado(&f["System.CreatedBy"]),
         });
@@ -949,8 +981,26 @@ mod tests {
         ]});
         let ev = work_item_events(org, "web", &items);
         assert_eq!(ev[0].id, "ado:web:workitem:31");
+        // A name with the organization: in the ID, not in the URL.
+        let named = work_item_events(org, "acme/web", &items);
+        assert_eq!(named[0].id, "ado:acme/web:workitem:31");
+        assert_eq!(named[0].url, ev[0].url);
+        let named = pr_events(org, "acme/web/app", &prs);
+        assert_eq!(named[0].id, "ado:acme/web/app:pr:9");
+        assert_eq!(named[0].url, format!("{org}/web/_git/app/pullrequest/9"));
         assert_eq!(ev[0].kind, EventKind::Issue);
         assert_eq!(ev[0].created, 4_102_444_860_000);
+    }
+
+    #[test]
+    fn a_name_may_have_the_organization() {
+        assert_eq!(split("web/app"), ("web", "app"));
+        assert_eq!(split("acme/web/app"), ("web", "app"));
+        assert_eq!(org_in("web/app"), None);
+        assert_eq!(org_in("acme/web/app"), Some("acme"));
+        assert_eq!(org_name("https://dev.azure.com/acme/"), "acme");
+        assert_eq!(org_name("https://acme.visualstudio.com"), "acme");
+        assert_eq!(org_name("http://127.0.0.1:9/globex"), "globex");
     }
 
     fn st(id: u64, iteration: Option<u64>, name: &str, state: &str) -> Value {

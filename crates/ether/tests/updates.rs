@@ -257,6 +257,23 @@ async fn owners_set_the_source_and_every_member_sees_the_new_version() {
     node.stop().await;
 }
 
+/// The update settings are in the deployment space. While no node leads it, as
+/// in the first seconds of a start, a check is no failed update: the error of
+/// the space would stay in Settings until the next check.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_without_a_leader_is_not_a_failed_update() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let app = node.app();
+    let nobody = ether_lease::Role::Follower { leader: None };
+    app.spaces.set_role("deployment", nobody).await;
+    let report = app.updater.check_now(app, T0 * 1000).await;
+    assert_eq!(report.error, None);
+    assert_eq!(report.state, ether::update::UpdateState::Idle);
+    assert_eq!(report.checked, 0, "it did not ask the source");
+    node.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_release_is_staged_only_if_its_archive_matches_the_manifest() {
     let tmp = TempDir::new().unwrap();

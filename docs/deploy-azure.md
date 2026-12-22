@@ -2,7 +2,7 @@
 
 This guide puts one Ether server node on Azure Container Apps (ACA), with its store in Blob storage and its node key in Key Vault. Nothing holds a storage key or a password: the node reads Blob and Key Vault with its managed identity.
 
-A team that takes over a deployment: start with the checklist in [handoff.md](handoff.md) (prerequisites, steps, what is verified, gaps, operations).
+A team that takes over a deployment: start with [handoff.md](handoff.md): the steps in order, the known limits and the regular work. This page has the details.
 
 **Status (2026-12-21).** The image, container mode, the Key Vault reader and the template are in the repository and tested locally (unit tests, `bicep build`). A first test deployment on Azure (image `test-2ac1a15`, 2026-12-21) proved the parts marked **[verified]**: the node read its key from Key Vault with the user-assigned identity, opened its spaces in Blob with the managed identity (leader at epoch 1), and served 923 ms after the process started; the sandbox group deployed. A second test (2026-12-21) with an internal environment proved the runs' network path: a sandbox of the group, from the run image's disk image, reached the node's `/runner` on the internal load balancer through deny-by-default egress (section "The sandbox listener and the sandbox group"). Marks in this guide and in the template:
 
@@ -70,8 +70,8 @@ Then the checks that need a deployment (the [remote runner design](https://githu
 
 - [x] The node's managed identity reads its key from Key Vault (the node's log says `container: node key from Key Vault`). [verified]
 - [x] The node reads and writes the blob container with its managed identity (its spaces open and it leads them). [verified]
-- [ ] The app reaches the Git host and the model providers outbound from the VNet (no route or firewall in the way).
-- [x] Only for runs: in an internal environment, a sandbox in the sandbox subnet reaches a port at the environment's internal load balancer. [verified 2026-12-21, on the old single-app port 4748] The gateway app's HTTPS ingress by its FQDN is not tried live yet. (Below: why an external environment cannot do it.) In an internal environment the web app, and so the claim page, is reachable only from the VNet: claim the node from a machine in the VNet or through a tunnel.
+- [x] The app reaches the Git host and the model providers outbound from the VNet (no route or firewall in the way). [verified, with no firewall] Check it again if your VNet has one.
+- [x] Only for runs: in an internal environment, a sandbox in the sandbox subnet reaches a port at the environment's internal load balancer. [verified 2026-12-21] So does the gateway app's HTTPS ingress by its FQDN. [verified 2026-12-21] (Below: why an external environment cannot do it.) In an internal environment the web app, and so the claim page, is reachable only from the VNet: claim the node from a machine in the VNet or through a tunnel.
 
 For the sandbox group (the driver and runs on the group are built; see [Runs on the sandbox group](#runs-on-the-sandbox-group)):
 
@@ -190,9 +190,9 @@ az keyvault secret set --vault-name <vault> --name ether-gateway-membership \
 
 At each start the node reads its secrets with its managed identity (`IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, which Container Apps sets, with the identity in `ETHER_AZURE_CLIENT_ID`), writes the key to `node.key` in its data folder (only its user can read it), and uses the membership when it has none saved. A key in the vault always wins over a different key on the container's disk. Other secret names: `ETHER_KEYVAULT_NODE_KEY`, `ETHER_KEYVAULT_MEMBERSHIP`.
 
-**The key that encrypts the store needs no step.** The template makes the secret `ether-checkpoint-key` when the vault has none (`@onlyIfNotExists`, Bicep 0.38 or later), from new random GUIDs (at least 122 random bits). Later deployments leave it as it is [docs]. The node reads it at each start. Do not change or delete it: nothing in the store would open any more. Save a copy now, in another place than the vault ([Make a backup](#make-a-backup), step 4). A deleted secret can be recovered for 90 days (`az keyvault secret recover`); until then a deployment fails, because the name is taken [docs]. A deployment that has the Entra token key or `ETHER_CHECKPOINT_KEY` goes on with that key; the secret is then only a spare ([step-files.md](design/step-files.md#the-key)).
+**The key that encrypts the store needs no step.** The template makes the secret `ether-checkpoint-key` when the vault has none (`@onlyIfNotExists`, Bicep 0.38 or later), from new random GUIDs (at least 122 random bits). Later deployments leave it as it is [docs]. The node reads it at each start. Do not change or delete it: nothing in the store would open any more. Save a copy now, in another place than the vault ([Make a backup](#make-a-backup), step 4). A deleted secret can be recovered for 90 days (`az keyvault secret recover`); until then a deployment fails, because the name is taken [docs]. A deployment that has the Entra token key or `ETHER_CHECKPOINT_KEY` goes on with that key for saved secret files ([step-files.md](design/step-files.md#the-key)).
 
-**An earlier deployment** gets the secret when you deploy the new template with the new image. With only a new image, the vault has no secret and the store stays clear.
+**An earlier deployment** gets the secret when you deploy the new template with the new image. With only a new image, the vault has no secret. Then the store stays clear, or, if you use the Entra token key, that key encrypts it for good: deploy the template and the image together.
 
 **The store of an earlier deployment** is encrypted at the first start of the new image with the key. The old revision runs beside the new one for a short time; the new one waits until no node that it reaches is too old, so nothing is lost. An old revision cannot read the encrypted store, so you cannot go back to an older image after that. It is over when the log says `space <space>: the bucket has no clear object of it` for each space. Soft delete keeps the deleted clear objects for `blobRetentionDays` (7) more days, and older backups stay clear. If other people could read the container before, renew the model keys and Git tokens.
 
@@ -354,7 +354,7 @@ What we know from the earlier single-app layout (a second TCP port, 4748, on the
 
 - **Exposed port 80 breaks the app.** [verified] An additional port mapping with `exposedPort: 80` next to the HTTP ingress: the new revision was never made. The two apps need no additional port.
 - **`external: false` cannot reach a sandbox.** [docs] It is reachable only from other apps in the same environment. A sandbox is not an app of the environment. So the gateway's ingress is `external: true` in an internal environment: the VNet only.
-- **An internal environment works.** [verified 2026-12-21] A sandbox of the group, with its VNet connection, reached `<internal load balancer IP>:4748/runner` and the node answered. The gateway app's HTTPS ingress by name, through the private DNS zone, is not tried live yet.
+- **An internal environment works.** [verified 2026-12-21] A sandbox of the group, with its VNet connection, reached `<internal load balancer IP>:4748/runner` and the node answered. The gateway app's HTTPS ingress by name, through the private DNS zone, carries each run today. [verified 2026-12-21]
 - **The ingress allowlist counts.** [verified] With an allowlist, a sandbox's call was refused until the sandbox subnet was on it. The gateway's IP rules allow the sandbox subnet only.
 - **A TCP rule drops the HTTP rules.** [verified] With `defaultAction: Deny` HTTP rules match the host only, on ports 80 and 443. A TCP transport rule to another port works, but then the HTTP rules are dropped. So the runner's route is HTTPS on 443 by name. The runner token stays in the sandbox's environment (`ETHER_RUNNER_TOKEN`, which the runner removes from the environment of what it starts): a Transform on a WebSocket upgrade is not proven.
 - **Why not public.** [verified] A sandbox's outbound address is a shared address of the platform, so allowing it on a public ingress would open the gateway to other tenants' sandboxes.
@@ -487,7 +487,8 @@ The agent may install tools itself during a run (`mise use -g`, `apt-get`, `npm`
 
 1. Add it to the Azure DevOps organization, as for repositories ([ado-grant.sh](../deploy/azure/ado-grant.sh)).
 2. Feed settings, Permissions: add it, or a group that it is in, as **Feed and Upstream Reader (Collaborator)**. **Feed Reader** is enough only if the feed has already saved every package version that the run needs: a Reader cannot make the feed save a version from an upstream source such as nuget.org or npmjs.com.
-3. A token (PAT) needs the scope Packaging (read).
+3. A feed that belongs to a project (`acme/web/packages`): add the identity to the **Readers** of the project too. Without it Azure DevOps answers 404 with "The project ... does not exist, or you do not have permission to access it".
+4. A token (PAT) needs the scope Packaging (read).
 
 **What the repository needs.** The feed's URL in `nuget.config` or `.npmrc`, committed, with no password. Both `pkgs.dev.azure.com/<org>` and `<org>.pkgs.visualstudio.com` work. A feed with upstream sources can serve the public packages too; else keep the presets `npm` and `nuget`.
 
@@ -495,7 +496,7 @@ The agent may install tools itself during a run (`mise use -g`, `apt-get`, `npm`
 
 **What it opens.** Only reads on the paths of these feeds. A package file comes from a storage host of Azure; the gateway gets it from there, so no storage host is open to the sandbox. An agent can read every package in the feeds that you name: prefer a feed to a whole organization.
 
-**Not verified yet** on a real private feed: the token of an agent user and of a person on Azure Artifacts, and the same through ACA's Rewrite rules.
+**Verified live on Azure** (2026-12-21), as an agent user in a project on GitHub: a private npm and a private NuGet package, a public package that the feed gets from its upstream source, the refusal of another feed (403) and of a write (405), and no token in the sandbox. **Not verified yet:** the token of a person in a personal run, and `<org>.pkgs.visualstudio.com`.
 
 ### Public GitHub
 
@@ -557,6 +558,8 @@ There is no fallback: a team agent with no Agent ID stops its run with "set up t
 
 On the Git route an Azure DevOps repository is `dev.azure.com/<org>/<project>/<repo>` (the organization URL without the scheme, then the project and the repository, percent-encoded as in the URL). The push policy is the same as on GitHub: only the run branch; never the default branch or a branch with an enabled, blocking branch policy (a prefix policy covers each branch under it); the size caps. A PAT connection works the same way on any install, as the token's owner.
 
+**Several organizations.** Connect each one in Settings, Git. Ether chooses the connection by the organization of the repository. With more than one, a repository name has the organization first: `organization/project/repo`. The names from before stay in the first organization. An organization of another Entra tenant needs a PAT: Microsoft Entra and Agent ID work only in the tenant of the deployment ([limits](design/several-repositories.md#several-connections)).
+
 ## Restore deleted data
 
 The template turns on **soft delete** for blobs and for containers. `blobRetentionDays` sets the time for both: 7 days by default, from 1 to 365. In that time you can bring back:
@@ -616,7 +619,7 @@ Soft delete brings back data in the same account. A backup is a second copy, in 
 | **The whole container** (or the prefix that `ETHER_REFEREE` names): `spaces/`, `files/`, `nodes/`, `checkpoint-key.json`, `store-key.json` | Blob storage | Everything is lost: people, projects, threads, connections and saved files. A part of it is not enough: a space whose manifest, log or snapshot is missing does not open. |
 | **The owner folder, or the recovery key** | The owner's computer; never on Azure | No new node can join. Then only an old node key with its membership opens the deployment, until that certificate ends. |
 | **The key that encrypts the store**: `ether-checkpoint-key` | Key Vault | **Everything is lost.** The node starts, but opens no space: "the store is encrypted". |
-| **The token key**: `ether-entra-token-key`, if you use it | Key Vault | People sign in with Microsoft again to connect their account. When it is set, the key that encrypts the store comes from it: then **everything is lost** without it too. |
+| **The token key**: `ether-entra-token-key`, if you use it | Key Vault | People sign in with Microsoft again to connect their account. Saved secret files stay closed. If the vault had no `ether-checkpoint-key` when the encryption started (a new image without the new template), this key encrypts the store: then **everything is lost** without it. |
 | **The template parameters** | Your repository | You must collect them again. |
 
 You need not back up the node keys and memberships: a restore makes new ones. With `entraCredential=key_vault_secret` you can make a new client secret.
@@ -746,11 +749,13 @@ A `FAIL` names what answered. Correct it before you connect a real repository. I
 
 ## What is not built
 
-- **A full run on the ACA sandbox group.** Built and checked up to the runner's connection (above); a run end to end (stage, turns, Git through the route, the PR) on Azure needs a claimed node with a space. The node-kill proof of the design is not done.
-- **The egress layer's rewrite on ACA.** Built and tested against the fake data plane; the template sets it to the gateway app's FQDN, but it is not tried live ([The egress layer on ACA](#the-egress-layer-on-aca)).
-- **The two apps on Azure.** The gateway app, its HTTPS ingress, the private DNS zone and a reattach after a gateway restart are tested in one process with a fake group ([tests/owner.rs](../crates/ether/tests/owner.rs)) and checked with `bicep build`; not deployed.
-- **The key of the store and soft delete on Azure.** The template passes `bicep build`; the secret, a second deployment that must leave it as it is, and a restore ([steps](#restore-a-deployment-from-a-backup)) are not tried on Azure.
 - **Private endpoints** for Blob and Key Vault, and a NAT gateway or firewall for outbound traffic.
-- **The access proxy**, DNS and certificates.
-- **Azure DevOps with the node's identity against a real organization.** Tested with a fake identity endpoint and a fake Azure DevOps only.
-- **Certificate renewal**: a node certificate from `ether owner sign` expires; renew it with `ether owner sign` and a new `ether-node-membership` secret.
+- **The access proxy** and its DNS.
+- **Certificate renewal**: a node certificate from `ether owner sign` ends after a year; renew it with `ether owner sign` and a new membership secret.
+
+Built, but not tried on Azure:
+
+- the encryption of an existing store, and a second deployment that must leave its key as it is ([the key](#4-set-the-nodes-secrets));
+- a restore from a backup, and the restore of deleted data ([steps](#restore-a-deployment-from-a-backup));
+- a gateway that stops with no warning (a planned restart, and a sandbox that is gone in the middle of a run, are seen live);
+- a personal run on Azure DevOps as the person, and an organization on `*.visualstudio.com`.

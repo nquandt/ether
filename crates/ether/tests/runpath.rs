@@ -21,6 +21,8 @@
 //!   its recall tools go to the node's gateway tool route on the runner
 //!   connection, acting as the run. A search finds the person's own history
 //!   and not another person's; reading another person's thread is refused.
+//! - A project with repositories of two owners: each takes the connection
+//!   that covers its owner.
 //! - The same run on Azure DevOps, in a project that acts as a team agent
 //!   with Agent ID: the sandbox is bound to the agent, the node gets the
 //!   agent user's token from a fake Entra (support/fake_entra.rs), and the
@@ -229,6 +231,29 @@ struct Gh {
     no_push: Vec<String>,
     /// The public repositories; the others are private.
     public: Vec<String>,
+    /// The tokens that the host takes, each for the repositories of one
+    /// owner. None: it takes any token.
+    tokens: Vec<(String, String)>,
+}
+
+impl Gh {
+    /// The folder of a repository, whoever owns it (each has a name of its
+    /// own).
+    fn bare(&self, name: &str) -> PathBuf {
+        let file = format!("{name}.git");
+        let root = self.bare.parent().unwrap().parent().unwrap();
+        let owners = std::fs::read_dir(root).unwrap();
+        owners
+            .map(|o| o.unwrap().path().join(&file))
+            .find(|p| p.is_dir())
+            .unwrap_or_else(|| self.bare.with_file_name(&file))
+    }
+
+    /// The owner of `token`, when the host takes only some.
+    fn owner(&self, token: &str) -> Option<&str> {
+        let t = self.tokens.iter().find(|(t, _)| t == token);
+        t.map(|(_, owner)| owner.as_str())
+    }
 }
 
 type Pull = (u64, String, String, String, String);
@@ -236,7 +261,7 @@ type Pull = (u64, String, String, String, String);
 type GhS = Arc<Mutex<Gh>>;
 
 fn gh_pull(g: &Gh, p: &Pull) -> Value {
-    let bare = g.bare.with_file_name(format!("{}.git", p.4));
+    let bare = g.bare(&p.4);
     json!({
         "number": p.0,
         "html_url": format!("https://github.example/team/{}/pull/{}", p.4, p.0),
@@ -246,6 +271,37 @@ fn gh_pull(g: &Gh, p: &Pull) -> Value {
         "head": {"sha": head_of(&bare, &p.1).unwrap_or_default(), "ref": p.1},
         "base": {"ref": p.2, "repo": {"private": !g.public.contains(&p.4)}},
     })
+}
+
+/// GitHub hides what a token does not reach: 404.
+async fn only_its_owner(
+    State(s): State<GhS>,
+    req: Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let auth = req.headers().get("authorization");
+    let token = auth
+        .and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "))
+        .unwrap_or_default();
+    let path = req.uri().path().to_string();
+    let answer = {
+        let g = s.lock().unwrap();
+        let owner = g.owner(token);
+        match path.strip_prefix("/repos/") {
+            _ if g.tokens.is_empty() => None,
+            Some(rest) if rest.split('/').next() == owner => None,
+            Some(_) => Some(StatusCode::NOT_FOUND.into_response()),
+            None if path == "/user/repos" => Some(
+                Json(json!([{"full_name": format!("{}/any", owner.unwrap_or("none"))}]))
+                    .into_response(),
+            ),
+            None => None,
+        }
+    };
+    match answer {
+        Some(a) => a,
+        None => next.run(req).await,
+    }
 }
 
 fn fake_github(state: GhS) -> Router {
@@ -320,7 +376,7 @@ fn fake_github(state: GhS) -> Router {
         UrlPath((_, r, b)): UrlPath<(String, String, String)>,
     ) -> Response {
         let g = s.lock().unwrap();
-        match head_of(&g.bare.with_file_name(format!("{r}.git")), &b) {
+        match head_of(&g.bare(&r), &b) {
             Some(sha) => Json(json!({"name": b, "commit": {"sha": sha}})).into_response(),
             None => (
                 StatusCode::NOT_FOUND,
@@ -344,6 +400,10 @@ fn fake_github(state: GhS) -> Router {
         // The protected branches, for the push policy: none.
         .route("/repos/{o}/{r}/branches", get(empty))
         .route("/repos/{o}/{r}/branches/{*b}", get(branch))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            only_its_owner,
+        ))
         .with_state(state)
 }
 
@@ -353,6 +413,20 @@ fn git_host(gh: GhS, root: PathBuf) -> Router {
         let (gh, root) = (gh.clone(), root.clone());
         async move {
             let path = req.uri().path().to_string();
+            let basic = req.headers().get("authorization");
+            let token = basic
+                .and_then(|v| v.to_str().ok()?.strip_prefix("Basic "))
+                .and_then(|v| BASE64.decode(v.as_bytes()).ok())
+                .and_then(|v| String::from_utf8(v).ok())
+                .and_then(|v| v.strip_prefix("x-access-token:").map(String::from))
+                .unwrap_or_default();
+            let refused = {
+                let g = gh.lock().unwrap();
+                !g.tokens.is_empty() && path.split('/').nth(1) != g.owner(&token)
+            };
+            if refused {
+                return StatusCode::NOT_FOUND.into_response();
+            }
             let closed = |r: &String| path.starts_with(&format!("/{r}.git/"));
             if path.ends_with("/git-receive-pack") && gh.lock().unwrap().no_push.iter().any(closed)
             {
@@ -1492,6 +1566,16 @@ async fn a_message_keeps_its_changes_until_a_person_opens_the_pr() {
         (vec!["main".to_string()], 0)
     );
 
+    // A message that changes nothing, with no word about the push, does not
+    // ship what an earlier one kept.
+    let v = w.message(&path, "What is in it? Change nothing").await;
+    assert_eq!(v["run"]["end_choice"], Value::Null);
+    assert_kept(&mut w, &v, NO_PR, json!(ASKED)).await;
+    assert_eq!(
+        (w.branches(), w.pulls().len()),
+        (vec!["main".to_string()], 0)
+    );
+
     // Ben is in the team, but not in the project.
     let (_, inv) = w.c.send("POST", "/invites", None).await;
     let mut ben = Client {
@@ -1538,6 +1622,16 @@ async fn a_message_keeps_its_changes_until_a_person_opens_the_pr() {
     let title = "Kept the changes: no push to PR #1";
     assert_kept(&mut w, &v, title, json!(ASKED)).await;
     assert_eq!(head_of(&w.bare, &branch).as_ref(), Some(&head));
+    // Asked for in a message that changes nothing, the push comes.
+    let v = w.message(&path, "Change nothing, but ship it").await;
+    assert_eq!(v["run"]["kept"], Value::Null);
+    let old = head;
+    let head = head_of(&w.bare, &branch).unwrap();
+    assert_eq!(git(&w.bare, &["rev-parse", &format!("{head}^")]), old);
+    let v = w
+        .message(&path, "Write the notes once more, keep the changes")
+        .await;
+    assert_kept(&mut w, &v, title, json!(ASKED)).await;
     // The choice was for that message only: the next one ships.
     let v = w.message(&path, "Write the notes at last").await;
     assert_eq!(v["run"]["kept"], Value::Null);
@@ -1803,6 +1897,54 @@ async fn two_changed_repositories_get_two_pushes_and_two_linked_prs() {
     w.node.stop().await;
 }
 
+/// One project with repositories of two owners, each with a connection of its
+/// own. The host answers each token only for its owner, so the clone, the
+/// push, the PR and the comment of each repository prove which one was used.
+/// A third owner has none: the run says so and does the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn repositories_of_two_owners_each_use_their_connection() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    let of = |t: &str, o: &str| (t.to_string(), o.to_string());
+    w.gh.lock().unwrap().tokens = vec![of("gh-test-token", "team"), of("gh-second-token", "other")];
+    let site = w._tmp.path().join("git").join("other").join("site.git");
+    bare_repo(w._tmp.path(), &site);
+    let second = json!({"host": "github", "token": "gh-second-token"});
+    let second = w.c.ok("POST", "/git", second).await;
+    assert_eq!(second["owners"][1]["name"], "other");
+    let repo = |n: &str| json!({"host": "github", "name": n});
+    let repos = [repo("team/app"), repo("other/site"), repo("nobody/lib")];
+    let path = format!("/projects/{}", w.project);
+    w.c.ok("PATCH", &path, json!({"repos": repos})).await;
+
+    let path = w.thread("Write the notes").await;
+    let v =
+        w.c.wait("two PRs", &path, |v| {
+            v["run"]["state"] == "done" && v["thread"]["prs"].as_array().unwrap().len() == 2
+        })
+        .await;
+    let branch = v["run"]["repos"][0]["branch"].as_str().unwrap().to_string();
+    assert!(head_of(&w.bare, &branch).is_some());
+    assert!(head_of(&site, &branch).is_some());
+    assert_eq!(w.pulls(), one_each(&["app", "site"]));
+    assert!(
+        v.to_string().contains("the owner of nobody/lib"),
+        "no text about nobody: {v:#}"
+    );
+    // The comment on each PR that links the other.
+    let end = Instant::now() + GUARD;
+    while w.gh.lock().unwrap().comments.len() < 2 {
+        assert!(Instant::now() < end, "no links");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut on: Vec<_> = w.gh.lock().unwrap().comments.clone();
+    on.sort();
+    assert_eq!((on[0].0.as_str(), on[1].0.as_str()), ("app", "site"));
+    w.node.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_repository_that_does_not_clone_does_not_stop_the_others() {
     if !enabled() {
@@ -1988,6 +2130,9 @@ async fn a_message_keeps_the_changes_of_every_repository() {
     let text = "Late notes, only in site please, keep the changes";
     let v = w.message(&path, text).await;
     let title = "Kept the changes: no push to PR #1 in team/site".to_string();
+    assert!(titles(&v).contains(&title), "{:?}", titles(&v));
+    assert_eq!(kept_in(&v), [false, true]);
+    let v = w.message(&path, "Tell me more, change nothing").await;
     assert!(titles(&v).contains(&title), "{:?}", titles(&v));
     assert_eq!(kept_in(&v), [false, true]);
     let now = |w: &World| -> Vec<String> {

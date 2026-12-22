@@ -507,6 +507,7 @@ fn repos_of(
             Some(o) if o.kept => {
                 r.changes = o.changes.clone();
                 r.kept = true;
+                r.kept_print = o.kept_print.clone();
             }
             Some(_) => finished.push(r.key()),
             None => new.push(i),
@@ -538,6 +539,20 @@ pub fn diff_repos(v: &Value, run: &Run) -> Vec<Value> {
 fn diff_entry(r: &RunRepo, text: &str, restore: &Value, start: &Value) -> Value {
     json!({"key": r.key(), "host": r.host, "name": r.name, "folder": r.folder,
            "text": text, "restore": restore, "start": start})
+}
+
+/// The print of a kept change: equal while the change is the same, also when
+/// it moved to another commit (no blob IDs and no line numbers).
+fn kept_print(diff: &str) -> String {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    for l in diff.lines() {
+        if !l.starts_with("index ") && !l.starts_with("@@ ") {
+            h.update(l);
+            h.update("\n");
+        }
+    }
+    data_encoding::HEXLOWER.encode(&h.finalize())
 }
 
 fn diff_key(entry: &Value) -> String {
@@ -1540,148 +1555,8 @@ fn watched(run: &Run, pr: &PrRef) -> bool {
 
 // ---- Git ----
 
-/// The token of a connection for a run acting as `acts_as`: the stored
-/// token; for a GitHub App connection an installation token (narrowed to
-/// `repo` if given), which makes commits pushed and PRs opened show as the
-/// app's bot; for a Microsoft Entra connection the acting identity's Entra
-/// token (see [`crate::identity`]).
-pub(crate) async fn conn_token(
-    app: &App,
-    conn: &GitConn,
-    acts_as: &ActsAs,
-    repo: Option<&str>,
-) -> Res<String> {
-    if conn.auth == GitAuth::Entra {
-        // No stored secret: the acting identity's token, never the
-        // deployment's own.
-        return crate::identity::entra_token(app, acts_as, &crate::ado::ado_scope()).await;
-    }
-    let secret = app
-        .secret(&conn.id)
-        .await?
-        .ok_or_else(|| refused("the Git token is gone"))?;
-    if conn.auth != GitAuth::App {
-        return Ok(secret);
-    }
-    let auth = app_auth(conn, secret)?;
-    crate::github_app::installation_token(
-        &app.git_hosts,
-        &crate::github_app::TOKENS,
-        &conn.id,
-        &auth,
-        repo,
-        now_ms() / 1000,
-    )
-    .await
-    .map_err(|e| refused(format!("GitHub App token: {e}")))
-}
-
-fn app_auth(conn: &GitConn, pem: String) -> Res<crate::github_app::AppAuth> {
-    Ok(crate::github_app::AppAuth {
-        app_id: conn.app_id.clone().unwrap_or_default(),
-        pem,
-        installation: conn
-            .installation_id
-            .ok_or_else(|| refused("the GitHub App connection has no installation"))?,
-    })
-}
-
-/// The token for REST reads of public GitHub repositories by a run on
-/// `repo`: only from a GitHub App connection, and one that opens no private
-/// repository but `repo` ([`crate::github_app::public_token`]). None for any
-/// other connection: a person's token could open their private repositories.
-pub(crate) async fn public_read_token(
-    app: &App,
-    acts_as: &ActsAs,
-    repo: &str,
-) -> Res<Option<String>> {
-    let conn = pick_conn(app, GitHost::Github, acts_as).await?;
-    if conn.auth != GitAuth::App {
-        return Ok(None);
-    }
-    let pem = app
-        .secret(&conn.id)
-        .await?
-        .ok_or_else(|| refused("the Git token is gone"))?;
-    crate::github_app::public_token(
-        &app.git_hosts,
-        &crate::github_app::TOKENS,
-        &conn.id,
-        &app_auth(&conn, pem)?,
-        repo,
-        now_ms() / 1000,
-    )
-    .await
-    .map(Some)
-    .map_err(|e| refused(format!("GitHub App token: {e}")))
-}
-
-/// The Git host connection that a run acting as `acts_as` uses, its token,
-/// and the adapter. `repo` narrows a GitHub App token to one repository.
-///
-/// A person uses their own connection. Only an owner of the deployment falls
-/// back to the shared one, which reads and pushes with the agents' rights. A
-/// shared Microsoft Entra connection is for everyone: the token is the
-/// acting identity's own (the agent user's, or the person's).
-pub async fn git_conn(
-    app: &App,
-    host_kind: GitHost,
-    acts_as: &ActsAs,
-    repo: Option<&str>,
-) -> Res<(GitConn, String, Host)> {
-    let conn = pick_conn(app, host_kind, acts_as).await?;
-    let token = conn_token(app, &conn, acts_as, repo).await?;
-    let host = match conn.host {
-        GitHost::Github => {
-            Host::Github(crate::github::Github::new(&app.git_hosts, &token).acting_as(&conn.login))
-        }
-        GitHost::AzureDevops => Host::Ado(crate::ado::Ado::for_conn(&app.git_hosts, &conn, &token)),
-    };
-    Ok((conn, token, host))
-}
-
-async fn pick_conn(app: &App, host_kind: GitHost, acts_as: &ActsAs) -> Res<GitConn> {
-    conn_of(app, host_kind, acts_as).await?.ok_or_else(|| {
-        refused(match host_kind {
-            GitHost::Github => "connect GitHub first: Settings, Git",
-            GitHost::AzureDevops => "connect Azure DevOps first: Settings, Git",
-        })
-    })
-}
-
-/// The connection of [`pick_conn`], if there is one.
-pub(crate) async fn conn_of(
-    app: &App,
-    host_kind: GitHost,
-    acts_as: &ActsAs,
-) -> Res<Option<GitConn>> {
-    let conns = app.spaces.list::<GitConn>(DEPLOYMENT, None).await?;
-    let person = match acts_as {
-        ActsAs::Owner { person } => Some(person.clone()),
-        ActsAs::Agent { .. } => None,
-    };
-    let owner = match &person {
-        Some(id) => app
-            .spaces
-            .get::<Person>(DEPLOYMENT, id)
-            .await?
-            .is_some_and(|p| p.owner),
-        None => false,
-    };
-    Ok(conns
-        .iter()
-        .filter(|c| c.host == host_kind)
-        .find(|c| c.person == person)
-        .or_else(|| {
-            // An owner may use the shared connection as their own; anyone
-            // may use a shared Entra one (it acts as them).
-            conns
-                .iter()
-                .filter(|c| c.host == host_kind && c.person.is_none())
-                .find(|c| owner || c.auth == GitAuth::Entra)
-        })
-        .cloned())
-}
+/// The connections and their tokens: [`crate::connections`].
+pub use crate::connections::git_conn;
 
 pub enum Host {
     Github(crate::github::Github),
@@ -2798,8 +2673,9 @@ impl Job {
                     if let Some(s) = r.state() {
                         let _ = self.commit(None, json!({}), Some(s)).await;
                     }
-                    let end = match self.keeps() {
-                        true => self.keep(&r.changes()).await,
+                    let now = r.changes();
+                    let end = match self.keeps(&now) {
+                        true => self.keep(&now).await,
                         false => self.ship_remote(&gits, r).await,
                     };
                     if let Err(e) = end {
@@ -2854,9 +2730,9 @@ impl Job {
             return Ok(end);
         }
         if !shipped && let Some(g) = gits.first() {
-            if self.keeps() {
-                let now = self.diff(&ws).await?;
-                self.keep(&[now]).await?;
+            let now = [self.diff(&ws).await?];
+            if self.keeps(&now) {
+                self.keep(&now).await?;
             } else {
                 self.ship(g, &ws).await?;
             }
@@ -3946,10 +3822,27 @@ impl Job {
     }
 
     /// Whether the changes stay in the thread at the end of this message: as
-    /// the agent chose, else the project's default.
-    fn keeps(&self) -> bool {
-        let what = self.run.end_choice.as_ref().map(|c| c.what);
-        what.unwrap_or(self.when_done) == WhenDone::Keep
+    /// the agent chose. With no choice, a message that changed nothing leaves
+    /// kept changes as they are; else the project's default counts. `now`:
+    /// what is in the work folder.
+    fn keeps(&self, now: &[CheckpointRepo]) -> bool {
+        match &self.run.end_choice {
+            Some(c) => c.what == WhenDone::Keep,
+            None => self.when_done == WhenDone::Keep || self.only_kept(now),
+        }
+    }
+
+    /// Whether the work folder has only the changes that an earlier message
+    /// kept, and all of them.
+    fn only_kept(&self, now: &[CheckpointRepo]) -> bool {
+        self.run.kept.is_some()
+            && self.run.repos.iter().all(|r| {
+                match now.iter().find(|c| is_at(&self.run, r, &c.folder)) {
+                    Some(c) if r.kept => r.kept_print == Some(kept_print(&c.diff_start)),
+                    Some(c) => c.diff_start.trim().is_empty(),
+                    None => true,
+                }
+            })
     }
 
     /// The end of a message that keeps its changes: no push, no PR, in no
@@ -3957,6 +3850,7 @@ impl Job {
     /// changes. `now`: what is in the work folder; a repository that is not
     /// there stays as it was.
     async fn keep(&mut self, now: &[CheckpointRepo]) -> Result<(), String> {
+        let same = self.only_kept(now);
         let saved = self.save_changes(now).await?;
         self.commit(None, saved, None).await?;
         let (mut set, mut prs, mut any) = (Vec::new(), Vec::new(), false);
@@ -3973,8 +3867,15 @@ impl Job {
                     _ => format!("PR #{} in {}", pr.number, r.name),
                 });
             }
-            if kept != r.kept {
-                set.push(json!({"host": r.host, "name": r.name, "kept": kept}));
+            let print = match now.iter().find(|c| is_at(&self.run, r, &c.folder)) {
+                Some(c) if kept => Some(kept_print(&c.diff_start)),
+                Some(_) => None,
+                None => r.kept_print.clone(),
+            };
+            if kept != r.kept || print != r.kept_print {
+                set.push(
+                    json!({"host": r.host, "name": r.name, "kept": kept, "kept_print": print}),
+                );
             }
         }
         let mut patch = json!({"kept": null});
@@ -3987,7 +3888,12 @@ impl Job {
             }
             return Ok(());
         }
-        let reason = self.run.end_choice.as_ref().and_then(|c| c.reason.clone());
+        // A message that changed nothing keeps them for the earlier reason.
+        let reason = match &self.run.end_choice {
+            Some(c) => c.reason.clone(),
+            None if same => self.run.kept.as_ref().and_then(|k| k.reason.clone()),
+            None => None,
+        };
         patch["kept"] = json!(KeptChanges {
             reason: reason.clone()
         });
@@ -4424,7 +4330,8 @@ fn end_rules(when_done: WhenDone) -> &'static str {
         WhenDone::OpenPr => {
             "- Do not commit or push yourself. When your message ends, Ether commits your changes, pushes the branch and opens the PR (or updates the open one), one for each repository that you changed.\n\
              - If the person does not want a push or a PR now, call keep_changes. Ether then pushes nothing for this message, and the changes stay in the thread. It counts for one message: call it again in the next one while the person still wants no push. The last call of keep_changes or open_pr counts.\n\
-             - Never say that nothing is pushed if you did not call keep_changes.\n"
+             - If an earlier message kept changes, a message in which you change no file does not push them. If the person asks for the push or the PR then, call open_pr.\n\
+             - Never say that nothing is pushed if you changed a file and did not call keep_changes.\n"
         }
         WhenDone::Keep => {
             "- Do not commit or push yourself. In this project Ether keeps your changes in the thread when your message ends: it pushes nothing and opens no PR. The person can open the PR from the thread.\n\
@@ -5044,6 +4951,18 @@ mod tests {
             client_id: None,
             created,
         }
+    }
+
+    /// The print of a change is that of its lines, not of where it is.
+    #[test]
+    fn a_kept_print_is_of_the_change_itself() {
+        let at = |blob: &str, line: u32, text: &str| {
+            kept_print(&format!(
+                "diff --git a/x b/x\nindex {blob}..2 100644\n--- a/x\n+++ b/x\n@@ -{line} +{line} @@\n-a\n+{text}\n"
+            ))
+        };
+        assert_eq!(at("1", 3, "b"), at("7", 9, "b"));
+        assert_ne!(at("1", 3, "b"), at("1", 3, "c"));
     }
 
     /// The stdio path's tools are the ones of the runner path, in words too:

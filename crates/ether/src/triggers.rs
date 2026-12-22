@@ -151,7 +151,7 @@ pub(crate) fn repo_of<'a>(p: &'a Project, id: &str) -> Option<&'a ProjectRepo> {
         match r.host {
             GitHost::Github => id.starts_with(&format!("github:{name}:")),
             GitHost::AzureDevops => {
-                let project = name.split('/').next().unwrap_or_default();
+                let project = name.rsplit_once('/').map_or(name.as_str(), |(p, _)| p);
                 id.starts_with(&format!("ado:{name}:"))
                     || id.starts_with(&format!("ado:{project}:workitem:"))
             }

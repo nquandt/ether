@@ -1,7 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, call } from './client';
 import { guarded, useReach, useUpdating } from '../lib/reach';
+import { mergeRepos } from '../lib/repos';
 import type { InboxItem, Thread } from './client';
+import type { components } from './schema';
 
 export const keys = {
   me: ['me'] as const,
@@ -93,13 +95,20 @@ export function useStorage() {
 /** The OIDC sign-in provider; anyone may read it. */
 export const useOidc = () => useQuery({ queryKey: keys.oidc, queryFn: () => call(api.GET('/oidc')) });
 
-export function useRepos(id: string | undefined) {
-  return useQuery({
-    queryKey: keys.repos(id ?? ''),
-    queryFn: () => call(api.GET('/git/{id}/repos', { params: { path: { id: id ?? '' } } })),
-    enabled: !!id,
-    staleTime: 5 * 60_000,
+/** The repositories of all `conns` in one list, and the connections that gave an error. */
+export function useRepos(conns: components['schemas']['GitConn'][]) {
+  const all = useQueries({
+    queries: conns.map((c) => ({
+      queryKey: keys.repos(c.id),
+      queryFn: () => call(api.GET('/git/{id}/repos', { params: { path: { id: c.id } } })),
+      staleTime: 5 * 60_000,
+    })),
   });
+  return {
+    list: mergeRepos(conns.map((conn, i) => ({ conn, repos: all[i]?.data }))),
+    pending: all.some((q) => q.isPending),
+    errors: conns.flatMap((conn, i) => (all[i]?.error ? [{ conn, error: all[i].error }] : [])),
+  };
 }
 
 /** The schedules of a project. */
