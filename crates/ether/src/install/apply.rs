@@ -162,14 +162,8 @@ pub fn copy_dir(from: &Path, to: &Path, skip: &[String]) -> io::Result<()> {
         }
         let (src, dst) = (entry.path(), to.join(&name));
         let ty = entry.file_type()?;
-        if ty.is_symlink() {
-            #[cfg(unix)]
-            {
-                let target = fs::read_link(&src)?;
-                let _ = fs::remove_file(&dst);
-                std::os::unix::fs::symlink(target, &dst)?;
-                continue;
-            }
+        if ty.is_symlink() && ether_os::files::copy_link(&src, &dst)? {
+            continue;
         }
         if src.is_dir() {
             copy_dir(&src, &dst, &[])?;
@@ -195,7 +189,7 @@ fn bootstrap(data: &Path) -> Result<(), Error> {
         deployment: ether_trust::new_deployment_id(),
         owners: vec![key.id(), recovery.id()],
     };
-    write_new(&owner.join("owner.key"), &key.to_bytes())?;
+    ether_os::files::write_private_new(&owner.join("owner.key"), &key.to_bytes())?;
     fs::write(owner.join("trust.json"), serde_json::to_vec_pretty(&trust)?)?;
     let id = ether_mesh::node_id(data)?;
     let host = crate::node::node_name(None, |k| std::env::var(k).ok());
@@ -219,18 +213,6 @@ fn bootstrap(data: &Path) -> Result<(), Error> {
         println!("    {line}");
     }
     Ok(())
-}
-
-fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
-    use std::io::Write;
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    opts.open(path)?.write_all(data)
 }
 
 async fn install_msb(source: &MsbSource, home: &Path) -> Result<(), Error> {
@@ -320,17 +302,12 @@ async fn download_and_unpack(
             fs::create_dir_all(d)?;
         }
         fs::copy(out.join(src), &dst)?;
-        #[cfg(unix)]
         if src == os.msb_exe() {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&dst, fs::Permissions::from_mode(0o755))?;
+            ether_os::files::make_executable(&dst)?;
         }
     }
-    #[cfg(unix)]
     for (link, target) in &files.links {
-        let link = home.join(link);
-        let _ = fs::remove_file(&link);
-        std::os::unix::fs::symlink(target, &link)?;
+        ether_os::files::replace_link(Path::new(target), &home.join(link))?;
     }
     Ok(())
 }

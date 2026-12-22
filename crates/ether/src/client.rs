@@ -93,17 +93,11 @@ impl ClientFile {
     /// on Windows, `$XDG_CONFIG_HOME/ether/client.json` or
     /// `~/.config/ether/client.json` elsewhere.
     pub fn default_path() -> Option<PathBuf> {
-        let env = |k: &str| {
-            std::env::var_os(k)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        };
-        let dir = if cfg!(windows) {
-            env("APPDATA")?
-        } else {
-            env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|h| h.join(".config")))?
-        };
-        Some(dir.join("ether").join("client.json"))
+        Some(
+            ether_os::folders::config()?
+                .join("ether")
+                .join("client.json"),
+        )
     }
 
     /// Reads the file; a missing file is no logins.
@@ -122,29 +116,9 @@ impl ClientFile {
         let dir = path
             .parent()
             .ok_or_else(|| io::Error::other("the login file has no folder"))?;
-        fs::create_dir_all(dir)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-        }
+        ether_os::files::make_private_dir(dir)?;
         let bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        let tmp = path.with_extension("json.new");
-        let _ = fs::remove_file(&tmp);
-        {
-            use std::io::Write;
-            let mut opts = fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            let mut f = opts.open(&tmp)?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
-        }
-        fs::rename(&tmp, path)
+        ether_os::files::replace_private(path, &bytes)
     }
 
     /// The login for `url`, or the current one.

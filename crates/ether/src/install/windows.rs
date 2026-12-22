@@ -158,29 +158,9 @@ pub fn recovery_is_current(reset_secs: Option<u64>, first_delay_ms: Option<u64>)
 /// Reads the recovery of the installed service: `None` if there is no
 /// service or it cannot be read. Any user may read it, the service account
 /// too.
-#[cfg(windows)]
 pub fn recovery_current() -> Option<bool> {
-    use windows_service::service::{ServiceAccess, ServiceFailureResetPeriod};
-    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
-    let scm = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).ok()?;
-    let service = scm
-        .open_service(SERVICE_NAME, ServiceAccess::QUERY_CONFIG)
-        .ok()?;
-    let actions = service.get_failure_actions().ok()?;
-    let reset = match actions.reset_period {
-        ServiceFailureResetPeriod::Never => None,
-        ServiceFailureResetPeriod::After(d) => Some(d.as_secs()),
-    };
-    let first = actions
-        .actions
-        .and_then(|a| a.first().map(|a| a.delay.as_millis() as u64));
-    Some(recovery_is_current(reset, first))
-}
-
-/// Off Windows there is no service to read.
-#[cfg(not(windows))]
-pub fn recovery_current() -> Option<bool> {
-    None
+    ether_os::service::recovery(SERVICE_NAME)
+        .map(|r| recovery_is_current(r.reset_secs, r.first_delay_ms))
 }
 
 /// The `sc.exe` commands that create and configure the service. The

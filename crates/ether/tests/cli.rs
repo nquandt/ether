@@ -347,10 +347,8 @@ async fn logout_ends_the_session_on_the_node() {
     assert!(file.current.is_none());
 }
 
-#[cfg(unix)]
 #[test]
 fn the_login_file_is_the_users_own() {
-    use std::os::unix::fs::PermissionsExt;
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("config").join("ether").join("client.json");
     let mut f = ClientFile::default();
@@ -363,12 +361,16 @@ fn the_login_file_is_the_users_own() {
         label: "CLI on box".into(),
     });
     f.save(&path).unwrap();
-    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&path), 0o600);
-    assert_eq!(mode(path.parent().unwrap()), 0o700);
+    // Windows has no mode: `None`.
+    let is = |p: &std::path::Path, want: u32| {
+        let mode = ether_os::files::mode(p).unwrap();
+        assert_eq!(mode.unwrap_or(want), want);
+    };
+    is(&path, 0o600);
+    is(path.parent().unwrap(), 0o700);
     // Saving again keeps it so.
     f.save(&path).unwrap();
-    assert_eq!(mode(&path), 0o600);
+    is(&path, 0o600);
     assert_eq!(ClientFile::load(&path).unwrap().logins, f.logins);
 }
 
