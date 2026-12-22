@@ -8,12 +8,18 @@ At each step the runner builds a **manifest**: a small JSON document that names 
 
 | Field | Holds |
 | --- | --- |
-| `files` | path, mode, size and pieces of each saved file; or the target of a symlink |
-| `patch` | the change against the start commit, as bytes (the same as the checkpoint's `diff_start`) |
-| `git` | HEAD, its branch, the local branches, the staged state, and a Git pack with the commits that the start and the base do not have; none if there is nothing beyond the start |
+| `repos` | one entry for each repository: `host`, `name` (owner and name) and `folder` below the work folder, and what is saved of it (the next five rows). Today at most one entry, with the folder `""`: the work folder itself |
+| `repos[].start`, `base` | the commits that the change is against |
+| `repos[].files` | the repository's ignored and secret files: path from its folder, mode, size and pieces; or the target of a symlink |
+| `repos[].patch` | the change against the start commit, as bytes (the same as the checkpoint's `diff_start`) |
+| `repos[].git`, `git_lost` | HEAD, its branch, the local branches, the staged state, and a Git pack with the commits that the start and the base do not have; none if there is nothing beyond the start. Or why it is not there |
+| `files` | the files outside of every repository: the keep folder, and in a work folder with no repository every file |
+| `clones` | folder, URL (without user name, password and query) and commit of other repositories in the work folder, that the agent cloned or made. Their content is not saved |
 | `skipped`, `caches` | what was not saved and why; the cache and build folders left out |
 
 Content is cut in **pieces** of 1 MiB. The runner sends a piece in `file_put`; the node writes it and answers `file_ref` with a new, random **ref**. The manifest names pieces by ref and SHA-256; a sealed piece has no hash there, because the hash of a short secret can be guessed. The manifest is itself stored as pieces, and the checkpoint carries only their refs (`files.manifest`).
+
+**Several repositories.** The format is ready for a project with a list of repositories, side by side in the work folder: `repos` gets more entries, each with its own folder, start, change, commits and files. At a restore the runner takes the entry that has the host, name and folder of a repository of the sandbox, and tells the agent about an entry with none. The limits and the lists `skipped` and `caches` stay for the whole work folder, with paths from there. A clone in `clones` that is a repository of the project moves to `repos`. The node reads only the refs, of every entry, so it needs no change.
 
 **Atomic.** The runner sends the checkpoint only after the node confirmed every piece it names. The node writes `files` into the run's `runstate` in the same `RunCommit` as the session, so session and files count together or not at all. If the manifest cannot be stored, the runner sends no checkpoint for that step: the older one, with its older session, stays the newest. A single piece that the store refuses makes that file "not saved" for this step, and the next step tries again.
 
@@ -25,14 +31,14 @@ Content is cut in **pieces** of 1 MiB. The runner sends a piece in `file_put`; t
 
 Pieces are objects in the deployment's bucket, next to the space logs: `files/<space>/<thread>/<ref>`. They are not in the space store (SQLite), whose log would carry them for good. A storage move copies them, because it copies every key.
 
-**Removal.** A ref is given out once and never names other content. The runner names in a manifest only refs of the manifest before it, or new ones; so a ref that a committed manifest no longer names is never named again. After each commit the node therefore deletes the refs of the last manifest that the new one does not name. No lock is needed, and a gateway that lost the run cannot delete what the next one uses. Pieces that no commit ever named (a crash during an upload) go when the next run of the thread starts: before its sandbox exists, the node lists the thread's prefix and deletes what the newest manifest does not name. Deleting the thread deletes the prefix.
+**Removal.** A ref is given out once and never names other content. The runner names in a manifest only refs of the manifest before it, or new ones; so a ref that a committed manifest no longer names is never named again. After each commit the node therefore deletes the refs of the last manifest that the new one does not name. No lock is needed, and a gateway that lost the run cannot delete what the next one uses. Pieces that no commit ever named (a crash during an upload) go when the next run of the thread starts: before its sandbox exists, the node lists the thread's prefix and deletes what the newest manifest does not name. Deleting the thread deletes the prefix. A store credential with no right to delete keeps working: the old pieces then stay, and the node logs it.
 
 The newest state stays until the thread is deleted. The next run of the thread starts from it. A run on a new branch (the PR was merged) takes the files and not the commits or the diff.
 
 ## What is saved
 
 - **Ignored files**: what `git ls-files --others --ignored` lists. In a work folder with no repository: every file.
-- **Left out**: folders named `node_modules`, `.venv`, `target`, `dist`, `build`, `.next`, `.cache` and so on ([files.ts](../../runner/src/files.ts), `CACHES` and `BUILD`). `BUILD` names count only where Git ignores them. A repository inside the work folder is listed as not saved.
+- **Left out**: folders named `node_modules`, `.venv`, `target`, `dist`, `build`, `.next`, `.cache` and so on ([scan.ts](../../runner/src/scan.ts), `CACHES` and `BUILD`). `BUILD` names count only where Git ignores them. Another repository inside the work folder is in `clones`, with at most 20 entries: Git is asked for its URL and commit only when its `HEAD`, reflog or config changed.
 - **Keep folder**: `.ether/keep/` in the work folder, hidden through `.git/info/exclude`. The instructions tell the agent about it. Neither the size per file nor the cache names count there; the total does.
 - **Limits**: 20 MiB per file, 500 MiB and 20,000 files in total, 1 MiB per secret file, 100 MiB for the pack. Constants in [step_files.rs](../../crates/ether/src/step_files.rs), sent in the stage.
 - **Never**: the runner's state folder, `.git`, sockets and devices, symlinks that lead out of the work folder. Ether's tokens are in none of the saved places: the runner token leaves the environment at the start, and Git and models go through the node.
@@ -51,7 +57,7 @@ The newest state stays until the thread is deleted. The next run of the thread s
 
 **Encryption.** AES-256-GCM in the node, before the bytes go to the bucket. The key is derived (HMAC-SHA-256 with a label of its own) from a key that is not in the store:
 
-1. `ETHER_CHECKPOINT_KEY`, 32 random bytes in base64, a deployment secret that every gateway node gets; or
+1. `ETHER_CHECKPOINT_KEY`, 32 random bytes in base64, a deployment secret that every gateway node gets (or `checkpoint_key` in the node's `config.json`). A host sandbox does not inherit it; or
 2. the Entra token key, which already seals people's refresh tokens and lives in Key Vault.
 
 The additional data binds each piece to its deployment, space, thread, owner (the identity the run acts as) and ref. The node reads only below the run's own thread. A run that acts as someone else cannot open them.
@@ -82,10 +88,22 @@ All additive in protocol 2: frames `file_put` and `file_get` up, `file_ref` and 
 
 ## Cost
 
-One Git listing of ignored files, a few short Git calls for the refs and the index, and one `lstat` per saved file. Measured with [step-cost.ts](../../runner/test/step-cost.ts); the numbers are in the last section.
+One Git listing of ignored files, a few short Git calls for the refs and the index, and one `lstat` per saved file.
+
+Measured with [step-cost.ts](../../runner/test/step-cost.ts) on a Windows computer (where a process start is slow) with other work on it, the store in memory: 3,000 tracked files, 40,000 files in `node_modules`, 300 ignored files of 10 KB. The first step is one run; the others are medians of 15.
+
+| Step | The diff | Step files, added | Sent |
+| --- | --- | --- | --- |
+| the first one | 727 ms | 285 ms | 302 pieces, 3 MB |
+| nothing changed | 349 ms | 55 ms | nothing |
+| one ignored file changed | 323 ms | 55 ms | 2 pieces, 46 KB |
+| one local commit | 146 ms | 162 ms | 3 pieces, 51 KB |
+
+`node_modules` is not walked: Git gives an ignored folder as one name. Before this change the diff took 2,035 ms with nothing changed: its temporary index had no file times, so Git read every tracked file again. It now starts as a copy of the repository's index, so a step takes less time than before. The times vary with the load of the computer: a second run on the same one, with more other work, had 1,621 ms and 110 ms with nothing changed. The time to send is not in the numbers; it is the round trip to the node and its store for the changed pieces, 8 at a time, and none with no change. The manifest is sent whole when it changes: 45 KB for 300 files, about 3 MB at the limit of 20,000.
 
 ## Not covered
 
+- The content of other repositories in the work folder: only named.
 - A merge, rebase or cherry-pick under way, stashes, tags, and Git configuration.
 - Installed tools, caches and processes outside the work folder.
 - Empty folders, hard links as links, extended attributes, and the executable bit of files saved on Windows.

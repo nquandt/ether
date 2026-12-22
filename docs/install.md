@@ -183,7 +183,7 @@ Checked on 2026-12-21 with two Linux nodes in containers on two computers and an
 1. **The first node (A).** In one shell, with the credential in the environment (never on the command line):
 
    ```
-   export ETHER_AZURE_SAS='<container SAS: read, create, write, list>'
+   export ETHER_AZURE_SAS='<container SAS: read, create, write, delete, list>'
    ether --data <data A> up --http 0.0.0.0:4747 \
      --referee azure+https://<account>.blob.core.windows.net/<container>/<prefix>
    ```
