@@ -102,6 +102,7 @@ pub fn data_dir(env: &impl Env) -> Option<PathBuf> {
 /// | `ETHER_ACA_NODE_URL` | none: the gateway's stable name as a sandbox reaches it: `https://<gateway app FQDN>` (or `http://<address>:<port>`) |
 /// | `ETHER_ROLES` | `control,gateway`: `control` (web and API), `gateway` (owns runs), or both |
 /// | `ETHER_EGRESS_FEEDS` | none: the package hosts that sandboxes may read: presets and hosts, comma-separated (see [`crate::feeds`]) |
+/// | `ETHER_EGRESS_ADO_FEEDS` | none: the private Azure Artifacts feeds that sandboxes may read as their run's identity: `<org>/<project>/<feed>`, `<org>/<feed>` or `<org>`, comma-separated (see [`crate::ado_feeds`]) |
 /// | `ETHER_EGRESS_GITHUB` | `on`: the public GitHub repositories that sandboxes may read: `on`, `off`, or owners and repositories, comma-separated (see [`crate::github_public`]) |
 /// | `ETHER_CHECKPOINT_KEY` | a key derived from the Entra token key, else the Key Vault secret `ether-checkpoint-key`, else the key of another node; with none, secret files (`.env` and such) are not in the checkpoints. Base64 of 32 random bytes (see [`crate::checkpoint_key`]) |
 /// | `ETHER_ENTRA_*` | none: enterprise sign-in with Microsoft Entra ID (see [`crate::entra_sign_in::EntraConfig::from_env`]) |
@@ -169,6 +170,10 @@ pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
     if let Some(f) = get(env, "ETHER_EGRESS_FEEDS") {
         cfg.egress.feeds =
             crate::feeds::parse(&f).map_err(|e| format!("ETHER_EGRESS_FEEDS: {e}"))?;
+    }
+    if let Some(f) = get(env, "ETHER_EGRESS_ADO_FEEDS") {
+        cfg.egress.ado_feeds =
+            crate::ado_feeds::parse(&f).map_err(|e| format!("ETHER_EGRESS_ADO_FEEDS: {e}"))?;
     }
     if let Some(g) = get(env, "ETHER_EGRESS_GITHUB") {
         cfg.egress.github = crate::github_public::PublicGithub::parse(&g)
@@ -758,6 +763,23 @@ mod tests {
             err.starts_with("ETHER_EGRESS_FEEDS") && err.contains("npm"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn the_private_feeds_come_from_the_environment() {
+        let with = |v: &str| {
+            config_from_env(&env_of(&[
+                ("ETHER_REFEREE", REFEREE),
+                ("ETHER_EGRESS_ADO_FEEDS", v),
+            ]))
+        };
+        assert!(with("none").unwrap().egress.ado_feeds.is_empty());
+        let c = with("acme/web/packages, acme/shared").unwrap();
+        assert_eq!(c.egress.ado_feeds.len(), 2);
+        let back: NodeConfig = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.egress, c.egress);
+        let err = with("https://pkgs.dev.azure.com/acme").unwrap_err();
+        assert!(err.starts_with("ETHER_EGRESS_ADO_FEEDS"), "{err}");
     }
 
     #[test]

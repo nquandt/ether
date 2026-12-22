@@ -767,7 +767,7 @@ fn admit(token: &str, caller: Caller) -> Result<Admitted, Response> {
         return Err((
             StatusCode::TOO_MANY_REQUESTS,
             format!(
-                "the run reached its limit of {} model calls on the Ether gateway (`gateway_limits.max_calls` in the node config)",
+                "the run reached its limit of {} model calls on the Ether gateway (`gateway_limits.max_calls` in Ether's config)",
                 e.limits.max_calls
             ),
         )
@@ -844,7 +844,7 @@ async fn call(
         (
             StatusCode::PAYLOAD_TOO_LARGE,
             format!(
-                "the request is larger than the Ether gateway takes ({max} bytes, `gateway_limits.max_request_bytes` in the node config)"
+                "the request is larger than the Ether gateway takes ({max} bytes, `gateway_limits.max_request_bytes` in Ether's config)"
             ),
         )
             .into_response()

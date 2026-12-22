@@ -163,6 +163,18 @@ impl App {
         *self.clock.lock().expect("the clock lock") = Arc::new(f);
     }
 
+    /// Whether this is a company's deployment: people sign in with Microsoft
+    /// Entra ID. Such a deployment shows its services to owners, and no
+    /// nodes and no join ticket to anyone.
+    pub fn company(&self) -> bool {
+        self.entra.is_some()
+    }
+
+    /// The words for a personal deployment, or for a company's.
+    pub fn words(&self, personal: &'static str, company: &'static str) -> &'static str {
+        if self.company() { company } else { personal }
+    }
+
     /// The settings of the deployment. With Entra sign-in it is a company's
     /// deployment: it is for a team until an owner chooses otherwise, so the
     /// first person is not asked who it is for.

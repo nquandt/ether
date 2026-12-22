@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useThreads, useNodes } from '../api/hooks';
+import { useCompany, useNodes, useThreads } from '../api/hooks';
 import { agoWords } from '../lib/format';
 import { NodeIc, Retry } from '../ui/icons';
 import { Bare } from './SignIn';
@@ -9,7 +9,8 @@ export function PausedView() {
   const qc = useQueryClient();
   const nodes = useNodes();
   const threads = useThreads();
-  const last = nodes.data?.nodes.find((n) => n.this_node);
+  const company = useCompany();
+  const last = company ? undefined : nodes.data?.nodes.find((n) => n.this_node);
   const lastSeen = qc.getQueryState(['me'])?.dataUpdatedAt;
   const active = (threads.data ?? []).filter((t) => t.state === 'running' || t.state === 'needs_you').length;
   return (
@@ -32,8 +33,9 @@ export function PausedView() {
         Ether is paused
       </h1>
       <p className="muted" style={{ fontSize: 15, lineHeight: '23px', paddingBottom: 24 }}>
-        No node is on, so nothing runs and nothing new is saved. Turn on any node of the mesh and Ether continues where it
-        stopped.
+        {company
+          ? 'Ether does not answer, so nothing new is saved. Work continues where it stopped when Ether is back. If this takes long, tell the people who run it.'
+          : 'No node is on, so nothing runs and nothing new is saved. Turn on any node of the mesh and Ether continues where it stopped.'}
       </p>
       <div className="f-kv" style={{ gridTemplateColumns: '116px minmax(0,1fr)' }}>
         {last && (
@@ -52,7 +54,7 @@ export function PausedView() {
           </>
         )}
         <span>While paused</span>
-        <span>GitHub events and schedules wait. Ether reads them when a node is back.</span>
+        <span>GitHub events and schedules wait. Ether reads them when {company ? 'it' : 'a node'} is back.</span>
         <span>This browser</span>
         <span>Shows what it saw last, read-only. New messages wait here.</span>
       </div>

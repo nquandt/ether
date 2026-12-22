@@ -86,7 +86,7 @@ impl Ado {
     }
 
     /// The `Authorization` header value of a call with `token`.
-    fn authorization(&self, token: &str) -> String {
+    pub(crate) fn authorization(&self, token: &str) -> String {
         if self.bearer {
             format!("Bearer {token}")
         } else {

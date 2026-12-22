@@ -14,6 +14,7 @@ import {
   type Ctx,
   type KeyEv,
   type Pending,
+  hiddenCommands,
 } from './shortcuts';
 
 const ev = (key: string, mods: Partial<KeyEv> = {}): KeyEv => ({
@@ -164,5 +165,17 @@ describe('names', () => {
     expect(rows).toHaveLength(COMMANDS.filter((c) => c.keys).length);
     expect(rows.find((r) => r.id === 'palette')?.caps).toEqual(['⌘K']);
     expect(rows.find((r) => r.id === 'go-inbox')).toMatchObject({ caps: ['G', 'I'], seq: true });
+  });
+
+  it('has no Nodes in a company, neither as keys nor in the sheet', () => {
+    const hidden = hiddenCommands(true, true);
+    const first = match(null, ev('g'), { ...pc, hidden });
+    expect(match(first.pending, ev('n'), { ...pc, now: 1500, hidden }).run).not.toBe('go-nodes');
+    expect(sheet(true, hidden).flatMap((g) => g.rows).map((r) => r.id)).not.toContain('go-nodes');
+    // Only an owner checks the services for updates.
+    expect(hidden).not.toContain('check-updates');
+    expect(hiddenCommands(true, false)).toContain('check-updates');
+    // A personal Ether hides nothing, from a member too.
+    expect(hiddenCommands(false, false)).toEqual([]);
   });
 });

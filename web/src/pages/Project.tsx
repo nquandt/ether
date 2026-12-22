@@ -982,7 +982,7 @@ function ScheduleList({ p }: { p: Project }) {
         <textarea className="inp" value={task} onChange={(e) => setTask(e.target.value)} />
       </Field>
       <div className="two">
-        <Field label="When Ether was paused" hint="What to do with the times that passed while no node was on.">
+        <Field label="When Ether was paused" hint="What to do with the times that passed while Ether was off.">
           <Picker<MissedRun['kind']>
             label="When Ether was paused"
             value={missed}

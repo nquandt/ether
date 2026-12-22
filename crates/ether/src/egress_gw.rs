@@ -26,9 +26,12 @@
 //!   Git route is one case of this layer.
 //! - **REST** on the run's repository (`api.github.com/repos/<repo>…`,
 //!   `…/_apis/git/repositories/<repo>…`): reads only, with the credential.
-//! - **A feed**: reads only (GET and HEAD, else 405), forwarded, with the
-//!   feed's credential once a source has one. The gateway follows no
-//!   redirect of a feed: the sandbox does, and only to another ruled host.
+//! - **A public feed**: reads only (GET and HEAD, else 405), forwarded with
+//!   no credential. The gateway follows no redirect of such a feed: the
+//!   sandbox does, and only to another ruled host.
+//! - **A private Azure Artifacts feed** that the deployment allows: reads
+//!   only, with the Azure DevOps token of the run's identity
+//!   ([`crate::ado_feeds`]).
 //! - **Any other public GitHub repository**: to read only, by the rules of
 //!   [`crate::github_public`].
 //! - anything else on a ruled host: 403.
@@ -67,10 +70,10 @@ pub const HOST_HEADER: &str = "x-ether-host";
 /// The ruled hosts: the Git hosts, GitHub's file hosts when public
 /// repositories may be read, and the configured feeds.
 pub fn ruled_hosts(cfg: &EgressConfig) -> Vec<String> {
-    let mut v: Vec<String> = [GITHUB, GITHUB_API, ADO, ADO_OLD]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    // The private feeds first: on ACA the first rule that matches wins, and
+    // `<org>.pkgs.visualstudio.com` is under a pattern of the Git hosts.
+    let mut v = crate::ado_feeds::hosts(&cfg.ado_feeds);
+    v.extend([GITHUB, GITHUB_API, ADO, ADO_OLD].map(String::from));
     if cfg.github.is_on() {
         v.extend(FILE_HOSTS.map(String::from));
         v.extend(SIGNING_HOSTS.map(String::from));
@@ -96,11 +99,16 @@ pub enum RuledKind {
     /// `raw.githubusercontent.com`, `codeload.github.com`: public files.
     GithubFiles,
     Feed(FeedHost),
+    /// `pkgs.dev.azure.com`, `<org>.pkgs.visualstudio.com`: private feeds.
+    AdoFeed,
 }
 
 /// What `host` is for a deployment. A file host of GitHub that is a feed too
 /// stays a feed. The signing roots are read like a feed, with public GitHub.
 fn kind_in(host: &str, cfg: &EgressConfig) -> Option<RuledKind> {
+    if !cfg.ado_feeds.is_empty() && crate::ado_feeds::is_host(host) {
+        return Some(RuledKind::AdoFeed);
+    }
     kind_of(host, &cfg.feeds).or_else(|| {
         if !cfg.github.is_on() {
             return None;
@@ -276,7 +284,7 @@ pub enum Purpose {
 #[async_trait::async_trait]
 pub trait CredentialSource: Send + Sync {
     /// The credential of `sandbox` for `host`; none when the source has none
-    /// for it (a feed, today).
+    /// for it.
     async fn credential(
         &self,
         sandbox: &RuledSandbox,
@@ -289,6 +297,12 @@ pub trait CredentialSource: Send + Sync {
     /// no such token.
     async fn public_read(&self, _sandbox: &RuledSandbox) -> Option<String> {
         None
+    }
+
+    /// The `Authorization` value for reads of private Azure Artifacts feeds
+    /// by the sandbox named `sandbox`; an error says what its identity lacks.
+    async fn ado_packages(&self, _sandbox: &str) -> Result<String, String> {
+        Err("this node has no Azure DevOps identity for a sandbox".into())
     }
 }
 
@@ -340,6 +354,12 @@ impl CredentialSource for GitConnections {
                 crate::log_line(&format!("egress: no token for public reads: {e}"));
                 None
             })
+    }
+
+    async fn ado_packages(&self, sandbox: &str) -> Result<String, String> {
+        crate::identity::ado_authorization(&self.app, sandbox)
+            .await
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -481,6 +501,7 @@ pub struct NodeEgress {
     /// For the feeds and public GitHub: a redirect goes back to the sandbox, so a feed cannot
     /// send the node to a host that is not allowed.
     feeds: reqwest::Client,
+    ado_feeds: crate::ado_feeds::AdoFeeds,
 }
 
 impl NodeEgress {
@@ -498,18 +519,20 @@ impl NodeEgress {
     ) -> Arc<NodeEgress> {
         let http =
             || reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(10));
+        let feeds = http()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("the HTTP client builds");
         Arc::new(NodeEgress {
             app,
             deployment: deployment.to_string(),
+            ado_feeds: crate::ado_feeds::AdoFeeds::new(cfg.ado_feeds.clone(), feeds.clone()),
             cfg,
             ca: tokio::sync::OnceCell::new(),
             source,
             filters: Filters::default(),
             http: http().build().expect("the HTTP client builds"),
-            feeds: http()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .expect("the HTTP client builds"),
+            feeds,
         })
     }
 
@@ -610,7 +633,8 @@ impl NodeEgress {
             RuledKind::GithubFiles => {
                 return refuse(StatusCode::FORBIDDEN, "not a ruled host".into());
             }
-            RuledKind::Feed(feed) => self.feed(&sandbox, &call.host, &feed, req).await,
+            RuledKind::Feed(feed) => self.feed(&call.host, &feed, req).await,
+            RuledKind::AdoFeed => self.ado_feed(&sandbox, &call.host, req).await,
             RuledKind::GithubGit | RuledKind::GithubApi | RuledKind::Ado => {
                 if git.is_empty() {
                     return refuse(StatusCode::FORBIDDEN, "this run has no Git route".into());
@@ -782,9 +806,38 @@ impl NodeEgress {
             .await
     }
 
-    /// A read of a package feed: forwarded, with the feed's credential once
-    /// a source has one. A sandbox never writes to a feed.
-    async fn feed(&self, _sandbox: &str, host: &str, feed: &FeedHost, req: Request) -> Response {
+    /// A read of a private Azure Artifacts feed, as the sandbox's identity.
+    async fn ado_feed(&self, sandbox: &str, host: &str, req: Request) -> Response {
+        let refuse = crate::ado_feeds::refuse;
+        let names = match self.ado_feeds.check(host, req.method(), req.uri().path()) {
+            Ok(n) => n,
+            Err((status, why)) => {
+                // A deployment may have the host as a public feed too: the
+                // other feeds on it stay open, with no credential.
+                if let Some(RuledKind::Feed(f)) = kind_of(host, &self.cfg.feeds) {
+                    return self.feed(host, &f, req).await;
+                }
+                return refuse(host, status, &why);
+            }
+        };
+        let authorization = match self.source.ado_packages(sandbox).await {
+            Ok(a) => a,
+            Err(e) => {
+                return refuse(
+                    host,
+                    StatusCode::FORBIDDEN,
+                    &format!("this run has no Azure DevOps identity to read the feed with: {e}"),
+                );
+            }
+        };
+        self.ado_feeds
+            .read(&self.app.git_hosts, host, names, req, &authorization)
+            .await
+    }
+
+    /// A read of a public package feed: forwarded, with no credential. A
+    /// sandbox never writes to a feed.
+    async fn feed(&self, host: &str, feed: &FeedHost, req: Request) -> Response {
         if req.method() != Method::GET && req.method() != Method::HEAD {
             crate::log_line(&format!(
                 "egress: {host} refused: {} on a feed",
