@@ -39,6 +39,7 @@ mod resume;
 mod runner;
 mod runpath;
 mod sandbox_group;
+mod sealed_store;
 mod settings;
 mod slow_open;
 mod stop;

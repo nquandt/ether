@@ -71,7 +71,7 @@ param bucketContainer string = 'ether'
 @maxValue(365)
 param blobRetentionDays int = 7
 
-@description('Leave this out: the template makes it. The random part of the key for saved secret files, used only at the first deployment.')
+@description('Leave this out: the template makes it. The random part of the key that encrypts the store, used only at the first deployment.')
 @secure()
 param checkpointKeySeed string = '${newGuid()}${newGuid()}'
 
@@ -266,7 +266,7 @@ resource bucketRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   }
 }
 
-// ---- Key Vault: the node key, the membership and the key for secret files ----
+// ---- Key Vault: the node key, the membership and the key of the store ----
 
 resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
   name: take('${namePrefix}-kv-${suffix}', 24)
@@ -283,16 +283,17 @@ resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
   }
 }
 
-// The key that seals the secret files (.env and such) of saved steps. Made
-// once: a later deployment leaves the secret as it is. The value is the
-// base64 of 32 bytes: 42 hex digits are base64 digits, and `A=` ends it.
+// The key that encrypts the store in the container. Without it all data is
+// lost: keep a copy (docs/deploy-azure.md, "Make a backup"). Made once: a
+// later deployment leaves the secret as it is. The value is the base64 of 32
+// bytes: 42 hex digits are base64 digits, and `A=` ends it.
 @onlyIfNotExists()
 resource checkpointKey 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
   parent: vault
   name: 'ether-checkpoint-key'
   properties: {
     value: '${take(replace(checkpointKeySeed, '-', ''), 42)}A='
-    contentType: 'The key for saved secret files. Do not change or delete it.'
+    contentType: 'The key that encrypts the store. Without it all data is lost: keep a copy, do not change or delete it.'
   }
 }
 

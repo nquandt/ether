@@ -18,8 +18,9 @@ use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::Instant;
 
 use crate::model::{self, Cmd, Model, Obj, Query};
+use crate::store_key::Sealing;
 
-type Store = SpaceStore<Model, Bucket>;
+pub(crate) type Store = SpaceStore<Model, Bucket>;
 
 /// A request for a space.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -79,6 +80,14 @@ pub struct Spaces {
     /// a file of its own (see [`Spaces::local_path`]).
     opens: std::sync::atomic::AtomicU64,
     dir: PathBuf,
+    /// Whether the stores are sealed, and with which key (see
+    /// [`crate::store_key`]). The node keeps it current.
+    sealing: std::sync::RwLock<Sealing>,
+    /// An open found a sealed store with no key for it.
+    sealed: std::sync::atomic::AtomicBool,
+    /// For each led space with a sealed store: how far the removal of its
+    /// clear objects is, by the epoch of the store.
+    cleaning: Mutex<HashMap<String, (u64, Clean)>>,
     led: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Store>>>>,
     pub roles: Mutex<BTreeMap<String, Role>>,
     changes: broadcast::Sender<String>,
@@ -106,6 +115,17 @@ pub struct Spaces {
     /// The node stops: as a leader it takes no run for another node (see
     /// [`Spaces::close_takes`]).
     takes_closed: std::sync::atomic::AtomicBool,
+}
+
+/// Where the removal of the clear objects of a space is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Clean {
+    First,
+    /// A pass ran. One more follows with the next periodic snapshot: the
+    /// leader before this one may have put an object after the first pass.
+    Again,
+    Runs,
+    Done,
 }
 
 /// Runs before each open of a space, on the thread of the open, with the
@@ -150,6 +170,9 @@ impl Spaces {
             health: Mutex::new(ShipHealth::default()),
             opens: Default::default(),
             dir,
+            sealing: Default::default(),
+            sealed: Default::default(),
+            cleaning: Default::default(),
             led: Mutex::new(HashMap::new()),
             roles: Mutex::new(BTreeMap::new()),
             changes,
@@ -312,10 +335,81 @@ impl Spaces {
 
     /// Ships the led spaces until `stopped`: see [`shipper`].
     pub async fn ship_loop(self: Arc<Self>, group: Duration, stopped: watch::Receiver<bool>) {
-        shipper(&self.ship_wake, group, stopped, |snapshot| {
-            self.ship_all(snapshot)
+        let me = &self;
+        shipper(&self.ship_wake, group, stopped, |snapshot| async move {
+            me.ship_all(snapshot).await;
+            me.clean(snapshot);
         })
         .await
+    }
+
+    pub(crate) fn set_sealing(&self, s: Sealing) {
+        *self.sealing.write().expect("lock") = s;
+    }
+
+    /// Why this node can open no store now, if so.
+    pub(crate) fn locked(&self) -> Option<String> {
+        match &*self.sealing.read().expect("lock") {
+            Sealing::Locked(why) => Some(format!("the store is encrypted: {why}")),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn sealing_on(&self) -> bool {
+        matches!(&*self.sealing.read().expect("lock"), Sealing::On(_))
+    }
+
+    pub(crate) fn found_sealed(&self) -> bool {
+        self.sealed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Seals and opens what `space` has in the bucket; none while the
+    /// deployment does not seal its stores.
+    pub(crate) fn sealer(&self, space: &str) -> Option<Arc<dyn ether_store::Sealer>> {
+        match &*self.sealing.read().expect("lock") {
+            Sealing::On(k) => Some(Arc::new(k.sealer(space))),
+            _ => None,
+        }
+    }
+
+    /// Removes the clear objects of the led spaces whose store is sealed, in
+    /// the background: once after the store got its seal (or opened), and
+    /// with the periodic snapshots until a pass finds none.
+    fn clean(self: &Arc<Self>, tick: bool) {
+        let mut cleaning = self.cleaning.lock().expect("lock");
+        for (space, (epoch, state)) in cleaning.iter_mut() {
+            let first = *state == Clean::First;
+            if !first && !(tick && *state == Clean::Again) {
+                continue;
+            }
+            *state = Clean::Runs;
+            let (me, space, epoch) = (self.clone(), space.clone(), *epoch);
+            tokio::spawn(async move {
+                let next = match crate::store_key::clean(&me, &space).await {
+                    Ok(0) if !first => {
+                        println!("space {space}: the bucket has no clear object of it");
+                        Clean::Done
+                    }
+                    Ok(0) => Clean::Again,
+                    Ok(n) => {
+                        println!(
+                            "space {space}: replaced or deleted {n} clear objects in the bucket"
+                        );
+                        Clean::Again
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "{space}: clear objects of before the encryption are still in the bucket (tried again later): {e}"
+                        );
+                        Clean::Again
+                    }
+                };
+                let mut cleaning = me.cleaning.lock().expect("lock");
+                if let Some(c) = cleaning.get_mut(&space).filter(|c| c.0 == epoch) {
+                    c.1 = next;
+                }
+            });
+        }
     }
 
     pub fn mesh(&self) -> &Mesh {
@@ -425,7 +519,8 @@ impl Spaces {
                     if let Some(hook) = self.open_hook.get() {
                         hook(space);
                     }
-                    match Store::open(self.bucket(), space, *epoch, &path).await {
+                    let seal = self.sealer(space);
+                    match Store::open_sealed(self.bucket(), space, *epoch, &path, seal).await {
                         Ok(store) => {
                             println!(
                                 "space {space}: opened in {} ms ({})",
@@ -440,6 +535,9 @@ impl Spaces {
                         }
                         Err(e) => {
                             eprintln!("{space}: restore failed: {e}");
+                            if matches!(e, ether_store::Error::Locked(_)) {
+                                self.sealed.store(true, std::sync::atomic::Ordering::SeqCst);
+                            }
                             self.led.lock().expect("lock").remove(space);
                         }
                     }
@@ -470,7 +568,7 @@ impl Spaces {
     /// whose fence refuses the ship is dropped: another node leads it now.
     pub async fn ship_all(&self, snapshot: bool) {
         let _gate = self.gate.read().await;
-        let mut failed = None;
+        let mut failed = self.locked();
         let led: Vec<_> = self
             .led
             .lock()
@@ -480,7 +578,12 @@ impl Spaces {
             .collect();
         for (space, store) in led {
             let mut s = store.lock().await;
-            let res = if snapshot || s.segments() >= SNAPSHOT_SEGMENTS {
+            if !s.seals()
+                && let Some(seal) = self.sealer(&space)
+            {
+                s.seal_with(seal);
+            }
+            let res = if snapshot || s.segments() >= SNAPSHOT_SEGMENTS || s.wants_seal() {
                 s.snapshot().await
             } else {
                 s.ship().await
@@ -492,6 +595,12 @@ impl Spaces {
                     self.led.lock().expect("lock").remove(&space);
                 } else {
                     failed = Some(format!("{space}: {e}"));
+                }
+            } else if s.seals() {
+                let mut cleaning = self.cleaning.lock().expect("lock");
+                let c = cleaning.entry(space).or_insert((0, Clean::First));
+                if c.0 != s.epoch() {
+                    *c = (s.epoch(), Clean::First);
                 }
             }
         }
@@ -528,7 +637,9 @@ impl Spaces {
         // a move of the store (which waits for joins) never waits for this.
         let unknown = !self.led.lock().expect("lock").contains_key(space)
             && !self.roles.lock().expect("lock").contains_key(space);
+        // A node that cannot open the stores joins no lease.
         if unknown
+            && self.locked().is_none()
             && self.mesh.allows(space)
             && self.may_hold(space) != Some(false)
             && let Some(tx) = self.want.get()
@@ -555,8 +666,10 @@ impl Spaces {
         let observed;
         let roles = if role.is_none() {
             let Some(leader) = self.observe(space).await else {
+                let why = self.locked().map(|w| format!(": {w}"));
                 return Err(SpaceError::Unavailable(format!(
-                    "no node holds space {space} now"
+                    "no node holds space {space} now{}",
+                    why.unwrap_or_default()
                 )));
             };
             observed = Mutex::new(BTreeMap::from([(

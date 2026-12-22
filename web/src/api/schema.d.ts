@@ -2957,6 +2957,8 @@ export interface components {
         };
         /** @description The store, as the service that answers sees it. */
         SystemStore: {
+            /** @description Ether encrypts what it saves ([`crate::store_key`]). */
+            encrypted: boolean;
             /** @description Every change of this service is saved. */
             in_sync: boolean;
             /** @description `folder`, `azure` or `s3`. */

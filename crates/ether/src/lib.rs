@@ -49,6 +49,7 @@ pub mod service;
 pub mod spaces;
 pub mod step_files;
 pub mod storage;
+pub mod store_key;
 pub mod supervised;
 pub mod system;
 pub mod triggers;

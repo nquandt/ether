@@ -29,7 +29,7 @@ Content is cut in **pieces** of 1 MiB. The runner sends a piece in `file_put`; t
 
 ## Storage
 
-Pieces are objects in the deployment's bucket, next to the space logs: `files/<space>/<thread>/<ref>`. They are not in the space store (SQLite), whose log would carry them for good. A storage move copies them, because it copies every key.
+Pieces are objects in the deployment's bucket, next to the space logs: `files/<space>/<thread>/<ref>`. They are not in the space store (SQLite), whose log would carry them for good. A storage move copies them, because it copies every key. When the stores of the deployment are encrypted, a piece that holds no secret file is sealed too, with the key of its space, and its object has `.sealed` at the end of the name ([architecture.md, What the bucket shows](../architecture.md#what-the-bucket-shows)). The ref in the manifest is the same.
 
 **Removal.** A ref is given out once and never names other content. The runner names in a manifest only refs of the manifest before it, or new ones; so a ref that a committed manifest no longer names is never named again. After each commit the node therefore deletes the refs of the last manifest that the new one does not name. No lock is needed, and a gateway that lost the run cannot delete what the next one uses. Pieces that no commit ever named (a crash during an upload) go when the next run of the thread starts: before its sandbox exists, the node lists the thread's prefix and deletes what the newest manifest does not name. Deleting the thread deletes the prefix. A store credential with no right to delete keeps working: the old pieces then stay, and the node logs it.
 
@@ -57,9 +57,11 @@ The newest state stays until the thread is deleted. The next run of the thread s
 
 **Encryption.** AES-256-GCM in the node, before the bytes go to the bucket. The additional data binds each piece to its deployment, space, thread, owner (the identity the run acts as) and ref. The node reads only below the run's own thread. A run that acts as someone else cannot open them.
 
-There is no key per space today ([architecture.md](../architecture.md), "Planned"); when there is one, it takes the place of this key.
+The key of a space, which seals its store, does not take the place of this one: these pieces are bound to the owner of the run too, and they were sealed before stores were.
 
 ### The key
+
+The same key encrypts the stores in the bucket when that is on: always by default with a key from 1, 2 or 3, and only by a setting with key 4 ([architecture.md](../architecture.md#what-the-bucket-shows)). **Then all data is lost without it: keep a copy.**
 
 No person makes or copies the key. A node seals with the first of these that it has:
 
@@ -91,7 +93,7 @@ A runner or a sandbox has no node key and no certificate, and it does not reach 
 - a node that is limited to some spaces;
 - a container with no secret in Key Vault and no other node to ask. A container does not make a key, because its disk does not last.
 
-**When a key is lost.** If the owner removed every node that had a key, no node can have it any more. The next local node then makes a new key. Files that the lost key sealed stay closed. If the only computer with the key is gone, remove its node.
+**When a key is lost.** An encrypted store does not open again without its key, and no node makes a new one for it. The rest of this part is for a clear store. If the owner removed every node that had a key, no node can have it any more. The next local node then makes a new key. Files that the lost key sealed stay closed. If the only computer with the key is gone, remove its node.
 
 **Not built: a new key after a removal.** A removed node had the key and may still know it. It also needs read access to the bucket to use it, so take that access away. To change the key by hand, set `ETHER_CHECKPOINT_KEY` on the nodes; old files still open.
 

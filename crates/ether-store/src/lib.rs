@@ -11,12 +11,16 @@
 //! - [`SpaceStore::open`] claims the manifest with the leader's epoch, then
 //!   restores: the snapshot, then each listed segment in order. A segment that
 //!   a fenced leader wrote is not listed, so it is ignored.
+//! - With a [`Sealer`], everything that the store writes is sealed (see
+//!   [`seal`]). A clear store opens too: [`SpaceStore::wants_seal`] says that
+//!   a snapshot must replace its clear objects.
 //!
 //! See `docs/v1-progress.md`, "Store format".
 
 use std::fs;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ether_lease::{Cond, Fence, FenceError, ObjectStore, StoreError as ObjError};
 use futures_util::{StreamExt, stream};
@@ -24,6 +28,10 @@ use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+pub mod seal;
+pub use seal::{OpenError, Sealer};
+use seal::{SEALED, Seal};
 
 /// The data model of a space: its tables and its commands.
 pub trait Machine {
@@ -54,6 +62,10 @@ pub enum Error {
     Fenced { mine: u64, current: u64 },
     #[error("the command was refused: {0}")]
     Refused(String),
+    /// The store in the bucket is sealed and this node cannot open it. The
+    /// open changed nothing.
+    #[error("the store is encrypted: {0}")]
+    Locked(String),
     #[error("sqlite: {0}")]
     Sql(#[from] rusqlite::Error),
     #[error("bucket: {0}")]
@@ -128,7 +140,10 @@ pub struct SpaceStore<M: Machine, S: ObjectStore + Clone> {
     bucket: S,
     prefix: String,
     fence: Fence<S>,
+    seal: Seal,
     manifest: Manifest,
+    /// The manifest in the bucket is clear.
+    clear: bool,
     seq: u64,
     pending: Vec<Entry>,
     fenced: Option<(u64, u64)>,
@@ -157,7 +172,18 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
     /// Takes the space for `epoch` and restores it into `path` from the
     /// bucket. A file at `path` is replaced.
     pub async fn open(bucket: S, space: &str, epoch: u64, path: &Path) -> Result<Self, Error> {
-        Self::open_keeping(bucket, space, epoch, path, REQ_KEEP).await
+        Self::open_keeping(bucket, space, epoch, path, REQ_KEEP, None).await
+    }
+
+    /// [`SpaceStore::open`] with the sealer of the space.
+    pub async fn open_sealed(
+        bucket: S,
+        space: &str,
+        epoch: u64,
+        path: &Path,
+        seal: Option<Arc<dyn Sealer>>,
+    ) -> Result<Self, Error> {
+        Self::open_keeping(bucket, space, epoch, path, REQ_KEEP, seal).await
     }
 
     /// [`SpaceStore::open`], keeping the request IDs of the last `req_keep`
@@ -169,15 +195,16 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
         epoch: u64,
         path: &Path,
         req_keep: u64,
+        seal: Option<Arc<dyn Sealer>>,
     ) -> Result<Self, Error> {
         let prefix = format!("spaces/{space}/store");
-        let (fence, raw) =
-            Fence::claim(bucket.clone(), &format!("{prefix}/manifest"), epoch).await?;
-        let manifest: Manifest = if raw.is_empty() {
-            Manifest::default()
-        } else {
-            serde_json::from_slice(&raw)?
-        };
+        let at = manifest_key(&prefix);
+        // Read before the claim: a node that cannot open the store does not
+        // take it from one that can.
+        let (fence, (manifest, clear)) = Fence::claim_with(bucket.clone(), &at, epoch, |raw| {
+            seal::read_manifest(&seal, &at, raw)
+        })
+        .await?;
         for p in [path.to_path_buf(), wal(path, "-wal"), wal(path, "-shm")] {
             match fs::remove_file(&p) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -193,6 +220,7 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
                 .get(&snap.key)
                 .await?
                 .ok_or_else(|| Error::Bucket(format!("missing snapshot {}", snap.key)))?;
+            let data = opened(&seal, &snap.key, data)?;
             restored.snapshot_bytes = Some(data.len());
             fs::write(path, data)?;
         }
@@ -238,6 +266,7 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
         while let Some(fetched) = fetches.next().await {
             let (key, got) = fetched?;
             let (data, _) = got.ok_or_else(|| Error::Bucket(format!("missing segment {key}")))?;
+            let data = opened(&seal, &key, data)?;
             let entries: Vec<Entry> = serde_json::from_slice(&data)?;
             restored.segments += 1;
             restored.commands += entries.len() as u64;
@@ -273,7 +302,9 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
             bucket,
             prefix,
             fence,
+            seal,
             manifest,
+            clear,
             seq,
             pending: Vec::new(),
             fenced: None,
@@ -286,6 +317,55 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
     /// What the open restored from the bucket.
     pub fn restored(&self) -> &Restored {
         &self.restored
+    }
+
+    /// Seals from now on. What is in the bucket already stays as it is until
+    /// the next snapshot (see [`SpaceStore::wants_seal`]).
+    pub fn seal_with(&mut self, seal: Arc<dyn Sealer>) {
+        self.seal = Some(seal);
+    }
+
+    /// Whether the store writes sealed objects.
+    pub fn seals(&self) -> bool {
+        self.seal.is_some()
+    }
+
+    /// The store seals, and the bucket still needs a clear object of it: a
+    /// [`SpaceStore::snapshot`] ends that.
+    pub fn wants_seal(&self) -> bool {
+        let m = &self.manifest;
+        let named = m.snapshot.iter().map(|s| &s.key).chain(&m.segments);
+        self.seals() && (self.clear || named.into_iter().any(|k| !k.ends_with(SEALED)))
+    }
+
+    /// The clear snapshots and segments of a space in the bucket that may be
+    /// deleted: once the manifest is sealed and names only sealed objects,
+    /// nothing needs them, also after a change of the leader. An error if
+    /// it does not, or if an object that it names does not open.
+    pub async fn clear_objects(
+        bucket: &S,
+        space: &str,
+        seal: Arc<dyn Sealer>,
+    ) -> Result<Vec<String>, Error> {
+        let prefix = format!("spaces/{space}/store");
+        let at = manifest_key(&prefix);
+        let mut keys = bucket.list(&format!("{prefix}/")).await?;
+        keys.retain(|k| *k != at && !k.ends_with(SEALED));
+        if keys.is_empty() {
+            return Ok(keys);
+        }
+        let seal = Some(seal);
+        let raw = Fence::read(bucket, &at).await?;
+        let (m, clear) = seal::read_manifest(&seal, &at, &raw)?;
+        if clear || raw.is_empty() {
+            return Err(Error::Bucket(format!("{at} is not sealed")));
+        }
+        for key in m.snapshot.iter().map(|s| &s.key).chain(&m.segments) {
+            let got = bucket.get(key).await?;
+            let (data, _) = got.ok_or_else(|| Error::Bucket(format!("missing {key}")))?;
+            seal::open(&seal, key, data)?;
+        }
+        Ok(keys)
     }
 
     pub fn epoch(&self) -> u64 {
@@ -387,7 +467,7 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
             self.seq
         );
         let data = serde_json::to_vec(&self.pending)?;
-        let key = put_new(&self.bucket, key, &data).await?;
+        let key = put_new(&self.bucket, &self.seal, key, data).await?;
         let mut next = self.manifest.clone();
         next.segments.push(key);
         next.last_seq = self.seq;
@@ -402,10 +482,12 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
     /// Ships, then uploads the whole file and starts a new segment list.
     /// A snapshot of a state that already has one changes nothing, so a
     /// second call with no write between (a move right after the periodic
-    /// snapshot) succeeds.
+    /// snapshot) succeeds. The first snapshot of a store that seals replaces
+    /// the clear one.
     pub async fn snapshot(&mut self) -> Result<Shipped, Error> {
         let shipped = self.ship().await?;
-        if self.manifest.segments.is_empty()
+        if !self.wants_seal()
+            && self.manifest.segments.is_empty()
             && self
                 .manifest
                 .snapshot
@@ -426,7 +508,7 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
             self.epoch(),
             self.seq
         );
-        let key = put_new(&self.bucket, key, &data).await?;
+        let key = put_new(&self.bucket, &self.seal, key, data).await?;
         let next = Manifest {
             last_seq: self.seq,
             snapshot: Some(Snap { key, seq: self.seq }),
@@ -437,8 +519,10 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
     }
 
     async fn write_manifest(&mut self, next: Manifest) -> Result<(), Error> {
-        match self.fence.write(&serde_json::to_vec(&next)?).await {
+        let raw = seal::write_manifest(&self.seal, &manifest_key(&self.prefix), &next)?;
+        match self.fence.write(&raw).await {
             Ok(()) => {
+                self.clear = !self.seals();
                 self.manifest = next;
                 Ok(())
             }
@@ -460,17 +544,30 @@ impl<M: Machine, S: ObjectStore + Clone> SpaceStore<M, S> {
 /// sequence numbers went back, so they name the same keys again. The
 /// manifest must never name that object, so the new one gets a key with
 /// the hash of its data.
-async fn put_new<S: ObjectStore>(bucket: &S, key: String, data: &[u8]) -> Result<String, Error> {
-    let Err(e) = put_same(bucket, &key, data).await? else {
-        return Ok(key);
+async fn put_new<S: ObjectStore>(
+    bucket: &S,
+    seal: &Seal,
+    key: String,
+    data: Vec<u8>,
+) -> Result<String, Error> {
+    let end = if seal.is_some() { SEALED } else { "" };
+    let at = format!("{key}{end}");
+    let Err(e) = put_same(bucket, seal, &at, &data).await? else {
+        return Ok(at);
     };
-    if bucket.get(&key).await?.is_none() {
+    if bucket.get(&at).await?.is_none() {
         return Err(e.into());
     }
-    let hash = Sha256::digest(data);
+    // A hash of the content in a readable name would tell who has the same
+    // content: a sealed object gets the hash of its sealed form, which is
+    // another one each time.
+    let hash = match seal {
+        Some(s) => Sha256::digest(s.seal(&at, &data).map_err(Error::Bucket)?),
+        None => Sha256::digest(&data),
+    };
     let hash: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
-    let own = format!("{key}-{hash}");
-    put_same(bucket, &own, data).await??;
+    let own = format!("{key}-{hash}{end}");
+    put_same(bucket, seal, &own, &data).await??;
     Ok(own)
 }
 
@@ -478,16 +575,42 @@ async fn put_new<S: ObjectStore>(bucket: &S, key: String, data: &[u8]) -> Result
 /// inner error is the one of the put.
 async fn put_same<S: ObjectStore>(
     bucket: &S,
+    seal: &Seal,
     key: &str,
     data: &[u8],
 ) -> Result<Result<(), ObjError>, Error> {
-    let Err(e) = bucket.put(key, data, Cond::IfAbsent).await else {
+    let put = match seal {
+        Some(s) => {
+            let sealed = s.seal(key, data).map_err(Error::Bucket)?;
+            bucket.put(key, &sealed, Cond::IfAbsent).await
+        }
+        None => bucket.put(key, data, Cond::IfAbsent).await,
+    };
+    let Err(e) = put else {
         return Ok(Ok(()));
     };
-    match bucket.get(key).await? {
-        Some((there, _)) if there == data => Ok(Ok(())),
+    let there = bucket.get(key).await?.map(|(d, _)| match seal {
+        // What does not open is not this data.
+        Some(s) => s.open(key, d).ok(),
+        None => Some(d),
+    });
+    match there.flatten() {
+        Some(d) if d == data => Ok(Ok(())),
         _ => Ok(Err(e)),
     }
+}
+
+/// The data of an object that the manifest names.
+fn opened(seal: &Seal, key: &str, data: Vec<u8>) -> Result<Vec<u8>, Error> {
+    if key.ends_with(SEALED) {
+        seal::open(seal, key, data)
+    } else {
+        Ok(data)
+    }
+}
+
+fn manifest_key(prefix: &str) -> String {
+    format!("{prefix}/manifest")
 }
 
 /// A store closes its SQLite file and then deletes it (with its WAL and
