@@ -14,7 +14,7 @@
 //!   on a shared node); `ether release` and `ether openapi` are for builds.
 
 use std::fs;
-use std::io::{self, IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -634,7 +634,7 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
                 };
                 ether::update::set_supervisor(sup);
                 let name = service_name.unwrap_or_else(|| ether::install::SERVICE_NAME.into());
-                return run_service(data, name, sup);
+                return ether::service::run_as_service(data, name, sup);
             }
             ether::update::set_supervisor(sup);
             run(&data, member, sup, None).await
@@ -708,7 +708,7 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             Ok(())
         }
         NodeCmd::Service { cmd } => {
-            let scope = if cfg!(windows) {
+            let scope = if ether_os::Os::current() == ether_os::Os::Windows {
                 Scope::System
             } else {
                 Scope::User
@@ -1234,31 +1234,6 @@ fn keep_credential(data: &Path, referee: Location) -> Res<Location> {
     Ok(bare)
 }
 
-/// Waits for Ctrl+C, or for SIGTERM from systemd or launchd.
-async fn stop_signal() -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut term = signal(SignalKind::terminate())?;
-        tokio::select! {
-            r = tokio::signal::ctrl_c() => r,
-            _ = term.recv() => Ok(()),
-        }
-    }
-    #[cfg(not(unix))]
-    tokio::signal::ctrl_c().await
-}
-
-#[cfg(windows)]
-fn run_service(data: PathBuf, name: String, sup: Supervisor) -> Res {
-    ether::service::windows::run_as_service(data, name, sup)
-}
-
-#[cfg(not(windows))]
-fn run_service(_data: PathBuf, _name: String, _sup: Supervisor) -> Res {
-    Err("--service is for the Windows service manager only".into())
-}
-
 async fn install(o: Options, print: bool) -> Res {
     let env = Env::current()?;
     let plan = inst::install_plan(&env, &o)?;
@@ -1350,7 +1325,7 @@ async fn run(
         began.elapsed().as_millis()
     );
     let restart = tokio::select! {
-        r = stop_signal() => {
+        r = ether_os::process::stop_signal() => {
             r?;
             false
         }
@@ -1648,7 +1623,7 @@ async fn up(data: &Path, o: UpOptions) -> Res {
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
         }
     }
-    stop_signal().await?;
+    ether_os::process::stop_signal().await?;
     node.stop().await;
     println!("{name}: stopped, leases released");
     Ok(())
@@ -1660,7 +1635,10 @@ fn owner(dir: &Path, cmd: OwnerCmd) -> Res {
         OwnerCmd::Init => owner_init(dir, dir, std::io::stdout().is_terminal())?,
         OwnerCmd::Recover { recovery } => {
             fs::create_dir_all(dir)?;
-            write_private(&dir.join("owner.key"), &recovery.key()?.to_bytes())?;
+            ether_os::files::write_private_new(
+                &dir.join("owner.key"),
+                &recovery.key()?.to_bytes(),
+            )?;
             fs::write(
                 dir.join("trust.json"),
                 serde_json::to_vec_pretty(&recovery.trust)?,
@@ -1712,7 +1690,7 @@ fn release(cmd: ReleaseCmd) -> Res {
                 return Err(format!("{} has a key already", out.display()).into());
             }
             let (key, seed) = SigningKey::generate();
-            rel::write_private(&key_path, format!("{seed}\n").as_bytes())?;
+            ether_os::files::write_user_only(&key_path, format!("{seed}\n").as_bytes())?;
             drop(seed);
             fs::write(&pub_path, format!("{}\n", key.public()))?;
             println!("{}", key.public());
@@ -1859,7 +1837,7 @@ fn owner_init(dir: &Path, keep: &Path, terminal: bool) -> Res {
         deployment: ether_trust::new_deployment_id(),
         owners: vec![key.id(), recovery.id()],
     };
-    write_private(&dir.join("owner.key"), &key.to_bytes())?;
+    ether_os::files::write_private_new(&dir.join("owner.key"), &key.to_bytes())?;
     fs::write(dir.join("trust.json"), serde_json::to_vec_pretty(&trust)?)?;
     println!("deployment {}", trust.deployment);
     let text = Recovery::new(trust.clone(), &recovery).to_string();
@@ -1895,18 +1873,6 @@ fn load_owner(dir: &Path) -> Res<(OwnerKey, TrustRoot)> {
         return Err("owner.key is not an owner key of this deployment".into());
     }
     Ok((key, trust))
-}
-
-/// Writes a new file that only the current user can read (mode 0600).
-fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    opts.open(path)?.write_all(data)
 }
 
 #[cfg(test)]

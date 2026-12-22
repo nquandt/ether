@@ -64,7 +64,7 @@ impl Launcher for FakeLauncher {
 }
 
 fn exe() -> &'static str {
-    if cfg!(windows) { "ether.exe" } else { "ether" }
+    ether_os::Os::current().exe_name()
 }
 
 /// Writes a signed release of `version` for this computer into
@@ -150,14 +150,8 @@ impl Client {
 }
 
 fn channel_name(tmp: &TempDir) -> String {
-    if cfg!(windows) {
-        format!(
-            r"\\.\pipe\ether-supervised-update-test-{}",
-            std::process::id()
-        )
-    } else {
-        tmp.path().join("s.sock").to_string_lossy().into_owned()
-    }
+    let pipe = format!("ether-supervised-update-test-{}", std::process::id());
+    ether_os::socket::address(tmp.path(), "s.sock", &pipe)
 }
 
 #[tokio::test(flavor = "multi_thread")]
