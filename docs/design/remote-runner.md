@@ -884,7 +884,7 @@ The next message of a thread reuses the sandbox of the one before, so installed 
 
 **Why both a warm and a suspended window** (measured on Azure, 2026-12-21). A sandbox reaches the gateway through the VNet only 11 to 13 s after its start, and again 11 to 14 s after a resume. A stop takes 5 to 6 s, a resume 2 to 3 s; memory, processes and disk stay. So suspend keeps the state but not the start time: only a sandbox that still runs answers at once.
 
-**The checkpoint stays the state.** Before a sandbox goes idle, the run is shipped and its session is committed. A kept sandbox is a cache: each problem with it ends in a new sandbox from the checkpoint, at the same lease epoch, and the run does not fail.
+**The checkpoint stays the state.** Before a sandbox goes idle, the run is shipped, or its changes are kept and saved, and its session is committed. A kept sandbox is a cache: each problem with it ends in a new sandbox from the checkpoint, at the same lease epoch, and the run does not fail.
 
 ### The states
 
@@ -895,7 +895,7 @@ One record per kept sandbox, `KeptSandbox` (kind `kept`), in the space of its th
 ```mermaid
 stateDiagram-v2
   [*] --> InUse: a run creates it
-  InUse --> Warm: done, shipped, committed
+  InUse --> Warm: done, shipped or kept, committed
   Warm --> InUse: next message (claim)
   Warm --> Suspended: warm window over, or its slot is needed
   Suspended --> InUse: next message (claim, resume)
@@ -929,6 +929,8 @@ All of these must hold; else the run gets a new sandbox:
 The claim then binds the sandbox to the new run ([identity.rs](../../crates/ether/src/identity.rs)), and only within the same space and acting identity.
 
 **The working tree.** The node sends `next` with the new stage. The runner stops the old harness, and brings the repository to what a new clone would have: it fetches the base, asks the remote for the run branch, and checks out the pushed branch, or the base if the branch is gone (merged and deleted). A push or a merge by a person is thus taken in. The tree must be clean before and after (Git-ignored files stay), with no merge or rebase under way. Then it answers `ready` with the head, runs the project's setup and starts the harness with the session of the checkpoint. The setup costs little in a kept sandbox: it asks mise what is missing, and installs nothing when the tools are there. The agent's instructions still have the install hint. An error in `ready`, a runner that does not connect in 45 s, or no `ready` in 120 s ends in a new sandbox.
+
+**Kept changes** (`git.kept` in the stage). The message before pushed nothing ([decisions.md](../decisions.md#the-end-of-a-message-open-the-pr-or-keep-the-changes-2026-12-21)), so the tree is not clean and that is right. If the run branch on the remote is where the runner last saw it, the work folder stays as it is, with its start commit. If someone pushed to the branch, the runner answers `ready` with an error, and a new sandbox puts the change back from the checkpoint. With `ship_only` in the stage, no setup runs and no harness starts: only `ship` follows. Both fields are additive.
 
 `next` and `ready` are additive: the runner names `ready` in the `ops` of its hello, and a sandbox whose runner does not know it is not kept.
 

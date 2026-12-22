@@ -14,9 +14,9 @@ For how the code works, see [architecture.md](../architecture.md). For setup det
 | Run Ether in the cloud | Azure Container Apps: a web app (control) and a gateway app that runs the agents, keys in Key Vault, updates by redeploy (today: [deploy-azure.md](../deploy-azure.md)) | to write |
 | First run | Claim Ether (a personal install), or sign in with Microsoft Entra ID (a company's deployment: no claim, the Entra groups say who is an owner or a member; today: [deploy-azure.md](../deploy-azure.md#sign-in-with-microsoft-entra-id)); add a model, connect GitHub or Azure DevOps (a token, a GitHub App, or on Azure the server's managed identity), start the first thread | to write |
 | Sign in on a new device | Approve from a signed-in device, enter a code, sign in with the deployment's provider (with Microsoft Entra ID, no code: your groups decide), your devices | to write |
-| Projects | Make a project, add members, choose who it acts as, archive it | to write |
+| Projects | Make a project, add members, choose who it acts as, what happens when a message is done, archive it | to write |
 | Threads | Start a thread, steer a run, read the steps and the changes, stop and retry | to write |
-| Work items and pull requests | Start work from an item, the PR card, auto-fix of checks and review comments | to write |
+| Work items and pull requests | Start work from an item, the PR card, keep the changes and open the PR later, auto-fix of checks and review comments | to write |
 | Inbox | Questions, reviews, failures, budgets, "While Ether was paused"; answer and snooze | to write |
 | Agents | Make an agent, its model, budget and kill switch, which projects it works on | to write |
 | The Assistant | Your own space, what the Assistant can see and do, asking about past work | to write |

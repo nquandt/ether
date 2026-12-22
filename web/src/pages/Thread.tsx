@@ -4,6 +4,7 @@ import type { InboxItem, Message, PrRef, Run, Step, ThreadView } from '../api/cl
 import { api, call } from '../api/client';
 import { useAct, useDiff, useInbox, useThread } from '../api/hooks';
 import { liveText } from '../lib/runline';
+import { keptText } from '../lib/kept';
 import { agoWords, capital, clock, money, plural, since, useIsPhone } from '../lib/format';
 import { outbox, useQueued, type QueuedView } from '../lib/outbox';
 import { useReach } from '../lib/reach';
@@ -267,6 +268,7 @@ function Conversation({
             ),
           )}
           {run.pr && <PrCard v={v} pr={run.pr} run={run} />}
+          <KeptBox v={v} run={run} openDiff={openDiff} />
           {run.state === 'needs_input' && run.question && <QuestionBox v={v} run={run} />}
           {run.state === 'failed' && <FailedBox v={v} run={run} showDetails={() => setDetail('detailed')} />}
           {run.state === 'stopped' && <p className="sys-msg">Stopped. The work so far is saved on the branch.</p>}
@@ -368,6 +370,30 @@ const checkText: Record<PrRef['checks'], string> = {
   passed: 'Checks passed',
   failed: 'Checks failed',
 };
+
+/** Changes that stay in the thread, with no push: the diff, and the way to a PR. */
+function KeptBox({ v, run, openDiff }: { v: ThreadView; run: Run; openDiff: () => void }) {
+  const open = useAct(() =>
+    call(api.POST('/s/{space}/threads/{id}/pr', { params: { path: { space: v.thread.space, id: v.thread.id } } })),
+  );
+  const text = keptText(run);
+  if (!text) return null;
+  return (
+    <div className="box">
+      <div className="bt">
+        <span className="grow">{text.title}</span>
+        <button className="f-btn" onClick={openDiff}>
+          View changes
+        </button>
+        <button className="f-btn pri" disabled={open.blocked} onClick={() => open.mutate(undefined)}>
+          {open.isPending ? 'Starting…' : text.action}
+        </button>
+      </div>
+      <span className="bs">{text.why}</span>
+      <ErrorLine error={open.error} />
+    </div>
+  );
+}
 
 /** The fix runs Ether starts by itself on one PR (MAX_FIX_RUNS in runner.rs). */
 const MAX_FIX_RUNS = 3;

@@ -47,7 +47,9 @@ const stage: Stage = {
     author: { name: "Agent", email: "agent@example.invalid" },
     partial: false,
     reference: null,
+    kept: true,
   },
+  ship_only: true,
   diff: { base: "a".repeat(40), start: "b".repeat(40), patch: "" },
   files: { manifest: null, change: true, secrets: true, max_file: 1, max_total: 1, max_secret: 1, max_count: 1, max_pack: 1 },
 };

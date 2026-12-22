@@ -1210,6 +1210,106 @@ async fn pr_loop(kind: Kind) {
     node.stop().await;
 }
 
+/// Kept changes on the stdio path, with the real Pi and its `end.ts`: no
+/// push, a clone that goes on with them, a PR with no turn, and no automatic
+/// fix run that would push what a message kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn kept_changes_on_the_stdio_path() {
+    if !pi_enabled() {
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let bare = tmp.path().join("git").join("team").join("app.git");
+    bare_repo(tmp.path(), &bare);
+    let state: GhS = Arc::new(Mutex::new(Gh {
+        bare: bare.clone(),
+        own: ("ether-bot".into(), "User".into()),
+        ..Default::default()
+    }));
+    let hosts = GitHosts {
+        github_api: Some(serve(fake_github(state.clone())).await),
+        github_git: Some(file_url(&tmp.path().join("git"))),
+        ..Default::default()
+    };
+    let fake = Fake::Github(state);
+    let node = start_node(tmp.path(), hosts).await;
+    let mut c = Client {
+        http: reqwest::Client::new(),
+        base: format!("http://{}", node.http()),
+        cookie: None,
+    };
+    let (code, _) = node.app().new_claim(true).await.unwrap();
+    c.ok("POST", "/claim", json!({"code": code, "name": "Ana"}))
+        .await;
+    let be = json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"});
+    let be = c.ok("POST", "/backends", be).await;
+    let conn = json!({"host": "github", "token": "gh-test-token"});
+    c.ok("POST", "/git", conn).await;
+    let p = json!({"name": "App", "host": "github", "repo": "team/app"});
+    let p = c.ok("POST", "/projects", p).await;
+    let t =
+        json!({"project": p["id"], "text": "First notes, keep the changes", "backend": be["id"]});
+    let t = c.ok("POST", "/threads", t).await;
+    let path = format!(
+        "/s/{}/threads/{}",
+        t["thread"]["space"].as_str().unwrap(),
+        t["thread"]["id"].as_str().unwrap()
+    );
+    let to = format!("{path}/messages");
+    // The thread's own state is the write after the run's.
+    let done = |id: String| {
+        move |v: &Value| {
+            run_id(v) == id && v["run"]["state"] == "done" && v["thread"]["state"] != "running"
+        }
+    };
+
+    let v = c.wait("the first run", &path, done(run_id(&t))).await;
+    let kept = json!({"reason": "You asked for no push"});
+    assert_eq!(v["run"]["kept"], kept, "{v:#}");
+    let v = c
+        .ok("POST", &to, json!({"text": "More notes, keep the changes"}))
+        .await;
+    let v = c.wait("the second run", &path, done(run_id(&v))).await;
+    assert_eq!(v["run"]["kept"], kept, "{v:#}");
+    assert_eq!(v["thread"]["state"], "done");
+    assert!(fake.pulls().is_empty());
+    assert_eq!(git(&bare, &["branch", "--format=%(refname:short)"]), "main");
+
+    let v = c.ok("POST", &format!("{path}/pr"), Value::Null).await;
+    let v = c.wait("the PR", &path, done(run_id(&v))).await;
+    assert_eq!(v["thread"]["pr"]["number"], 1, "{v:#}");
+    assert_eq!(v["run"]["kept"], Value::Null);
+    let branch = v["thread"]["pr"]["branch"].as_str().unwrap().to_string();
+    let shas = commits(&bare, &branch);
+    assert_eq!(shas.len(), 1);
+    let notes = notes_at(&bare, &shas[0]);
+    assert!(notes.contains("Task: More notes"), "{notes}");
+
+    // CI fails while the thread keeps changes: no fix run. Each state of
+    // the checks is stored before the next read of the PR, so a run for the
+    // failure would be there when the pass is.
+    let v = c
+        .ok("POST", &to, json!({"text": "Late notes, keep the changes"}))
+        .await;
+    let run = run_id(&v);
+    c.wait("the kept run", &path, done(run.clone())).await;
+    assert_eq!(commits(&bare, &branch), shas);
+    fake.fail_ci(&branch);
+    c.wait("failed checks", &path, |v| {
+        v["thread"]["pr"]["checks"] == "failed"
+    })
+    .await;
+    fake.pass_ci(&branch);
+    let v = c
+        .wait("passed checks", &path, |v| {
+            v["thread"]["pr"]["checks"] == "passed"
+        })
+        .await;
+    assert_eq!(run_id(&v), run);
+    assert_eq!(v["run"]["kept"], kept);
+    node.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_pr_loop_works_on_github() {
     if pi_enabled() {

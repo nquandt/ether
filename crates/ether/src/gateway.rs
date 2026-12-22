@@ -890,8 +890,10 @@ async fn call(
 /// asks a question when the task says "ask me", and then ends. It makes the
 /// whole loop work with no model account. For tries of the web client: when
 /// the task says "markdown", the answer shows the Markdown that models write;
-/// when it says "fail me", the first two calls with that task fail (the run
-/// fails after its one retry), and a Retry then works.
+/// when it says "keep the changes" or "ship it", the model calls the tool
+/// for the end of the message; when it says "fail me", the first two calls
+/// with that task fail (the run fails after its one retry), and a Retry then
+/// works.
 fn echo(body: &[u8]) -> Response {
     let req: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     if let Some(e) = echo_failure(&req) {
@@ -989,6 +991,15 @@ fn echo(body: &[u8]) -> Response {
             )),
             String::new(),
         )
+    } else if let Some(t) = end_tool(&task)
+        && last["tool_call_id"].as_str().is_some()
+        && !called_now(&msgs, t)
+    {
+        let args = match t {
+            "keep_changes" => json!({"reason": "You asked for no push"}),
+            _ => json!({}),
+        };
+        (Some((t, args)), String::new())
     } else if task.to_lowercase().contains("markdown") {
         (None, echo_markdown(&first_line))
     } else {
@@ -1028,6 +1039,26 @@ fn echo(body: &[u8]) -> Response {
     sse.push_str(&chunk(json!({}), Some(finish), Some(usage)));
     sse.push_str("data: [DONE]\n\n");
     (StatusCode::OK, [("content-type", "text/event-stream")], sse).into_response()
+}
+
+/// The tool that a task of the Echo model asks for at its end.
+fn end_tool(task: &str) -> Option<&'static str> {
+    let t = task.to_lowercase();
+    match () {
+        () if t.contains("keep the changes") => Some("keep_changes"),
+        () if t.contains("ship it") => Some("open_pr"),
+        () => None,
+    }
+}
+
+/// Whether the model called `tool` since the person's last message.
+fn called_now(msgs: &[Value], tool: &str) -> bool {
+    msgs.iter()
+        .rev()
+        .take_while(|m| m["role"] != "user")
+        .filter_map(|m| m["tool_calls"].as_array())
+        .flatten()
+        .any(|c| c["function"]["name"] == tool)
 }
 
 /// The Assistant's recall tools (`sandbox/recall.ts`): a search of the

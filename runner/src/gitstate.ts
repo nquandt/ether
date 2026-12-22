@@ -61,13 +61,15 @@ export class GitTracker {
   /**
    * Begins at the clone as it is now: only what differs from it is saved. In
    * a `kept` one the branches beside the run's own are the agent's, from the
-   * runs before: a new clone would not have them, so they are saved.
+   * runs before: a new clone would not have them, so they are saved. So are
+   * the commits of changes that the last message kept.
    */
   static async open(work: string, tmp: string, points: Points, kept = false): Promise<GitTracker> {
     const dir = resolve(work, must(await git(work, ["rev-parse", "--git-dir"]), "git rev-parse"));
     const t = new GitTracker(work, dir, tmp, { head: null, ref: null, refs: [] }, points);
     const now = await t.refs();
-    Object.assign(t.start, kept ? { ...now, refs: now.refs.filter((r) => r[0] === now.ref) } : now);
+    if (kept && now.head !== points.start) Object.assign(t.start, { head: points.start });
+    else Object.assign(t.start, kept ? { ...now, refs: now.refs.filter((r) => r[0] === now.ref) } : now);
     return t;
   }
 
