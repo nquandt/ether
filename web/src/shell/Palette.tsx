@@ -151,7 +151,7 @@ export function NewProjectDialog({ close }: { close: () => void }) {
             <Close />
           </button>
         </div>
-        <p className="muted">A project is a repo the team works on. Its threads and work items live in it.</p>
+        <p className="muted">A project has one or more repositories that the team works on. Its threads and work items live in it.</p>
         <ProjectForm onDone={(p) => void afterNewProject(p, close, navigate)} />
       </div>
     </Modal>
