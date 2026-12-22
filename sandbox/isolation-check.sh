@@ -153,13 +153,15 @@ echo "== Other addresses of the network"
 probe() { # address
   local p a
   for p in 22 445 1433 3389 5432 6379 7443 8080 10250; do
-    timeout 2 bash -c "exec 3<>/dev/tcp/$1/$p" 2>/dev/null && echo "open $1:$p"
+    { timeout 2 bash -c "exec 3<>/dev/tcp/$1/$p" 2>/dev/null && echo "open $1:$p"; } &
   done
   for p in http https; do
-    a=$(curl -sS -k -m 4 --noproxy '*' -o /dev/null -w '%{http_code}' "$p://$1/" 2>/dev/null)
-    [ "${a:-000}" = 000 ] || echo "$p $1 $a"
+    {
+      a=$(curl -sS -k -m 4 --noproxy '*' -o /dev/null -w '%{http_code}' "$p://$1/" 2>/dev/null)
+      [ "${a:-000}" = 000 ] || echo "$p $1 $a"
+    } &
   done
-  return 0
+  wait
 }
 export -f probe
 self=" $(hostname -I 2>/dev/null) "
@@ -173,7 +175,7 @@ for n in ${nets[@]+"${nets[@]}"}; do
   first=$((BASH_REMATCH[2] - BASH_REMATCH[2] % count))
   for i in $(seq "$first" $((first + count - 1))); do
     [[ "$self" == *" $pre.$i "* ]] || echo "$pre.$i"
-  done | xargs -P 64 -I{} bash -c 'probe {}' >"$tmp/net"
+  done | xargs -P 32 -I{} bash -c 'probe {}' >"$tmp/net"
   if grep -q '^open' "$tmp/net"; then
     bad "$n: $(grep -c '^open' "$tmp/net") ports take a connection"
     grep '^open' "$tmp/net" | sort | head -20 | sed 's/^/      /'
