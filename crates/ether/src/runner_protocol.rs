@@ -212,7 +212,7 @@ pub struct Hello {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dials {
     pub count: u64,
-    /// No answer, or no `welcome`, in their time.
+    /// No answer, or no `welcome`, until now.
     pub unanswered: u64,
     /// Failed or closed.
     pub failed: u64,

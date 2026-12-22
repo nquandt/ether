@@ -15,7 +15,7 @@ import type { Hello } from "../src/protocol.ts";
 import { Spool } from "../src/spool.ts";
 import { Gateway, Queue } from "./gateway.ts";
 
-function setup(g: Gateway, extra: { breakMs?: number; dialMs?: number; welcomeMs?: number; now?: () => number } = {}) {
+function setup(g: Gateway, extra: { breakMs?: number; dialMs?: number; welcomeMs?: number; raceMs?: number; now?: () => number } = {}) {
   const spool = new Spool(mkdtempSync(join(tmpdir(), "conn-")));
   const ends: [number, string][] = [];
   const ended = new Queue<number>();
@@ -41,6 +41,7 @@ function setup(g: Gateway, extra: { breakMs?: number; dialMs?: number; welcomeMs
     },
     backoffMs: 1,
     maxBackoffMs: 1,
+    raceMs: 0,
     pingMs: 3_600_000,
     log: () => {},
     ...extra,
@@ -223,6 +224,42 @@ test("the hello says how many dials got no answer and how many failed", async ()
     assert.ok(d.unanswered >= 1, `${d.unanswered} with no answer`);
     assert.ok(d.failed >= 2, `${d.failed} failed`);
     assert.equal(d.count, d.unanswered + d.failed + 1);
+  } finally {
+    conn.close();
+    g.close();
+  }
+});
+
+test("a race dials while older dials wait, the first that opens wins, and the rest are closed", async () => {
+  const g = new Gateway();
+  await g.listen();
+  g.silent = true;
+  // The limit of a single dial must not matter in a race.
+  const { conn } = setup(g, { raceMs: 1, dialMs: 3_600_000 });
+  try {
+    conn.start();
+    const held = [await g.held.next(), await g.held.next(), await g.held.next()];
+    // A held socket is not read, so it must flow to see its end.
+    const closed = held.map((s) => new Promise<void>((r) => {
+      if (s.destroyed) return r();
+      s.once("close", () => r());
+      s.once("end", () => s.destroy());
+      s.resume();
+    }));
+    g.silent = false;
+    let hello: Hello | null = null;
+    // A dial that opened just after the winner is closed with no hello.
+    while (!hello) {
+      const p = await g.peers.next();
+      const gone = new Promise<null>((r) => (p.sock.destroyed ? r(null) : p.sock.once("close", () => r(null))));
+      hello = (await Promise.race([p.frames.next(), gone])) as Hello | null;
+      if (hello) p.send({ type: "welcome", version: 1, ack: 0, ops: [] });
+    }
+    await conn.whenReady();
+    await Promise.all(closed);
+    assert.ok(hello.dials);
+    assert.ok(hello.dials.unanswered >= 3, `${hello.dials.unanswered} with no answer`);
+    assert.equal(hello.dials.failed, 0);
   } finally {
     conn.close();
     g.close();

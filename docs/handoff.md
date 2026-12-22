@@ -256,7 +256,7 @@ Use a repository for tests that has at least one commit on its default branch.
 
 - Ether, not the agent, writes the comments on work items, issues and pull requests. The author is the one that the thread acts as: the agent user or the GitHub App in a project, the person in a personal chat.
 - The first message of a thread, and a message to a suspended sandbox, wait about 13 seconds for the private network.
-- A new sandbox on Azure usually connects in 13 to 16 seconds, but sometimes it is slow. In 9 starts, one took 83 seconds and one did not connect in 90 seconds. Then Ether makes a new sandbox by itself, one time, and the thread shows `Failed, retrying once`. The cause is not known yet ([#208](https://github.com/nquandt/ether/issues/208)).
+- A new sandbox on Azure usually connects in 13 to 16 seconds, but sometimes it is slow. In 8 starts, one took 83 seconds and one did not connect in 90 seconds. Then Ether makes a new sandbox by itself, one time, and the thread shows `Failed, retrying once`. The cause is not known yet ([#208](https://github.com/nquandt/ether/issues/208)).
 - After a new version starts, people wait up to about a minute.
 - A new version starts all apps together. A node of an older version may not read the data of a newer one: there is no way back except a restore.
 - Personal chats need the person's own model. They never use the shared models, so that they do not spend the team's budget.
@@ -276,7 +276,7 @@ Use a repository for tests that has at least one commit on its default branch.
 
 1. Read the release notes and [make a backup](deploy-azure.md#make-a-backup).
 2. Check out the tag of the new release: the template belongs to the image. Compare `main.example.bicepparam` with your file, and add what is new.
-3. Set the two new digests, and deploy as in part 3.
+3. Set the two new digests, and deploy as in part 3. A deployment removes each app secret and setting that you added by hand and that is not in the template. If you put your own sign-in (Easy Auth) in front of the web app, set its client secret again, and restart the app.
 4. See both apps with the new version in Settings, **System**.
 
 Do not go back to an older image: it cannot always read what a newer one wrote. Go forward, or restore the backup.

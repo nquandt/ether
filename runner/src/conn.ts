@@ -4,7 +4,12 @@
 // trying while its sandbox lives: after a gateway restart another gateway
 // adopts this sandbox and its `welcome` brings the new epoch. `moved` makes
 // it dial again at once. So does a jump of the clock: the sandbox was
-// suspended and resumed, and the old connection is dead. A break limit (`breakMs`, off by default) ends the
+// suspended and resumed, and the old connection is dead.
+//
+// The first connection of a new or resumed sandbox is a race: a proxy on the
+// way can hold requests until its network is ready, for a time that varies.
+// So a dial starts each second while the older ones still wait, and the
+// first one that opens wins. A break limit (`breakMs`, off by default) ends the
 // runner after a break that long.
 
 import { createHash } from "node:crypto";
@@ -37,6 +42,8 @@ export interface ConnOptions {
   dialMs?: number;
   /** An open connection with no `welcome` in this time is cut likewise. */
   welcomeMs?: number;
+  /** The time between two dials of a race; 0: no races. */
+  raceMs?: number;
   /** A ping each interval; no frame for 3 intervals counts as a break. */
   pingMs?: number;
   /** The wall clock (tests set it). */
@@ -47,6 +54,12 @@ export interface ConnOptions {
 /** How often the runner looks at the clock, and the jump that means a suspend. */
 const LOOK_MS = 1000;
 export const JUMP_MS = 15_000;
+/** A race ends after this; then one dial at a time, with backoff. */
+const RACE_FOR_MS = 120_000;
+/** A dial of a race waits this long for its answer. */
+const RACE_HOLD_MS = 25_000;
+/** The most dials of a race that wait at once. */
+const RACERS = 30;
 
 /** A checkpoint body as its parts. */
 export function parts(seq: number, body: string): CkptPart[] {
@@ -61,6 +74,19 @@ export function parts(seq: number, body: string): CkptPart[] {
   return out;
 }
 
+/** Closes a connection that nobody listens to any more. */
+function drop(ws: WebSocket): void {
+  ws.onopen = null;
+  ws.onmessage = null;
+  ws.onclose = null;
+  ws.onerror = null;
+  try {
+    ws.close();
+  } catch {
+    // gone already
+  }
+}
+
 export class Conn {
   private ws: WebSocket | null = null;
   private ready = false;
@@ -70,7 +96,11 @@ export class Conn {
   private lostAt: number | null = Date.now();
   private lastFrame = Date.now();
   /** The dials since the last `welcome`, for the next hello. */
-  private dials = { count: 0, unanswered: 0, since: 0 };
+  private dials = { count: 0, failed: 0, since: 0 };
+  /** When the race for the first connection ends; null: no race. */
+  private raceEnd: number | null = null;
+  /** The dials of the race that wait, each with the timer that cuts it. */
+  private racers = new Map<WebSocket, NodeJS.Timeout>();
   private waiters: { ok: () => void; fail: (e: Error) => void }[] = [];
   private timer: NodeJS.Timeout | null = null;
   private pinger: NodeJS.Timeout | null = null;
@@ -93,6 +123,7 @@ export class Conn {
       breakMs: 0,
       dialMs: 5000,
       welcomeMs: 15000,
+      raceMs: 1000,
       pingMs: 15000,
       now: Date.now,
       log: (s) => process.stderr.write(`ether-runner: ${s}\n`),
@@ -122,6 +153,7 @@ export class Conn {
   }
 
   start(): void {
+    this.startRace();
     this.dial();
     this.pinger = setInterval(() => this.heartbeat(), this.o.pingMs);
     this.pinger.unref();
@@ -138,6 +170,8 @@ export class Conn {
     if (gap < JUMP_MS || this.ended) return;
     this.lostAt = null;
     this.lastFrame = Date.now();
+    this.dials = { count: 0, failed: 0, since: 0 };
+    this.startRace();
     this.lost(`the clock jumped by ${Math.round(gap / 1000)} s (a suspend)`, 0);
   }
 
@@ -191,6 +225,7 @@ export class Conn {
     if (this.pinger) clearInterval(this.pinger);
     if (this.looker) clearInterval(this.looker);
     this.looker = null;
+    this.stopRacers();
     this.stopDialer();
     this.timer = null;
     this.pinger = null;
@@ -212,51 +247,125 @@ export class Conn {
 
   private dial(): void {
     if (this.ended) return;
+    if (this.raceEnd !== null) {
+      if (Date.now() < this.raceEnd) {
+        this.race();
+        return;
+      }
+      this.raceEnd = null;
+      this.stopRacers();
+    }
+    let ws: WebSocket;
+    try {
+      ws = this.open();
+    } catch (e) {
+      this.dials.failed++;
+      this.lost(`cannot dial ${this.o.url}: ${(e as Error).message}`);
+      return;
+    }
+    this.ws = ws;
+    // Such a held connection can stay dead. So a dial is short, and the next
+    // one follows with no longer wait.
+    this.limit(ws, this.o.dialMs, "no answer to the dial");
+    ws.onopen = () => {
+      if (this.ws === ws) this.opened(ws);
+    };
+    this.watch(ws);
+  }
+
+  private startRace(): void {
+    this.raceEnd = this.o.raceMs > 0 ? Date.now() + RACE_FOR_MS : null;
+  }
+
+  /** One more dial of the race, and the next one after `raceMs`. */
+  private race(): void {
+    if (this.racers.size < RACERS) {
+      try {
+        const ws = this.open();
+        this.racers.set(
+          ws,
+          setTimeout(() => this.stopRacer(ws), RACE_HOLD_MS),
+        );
+        ws.onopen = () => {
+          this.takeRacer(ws);
+          this.stopRacers();
+          if (this.timer) clearTimeout(this.timer);
+          this.timer = null;
+          this.ws = ws;
+          this.watch(ws);
+          this.opened(ws);
+        };
+        ws.onclose = ws.onerror = () => {
+          this.dials.failed++;
+          this.stopRacer(ws);
+        };
+      } catch (e) {
+        this.dials.failed++;
+        this.o.log(`cannot dial ${this.o.url}: ${(e as Error).message}`);
+      }
+    }
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.dial();
+    }, this.o.raceMs);
+  }
+
+  /** The dial is no part of the race any more. */
+  private takeRacer(ws: WebSocket): void {
+    clearTimeout(this.racers.get(ws));
+    this.racers.delete(ws);
+  }
+
+  private stopRacer(ws: WebSocket): void {
+    this.takeRacer(ws);
+    drop(ws);
+  }
+
+  private stopRacers(): void {
+    for (const ws of [...this.racers.keys()]) this.stopRacer(ws);
+  }
+
+  private open(): WebSocket {
     if (this.dials.count++ === 0) this.dials.since = Date.now();
     const headers: Record<string, string> = {};
     if (this.o.token) headers.authorization = `Bearer ${this.o.token}`;
     // Node's WebSocket (undici) takes headers in its init object.
     const init = { headers } as unknown as string[];
-    let ws: WebSocket;
-    try {
-      ws = new WebSocket(this.o.url, init);
-    } catch (e) {
-      this.lost(`cannot dial ${this.o.url}: ${(e as Error).message}`);
-      return;
-    }
-    this.ws = ws;
-    // While a new sandbox's network starts, its proxy takes a connection and
-    // answers nothing, and such a connection can stay dead after that. So a
-    // dial is short, and the next one follows with no longer wait.
-    const limit = (ms: number, what: string): void => {
-      this.stopDialer();
-      this.dialer = setTimeout(() => {
-        if (this.ws !== ws || this.ready) return;
-        this.dials.unanswered++;
-        this.lost(`${what} in ${ms} ms`, this.o.backoffMs);
-      }, ms);
+    return new WebSocket(this.o.url, init);
+  }
+
+  /** Cuts the connection if it gets no `welcome` in this time. */
+  private limit(ws: WebSocket, ms: number, what: string): void {
+    this.stopDialer();
+    this.dialer = setTimeout(() => {
+      if (this.ws === ws && !this.ready) this.lost(`${what} in ${ms} ms`, this.o.backoffMs);
+    }, ms);
+  }
+
+  /** The connection is open: the hello goes out. */
+  private opened(ws: WebSocket): void {
+    this.lastFrame = Date.now();
+    this.limit(ws, this.o.welcomeMs, "no welcome");
+    const { count, failed, since } = this.dials;
+    const hello: Hello = {
+      type: "hello",
+      versions: [...PROTOCOL_VERSIONS],
+      ack: this.o.spool.ack,
+      state: this.o.state(),
+      ...this.o.hello(),
+      epoch: this.currentEpoch,
+      dials: {
+        count,
+        unanswered: count - 1 - failed,
+        failed,
+        ms: Math.max(0, Date.now() - since),
+      },
     };
-    limit(this.o.dialMs, "no answer to the dial");
-    ws.onopen = () => {
-      if (this.ws !== ws) return;
-      this.lastFrame = Date.now();
-      limit(this.o.welcomeMs, "no welcome");
-      const hello: Hello = {
-        type: "hello",
-        versions: [...PROTOCOL_VERSIONS],
-        ack: this.o.spool.ack,
-        state: this.o.state(),
-        ...this.o.hello(),
-        epoch: this.currentEpoch,
-        dials: {
-          count: this.dials.count,
-          unanswered: this.dials.unanswered,
-          failed: this.dials.count - 1 - this.dials.unanswered,
-          ms: Math.max(0, Date.now() - this.dials.since),
-        },
-      };
-      ws.send(JSON.stringify(hello));
-    };
+    ws.send(JSON.stringify(hello));
+  }
+
+  private watch(ws: WebSocket): void {
     ws.onmessage = (m) => {
       if (this.ws !== ws) return;
       this.lastFrame = Date.now();
@@ -270,11 +379,16 @@ export class Conn {
       this.onFrame(ws, d);
     };
     ws.onclose = () => {
-      if (this.ws === ws) this.lost("the connection closed");
+      if (this.ws === ws) this.failed("the connection closed");
     };
     ws.onerror = () => {
-      if (this.ws === ws) this.lost("the connection failed");
+      if (this.ws === ws) this.failed("the connection failed");
     };
+  }
+
+  private failed(reason: string): void {
+    if (!this.ready) this.dials.failed++;
+    this.lost(reason);
   }
 
   private onFrame(ws: WebSocket, d: Down): void {
@@ -292,7 +406,8 @@ export class Conn {
         }
         this.o.spool.ackUpTo(d.ack);
         this.ready = true;
-        this.dials = { count: 0, unanswered: 0, since: 0 };
+        this.dials = { count: 0, failed: 0, since: 0 };
+        this.raceEnd = null;
         this.stopDialer();
         this.lostAt = null;
         this.backoff = this.o.backoffMs;
@@ -344,17 +459,8 @@ export class Conn {
     const was = this.ready;
     this.ready = false;
     this.stopDialer();
-    if (ws) {
-      ws.onopen = null;
-      ws.onmessage = null;
-      ws.onclose = null;
-      ws.onerror = null;
-      try {
-        ws.close();
-      } catch {
-        // gone already
-      }
-    }
+    this.stopRacers();
+    if (ws) drop(ws);
     if (this.ended) return;
     if (was) {
       this.o.log(`${reason}; reconnecting`);
