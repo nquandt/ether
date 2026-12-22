@@ -3233,6 +3233,56 @@ async fn patch_agent(
     Ok(Json(save_edit(&app, &t, &before, &a, b.version).await?))
 }
 
+/// What an agent's Agent ID reaches on Azure DevOps.
+#[derive(Serialize, ToSchema)]
+pub struct AgentIdCheck {
+    /// The organization that was asked.
+    pub org: String,
+    /// The name that Azure DevOps gives the agent user.
+    pub acts_as: String,
+    /// The repositories that the agent user can read there.
+    pub repos: usize,
+}
+
+/// Asks Entra for the agent user's token and Azure DevOps who it is: the
+/// same tokens as a run's. An owner uses it after the setup, so a mistake
+/// shows here and not in the first run.
+#[utoipa::path(post, path = "/agents/{id}/check", tag = "agents", params(("id" = String, Path)),
+    responses((status = 200, body = AgentIdCheck), (status = 400, body = ApiError)))]
+async fn check_agent(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<AgentIdCheck> {
+    if !p.owner {
+        return Err(forbidden("only an owner can check an agent"));
+    }
+    let org = app
+        .spaces
+        .list::<GitConn>(DEPLOYMENT, None)
+        .await?
+        .into_iter()
+        .filter(|c| c.host == GitHost::AzureDevops && c.auth == GitAuth::Entra)
+        .find_map(|c| c.org)
+        .or_else(|| app.git_hosts.ado_org())
+        .ok_or_else(|| {
+            bad("connect Azure DevOps first (Settings, Git), or set ETHER_ADO_ORG on the node")
+        })?;
+    let acts_as = ActsAs::Agent { agent: id };
+    let token = crate::identity::entra_token(&app, &acts_as, &crate::ado::ado_scope())
+        .await
+        .map_err(|e| bad(Fail::from(e).2))?;
+    let ado = crate::ado::Ado::bearer(&app.git_hosts, &org, &token);
+    let said = |e: crate::github::GhError| {
+        bad(format!(
+            "Entra gave the agent user a token, but Azure DevOps ({org}) refused it: {e}. Give the agent user access there (deploy/azure/ado-grant.sh)"
+        ))
+    };
+    let acts_as = ado.login().await.map_err(said)?;
+    let repos = ado.repos().await.map_err(said)?.len();
+    Ok(Json(AgentIdCheck {
+        org,
+        acts_as,
+        repos,
+    }))
+}
+
 /// The most runs that `GET /agents/{id}/runs` returns.
 const AGENT_RUNS: usize = 50;
 
@@ -4776,6 +4826,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(search))
         .routes(routes!(agents, add_agent))
         .routes(routes!(patch_agent))
+        .routes(routes!(check_agent))
         .routes(routes!(agent_runs))
         .routes(routes!(schedules, add_schedule))
         .routes(routes!(delete_schedule))

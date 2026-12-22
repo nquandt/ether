@@ -504,7 +504,7 @@ There is no fallback: a team agent with no Agent ID stops its run with "set up t
 
    It adds each agent user to the organization with **Basic** access (Stakeholder has no Code; Basic is a paid seat, one per agent user) and to the project's **Readers** group (the project, its builds and branch policies, so Ether reads build validation as checks), then on each repository allows **Contribute**, **Create branch** and **Contribute to pull requests**. Running it again changes nothing that is in place.
 5. In Ether, as an owner: Settings, Git, Azure DevOps, **Microsoft Entra** (the organization URL is optional when `ETHER_ADO_ORG` is set). Ether checks it with the owner's own Microsoft account token at once.
-6. Agents, each team agent, **Agent ID**: the identity client ID and the agent user printed in step 2.
+6. Agents, each team agent, **Agent ID**: the identity client ID and the agent user printed in step 2. Then **Check**: Ether gets the agent user's token the same way as a run does, and says who Azure DevOps knows the agent as and how many repositories it can read. A wrong ID, a missing consent or a missing grant shows here, not in the first run.
 7. People who start personal runs: Settings, You, **My Microsoft account** shows whether their account is connected; "Sign in again with Microsoft" connects it.
 8. New project: pick an Azure DevOps repository and the team agent.
 

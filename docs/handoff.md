@@ -219,7 +219,7 @@ Azure DevOps with Microsoft Entra Agent ID, once per deployment ([deploy-azure.m
    ```
 
    It adds each agent user with Basic access (Stakeholder has no Code) and to the project's Readers group (the project, its builds and branch policies, for checks), then gives it Contribute, Create branch and Contribute to pull requests on each repository given. Not Force push: the Git route refuses force pushes to protected branches anyway. The deployment's identity is never added to Azure DevOps.
-4. In Ether: Settings, Git, Azure DevOps, **Microsoft Entra**; then Agents, each team agent, **Agent ID** (the values step 2 printed). People connect their Microsoft account by signing in (Settings, You, My Microsoft account).
+4. In Ether: Settings, Git, Azure DevOps, **Microsoft Entra**; then Agents, each team agent, **Agent ID** (the values step 2 printed) and **Check**. People connect their Microsoft account by signing in (Settings, You, My Microsoft account).
 
 This path is proven in CI with a host group, and on Azure up to the runner's connection. A full run on Azure has not been done (see the table). Please report what you see.
 
@@ -261,9 +261,9 @@ Status:
 | Assistant run (recall tools) through the runner, scoped to the run | verified in CI (host group); not verified on Azure | `the_assistant_recalls_through_the_runner_within_its_scope`, `runner/test/forward.test.ts` |
 | Stop, and a lost runner fails the run | verified in CI | PR #86, `stop_while_the_runner_waits_on_a_question`, `a_lost_runner_fails_the_run_clearly` |
 | Git route: push policy, caps, audit | verified in CI | PR #77, `crates/ether/tests/git_route.rs` |
-| Azure DevOps as the run's identity (Agent ID agent user for a project run, the person for a personal run): the token chain from the deployment's identity, kept and renewed 5 min before expiry; REST and Git as a bearer token; bound to the sandbox; no PAT stored | verified in CI (fake Entra and Azure DevOps); not verified live | `crates/ether/tests/ado_enterprise.rs` (`an_agent_user_token_follows_the_chain_and_is_kept_until_five_minutes_before_it_expires`, `each_sandbox_acts_as_its_own_identity_on_azure_devops`) |
-| Azure DevOps repositories on the Git route (`<org host>/<org>/<project>/<repo>`), branch policies as protected branches, full run through the runner with the PR | verified in CI; not verified live | `each_sandbox_acts_as_its_own_identity_on_azure_devops`; `a_run_on_azure_devops_pushes_and_opens_its_pr_as_the_agent_user` (`tests/runpath.rs`) |
-| Azure DevOps and Agent ID scripts | built, not verified | `deploy/azure/ado-grant.sh`, `deploy/azure/agent-id-setup.sh`, `entra-setup.sh --grant-ado` (checked with `bash -n` only) |
+| Azure DevOps as the run's identity (Agent ID agent user for a project run, the person for a personal run): the token chain from the deployment's identity, kept and renewed 5 min before expiry; REST and Git as a bearer token; bound to the sandbox; no PAT stored | verified in CI (fake Entra and Azure DevOps); a project run verified live on Azure (2026-12-21); a personal run not verified live | `crates/ether/tests/ado_enterprise.rs` (`an_agent_user_token_follows_the_chain_and_is_kept_until_five_minutes_before_it_expires`, `each_sandbox_acts_as_its_own_identity_on_azure_devops`) |
+| Azure DevOps repositories on the Git route (`<org host>/<org>/<project>/<repo>`), branch policies as protected branches, full run through the runner with the PR | verified in CI; clone, push and PR verified live on `dev.azure.com` (2026-12-21); branch policies and a `*.visualstudio.com` host not verified live | `each_sandbox_acts_as_its_own_identity_on_azure_devops`; `a_run_on_azure_devops_pushes_and_opens_its_pr_as_the_agent_user` (`tests/runpath.rs`) |
+| Azure DevOps and Agent ID scripts | the first two ran live (2026-12-21); a second run of them, and `--grant-ado`, not verified | `deploy/azure/ado-grant.sh`, `deploy/azure/agent-id-setup.sh`, `entra-setup.sh --grant-ado` |
 | Dispatch: capacity, claim rule, queued reason, idle park | verified in CI | PR #82, `dispatch.rs` and `runner.rs` unit tests |
 | Sandbox interface, orphan sweep | verified in CI | PR #79, `the_fake_group_conforms`, `the_host_group_conforms` |
 | Claim with `az containerapp exec ... ether node claim` | built, not verified | [deploy-azure.md, section 5](deploy-azure.md#5-claim-ether) |
@@ -301,7 +301,7 @@ From [deploy-azure.md, "What is not built"](deploy-azure.md#what-is-not-built), 
 - **Teams** are not built. Entra agent identities are used on Azure DevOps only (not for GitHub, not for Graph).
 - **Before real teams** ([roadmap.md](roadmap.md#after-v1)): offboarding in one step, an audit view of `gwcall` and `gitcall`, a tested backup restore.
 - **Git route**: on Azure DevOps, protected branches are the branches with an enabled, blocking branch policy (exact or prefix); branch security (deny on a branch) is not read. The mirror cache has no size cap.
-- **Azure DevOps with Agent ID is not proven live.** Agent ID is in preview. A live check needs the objects of `agent-id-setup.sh`, one agent user with Basic access and the grants of `ado-grant.sh`, then one project run (the PR's author is the agent user) and one personal run (as the person) on a test repository.
+- **Azure DevOps with Agent ID is proven live for a project run only** (2026-12-21: clone, push and PR, all as the agent user). Agent ID is in preview. A personal run (as the person) is not proven live. The repository needs at least one commit on its default branch before the first run ([#177](https://github.com/nquandt/ether/issues/177)).
 - **The delegated token cache is per node**: Disconnect clears it on the node that serves the request; another node may use a cached token until it expires (at most its lifetime, about an hour).
 
 ### Decisions you must make

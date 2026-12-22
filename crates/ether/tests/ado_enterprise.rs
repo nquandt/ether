@@ -556,6 +556,17 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
         assert_eq!(s, 200, "{v}");
         assert_eq!(v["agent_id"]["identity_client_id"], identity);
     }
+    // The check asks with the agent user's own token.
+    let (s, v) = ana.api("POST", "/agents/ag-fixer/check", None).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["repos"], 1, "{v}");
+    assert_eq!(ado.whos().last().unwrap().as_deref(), v["acts_as"].as_str());
+    assert_ne!(v["acts_as"], *person_ana);
+    let before = ado.count();
+    let (s, v) = ana.api("POST", "/agents/ag-new/check", None).await;
+    assert_eq!(s, 400, "{v}");
+    assert!(v.to_string().contains("Agent ID"), "{v}");
+    assert_eq!(ado.count(), before, "no call without an Agent ID");
 
     // ---- Sandboxes, each bound to its run's identity ----
     let bind = |sandbox: &'static str, run: &'static str, acts_as: ActsAs| {
