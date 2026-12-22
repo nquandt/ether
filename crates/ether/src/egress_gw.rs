@@ -594,10 +594,12 @@ impl NodeEgress {
         let Some(kind) = kind_in(&call.host, &self.cfg) else {
             return refuse(StatusCode::FORBIDDEN, "not a ruled host".into());
         };
-        let st = crate::gateway::git_state(&token, crate::gateway::Caller::Egress).ok();
+        // One route for each repository of the run.
+        let git =
+            crate::gateway::git_states(&token, crate::gateway::Caller::Egress).unwrap_or_default();
         let ctx = FilterCtx {
             sandbox: sandbox.clone(),
-            run: st.as_ref().and_then(|s| s.run()),
+            run: git.first().and_then(|s| s.run()),
             host: call.host.clone(),
         };
         let mut req = req;
@@ -606,8 +608,10 @@ impl NodeEgress {
             Ok(r) => r,
             Err(e) => return refuse(StatusCode::FORBIDDEN, format!("a filter: {e}")),
         };
-        // The repositories of the run (one today).
-        let own: Vec<String> = st.iter().filter_map(|s| s.route().public.clone()).collect();
+        let own: Vec<String> = git
+            .iter()
+            .filter_map(|s| s.route().public.clone())
+            .collect();
         let github = matches!(
             kind,
             RuledKind::GithubGit | RuledKind::GithubApi | RuledKind::GithubFiles
@@ -617,7 +621,7 @@ impl NodeEgress {
             && own_repo(&own, &call.host, req.uri().path()).is_none()
         {
             let resp = match self
-                .public_github(&token, &sandbox, st.as_deref(), &call.host, req)
+                .public_github(&token, &sandbox, &git, &call.host, req)
                 .await
             {
                 Ok(r) => r,
@@ -632,16 +636,25 @@ impl NodeEgress {
             RuledKind::Feed(feed) => self.feed(&call.host, &feed, req).await,
             RuledKind::AdoFeed => self.ado_feed(&sandbox, &call.host, req).await,
             RuledKind::GithubGit | RuledKind::GithubApi | RuledKind::Ado => {
-                let Some(st) = st else {
+                if git.is_empty() {
                     return refuse(StatusCode::FORBIDDEN, "this run has no Git route".into());
+                }
+                // The repository that the call is on; else the first one,
+                // whose rules refuse the call.
+                let path = req.uri().path().to_string();
+                let on = |s: &&Arc<crate::git_route::GitState>| {
+                    s.route().public.as_deref().is_some_and(|p| {
+                        matches!(git_tail(p, &call.host, &path), Ok(Some(_)))
+                            || rest_allowed(p, &call.host, &Method::GET, &path).is_ok()
+                    })
                 };
+                let st = git.iter().find(on).unwrap_or(&git[0]).clone();
                 let Some(public) = st.route().public.clone() else {
                     return refuse(
                         StatusCode::FORBIDDEN,
                         "this run's Git route has no public URL".into(),
                     );
                 };
-                let path = req.uri().path().to_string();
                 match git_tail(&public, &call.host, &path) {
                     Ok(Some(tail)) => {
                         let q = req
@@ -716,7 +729,7 @@ impl NodeEgress {
         &self,
         token: &str,
         sandbox: &str,
-        st: Option<&crate::git_route::GitState>,
+        git: &[Arc<crate::git_route::GitState>],
         host: &str,
         req: Request,
     ) -> Result<Response, String> {
@@ -739,7 +752,11 @@ impl NodeEgress {
             .ok_or("the run has ended")?;
             return Ok(crate::git_route::serve_public(&self.app, st, target, req).await);
         }
-        let public_token = match st.map(|s| &s.route().cred) {
+        let cred = git
+            .iter()
+            .map(|s| &s.route().cred)
+            .find(|c| matches!(c, GitCred::Conn { host, .. } if *host == GitHost::Github));
+        let public_token = match cred {
             Some(GitCred::Conn {
                 host,
                 sandbox: bound,

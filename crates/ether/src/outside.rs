@@ -7,7 +7,9 @@ use crate::app::*;
 use crate::authors::{Author, as_data, clip, one_line};
 use crate::model::Cmd;
 use crate::spaces::{Res, SpaceError};
-use crate::triggers::{Fired, HostEvent, PAUSE_LIMIT_MS, event_line, fire, iso_of, thread_id};
+use crate::triggers::{
+    Fired, HostEvent, PAUSE_LIMIT_MS, event_line, fire, iso_of, repo_of, thread_id,
+};
 use crate::types::*;
 
 /// So many checked items wait per project; the oldest leave first.
@@ -186,6 +188,11 @@ pub async fn start(
     person: &Person,
 ) -> Res<Vec<String>> {
     let ev = item.event();
+    let Some(repo) = repo_of(p, &ev.id) else {
+        return Err(SpaceError::Refused(
+            "the repository of this is not in the project any more".into(),
+        ));
+    };
     let mut out = Vec::new();
     for t in triggers.iter().filter(|t| t.on == item.on) {
         let id = thread_id(t, &ev.id);
@@ -193,7 +200,7 @@ pub async fn start(
             "{}\n\n{} from outside\n{}\n\nIts author ({}) is not a trusted author of this project. {} \
              started this run by hand.\n\n{}\n\nIt happened at {}.",
             t.task,
-            event_line(&ev, &p.repo),
+            event_line(&ev, &repo.name),
             ev.url,
             if item.author.is_empty() {
                 "unknown"
@@ -207,7 +214,7 @@ pub async fn start(
         let what = Fired {
             title: format!("{}: #{}", t.name, item.number),
             text,
-            source: Some(ev.source(p)),
+            source: Some(ev.source(repo)),
         };
         fire(app, &p.space, p, &person.id, id.clone(), what).await?;
         out.push(id);

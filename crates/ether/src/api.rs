@@ -2906,11 +2906,53 @@ async fn assign(app: &App, t: &str, agent: &mut Agent, project: &str) -> Result<
 pub struct NewProject {
     pub name: String,
     pub key: Option<String>,
-    pub host: GitHost,
-    pub repo: String,
+    /// The project's repositories: at least one, at most 20, each with a
+    /// folder name (the last part of its name) of its own.
+    #[serde(default)]
+    pub repos: Vec<NewRepo>,
+    /// `host`, `repo` and `default_branch`: one repository, for a client of
+    /// an older version that sends no `repos`.
+    pub host: Option<GitHost>,
+    pub repo: Option<String>,
     pub default_branch: Option<String>,
     /// An agent ID; none means the project acts as its owner.
     pub agent: Option<String>,
+}
+
+/// A repository as a person gives it.
+#[derive(Deserialize, ToSchema)]
+pub struct NewRepo {
+    pub host: GitHost,
+    /// `owner/name` on GitHub, `project/repo` on Azure DevOps.
+    pub name: String,
+    /// `main` if it is left out.
+    pub default_branch: Option<String>,
+}
+
+fn repo_name(name: &str) -> String {
+    let n = name.trim();
+    n.strip_suffix(".git").unwrap_or(n).to_string()
+}
+
+/// The list of a project, checked.
+fn project_repos(list: Vec<NewRepo>) -> Result<Vec<ProjectRepo>, Fail> {
+    let repos: Vec<ProjectRepo> = list
+        .into_iter()
+        .map(|r| ProjectRepo {
+            host: r.host,
+            name: repo_name(&r.name),
+            default_branch: r
+                .default_branch
+                .map(|b| b.trim().to_string())
+                .filter(|b| !b.is_empty())
+                .unwrap_or_else(|| "main".into()),
+        })
+        .collect();
+    if repos.is_empty() {
+        return Err(bad("a project needs a repository"));
+    }
+    check_repos(repos.iter().map(|r| r.name.as_str())).map_err(bad)?;
+    Ok(repos)
 }
 
 #[utoipa::path(post, path = "/projects", tag = "projects", request_body = NewProject,
@@ -2939,10 +2981,15 @@ async fn add_project(State(app): S, Me(p): Me, Json(b): Json<NewProject>) -> R<P
             person: p.id.clone(),
         },
     };
-    let repo = b.repo.trim().trim_end_matches(".git").to_string();
-    if !repo.contains('/') {
-        return Err(bad("enter the repository as owner/name"));
+    let mut list = b.repos;
+    if let (true, Some(name)) = (list.is_empty(), b.repo) {
+        list.push(NewRepo {
+            host: b.host.unwrap_or(GitHost::Github),
+            name,
+            default_branch: b.default_branch,
+        });
     }
+    let repos = project_repos(list)?;
     let key = b
         .key
         .filter(|k| !k.trim().is_empty())
@@ -2960,9 +3007,7 @@ async fn add_project(State(app): S, Me(p): Me, Json(b): Json<NewProject>) -> R<P
         space: t.clone(),
         name: b.name.trim().into(),
         key,
-        host: b.host,
-        repo,
-        default_branch: b.default_branch.unwrap_or_else(|| "main".into()),
+        repos,
         acts_as,
         members: vec![p.id.clone()],
         next_item: 1,
@@ -2995,6 +3040,10 @@ pub struct ProjectPatch {
     /// the project remove anyone; a member removes themselves. The last
     /// member stays.
     pub remove_member: Option<String>,
+    /// The whole list of repositories. The owner or the person who made the
+    /// project. New runs only: a run that works keeps its list.
+    pub repos: Option<Vec<NewRepo>>,
+    /// The default branch of a project with one repository.
     pub default_branch: Option<String>,
     /// The `version` of the object when the form opened. If it changed
     /// since, nothing is saved: 409 `changed` with the current object. Leave
@@ -3049,7 +3098,18 @@ async fn patch_project(
         pr.name = n;
     }
     if let Some(bch) = b.default_branch {
-        pr.default_branch = bch;
+        match pr.repos.as_mut_slice() {
+            [r] => r.default_branch = bch,
+            _ => return Err(bad("send `repos`: the project has several repositories")),
+        }
+    }
+    if let Some(list) = b.repos {
+        if !admin_of(&p, &pr) {
+            return Err(forbidden(
+                "only the owner or the person who made the project sets its repositories",
+            ));
+        }
+        pr.repos = project_repos(list)?;
     }
     if let Some(w) = b.when_done {
         pr.when_done = w;
@@ -3122,7 +3182,20 @@ async fn patch_project(
     if let Some(n) = b.prefer_node {
         pr.prefer_node = Some(n).filter(|n| !n.is_empty());
     }
-    Ok(Json(save_edit(&app, &t, &before, &pr, b.version).await?))
+    let saved = save_edit(&app, &t, &before, &pr, b.version).await?;
+    // The events of a repository that is new in the list count from now.
+    let had = |r: &ProjectRepo| {
+        before
+            .repos
+            .iter()
+            .any(|o| o.host == r.host && o.name.eq_ignore_ascii_case(&r.name))
+    };
+    for r in saved.repos.iter().filter(|r| !had(r)) {
+        let id = crate::triggers::watermark_id(&saved.id, r.host, &r.name);
+        let at = now_ms();
+        app.spaces.put(&t, &Watermark { id, at, from: at }).await?;
+    }
+    Ok(Json(saved))
 }
 
 /// The owner of the deployment, or the person who made the project.
@@ -3707,7 +3780,12 @@ async fn threads(State(app): S, Me(p): Me, Q(f): Q<ThreadFilter>) -> R<Vec<Threa
 pub struct NewThread {
     /// A project ID; none means the person's own space.
     pub project: Option<String>,
-    /// For a personal thread: a repository to work on (`owner/name`).
+    /// For a personal thread: the repositories to work on, at most 20, each
+    /// with a folder name (the last part of its name) of its own.
+    #[serde(default)]
+    pub repos: Vec<ThreadRepo>,
+    /// One GitHub repository (`owner/name`), for a client of an older version
+    /// that sends no `repos`.
     pub repo: Option<String>,
     pub text: String,
     /// A model backend for a personal thread; else the first one.
@@ -3754,23 +3832,33 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
     };
     let title = crate::runner::title_of(text);
     let now = now_ms();
+    let mut repos = Vec::new();
+    if project.is_none() {
+        repos = b.repos.clone();
+        if let (true, Some(name)) = (repos.is_empty(), b.repo.filter(|r| r.contains('/'))) {
+            repos.push(ThreadRepo {
+                host: GitHost::Github,
+                name,
+            });
+        }
+        for r in &mut repos {
+            r.name = repo_name(&r.name);
+        }
+        check_repos(repos.iter().map(|r| r.name.as_str())).map_err(bad)?;
+    }
     let thread = Thread {
         source: None,
         id: new_id("th"),
         space: space.clone(),
         project: project.as_ref().map(|x| x.id.clone()),
-        repo: if project.is_some() {
-            None
-        } else {
-            b.repo.clone().filter(|r| r.contains('/'))
-        },
+        repos,
         title,
         created_by: p.id.clone(),
         worker: String::new(),
         state: ThreadState::Idle,
         run: None,
         work_item: None,
-        pr: None,
+        prs: Vec::new(),
         created: now,
         updated: now,
         quick: false,
@@ -3999,14 +4087,14 @@ async fn new_quick_chat(State(app): S, Me(p): Me, Json(b): Json<NewQuickChat>) -
         id: new_id("th"),
         space: space.clone(),
         project: None,
-        repo: None,
+        repos: Vec::new(),
         title: crate::runner::title_of(text),
         created_by: p.id.clone(),
         worker: String::new(),
         state: ThreadState::Idle,
         run: None,
         work_item: None,
-        pr: None,
+        prs: Vec::new(),
         created: now,
         updated: now,
         source: None,
@@ -4049,6 +4137,18 @@ async fn keep_quick_chat(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<
 
 #[derive(Serialize, ToSchema)]
 pub struct Diff {
+    /// The changes of all repositories as one text.
+    pub text: String,
+    /// One for each repository with a change.
+    pub repos: Vec<RepoDiff>,
+}
+
+/// The change of one repository of a run against its base.
+#[derive(Serialize, ToSchema)]
+pub struct RepoDiff {
+    pub host: GitHost,
+    pub name: String,
+    pub folder: String,
     pub text: String,
 }
 
@@ -4075,14 +4175,36 @@ async fn run_diff(State(app): S, Me(p): Me, Path((space, id)): Path<(String, Str
             },
         )
         .await?;
+    let text = |e: &Value| e["text"].as_str().unwrap_or_default().to_string();
+    let mut repos = Vec::new();
+    for e in crate::runner::diff_repos(&v, &run) {
+        let Some(r) = run.repos.iter().find(|r| e["name"] == r.name.as_str()) else {
+            continue;
+        };
+        if !text(&e).trim().is_empty() {
+            repos.push(RepoDiff {
+                host: r.host,
+                name: r.name.clone(),
+                folder: r.folder.clone(),
+                text: text(&e),
+            });
+        }
+    }
     Ok(Json(Diff {
-        text: v["text"].as_str().unwrap_or_default().to_string(),
+        // A run with no repository can have a text only as seed data.
+        text: match repos.is_empty() {
+            true => text(&v),
+            false => repos.iter().map(|r| r.text.as_str()).collect(),
+        },
+        repos,
     }))
 }
 
 #[derive(Deserialize, ToSchema)]
 pub struct PrPatch {
     pub auto_fix: bool,
+    /// The repository of the PR (its name); none: every PR of the run.
+    pub repo: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -4174,12 +4296,19 @@ async fn set_auto_fix(
         .ok_or_else(|| not_found("run"))?;
     may_read(&app, &p, run.project.as_deref()).await?;
     writable_thread(&app, run.project.as_deref()).await?;
-    let Some(pr) = run.pr.as_mut() else {
+    let mut set = Vec::new();
+    for r in &mut run.repos {
+        let mine = b.repo.as_ref().is_none_or(|n| *n == r.name);
+        if let Some(pr) = r.pr.as_mut().filter(|_| mine) {
+            pr.auto_fix = b.auto_fix;
+            set.push(json!({"host": r.host, "name": r.name, "pr": pr}));
+        }
+    }
+    if set.is_empty() {
         return Err(bad("the run has no PR yet"));
-    };
-    pr.auto_fix = b.auto_fix;
+    }
     app.spaces
-        .patch::<Run>(&space, &id, json!({"pr": run.pr}))
+        .patch::<Run>(&space, &id, json!({"repos": {"set": set}}))
         .await?;
     Ok(Json(run))
 }
@@ -4295,7 +4424,7 @@ async fn add_work(State(app): S, Me(p): Me, Json(b): Json<NewWorkItem>) -> R<Wor
         body: b.body.unwrap_or_default(),
         state: ItemState::Todo,
         thread: None,
-        pr: None,
+        prs: Vec::new(),
         created: now,
         updated: now,
     };
@@ -4329,14 +4458,14 @@ async fn start_item(
         id: new_id("th"),
         space: t.into(),
         project: Some(item.project.clone()),
-        repo: None,
+        repos: Vec::new(),
         title: item.title.clone(),
         created_by: p.id.clone(),
         worker: String::new(),
         state: ThreadState::Idle,
         run: None,
         work_item: Some(item.id.clone()),
-        pr: None,
+        prs: Vec::new(),
         created: now,
         updated: now,
         quick: false,

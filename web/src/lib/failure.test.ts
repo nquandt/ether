@@ -17,8 +17,9 @@ describe('readableError', () => {
 
 describe('safeLine', () => {
   it('names the saved steps and the branch or PR', () => {
-    expect(safeLine(8, 'rook/bil-212', null)).toBe('Safe: steps 1 to 7 are saved. The work so far is on rook/bil-212. No PR yet.');
-    expect(safeLine(2, null, 12)).toBe('Safe: step 1 is saved. The PR #12 is safe.');
-    expect(safeLine(1, null, null)).toBe('Safe: nothing ran yet. No PR yet.');
+    expect(safeLine(8, 'rook/bil-212', '')).toBe('Safe: steps 1 to 7 are saved. The work so far is on rook/bil-212. No PR yet.');
+    expect(safeLine(2, null, 'PR #12')).toBe('Safe: step 1 is saved. The PR #12 is safe.');
+    expect(safeLine(2, null, '2 PRs')).toBe('Safe: step 1 is saved. The 2 PRs are safe.');
+    expect(safeLine(1, null, '')).toBe('Safe: nothing ran yet. No PR yet.');
   });
 });

@@ -17,6 +17,7 @@ use crate::gateway;
 use crate::harness::{Pi, SandboxKind, Spec};
 use crate::model::{Cmd, DEPLOYMENT, Query};
 use crate::remote::Remote;
+use crate::runner_protocol::CheckpointRepo;
 use crate::spaces::{Res, SpaceError};
 use crate::types::*;
 
@@ -336,18 +337,7 @@ async fn start_run_as(
         Some(r) => app.spaces.get::<Run>(space, r).await?,
         None => None,
     };
-    let repo = project
-        .as_ref()
-        .map(|p| p.repo.clone())
-        .or(thread.repo.clone());
-    let base = project.as_ref().map(|p| p.default_branch.clone());
-    // A merged or closed PR, or a deleted branch, is finished work: the run
-    // starts a new branch from the base and opens a new PR.
-    let carry = prev.as_ref().filter(|p| continues_pr(p));
-    // Kept changes are in no PR: they go on also when that PR is finished.
-    let work = prev
-        .as_ref()
-        .filter(|p| continues_pr(p) || p.kept.is_some());
+    let (repos, finished) = repos_of(project.as_ref(), &thread, prev.as_ref());
     let now = now_ms();
     let run = Run {
         id: key.clone().unwrap_or_else(|| new_id("run")),
@@ -365,11 +355,7 @@ async fn start_run_as(
         holder_name: String::new(),
         lease_epoch: 0,
         lease_until: 0,
-        repo,
-        base: carry.and_then(|p| p.base.clone()).or(base),
-        branch: carry.and_then(|p| p.branch.clone()),
-        pr: carry.and_then(|p| p.pr.clone()),
-        changes: work.and_then(|p| p.changes.clone()),
+        repos,
         spent_cents: 0,
         tokens: 0,
         question: None,
@@ -382,8 +368,6 @@ async fn start_run_as(
         ui_request: None,
         seen_message: prev.as_ref().map(|p| p.seen_message).unwrap_or(0),
         retries: 0,
-        fixed_sha: carry.and_then(|p| p.fixed_sha.clone()),
-        seen_comment: carry.map(|p| p.seen_comment).unwrap_or(0),
         fix_runs: prev.as_ref().map(|p| p.fix_runs).unwrap_or(0),
         needs: project
             .as_ref()
@@ -401,7 +385,7 @@ async fn start_run_as(
             what: WhenDone::OpenPr,
             reason: None,
         }),
-        kept: work.and_then(|p| p.kept.clone()),
+        kept: prev.as_ref().and_then(|p| p.kept.clone()),
         ship_only: why == Why::OpenPr,
     };
     if key.is_some() {
@@ -431,7 +415,7 @@ async fn start_run_as(
                         parent: None,
                         sort: 0,
                         data: json!({"session": st["session"], "from": p.id, "fresh": true,
-                            "files": crate::step_files::carried(&st, work.is_some())}),
+                            "files": crate::step_files::carried(&st, &finished)}),
                     },
                 )
                 .await?;
@@ -446,8 +430,11 @@ async fn start_run_as(
                 },
             )
             .await?;
-        if !diff.is_null() && work.is_some() {
-            put_diff(app, space, &run.id, diff).await?;
+        // A repository that left the list keeps its entry.
+        let mut diff = diff_repos(&diff, p);
+        diff.retain(|e| !finished.contains(&diff_key(e)));
+        if !diff.is_empty() {
+            put_diff(app, space, &run.id, &diff).await?;
         }
     }
     app.spaces
@@ -462,17 +449,103 @@ async fn start_run_as(
 
 /// A later run goes on with the branch and the PR of `prev`: no PR yet, or
 /// one that is open on a branch that is still there.
-pub fn continues_pr(prev: &Run) -> bool {
+pub fn continues_pr(prev: &RunRepo) -> bool {
     match &prev.pr {
         None => true,
         Some(pr) => pr.state == "open" && !pr.branch_deleted,
     }
 }
 
-/// The diff object of a run: `text` is the whole change against the base
-/// (for people); `restore` is the change against `start`, the commit that
-/// the run started from (for a resume).
-async fn put_diff(app: &App, space: &str, run: &str, data: Value) -> Res<()> {
+/// The repositories of a run that starts: the list of its project, or of its
+/// personal thread. Each goes on from `prev`, the thread's run before. A
+/// merged or closed PR, or a deleted branch, is finished work: that
+/// repository gets a new branch from the base and a new PR. Also the keys of
+/// these, except where the thread keeps changes.
+fn repos_of(
+    project: Option<&Project>,
+    thread: &Thread,
+    prev: Option<&Run>,
+) -> (Vec<RunRepo>, Vec<String>) {
+    let mut list: Vec<RunRepo> = match project {
+        Some(p) => p
+            .repos
+            .iter()
+            .map(|r| RunRepo::new(r.host, &r.name, Some(r.default_branch.clone())))
+            .collect(),
+        None => thread
+            .repos
+            .iter()
+            .map(|r| RunRepo::new(r.host, &r.name, None))
+            .collect(),
+    };
+    let mut finished = Vec::new();
+    let mut new = Vec::new();
+    let mut branch = None;
+    for (i, r) in list.iter_mut().enumerate() {
+        // By its name: two in one list never have the same, and a run of an
+        // older version does not know its host.
+        let old = prev
+            .iter()
+            .flat_map(|p| &p.repos)
+            .find(|o| o.name.eq_ignore_ascii_case(&r.name));
+        match old {
+            Some(o) if continues_pr(o) => {
+                branch = branch.or(o.branch.clone());
+                let mut o = o.clone();
+                o.host = r.host;
+                o.folder = r.folder.clone();
+                o.name = r.name.clone();
+                o.base = o.base.or(r.base.take());
+                if let Some(pr) = &mut o.pr {
+                    pr.host = r.host;
+                    pr.repo = r.name.clone();
+                }
+                *r = o;
+            }
+            // Kept changes are in no PR: they go on also when that PR is
+            // finished.
+            Some(o) if o.kept => {
+                r.changes = o.changes.clone();
+                r.kept = true;
+            }
+            Some(_) => finished.push(r.key()),
+            None => new.push(i),
+        }
+    }
+    // One that is new in the list takes the branch name of the others.
+    for i in new {
+        list[i].branch = branch.clone();
+    }
+    (list, finished)
+}
+
+/// The entries of a run's diff object, one for each repository with a saved
+/// change. The one text of an older version is that of the run's one
+/// repository.
+pub fn diff_repos(v: &Value, run: &Run) -> Vec<Value> {
+    if let Some(list) = v["repos"].as_array() {
+        return list.clone();
+    }
+    match (v["text"].as_str(), run.repos.first()) {
+        (Some(text), Some(r)) => vec![diff_entry(r, text, &v["restore"], &v["start"])],
+        _ => Vec::new(),
+    }
+}
+
+/// `text` is the whole change against the base (for people); `restore` is
+/// the change against `start`, the commit that the run started from (for a
+/// resume).
+fn diff_entry(r: &RunRepo, text: &str, restore: &Value, start: &Value) -> Value {
+    json!({"key": r.key(), "host": r.host, "name": r.name, "folder": r.folder,
+           "text": text, "restore": restore, "start": start})
+}
+
+fn diff_key(entry: &Value) -> String {
+    entry["key"].as_str().unwrap_or_default().to_string()
+}
+
+async fn put_diff(app: &App, space: &str, run: &str, repos: &[Value]) -> Res<()> {
+    let data = json!({ "repos": repos });
     app.spaces
         .write(
             space,
@@ -961,10 +1034,11 @@ impl Runner {
                 // capacity is not known takes any run, as before.
                 let claim = match &mine {
                     Some(m) => {
+                        let repos: Vec<String> = r.repos.iter().map(|x| x.name.clone()).collect();
                         let want = crate::dispatch::Want {
                             needs: &r.needs,
                             prefer: r.prefer_node.as_deref(),
-                            repo: r.repo.as_deref(),
+                            repos: &repos,
                             since: r.started.max(r.lease_until),
                         };
                         crate::dispatch::claim(&self.app.node_id, m, &others, &want, now)
@@ -1109,7 +1183,8 @@ impl Runner {
 
     /// The PR loop: on the leader of a space, watch the PRs of finished
     /// runs. A failed check or a new review comment goes back to the thread,
-    /// and a new run in the same thread pushes a fix to the same PR.
+    /// and a new run in the same thread pushes a fix to the same PR. One fix
+    /// run is for all the PRs of the thread that need one now.
     async fn pr_loop(&self) -> Res<()> {
         let app = &self.app;
         for space in self.spaces().await? {
@@ -1134,24 +1209,20 @@ impl Runner {
                 let Some(run) = app.spaces.get::<Run>(&space, run_id).await? else {
                     continue;
                 };
-                let Some(pr) = run.pr.clone() else { continue };
                 // A seeded PR card has a demo number: never ask the Git host.
                 if crate::seed::is_seed(&run.id) {
                     continue;
                 }
-                if !watched(&run, &pr) {
-                    continue;
-                }
-                if let Err(e) = self.watch_pr(&space, &t, &run, &pr).await {
-                    eprintln!("PR {}: {e}", pr.url);
+                if let Err(e) = self.watch_prs(&space, &t, &run).await {
+                    eprintln!("PR loop: {e}");
                 }
             }
         }
         Ok(())
     }
 
-    /// Reads the PR of a finished run again, now: its state (merged, closed,
-    /// reopened), its head (a push from outside) and its branch, then its
+    /// Reads the PRs of a finished run again, now: their state (merged,
+    /// closed, reopened), head (a push from outside) and branch, then their
     /// checks and reviews. For tests and for a PR event.
     pub async fn check_pr(&self, space: &str, thread: &str) -> Result<(), String> {
         let app = &self.app;
@@ -1170,16 +1241,102 @@ impl Runner {
         else {
             return Ok(());
         };
-        match run.pr.clone() {
-            Some(pr) if watched(&run, &pr) => self.watch_pr(space, &t, &run, &pr).await,
-            _ => Ok(()),
+        self.watch_prs(space, &t, &run).await
+    }
+
+    /// Reads the PR of each repository of `run`, and starts one fix run for
+    /// what they need. A PR that cannot be read does not stop the others.
+    async fn watch_prs(&self, space: &str, t: &Thread, run: &Run) -> Result<(), String> {
+        let mut errors = Vec::new();
+        let mut notes = Vec::new();
+        let mut patches = Vec::new();
+        for r in &run.repos {
+            let Some(pr) = r.pr.as_ref().filter(|p| watched(run, p)) else {
+                continue;
+            };
+            match self.watch_pr(space, t, run, r, pr).await {
+                Ok(Some((note, mut patch))) => {
+                    patch["host"] = json!(r.host);
+                    patch["name"] = json!(r.name);
+                    notes.push(note);
+                    patches.push(patch);
+                }
+                Ok(None) => {}
+                Err(e) => errors.push(format!("{}: {e}", pr.url)),
+            }
+        }
+        if !notes.is_empty() {
+            self.fix(space, t, run, &notes.join("\n\n"), json!(patches))
+                .await?;
+        }
+        match errors.is_empty() {
+            true => Ok(()),
+            false => Err(errors.join("; ")),
         }
     }
 
-    async fn watch_pr(&self, space: &str, t: &Thread, run: &Run, pr: &PrRef) -> Result<(), String> {
+    /// Starts the fix run of `run`'s thread with `note`; `patches` has what
+    /// it answers, for each repository.
+    async fn fix(
+        &self,
+        space: &str,
+        t: &Thread,
+        run: &Run,
+        note: &str,
+        patches: Value,
+    ) -> Result<(), String> {
         let app = &self.app;
-        let repo = run.repo.clone().unwrap_or_default();
-        let git = GitCtx::for_run(app, run, None)
+        let starter = app
+            .spaces
+            .get::<Person>(DEPLOYMENT, &t.created_by)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("the thread's person is gone")?;
+        // The message and the fix run have IDs made from what they answer
+        // (the failed commit or the newest comment): if this stops half
+        // way, the next check makes only what is missing.
+        let what = patches.to_string();
+        app.system_message_once(space, &t.id, &key_id("msg", &[&run.id, &what]), note)
+            .await
+            .map_err(|e| e.to_string())?;
+        let new = start_run_as(
+            app,
+            &starter,
+            space,
+            &t.id,
+            None,
+            None,
+            Some(key_id("run", &[&run.id, &what])),
+            Why::FixPr,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let patch = json!({"repos": {"set": patches}});
+        let mut fixed = patch.clone();
+        fixed["fix_runs"] = json!(run.fix_runs + 1);
+        app.spaces
+            .patch::<Run>(space, &new.id, fixed)
+            .await
+            .map_err(|e| e.to_string())?;
+        app.spaces
+            .patch::<Run>(space, &run.id, patch)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Reads one PR and records how it is now. What the agent must fix in
+    /// it, if something is new, with the fields that say what it answers.
+    async fn watch_pr(
+        &self,
+        space: &str,
+        t: &Thread,
+        run: &Run,
+        r: &RunRepo,
+        pr: &PrRef,
+    ) -> Result<Option<(String, Value)>, String> {
+        let app = &self.app;
+        let repo = r.name.clone();
+        let git = GitCtx::for_repo(app, run, r, None)
             .await
             .map_err(|e| e.to_string())?;
         let (pull, checks, reviews, branch) = match &git.host {
@@ -1218,7 +1375,7 @@ impl Runner {
         let check = crate::authors::Check::new(app, &git.host, &repo, &named, &people)
             .await
             .map_err(|e| e.to_string())?;
-        let judged = crate::authors::judge(&check, reviews, run.seen_comment, pr.review).await;
+        let judged = crate::authors::judge(&check, reviews, r.seen_comment, pr.review).await;
         let mut next = pr.clone();
         next.state = if pull.merged_at.is_some() {
             "merged".into()
@@ -1226,6 +1383,7 @@ impl Runner {
             pull.state.clone()
         };
         next.branch_deleted = !branch;
+        next.private = pull.private().or(next.private);
         if !pull.head.sha.is_empty() {
             // A head that Ether did not push: someone pushed or force-pushed
             // to the branch. The next run starts from it (it fetches the
@@ -1259,11 +1417,15 @@ impl Runner {
             || next.branch_deleted != pr.branch_deleted
         {
             app.spaces
-                .patch::<Run>(space, &run.id, json!({"pr": next}))
+                .patch::<Run>(
+                    space,
+                    &run.id,
+                    one_repo(r.host, &r.name, json!({"pr": next})),
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             app.spaces
-                .patch::<Thread>(space, &t.id, json!({"pr": next}))
+                .patch::<Thread>(space, &t.id, one_pr(&next))
                 .await
                 .map_err(|e| e.to_string())?;
             if let Some(w) = &t.work_item {
@@ -1274,15 +1436,11 @@ impl Runner {
                     .flatten()
                     .map(|d| d.team_space)
                     .unwrap_or_default();
-                let state = if next.state == "merged" {
-                    ItemState::Done
-                } else {
-                    ItemState::Review
-                };
-                let _ = app
-                    .spaces
-                    .patch::<WorkItem>(&team, w, json!({"pr": next, "state": state}))
-                    .await;
+                if let Ok(Some(item)) = app.spaces.get::<WorkItem>(&team, w).await {
+                    let mut patch = one_pr(&next);
+                    patch["state"] = json!(item_state(&item.prs, &next));
+                    let _ = app.spaces.patch::<WorkItem>(&team, w, patch).await;
+                }
             }
         }
         // A fix would push the changes that the thread keeps with it.
@@ -1292,22 +1450,21 @@ impl Runner {
             || run.kept.is_some()
             || run.fix_runs >= MAX_FIX_RUNS
         {
-            return Ok(());
+            return Ok(None);
         }
-        let starter = app
-            .spaces
-            .get::<Person>(DEPLOYMENT, &t.created_by)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or("the thread's person is gone")?;
+        // Which PR, when the run has several repositories.
+        let the_pr = match run.repos.len() {
+            1 => "the PR".to_string(),
+            _ => format!("the PR in {}", r.name),
+        };
         let mut note = None;
         let mut patch = json!({});
         if !checks.failed.is_empty()
             && checks.pending == 0
-            && run.fixed_sha.as_deref() != Some(&pull.head.sha)
+            && r.fixed_sha.as_deref() != Some(&pull.head.sha)
         {
             note = Some(format!(
-                "CI failed on the PR ({}). Fix it and push to the same branch.\n\n{}",
+                "CI failed on {the_pr} ({}). Fix it and push to the same branch.\n\n{}",
                 checks
                     .failed
                     .iter()
@@ -1318,8 +1475,8 @@ impl Runner {
             ));
             patch["fixed_sha"] = json!(pull.head.sha);
         } else if !fresh.is_empty() {
-            let mut text = String::from(
-                "New review comments on the PR. Answer them with a fix on the same branch.\n",
+            let mut text = format!(
+                "New review comments on {the_pr}. Answer them with a fix on the same branch.\n",
             );
             for c in &fresh {
                 match (&c.path, c.line) {
@@ -1333,37 +1490,21 @@ impl Runner {
             note = Some(text);
             patch["seen_comment"] = json!(fresh.iter().map(|c| c.id).max().unwrap_or(0));
         }
-        let Some(note) = note else { return Ok(()) };
-        // The message and the fix run have IDs made from what they answer
-        // (the failed commit or the newest comment): if this stops half
-        // way, the next check makes only what is missing.
-        let what = patch.to_string();
-        app.system_message_once(space, &t.id, &key_id("msg", &[&run.id, &what]), &note)
-            .await
-            .map_err(|e| e.to_string())?;
-        let new = start_run_as(
-            app,
-            &starter,
-            space,
-            &t.id,
-            None,
-            None,
-            Some(key_id("run", &[&run.id, &what])),
-            Why::FixPr,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        let mut fixed = patch.clone();
-        fixed["fix_runs"] = json!(run.fix_runs + 1);
-        app.spaces
-            .patch::<Run>(space, &new.id, fixed)
-            .await
-            .map_err(|e| e.to_string())?;
-        app.spaces
-            .patch::<Run>(space, &run.id, patch)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(())
+        Ok(note.map(|n| (n, patch)))
+    }
+}
+
+/// The state of a work item whose PRs are `prs`, with `next` as it is now:
+/// done when each is merged or closed, and at least one is merged.
+fn item_state(prs: &[PrRef], next: &PrRef) -> ItemState {
+    let all = || {
+        prs.iter()
+            .filter(|p| !p.is_of(next.host, &next.repo))
+            .chain([next])
+    };
+    match all().all(|p| p.state != "open") && all().any(|p| p.state == "merged") {
+        true => ItemState::Done,
+        false => ItemState::Review,
     }
 }
 
@@ -1554,29 +1695,14 @@ struct GitCtx {
 }
 
 impl GitCtx {
-    /// The Git context of `run`. In the run, `sandbox` is its sandbox, which
+    /// The Git context of `run` for `repo`. In the run, `sandbox` is its sandbox, which
     /// acts as the run's bound identity (see [`crate::identity::bind`]);
     /// after it (watching the PR), None: the run's acting identity.
-    async fn for_run(app: &App, run: &Run, sandbox: Option<&str>) -> Res<GitCtx> {
-        let team = app
-            .deployment()
-            .await?
-            .map(|d| d.team_space)
-            .unwrap_or_default();
-        let project = match &run.project {
-            Some(p) => app.spaces.get::<Project>(&team, p).await?,
-            None => None,
-        };
-        let host_kind = project.as_ref().map(|p| p.host).unwrap_or(GitHost::Github);
-        let repo = run
-            .repo
-            .clone()
-            .or_else(|| project.as_ref().map(|p| p.repo.clone()));
+    async fn for_repo(app: &App, run: &Run, repo: &RunRepo, sandbox: Option<&str>) -> Res<GitCtx> {
+        let name = Some(repo.name.as_str());
         let (conn, token, host) = match sandbox {
-            Some(s) => {
-                crate::identity::token_for_sandbox(app, s, host_kind, repo.as_deref()).await?
-            }
-            None => git_conn(app, host_kind, &run.acts_as, repo.as_deref()).await?,
+            Some(s) => crate::identity::token_for_sandbox(app, s, repo.host, name).await?,
+            None => git_conn(app, repo.host, &run.acts_as, name).await?,
         };
         let author = match (&run.acts_as, &host) {
             (ActsAs::Agent { .. }, _) => (
@@ -1612,6 +1738,14 @@ impl GitCtx {
         })
     }
 
+    async fn default_branch(&self, repo: &str) -> String {
+        match &self.host {
+            Host::Github(gh) => gh.default_branch(repo).await.ok(),
+            Host::Ado(a) => a.default_branch(repo).await.ok(),
+        }
+        .unwrap_or_else(|| "main".into())
+    }
+
     fn auth(&self, repo: &str) -> (String, String) {
         match &self.host {
             Host::Github(gh) => gh.git_auth(repo, &self.token),
@@ -1624,17 +1758,17 @@ impl GitCtx {
     /// `<org URL without the scheme>/<project>/<repo>`, see
     /// [`crate::ado::Ado::route_name`]), and the node adds the run's
     /// credential at each call. A project's policy narrows the node's limits.
-    #[allow(clippy::too_many_arguments)]
     fn route(
         &self,
         run: &Run,
         sandbox: &str,
-        repo: &str,
-        branch: &str,
+        repo: &RunRepo,
         project: Option<&Project>,
         limits: crate::git_route::GitLimits,
         mirror: Option<PathBuf>,
     ) -> crate::git_route::GitRoute {
+        let branch = repo.branch.clone().unwrap_or_default();
+        let repo = repo.name.as_str();
         let (upstream, _) = self.auth(repo);
         let host = upstream
             .split_once("://")
@@ -1658,7 +1792,7 @@ impl GitCtx {
             name,
             upstream,
             public: Some(public),
-            branch: branch.into(),
+            branch,
             cred: crate::git_route::GitCred::Conn {
                 host: match self.host {
                     Host::Github(_) => GitHost::Github,
@@ -1678,8 +1812,22 @@ impl GitCtx {
 /// The clone of a run's workspace: a full clone. Never a partial clone
 /// (`--filter`): git fetches missing objects later, at checkout or in the
 /// sandbox, and only the clone carries the token.
-fn clone_args<'a>(header: &'a str, url: &'a str) -> [&'a str; 7] {
-    ["-c", header, "clone", "--no-checkout", "-q", url, "repo"]
+fn clone_args<'a>(header: &'a str, url: &'a str, folder: &'a str) -> [&'a str; 7] {
+    ["-c", header, "clone", "--no-checkout", "-q", url, folder]
+}
+
+/// A repository of a run, with what the node needs to serve it.
+struct RepoGit {
+    repo: RunRepo,
+    ctx: GitCtx,
+}
+
+/// A repository whose branch is on the host: its head, and whether this ship
+/// pushed it.
+struct Pushed<'a> {
+    git: &'a RepoGit,
+    head: String,
+    pushed: bool,
 }
 
 async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -1750,6 +1898,8 @@ struct Job {
     /// one.
     again: bool,
     no_reuse: bool,
+    /// The entries of the run's diff object (see [`diff_repos`]).
+    diff: Vec<Value>,
     /// The project's default for the changes at the end of a message.
     when_done: WhenDone,
 }
@@ -1796,6 +1946,7 @@ impl Job {
             person: String::new(),
             again: false,
             no_reuse: false,
+            diff: Vec::new(),
             when_done: WhenDone::default(),
         }
     }
@@ -1915,11 +2066,7 @@ impl Job {
         }
         // Keep the local copy in step with what was committed.
         let mut v = serde_json::to_value(&self.run).expect("runs serialize");
-        if let (Some(o), Some(p)) = (v.as_object_mut(), patch.as_object()) {
-            for (k, x) in p {
-                o.insert(k.clone(), x.clone());
-            }
-        }
+        crate::model::merge_obj("run", &mut v, &patch);
         if let Ok(r) = serde_json::from_value(v) {
             self.run = r;
         }
@@ -2108,6 +2255,13 @@ impl Job {
         // the gateway's tool route on the runner connection.
         let recall_person = self.recall_person().await;
         let remote = self.remote_kind();
+        if remote.is_none() && self.run.repos.len() > 1 {
+            return Err(
+                "this machine cannot run a task with several repositories: its sandbox kind \
+                 has no ether-runner"
+                    .into(),
+            );
+        }
 
         // The workspace. On the stdio path: a fresh full clone here, with
         // the saved diff on top. Through the runner: the runner clones in
@@ -2115,8 +2269,6 @@ impl Job {
         let _ = std::fs::remove_dir_all(&self.work);
         std::fs::create_dir_all(&self.work).map_err(|e| e.to_string())?;
         let ws = self.work.join("repo");
-        let mut git_ctx = None;
-        let mut saved_diff = None;
         // The sandbox of this lease acts as the run's identity: bound here,
         // in the deployment's records, before any call on its behalf. A
         // reattach keeps the sandbox, and its binding.
@@ -2198,107 +2350,52 @@ impl Job {
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        if let Some(repo) = self.run.repo.clone() {
-            let g = GitCtx::for_run(&app, &self.run, Some(&sandbox))
-                .await
-                .map_err(|e| e.to_string())?;
-            let base = match &self.run.base {
-                Some(b) => b.clone(),
-                None => match &g.host {
-                    Host::Github(gh) => gh
-                        .default_branch(&repo)
-                        .await
-                        .unwrap_or_else(|_| "main".into()),
-                    Host::Ado(a) => a
-                        .default_branch(&repo)
-                        .await
-                        .unwrap_or_else(|_| "main".into()),
+        std::fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
+        let v = app
+            .spaces
+            .query(
+                &self.space,
+                Query::Get {
+                    kind: "diff".into(),
+                    id: self.run.id.clone(),
                 },
-            };
-            let branch = match self.run.branch.clone() {
-                Some(b) => b,
-                None => {
-                    let t = title_of_run(&app, &self.space, &self.run.thread).await;
-                    format!(
-                        "ether/{}-{}",
-                        slug(&t),
-                        &self.run.id[self.run.id.len() - 6..]
-                    )
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        self.diff = diff_repos(&v, &self.run);
+        // A run of an older version does not know its host.
+        let mut whole = false;
+        for r in &mut self.run.repos {
+            let host = project
+                .iter()
+                .flat_map(|p| &p.repos)
+                .find(|x| x.name.eq_ignore_ascii_case(&r.name))
+                .map(|x| x.host);
+            if let Some(h) = host.filter(|h| *h != r.host) {
+                r.host = h;
+                if let Some(pr) = &mut r.pr {
+                    pr.host = h;
                 }
-            };
-            let diff = app
-                .spaces
-                .query(
-                    &self.space,
-                    Query::Get {
-                        kind: "diff".into(),
-                        id: self.run.id.clone(),
-                    },
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-            if remote.is_some() {
-                saved_diff =
-                    crate::remote::saved_diff(diff["restore"].as_str(), diff["start"].as_str());
-            } else {
-                let (url, header) = g.auth(&repo);
-                let parent = self.work.clone();
-                git(&parent, &clone_args(&header, &url)).await?;
-                git(&ws, &["checkout", "-q", &base]).await?;
-                git(&ws, &["checkout", "-q", "-B", &branch]).await?;
-                // A pushed branch: start from it.
-                let pushed = git(&ws, &["-c", &header, "fetch", "-q", "origin", &branch])
-                    .await
-                    .is_ok();
-                if pushed {
-                    git(&ws, &["reset", "-q", "--hard", "FETCH_HEAD"]).await?;
-                }
-                let mut base_sha = git(&ws, &["rev-parse", &format!("origin/{base}")])
-                    .await?
-                    .trim()
-                    .to_string();
-                // Kept changes are in no branch: they go on from the commit
-                // where they started, also when the base has moved on.
-                let kept = self.run.kept.is_some();
-                if kept
-                    && !pushed
-                    && let Some(s) = diff["start"].as_str()
-                    && git(&ws, &["cat-file", "-e", &format!("{s}^{{commit}}")])
-                        .await
-                        .is_ok()
-                {
-                    git(&ws, &["reset", "-q", "--hard", s]).await?;
-                    base_sha = s.to_string();
-                }
-                std::fs::write(self.work.join("base"), &base_sha).map_err(|e| e.to_string())?;
-                let start = git(&ws, &["rev-parse", "HEAD"]).await?.trim().to_string();
-                std::fs::write(self.work.join("start"), &start).map_err(|e| e.to_string())?;
-                // The saved change goes back on top only when the branch is
-                // where the run started; else it is pushed already, or it is
-                // kept and goes on the branch as it is now.
-                let same = diff["start"].as_str() == Some(start.as_str());
-                if let Some(text) = diff["restore"].as_str().filter(|t| !t.is_empty())
-                    && (same || kept)
-                {
-                    std::fs::write(self.work.join("saved.diff"), text)
-                        .map_err(|e| e.to_string())?;
-                    let p = self.work.join("saved.diff").to_string_lossy().into_owned();
-                    if same {
-                        git(&ws, &["apply", "--index", "--whitespace=nowarn", &p]).await?;
-                    } else {
-                        let merged = merge_kept(&ws, &p, text, self.run.ship_only).await?;
-                        // Besides the answer of the person, if there is one.
-                        let notes: Vec<String> =
-                            self.note.take().into_iter().chain(merged).collect();
-                        self.note = (!notes.is_empty()).then(|| notes.join("\n\n"));
-                    }
-                }
+                whole = true;
             }
-            self.run.base = Some(base);
-            self.run.branch = Some(branch.clone());
-            git_ctx = Some(g);
-        } else {
-            std::fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
+        }
+        let (gits, no_git) = self.gits(&sandbox).await?;
+        if remote.is_none()
+            && let Some(g) = gits.first()
+            && let Some(merged) = self.clone_here(g, &ws).await?
+        {
+            // Besides the answer of the person, if there is one.
+            self.note = Some(match self.note.take() {
+                Some(n) => format!("{n}\n\n{merged}"),
+                None => merged,
+            });
+        }
+        let branch = gits.first().and_then(|g| g.repo.branch.clone());
+        for g in &gits {
+            if let Some(r) = self.run.repos.iter_mut().find(|r| r.key() == g.repo.key()) {
+                r.base = g.repo.base.clone();
+                r.branch = g.repo.branch.clone();
+            }
         }
         let setup_title = match adopt {
             Some(_) if app.company() => "Reattached to the sandbox".to_string(),
@@ -2306,7 +2403,15 @@ impl Job {
             Some(_) => format!("Reattached on {}", app.node_name),
             None => format!("Set up on {}", app.node_name),
         };
-        let mut setup = json!({"base": self.run.base, "branch": self.run.branch, "activity": "Starting the sandbox"});
+        // Entry by entry: the outbox may write the PR of an earlier try now.
+        let repos = match whole {
+            true => json!(self.run.repos),
+            false => json!({"set": gits.iter().map(|g| json!({
+                "host": g.repo.host, "name": g.repo.name, "folder": g.repo.folder,
+                "base": g.repo.base, "branch": g.repo.branch,
+            })).collect::<Vec<_>>()}),
+        };
+        let mut setup = json!({"repos": repos, "activity": "Starting the sandbox"});
         if remote.is_some() {
             // The run's current sandbox, and the acks from the store: a
             // fresh sandbox starts at 0, a reattach where the store is.
@@ -2321,7 +2426,7 @@ impl Job {
                 setup["activity"] = json!("Working");
             }
         }
-        let branch_note = self.run.branch.clone().map(|b| format!("Branch {b}"));
+        let branch_note = branch.map(|b| format!("Branch {b}"));
         let mut held = None;
         if let Some((_taken, mut h)) = reuse {
             // The claim: the record and the run change in one write, so of
@@ -2364,8 +2469,8 @@ impl Job {
 
         // Only to ship: the stdio path has all it needs in the clone.
         if self.run.ship_only && remote.is_none() {
-            if let Some(g) = git_ctx {
-                self.ship(&g, &ws).await?;
+            if let Some(g) = gits.first() {
+                self.ship(g, &ws).await?;
             }
             return Ok(End::Done);
         }
@@ -2432,12 +2537,8 @@ impl Job {
         );
         // The Git route of the run on the same token: the runner's clone,
         // fetch and push go through it (the stdio path still clones here).
-        let mut git_block = None;
-        if let (Some(g), Some(repo), Some(branch)) = (
-            &git_ctx,
-            self.run.repo.as_deref(),
-            self.run.branch.as_deref(),
-        ) {
+        let mut stage_repos = Vec::new();
+        if !gits.is_empty() {
             let git_calls = app
                 .spaces
                 .query(
@@ -2454,30 +2555,56 @@ impl Job {
                 .ok()
                 .and_then(|v| v[0]["seq"].as_u64())
                 .unwrap_or(0);
-            let route = g.route(
-                &self.run,
-                &sandbox,
-                repo,
-                branch,
-                project.as_ref(),
-                self.r.git_limits,
-                self.r.git_mirror.clone(),
-            );
-            // Through the egress layer the sandbox clones the real URL and
-            // the egress gateway maps it to the route; else the route's
-            // `/git/<run token>/` form on the runner's local forward.
-            let remote_name = match (&sandbox_egress, &route.public) {
-                (Some(_), Some(public)) => public.clone(),
-                _ => route.name.clone(),
-            };
-            git_block = Some(json!({
-                "remote": remote_name,
-                "base": self.run.base,
-                "branch": branch,
-                "author": {"name": g.author.0, "email": g.author.1},
-                "kept": self.run.kept.is_some(),
-            }));
-            gateway::open_git(&self.token, route, git_calls);
+            let mut routes = Vec::new();
+            for g in &gits {
+                let route = g.ctx.route(
+                    &self.run,
+                    &sandbox,
+                    &g.repo,
+                    project.as_ref(),
+                    self.r.git_limits,
+                    self.r.git_mirror.clone(),
+                );
+                // Through the egress layer the sandbox clones the real URL and
+                // the egress gateway maps it to the route; else the route's
+                // `/git/<run token>/` form on the runner's local forward.
+                let remote = match (&sandbox_egress, &route.public) {
+                    (Some(_), Some(public)) => public.clone(),
+                    _ => route.name.clone(),
+                };
+                let key = g.repo.key();
+                let saved = self.diff.iter().find(|e| diff_key(e) == key);
+                stage_repos.push(crate::runner_protocol::StageRepo {
+                    folder: g.repo.folder.clone(),
+                    remote,
+                    base: g.repo.base.clone().unwrap_or_default(),
+                    branch: g.repo.branch.clone().unwrap_or_default(),
+                    author: crate::runner_protocol::GitAuthor {
+                        name: g.ctx.author.0.clone(),
+                        email: g.ctx.author.1.clone(),
+                    },
+                    diff: saved.and_then(|e| {
+                        crate::remote::saved_diff(e["restore"].as_str(), e["start"].as_str())
+                    }),
+                    change: crate::step_files::change_of(&st, &key),
+                    kept: g.repo.kept,
+                });
+                routes.push(route);
+            }
+            gateway::open_gits(&self.token, routes, git_calls);
+        }
+        // Whose saved change is finished work, by key and folder. In a
+        // folder that is not in the list any more, nothing is there.
+        let mut finished: Vec<(String, String)> = Vec::new();
+        for r in &self.run.repos {
+            if !crate::step_files::change_of(&st, &r.key()) {
+                finished.push((r.key(), r.folder.clone()));
+            }
+        }
+        for k in crate::step_files::finished_of(&st) {
+            if !finished.iter().any(|(f, _)| *f == k) {
+                finished.push((k, String::new()));
+            }
         }
         let mut instructions = self.instructions(recall, quick.as_deref());
         let has_session = session.is_some();
@@ -2520,8 +2647,9 @@ impl Job {
                         return Err(format!("no runner token: {e}"));
                     }
                 };
-                let restore = (adopt.is_none() && has_session)
-                    .then(|| crate::kept::restore_note(git_block.is_some()));
+                let restore = (adopt.is_none() && has_session).then(|| {
+                    crate::kept::restore_note(!stage_repos.is_empty()) + &self.left_note()
+                });
                 let spec = crate::remote::RemoteSpec {
                     app: Some(app.clone()),
                     group,
@@ -2551,7 +2679,7 @@ impl Job {
                         api: api.into(),
                         tools: {
                             let mut t = vec![crate::remote::ask_person_tool()];
-                            if self.run.repo.is_some() {
+                            if !self.run.repos.is_empty() {
                                 t.extend(crate::remote::end_tools());
                             }
                             if recall {
@@ -2562,11 +2690,13 @@ impl Job {
                         session: crate::remote::saved_session(session),
                         answer: None,
                         restore,
-                        git: git_block,
-                        diff: saved_diff,
+                        git: None,
+                        diff: None,
                         files: Some(files),
+                        repos: (!stage_repos.is_empty()).then_some(stage_repos),
                         ship_only: self.run.ship_only,
                     },
+                    finished,
                 };
                 if let Some(h) = held {
                     match self.reuse(spec, h, branch_note, lost).await {
@@ -2596,7 +2726,7 @@ impl Job {
                     model_entry,
                     instructions,
                     recall,
-                    repo: self.run.repo.is_some(),
+                    repo: !self.run.repos.is_empty(),
                     session,
                     msb_home: self.r.msb_home.clone(),
                 };
@@ -2625,6 +2755,21 @@ impl Job {
                 Harness::Local(Box::new(pi))
             }
         };
+        if !no_git.is_empty() && self.adopt.is_none() {
+            let mut told = String::from(
+                "Ether could not clone these repositories, so their folders are not there:\n",
+            );
+            for (name, why) in &no_git {
+                told.push_str(&format!("- {name}: {why}\n"));
+                let title = format!("Could not clone {name}");
+                let step = (StepKind::Error, title, Some(why.clone()));
+                self.commit(Some(step), json!({}), None).await?;
+            }
+            self.note = Some(match self.note.take() {
+                Some(n) => format!("{told}\n{n}"),
+                None => told,
+            });
+        }
         let res = if self.run.ship_only {
             self.commit(None, json!({"activity": "Opening the PR"}), None)
                 .await
@@ -2649,21 +2794,16 @@ impl Job {
                         res = Err(e);
                     }
                 }
-                Ok(End::Done) => {
-                    if let Some(g) = &git_ctx {
-                        if let Some(s) = r.state() {
-                            let _ = self.commit(None, json!({}), Some(s)).await;
-                        }
-                        let end = match self.keeps() {
-                            true => {
-                                let c = r.change().map(|(d, stat)| (d, changes_of(&stat)));
-                                self.keep(c).await
-                            }
-                            false => self.ship_remote(g, r).await,
-                        };
-                        if let Err(e) = end {
-                            res = Err(e);
-                        }
+                Ok(End::Done) if !gits.is_empty() => {
+                    if let Some(s) = r.state() {
+                        let _ = self.commit(None, json!({}), Some(s)).await;
+                    }
+                    let end = match self.keeps() {
+                        true => self.keep(&r.changes()).await,
+                        false => self.ship_remote(&gits, r).await,
+                    };
+                    if let Err(e) = end {
+                        res = Err(e);
                     }
                 }
                 _ => {}
@@ -2713,15 +2853,173 @@ impl Job {
         if matches!(end, End::Stopped | End::Handover | End::Parked) {
             return Ok(end);
         }
-        if !shipped && let Some(g) = git_ctx {
+        if !shipped && let Some(g) = gits.first() {
             if self.keeps() {
-                let c = self.diff(&ws).await?;
-                self.keep(Some(c)).await?;
+                let now = self.diff(&ws).await?;
+                self.keep(&[now]).await?;
             } else {
-                self.ship(&g, &ws).await?;
+                self.ship(g, &ws).await?;
             }
         }
         Ok(End::Done)
+    }
+
+    /// The Git side of each repository of the run, with its base and the run
+    /// branch: the same name in each. The ones that Ether cannot reach, with
+    /// why; an error if it reaches none.
+    async fn gits(&self, sandbox: &str) -> Result<(Vec<RepoGit>, Vec<(String, String)>), String> {
+        let app = self.app();
+        let all = futures_util::future::join_all(self.run.repos.iter().map(|r| async move {
+            let ctx = GitCtx::for_repo(app, &self.run, r, Some(sandbox)).await?;
+            let mut repo = r.clone();
+            if repo.base.is_none() {
+                repo.base = Some(ctx.default_branch(&r.name).await);
+            }
+            Ok::<_, SpaceError>(RepoGit { repo, ctx })
+        }))
+        .await;
+        let (mut gits, mut failed) = (Vec::new(), Vec::new());
+        for (r, g) in self.run.repos.iter().zip(all) {
+            match g {
+                Ok(g) => gits.push(g),
+                Err(e) => failed.push((r.name.clone(), e.to_string())),
+            }
+        }
+        if gits.is_empty() && !failed.is_empty() {
+            return Err(match failed.as_slice() {
+                [(_, why)] => why.clone(),
+                _ => format!(
+                    "Ether can reach none of the {} repositories:\n{}",
+                    failed.len(),
+                    lines(&failed)
+                ),
+            });
+        }
+        if gits.iter().any(|g| g.repo.branch.is_none()) {
+            let t = title_of_run(app, &self.space, &self.run.thread).await;
+            let id = &self.run.id[self.run.id.len() - 6..];
+            for g in gits.iter_mut().filter(|g| g.repo.branch.is_none()) {
+                g.repo.branch = Some(format!("ether/{}-{id}", slug(&t)));
+            }
+        }
+        Ok((gits, failed))
+    }
+
+    /// What the agent hears of its work in repositories that left the list.
+    fn left_note(&self) -> String {
+        let left: Vec<&str> = self
+            .diff
+            .iter()
+            .filter(|e| !self.run.repos.iter().any(|r| r.key() == diff_key(e)))
+            .filter_map(|e| e["name"].as_str())
+            .collect();
+        match left.is_empty() {
+            true => String::new(),
+            false => format!(
+                " Not in the task any more, so their folders are not there: {}. Ether keeps your \
+                 last change in them.",
+                left.join(", ")
+            ),
+        }
+    }
+
+    /// The stdio path: a fresh full clone of the run's one repository in its
+    /// folder of `ws`, with the saved change on top. Also what the agent must
+    /// know of kept changes that did not fit.
+    async fn clone_here(&self, g: &RepoGit, ws: &Path) -> Result<Option<String>, String> {
+        let (url, header) = g.ctx.auth(&g.repo.name);
+        let (base, branch) = (
+            g.repo.base.clone().unwrap_or_default(),
+            g.repo.branch.clone().unwrap_or_default(),
+        );
+        git(ws, &clone_args(&header, &url, &g.repo.folder)).await?;
+        let dir = ws.join(&g.repo.folder);
+        git(&dir, &["checkout", "-q", &base]).await?;
+        git(&dir, &["checkout", "-q", "-B", &branch]).await?;
+        // A pushed branch: start from it.
+        let pushed = git(&dir, &["-c", &header, "fetch", "-q", "origin", &branch])
+            .await
+            .is_ok();
+        if pushed {
+            git(&dir, &["reset", "-q", "--hard", "FETCH_HEAD"]).await?;
+        }
+        let mut base_sha = git(&dir, &["rev-parse", &format!("origin/{base}")])
+            .await?
+            .trim()
+            .to_string();
+        let key = g.repo.key();
+        let diff = self.diff.iter().find(|e| diff_key(e) == key);
+        // Kept changes are in no branch: they go on from the commit where
+        // they started, also when the base has moved on.
+        let kept = g.repo.kept;
+        if kept
+            && !pushed
+            && let Some(s) = diff.and_then(|e| e["start"].as_str())
+            && git(&dir, &["cat-file", "-e", &format!("{s}^{{commit}}")])
+                .await
+                .is_ok()
+        {
+            git(&dir, &["reset", "-q", "--hard", s]).await?;
+            base_sha = s.to_string();
+        }
+        std::fs::write(self.work.join("base"), &base_sha).map_err(|e| e.to_string())?;
+        let start = git(&dir, &["rev-parse", "HEAD"]).await?.trim().to_string();
+        std::fs::write(self.work.join("start"), &start).map_err(|e| e.to_string())?;
+        // The saved change goes back on top only when the branch is where the
+        // run started; else it is pushed already, or it is kept and goes on
+        // the branch as it is now.
+        let same = diff.is_some_and(|e| e["start"].as_str() == Some(start.as_str()));
+        if let Some(text) = diff
+            .and_then(|e| e["restore"].as_str())
+            .filter(|t| !t.is_empty())
+            && (same || kept)
+        {
+            std::fs::write(self.work.join("saved.diff"), text).map_err(|e| e.to_string())?;
+            let p = self.work.join("saved.diff").to_string_lossy().into_owned();
+            if !same {
+                return merge_kept(&dir, &g.repo.folder, &p, text, self.run.ship_only).await;
+            }
+            git(&dir, &["apply", "--index", "--whitespace=nowarn", &p]).await?;
+        }
+        Ok(None)
+    }
+
+    /// Takes in the change of each repository that is there: the run's diff
+    /// object, and the patch of the run's `repos` for the next commit. A
+    /// repository that is not there keeps what was saved.
+    async fn save_changes(&mut self, now: &[CheckpointRepo]) -> Result<Value, String> {
+        let before = self.diff.clone();
+        let mut set = Vec::new();
+        for c in now {
+            let Some(r) = repo_in(&self.run, &c.folder) else {
+                continue;
+            };
+            let key = r.key();
+            let new = (!c.diff_base.is_empty() || !c.diff_start.is_empty())
+                .then(|| diff_entry(r, &c.diff_base, &json!(c.diff_start), &json!(c.start)));
+            let changes = changes_of(&c.numstat);
+            if !changes.files.is_empty() || r.changes.is_some() {
+                set.push(json!({"host": r.host, "name": r.name, "changes": changes}));
+            }
+            let at = self.diff.iter().position(|e| diff_key(e) == key);
+            match (at, new) {
+                (Some(i), Some(e)) => self.diff[i] = e,
+                (None, Some(e)) => self.diff.push(e),
+                (Some(i), None) => {
+                    self.diff.remove(i);
+                }
+                (None, None) => {}
+            }
+        }
+        if self.diff != before {
+            put_diff(self.app(), &self.space, &self.run.id, &self.diff)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(match set.is_empty() {
+            true => json!({}),
+            false => json!({"repos": {"set": set}}),
+        })
     }
 
     /// The image and the node's address for a sandbox of `kind`.
@@ -3010,7 +3308,8 @@ impl Job {
 
     /// The sandbox group, kind and runner command for a run through the
     /// runner, or none for the stdio path: the node has no group, or its
-    /// kind does not run the runner yet (see [`runner_command`]).
+    /// kind does not run the runner yet (see [`runner_command`]). The stdio
+    /// path has one repository at most.
     #[allow(clippy::type_complexity)]
     fn remote_kind(
         &self,
@@ -3023,7 +3322,13 @@ impl Job {
         if self.r.sandbox == SandboxKind::Aca && self.r.aca_runs.is_none() {
             return None;
         }
-        let command = runner_command(self.r.sandbox, &self.r.app.data_dir)?;
+        // Several repositories need the runner, also where one does not.
+        let image = matches!(
+            self.r.sandbox,
+            SandboxKind::Docker | SandboxKind::Microsandbox
+        );
+        let command = runner_command(self.r.sandbox, &self.r.app.data_dir)
+            .or_else(|| (image && self.run.repos.len() > 1).then(|| vec!["ether-runner".into()]))?;
         Some((group, self.r.sandbox, command))
     }
 
@@ -3059,14 +3364,17 @@ impl Job {
     }
 
     fn instructions(&self, recall: bool, quick: Option<&str>) -> String {
-        let mut s = String::from(
-            "You work inside Ether, in a sandbox, in the folder /work (the repository, if the task has one).\n\
-             - Do the task completely. Run the tests if the project has them.\n\
+        // The same text for each message: what changes from one to the next
+        // (a failed clone, a new sandbox) comes in the prompt.
+        let mut s = String::from("You work inside Ether, in a sandbox, in the folder /work.\n");
+        s.push_str(&repos_text(&self.run.repos));
+        s.push_str(
+            "- Do the task completely. Run the tests if the project has them.\n\
              - Start your first answer with a short plan as a checklist (`- [ ] step`), and send the checklist again with `- [x]` as you finish steps.\n\
              - Use ask_person only when you cannot decide safely by yourself.\n\
              - End with a short summary of what you changed.\n",
         );
-        if self.run.repo.is_some() {
+        if !self.run.repos.is_empty() {
             s.push_str(end_rules(self.when_done));
         }
         if recall {
@@ -3464,17 +3772,13 @@ impl Job {
         {
             patch["end_choice"] = json!(c);
         }
-        if matches!(name, "write" | "edit" | "bash")
-            && self.run.repo.is_some()
-            && let Some((diff, changes)) = match pi {
-                Harness::Local(_) => self.diff(ws).await.ok(),
-                Harness::Remote(r) => r.change().map(|(d, stat)| (d, changes_of(&stat))),
-            }
-        {
-            put_diff(self.app(), &self.space, &self.run.id, diff)
-                .await
-                .map_err(|e| e.to_string())?;
-            patch["changes"] = json!(changes);
+        if matches!(name, "write" | "edit" | "bash") && !self.run.repos.is_empty() {
+            let now = match pi {
+                Harness::Local(_) => self.diff(ws).await.into_iter().collect(),
+                Harness::Remote(r) => r.changes(),
+            };
+            let saved = self.save_changes(&now).await?;
+            crate::model::merge(&mut patch, &saved);
         }
         let kind = if ev["isError"] == true {
             StepKind::Error
@@ -3549,33 +3853,44 @@ impl Job {
         Ok(())
     }
 
-    /// The working tree against the base and against the start, with new
-    /// files, as a diff object.
-    async fn diff(&self, ws: &Path) -> Result<(Value, Changes), String> {
+    /// The working tree of the stdio path against the base and against the
+    /// start, with new files.
+    async fn diff(&self, ws: &Path) -> Result<CheckpointRepo, String> {
+        let folder = self
+            .run
+            .repos
+            .first()
+            .map(|r| r.folder.clone())
+            .ok_or("no repository")?;
+        let ws = &ws.join(&folder);
         let base = std::fs::read_to_string(self.work.join("base")).map_err(|e| e.to_string())?;
         let base = base.trim();
         let start = std::fs::read_to_string(self.work.join("start")).map_err(|e| e.to_string())?;
         let start = start.trim();
         git(ws, &["add", "-A"]).await?;
-        let text = git(ws, &["diff", "--cached", "--binary", base]).await?;
-        let restore = git(ws, &["diff", "--cached", "--binary", start]).await?;
-        let stat = git(ws, &["diff", "--cached", "--numstat", base]).await?;
-        Ok((
-            json!({"text": text, "restore": restore, "start": start}),
-            changes_of(&stat),
-        ))
+        Ok(CheckpointRepo {
+            diff_base: git(ws, &["diff", "--cached", "--binary", base]).await?,
+            diff_start: git(ws, &["diff", "--cached", "--binary", start]).await?,
+            numstat: git(ws, &["diff", "--cached", "--numstat", base]).await?,
+            folder,
+            base: Some(base.into()),
+            start: Some(start.into()),
+        })
     }
 
     /// Commits the changes, pushes the branch and opens the PR. Each part
     /// checks what exists first, so a replay makes no second PR.
-    async fn ship(&mut self, g: &GitCtx, ws: &Path) -> Result<(), String> {
-        let repo = self.run.repo.clone().unwrap_or_default();
-        let branch = self.run.branch.clone().unwrap_or_default();
-        let (diff, changes) = self.diff(ws).await?;
-        if diff["text"].as_str().unwrap_or_default().trim().is_empty() && self.run.pr.is_none() {
-            return self.nothing_kept().await;
+    async fn ship(&mut self, g: &RepoGit, ws: &Path) -> Result<(), String> {
+        let branch = g.repo.branch.clone().unwrap_or_default();
+        let now = self.diff(ws).await?;
+        let saved = self.save_changes(std::slice::from_ref(&now)).await?;
+        self.commit(None, saved, None).await?;
+        let pr = repo_in(&self.run, &now.folder).is_some_and(|r| r.pr.is_some());
+        if now.diff_base.trim().is_empty() && !pr {
+            return self.settle(Vec::new(), &[]).await;
         }
-        let (url, header) = g.auth(&repo);
+        let ws = &ws.join(&now.folder);
+        let (url, header) = g.ctx.auth(&g.repo.name);
         let msg = self.commit_message().await?;
         let status = git(ws, &["status", "--porcelain"]).await?;
         if !status.trim().is_empty() {
@@ -3583,9 +3898,9 @@ impl Job {
                 ws,
                 &[
                     "-c",
-                    &format!("user.name={}", g.author.0),
+                    &format!("user.name={}", g.ctx.author.0),
                     "-c",
-                    &format!("user.email={}", g.author.1),
+                    &format!("user.email={}", g.ctx.author.1),
                     "commit",
                     "-q",
                     "-m",
@@ -3622,7 +3937,12 @@ impl Job {
             )
             .await?;
         }
-        self.shipped(g, head, pushed, changes).await
+        let one = Pushed {
+            git: g,
+            head,
+            pushed,
+        };
+        self.shipped(vec![one], &[]).await
     }
 
     /// Whether the changes stay in the thread at the end of this message: as
@@ -3632,63 +3952,77 @@ impl Job {
         what.unwrap_or(self.when_done) == WhenDone::Keep
     }
 
-    /// The end of a message that keeps its changes: no push, no PR. The next
-    /// message, or [`open_pr`], goes on from the saved change. `now`: what is
-    /// in the work folder; none: nothing was saved in this run.
-    async fn keep(&mut self, now: Option<(Value, Changes)>) -> Result<(), String> {
-        let mut patch = json!({});
-        let diff = match now {
-            Some((diff, changes)) => {
-                put_diff(self.app(), &self.space, &self.run.id, diff.clone())
-                    .await
-                    .map_err(|e| e.to_string())?;
-                patch["changes"] = json!(changes);
-                diff
+    /// The end of a message that keeps its changes: no push, no PR, in no
+    /// repository. The next message, or [`open_pr`], goes on from the saved
+    /// changes. `now`: what is in the work folder; a repository that is not
+    /// there stays as it was.
+    async fn keep(&mut self, now: &[CheckpointRepo]) -> Result<(), String> {
+        let saved = self.save_changes(now).await?;
+        self.commit(None, saved, None).await?;
+        let (mut set, mut prs, mut any) = (Vec::new(), Vec::new(), false);
+        for r in &self.run.repos {
+            // Against the start: what the branch on the host does not have.
+            let kept = match now.iter().find(|c| is_at(&self.run, r, &c.folder)) {
+                Some(c) => !c.diff_start.trim().is_empty(),
+                None => r.kept,
+            };
+            any |= kept;
+            if kept && let Some(pr) = r.open_pr() {
+                prs.push(match self.run.repos.len() {
+                    1 => format!("PR #{}", pr.number),
+                    _ => format!("PR #{} in {}", pr.number, r.name),
+                });
             }
-            None => self.saved_change().await?,
-        };
-        // Against the start: what the branch on the host does not have.
-        if diff["restore"]
-            .as_str()
-            .unwrap_or_default()
-            .trim()
-            .is_empty()
-        {
-            return self.nothing_kept().await;
+            if kept != r.kept {
+                set.push(json!({"host": r.host, "name": r.name, "kept": kept}));
+            }
+        }
+        let mut patch = json!({"kept": null});
+        if !set.is_empty() {
+            patch["repos"] = json!({"set": set});
+        }
+        if !any {
+            if self.run.kept.is_some() || !set.is_empty() {
+                self.commit(None, patch, None).await?;
+            }
+            return Ok(());
         }
         let reason = self.run.end_choice.as_ref().and_then(|c| c.reason.clone());
         patch["kept"] = json!(KeptChanges {
             reason: reason.clone()
         });
-        let title = match &self.run.pr {
-            Some(pr) if pr.state == "open" => {
-                format!("Kept the changes: no push to PR #{}", pr.number)
-            }
-            _ => "Kept the changes: no push, no PR".into(),
+        let title = match prs.is_empty() {
+            true => "Kept the changes: no push, no PR".into(),
+            false => format!("Kept the changes: no push to {}", prs.join(", ")),
         };
         self.commit(Some((StepKind::Note, title, reason)), patch, None)
             .await
     }
 
-    /// No change is left that a push does not have.
-    async fn nothing_kept(&mut self) -> Result<(), String> {
-        if self.run.kept.is_none() {
+    /// The end of a message that ships: no change waits any more, except in
+    /// the repositories `stay` (by key), whose changes no push took. In one
+    /// commit with `effects`.
+    async fn settle(
+        &mut self,
+        effects: Vec<crate::model::NewEffect>,
+        stay: &[String],
+    ) -> Result<(), String> {
+        let kept = || self.run.repos.iter().filter(|r| r.kept);
+        let set: Vec<Value> = kept()
+            .filter(|r| !stay.contains(&r.key()))
+            .map(|r| json!({"host": r.host, "name": r.name, "kept": false}))
+            .collect();
+        let mut patch = json!({});
+        if self.run.kept.is_some() && set.len() == kept().count() {
+            patch["kept"] = Value::Null;
+        }
+        if !set.is_empty() {
+            patch["repos"] = json!({"set": set});
+        }
+        if effects.is_empty() && patch == json!({}) {
             return Ok(());
         }
-        self.commit(None, json!({"kept": null}), None).await
-    }
-
-    /// The saved change of the run (see [`put_diff`]).
-    async fn saved_change(&self) -> Result<Value, String> {
-        let q = Query::Get {
-            kind: "diff".into(),
-            id: self.run.id.clone(),
-        };
-        self.app()
-            .spaces
-            .query(&self.space, q)
-            .await
-            .map_err(|e| e.to_string())
+        self.commit_with(None, patch, None, effects).await
     }
 
     /// The commit message of the run's changes: the thread's title.
@@ -3708,27 +4042,89 @@ impl Job {
         ))
     }
 
-    /// Ship through the runner: it commits and pushes the run branch through
-    /// the Git route; then the same PR effects as a node-side push.
-    async fn ship_remote(&mut self, g: &GitCtx, r: &mut Remote) -> Result<(), String> {
-        let (diff, changes) = match r.change() {
-            Some((d, stat)) => (d, changes_of(&stat)),
-            // With no turn there is no checkpoint: the change is the saved one.
-            None if self.run.ship_only => (
-                self.saved_change().await?,
-                self.run.changes.clone().unwrap_or_default(),
-            ),
-            None => (json!({}), Changes::default()),
+    /// Ship through the runner: it commits and pushes the run branch of each
+    /// repository through the Git route; then the same PR effects as a
+    /// node-side push. A push that fails does not take the others back: they
+    /// get their PRs, and then the run fails with the names of the ones that
+    /// were not pushed. Their work is in the checkpoint, so a retry pushes it.
+    async fn ship_remote(&mut self, gits: &[RepoGit], r: &mut Remote) -> Result<(), String> {
+        let now = r.changes();
+        let saved = self.save_changes(&now).await?;
+        self.commit(None, saved, None).await?;
+        let changed: Vec<String> = match now.is_empty() && self.run.ship_only {
+            // With no turn there is no checkpoint: the changes are the saved
+            // ones.
+            true => self
+                .diff
+                .iter()
+                .filter(|e| !e["text"].as_str().unwrap_or_default().trim().is_empty())
+                .map(diff_key)
+                .collect(),
+            false => now
+                .iter()
+                .filter(|c| !c.diff_base.trim().is_empty())
+                .filter_map(|c| repo_in(&self.run, &c.folder).map(RunRepo::key))
+                .collect(),
         };
-        if diff["text"].as_str().unwrap_or_default().trim().is_empty() && self.run.pr.is_none() {
-            return self.nothing_kept().await;
+        if changed.is_empty() && !self.run.repos.iter().any(|r| r.pr.is_some()) {
+            let stay: Vec<String> = self
+                .run
+                .repos
+                .iter()
+                .filter(|r| {
+                    !self.run.ship_only && !now.iter().any(|c| is_at(&self.run, r, &c.folder))
+                })
+                .map(RunRepo::key)
+                .collect();
+            return self.settle(Vec::new(), &stay).await;
         }
+        let several = self.run.repos.len() > 1;
         let msg = self.commit_message().await?;
-        let crate::remote::Shipped {
-            head,
-            pushed,
-            kept_out,
-        } = r.ship(&msg).await?;
+        let mut failed: Vec<(String, String)> = Vec::new();
+        let mut kept_out = Vec::new();
+        let mut done = Vec::new();
+        // The kept changes that no push takes now stay kept.
+        let mut stay: Vec<String> = self.run.repos.iter().map(RunRepo::key).collect();
+        for s in r.ship(&msg).await? {
+            let Some(repo) = repo_in(&self.run, &s.folder).cloned() else {
+                continue;
+            };
+            kept_out.extend(s.kept_out.iter().map(|f| match several {
+                true => format!("{}/{f}", repo.folder),
+                false => f.clone(),
+            }));
+            if let Some(e) = s.error {
+                failed.push((repo.name, e));
+                continue;
+            }
+            stay.retain(|k| *k != repo.key());
+            // One with no change gets nothing.
+            if !changed.contains(&repo.key()) && repo.pr.is_none() {
+                continue;
+            }
+            let Some(git) = gits.iter().find(|g| g.repo.key() == repo.key()) else {
+                continue;
+            };
+            match s.head.filter(|h| !h.is_empty()) {
+                Some(head) => done.push(Pushed {
+                    git,
+                    head,
+                    pushed: s.pushed,
+                }),
+                None => {
+                    stay.push(repo.key());
+                    failed.push((repo.name, "the runner shipped no commit".into()));
+                }
+            }
+        }
+        if self.run.ship_only {
+            // Asked for its PR, and Ether could not reach it.
+            for r in self.run.repos.iter().filter(|r| r.kept) {
+                if stay.contains(&r.key()) && !failed.iter().any(|(n, _)| *n == r.name) {
+                    failed.push((r.name.clone(), "Ether could not clone it".into()));
+                }
+            }
+        }
         if !kept_out.is_empty() {
             self.commit(
                 Some((
@@ -3741,24 +4137,27 @@ impl Job {
             )
             .await?;
         }
-        if head.is_empty() {
-            return Err("the runner shipped no commit".into());
+        self.shipped(done, &stay).await?;
+        if failed.is_empty() {
+            return Ok(());
         }
-        self.shipped(g, head, pushed, changes).await
+        if !several {
+            return Err(failed.remove(0).1);
+        }
+        for (name, why) in &failed {
+            let step = (
+                StepKind::Error,
+                format!("Could not push to {name}"),
+                Some(why.clone()),
+            );
+            self.commit(Some(step), json!({}), None).await?;
+        }
+        Err(format!("the push failed:\n{}", lines(&failed)))
     }
 
-    /// After a push: the push step, and the PR (opened or commented on)
-    /// through the outbox.
-    async fn shipped(
-        &mut self,
-        g: &GitCtx,
-        head: String,
-        pushed: bool,
-        changes: Changes,
-    ) -> Result<(), String> {
-        let repo = self.run.repo.clone().unwrap_or_default();
-        let branch = self.run.branch.clone().unwrap_or_default();
-        let base = self.run.base.clone().unwrap_or_else(|| "main".into());
+    /// After the pushes: a push step for each repository, and its PR (opened
+    /// or commented on) through the outbox. `stay`: see [`Job::settle`].
+    async fn shipped(&mut self, done: Vec<Pushed<'_>>, stay: &[String]) -> Result<(), String> {
         let thread = self
             .app()
             .spaces
@@ -3769,20 +4168,38 @@ impl Job {
             .as_ref()
             .map(|t| t.title.clone())
             .unwrap_or_else(|| "Changes from Ether".into());
+        let team = self
+            .app()
+            .deployment()
+            .await
+            .ok()
+            .flatten()
+            .map(|d| d.team_space);
         let now = now_ms();
         let space = self.space.clone();
-        let host = match &g.host {
-            Host::Github(_) => GitHost::Github,
-            Host::Ado(_) => GitHost::AzureDevops,
-        };
-        let pr_open = self.run.pr.clone().filter(|p| p.state == "open");
-        // The PR is an outside effect: it goes into the outbox in the same
-        // commit as the push step, and the leader of the space opens it (or
-        // finds the one that an earlier try opened).
-        let mut effects = Vec::new();
-        let step = match &pr_open {
-            Some(pr) => {
-                if pushed {
+        let several = self.run.repos.len() > 1;
+        // The PRs are outside effects: the leader of the space opens each (or
+        // finds the one that an earlier try opened). They go into the outbox
+        // in one commit after the last push: the first PR that opens must
+        // know of the others. A stop before that commit loses nothing: the
+        // next try finds the branches pushed and comes here again.
+        let mut open = Vec::new();
+        for Pushed { git, head, pushed } in done {
+            let (host, repo) = (git.repo.host, git.repo.name.clone());
+            let branch = git.repo.branch.clone().unwrap_or_default();
+            let of = |what: String, to: &str| match several {
+                true => format!("{what} {to} {repo}"),
+                false => what,
+            };
+            let pr_open = self
+                .run
+                .repos
+                .iter()
+                .find(|r| r.key() == git.repo.key())
+                .and_then(|r| r.open_pr().cloned());
+            let mut effects = Vec::new();
+            match &pr_open {
+                Some(pr) if pushed => {
                     let c = crate::outbox::AddComment {
                         host,
                         acts_as: self.run.acts_as.clone(),
@@ -3803,70 +4220,59 @@ impl Job {
                         now,
                     ));
                 }
-                Some((
-                    StepKind::Pr,
-                    format!("Updated PR #{}", pr.number),
-                    Some(pr.url.clone()),
-                ))
+                Some(_) => {}
+                None => {
+                    let body = format!(
+                        "{title}\n\n---\nOpened by {} in Ether (run `{}`).",
+                        self.run.worker, self.run.id
+                    );
+                    let p = crate::outbox::OpenPr {
+                        host,
+                        acts_as: self.run.acts_as.clone(),
+                        repo: repo.clone(),
+                        branch: branch.clone(),
+                        base: git.repo.base.clone().unwrap_or_else(|| "main".into()),
+                        title: title.clone(),
+                        body,
+                        run: self.run.id.clone(),
+                        thread: self.run.thread.clone(),
+                        worker: self.run.worker.clone(),
+                        project: self.run.project.clone(),
+                        agent: agent_of(&self.run),
+                        person: thread.as_ref().map(|t| t.created_by.clone()),
+                        team: team.clone(),
+                        work_item: thread.as_ref().and_then(|t| t.work_item.clone()),
+                        source: thread.as_ref().and_then(|t| t.source.clone()),
+                    };
+                    open.push(crate::outbox::open_pr(&p, &space, now));
+                }
             }
-            None => {
-                let team = self
-                    .app()
-                    .deployment()
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|d| d.team_space);
-                let body = format!(
-                    "{title}\n\n---\nOpened by {} in Ether (run `{}`).",
-                    self.run.worker, self.run.id
-                );
-                let p = crate::outbox::OpenPr {
-                    host,
-                    acts_as: self.run.acts_as.clone(),
-                    repo: repo.clone(),
-                    branch: branch.clone(),
-                    base: base.clone(),
-                    title: title.clone(),
-                    body,
-                    run: self.run.id.clone(),
-                    thread: self.run.thread.clone(),
-                    worker: self.run.worker.clone(),
-                    project: self.run.project.clone(),
-                    agent: agent_of(&self.run),
-                    person: thread.as_ref().map(|t| t.created_by.clone()),
-                    team,
-                    work_item: thread.as_ref().and_then(|t| t.work_item.clone()),
-                    source: thread.as_ref().and_then(|t| t.source.clone()),
-                };
-                effects.push(crate::outbox::open_pr(&p, &space, now));
-                None
-            }
-        };
-        if pushed {
-            self.commit_with(
-                Some((
+            if pushed {
+                let step = (
                     StepKind::Push,
-                    format!("Pushed {branch}"),
+                    of(format!("Pushed {branch}"), "to"),
                     Some(head.clone()),
-                )),
-                json!({"changes": changes, "kept": null}),
-                None,
-                effects,
-            )
-            .await?;
-        } else if !effects.is_empty() {
-            let patch = json!({"changes": changes, "kept": null});
-            self.commit_with(None, patch, None, effects).await?;
+                );
+                let patch = one_repo(host, &repo, json!({"kept": false}));
+                self.commit_with(Some(step), patch, None, effects).await?;
+            }
+            // With several repositories, only the ones that got something.
+            if let Some(mut pr) = pr_open
+                && (pushed || !several || pr.head.as_ref() != Some(&head))
+            {
+                pr.head = Some(head);
+                pr.outside_push = false;
+                let step = (
+                    StepKind::Pr,
+                    of(format!("Updated PR #{}", pr.number), "in"),
+                    Some(pr.url.clone()),
+                );
+                self.commit(Some(step), one_repo(host, &repo, json!({"pr": pr})), None)
+                    .await?;
+                self.thread_patch(one_pr(&pr)).await;
+            }
         }
-        if let Some(step) = step {
-            let mut pr = pr_open.expect("an open PR");
-            pr.head = Some(head.clone());
-            pr.outside_push = false;
-            self.commit(Some(step), json!({"pr": pr, "kept": null}), None)
-                .await?;
-            self.thread_patch(json!({"pr": pr})).await;
-        }
+        self.settle(open, stay).await?;
         self.app().outbox.kick.notify_one();
         Ok(())
     }
@@ -3970,9 +4376,17 @@ impl Job {
                     1 => "1 step".to_string(),
                     n => format!("{n} steps"),
                 };
-                let safe = match &self.run.pr {
-                    Some(p) => format!("Saved: {steps}. The PR #{} is safe.", p.number),
-                    None => format!("Saved: {steps}. No PR yet."),
+                let prs: Vec<String> = self
+                    .run
+                    .repos
+                    .iter()
+                    .filter_map(|r| r.pr.as_ref())
+                    .map(|p| format!("#{}", p.number))
+                    .collect();
+                let safe = match prs.as_slice() {
+                    [] => format!("Saved: {steps}. No PR yet."),
+                    [p] => format!("Saved: {steps}. The PR {p} is safe."),
+                    l => format!("Saved: {steps}. The PRs {} are safe.", l.join(", ")),
                 };
                 let item = InboxItem {
                     effect: None,
@@ -4008,13 +4422,13 @@ impl Job {
 fn end_rules(when_done: WhenDone) -> &'static str {
     match when_done {
         WhenDone::OpenPr => {
-            "- Do not commit or push yourself. When your message ends, Ether commits your changes, pushes the branch and opens the PR (or updates the open one).\n\
+            "- Do not commit or push yourself. When your message ends, Ether commits your changes, pushes the branch and opens the PR (or updates the open one), one for each repository that you changed.\n\
              - If the person does not want a push or a PR now, call keep_changes. Ether then pushes nothing for this message, and the changes stay in the thread. It counts for one message: call it again in the next one while the person still wants no push. The last call of keep_changes or open_pr counts.\n\
              - Never say that nothing is pushed if you did not call keep_changes.\n"
         }
         WhenDone::Keep => {
             "- Do not commit or push yourself. In this project Ether keeps your changes in the thread when your message ends: it pushes nothing and opens no PR. The person can open the PR from the thread.\n\
-             - If the person asks for a push or a PR, call open_pr. Ether then commits the changes, pushes the branch and opens the PR (or updates the open one) when your message ends. It counts for one message. The last call of keep_changes or open_pr counts.\n\
+             - If the person asks for a push or a PR, call open_pr. When your message ends, Ether then commits the changes, pushes the branch and opens the PR (or updates the open one), one for each repository that you changed. It counts for one message. The last call of keep_changes or open_pr counts.\n\
              - Never say that a PR is opened or updated if you did not call open_pr, or if the message is not from Ether about its PR.\n"
         }
     }
@@ -4040,6 +4454,7 @@ fn end_choice(tool: &str, args: &Value) -> Option<EndChoice> {
 /// it (`ship_only`) both are errors.
 async fn merge_kept(
     ws: &Path,
+    folder: &str,
     patch: &str,
     text: &str,
     ship_only: bool,
@@ -4052,7 +4467,7 @@ async fn merge_kept(
         return Err("the branch has moved on, and the kept changes do not fit on it: send a message, so that the agent brings them together".into());
     }
     let open = git(ws, &["diff", "--name-only", "--diff-filter=U"]).await?;
-    let open: Vec<&str> = open.lines().collect();
+    let open: Vec<String> = open.lines().map(|f| format!("{folder}/{f}")).collect();
     if !open.is_empty() {
         return Ok(Some(format!(
             "(From Ether) The branch has moved on since your last changes. Ether merged them, with conflicts to solve (look for <<<<<<<) in: {}",
@@ -4062,7 +4477,7 @@ async fn merge_kept(
     let to = ".git/kept-changes.patch";
     std::fs::write(ws.join(to), text).map_err(|e| e.to_string())?;
     Ok(Some(format!(
-        "(From Ether) The branch has moved on since your last changes, and Git could not put them back. They are not in the work folder: they are the patch {to}. Bring them back first."
+        "(From Ether) The branch has moved on since your last changes, and Git could not put them back. They are not in the work folder: they are the patch {folder}/{to}. Bring them back first."
     )))
 }
 
@@ -4075,11 +4490,62 @@ fn print_for(run: &Run, person: &str, agent: Option<&Agent>, project: Option<&Pr
         "acts_as": run.acts_as,
         "agent_id": agent.map(|a| &a.agent_id),
         "project": project.map(|p| json!({
-            "id": p.id, "host": p.host, "repo": p.repo, "base": p.default_branch,
+            "id": p.id, "repos": p.repos,
             "acts_as": p.acts_as, "git": p.git, "needs": p.needs,
         })),
-        "repo": run.repo,
+        // Each in its own folder.
+        "repos": run.repos.iter().map(|r| json!([r.host, r.name, r.folder])).collect::<Vec<_>>(),
     })
+}
+
+/// Whether an answer for `folder` is of the repository `r`.
+fn is_at(run: &Run, r: &RunRepo, folder: &str) -> bool {
+    repo_in(run, folder).is_some_and(|x| x.key() == r.key())
+}
+
+/// The repository of the run in `folder`. The empty folder is that of a
+/// runner which took its stage from an older version: the only one.
+fn repo_in<'a>(run: &'a Run, folder: &str) -> Option<&'a RunRepo> {
+    match folder.is_empty() {
+        true => run.repos.first(),
+        false => run.repos.iter().find(|r| r.folder == folder),
+    }
+}
+
+/// What the agent hears of the repositories of its task.
+fn repos_text(repos: &[RunRepo]) -> String {
+    let mut s = match repos.len() {
+        0 => return String::new(),
+        1 => String::from("The repository of the task is in its own folder there:\n"),
+        _ => String::from("The repositories of the task are there, each in its own folder:\n"),
+    };
+    for r in repos {
+        let host = match r.host {
+            GitHost::Github => "GitHub",
+            GitHost::AzureDevops => "Azure DevOps",
+        };
+        let base = match &r.base {
+            Some(b) => format!(", base branch {b}"),
+            None => String::new(),
+        };
+        s.push_str(&format!(
+            "- /work/{}: {} on {host}{base}\n",
+            r.folder, r.name
+        ));
+    }
+    s.push_str(
+        "Before you work in a repository, read its AGENTS.md or CLAUDE.md, if it has one. \
+         Run the commands for a repository in its folder.\n",
+    );
+    s
+}
+
+/// A list of repositories with what went wrong in each.
+fn lines(l: &[(String, String)]) -> String {
+    l.iter()
+        .map(|(name, why)| format!("- {name}: {why}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The egress policy of a sandbox, in its fingerprint: all but the key,
@@ -4248,8 +4714,111 @@ mod tests {
         .expect("a run")
     }
 
-    /// A parked run waits with no node: only its answer or a Stop brings it
-    /// back. Other runs as before.
+    fn pr(repo: &str, state: &str) -> PrRef {
+        serde_json::from_value(json!({
+            "host": "github", "repo": repo, "number": 1, "url": format!("https://h/{repo}/1"),
+            "title": "T", "branch": "ether/x", "state": state, "checks": "none",
+            "failed_checks": [], "review_comments": 0, "auto_fix": true
+        }))
+        .expect("a PR")
+    }
+
+    fn a_project(repos: &[&str]) -> Project {
+        let repos: Vec<Value> = repos
+            .iter()
+            .map(|n| json!({"host": "github", "name": n, "default_branch": "main"}))
+            .collect();
+        serde_json::from_value(json!({
+            "id": "p1", "space": "s1", "name": "Notes", "key": "NOT", "repos": repos,
+            "acts_as": {"kind": "owner", "person": "ana"},
+            "members": ["ana"], "next_item": 1, "created": 1
+        }))
+        .expect("a project")
+    }
+
+    /// Each repository goes on or starts again by its own PR; one that is new
+    /// takes the branch name of the others.
+    #[test]
+    fn each_repository_goes_on_from_its_own_pr() {
+        let thread: Thread = serde_json::from_value(json!({
+            "id": "t1", "space": "s1", "project": "p1", "title": "T", "created_by": "ana",
+            "worker": "Dev", "state": "done", "run": "r1", "work_item": null,
+            "created": 1, "updated": 1
+        }))
+        .unwrap();
+        let mut prev = a_run(RunState::Done);
+        let old = |name: &str, state: &str| {
+            let mut r = RunRepo::new(GitHost::Github, name, Some("main".into()));
+            r.branch = Some("ether/x".into());
+            r.pr = Some(pr(name, state));
+            r.seen_comment = 5;
+            r
+        };
+        prev.repos = vec![
+            old("o/a", "open"),
+            old("o/b", "merged"),
+            old("o/gone", "open"),
+        ];
+        // Kept changes go on also when the PR before them is finished: on a
+        // new branch, with no PR.
+        let mut kept = old("o/k", "merged");
+        kept.kept = true;
+        prev.repos.push(kept);
+        let p = a_project(&["o/a", "o/b", "o/c", "o/k"]);
+        let (mut now, finished) = repos_of(Some(&p), &thread, Some(&prev));
+        assert_eq!(finished, ["github:o/b"]);
+        let k = now.pop().unwrap();
+        assert!(k.kept && k.branch.is_none() && k.pr.is_none());
+        assert!(now.iter().all(|r| !r.kept));
+        let of: Vec<_> = now
+            .iter()
+            .map(|r| {
+                (
+                    r.name.as_str(),
+                    r.branch.as_deref(),
+                    r.pr.is_some(),
+                    r.seen_comment,
+                )
+            })
+            .collect();
+        assert_eq!(
+            of,
+            [
+                ("o/a", Some("ether/x"), true, 5),
+                ("o/b", None, false, 0),
+                ("o/c", Some("ether/x"), false, 0),
+            ]
+        );
+        assert!(now.iter().all(|r| r.base.as_deref() == Some("main")));
+    }
+
+    #[test]
+    fn a_work_item_is_done_when_all_its_prs_are() {
+        let two = [pr("o/a", "open"), pr("o/b", "open")];
+        assert_eq!(item_state(&two, &pr("o/a", "merged")), ItemState::Review);
+        let two = [pr("o/a", "merged"), pr("o/b", "open")];
+        assert_eq!(item_state(&two, &pr("o/b", "closed")), ItemState::Done);
+        let two = [pr("o/a", "closed"), pr("o/b", "open")];
+        assert_eq!(item_state(&two, &pr("o/b", "closed")), ItemState::Review);
+        assert_eq!(item_state(&[], &pr("o/a", "merged")), ItemState::Done);
+    }
+
+    #[test]
+    fn the_diff_of_an_older_run_is_that_of_its_repository() {
+        let mut run = a_run(RunState::Done);
+        run.repos = vec![RunRepo::new(GitHost::Github, "o/a", None)];
+        let old = json!({"text": "d", "restore": "r", "start": "s"});
+        let new = diff_repos(&old, &run);
+        assert_eq!(new.len(), 1);
+        assert_eq!(diff_key(&new[0]), "github:o/a");
+        assert_eq!(
+            (&new[0]["restore"], &new[0]["folder"]),
+            (&json!("r"), &json!("a"))
+        );
+        assert_eq!(diff_repos(&json!({"repos": new}), &run), new);
+        assert!(diff_repos(&Value::Null, &run).is_empty());
+    }
+
     /// Any change of whom a sandbox works for, or with which project
     /// settings, changes its fingerprint.
     #[test]
@@ -4282,7 +4851,7 @@ mod tests {
         let mut next = run();
         next.id = "r2".into();
         next.started = 2;
-        next.branch = Some("ether/x".into());
+        next.repos[0].branch = Some("ether/x".into());
         assert_eq!(print(&next, "ana", &project()), base);
 
         assert_ne!(print(&run(), "bob", &project()), base);
@@ -4292,7 +4861,7 @@ mod tests {
         let runs: [fn(&mut Run); 4] = [
             |r| r.thread = "t2".into(),
             |r| r.space = "s2".into(),
-            |r| r.repo = Some("o/other".into()),
+            |r| r.repos[0].name = "o/other".into(),
             |r| {
                 r.acts_as = ActsAs::Agent {
                     agent: "ag2".into(),
@@ -4307,10 +4876,11 @@ mod tests {
         let mut r = run();
         r.acts_as = owner.clone();
         assert_ne!(print(&r, "ana", &project()), base);
-        let projects: [fn(&mut Project); 5] = [
+        let projects: [fn(&mut Project); 6] = [
             |p| p.id = "p2".into(),
-            |p| p.repo = "o/other".into(),
-            |p| p.default_branch = "dev".into(),
+            |p| p.repos[0].name = "o/other".into(),
+            |p| p.repos[0].default_branch = "dev".into(),
+            |p| p.repos.push(p.repos[0].clone()),
             |p| {
                 p.git = Some(crate::types::ProjectGit {
                     limits: None,
@@ -4430,7 +5000,7 @@ mod tests {
     /// fetched the files without the token and git asked for a username.
     #[test]
     fn the_workspace_is_a_full_clone_with_the_token() {
-        let args = clone_args("http.extraheader=AUTHORIZATION: x", "https://h/r.git");
+        let args = clone_args("http.extraheader=AUTHORIZATION: x", "https://h/r.git", "r");
         assert!(!args.iter().any(|a| a.starts_with("--filter")), "{args:?}");
         assert_eq!(&args[..2], &["-c", "http.extraheader=AUTHORIZATION: x"]);
         assert!(args.contains(&"https://h/r.git"));
@@ -4527,7 +5097,7 @@ mod tests {
         // Another line changed on the branch.
         std::fs::write(&file, "1\n2\n3\n4\n5\n6\n7\n8\nnine\n").unwrap();
         git(&ws, &commit).await.unwrap();
-        assert_eq!(merge_kept(&ws, &patch, &text, true).await, Ok(None));
+        assert_eq!(merge_kept(&ws, "app", &patch, &text, true).await, Ok(None));
         let now = std::fs::read_to_string(&file).unwrap();
         assert_eq!(now, "one\n2\n3\n4\n5\n6\n7\n8\nnine\n");
 
@@ -4535,11 +5105,13 @@ mod tests {
         git(&ws, &["reset", "-q", "--hard"]).await.unwrap();
         std::fs::write(&file, "uno\n2\n3\n4\n5\n6\n7\n8\nnine\n").unwrap();
         git(&ws, &commit).await.unwrap();
-        let e = merge_kept(&ws, &patch, &text, true).await.unwrap_err();
+        let e = merge_kept(&ws, "app", &patch, &text, true)
+            .await
+            .unwrap_err();
         assert!(e.contains("send a message"), "{e}");
         git(&ws, &["reset", "-q", "--hard"]).await.unwrap();
-        let note = merge_kept(&ws, &patch, &text, false).await.unwrap();
-        assert!(note.as_deref().unwrap().contains("a.txt"), "{note:?}");
+        let note = merge_kept(&ws, "app", &patch, &text, false).await.unwrap();
+        assert!(note.as_deref().unwrap().contains("app/a.txt"), "{note:?}");
         let now = std::fs::read_to_string(&file).unwrap();
         assert!(now.contains("uno") && now.contains("one"), "{now}");
     }

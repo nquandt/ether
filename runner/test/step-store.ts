@@ -109,18 +109,15 @@ export async function box(store: Store, origin: string | null, manifest: string[
     state,
     link: store.link(),
     files: { ...LIMITS, ...limits, manifest },
-    repo: origin ? { host: "git.example", name: "team/app" } : null,
+    repos: [{ folder: "", change: limits.change ?? true, ...(origin ? { host: "git.example", name: "team/app" } : { host: "", name: "" }) }],
   });
   await files.load();
-  const diff = await files.change(null);
-  const points = await prepare(work, {
-    type: "stage", work, instructions: "", model: "echo", api: "openai-completions", tools: [],
-    session: null, answer: null, restore: null, git: null, diff,
-  });
-  const told = await files.restore(points);
+  const diff = await files.change("", null);
+  const points = await prepare(work, { git: null, diff });
+  const told = await files.restore(new Map([["", points]]));
   const step = async (): Promise<{ refs: string[]; change: Change }> => {
     const c = await change(work, join(state, "ckpt-index"), points);
-    return { refs: await files.step(c), change: c };
+    return { refs: await files.step(new Map([["", c]])), change: c };
   };
   return { work, points, files, told, step };
 }

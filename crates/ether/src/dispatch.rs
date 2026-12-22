@@ -78,8 +78,8 @@ pub struct Want<'a> {
     pub needs: &'a Needs,
     /// The preferred machine (a node ID), if any.
     pub prefer: Option<&'a str>,
-    /// The repository, for the mirror cache.
-    pub repo: Option<&'a str>,
+    /// The repositories, for the mirror cache.
+    pub repos: &'a [String],
     /// Since when the run waits for a node (ms).
     pub since: u64,
 }
@@ -120,12 +120,10 @@ pub fn claim(
             return Claim::Hold;
         }
     }
-    // Then a node that has the repository in its mirror cache.
-    if let Some(repo) = want.repo {
-        let has = |c: &Capacity| c.repos.iter().any(|r| r == repo);
-        if !has(mine) && others.iter().any(|(_, c)| ready(c) && has(c)) {
-            return Claim::Hold;
-        }
+    // Then a node that has more of the repositories in its mirror cache.
+    let has = |c: &Capacity| want.repos.iter().filter(|r| c.repos.contains(r)).count();
+    if others.iter().any(|(_, c)| ready(c) && has(c) > has(mine)) {
+        return Claim::Hold;
     }
     Claim::Take
 }
@@ -247,7 +245,7 @@ mod tests {
         let want = |prefer| Want {
             needs: &none,
             prefer,
-            repo: None,
+            repos: &[],
             since: 10_000,
         };
         let mine = cap(1, &[D], &[], 10_000);
@@ -276,7 +274,7 @@ mod tests {
         let w = Want {
             needs: &gpu,
             prefer: Some("node-p"),
-            repo: None,
+            repos: &[],
             since: 10_000,
         };
         assert_eq!(claim("node-a", &mine_gpu, &pref, &w, 10_000), Claim::Take);
@@ -289,10 +287,11 @@ mod tests {
     #[test]
     fn a_node_holds_for_one_with_the_repository_cached() {
         let none = Needs::default();
+        let repos = ["o/r".to_string(), "o/s".to_string()];
         let w = Want {
             needs: &none,
             prefer: None,
-            repo: Some("o/r"),
+            repos: &repos,
             since: 0,
         };
         let mine = cap(1, &[D], &[], 0);
@@ -302,6 +301,11 @@ mod tests {
         assert_eq!(claim("node-a", &mine, &others, &w, 0), Claim::Hold);
         assert_eq!(claim("node-a", &mine, &others, &w, HOLD_MS), Claim::Take);
         assert_eq!(claim("node-a", &cached, &others, &w, 0), Claim::Take);
+        // The one with more of them.
+        let mut both = cached.clone();
+        both.repos.push("o/s".into());
+        let others = vec![("node-c".to_string(), both)];
+        assert_eq!(claim("node-a", &cached, &others, &w, 0), Claim::Hold);
     }
 
     #[test]

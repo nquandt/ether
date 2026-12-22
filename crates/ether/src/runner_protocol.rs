@@ -78,6 +78,10 @@ pub enum Up {
         /// New secret files that the commit leaves out.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         kept_out: Vec<String>,
+        /// One for each repository of a stage with a list; the fields above
+        /// are then empty.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repos: Option<Vec<ShippedRepo>>,
     },
     /// The answer to `next`: ready for the turn of `run` at `head`, or why
     /// not (the node then uses a new sandbox).
@@ -240,6 +244,34 @@ pub struct Checkpoint {
     /// The step's files; none from a runner without them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<CheckpointFiles>,
+    /// One for each repository of a stage with a list; the points and diffs
+    /// above are then empty. One that is not here keeps what an earlier
+    /// checkpoint saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repos: Option<Vec<CheckpointRepo>>,
+}
+
+/// What was shipped of one repository: one that fails does not stop the
+/// others.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShippedRepo {
+    pub folder: String,
+    pub head: Option<String>,
+    pub pushed: bool,
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_out: Vec<String>,
+}
+
+/// The change of one repository, in a checkpoint.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CheckpointRepo {
+    pub folder: String,
+    pub base: Option<String>,
+    pub start: Option<String>,
+    pub diff_base: String,
+    pub diff_start: String,
+    pub numstat: String,
 }
 
 /// The refs of the pieces of a step's manifest.
@@ -368,9 +400,40 @@ pub struct Stage {
     pub diff: Option<SavedDiff>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<StageFiles>,
+    /// The run's repositories, each in its own folder; `git` and `diff` are
+    /// then none. Only to a runner that says [`REPOS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repos: Option<Vec<StageRepo>>,
     /// Only a `ship` follows, and no turn: no project setup, no harness.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ship_only: bool,
+}
+
+/// The ability of a runner, in the `ops` of its `hello`, to take
+/// [`Stage::repos`].
+pub const REPOS: &str = "repos";
+
+/// A repository of a stage.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StageRepo {
+    pub folder: String,
+    pub remote: String,
+    pub base: String,
+    pub branch: String,
+    pub author: GitAuthor,
+    pub diff: Option<SavedDiff>,
+    /// The saved change and commits belong to this run's branch.
+    pub change: bool,
+    /// The last message kept its changes here: no branch on the remote has
+    /// them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GitAuthor {
+    pub name: String,
+    pub email: String,
 }
 
 /// The step files of a stage: the newest manifest, and what the node takes
@@ -666,6 +729,30 @@ mod tests {
                 pushed: false,
                 error: None,
                 kept_out: vec![".env".into()],
+                repos: None,
+            },
+            Up::Shipped {
+                seq: 12,
+                head: None,
+                pushed: false,
+                error: None,
+                kept_out: Vec::new(),
+                repos: Some(vec![
+                    ShippedRepo {
+                        folder: "app".into(),
+                        head: Some("abc".into()),
+                        pushed: true,
+                        error: None,
+                        kept_out: vec![".env".into()],
+                    },
+                    ShippedRepo {
+                        folder: "web".into(),
+                        head: None,
+                        pushed: false,
+                        error: Some("rejected".into()),
+                        kept_out: Vec::new(),
+                    },
+                ]),
             },
             Up::Ready {
                 seq: 9,
@@ -786,7 +873,28 @@ mod tests {
                     max_count: 4,
                     max_pack: 5,
                 }),
+                repos: None,
                 ship_only: true,
+            })),
+            Down::Stage(Box::new(Stage {
+                repos: Some(vec![StageRepo {
+                    folder: "app".into(),
+                    remote: "github.com/o/app".into(),
+                    base: "main".into(),
+                    branch: "ether/r1".into(),
+                    author: GitAuthor {
+                        name: "A".into(),
+                        email: "a@x".into(),
+                    },
+                    diff: Some(SavedDiff {
+                        base: String::new(),
+                        start: "b".into(),
+                        patch: "p".into(),
+                    }),
+                    change: true,
+                    kept: true,
+                }]),
+                ..Stage::default()
             })),
             Down::Stage(Box::default()),
             Down::Next {
@@ -852,7 +960,7 @@ mod tests {
         assert_eq!(types_of(&root, "up"), UP_TYPES);
         assert_eq!(types_of(&root, "down"), DOWN_TYPES);
         // Every type has a sample below.
-        let up: Vec<String> = ups()
+        let mut up: Vec<String> = ups()
             .iter()
             .map(|u| {
                 serde_json::to_value(u).unwrap()["type"]
@@ -861,6 +969,7 @@ mod tests {
                     .to_string()
             })
             .collect();
+        up.dedup();
         assert_eq!(up, UP_TYPES);
         let mut down: Vec<String> = downs()
             .iter()
@@ -888,7 +997,7 @@ mod tests {
             check(&root["$defs"]["down"], &root, &v).unwrap_or_else(|e| panic!("{v}: {e}"));
             assert_eq!(serde_json::from_value::<Down>(v).unwrap(), d);
         }
-        let ck = Checkpoint {
+        let mut ck = Checkpoint {
             harness: "pi".into(),
             format: 3,
             reason: CkptReason::Tool,
@@ -904,9 +1013,21 @@ mod tests {
             files: Some(CheckpointFiles {
                 manifest: vec!["p0".into()],
             }),
+            repos: None,
         };
         let v = serde_json::to_value(&ck).unwrap();
         check(&root["$defs"]["checkpoint"], &root, &v).unwrap();
+        ck.repos = Some(vec![CheckpointRepo {
+            folder: "app".into(),
+            base: Some("a".into()),
+            start: None,
+            diff_base: String::new(),
+            diff_start: String::new(),
+            numstat: String::new(),
+        }]);
+        let v = serde_json::to_value(&ck).unwrap();
+        check(&root["$defs"]["checkpoint"], &root, &v).unwrap();
+        assert_eq!(serde_json::from_value::<Checkpoint>(v).unwrap(), ck);
     }
 
     #[test]

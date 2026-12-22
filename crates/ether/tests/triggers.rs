@@ -16,7 +16,7 @@ use ether::app::App;
 use ether::github::Github;
 use ether::runner::Host;
 use ether::triggers::{OVERLAP_MS, Source, iso_of, tick_with};
-use ether::types::{InboxItem, Project, Run, Thread};
+use ether::types::{InboxItem, Project, ProjectRepo, Run, Thread, Watermark};
 use ether::{NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -35,6 +35,8 @@ const H: u64 = 60 * MIN;
 #[derive(Default)]
 struct Fake {
     issues: Vec<Value>,
+    /// The issues of the second repository.
+    site: Vec<Value>,
     since: Vec<String>,
     /// The permission of an account; none means it is read-only, like
     /// everybody on a public repository.
@@ -69,6 +71,17 @@ async fn fake_github() -> (String, Shared) {
         )
         .route(
             "/repos/acme/app/collaborators/{login}/permission",
+            get(permission),
+        )
+        // A second repository, with an issue #1 of its own.
+        .route(
+            "/repos/acme/site/issues",
+            get(|State(s): State<Shared>| async move {
+                axum::Json(Value::Array(s.lock().unwrap().site.clone()))
+            }),
+        )
+        .route(
+            "/repos/acme/site/collaborators/{login}/permission",
             get(permission),
         )
         .with_state(state.clone());
@@ -111,7 +124,12 @@ fn issue_by(login: &str, number: u64, created: u64) -> Value {
 struct FakeHost(String);
 
 impl Source for FakeHost {
-    fn host<'a>(&'a self, _: &'a App, _: &'a Project) -> BoxFuture<'a, Result<Host, String>> {
+    fn host<'a>(
+        &'a self,
+        _: &'a App,
+        _: &'a Project,
+        _: &'a ProjectRepo,
+    ) -> BoxFuture<'a, Result<Host, String>> {
         Box::pin(async move {
             let gh = Github::with_base("test-token", &self.0).acting_as("ether-bot");
             Ok(Host::Github(gh))
@@ -580,6 +598,46 @@ async fn a_flood_of_strangers_keeps_the_newest_hundred() {
     assert_eq!(items[0]["number"], 131);
     assert_eq!(items[99]["number"], 32);
     assert_eq!(w.lines().await.len(), 1);
+    w.node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_repository_of_a_project_has_its_own_events() {
+    let mut w = world().await;
+    w.triage().await;
+    w.add(issue(1, T + 1000));
+    assert_eq!(w.tick(T + MIN).await.len(), 1);
+
+    // A second repository comes into the list. Its issues from before then
+    // start nothing; the new ones do, also with a number that the first
+    // repository has too.
+    let repos =
+        json!([{"host": "github", "name": "acme/app"}, {"host": "github", "name": "acme/site"}]);
+    let path = format!("/projects/{}", w.pid);
+    w.c.ok("PATCH", &path, Some(json!({"repos": repos}))).await;
+    let id = format!("wm_{}_github:acme/site", w.pid);
+    let wm: Option<Watermark> = w.app.spaces.get("default", &id).await.unwrap();
+    assert!(
+        wm.is_some_and(|m| m.from > 0),
+        "the change of the list sets it"
+    );
+    // The same, at a time of the test's own clock.
+    let (at, from) = (T + 2 * MIN, T + 2 * MIN);
+    let wm = Watermark { id, at, from };
+    w.app.spaces.put("default", &wm).await.unwrap();
+    let mut old = issue(9, T + MIN);
+    old["html_url"] = json!("https://example.invalid/acme/site/issues/9");
+    let mut new = issue(1, T + 2 * MIN);
+    new["html_url"] = json!("https://example.invalid/acme/site/issues/1");
+    w.fake.lock().unwrap().site = vec![new, old];
+    let started = w.tick(T + 3 * MIN).await;
+    assert_eq!(started.len(), 1, "{started:?}");
+    let v =
+        w.c.ok("GET", &format!("/s/default/threads/{}", started[0]), None)
+            .await;
+    assert_eq!(v["thread"]["source"]["repo"], "acme/site", "{v}");
+    assert_eq!(v["thread"]["source"]["number"], 1);
+    assert!(w.tick(T + 4 * MIN).await.is_empty(), "nothing twice");
     w.node.stop().await;
 }
 

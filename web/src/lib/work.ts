@@ -1,13 +1,15 @@
 /** How the Work list reads, as on the Project board. */
 
+import { prsText } from './repos';
+
 type Pr = { number: number; checks: string; review?: string | null };
-type Item = { state: string; pr?: Pr | null };
+type Item = { state: string; prs?: Pr[] };
 type Th = { state: string; worker: string };
 
 /** An item needs the person when its thread asks or stopped, or its PR failed CI. */
 export function needsYou(i: Item, t: Th | undefined): boolean {
   if (i.state === 'done') return false;
-  return t?.state === 'needs_you' || t?.state === 'failed' || i.pr?.checks === 'failed';
+  return t?.state === 'needs_you' || t?.state === 'failed' || (i.prs ?? []).some((p) => p.checks === 'failed');
 }
 
 /** The groups of the list, in the board's order; an item is in one group. */
@@ -25,17 +27,20 @@ export function workGroups<I extends Item>(items: I[], threadOf: (i: I) => Th | 
 
 /** The short line after the title: what is going on with the item now. */
 export function workLine(i: Item, t: Th | undefined): string {
-  const pr = i.pr ? ` · PR #${i.pr.number}` : '';
+  const prs = i.prs ?? [];
+  const pr = prs.length > 0 ? ` · ${prsText(prs)}` : '';
+  const some = (is: (p: Pr) => boolean) => prs.some(is);
   if (t?.state === 'needs_you') return `${t.worker} asks you`;
   if (t?.state === 'failed') return `${t.worker} stopped`;
   if (t?.state === 'running') return `${t.worker} is working${pr}`;
-  if (i.pr) {
-    if (i.pr.checks === 'failed') return `CI failed${pr}`;
-    if (i.pr.review === 'approved') return `Approved${pr}`;
-    if (i.pr.review === 'changes_requested') return `Changes requested${pr}`;
-    if (i.pr.checks === 'pending') return `Checks running${pr}`;
-    if (i.pr.checks === 'passed') return `CI passed${pr}`;
-    return `PR #${i.pr.number}`;
+  if (prs.length > 0) {
+    // One PR that is behind holds the item; good news needs all of them.
+    if (some((p) => p.checks === 'failed')) return `CI failed${pr}`;
+    if (prs.every((p) => p.review === 'approved')) return `Approved${pr}`;
+    if (some((p) => p.review === 'changes_requested')) return `Changes requested${pr}`;
+    if (some((p) => p.checks === 'pending')) return `Checks running${pr}`;
+    if (prs.every((p) => p.checks === 'passed')) return `CI passed${pr}`;
+    return prsText(prs);
   }
   return '';
 }

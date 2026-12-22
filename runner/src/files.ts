@@ -14,9 +14,9 @@ import type { Blob, Clone, Entry, GitState, Manifest, Piece, Repo, Why } from ".
 import { note, plainUrl } from "./manifest.ts";
 import type { StageFiles } from "./protocol.ts";
 import { innerLink, KEEP, scan } from "./scan.ts";
-import type { Found } from "./scan.ts";
+import type { Found, Scan } from "./scan.ts";
 import { isSecretFile, isSecretName } from "./secrets.ts";
-import { git, isRepo } from "./workspace.ts";
+import { git, isRepo, pool } from "./workspace.ts";
 import type { Change, Points, SavedChange } from "./workspace.ts";
 
 /** The files named one by one in the list of what was not saved. */
@@ -59,25 +59,63 @@ export interface StepOptions {
   state: string;
   link: FileLink;
   files: StageFiles;
-  /** The run's repository, in the work folder itself; null: none. */
-  repo?: { host: string; name: string } | null;
+  /** The run's repositories. */
+  repos: Place[];
   now?: () => number;
+}
+
+/** A repository of the run and its folder below the work folder; "" is the work folder itself. */
+export interface Place {
+  folder: string;
+  host: string;
+  name: string;
+  /** The saved change and commits belong to this run's branch. */
+  change: boolean;
+}
+
+/** A repository that is there, from its restore on. */
+interface Tree {
+  place: Place;
+  dir: string;
+  points: Points;
+  /** With no repository in it, every file is saved. */
+  repo: boolean;
+  tracker: GitTracker | null;
+}
+
+/** Repositories whose local commits are looked at at the same time. */
+const LOOKS = 4;
+
+/** `path` of a repository as a path of the work folder. */
+function under(folder: string, path: string): string {
+  return folder ? (path ? `${folder}/${path}` : folder) : path;
+}
+
+function same(a: { host: string; name: string }, b: { host: string; name: string }): boolean {
+  return a.host.toLowerCase() === b.host.toLowerCase() && a.name.toLowerCase() === b.name.toLowerCase();
+}
+
+/** A found file, and the repository that it is of; null: none. */
+type Mine = Found & { of: Repo | null };
+
+interface Looked extends Omit<Scan, "files"> {
+  files: Mine[];
+  secrets: Set<string>;
+  repos: { t: Tree; r: Repo; c: Change }[];
 }
 
 export class StepFiles {
   private readonly o: StepOptions;
   private readonly now: () => number;
-  private repo = false;
-  private tracker: GitTracker | null = null;
-  private points: Points = { base: null, start: null };
+  private trees: Tree[] = [];
+  /** By the path from the work folder. */
   private known = new Map<string, Known>();
   /** The pieces that the last manifest names, by hash. Only these may be named again. */
   private plain = new Map<string, Promise<string>>();
   private sealed = new Map<string, Promise<string>>();
   private last: { json: string; refs: string[] } | null = null;
+  /** The newest manifest: what `restore` brings back, and what a step keeps of a repository that is not there. */
   private manifest: Manifest | null = null;
-  /** The manifest's entry for the repository of this sandbox. */
-  private saved: Repo | null = null;
   private clones = new Map<string, { key: string; clone: Clone }>();
   private lost: string[] = [];
 
@@ -100,7 +138,8 @@ export class StepFiles {
     if (!refs) return;
     const last = before?.last;
     if (!last || last.refs.join() !== refs.join()) throw new Error("the newest saved step is not the one of this sandbox");
-    const live = refsIn(JSON.parse(last.json) as Manifest, refs);
+    this.manifest = JSON.parse(last.json) as Manifest;
+    const live = refsIn(this.manifest, refs);
     this.last = last;
     this.clones = before.clones;
     for (const [path, k] of before.known) if (k.pieces.every((p) => live.has(p.ref))) this.known.set(path, k);
@@ -131,82 +170,95 @@ export class StepFiles {
     }
     this.manifest = m;
     this.last = { json: (b as Buffer).toString("utf8"), refs };
-    const { host, name } = this.id;
     for (const r of m.repos) {
-      if (r.folder === "" && r.host === host && r.name === name) this.saved = r;
-      else this.lost.push(`${[r.host, r.name].filter(Boolean).join("/") || "the repository"}: its changes, commits and files (it is not a repository of this sandbox)`);
+      if (this.o.repos.some((p) => same(p, r))) continue;
+      this.lost.push(`${[r.host, r.name].filter(Boolean).join("/") || "the repository"}: its changes, commits and files (it is not a repository of this sandbox; its saved work is kept)`);
     }
   }
 
-  private get id(): { host: string; name: string } {
-    return this.o.repo ?? { host: "", name: "" };
+  /** The manifest's entry for a repository, whatever its folder was. */
+  private saved(p: Place): Repo | null {
+    return this.manifest?.repos.find((r) => same(p, r)) ?? null;
   }
 
-  /** The saved change to put back: the manifest's, so that it fits the files. */
-  async change(saved: SavedChange | null): Promise<SavedChange | null> {
-    const m = this.saved;
-    if (!m || !this.o.files.change || m.start === null) return saved;
+  /** The saved change of the repository in `folder` to put back: the manifest's, so that it fits the files. */
+  async change(folder: string, saved: SavedChange | null): Promise<SavedChange | null> {
+    const place = this.o.repos.find((p) => p.folder === folder);
+    const m = place ? this.saved(place) : null;
+    if (!m || !place?.change || m.start === null) return saved;
     if (!m.patch) return { base: m.base ?? m.start, start: m.start, patch: "" };
     const b = await this.fetch(m.patch);
     if (Buffer.isBuffer(b)) return { base: m.base ?? m.start, start: m.start, patch: b };
-    this.lost.push("the newest change of the work folder: an older one may be there");
+    this.lost.push(`the newest change of ${folder || "the work folder"}: an older one may be there`);
     return saved;
   }
 
   /**
-   * Brings commits and files back into the prepared work folder, and begins
-   * to track it; the note for the agent. With `kept` they are all there.
+   * Brings commits and files back into the prepared repositories, and begins
+   * to track them; the note for the agent. `points` has the repositories that
+   * are there. The ones in `kept` were there already, with all their files;
+   * with `kept`, the work folder is the one of the run before.
    */
-  async restore(points: Points, kept = false): Promise<string> {
-    this.points = points;
-    // A folder with no commit is one that the agent has, not a clone.
-    this.repo = points.start !== null && (await isRepo(this.o.work));
+  async restore(points: ReadonlyMap<string, Points>, kept: ReadonlySet<string> | null = null): Promise<string> {
     const m = this.manifest;
-    if (this.repo) {
-      const p = (await git(this.o.work, ["rev-parse", "--git-path", "info/exclude"])).out.trim();
-      const exclude = resolve(this.o.work, p);
-      const had = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
-      if (!had.split("\n").includes("/.ether/")) {
-        mkdirSync(dirname(exclude), { recursive: true });
-        appendFileSync(exclude, `${had && !had.endsWith("\n") ? "\n" : ""}/.ether/\n`);
+    // The whole manifest is news in a new sandbox only.
+    const told: Manifest = m && !kept ? structuredClone(m) : empty();
+    const files = m && !kept ? [...m.files] : [];
+    const moved: string[] = [];
+    for (const place of this.o.repos) {
+      const p = points.get(place.folder);
+      if (!p) continue;
+      const dir = join(this.o.work, place.folder);
+      const old = kept?.has(place.folder) ?? false;
+      // A folder with no commit is one that the agent has, not a clone.
+      const t: Tree = { place, dir, points: p, repo: p.start !== null && (await isRepo(dir)), tracker: null };
+      const r = old ? null : this.saved(place);
+      if (t.repo) {
+        if (!place.folder) await exclude(dir);
+        t.tracker = await GitTracker.open(dir, join(this.o.state, `gitstate-${this.trees.length}`), p, old);
+        if (r?.git && place.change) await this.commits(t, r.git, r.start);
+        if (r?.git_lost && place.change) this.lose(place.folder, r.git_lost);
       }
-      this.tracker = await GitTracker.open(this.o.work, join(this.o.state, "gitstate"), points, kept);
-      const r = this.saved;
-      if (r?.git && this.o.files.change) await this.commits(r.git, r.start);
-      if (r?.git_lost && this.o.files.change) this.lost.push(r.git_lost);
+      this.trees.push(t);
+      files.push(...(r?.files ?? []).map((f) => ({ ...f, path: under(place.folder, f.path) })));
+      if (r && r.folder !== place.folder) {
+        moved.push(`${r.name || "the repository"}: ${place.folder || "the work folder itself"}${r.folder ? ` (it was ${r.folder})` : ""}`);
+        if (!r.folder) into(told, place.folder);
+      }
     }
-    if (m) await this.write([...m.files, ...(this.saved?.files ?? [])]);
+    await this.write(files);
     // The agent finds its keep folder; a link in its place stays as it is.
     if (!this.linked(`${KEEP}/x`)) mkdirSync(join(this.o.work, KEEP), { recursive: true });
-    const text = m || this.lost.length ? note(m ?? empty(), this.lost) : "";
-    this.manifest = null;
-    this.saved = null;
-    return text;
+    return note(told, this.lost, moved);
   }
 
-  private async commits(g: GitState, start: string | null): Promise<void> {
-    if (start === null || start !== this.points.start) {
+  private lose(folder: string, what: string): void {
+    this.lost.push(folder ? `${folder}: ${what}` : what);
+  }
+
+  private async commits(t: Tree, g: GitState, start: string | null): Promise<void> {
+    const { dir: work, place: { folder } } = t;
+    if (start === null || start !== t.points.start) {
       // Mostly because the turn was shipped: the branch has its commits.
-      const { work } = this.o;
       const own = (await git(work, ["symbolic-ref", "-q", "HEAD"])).out.trim();
       const others = g.refs.filter((r) => r[0] !== own);
       const there = others.some((r) => r[0] === g.ref) || (await git(work, ["merge-base", "--is-ancestor", g.head, "HEAD"])).code === 0;
-      if (!there) this.lost.push("local commits: the branch has moved on since");
+      if (!there) this.lose(folder, "local commits: the branch has moved on since");
       if (!others.length) return;
       const names = others.map((r) => r[0].replace("refs/heads/", "")).join(", ");
       const pack = g.pack ? await this.fetch(g.pack) : null;
       const e = pack === "missing" || pack === "sealed" ? this.why(pack) : await restoreBranches(work, others, pack);
-      if (e) this.lost.push(`the local branches ${names} (${e})`);
+      if (e) this.lose(folder, `the local branches ${names} (${e})`);
       return;
     }
     const pack = g.pack ? await this.fetch(g.pack) : null;
     if (pack === "missing" || pack === "sealed") {
-      this.lost.push(`local commits (${this.why(pack)}); their content is there as an uncommitted change`);
+      this.lose(folder, `local commits (${this.why(pack)}); their content is there as an uncommitted change`);
       return;
     }
-    const e = await restoreGit(this.o.work, g, pack, start);
-    if (e) this.lost.push(`local commits (${e}); their content is there as an uncommitted change`);
-    else await this.tracker!.adopt(g);
+    const e = await restoreGit(work, g, pack, start);
+    if (e) this.lose(folder, `local commits (${e}); their content is there as an uncommitted change`);
+    else await t.tracker!.adopt(g);
   }
 
   private why(w: "missing" | "sealed"): string {
@@ -368,39 +420,73 @@ export class StepFiles {
   }
 
   /**
-   * Saves the step; the refs of its manifest. Nothing goes to the store when
-   * nothing changed. Fails with StoreError when the manifest or the change
-   * cannot be stored: then the step has no checkpoint.
+   * What the work folder holds besides the changes: the run's repositories,
+   * and what is outside of them. All paths are from the work folder; `of`
+   * says whose a file is.
    */
-  async step(c: Change): Promise<string[]> {
-    const { work, files: lim } = this.o;
-    const s = await scan(work, this.repo, this.o.state);
-    const m: Manifest = { ...empty(), caches: s.caches.sort() };
-    // What is saved of the run's repository; `m` itself has what is outside.
-    const r: Repo | null = this.repo
-      ? { ...this.id, folder: "", start: this.points.start, base: this.points.base, files: [], patch: null, git: null, git_lost: null }
-      : null;
-    const skip = [...s.skipped];
-    const at = new Set(s.files.map((f) => f.path));
-    // New secret files that Git does not ignore: the diff leaves them out.
-    const hidden = this.repo ? c.hidden : [];
-    for (const path of hidden) {
-      const st = this.there(path);
-      if (st?.isFile() && !at.has(path)) s.files.push({ path, st, keep: false });
+  private async look(changes: ReadonlyMap<string, Change>): Promise<Looked> {
+    const out: Looked = { files: [], skipped: [], caches: [], clones: [], secrets: new Set(), repos: [] };
+    const add = (s: Scan, folder: string, r: Repo | null): void => {
+      for (const f of s.files) out.files.push({ ...f, path: under(folder, f.path), of: f.keep ? null : r });
+      for (const x of s.skipped) out.skipped.push({ ...x, path: under(folder, x.path) });
+      out.caches.push(...s.caches.map((p) => under(folder, p)));
+      out.clones.push(...s.clones.map((p) => under(folder, p)));
+    };
+    let root = true;
+    for (const t of this.trees) {
+      const { folder, host, name } = t.place;
+      const c = changes.get(folder);
+      if (!c) continue;
+      if (!folder) root = false;
+      const s = await scan(t.dir, t.repo, this.o.state);
+      if (!t.repo) {
+        add(s, folder, null);
+        continue;
+      }
+      const r: Repo = { host, name, folder, start: t.points.start, base: t.points.base, files: [], patch: null, git: null, git_lost: null };
+      // New secret files that Git does not ignore: the diff leaves them out.
+      const at = new Set(s.files.map((f) => f.path));
+      for (const path of c.hidden) {
+        const st = this.there(under(folder, path));
+        if (st?.isFile() && !at.has(path)) s.files.push({ path, st, keep: false });
+        out.secrets.add(under(folder, path));
+      }
+      add(folder ? { ...s, files: s.files.map((f) => ({ ...f, keep: false })) } : s, folder, r);
+      out.clones.push(...c.nested.map((p) => under(folder, p)));
+      out.repos.push({ t, r, c });
     }
-    const secrets = new Set<string>(hidden);
+    // The run's repositories are in folders: what is beside them.
+    if (root) add(await scan(this.o.work, false, this.o.state, new Set(changes.keys())), "", null);
+    return out;
+  }
+
+  /**
+   * Saves the step; the refs of its manifest. Nothing goes to the store when
+   * nothing changed. A repository with no entry in `changes` keeps what the
+   * manifest before has of it. Fails with StoreError when the manifest or a
+   * change cannot be stored: then the step has no checkpoint.
+   */
+  async step(changes: ReadonlyMap<string, Change>): Promise<string[]> {
+    const { work, files: lim } = this.o;
+    const s = await this.look(changes);
+    // `m.files` has what is outside of the repositories.
+    const m: Manifest = { ...empty(), caches: s.caches.sort() };
+    const skip = [...s.skipped];
+    const { secrets } = s;
     for (const f of s.files) {
       if (f.link !== undefined || secrets.has(f.path)) continue;
       const k = this.fresh(f.path, f.st);
       if (k ? k.secret : isSecretName(f.path) && isSecretFile(work, f.path)) secrets.add(f.path);
     }
     // Under the total the small and wanted ones come first.
-    const rank = (f: Found): number => (secrets.has(f.path) ? 0 : f.keep ? 1 : 2);
+    const rank = (f: Mine): number => (secrets.has(f.path) ? 0 : f.keep ? 1 : 2);
     s.files.sort((a, b) => rank(a) - rank(b) || (a.path < b.path ? -1 : 1));
 
     let total = 0;
     let count = 0;
-    const went: { f: Found; secret: boolean; size: number; pieces: Promise<Piece>[] }[] = [];
+    const entries = (f: Mine): Entry[] => (f.of ?? m).files;
+    const own = (f: Mine): string => (f.of?.folder ? f.path.slice(f.of.folder.length + 1) : f.path);
+    const went: { f: Mine; secret: boolean; size: number; pieces: Promise<Piece>[] }[] = [];
     const known = new Set<string>();
     for (const f of s.files) {
       const no = (why: Why): void => void skip.push({ path: f.path, size: f.st.size, why });
@@ -410,7 +496,7 @@ export class StepFiles {
         continue;
       }
       if (f.link !== undefined) {
-        (r && !f.keep ? r : m).files.push({ path: f.path, link: f.link });
+        entries(f).push({ path: own(f), link: f.link });
         count++;
         continue;
       }
@@ -451,23 +537,26 @@ export class StepFiles {
       }
       if (!this.fresh(w.f.path, w.f.st)) this.remember(w.f.path, w.f.st, w.secret, pieces);
       known.add(w.f.path);
-      (r && !w.f.keep ? r : m).files.push({ path: w.f.path, mode: w.f.st.mode & 0o777, size: w.size, ...named({ pieces, ...(w.secret ? { sealed: true } : {}) }) });
+      entries(w.f).push({ path: own(w.f), mode: w.f.st.mode & 0o777, size: w.size, ...named({ pieces, ...(w.secret ? { sealed: true } : {}) }) });
     }
     for (const p of this.known.keys()) if (!known.has(p)) this.known.delete(p);
 
-    if (r) {
+    await pool(LOOKS, s.repos, async ({ t, r, c }) => {
       if (c.patch.length) r.patch = await this.blob(c.patch, false);
-      await this.history(r, hidden);
-      m.repos.push(r);
-    }
-    for (const l of [m.files, r?.files ?? []]) l.sort((a, b) => (a.path < b.path ? -1 : 1));
-    m.clones = await this.others([...s.clones, ...(r ? c.nested : [])].sort());
+      await this.history(t, r, c.hidden);
+    });
+    m.repos.push(...s.repos.map((x) => x.r));
+    // A repository that is not there keeps its saved work.
+    m.repos.push(...(this.manifest?.repos ?? []).filter((o) => !m.repos.some((r) => same(o, r))));
+    for (const l of [m.files, ...s.repos.map((x) => x.r.files)]) l.sort((a, b) => (a.path < b.path ? -1 : 1));
+    m.clones = await this.others(s.clones.sort());
     skip.sort((a, b) => (a.path < b.path ? -1 : 1));
     m.skipped = skip.slice(0, NAMED);
     m.more = Math.max(0, skip.length - NAMED);
 
     const json = JSON.stringify(m);
     if (this.last?.json !== json) this.last = { json, refs: (await this.blob(Buffer.from(json, "utf8"), false)).pieces.map((p) => p.ref) };
+    this.manifest = m;
     this.only(m, this.last.refs);
     return this.last.refs;
   }
@@ -517,9 +606,9 @@ export class StepFiles {
   }
 
   /** Local commits, branches and the staged state. The content is in the patch also when this fails. */
-  private async history(m: Repo, hidden: string[]): Promise<void> {
+  private async history(t: Tree, m: Repo, hidden: string[]): Promise<void> {
     try {
-      const g = await this.tracker!.look(hidden);
+      const g = await t.tracker!.look(hidden);
       m.git_lost = g.lost;
       if (!g.state) return;
       if (g.pack && !g.blob) {
@@ -541,6 +630,23 @@ export class StepFiles {
       m.git_lost = `local commits (${why}); their content is there as an uncommitted change`;
     }
   }
+}
+
+/** The run's keep folder stays out of a repository that is the work folder itself. */
+async function exclude(dir: string): Promise<void> {
+  const file = resolve(dir, (await git(dir, ["rev-parse", "--git-path", "info/exclude"])).out.trim());
+  const had = existsSync(file) ? readFileSync(file, "utf8") : "";
+  if (had.split("\n").includes("/.ether/")) return;
+  mkdirSync(dirname(file), { recursive: true });
+  appendFileSync(file, `${had && !had.endsWith("\n") ? "\n" : ""}/.ether/\n`);
+}
+
+/** The names in a manifest of a work folder that was the repository itself, as they are now that it has a folder. */
+function into(m: Manifest, folder: string): void {
+  const now = (p: string): string => (p.startsWith(".ether/") ? p : under(folder, p));
+  m.skipped = m.skipped.map((s) => ({ ...s, path: now(s.path) }));
+  m.caches = m.caches.map(now);
+  m.clones = m.clones.map((c) => ({ ...c, folder: now(c.folder) }));
 }
 
 /** Every ref that a manifest names, and `own`, those of its own pieces. */

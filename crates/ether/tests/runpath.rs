@@ -172,7 +172,7 @@ fn bare_repo(tmp: &Path, bare: &Path) {
     std::fs::create_dir_all(bare).unwrap();
     git(bare, &["init", "-q", "--bare"]);
     git(bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-    let seed = tmp.join("seed");
+    let seed = tmp.join("seed").join(bare.file_name().unwrap());
     std::fs::create_dir_all(&seed).unwrap();
     git(&seed, &["init", "-q"]);
     std::fs::write(seed.join("README.md"), "# App\n").unwrap();
@@ -218,22 +218,32 @@ fn head_of(bare: &Path, branch: &str) -> Option<String> {
 
 #[derive(Default)]
 struct Gh {
+    /// The bare repository `team/app`; the others are next to it.
     bare: PathBuf,
-    /// (number, head branch, base branch, title)
-    pulls: Vec<(u64, String, String, String)>,
+    /// (number, head branch, base branch, title, repository)
+    pulls: Vec<Pull>,
+    /// Comments on PRs: (repository, number, body).
+    comments: Vec<(String, u64, String)>,
+    /// Repositories (by path) that take no push now.
+    no_push: Vec<String>,
+    /// The public repositories; the others are private.
+    public: Vec<String>,
 }
+
+type Pull = (u64, String, String, String, String);
 
 type GhS = Arc<Mutex<Gh>>;
 
-fn gh_pull(g: &Gh, p: &(u64, String, String, String)) -> Value {
+fn gh_pull(g: &Gh, p: &Pull) -> Value {
+    let bare = g.bare.with_file_name(format!("{}.git", p.4));
     json!({
         "number": p.0,
-        "html_url": format!("https://github.example/team/app/pull/{}", p.0),
+        "html_url": format!("https://github.example/team/{}/pull/{}", p.4, p.0),
         "title": p.3,
         "state": "open",
         "merged_at": null,
-        "head": {"sha": head_of(&g.bare, &p.1).unwrap_or_default(), "ref": p.1},
-        "base": {"ref": p.2},
+        "head": {"sha": head_of(&bare, &p.1).unwrap_or_default(), "ref": p.1},
+        "base": {"ref": p.2, "repo": {"private": !g.public.contains(&p.4)}},
     })
 }
 
@@ -246,6 +256,7 @@ fn fake_github(state: GhS) -> Router {
     }
     async fn list_pulls(
         State(s): State<GhS>,
+        UrlPath((_, r)): UrlPath<(String, String)>,
         axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
     ) -> Json<Value> {
         let g = s.lock().unwrap();
@@ -257,29 +268,45 @@ fn fake_github(state: GhS) -> Router {
         let list: Vec<Value> = g
             .pulls
             .iter()
-            .filter(|p| p.1 == head)
+            .filter(|p| p.1 == head && p.4 == r)
             .map(|p| gh_pull(&g, p))
             .collect();
         Json(json!(list))
     }
-    async fn open_pull(State(s): State<GhS>, Json(b): Json<Value>) -> Json<Value> {
+    async fn open_pull(
+        State(s): State<GhS>,
+        UrlPath((_, r)): UrlPath<(String, String)>,
+        Json(b): Json<Value>,
+    ) -> Json<Value> {
         let mut g = s.lock().unwrap();
         let p = (
-            g.pulls.len() as u64 + 1,
+            g.pulls.iter().filter(|p| p.4 == r).count() as u64 + 1,
             b["head"].as_str().unwrap().to_string(),
             b["base"].as_str().unwrap().to_string(),
             b["title"].as_str().unwrap().to_string(),
+            r,
         );
         g.pulls.push(p.clone());
         Json(gh_pull(&g, &p))
     }
     async fn pull(
         State(s): State<GhS>,
-        UrlPath((_, _, n)): UrlPath<(String, String, u64)>,
+        UrlPath((_, r, n)): UrlPath<(String, String, u64)>,
     ) -> Json<Value> {
         let g = s.lock().unwrap();
-        let p = g.pulls.iter().find(|p| p.0 == n).unwrap();
+        let p = g.pulls.iter().find(|p| p.0 == n && p.4 == r).unwrap();
         Json(gh_pull(&g, p))
+    }
+    async fn comment(
+        State(s): State<GhS>,
+        UrlPath((_, r, n)): UrlPath<(String, String, u64)>,
+        Json(b): Json<Value>,
+    ) -> Response {
+        let mut g = s.lock().unwrap();
+        let body = b["body"].as_str().unwrap().to_string();
+        g.comments.push((r, n, body.clone()));
+        let id = g.comments.len();
+        (StatusCode::CREATED, Json(json!({"id": id, "body": body}))).into_response()
     }
     async fn empty_checks() -> Json<Value> {
         Json(json!({"total_count": 0, "check_runs": []}))
@@ -289,10 +316,10 @@ fn fake_github(state: GhS) -> Router {
     }
     async fn branch(
         State(s): State<GhS>,
-        UrlPath((_, _, b)): UrlPath<(String, String, String)>,
+        UrlPath((_, r, b)): UrlPath<(String, String, String)>,
     ) -> Response {
         let g = s.lock().unwrap();
-        match head_of(&g.bare, &b) {
+        match head_of(&g.bare.with_file_name(format!("{r}.git")), &b) {
             Some(sha) => Json(json!({"name": b, "commit": {"sha": sha}})).into_response(),
             None => (
                 StatusCode::NOT_FOUND,
@@ -309,7 +336,10 @@ fn fake_github(state: GhS) -> Router {
         .route("/repos/{o}/{r}/commits/{sha}/check-runs", get(empty_checks))
         .route("/repos/{o}/{r}/pulls/{n}/comments", get(empty))
         .route("/repos/{o}/{r}/pulls/{n}/reviews", get(empty))
-        .route("/repos/{o}/{r}/issues/{n}/comments", get(empty))
+        .route(
+            "/repos/{o}/{r}/issues/{n}/comments",
+            get(empty).post(comment),
+        )
         // The protected branches, for the push policy: none.
         .route("/repos/{o}/{r}/branches", get(empty))
         .route("/repos/{o}/{r}/branches/{*b}", get(branch))
@@ -317,10 +347,18 @@ fn fake_github(state: GhS) -> Router {
 }
 
 /// Git over HTTP: `git http-backend` over the bare repositories in `root`.
-fn git_host(root: PathBuf) -> Router {
+fn git_host(gh: GhS, root: PathBuf) -> Router {
     Router::new().fallback(move |req: Request| {
-        let root = root.clone();
-        async move { ether::git_route::serve_bare(&root, req, true).await }
+        let (gh, root) = (gh.clone(), root.clone());
+        async move {
+            let path = req.uri().path().to_string();
+            let closed = |r: &String| path.starts_with(&format!("/{r}.git/"));
+            if path.ends_with("/git-receive-pack") && gh.lock().unwrap().no_push.iter().any(closed)
+            {
+                return (StatusCode::FORBIDDEN, "read only").into_response();
+            }
+            ether::git_route::serve_bare(&root, req, true).await
+        }
     })
 }
 
@@ -600,10 +638,6 @@ impl World {
         v
     }
 
-    fn pulls(&self) -> usize {
-        self.gh.lock().unwrap().pulls.len()
-    }
-
     /// The branches of the repository on the host.
     fn branches(&self) -> Vec<String> {
         git(&self.bare, &["branch", "--format=%(refname:short)"])
@@ -691,7 +725,7 @@ async fn world_with(on: On, set: impl FnOnce(&mut NodeConfig)) -> World {
     let hosts = match on {
         On::Github => GitHosts {
             github_api: Some(serve(fake_github(gh.clone())).await),
-            github_git: Some(serve(git_host(repos)).await),
+            github_git: Some(serve(git_host(gh.clone(), repos)).await),
             ..Default::default()
         },
         On::Ado => GitHosts {
@@ -851,12 +885,15 @@ async fn a_run_through_the_runner_pushes_through_the_git_route() {
     let path = w.thread("Write the notes").await;
     let v =
         w.c.wait("the run with a PR", &path, |v| {
-            v["run"]["state"] == "done" && v["thread"]["pr"]["number"] == 1
+            v["run"]["state"] == "done" && v["thread"]["prs"][0]["number"] == 1
         })
         .await;
     in_one_go(&v);
     let run = v["run"]["id"].as_str().unwrap().to_string();
-    let branch = v["thread"]["pr"]["branch"].as_str().unwrap().to_string();
+    let branch = v["thread"]["prs"][0]["branch"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert!(branch.starts_with("ether/write-the-notes-"), "{branch}");
 
     // The branch reached the host with the file that the agent wrote.
@@ -885,7 +922,10 @@ async fn a_run_through_the_runner_pushes_through_the_git_route() {
     assert_egress(&w, &run, "github.com").await;
 
     // The run's changes came from the runner's checkpoints.
-    assert_eq!(v["run"]["changes"]["files"][0]["path"], "ether-notes.md");
+    assert_eq!(
+        v["run"]["repos"][0]["changes"]["files"][0]["path"],
+        "ether-notes.md"
+    );
     // The steps: set up, the push and the PR.
     let titles: Vec<String> = v["steps"]
         .as_array()
@@ -983,15 +1023,18 @@ async fn a_run_on_azure_devops_pushes_and_opens_its_pr_as_the_agent_user() {
     let path = w.thread("Write the notes").await;
     let v =
         w.c.wait("the run with a PR", &path, |v| {
-            v["run"]["state"] == "done" && v["thread"]["pr"]["number"] == 1
+            v["run"]["state"] == "done" && v["thread"]["prs"][0]["number"] == 1
         })
         .await;
     in_one_go(&v);
     let run = v["run"]["id"].as_str().unwrap().to_string();
-    let branch = v["thread"]["pr"]["branch"].as_str().unwrap().to_string();
+    let branch = v["thread"]["prs"][0]["branch"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert!(branch.starts_with("ether/write-the-notes-"), "{branch}");
     assert!(
-        v["thread"]["pr"]["url"]
+        v["thread"]["prs"][0]["url"]
             .as_str()
             .unwrap_or_default()
             .ends_with("/org/proj/_git/app/pullrequest/1"),
@@ -1110,6 +1153,26 @@ async fn stop_while_the_runner_waits_on_a_question() {
 /// What the fake Pi writes into `.env` (runner/test/fake-pi.ts).
 const ENV_SECRET: &str = "only-in-the-env-file";
 
+/// What the space has now is in the bucket; then node A dies with its
+/// sandbox, and node B, which is there already, takes its runs.
+async fn move_to_node_b(w: &mut World) {
+    let b = start_node(w._tmp.path(), "node-b", &w.owner, &w.trust, &w.cfg).await;
+    for s in [ether::model::DEPLOYMENT, w.space.as_str()] {
+        let app = w.node.app();
+        let (now, _) = app.spaces.shipped(s).await.expect("led by node A");
+        let end = Instant::now() + GUARD;
+        while app.spaces.shipped(s).await.expect("led by node A").1 < now {
+            assert!(Instant::now() < end, "no ship of {s}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let a = std::mem::replace(&mut w.node, b);
+    a.abort().await;
+    let skew = w.cfg.run_lease_ms + 60_000;
+    w.node.app().set_clock(move || ether::app::now_ms() + skew);
+    w.c.base = format!("http://{}", w.node.http());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_stopped_in_a_turn_goes_on_elsewhere_with_its_files_and_commits() {
     if !enabled() {
@@ -1129,36 +1192,20 @@ async fn a_run_stopped_in_a_turn_goes_on_elsewhere_with_its_files_and_commits() 
         .await;
     assert_eq!(v["run"]["state"], "running", "{v:#}");
     let run = v["run"]["id"].as_str().unwrap().to_string();
-    let changes = v["run"]["changes"].to_string();
+    let changes = v["run"]["repos"][0]["changes"].to_string();
     assert!(changes.contains("ether-notes.md"), "{changes}");
     assert!(!changes.contains(".env"), "{changes}");
 
-    // Node B is there; what node A committed is in the bucket. Then node A
-    // dies with its sandbox.
-    let b = start_node(w._tmp.path(), "node-b", &w.owner, &w.trust, &w.cfg).await;
-    for s in [ether::model::DEPLOYMENT, space.as_str()] {
-        let app = w.node.app();
-        let (now, _) = app.spaces.shipped(s).await.expect("led by node A");
-        let end = Instant::now() + GUARD;
-        while app.spaces.shipped(s).await.expect("led by node A").1 < now {
-            assert!(Instant::now() < end, "no ship of {s}");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-    let a = std::mem::replace(&mut w.node, b);
-    a.abort().await;
-    let skew = w.cfg.run_lease_ms + 60_000;
-    w.node.app().set_clock(move || ether::app::now_ms() + skew);
-    w.c.base = format!("http://{}", w.node.http());
+    move_to_node_b(&mut w).await;
 
     let v =
         w.c.wait("the run with a PR on node B", &path, |v| {
-            v["run"]["state"] == "done" && v["thread"]["pr"]["number"] == 1
+            v["run"]["state"] == "done" && v["thread"]["prs"][0]["number"] == 1
         })
         .await;
     in_one_go(&v);
     assert_eq!(v["run"]["id"], *run);
-    let branch = v["thread"]["pr"]["branch"].as_str().unwrap();
+    let branch = v["thread"]["prs"][0]["branch"].as_str().unwrap();
     let head = head_of(&w.bare, branch).expect("the branch is pushed");
 
     // What the agent had at its next step, as the fake Pi wrote it down.
@@ -1177,7 +1224,7 @@ async fn a_run_stopped_in_a_turn_goes_on_elsewhere_with_its_files_and_commits() 
     // The agent is told of the file that was too large, and of the cache.
     let told = found["told"].as_str().unwrap();
     assert!(
-        told.contains("- local/big.bin (20 MiB, too large)"),
+        told.contains("- app/local/big.bin (20 MiB, too large)"),
         "{told}"
     );
     assert!(told.contains("local/node_modules"), "{told}");
@@ -1411,9 +1458,12 @@ async fn a_message_keeps_its_changes_until_a_person_opens_the_pr() {
     let first = v["run"]["id"].as_str().unwrap().to_string();
     let v = w.done(&path, &first).await;
     assert_kept(&mut w, &v, NO_PR, json!(ASKED)).await;
-    let files = v["run"]["changes"]["files"].as_array().unwrap();
+    let files = v["run"]["repos"][0]["changes"]["files"].as_array().unwrap();
     assert_eq!(files.len(), 2, "{files:?}");
-    assert_eq!((w.branches(), w.pulls()), (vec!["main".to_string()], 0));
+    assert_eq!(
+        (w.branches(), w.pulls().len()),
+        (vec!["main".to_string()], 0)
+    );
 
     // The next message goes on in the same sandbox, with the changes.
     let v = w
@@ -1425,9 +1475,12 @@ async fn a_message_keeps_its_changes_until_a_person_opens_the_pr() {
         "{steps}"
     );
     assert_kept(&mut w, &v, NO_PR, json!(ASKED)).await;
-    let files = v["run"]["changes"]["files"].as_array().unwrap();
+    let files = v["run"]["repos"][0]["changes"]["files"].as_array().unwrap();
     assert_eq!(files.len(), 2, "{files:?}");
-    assert_eq!((w.branches(), w.pulls()), (vec!["main".to_string()], 0));
+    assert_eq!(
+        (w.branches(), w.pulls().len()),
+        (vec!["main".to_string()], 0)
+    );
 
     // Ben is in the team, but not in the project.
     let (_, inv) = w.c.send("POST", "/invites", None).await;
@@ -1444,18 +1497,21 @@ async fn a_message_keeps_its_changes_until_a_person_opens_the_pr() {
     ben.cookie = None;
     let (s, e) = ben.send("POST", &open, None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED, "{e}");
-    assert_eq!(w.pulls(), 0);
+    assert_eq!(w.pulls().len(), 0);
 
     // Ana opens the PR: a run with no turn, in the same sandbox.
     let v = w.c.ok("POST", &open, Value::Null).await;
     let run = v["run"]["id"].as_str().unwrap().to_string();
     assert_eq!(v["run"]["ship_only"], true);
     let v = w.done(&path, &run).await;
-    assert_eq!(v["thread"]["pr"]["number"], 1, "{v:#}");
+    assert_eq!(v["thread"]["prs"][0]["number"], 1, "{v:#}");
     assert_eq!(v["run"]["kept"], Value::Null);
     assert_eq!(w.model_calls(&run).await, 0);
     assert!(w.model_calls(&first).await > 0);
-    let branch = v["thread"]["pr"]["branch"].as_str().unwrap().to_string();
+    let branch = v["thread"]["prs"][0]["branch"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let head = head_of(&w.bare, &branch).expect("the branch is pushed");
     let names = git(&w.bare, &["diff", "--name-only", &format!("main..{head}")]);
     assert_eq!(names, "ether-notes.md\nsecond.txt");
@@ -1477,7 +1533,7 @@ async fn a_message_keeps_its_changes_until_a_person_opens_the_pr() {
     assert_eq!(v["run"]["kept"], Value::Null);
     let head2 = head_of(&w.bare, &branch).unwrap();
     assert_eq!(git(&w.bare, &["rev-parse", &format!("{head2}^")]), head);
-    assert_eq!(w.pulls(), 1);
+    assert_eq!(w.pulls().len(), 1);
     w.node.stop().await;
 }
 
@@ -1504,10 +1560,13 @@ async fn a_project_can_keep_changes_until_a_person_asks() {
     let first = v["run"]["id"].as_str().unwrap().to_string();
     let v = w.done(&path, &first).await;
     assert_kept(&mut w, &v, NO_PR, Value::Null).await;
-    assert_eq!((w.branches(), w.pulls()), (vec!["main".to_string()], 0));
+    assert_eq!(
+        (w.branches(), w.pulls().len()),
+        (vec!["main".to_string()], 0)
+    );
 
     // Someone pushes to the base.
-    let seed = w._tmp.path().join("seed");
+    let seed = w._tmp.path().join("seed").join(w.bare.file_name().unwrap());
     std::fs::write(seed.join("other.txt"), "other\n").unwrap();
     git(&seed, &["add", "-A"]);
     let who = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
@@ -1520,16 +1579,19 @@ async fn a_project_can_keep_changes_until_a_person_asks() {
     let steps = v["steps"].to_string();
     assert!(!steps.contains("Continued in the same sandbox"), "{steps}");
     assert_kept(&mut w, &v, NO_PR, Value::Null).await;
-    let files = v["run"]["changes"]["files"].to_string();
+    let files = v["run"]["repos"][0]["changes"]["files"].to_string();
     assert!(files.contains("second.txt"), "{files}");
     assert!(!files.contains("other.txt"), "{files}");
     assert_eq!(w.sandboxes(), Vec::<String>::new());
     let v = w.c.ok("POST", &format!("{path}/pr"), Value::Null).await;
     let run = v["run"]["id"].as_str().unwrap().to_string();
     let v = w.done(&path, &run).await;
-    assert_eq!(v["thread"]["pr"]["number"], 1, "{v:#}");
+    assert_eq!(v["thread"]["prs"][0]["number"], 1, "{v:#}");
     assert_eq!(w.model_calls(&run).await, 0);
-    let branch = v["thread"]["pr"]["branch"].as_str().unwrap().to_string();
+    let branch = v["thread"]["prs"][0]["branch"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let head = head_of(&w.bare, &branch).expect("the branch is pushed");
     let second = git(&w.bare, &["show", &format!("{head}:second.txt")]);
     assert_eq!(second, "from the first message");
@@ -1546,7 +1608,7 @@ async fn a_project_can_keep_changes_until_a_person_asks() {
     assert_eq!(v["run"]["end_choice"]["what"], "open_pr");
     let head2 = head_of(&w.bare, &branch).unwrap();
     assert_eq!(git(&w.bare, &["rev-parse", &format!("{head2}^")]), head);
-    assert_eq!(w.pulls(), 1);
+    assert_eq!(w.pulls().len(), 1);
 
     // While Ether opens the PR, no turn would read a message, so it is
     // refused. (The run stands still here: it is parked.)
@@ -1576,4 +1638,436 @@ fn last_agent_message(v: &Value) -> String {
         .and_then(|m| m["body"].as_str())
         .unwrap_or_default()
         .to_string()
+}
+
+// ---- Several repositories ----
+
+impl World {
+    fn bare_of(&self, name: &str) -> PathBuf {
+        self.bare.with_file_name(format!("{name}.git"))
+    }
+
+    /// The project gets the repositories `team/<name>`; each of `there` but
+    /// `app` is made on the host first.
+    async fn set_repos(&mut self, there: &[&str], names: &[&str]) {
+        for n in there.iter().filter(|n| **n != "app") {
+            bare_repo(self._tmp.path(), &self.bare_of(n));
+        }
+        let list: Vec<Value> = names
+            .iter()
+            .map(|n| json!({"host": "github", "name": format!("team/{n}")}))
+            .collect();
+        let path = format!("/projects/{}", self.project);
+        self.c.ok("PATCH", &path, json!({"repos": list})).await;
+    }
+
+    /// The instructions of the agent in its sandbox.
+    fn system(&self) -> String {
+        let all = files_with(
+            &self._tmp.path().join("node").join("sandboxes"),
+            "You work inside Ether",
+        );
+        let p = all
+            .iter()
+            .find(|p| p.ends_with("ETHER.md"))
+            .expect("a file");
+        std::fs::read_to_string(p).unwrap()
+    }
+
+    /// The PRs as (repository, number).
+    fn pulls(&self) -> Vec<(String, u64)> {
+        let g = self.gh.lock().unwrap();
+        let mut l: Vec<_> = g.pulls.iter().map(|p| (p.4.clone(), p.0)).collect();
+        l.sort();
+        l
+    }
+}
+
+fn titles(v: &Value) -> Vec<String> {
+    let steps = v["steps"].as_array().unwrap();
+    steps
+        .iter()
+        .map(|s| s["title"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn one_each(names: &[&str]) -> Vec<(String, u64)> {
+    names.iter().map(|n| (n.to_string(), 1)).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_changed_repositories_get_two_pushes_and_two_linked_prs() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    w.set_repos(&["site"], &["app", "site"]).await;
+    let path = w.thread("Write the notes").await;
+    let v =
+        w.c.wait("two PRs", &path, |v| {
+            v["run"]["state"] == "done" && v["thread"]["prs"].as_array().unwrap().len() == 2
+        })
+        .await;
+    in_one_go(&v);
+    let first = v["run"]["id"].clone();
+    // The same branch name in both, each with its own folder's change.
+    let branch = v["run"]["repos"][0]["branch"].as_str().unwrap().to_string();
+    let mut heads = Vec::new();
+    for (i, n) in ["app", "site"].iter().enumerate() {
+        let r = &v["run"]["repos"][i];
+        assert_eq!(r["name"], format!("team/{n}"));
+        assert_eq!(r["folder"], *n);
+        assert_eq!(r["branch"], branch.as_str());
+        assert_eq!(r["pr"]["number"], 1, "{r}");
+        assert_eq!(r["changes"]["files"][0]["path"], "ether-notes.md", "{r}");
+        let head = head_of(&w.bare_of(n), &branch).expect("pushed");
+        let notes = git(&w.bare_of(n), &["show", &format!("{head}:ether-notes.md")]);
+        assert!(notes.contains("Task: Write the notes"), "{notes}");
+        let t = titles(&v);
+        assert!(t.contains(&format!("Pushed {branch} to team/{n}")), "{t:?}");
+        assert!(t.contains(&format!("Opened PR #1 in team/{n}")), "{t:?}");
+        heads.push(head);
+    }
+    assert_eq!(w.pulls(), one_each(&["app", "site"]));
+    // The diff is by repository.
+    let run_path = path.split("/threads/").next().unwrap().to_string();
+    let run_path = format!("{run_path}/runs/{}", first.as_str().unwrap());
+    let d =
+        w.c.wait("the diff", &format!("{run_path}/diff"), |_| true)
+            .await;
+    let folders: Vec<&Value> = d["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["folder"])
+        .collect();
+    assert_eq!(folders, ["app", "site"], "{d}");
+
+    // One comment on each PR names the other. The outbox posts them after
+    // the PRs.
+    let end = Instant::now() + GUARD;
+    while w.gh.lock().unwrap().comments.len() < 2 {
+        assert!(Instant::now() < end, "no links");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut links = w.gh.lock().unwrap().comments.clone();
+    links.sort();
+    assert_eq!((links[0].0.as_str(), links[0].1), ("app", 1));
+    assert!(links[0].2.contains("team/site/pull/1") && !links[0].2.contains("team/app/pull"));
+    assert_eq!((links[1].0.as_str(), links[1].1), ("site", 1));
+    assert!(links[1].2.contains("team/app/pull/1") && !links[1].2.contains("team/site/pull"));
+
+    // The next message changes one of them: one push, no new PR, and the
+    // same instructions (a change there breaks the model's cache).
+    let system = w.system();
+    assert!(
+        system.contains("- /work/app: team/app on GitHub, base branch main"),
+        "{system}"
+    );
+    assert!(
+        system.contains("- /work/site: team/site on GitHub, base branch main"),
+        "{system}"
+    );
+    w.c.ok(
+        "POST",
+        &format!("{path}/messages"),
+        json!({"text": "More, only in site please"}),
+    )
+    .await;
+    let v =
+        w.c.wait("the second run", &path, |v| {
+            v["run"]["state"] == "done" && v["run"]["id"] != first
+        })
+        .await;
+    in_one_go(&v);
+    assert_eq!(w.system(), system);
+    assert_eq!(head_of(&w.bare_of("app"), &branch), Some(heads[0].clone()));
+    assert_ne!(head_of(&w.bare_of("site"), &branch), Some(heads[1].clone()));
+    assert_eq!(w.pulls(), one_each(&["app", "site"]));
+    let t = titles(&v);
+    assert!(
+        t.contains(&"Updated PR #1 in team/site".to_string()),
+        "{t:?}"
+    );
+    assert!(!t.iter().any(|t| t.contains("team/app")), "{t:?}");
+    w.node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_that_does_not_clone_does_not_stop_the_others() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    w.set_repos(&["site"], &["app", "gone", "site"]).await;
+    let path = w.thread("Write the notes").await;
+    let v =
+        w.c.wait("two PRs", &path, |v| {
+            v["run"]["state"] == "done" && v["thread"]["prs"].as_array().unwrap().len() == 2
+        })
+        .await;
+    let t = titles(&v);
+    assert!(
+        t.contains(&"Could not clone team/gone".to_string()),
+        "{t:?}"
+    );
+    assert_eq!(w.pulls(), one_each(&["app", "site"]));
+    w.node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_with_no_repository_that_clones_fails_clearly() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    w.set_repos(&[], &["gone", "lost"]).await;
+    let path = w.thread("Write the notes").await;
+    let v =
+        w.c.wait("the failed run", &path, |v| v["run"]["state"] == "failed")
+            .await;
+    let error = v["run"]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("team/gone") && error.contains("team/lost"),
+        "{error}"
+    );
+    assert_eq!(w.pulls(), []);
+    w.node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_push_loses_nothing_and_a_replay_makes_no_second_pr() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    w.set_repos(&["site"], &["app", "site"]).await;
+    w.gh.lock().unwrap().no_push = vec!["team/app".into()];
+    let path = w.thread("Write the notes").await;
+    // The first repository is refused; the second is pushed and has its PR.
+    let v =
+        w.c.wait("the failed run", &path, |v| {
+            v["run"]["state"] == "failed" && v["thread"]["prs"].as_array().unwrap().len() == 1
+        })
+        .await;
+    let error = v["run"]["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("team/app") && !error.contains("team/site"),
+        "{error}"
+    );
+    let t = titles(&v);
+    assert!(
+        t.contains(&"Could not push to team/app".to_string()),
+        "{t:?}"
+    );
+    assert_eq!(w.pulls(), one_each(&["site"]));
+    let failed = v["run"]["id"].clone();
+    let branch = v["run"]["repos"][1]["branch"].as_str().unwrap().to_string();
+    assert_eq!(head_of(&w.bare, &branch), None);
+    let site = head_of(&w.bare_of("site"), &branch).unwrap();
+
+    // The host takes pushes again. The next run changes only `site`; the
+    // work in `app` from before is still there and is pushed too.
+    w.gh.lock().unwrap().no_push.clear();
+    w.c.ok(
+        "POST",
+        &format!("{path}/messages"),
+        json!({"text": "Go on, only in site please"}),
+    )
+    .await;
+    let v =
+        w.c.wait("both PRs", &path, |v| {
+            v["run"]["state"] == "done"
+                && v["run"]["id"] != failed
+                && v["thread"]["prs"].as_array().unwrap().len() == 2
+        })
+        .await;
+    let head = head_of(&w.bare, &branch).expect("pushed");
+    let notes = git(&w.bare, &["show", &format!("{head}:ether-notes.md")]);
+    assert!(notes.starts_with("# Notes from Ether"), "{notes}");
+    assert_ne!(head_of(&w.bare_of("site"), &branch), Some(site));
+    assert_eq!(w.pulls(), one_each(&["app", "site"]), "{:?}", titles(&v));
+    w.node.stop().await;
+}
+
+fn kept_in(v: &Value) -> Vec<bool> {
+    let repos = v["run"]["repos"].as_array().unwrap();
+    repos.iter().map(|r| r["kept"] == true).collect()
+}
+
+/// A message that keeps its changes pushes to no repository. "Open PR" then
+/// ships each one with its own PR, and the next message goes on with all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_keeps_the_changes_of_every_repository() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    w.set_repos(&["site"], &["app", "site"]).await;
+    w.gh.lock().unwrap().public = vec!["app".into()];
+    let path = w.thread("Write the notes, keep the changes").await;
+    let v = w.c.ok("GET", &path, Value::Null).await;
+    let first = v["run"]["id"].as_str().unwrap().to_string();
+    let v = w.done(&path, &first).await;
+    assert_eq!(v["run"]["kept"], json!({"reason": ASKED}), "{v:#}");
+    assert_eq!(kept_in(&v), [true, true]);
+    assert!(titles(&v).contains(&NO_PR.to_string()), "{:?}", titles(&v));
+
+    // The next message changes one; the change in the other one stays.
+    let text = "Go on, only in site please, keep the changes";
+    let v = w.message(&path, text).await;
+    assert_eq!(kept_in(&v), [true, true], "{v:#}");
+    let branch = v["run"]["repos"][0]["branch"].as_str().unwrap().to_string();
+    assert_eq!(w.pulls(), []);
+    for n in ["app", "site"] {
+        assert_eq!(head_of(&w.bare_of(n), &branch), None, "{n}");
+    }
+
+    let v = w.c.ok("POST", &format!("{path}/pr"), Value::Null).await;
+    let run = v["run"]["id"].as_str().unwrap().to_string();
+    let v = w.done(&path, &run).await;
+    assert_eq!(w.model_calls(&run).await, 0);
+    assert_eq!(w.pulls(), one_each(&["app", "site"]));
+    assert_eq!(v["run"]["kept"], Value::Null);
+    assert_eq!(kept_in(&v), [false, false]);
+    let mut heads = Vec::new();
+    for (n, task) in [("app", "Write the notes"), ("site", "Go on")] {
+        let head = head_of(&w.bare_of(n), &branch).expect("pushed");
+        let notes = git(&w.bare_of(n), &["show", &format!("{head}:ether-notes.md")]);
+        assert!(notes.contains(&format!("Task: {task}")), "{n}: {notes}");
+        heads.push(head);
+    }
+
+    // `app` is public: the comment there would name the private `site`. The
+    // comments are made in one commit, so one on `app` would be in the
+    // outbox too.
+    let all = ether::model::Query::Outbox {
+        due: None,
+        state: None,
+        key: None,
+        limit: None,
+    };
+    let end = Instant::now() + GUARD;
+    while w.gh.lock().unwrap().comments.is_empty() {
+        assert!(Instant::now() < end, "no link");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let rows = w.node.app().spaces.query(&w.space, all).await.unwrap();
+    let links: Vec<&Value> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["payload"])
+        .filter(|p| {
+            p["body"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("one change")
+        })
+        .collect();
+    assert_eq!(links.len(), 1, "{links:#?}");
+    assert_eq!(links[0]["repo"], "team/site");
+    assert!(
+        links[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("team/app/pull/1")
+    );
+
+    // With PRs open, a message that keeps its changes pushes to none.
+    let text = "Late notes, only in site please, keep the changes";
+    let v = w.message(&path, text).await;
+    let title = "Kept the changes: no push to PR #1 in team/site".to_string();
+    assert!(titles(&v).contains(&title), "{:?}", titles(&v));
+    assert_eq!(kept_in(&v), [false, true]);
+    let now = |w: &World| -> Vec<String> {
+        let of = |n: &&str| head_of(&w.bare_of(n), &branch).unwrap();
+        ["app", "site"].iter().map(of).collect()
+    };
+    assert_eq!(now(&w), heads);
+    // The next one ships it with its own change.
+    let v = w.message(&path, "At last, only in app please").await;
+    assert_eq!(kept_in(&v), [false, false]);
+    let last = now(&w);
+    assert!(last[0] != heads[0] && last[1] != heads[1], "{last:?}");
+    assert_eq!(w.pulls(), one_each(&["app", "site"]));
+    w.node.stop().await;
+}
+
+/// "Open PR" while one host repository takes no push: the other one gets its
+/// PR, and the changes that were not pushed are still kept for a second try.
+#[tokio::test(flavor = "multi_thread")]
+async fn kept_changes_that_a_host_refuses_stay_kept() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    w.set_repos(&["site"], &["app", "site"]).await;
+    let path = w.thread("Write the notes, keep the changes").await;
+    let v = w.c.ok("GET", &path, Value::Null).await;
+    let first = v["run"]["id"].as_str().unwrap().to_string();
+    w.done(&path, &first).await;
+
+    w.gh.lock().unwrap().no_push = vec!["team/app".into()];
+    let open = format!("{path}/pr");
+    w.c.ok("POST", &open, Value::Null).await;
+    let v =
+        w.c.wait("the failed run", &path, |v| {
+            v["run"]["state"] == "failed" && v["thread"]["prs"].as_array().unwrap().len() == 1
+        })
+        .await;
+    assert_eq!(w.pulls(), one_each(&["site"]));
+    assert_eq!(kept_in(&v), [true, false], "{v:#}");
+    assert_eq!(v["run"]["kept"], json!({"reason": ASKED}));
+
+    w.gh.lock().unwrap().no_push.clear();
+    let v = w.c.ok("POST", &open, Value::Null).await;
+    let run = v["run"]["id"].as_str().unwrap().to_string();
+    let v = w.done(&path, &run).await;
+    assert_eq!(w.pulls(), one_each(&["app", "site"]));
+    assert_eq!(v["run"]["kept"], Value::Null);
+    assert_eq!(kept_in(&v), [false, false]);
+    w.node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_node_brings_back_the_work_of_both_repositories() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    w.set_repos(&["site"], &["app", "site"]).await;
+    let path = w.thread("Write the notes, keep the state").await;
+    // The tool call in each folder is committed; then the turn never ends.
+    let v =
+        w.c.wait("both tool calls", &path, |v| {
+            let steps = v["steps"].as_array().unwrap();
+            steps.iter().filter(|s| s["kind"] == "tool").count() == 2
+        })
+        .await;
+    let run = v["run"]["id"].clone();
+    move_to_node_b(&mut w).await;
+    let v =
+        w.c.wait("two PRs from node B", &path, |v| {
+            v["run"]["state"] == "done" && v["thread"]["prs"].as_array().unwrap().len() == 2
+        })
+        .await;
+    in_one_go(&v);
+    assert_eq!(v["run"]["id"], run);
+    let branch = v["run"]["repos"][0]["branch"].as_str().unwrap().to_string();
+    for n in ["app", "site"] {
+        let bare = w.bare_of(n);
+        let head = head_of(&bare, &branch).expect("pushed");
+        let found = git(&bare, &["show", &format!("{head}:resumed.json")]);
+        let found: Value = serde_json::from_str(&found).unwrap();
+        assert_eq!(found["ignored"], "an ignored file\n", "{n}: {found:#}");
+        assert_eq!(found["env"], true, "{n}: {found:#}");
+        assert_eq!(found["log"][0], "A local step", "{n}: {found:#}");
+        assert_eq!(found["branch"], branch.as_str(), "{n}: {found:#}");
+        let status = json!(["A  staged.txt", "?? .env", "?? ether-notes.md"]);
+        assert_eq!(found["status"], status, "{n}: {found:#}");
+        assert_eq!(files_with(&bare, ENV_SECRET), Vec::<PathBuf>::new());
+    }
+    assert_eq!(w.pulls(), one_each(&["app", "site"]));
+    w.node.stop().await;
 }

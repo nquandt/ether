@@ -57,16 +57,17 @@ function below(work: string, path: string): string | null {
 }
 
 /**
- * Looks at the work folder. `repo`: only what Git ignores; `state` is the
- * runner's own folder, never saved.
+ * Looks at the work folder, or at a repository in it. `repo`: only what Git
+ * ignores; `state` is the runner's own folder, never saved; `apart` are
+ * folders that are looked at on their own.
  */
-export async function scan(work: string, repo: boolean, state: string): Promise<Scan> {
+export async function scan(work: string, repo: boolean, state: string, apart: ReadonlySet<string> = new Set()): Promise<Scan> {
   const out: Scan = { files: [], skipped: [], caches: [], clones: [] };
   const own = below(work, state);
   let seen = 0;
 
   const one = async (path: string, inIgnored: boolean): Promise<void> => {
-    if (path === own) return;
+    if (path === own || apart.has(path)) return;
     if (path === ".git") {
       // A repository that the agent made in a folder without one: the files are saved, its history is not.
       out.clones.push("");

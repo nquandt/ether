@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Agent, BackendKind, GitConn, Project } from '../api/client';
+import type { Agent, BackendKind, Project } from '../api/client';
 import { api, call } from '../api/client';
-import { keys, useAct, useAgents, useBackends, useGit, usePiLogins, useRepos, useSetup } from '../api/hooks';
+import { keys, useAct, useAgents, useBackends, useGit, usePiLogins, useSetup } from '../api/hooks';
 import { addProject } from '../lib/project';
+import { listProblem, type FormRepo } from '../lib/repos';
 import { text } from '../lib/changed';
 import { ownGit } from '../lib/picker';
 import { defaultGitAuth, gitAuthOptions, type GitAuth, type GitHostName } from '../lib/settings';
@@ -12,6 +13,7 @@ import { ErrorLine, Field, Seg } from './bits';
 import { Changed, useEdit } from './changed';
 import { Copy } from './icons';
 import { Picker } from './Picker';
+import { RepoList } from './RepoList';
 
 const kinds: { value: BackendKind; label: string }[] = [
   { value: 'anthropic', label: 'Anthropic' },
@@ -406,34 +408,27 @@ function shortName(repo: string): string {
   return n.replace(/[-_]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
 }
 
-/** Makes a project from a repo (POST /projects). */
+/** Makes a project from one or more repos (POST /projects). */
 export function ProjectForm({ onDone }: { onDone?: (p: Project) => void }) {
   const { me } = useCtx();
   const team = me.deployment.mode === 'team';
   const git = useGit();
   const agents = useAgents();
   const conns = ownGit(git.data ?? [], me.person);
-  const [conn, setConn] = useState('');
-  const connId = conn || conns[0]?.id;
-  const current: GitConn | undefined = conns.find((c) => c.id === connId);
-  const repos = useRepos(connId);
-  const [filter, setFilter] = useState('');
-  const [repo, setRepo] = useState('');
+  const [repos, setRepos] = useState<FormRepo[]>([]);
+  const first = repos[0] ? shortName(repos[0].name) : '';
   const [name, setName] = useState('');
   const [key, setKey] = useState('');
   const [agent, setAgent] = useState('');
-  const picked = repos.data?.find((r) => r.full_name === repo);
 
   const add = useAct(async () => {
     const agentId = agent || (team ? agents.data?.[0]?.id : undefined) || null;
     return addProject(
       api,
       {
-        name: name.trim() || shortName(repo),
+        name: name.trim() || first,
         key: key.trim() || null,
-        host: current?.host ?? 'github',
-        repo,
-        default_branch: picked?.default_branch ?? null,
+        repos,
         agent: agentId,
       },
       // The agent may work on the new project.
@@ -442,7 +437,6 @@ export function ProjectForm({ onDone }: { onDone?: (p: Project) => void }) {
   });
 
   if (conns.length === 0) return <p className="muted">Connect your Git account first: Settings, Git.</p>;
-  const list = (repos.data ?? []).filter((r) => r.full_name.toLowerCase().includes(filter.toLowerCase()));
 
   return (
     <form
@@ -452,46 +446,10 @@ export function ProjectForm({ onDone }: { onDone?: (p: Project) => void }) {
         add.mutate(undefined, { onSuccess: (p) => onDone?.(p) });
       }}
     >
-      {conns.length > 1 && (
-        <Field label="Connection">
-          <Picker
-            label="Connection"
-            value={connId ?? ''}
-            onChange={setConn}
-            options={conns.map((c) => ({
-              value: c.id,
-              label: c.login,
-              hint: c.host === 'github' ? 'GitHub' : 'Azure DevOps',
-            }))}
-          />
-        </Field>
-      )}
-      <Field label="Repository">
-        <input className="inp" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter the repos" />
-      </Field>
-      <div className="note-box" style={{ maxHeight: 220, overflowY: 'auto', padding: 4 }}>
-        {repos.isPending && <p style={{ padding: 8 }}>Loading the repos…</p>}
-        <ErrorLine error={repos.error} />
-        {list.slice(0, 200).map((r) => (
-          <button
-            type="button"
-            key={r.full_name}
-            className={'file-row' + (r.full_name === repo ? ' on' : '')}
-            onClick={() => setRepo(r.full_name)}
-          >
-            <span className="mono" style={{ flex: 1, fontSize: 12.5, color: 'var(--foreground)' }}>
-              {r.full_name}
-            </span>
-            <span className="faint" style={{ fontSize: 12 }}>
-              {r.private ? 'private' : 'public'} · {r.default_branch}
-            </span>
-          </button>
-        ))}
-        {repos.data && list.length === 0 && <p style={{ padding: 8 }}>No repo matches.</p>}
-      </div>
+      <RepoList value={repos} onChange={setRepos} />
       <div className="two">
         <Field label="Name">
-          <input className="inp" value={name} onChange={(e) => setName(e.target.value)} placeholder={repo ? shortName(repo) : ''} />
+          <input className="inp" value={name} onChange={(e) => setName(e.target.value)} placeholder={first} />
         </Field>
         <Field label="Key" hint="Work item keys start with it, for example BIL-12.">
           <input className="inp mono" value={key} onChange={(e) => setKey(e.target.value)} maxLength={6} />
@@ -512,7 +470,7 @@ export function ProjectForm({ onDone }: { onDone?: (p: Project) => void }) {
       )}
       <ErrorLine error={add.error} />
       <div className="acts">
-        <button className="f-btn pri" disabled={!repo || add.blocked || (team && !agents.data?.length)}>
+        <button className="f-btn pri" disabled={repos.length === 0 || listProblem(repos) != null || add.blocked || (team && !agents.data?.length)}>
           Make the project
         </button>
         {team && !agents.data?.length && <span className="faint">Add an agent first.</span>}

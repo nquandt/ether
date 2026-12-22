@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router';
 import type { Project, Thread } from '../api/client';
 import { ago } from '../lib/format';
+import { prsText } from '../lib/repos';
 import { spaceName, useCtx } from '../shell/me';
 import { Dot } from './bits';
 
@@ -22,7 +23,7 @@ export function threadLine(t: Thread, where: string, meId: string): { tone?: 'in
     case 'failed':
       return { tone: 'danger', text: `Failed · ${worker} · ${where}` };
     default:
-      if (t.pr) return { text: `${worker} opened PR #${t.pr.number} · ${where}` };
+      if (t.prs?.length) return { text: `${worker} opened ${prsText(t.prs)} · ${where}` };
       return { text: `${t.created_by === meId ? 'You' : 'Someone'} and ${worker} · ${where}` };
   }
 }
