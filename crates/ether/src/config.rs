@@ -58,7 +58,8 @@ pub struct NodeConfig {
     /// Keep a bare mirror of each repository that runs fetch, in
     /// `git-mirror` in the data folder, and serve fetches from it after a
     /// fetch from the host. An optimization: off by default, and everything
-    /// works with it off.
+    /// works with it off. Leave it off in a deployment for a team: the mirror
+    /// is one copy for all runs of a repository, whoever they act as.
     #[serde(default)]
     pub git_mirror: bool,
     /// The public URL of the web app, for claim links. Default: from `http`.
