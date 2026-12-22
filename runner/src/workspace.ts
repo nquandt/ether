@@ -227,6 +227,20 @@ function copyIndex(work: string, index: string): boolean {
   }
 }
 
+/**
+ * The errors of `git add --ignore-errors`: the repositories inside with no
+ * commit yet, and whether there is any other error. A newer Git names such a
+ * repository a second time, as a file that it could not index.
+ */
+export function addErrors(err: string): { blank: string[]; other: boolean } {
+  const lines = err.split("\n").filter((l) => /^(error|fatal):/.test(l));
+  const named = (re: RegExp): (string | undefined)[] => lines.map((l) => re.exec(l)?.[1]);
+  const blank = named(/^error: '(.+?)\/?' does not have a commit checked out$/);
+  const again = named(/^error: unable to index file '(.+?)\/?'$/);
+  const known = new Set(blank.filter((b) => b !== undefined));
+  return { blank: [...known], other: lines.some((_, i) => blank[i] === undefined && !known.has(again[i] ?? "")) };
+}
+
 /** The change in the work folder, made with a temporary index. */
 export async function change(work: string, index: string, p: Points): Promise<Change> {
   const none = { diff_base: "", diff_start: "", numstat: "", patch: Buffer.alloc(0), hidden: [], nested: [] };
@@ -236,9 +250,8 @@ export async function change(work: string, index: string, p: Points): Promise<Ch
   if (!copyIndex(work, index) && (await head(work))) await git(work, ["read-tree", "HEAD"], env);
   // A repository inside with no commit yet makes a plain `add` fail as a whole.
   const add = await git(work, ["add", "-A", "--ignore-errors"], { ...env, LC_ALL: "C" });
-  const errors = add.err.split("\n").filter((l) => /^(error|fatal):/.test(l));
-  const blank = errors.map((l) => /^error: '(.+?)\/?' does not have a commit checked out$/.exec(l)?.[1]);
-  if (add.code !== 0 && (!blank.length || blank.includes(undefined))) throw new Error(`git add for a checkpoint failed: ${add.err.trim()}`);
+  const { blank, other } = addErrors(add.err);
+  if (add.code !== 0 && (!blank.length || other)) throw new Error(`git add for a checkpoint failed: ${add.err.trim()}`);
   // With no commit yet: the change against the empty tree.
   const empty = (await git(work, ["hash-object", "-t", "tree", "--stdin"], {}, "")).out.trim();
   const { hidden, nested } = await hideSecrets(work, p.start ?? p.base ?? empty, env);
@@ -249,7 +262,7 @@ export async function change(work: string, index: string, p: Points): Promise<Ch
   // The numbers against the base, as the run's changes show them.
   const numstat = (await diff(["--numstat"], p.base)).out;
   rmSync(index, { force: true });
-  return { diff_base: base.out, diff_start: start.out, numstat, patch: start.raw, hidden, nested: [...nested, ...blank.filter((b) => b !== undefined)] };
+  return { diff_base: base.out, diff_start: start.out, numstat, patch: start.raw, hidden, nested: [...nested, ...blank] };
 }
 
 /**
