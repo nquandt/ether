@@ -129,15 +129,39 @@ pub struct HostEvent {
 }
 
 impl HostEvent {
-    pub(crate) fn source(&self, p: &Project) -> SourceRef {
+    pub(crate) fn source(&self, r: &ProjectRepo) -> SourceRef {
         SourceRef {
-            host: p.host,
-            repo: p.repo.clone(),
+            host: r.host,
+            repo: r.name.clone(),
             kind: self.kind,
             number: self.number,
             url: self.url.clone(),
         }
     }
+}
+
+/// The repository of the project that the event `id` is from; none if it
+/// left the project. The work items of an Azure DevOps project are of no
+/// repository: they go to the first one of that project in the list, so
+/// that they come one time only.
+pub(crate) fn repo_of<'a>(p: &'a Project, id: &str) -> Option<&'a ProjectRepo> {
+    let id = id.to_lowercase();
+    p.repos.iter().find(|r| {
+        let name = r.name.to_lowercase();
+        match r.host {
+            GitHost::Github => id.starts_with(&format!("github:{name}:")),
+            GitHost::AzureDevops => {
+                let project = name.split('/').next().unwrap_or_default();
+                id.starts_with(&format!("ado:{name}:"))
+                    || id.starts_with(&format!("ado:{project}:workitem:"))
+            }
+        }
+    })
+}
+
+/// The ID of the watermark of a repository of a project.
+pub(crate) fn watermark_id(project: &str, host: GitHost, name: &str) -> String {
+    format!("wm_{project}_{}", RunRepo::new(host, name, None).key())
 }
 
 /// The thread of an event for a trigger.
@@ -158,6 +182,7 @@ pub(crate) fn event_line(ev: &HostEvent, repo: &str) -> String {
 async fn fire_event(
     app: &App,
     p: &Project,
+    r: &ProjectRepo,
     t: &Trigger,
     ev: &HostEvent,
     now: u64,
@@ -165,7 +190,7 @@ async fn fire_event(
     let text = format!(
         "{}\n\n{}: {}\n{}\n\n{}\n\nIt happened at {}; Ether saw it at {}.",
         t.task,
-        event_line(ev, &p.repo),
+        event_line(ev, &r.name),
         ev.title,
         ev.url,
         ev.body,
@@ -175,7 +200,7 @@ async fn fire_event(
     let what = Fired {
         title: title_of(&format!("{}: {}", t.name, ev.title)),
         text,
-        source: Some(ev.source(p)),
+        source: Some(ev.source(r)),
     };
     let fired = fire(app, &p.space, p, &t.created_by, thread_id(t, &ev.id), what).await?;
     if ev.kind == EventKind::PullRequest {
@@ -299,118 +324,127 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
         let Some(first) = mine.iter().map(|t| t.created).min() else {
             continue;
         };
-        let wm_id = format!("wm_{}", p.id);
-        let since = app
-            .spaces
-            .get::<Watermark>(&team, &wm_id)
-            .await?
-            .map(|w| w.at)
-            .unwrap_or(first);
-        let read = async {
-            let host = source.host(app, p).await?;
-            let since = since.saturating_sub(OVERLAP_MS);
-            let events = match &host {
-                Host::Github(gh) => gh.events_since(&p.repo, since).await,
-                Host::Ado(a) => a.events_since(&p.repo, since).await,
-            }
-            .map_err(|e| e.0)?;
-            Ok::<_, String>((host, events))
-        };
-        let (host, events) = match read.await {
-            Ok(x) => x,
-            Err(e) => {
-                // The watermark stays, so the next tick asks again.
-                eprintln!("catch-up {}: {e}", p.repo);
-                continue;
-            }
-        };
-        let check = Check::new(app, &host, &p.repo, &p.trusted_authors, &p.members).await?;
         let mut held = app.spaces.list::<OutsideItem>(&team, Some(&p.id)).await?;
-        // Ask again for the authors that could not be checked.
-        for i in held
-            .iter_mut()
-            .filter(|i| i.unchecked && i.resolved.is_none())
-        {
-            let ev = i.event();
-            let patch = match check.verdict(&ev.author).await {
-                Verdict::Unknown => continue,
-                Verdict::Untrusted => json!({"unchecked": false}),
-                Verdict::Trusted => {
-                    for t in mine
-                        .iter()
-                        .filter(|t| t.on == ev.kind && ev.created >= t.created)
-                    {
-                        let th = fire_event(app, p, t, &ev, now).await?;
-                        i.threads.push(thread_id(t, &ev.id));
-                        out.threads.extend(th);
-                    }
-                    i.resolved = Some(now);
-                    json!({"unchecked": false, "resolved": now, "threads": i.threads})
+        for r in &p.repos {
+            let wm_id = watermark_id(&p.id, r.host, &r.name);
+            let mut since = None;
+            // An older version has one for the project's one repository.
+            for id in [&wm_id, &format!("wm_{}", p.id)] {
+                if since.is_none() {
+                    since = app.spaces.get::<Watermark>(&team, id).await?;
+                }
+            }
+            let since = since.map(|w| w.at).unwrap_or(first);
+            let read = async {
+                let host = source.host(app, p, r).await?;
+                let since = since.saturating_sub(OVERLAP_MS);
+                let events = match &host {
+                    Host::Github(gh) => gh.events_since(&r.name, since).await,
+                    Host::Ado(a) => a.events_since(&r.name, since).await,
+                }
+                .map_err(|e| e.0)?;
+                Ok::<_, String>((host, events))
+            };
+            let (host, events) = match read.await {
+                Ok(x) => x,
+                Err(e) => {
+                    // The watermark stays, so the next tick asks again. The
+                    // other repositories go on.
+                    eprintln!("catch-up {}: {e}", r.name);
+                    continue;
                 }
             };
-            i.unchecked = false;
-            app.spaces.patch::<OutsideItem>(&team, &i.id, patch).await?;
-        }
-        for ev in &events {
-            let mut new: Vec<(&Trigger, Fate)> = Vec::new();
-            for t in mine
-                .iter()
-                .filter(|t| t.on == ev.kind && ev.created >= t.created)
+            let check = Check::new(app, &host, &r.name, &p.trusted_authors, &p.members).await?;
+            // Ask again for the authors that could not be checked.
+            for i in held
+                .iter_mut()
+                .filter(|i| i.unchecked && i.resolved.is_none() && repo_of(p, &i.event) == Some(r))
             {
-                let id = thread_id(t, &ev.id);
-                if let Some(th) = app.spaces.get::<Thread>(&team, &id).await? {
-                    // Fired before. If that stopped half way, it goes on; a
-                    // run that a person started goes on by hand.
-                    let half = th.run.is_none() && th.state == ThreadState::Idle;
-                    if half && !held.iter().any(|i| i.event == ev.id) {
-                        out.threads.extend(fire_event(app, p, t, ev, now).await?);
+                let ev = i.event();
+                let patch = match check.verdict(&ev.author).await {
+                    Verdict::Unknown => continue,
+                    Verdict::Untrusted => json!({"unchecked": false}),
+                    Verdict::Trusted => {
+                        for t in mine
+                            .iter()
+                            .filter(|t| t.on == ev.kind && ev.created >= t.created)
+                        {
+                            let th = fire_event(app, p, r, t, &ev, now).await?;
+                            i.threads.push(thread_id(t, &ev.id));
+                            out.threads.extend(th);
+                        }
+                        i.resolved = Some(now);
+                        json!({"unchecked": false, "resolved": now, "threads": i.threads})
+                    }
+                };
+                i.unchecked = false;
+                app.spaces.patch::<OutsideItem>(&team, &i.id, patch).await?;
+            }
+            for ev in &events {
+                // An event of another repository in the list, which reads it too.
+                if repo_of(p, &ev.id).is_some_and(|x| x != r) {
+                    continue;
+                }
+                let mut new: Vec<(&Trigger, Fate)> = Vec::new();
+                for t in mine
+                    .iter()
+                    .filter(|t| t.on == ev.kind && ev.created >= t.created)
+                {
+                    let id = thread_id(t, &ev.id);
+                    if let Some(th) = app.spaces.get::<Thread>(&team, &id).await? {
+                        // Fired before. If that stopped half way, it goes on; a
+                        // run that a person started goes on by hand.
+                        let half = th.run.is_none() && th.state == ThreadState::Idle;
+                        if half && !held.iter().any(|i| i.event == ev.id) {
+                            out.threads.extend(fire_event(app, p, r, t, ev, now).await?);
+                        }
+                        continue;
+                    }
+                    match fate(&t.late, ev.created, now, PAUSE_LIMIT_MS) {
+                        // A dropped event leaves no thread, so report it only
+                        // when it is new since the watermark.
+                        Fate::Drop if ev.created <= since => {}
+                        f => new.push((t, f)),
+                    }
+                }
+                if new.is_empty() || held.iter().any(|i| i.event == ev.id) {
+                    continue;
+                }
+                let verdict = check.verdict(&ev.author).await;
+                if verdict != Verdict::Trusted {
+                    // No run and no text of a stranger in the Inbox: it waits
+                    // for a person, or for an answer of the host.
+                    if new.iter().any(|(_, f)| *f != Fate::Drop) {
+                        let unknown = verdict == Verdict::Unknown;
+                        outside::hold(app, p, &mut held, ev, unknown, now).await?;
                     }
                     continue;
                 }
-                match fate(&t.late, ev.created, now, PAUSE_LIMIT_MS) {
-                    // A dropped event leaves no thread, so report it only
-                    // when it is new since the watermark.
-                    Fate::Drop if ev.created <= since => {}
-                    f => new.push((t, f)),
-                }
-            }
-            if new.is_empty() || held.iter().any(|i| i.event == ev.id) {
-                continue;
-            }
-            let verdict = check.verdict(&ev.author).await;
-            if verdict != Verdict::Trusted {
-                // No run and no text of a stranger in the Inbox: it waits
-                // for a person, or for an answer of the host.
-                if new.iter().any(|(_, f)| *f != Fate::Drop) {
-                    let unknown = verdict == Verdict::Unknown;
-                    outside::hold(app, p, &mut held, ev, unknown, now).await?;
-                }
-                continue;
-            }
-            for (t, f) in new {
-                if f == Fate::Drop {
-                    out.paused.push(format!(
-                        "Trigger \"{}\" dropped #{} {}: it is older than the trigger allows.",
-                        t.name, ev.number, ev.title
-                    ));
-                    continue;
-                }
-                if let Some(th) = fire_event(app, p, t, ev, now).await? {
-                    out.threads.push(th);
-                    if f == Fate::Late {
+                for (t, f) in new {
+                    if f == Fate::Drop {
                         out.paused.push(format!(
-                            "Trigger \"{}\" ran late for #{} {}.",
+                            "Trigger \"{}\" dropped #{} {}: it is older than the trigger allows.",
                             t.name, ev.number, ev.title
                         ));
+                        continue;
+                    }
+                    if let Some(th) = fire_event(app, p, r, t, ev, now).await? {
+                        out.threads.push(th);
+                        if f == Fate::Late {
+                            out.paused.push(format!(
+                                "Trigger \"{}\" ran late for #{} {}.",
+                                t.name, ev.number, ev.title
+                            ));
+                        }
                     }
                 }
             }
+            app.spaces
+                .put(&team, &Watermark { id: wm_id, at: now })
+                .await?;
         }
         outside::prune(app, p, &mut held, now).await?;
         outside::sync_line(app, p, &held, now).await?;
-        app.spaces
-            .put(&team, &Watermark { id: wm_id, at: now })
-            .await?;
     }
 
     if !out.paused.is_empty() {
@@ -441,16 +475,26 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
 /// Where catch-up reads the events of a project from, and asks about their
 /// authors.
 pub trait Source: Send + Sync {
-    fn host<'a>(&'a self, app: &'a App, p: &'a Project) -> BoxFuture<'a, Result<Host, String>>;
+    fn host<'a>(
+        &'a self,
+        app: &'a App,
+        p: &'a Project,
+        r: &'a ProjectRepo,
+    ) -> BoxFuture<'a, Result<Host, String>>;
 }
 
 /// The project's Git host, through the connection that its runs use.
 pub struct GitHosts;
 
 impl Source for GitHosts {
-    fn host<'a>(&'a self, app: &'a App, p: &'a Project) -> BoxFuture<'a, Result<Host, String>> {
+    fn host<'a>(
+        &'a self,
+        app: &'a App,
+        p: &'a Project,
+        r: &'a ProjectRepo,
+    ) -> BoxFuture<'a, Result<Host, String>> {
         Box::pin(async move {
-            git_conn(app, p.host, &p.acts_as, Some(&p.repo))
+            git_conn(app, r.host, &p.acts_as, Some(&r.name))
                 .await
                 .map(|(_, _, host)| host)
                 .map_err(|e| e.to_string())
@@ -492,14 +536,14 @@ pub(crate) async fn fire(
         id: id.clone(),
         space: team.into(),
         project: Some(p.id.clone()),
-        repo: None,
+        repos: Vec::new(),
         title,
         created_by: starter.id.clone(),
         worker: String::new(),
         state: ThreadState::Idle,
         run: None,
         work_item: None,
-        pr: None,
+        prs: Vec::new(),
         created: now,
         updated: now,
         quick: false,

@@ -26,7 +26,8 @@ use crate::model::{Cmd, NewEffect, Query};
 use crate::runner::Host;
 use crate::spaces::SpaceError;
 use crate::types::{
-    ActsAs, Checks, EventKind, GitHost, InboxItem, InboxKind, ItemState, PrRef, SourceRef, StepKind,
+    ActsAs, Checks, EventKind, GitHost, InboxItem, InboxKind, ItemState, PrRef, Run, SourceRef,
+    StepKind, Thread, one_pr, one_repo,
 };
 
 /// The kind of an effect that opens a PR.
@@ -512,8 +513,16 @@ async fn opened<I: SpaceIo>(
         // The run is gone: only the row is recorded.
         return Ok((cmds, effects, None));
     }
-    let old: Option<PrRef> = serde_json::from_value(run["pr"].clone()).ok();
+    let run: Run = serde_json::from_value(run).map_err(|x| x.to_string())?;
+    let old: Option<&PrRef> = run
+        .repos
+        .iter()
+        .find(|r| r.is(p.host, &p.repo))
+        .and_then(|r| r.pr.as_ref());
+    let several = run.repos.len() > 1;
     let pr = PrRef {
+        host: p.host,
+        repo: p.repo.clone(),
         number,
         url: url.clone(),
         title: title.clone(),
@@ -533,12 +542,19 @@ async fn opened<I: SpaceIo>(
         id: p.run.clone(),
         step: json!({
             "kind": StepKind::Pr,
-            "title": format!("Opened PR #{number}"),
+            "title": match several {
+                true => format!("Opened PR #{number} in {}", p.repo),
+                false => format!("Opened PR #{number}"),
+            },
             "detail": url,
             "node": node,
             "created": now,
         }),
-        patch: json!({"pr": pr, "updated": now}),
+        patch: {
+            let mut patch = one_repo(p.host, &p.repo, json!({"pr": pr}));
+            patch["updated"] = json!(now);
+            patch
+        },
     });
     let thread = io
         .query(Query::Get {
@@ -550,8 +566,10 @@ async fn opened<I: SpaceIo>(
         cmds.push(Cmd::Patch {
             kind: "thread".into(),
             id: p.thread.clone(),
-            patch: json!({"pr": pr}),
+            patch: one_pr(&pr),
         });
+        let thread: Thread = serde_json::from_value(thread).map_err(|x| x.to_string())?;
+        effects.extend(links(io, p, &thread, &pr, now).await?);
         let item = InboxItem {
             id: key_id("ib", &[io.space(), "review", &url]),
             space: io.space().into(),
@@ -561,7 +579,10 @@ async fn opened<I: SpaceIo>(
             run: Some(p.run.clone()),
             agent: p.agent.clone(),
             person: p.person.clone(),
-            title: format!("Review PR #{number}: {title}"),
+            title: match several {
+                true => format!("Review PR #{number} in {}: {title}", p.repo),
+                false => format!("Review PR #{number}: {title}"),
+            },
             body: format!(
                 "{} opened it. Review and merge it on the Git host.",
                 p.worker
@@ -586,14 +607,65 @@ async fn opened<I: SpaceIo>(
         ));
     }
     let after = match (&p.team, &p.work_item) {
-        (Some(t), Some(w)) => Some((
-            t.clone(),
-            w.clone(),
-            json!({"pr": pr, "state": ItemState::Review, "updated": now}),
-        )),
+        (Some(t), Some(w)) => {
+            let mut patch = one_pr(&pr);
+            patch["state"] = json!(ItemState::Review);
+            patch["updated"] = json!(now);
+            Some((t.clone(), w.clone(), patch))
+        }
         _ => None,
     };
     Ok((cmds, effects, after))
+}
+
+/// The comments that name the other open PRs of the thread on each of them,
+/// so that a reviewer sees that they belong together. They come with the last
+/// PR that the run opens: one comment on each, not one for each pair.
+async fn links<I: SpaceIo>(
+    io: &I,
+    p: &OpenPr,
+    thread: &Thread,
+    pr: &PrRef,
+    now: u64,
+) -> Result<Vec<NewEffect>, String> {
+    let mut prs: Vec<&PrRef> = thread
+        .prs
+        .iter()
+        .filter(|x| x.state == "open" && !x.repo.is_empty() && !x.is_of(pr.host, &pr.repo))
+        .collect();
+    if prs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let more = list(io, Some("to_do")).await?.iter().any(|e| {
+        e.kind == OPEN_PR
+            && e.payload["thread"] == p.thread.as_str()
+            && (e.payload["repo"] != p.repo.as_str() || e.payload["branch"] != p.branch.as_str())
+    });
+    if more {
+        return Ok(Vec::new());
+    }
+    prs.push(pr);
+    prs.sort_by(|a, b| a.url.cmp(&b.url));
+    let all: Vec<&str> = prs.iter().map(|x| x.url.as_str()).collect();
+    let what = format!("links {}", all.join(" "));
+    Ok(prs
+        .iter()
+        .map(|on| {
+            let mut body = String::from("This PR is part of one change with:\n");
+            for x in prs.iter().filter(|x| x.url != on.url) {
+                body.push_str(&format!("\n- {} in {}: {}", x.title, x.repo, x.url));
+            }
+            let c = AddComment {
+                host: on.host,
+                acts_as: p.acts_as.clone(),
+                repo: on.repo.clone(),
+                on: CommentOn::Pr { number: on.number },
+                body,
+            };
+            let target = format!("pr:{}:{}", on.repo, on.branch);
+            comment(&c, io.space(), target, &what, now)
+        })
+        .collect())
 }
 
 async fn io_patch_other<I: SpaceIo>(

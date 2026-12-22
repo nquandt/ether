@@ -174,8 +174,8 @@ struct Entry {
     /// Where the audit records of the calls go.
     audit: Option<mpsc::UnboundedSender<Record>>,
     run: Option<String>,
-    /// The Git route of the run, if it has one.
-    git: Option<Arc<GitState>>,
+    /// The Git routes of the run: one for each of its repositories.
+    git: Vec<Arc<GitState>>,
     /// The base of the public reads of a run with no repository.
     public_git: Option<Arc<GitState>>,
     /// The sandbox's egress key and the sandbox, if its calls to ruled hosts
@@ -250,7 +250,7 @@ fn insert(
             conn: None,
             audit,
             run,
-            git: None,
+            git: Vec::new(),
             public_git: None,
             egress: None,
             egress_seq: 0,
@@ -325,12 +325,26 @@ pub(crate) fn audit_egress(sandbox: &str, rec: crate::sandbox::egress::EgressRec
 /// and audit. `calls` is the Git calls that the run made before (an earlier
 /// token). False if the token is not live.
 pub fn open_git(token: &str, route: GitRoute, calls: u64) -> bool {
+    open_gits(token, vec![route], calls)
+}
+
+/// [`open_git`] for each repository of the run. They share the audit, its
+/// count and the limit of open calls.
+pub fn open_gits(token: &str, routes_of: Vec<GitRoute>, calls: u64) -> bool {
     let mut routes = ROUTES.lock().expect("lock");
     let Some(e) = routes.get_mut(token) else {
         return false;
     };
     let audit = e.audit.clone().zip(e.run.clone());
-    e.git = Some(Arc::new(GitState::new(route, calls, audit)));
+    let mut git: Vec<Arc<GitState>> = Vec::new();
+    for route in routes_of {
+        let st = match git.first() {
+            Some(first) => first.sibling(route),
+            None => GitState::new(route, calls, audit.clone()),
+        };
+        git.push(Arc::new(st));
+    }
+    e.git = git;
     true
 }
 
@@ -341,7 +355,7 @@ pub(crate) fn public_git(token: &str, name: &str, upstream: &str) -> Option<Arc<
     let mut routes = ROUTES.lock().expect("lock");
     let e = routes.get_mut(token)?;
     let audit = e.audit.clone().zip(e.run.clone());
-    let base = e.git.clone().unwrap_or_else(|| {
+    let base = e.git.first().cloned().unwrap_or_else(|| {
         e.public_git
             .get_or_insert_with(|| {
                 // The time: a later token of the run counts on from it.
@@ -356,10 +370,10 @@ pub(crate) fn public_git(token: &str, name: &str, upstream: &str) -> Option<Arc<
     Some(Arc::new(base.public_read(name, upstream)))
 }
 
-/// The Git route of a token for a caller at `peer`. An unknown token, or one
-/// with no Git route, is a 404 (never a 401, so no credential prompt in the
+/// The Git routes of a token for a caller at `peer`, at least one. An unknown
+/// token, or one with no Git route, is a 404 (never a 401, so no credential prompt in the
 /// sandbox).
-pub(crate) fn git_state(token: &str, caller: Caller) -> Result<Arc<GitState>, Response> {
+pub(crate) fn git_states(token: &str, caller: Caller) -> Result<Vec<Arc<GitState>>, Response> {
     let routes = ROUTES.lock().expect("lock");
     let Some(e) = routes.get(token) else {
         return Err((StatusCode::NOT_FOUND, "unknown run token").into_response());
@@ -395,9 +409,10 @@ pub(crate) fn git_state(token: &str, caller: Caller) -> Result<Arc<GitState>, Re
             }
         }
     }
-    e.git
-        .clone()
-        .ok_or_else(|| (StatusCode::NOT_FOUND, "this run has no Git route").into_response())
+    if e.git.is_empty() {
+        return Err((StatusCode::NOT_FOUND, "this run has no Git route").into_response());
+    }
+    Ok(e.git.clone())
 }
 
 /// Binds a run token to the address of its sandbox: from now on the gateway
@@ -1394,14 +1409,14 @@ mod tests {
         };
         assert!(open_git(token, route, 0));
         let lo = Caller::Http(Some([127, 0, 0, 1].into()));
-        assert!(git_state(token, lo).is_ok());
-        let r = git_state(token, Caller::Conn(11)).err().unwrap();
+        assert!(git_states(token, lo).is_ok());
+        let r = git_states(token, Caller::Conn(11)).err().unwrap();
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
         bind_conn(token, 11);
-        let r = git_state(token, lo).err().unwrap();
+        let r = git_states(token, lo).err().unwrap();
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
-        assert!(git_state(token, Caller::Conn(11)).is_ok());
-        let r = git_state(token, Caller::Conn(12)).err().unwrap();
+        assert!(git_states(token, Caller::Conn(11)).is_ok());
+        let r = git_states(token, Caller::Conn(12)).err().unwrap();
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
         close(token);
     }

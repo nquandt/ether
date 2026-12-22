@@ -5,6 +5,7 @@
 //! which the API never returns.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use utoipa::ToSchema;
 
 use crate::model::Obj;
@@ -46,6 +47,26 @@ macro_rules! obj {
             }
             fn sort(&self) -> i64 {
                 self.$s as i64
+            }
+        }
+    };
+}
+
+/// A type whose stored objects of an older version are brought to the new
+/// form when they are read (see [`upgrade`]). It derives serde with
+/// `remote = "Self"`: the derived functions are inherent ones.
+macro_rules! upgraded {
+    ($t:ty) => {
+        impl Serialize for $t {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                <$t>::serialize(self, s)
+            }
+        }
+        impl<'de> Deserialize<'de> for $t {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let mut v = Value::deserialize(d)?;
+                upgrade(<$t as Obj>::KIND, &mut v);
+                <$t>::deserialize(v).map_err(serde::de::Error::custom)
             }
         }
     };
@@ -401,16 +422,16 @@ pub enum ActsAs {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(remote = "Self")]
 pub struct Project {
     pub id: String,
     pub space: String,
     pub name: String,
     /// For example `BIL`; work item keys start with it.
     pub key: String,
-    pub host: GitHost,
-    /// `owner/name` on GitHub, `project/repo` on Azure DevOps.
-    pub repo: String,
-    pub default_branch: String,
+    /// The project's repositories, at most [`MAX_REPOS`]. All are equal: a
+    /// sandbox clones each of them, in its own folder.
+    pub repos: Vec<ProjectRepo>,
     pub acts_as: ActsAs,
     pub members: Vec<String>,
     pub next_item: u64,
@@ -440,6 +461,77 @@ pub struct Project {
     pub trusted_authors: Vec<String>,
 }
 obj!(Project, "project", sort: created);
+upgraded!(Project);
+
+/// The most repositories that a project or a thread can have.
+pub const MAX_REPOS: usize = 20;
+
+/// A repository of a project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ProjectRepo {
+    #[serde(default = "github")]
+    pub host: GitHost,
+    /// `owner/name` on GitHub, `project/repo` on Azure DevOps.
+    pub name: String,
+    pub default_branch: String,
+}
+
+/// A repository of a personal thread.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ThreadRepo {
+    #[serde(default = "github")]
+    pub host: GitHost,
+    /// `owner/name` on GitHub, `project/repo` on Azure DevOps.
+    pub name: String,
+}
+
+fn github() -> GitHost {
+    GitHost::Github
+}
+
+/// The folder of a repository in the workspace: the last part of its name.
+pub fn folder_of(name: &str) -> &str {
+    name.rsplit('/').next().unwrap_or(name)
+}
+
+/// Checks a list of repositories, as a person gave it: at most
+/// [`MAX_REPOS`], each a full name, and each with a folder of its own.
+pub fn check_repos<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+    let mut seen: Vec<&str> = Vec::new();
+    for name in names {
+        let folder = folder_of(name);
+        if name.split('/').any(|p| p.trim().is_empty()) || !name.contains('/') {
+            return Err(format!(
+                "\"{name}\" is not a repository: give it as owner/name (project/repo on Azure DevOps)"
+            ));
+        }
+        if folder.starts_with('.') || folder.contains('\\') {
+            return Err(format!(
+                "{name}: Ether cannot use \"{folder}\" as a folder in the workspace"
+            ));
+        }
+        if let Some(other) = seen
+            .iter()
+            .find(|o| folder_of(o).to_lowercase() == folder.to_lowercase())
+        {
+            return Err(match other.eq_ignore_ascii_case(name) {
+                true => format!("{name} is in the list two times"),
+                false => format!(
+                    "{other} and {name} have the same folder name ({folder}): each repository \
+                     needs its own folder in the workspace"
+                ),
+            });
+        }
+        seen.push(name);
+    }
+    if seen.len() > MAX_REPOS {
+        return Err(format!(
+            "{} repositories: the most is {MAX_REPOS}",
+            seen.len()
+        ));
+    }
+    Ok(())
+}
 
 /// What a project narrows on the Git route of its runs (see
 /// [`crate::git_route`]). Nothing here can widen the deployment's policy.
@@ -557,12 +649,13 @@ pub enum ThreadState {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(remote = "Self")]
 pub struct Thread {
     pub id: String,
     pub space: String,
     pub project: Option<String>,
-    /// For a personal thread: a repository to work on (`owner/name`).
-    pub repo: Option<String>,
+    /// For a personal thread: the repositories to work on.
+    pub repos: Vec<ThreadRepo>,
     pub title: String,
     pub created_by: String,
     /// The name of who works in it: an agent, or "Assistant".
@@ -570,7 +663,8 @@ pub struct Thread {
     pub state: ThreadState,
     pub run: Option<String>,
     pub work_item: Option<String>,
-    pub pr: Option<PrRef>,
+    /// The newest PR of each repository that the thread changed.
+    pub prs: Vec<PrRef>,
     pub created: u64,
     pub updated: u64,
     /// The issue, work item or PR on the Git host that started the thread
@@ -595,6 +689,7 @@ pub struct Thread {
 /// [`crate::quick`]). Other threads have no parent.
 pub const QUICK_PARENT: &str = "quick";
 
+upgraded!(Thread);
 impl Obj for Thread {
     const KIND: &'static str = "thread";
     fn id(&self) -> &str {
@@ -681,6 +776,12 @@ pub enum ReviewState {
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct PrRef {
+    #[serde(default = "github")]
+    pub host: GitHost,
+    /// The repository (`owner/name`, or `project/repo` on Azure DevOps).
+    /// Empty only for a PR of an older version whose URL does not say it.
+    #[serde(default)]
+    pub repo: String,
     pub number: u64,
     pub url: String,
     pub title: String,
@@ -708,6 +809,54 @@ pub struct PrRef {
     /// The branch is gone from the host: the next run makes a new branch.
     #[serde(default)]
     pub branch_deleted: bool,
+}
+
+impl PrRef {
+    /// Whether it is the PR of this repository.
+    pub fn is_of(&self, host: GitHost, name: &str) -> bool {
+        self.repo.is_empty() || (self.host == host && self.repo.eq_ignore_ascii_case(name))
+    }
+}
+
+/// The repository of a PR, from its URL: `…/<owner>/<name>/pull/<n>` or
+/// `…/<project>/_git/<repo>/pullrequest/<n>`.
+fn repo_of_pr(url: &str) -> Option<(GitHost, String)> {
+    let parts: Vec<&str> = url.split('/').filter(|p| !p.is_empty()).collect();
+    let [.., a, b, c, kind, _] = parts.as_slice() else {
+        return None;
+    };
+    match *kind {
+        "pull" => Some((GitHost::Github, format!("{b}/{c}"))),
+        "pullrequest" if *b == "_git" => Some((
+            GitHost::AzureDevops,
+            format!("{}/{}", decoded(a), decoded(c)),
+        )),
+        _ => None,
+    }
+}
+
+/// A part of a URL path with its `%XX` decoded.
+fn decoded(s: &str) -> String {
+    let mut out = Vec::new();
+    let mut rest = s.as_bytes();
+    while let [b, tail @ ..] = rest {
+        let hex = (*b == b'%')
+            .then(|| tail.get(..2))
+            .flatten()
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match hex {
+            Some(x) => {
+                out.push(x);
+                rest = &tail[2..];
+            }
+            None => {
+                out.push(*b);
+                rest = tail;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -769,6 +918,7 @@ pub struct KeptSandbox {
 obj!(KeptSandbox, "kept", parent: thread, sort: born);
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(remote = "Self")]
 pub struct Run {
     pub id: String,
     pub space: String,
@@ -787,13 +937,9 @@ pub struct Run {
     pub holder_name: String,
     pub lease_epoch: u64,
     pub lease_until: u64,
-    /// The repository (`owner/name`) and its base branch, if the run works
-    /// on code.
-    pub repo: Option<String>,
-    pub base: Option<String>,
-    pub branch: Option<String>,
-    pub pr: Option<PrRef>,
-    pub changes: Option<Changes>,
+    /// The repositories that the run works on: the list of its project (or
+    /// of its personal thread) when it started.
+    pub repos: Vec<RunRepo>,
     pub spent_cents: i64,
     pub tokens: u64,
     /// What the run waits for, in `needs_input`.
@@ -818,12 +964,7 @@ pub struct Run {
     /// Ether retries a failed run one time by itself.
     #[serde(default)]
     pub retries: u32,
-    /// For the PR loop: the head commit whose failed checks were sent back,
-    /// the last review comment sent back, and how many fix runs there were.
-    #[serde(default)]
-    pub fixed_sha: Option<String>,
-    #[serde(default)]
-    pub seen_comment: u64,
+    /// How many fix runs the PR loop made in a row, for all the PRs.
     #[serde(default)]
     pub fix_runs: u32,
     /// What the run needs of the node that takes it (from its project).
@@ -856,6 +997,186 @@ pub struct Run {
     pub runner_ack: u64,
 }
 obj!(Run, "run", opt_parent: project, sort: started);
+upgraded!(Run);
+
+/// A repository of a run. A patch of one of them does not write the others:
+/// see [`one_repo`].
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct RunRepo {
+    #[serde(default = "github")]
+    pub host: GitHost,
+    /// `owner/name` on GitHub, `project/repo` on Azure DevOps.
+    pub name: String,
+    /// Its folder in the workspace.
+    pub folder: String,
+    /// The base branch; none until the run read it from the host.
+    #[serde(default)]
+    pub base: Option<String>,
+    /// The run branch: the same name in each repository.
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub pr: Option<PrRef>,
+    /// The files that the run changed; none until it changed one.
+    #[serde(default)]
+    pub changes: Option<Changes>,
+    /// For the PR loop: the head commit whose failed checks were sent back,
+    /// and the last review comment sent back.
+    #[serde(default)]
+    pub fixed_sha: Option<String>,
+    #[serde(default)]
+    pub seen_comment: u64,
+}
+
+impl RunRepo {
+    pub fn new(host: GitHost, name: &str, base: Option<String>) -> RunRepo {
+        RunRepo {
+            host,
+            name: name.into(),
+            folder: folder_of(name).into(),
+            base,
+            branch: None,
+            pr: None,
+            changes: None,
+            fixed_sha: None,
+            seen_comment: 0,
+        }
+    }
+
+    pub fn is(&self, host: GitHost, name: &str) -> bool {
+        self.host == host && self.name.eq_ignore_ascii_case(name)
+    }
+
+    /// Names the repository in the state of a run, whatever its folder is.
+    pub fn key(&self) -> String {
+        let host = serde_json::to_value(self.host).unwrap_or_default();
+        format!(
+            "{}:{}",
+            host.as_str().unwrap_or_default(),
+            self.name.to_lowercase()
+        )
+    }
+
+    /// The PR that is open.
+    pub fn open_pr(&self) -> Option<&PrRef> {
+        self.pr.as_ref().filter(|p| p.state == "open")
+    }
+
+    /// The run changed a file in it, or has a PR for it.
+    pub fn changed(&self) -> bool {
+        self.pr.is_some() || self.changes.as_ref().is_some_and(|c| !c.files.is_empty())
+    }
+}
+
+/// A patch of a run that changes `fields` of one of its repositories only:
+/// the store merges it into that entry of the stored list, so writers of
+/// other fields and of other repositories lose nothing.
+pub fn one_repo(host: GitHost, name: &str, mut fields: Value) -> Value {
+    fields["host"] = json!(host);
+    fields["name"] = json!(name);
+    json!({"repos": {"set": [fields]}})
+}
+
+/// A patch of a thread or a work item that sets the PR of one repository.
+pub fn one_pr(pr: &PrRef) -> Value {
+    json!({"prs": {"set": [pr]}})
+}
+
+/// Merges `set` into the list `list`: each entry into the entry of the same
+/// host and repository (its name in `key`), or as a new one.
+pub fn merge_set(list: &mut Vec<Value>, key: &str, set: &[Value]) {
+    let name = |v: &Value| v[key].as_str().unwrap_or_default().to_lowercase();
+    for new in set {
+        let there = list.iter_mut().find(|old| {
+            // A PR of an older version that does not say its repository.
+            (key == "repo" && name(old).is_empty())
+                || (old["host"] == new["host"] && name(old) == name(new))
+        });
+        match (there, new.as_object()) {
+            (Some(Value::Object(old)), Some(new)) => {
+                old.extend(new.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
+            _ => list.push(new.clone()),
+        }
+    }
+}
+
+/// Brings a stored object of an older version to the form of this one: its
+/// one repository and its one PR become lists of one. The old fields are
+/// used only while the new ones are not there.
+pub fn upgrade(kind: &str, v: &mut Value) {
+    let Some(o) = v.as_object_mut() else { return };
+    let have = |o: &serde_json::Map<String, Value>, k: &str| o.get(k).is_some_and(Value::is_array);
+    let take = |o: &mut serde_json::Map<String, Value>, k: &str| {
+        o.remove(k).filter(|x| !x.is_null()).unwrap_or_default()
+    };
+    match kind {
+        "project" if !have(o, "repos") => {
+            let (host, name) = (take(o, "host"), take(o, "repo"));
+            let base = take(o, "default_branch");
+            let list = match name.is_string() {
+                true => json!([{"host": host, "name": name, "default_branch": base}]),
+                false => json!([]),
+            };
+            o.insert("repos".into(), list);
+        }
+        "thread" if !have(o, "repos") => {
+            let name = take(o, "repo");
+            let list = match name.is_string() {
+                true => json!([{"host": GitHost::Github, "name": name}]),
+                false => json!([]),
+            };
+            o.insert("repos".into(), list);
+        }
+        "run" if !have(o, "repos") => {
+            let name = take(o, "repo");
+            let mut pr = take(o, "pr");
+            let mut list = json!([]);
+            if let Some(n) = name.as_str() {
+                pr_repo(&mut pr);
+                // An older run does not say its host: its PR does, and the
+                // run reads it from its project when it goes on.
+                let host = pr["host"].clone();
+                let host = match host.is_null() {
+                    true => json!(GitHost::Github),
+                    false => host,
+                };
+                if pr.is_object() {
+                    pr["host"] = host.clone();
+                    pr["repo"] = name.clone();
+                }
+                list = json!([{
+                    "host": host, "name": n, "folder": folder_of(n),
+                    "base": take(o, "base"), "branch": take(o, "branch"),
+                    "changes": take(o, "changes"), "fixed_sha": take(o, "fixed_sha"),
+                    "seen_comment": o.remove("seen_comment").unwrap_or(json!(0)), "pr": pr,
+                }]);
+            }
+            o.insert("repos".into(), list);
+        }
+        _ => {}
+    }
+    if matches!(kind, "thread" | "workitem") && !have(o, "prs") {
+        let mut pr = take(o, "pr");
+        pr_repo(&mut pr);
+        let list = match pr.is_object() {
+            true => json!([pr]),
+            false => json!([]),
+        };
+        o.insert("prs".into(), list);
+    }
+}
+
+/// Gives a PR of an older version its repository, from its URL.
+fn pr_repo(pr: &mut Value) {
+    if pr.is_object()
+        && !pr["repo"].is_string()
+        && let Some((host, name)) = repo_of_pr(pr["url"].as_str().unwrap_or_default())
+    {
+        pr["host"] = json!(host);
+        pr["repo"] = json!(name);
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct Question {
@@ -987,6 +1308,7 @@ pub enum ItemState {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(remote = "Self")]
 pub struct WorkItem {
     pub id: String,
     pub project: String,
@@ -996,7 +1318,8 @@ pub struct WorkItem {
     pub body: String,
     pub state: ItemState,
     pub thread: Option<String>,
-    pub pr: Option<PrRef>,
+    /// The newest PR of each repository that its threads changed.
+    pub prs: Vec<PrRef>,
     pub created: u64,
     pub updated: u64,
     /// Goes up by one with each save from an edit form. Send it back as
@@ -1006,6 +1329,7 @@ pub struct WorkItem {
     pub version: u64,
 }
 obj!(WorkItem, "workitem", parent: project, sort: updated);
+upgraded!(WorkItem);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1167,8 +1491,9 @@ pub struct OutsideItem {
 }
 obj!(OutsideItem, "outside", parent: project, sort: created);
 
-/// The time up to which Ether has all events of a project's repository
-/// (ID `wm_<project>`).
+/// The time up to which Ether has all events of a repository of a project
+/// (ID `wm_<project>_<host>:<repository>`; `wm_<project>` is one of an older
+/// version, for the one repository that the project had).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Watermark {
     pub id: String,
@@ -1179,7 +1504,150 @@ obj!(Watermark, "watermark", sort: at);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    fn pr_json(url: &str) -> Value {
+        json!({
+            "number": 7, "url": url, "title": "t", "branch": "ether/x", "state": "open",
+            "checks": "passed", "failed_checks": [], "review_comments": 0, "auto_fix": true
+        })
+    }
+
+    /// What an older version stored loads with a list of one.
+    #[test]
+    fn a_project_a_thread_a_run_and_a_work_item_of_an_older_version_load() {
+        let p: Project = serde_json::from_value(json!({
+            "id": "p1", "space": "s1", "name": "Notes", "key": "NOT", "host": "azure_devops",
+            "repo": "My Project/app", "default_branch": "dev",
+            "acts_as": {"kind": "agent", "agent": "ag1"},
+            "members": ["ana"], "next_item": 1, "created": 1
+        }))
+        .unwrap();
+        assert_eq!(
+            p.repos,
+            [ProjectRepo {
+                host: GitHost::AzureDevops,
+                name: "My Project/app".into(),
+                default_branch: "dev".into(),
+            }]
+        );
+        // The new form has only the new fields, and reads back the same.
+        let v = serde_json::to_value(&p).unwrap();
+        assert!(v.get("repo").is_none() && v.get("host").is_none());
+        let again: Project = serde_json::from_value(v).unwrap();
+        assert_eq!(again.repos, p.repos);
+
+        let thread = |repo: Value, pr: Value| -> Thread {
+            serde_json::from_value(json!({
+                "id": "t1", "space": "s1", "project": null, "repo": repo, "title": "t",
+                "created_by": "ana", "worker": "Assistant", "state": "idle", "run": null,
+                "work_item": null, "pr": pr, "created": 1, "updated": 1
+            }))
+            .unwrap()
+        };
+        let t = thread(json!("o/r"), pr_json("https://github.com/o/r/pull/7"));
+        assert_eq!(t.repos[0].name, "o/r");
+        assert_eq!(
+            (t.prs[0].host, t.prs[0].repo.as_str()),
+            (GitHost::Github, "o/r")
+        );
+        let t = thread(
+            Value::Null,
+            pr_json("https://dev.azure.com/acme/My%20Project/_git/app/pullrequest/7"),
+        );
+        assert!(t.repos.is_empty());
+        assert_eq!(
+            (t.prs[0].host, t.prs[0].repo.as_str()),
+            (GitHost::AzureDevops, "My Project/app")
+        );
+        assert!(thread(Value::Null, Value::Null).prs.is_empty());
+
+        let run = |repo: Value| {
+            json!({
+                "id": "r1", "space": "s1", "thread": "t1", "project": "p1",
+                "acts_as": {"kind": "agent", "agent": "ag1"}, "worker": "Dev", "backend": "b",
+                "model": "m", "state": "done", "step": 4, "plan": [], "holder": "",
+                "holder_name": "", "lease_epoch": 1, "lease_until": 0, "repo": repo,
+                "base": "main", "branch": "ether/x", "pr": pr_json("https://github.com/o/r/pull/7"),
+                "changes": {"files": [], "additions": 1, "deletions": 2}, "spent_cents": 0,
+                "tokens": 0, "question": null, "error": null, "activity": null, "started": 1,
+                "updated": 1, "fixed_sha": "abc", "seen_comment": 9, "fix_runs": 2
+            })
+        };
+        let r: Run = serde_json::from_value(run(json!("o/r"))).unwrap();
+        let [x] = r.repos.as_slice() else { panic!() };
+        assert_eq!((x.name.as_str(), x.folder.as_str()), ("o/r", "r"));
+        assert_eq!(x.base.as_deref(), Some("main"));
+        assert_eq!(x.branch.as_deref(), Some("ether/x"));
+        assert_eq!(x.pr.as_ref().unwrap().repo, "o/r");
+        assert_eq!(x.changes.as_ref().unwrap().deletions, 2);
+        assert_eq!(
+            (x.fixed_sha.as_deref(), x.seen_comment, r.fix_runs),
+            (Some("abc"), 9, 2)
+        );
+        let r: Run = serde_json::from_value(run(Value::Null)).unwrap();
+        assert!(r.repos.is_empty());
+
+        let w: WorkItem = serde_json::from_value(json!({
+            "id": "w1", "project": "p1", "key": "NOT-1", "title": "t", "body": "",
+            "state": "review", "thread": "t1", "created": 1, "updated": 1,
+            "pr": pr_json("https://github.com/o/r/pull/7")
+        }))
+        .unwrap();
+        assert_eq!(w.prs[0].repo, "o/r");
+    }
+
+    /// Writers of one repository, and of other fields of it, lose nothing.
+    #[test]
+    fn a_patch_of_one_entry_keeps_the_others() {
+        let mut list = vec![
+            json!({"host": "github", "name": "o/a", "branch": "x"}),
+            json!({"host": "github", "name": "o/b", "branch": "x"}),
+        ];
+        merge_set(
+            &mut list,
+            "name",
+            &[json!({"host": "github", "name": "O/B", "base": "dev"})],
+        );
+        assert_eq!(list.len(), 2);
+        assert_eq!(
+            (&list[1]["branch"], &list[1]["base"]),
+            (&json!("x"), &json!("dev"))
+        );
+        merge_set(
+            &mut list,
+            "name",
+            &[json!({"host": "azure_devops", "name": "o/b"})],
+        );
+        assert_eq!(list.len(), 3);
+        // The PR of an older version, with no repository.
+        let mut prs = vec![json!({"number": 1})];
+        merge_set(
+            &mut prs,
+            "repo",
+            &[json!({"host": "github", "repo": "o/a", "number": 2})],
+        );
+        assert_eq!(prs, [json!({"host": "github", "repo": "o/a", "number": 2})]);
+    }
+
+    #[test]
+    fn a_list_with_equal_folders_or_too_many_repositories_is_refused() {
+        assert!(check_repos(["o/app", "o/web"]).is_ok());
+        assert!(check_repos([]).is_ok());
+        let e = check_repos(["acme/app", "o/web", "other/App"]).unwrap_err();
+        assert!(e.contains("acme/app") && e.contains("other/App"), "{e}");
+        assert!(
+            check_repos(["o/app", "O/app"])
+                .unwrap_err()
+                .contains("two times")
+        );
+        for bad in ["app", "o/", "/app", "o/.ether", "o/..", "o/.git"] {
+            assert!(check_repos([bad]).is_err(), "{bad}");
+        }
+        let many: Vec<String> = (0..21).map(|i| format!("o/r{i}")).collect();
+        assert!(check_repos(many[..20].iter().map(String::as_str)).is_ok());
+        let e = check_repos(many.iter().map(String::as_str)).unwrap_err();
+        assert!(e.contains("20"), "{e}");
+    }
 
     #[test]
     fn older_objects_read_with_the_new_fields_defaulted() {
