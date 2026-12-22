@@ -9,7 +9,7 @@ use crate::api::Repo;
 use crate::authors::{Author, Decision, Vote, clip};
 use crate::config::GitHosts;
 use crate::triggers::{HostEvent, iso_of, ms_of_iso};
-use crate::types::EventKind;
+use crate::types::{EventKind, GitOwner};
 
 pub struct Github {
     token: String,
@@ -103,6 +103,22 @@ pub struct Reviews {
     pub decisions: Vec<Decision>,
 }
 
+fn repo_of(r: &Value) -> Repo {
+    Repo {
+        full_name: r["full_name"].as_str().unwrap_or_default().into(),
+        default_branch: r["default_branch"].as_str().unwrap_or("main").into(),
+        private: r["private"].as_bool().unwrap_or(false),
+    }
+}
+
+/// The owner of an installation of an app.
+fn installed(i: &Value) -> Option<GitOwner> {
+    Some(GitOwner {
+        name: i["account"]["login"].as_str()?.into(),
+        installation: Some(i["id"].as_u64()?),
+    })
+}
+
 impl Github {
     pub fn new(hosts: &GitHosts, token: &str) -> Self {
         let mut g = Self::with_base(token, &hosts.github_api());
@@ -176,12 +192,18 @@ impl Github {
     /// Every entry of a list, page by page (at most 2,000): a stranger with
     /// a hundred comments must not hide the ones after them.
     async fn list(&self, path: &str) -> Res<Vec<Value>> {
+        self.list_in(path, None).await
+    }
+
+    /// [`Github::list`], with the list in the field `field` of the answer.
+    async fn list_in(&self, path: &str, field: Option<&str>) -> Res<Vec<Value>> {
         let and = if path.contains('?') { '&' } else { '?' };
         let mut out = Vec::new();
         for page in 1..=20 {
             let v = self
                 .get(&format!("{path}{and}per_page=100&page={page}"))
                 .await?;
+            let v = field.map_or(&v, |f| &v[f]);
             let list = v.as_array().cloned().unwrap_or_default();
             let n = list.len();
             out.extend(list);
@@ -209,20 +231,27 @@ impl Github {
         Ok((name, format!("{id}+{login}@users.noreply.github.com")))
     }
 
+    /// The repositories that the user of the token can reach (at most 2,000).
     pub async fn repos(&self) -> Res<Vec<Repo>> {
-        let v = self
-            .get("/user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member")
+        let list = self
+            .list("/user/repos?sort=pushed&affiliation=owner,collaborator,organization_member")
             .await?;
-        Ok(v.as_array()
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .map(|r| Repo {
-                full_name: r["full_name"].as_str().unwrap_or_default().into(),
-                default_branch: r["default_branch"].as_str().unwrap_or("main").into(),
-                private: r["private"].as_bool().unwrap_or(false),
-            })
-            .collect())
+        Ok(list.iter().map(repo_of).collect())
+    }
+
+    /// The token can see the repository. A host that hides a private one
+    /// answers 404 (or 403).
+    pub async fn sees(&self, repo: &str) -> Res<bool> {
+        match self.get(&format!("/repos/{repo}")).await {
+            Ok(_) => Ok(true),
+            Err(GhError(e))
+                if e.starts_with("404")
+                    || e.starts_with("403") && !e.to_lowercase().contains("rate limit") =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     pub async fn default_branch(&self, repo: &str) -> Res<String> {
@@ -464,15 +493,22 @@ impl Github {
             .ok_or_else(|| GhError("no installation ID in the answer".into()))
     }
 
-    /// With the app JWT: the IDs of the app's installations.
-    pub async fn app_installations(&self) -> Res<Vec<u64>> {
-        let v = self.get("/app/installations?per_page=100").await?;
-        Ok(v.as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
+    /// With the app JWT: the owners that have the app, each with its
+    /// installation. A suspended installation gives no token: it is not here.
+    pub async fn app_installations(&self) -> Res<Vec<GitOwner>> {
+        Ok(self
+            .list("/app/installations")
+            .await?
             .iter()
-            .filter_map(|i| i["id"].as_u64())
+            .filter(|i| i["suspended_at"].is_null())
+            .filter_map(installed)
             .collect())
+    }
+
+    /// With the app JWT: the owner of an installation.
+    pub async fn installation(&self, id: u64) -> Res<GitOwner> {
+        installed(&self.get(&format!("/app/installations/{id}")).await?)
+            .ok_or_else(|| GhError("no account in the answer".into()))
     }
 
     /// With the app JWT: a new installation access token and its expiry
@@ -508,20 +544,13 @@ impl Github {
         ))
     }
 
-    /// With an installation token: the repositories of the installation.
+    /// With an installation token: the repositories of the installation (at
+    /// most 2,000).
     pub async fn installation_repos(&self) -> Res<Vec<Repo>> {
-        let v = self.get("/installation/repositories?per_page=100").await?;
-        Ok(v["repositories"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-            .iter()
-            .map(|r| Repo {
-                full_name: r["full_name"].as_str().unwrap_or_default().into(),
-                default_branch: r["default_branch"].as_str().unwrap_or("main").into(),
-                private: r["private"].as_bool().unwrap_or(false),
-            })
-            .collect())
+        let list = self
+            .list_in("/installation/repositories", Some("repositories"))
+            .await?;
+        Ok(list.iter().map(repo_of).collect())
     }
 
     /// The HTTPS clone URL and the extra header that carries the token, so

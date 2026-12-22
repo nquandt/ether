@@ -173,7 +173,8 @@ pub fn hosts(allowed: &[AdoFeed]) -> Vec<String> {
 /// view (`feed@Release` is `feed`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FeedPath {
-    org: String,
+    /// The organization, in lower case.
+    pub(crate) org: String,
     project: Option<String>,
     feed: String,
 }

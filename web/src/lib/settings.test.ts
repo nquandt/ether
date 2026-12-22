@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { backendRow, defaultGitAuth, entraActsAs, gitAuthLabel, gitAuthOptions, joined, looksLikeCode, microsoftLine, names, normalizeCode, removeModelEffect, spaceNodeRows } from './settings';
+import { backendRow, defaultGitAuth, entraActsAs, gitAuthLabel, gitAuthOptions, joined, looksLikeCode, microsoftLine, names, normalizeCode, ownersText, removeModelEffect, spaceNodeRows } from './settings';
 
 const base = { base_url: null, provider: null, account: null, person: null };
 
@@ -109,6 +109,16 @@ describe('gitAuthOptions', () => {
   });
   it('says who acts on Microsoft Entra: the Agent ID for projects, your account for yours', () => {
     expect(entraActsAs()).toBe('Projects: Agent ID · Personal: your Microsoft account');
+  });
+});
+
+describe('ownersText', () => {
+  const of = (...names: string[]) => ({ owners: names.map((name) => ({ name })) });
+  it('names what a connection covers, and says nothing when it is not known', () => {
+    expect(ownersText(of('acme', 'globex'))).toBe('Covers acme, globex');
+    expect(ownersText(of('a', 'b', 'c', 'd', 'e', 'f'))).toBe('Covers a, b, c, d and 2 more');
+    expect(ownersText(of())).toBe('Covers no organization yet');
+    expect(ownersText({ owners: null })).toBe('');
   });
 });
 

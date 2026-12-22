@@ -207,9 +207,11 @@ Agents push and open PRs as the deployment's GitHub App. Make the app by hand on
 2. Repository permissions: Contents read and write, Pull requests read and write, Checks read, Issues read, Metadata read.
 3. Create it, note its App ID, and generate a private key (a `.pem` file).
 4. Install the app on the account or organization, on the repositories that agents may use.
-5. In Ether: Settings, Git for this Ether, Connect, GitHub, GitHub App. Enter the App ID, paste the key, and give either the installation ID (the number at the end of the installation's settings URL) or one repository where the app is installed.
+5. In Ether: Settings, Git for this Ether, Connect, GitHub, GitHub App. Enter the App ID and paste the key. Leave the other two fields empty to use every installation of the app. To use only one, give the installation ID (the number at the end of the installation's settings URL) or one repository where the app is installed.
 
-Ether checks the key and gets one installation token before it saves the connection. The key is a secret of the deployment; tokens never go into a sandbox.
+For a second organization, install the same app there (GitHub lets you do this only if the app is public: "Any account"), then select **Refresh** on the connection. Refresh takes every installation of the app. Anybody can install a public app, so look at the organizations that the connection shows after a Refresh, and remove an installation that you do not know in the settings of the app. Or make a second app and connect it too. Settings, Git shows which organizations each connection covers. Ether chooses the connection by the owner of the repository.
+
+Ether checks the key and gets an installation token before it saves the connection. The key is a secret of the deployment; tokens never go into a sandbox.
 
 Azure DevOps build validation policies count as checks of a PR next to the statuses: Ether reads the PR's policy evaluations, so the token needs Code (read) for them.
 

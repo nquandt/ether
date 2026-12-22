@@ -256,7 +256,7 @@ impl<'a> Check<'a> {
         let Host::Ado(a) = self.host else { return None };
         // The account is part of the answer (`me`), so the connection's own
         // account must not get the answer of another one.
-        let project = self.repo.split('/').next().unwrap_or_default();
+        let (project, _) = crate::ado::split(self.repo);
         let key = format!("{}|{project}|{}", a.org_url(), a.who()).to_lowercase();
         let now = self.app.now();
         if let Some(Kept::Teams(t)) = self.app.authors.get(&key, now) {

@@ -19,6 +19,7 @@ mod api;
 mod checkpoint_key;
 mod cli;
 mod cluster;
+mod connections;
 mod copilot;
 mod egress;
 mod entra;

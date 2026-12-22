@@ -558,6 +558,8 @@ There is no fallback: a team agent with no Agent ID stops its run with "set up t
 
 On the Git route an Azure DevOps repository is `dev.azure.com/<org>/<project>/<repo>` (the organization URL without the scheme, then the project and the repository, percent-encoded as in the URL). The push policy is the same as on GitHub: only the run branch; never the default branch or a branch with an enabled, blocking branch policy (a prefix policy covers each branch under it); the size caps. A PAT connection works the same way on any install, as the token's owner.
 
+**Several organizations.** Connect each one in Settings, Git. Ether chooses the connection by the organization of the repository. With more than one, a repository name has the organization first: `organization/project/repo`. The names from before stay in the first organization. An organization of another Entra tenant needs a PAT: Microsoft Entra and Agent ID work only in the tenant of the deployment ([limits](design/several-repositories.md#several-connections)).
+
 ## Restore deleted data
 
 The template turns on **soft delete** for blobs and for containers. `blobRetentionDays` sets the time for both: 7 days by default, from 1 to 365. In that time you can bring back:

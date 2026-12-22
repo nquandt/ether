@@ -4,6 +4,8 @@
 //! Secrets are never in these objects: they are objects of kind `secret`,
 //! which the API never returns.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
@@ -274,6 +276,11 @@ pub struct Deployment {
     /// is in that agent's `projects` list. New deployments start with it.
     #[serde(default)]
     pub agents_assigned: bool,
+    /// The Azure DevOps organization of a repository name with no
+    /// organization (`project/repo`), kept from the time when a second one
+    /// came: by person ID, and "" for the shared connections.
+    #[serde(default)]
+    pub ado_short: BTreeMap<String, String>,
     /// Goes up by one with each save from an edit form. Send it back as
     /// `version` in the PATCH: if the object changed since, the answer is
     /// 409 `changed` with the current object.
@@ -379,6 +386,15 @@ pub enum GitAuth {
     Entra,
 }
 
+/// An owner of repositories on a Git host: an account or an organization.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct GitOwner {
+    pub name: String,
+    /// For a GitHub App connection: the app's installation on this owner.
+    #[serde(default)]
+    pub installation: Option<u64>,
+}
+
 /// A Git host connection. The token is a separate secret.
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct GitConn {
@@ -395,13 +411,20 @@ pub struct GitConn {
     /// key is the connection's secret.
     #[serde(default)]
     pub app_id: Option<String>,
-    /// For a GitHub App connection: the installation that runs use.
+    /// For a GitHub App connection: its first installation. The one of a
+    /// repository's owner is in `owners`.
     #[serde(default)]
     pub installation_id: Option<u64>,
     /// For an Azure DevOps token: the identity ID of its account. The login
     /// is only a display name, which proves nothing.
     #[serde(default)]
     pub account: Option<String>,
+    /// The accounts and organizations whose repositories the connection
+    /// reaches. None: Ether did not read them yet (a connection of an older
+    /// version); it reads them at the first use, or at
+    /// `POST /git/{id}/refresh`.
+    #[serde(default)]
+    pub owners: Option<Vec<GitOwner>>,
     pub created: u64,
 }
 obj!(GitConn, "gitconn", sort: created);
@@ -509,7 +532,8 @@ pub struct ProjectRepo {
     #[serde(default = "github")]
     #[schema(required = true)]
     pub host: GitHost,
-    /// `owner/name` on GitHub, `project/repo` on Azure DevOps.
+    /// `owner/name` on GitHub; `project/repo` or `organization/project/repo`
+    /// on Azure DevOps.
     pub name: String,
     pub default_branch: String,
 }
@@ -520,7 +544,8 @@ pub struct ThreadRepo {
     #[serde(default = "github")]
     #[schema(required = true)]
     pub host: GitHost,
-    /// `owner/name` on GitHub, `project/repo` on Azure DevOps.
+    /// `owner/name` on GitHub; `project/repo` or `organization/project/repo`
+    /// on Azure DevOps.
     pub name: String,
 }
 
@@ -541,7 +566,7 @@ pub fn check_repos<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<(), S
         let folder = folder_of(name);
         if name.split('/').any(|p| p.trim().is_empty()) || !name.contains('/') {
             return Err(format!(
-                "\"{name}\" is not a repository: give it as owner/name (project/repo on Azure DevOps)"
+                "\"{name}\" is not a repository: give it as owner/name (on Azure DevOps project/repo, or organization/project/repo)"
             ));
         }
         if folder.starts_with('.') || folder.contains('\\') {
@@ -1068,7 +1093,8 @@ pub struct RunRepo {
     #[serde(default = "github")]
     #[schema(required = true)]
     pub host: GitHost,
-    /// `owner/name` on GitHub, `project/repo` on Azure DevOps.
+    /// `owner/name` on GitHub; `project/repo` or `organization/project/repo`
+    /// on Azure DevOps.
     pub name: String,
     /// Its folder in the workspace.
     pub folder: String,
