@@ -196,6 +196,39 @@ test("a dial that gets no answer is cut, and the runner dials again", async () =
   }
 });
 
+test("the hello says how many dials got no answer and how many failed", async () => {
+  const g = new Gateway();
+  await g.listen();
+  const { conn } = setup(g, { dialMs: 50 });
+  // The first hello of any connection: a dial can be cut just as it opens.
+  const hellos = new Queue<Hello>();
+  void (async () => {
+    for (;;) {
+      const p = await g.peers.next();
+      void p.frames.next().then((f) => hellos.push(f as Hello));
+    }
+  })();
+  try {
+    g.silent = true;
+    conn.start();
+    await g.held.next();
+    await g.held.next();
+    g.silent = false;
+    g.down = true;
+    const before = g.dials;
+    while (g.dials < before + 3) await new Promise((r) => setImmediate(r));
+    g.down = false;
+    const d = (await hellos.next()).dials;
+    assert.ok(d);
+    assert.ok(d.unanswered >= 1, `${d.unanswered} with no answer`);
+    assert.ok(d.failed >= 2, `${d.failed} failed`);
+    assert.equal(d.count, d.unanswered + d.failed + 1);
+  } finally {
+    conn.close();
+    g.close();
+  }
+});
+
 test("a connection with no welcome is cut, and the runner dials again", async () => {
   const g = new Gateway();
   await g.listen();

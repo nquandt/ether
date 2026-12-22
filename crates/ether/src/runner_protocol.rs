@@ -201,6 +201,33 @@ pub struct Hello {
     pub ack: u64,
     pub ops: Vec<String>,
     pub state: RunnerState,
+    /// The dials since the start, or since the connection broke. None from a
+    /// runner before 0.1.10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dials: Option<Dials>,
+}
+
+/// How the runner's dials went until the one of this hello opened. Numbers
+/// only: the node logs them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dials {
+    pub count: u64,
+    /// No answer, or no `welcome`, in their time.
+    pub unanswered: u64,
+    /// Failed or closed.
+    pub failed: u64,
+    /// From the first dial to the hello.
+    pub ms: u64,
+}
+
+impl std::fmt::Display for Dials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} dials in {} ms: {} with no answer, {} failed",
+            self.count, self.ms, self.unanswered, self.failed
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -678,6 +705,12 @@ mod tests {
                 ack: 0,
                 ops: UP_TYPES.iter().map(|s| s.to_string()).collect(),
                 state: RunnerState::default(),
+                dials: Some(Dials {
+                    count: 3,
+                    unanswered: 1,
+                    failed: 1,
+                    ms: 6000,
+                }),
             }),
             Up::Text {
                 seq: 1,

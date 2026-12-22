@@ -1258,6 +1258,7 @@ mod tests {
             ack: 0,
             ops: vec![],
             state: Default::default(),
+            dials: None,
         }
     }
 
