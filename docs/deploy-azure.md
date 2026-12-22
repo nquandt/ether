@@ -225,7 +225,7 @@ For an enterprise deployment (owner decision 2026-12-21, [decisions.md](decision
 - A member of the **users group** is a member. The person is made at their first sign-in, with the name and email from the token; nobody invites them.
 - Anyone else is refused: "your Microsoft Entra account is in neither of this Ether's groups".
 - The groups are read again at **each sign-in** and at each **session renewal** (once a day of use). Leaving the admin group makes an owner a member; leaving both groups ends the session. So a removal takes effect at the latest a day after it, sooner if the person signs in again.
-- Claim codes and invites are off: there is no claim link at start, `ether node claim` and `POST /api/v1/claim` refuse with the reason, and `GET /api/v1/setup` says the deployment is claimed (`claimed: true`, `entra: true`). Settings, How people sign in shows the provider read-only. Signing in on a new device by approval still works.
+- Claim codes and invites are off: there is no claim link at start, `ether node claim` and `POST /api/v1/claim` refuse with the reason, and `GET /api/v1/setup` says the deployment is claimed (`claimed: true`, `entra: true`). Settings, How people sign in shows the provider read-only. A signed-in device cannot approve a new one, because the tenant's rules (more factors, a managed device) hold for each device only at Microsoft: open the app there and sign in. So `ether login` of the CLI is off too.
 
 **What the template needs.** The template makes no Entra objects. [entra-setup.sh](../deploy/azure/entra-setup.sh) makes them with the Azure CLI, names from its arguments, and prints the IDs:
 
@@ -237,6 +237,8 @@ For an enterprise deployment (owner decision 2026-12-21, [decisions.md](decision
      --admin-group <owners group name> --users-group <members group name> \
      --identity-principal-id <nodeIdentityPrincipalId> [--groups-claim SecurityGroup] [--grant-graph]
    ```
+
+   The script stops at a group or an app registration that already has the name, and shows its owners. In many tenants anyone can make a group, and the people who control the admin group are the owners of this Ether. If the object is yours, run the script again with `--use-existing`. Use that option also for each later run.
 
    It makes (or finds) the two security groups, the app registration (single tenant, a Web redirect URI, the groups claim `SecurityGroup` or `ApplicationGroup` in the ID token, the optional `email` claim), its service principal, and a **federated credential** on the app registration that trusts the deployment's identity (the managed identity every node has): issuer `https://login.microsoftonline.com/<tenant>/v2.0`, subject the identity's principal ID, audience `api://AzureADTokenExchange`. With `ApplicationGroup` it assigns both groups to the app (then the token lists only those two).
 3. Set the parameters it prints and deploy again:

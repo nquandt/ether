@@ -42,9 +42,13 @@
 #     [--secret-vault <Key Vault name> [--secret-name <name>]] \
 #     [--grant-graph] \
 #     [--grant-ado [--ado-admin-consent]] \
-#     [--token-key-vault <Key Vault name> [--token-key-name <name>]]
+#     [--token-key-vault <Key Vault name> [--token-key-name <name>]] \
+#     [--use-existing]
 #
-# It can run again: it finds what exists and adds what is missing.
+# It can run again with --use-existing: it then finds what exists and adds what
+# is missing. Without it the script stops at a group or an app registration
+# that already has the name, and shows who owns it. In many tenants anyone can
+# make a group, and the owners of the admin group decide who owns this Ether.
 
 set -euo pipefail
 
@@ -59,6 +63,7 @@ secret_name="ether-entra-client-secret"
 grant_graph=0
 grant_ado=0
 ado_consent=0
+use_existing=0
 key_vault=""
 key_name="ether-entra-token-key"
 
@@ -80,6 +85,7 @@ while [ $# -gt 0 ]; do
     --grant-graph) grant_graph=1; shift ;;
     --grant-ado) grant_ado=1; shift ;;
     --ado-admin-consent) ado_consent=1; shift ;;
+    --use-existing) use_existing=1; shift ;;
     --token-key-vault) key_vault="$2"; shift 2 ;;
     --token-key-name) key_name="$2"; shift 2 ;;
     -h|--help) usage 0 ;;
@@ -115,6 +121,17 @@ say() { printf '%s\n' "$*" >&2; }
 tenant=$(az account show --query tenantId -o tsv)
 say "Tenant: $tenant"
 
+# Stops at an object that exists already, unless --use-existing is given.
+existing() {
+  local what="$1" name="$2" id="$3" owners="$4"
+  say "Found $what $name ($id). Its owners: ${owners:-none}"
+  if [ "$use_existing" = 0 ]; then
+    say "This script did not make it in this run. Check who made it and who is in it."
+    say "If it is yours, run the script again with --use-existing. If not, use another name."
+    return 1
+  fi
+}
+
 # A security group by its display name: found, or made.
 group_id() {
   local name="$1" id nick
@@ -125,7 +142,8 @@ group_id() {
     id=$(az ad group create --display-name "$name" --mail-nickname "$nick" --query id -o tsv)
     say "Made the group $name"
   else
-    say "Found the group $name"
+    existing "the group" "$name" "$id" \
+      "$(az ad group owner list --group "$id" --query "join(', ', [].displayName)" -o tsv)" || return 1
   fi
   printf '%s' "$id"
 }
@@ -142,7 +160,8 @@ if [ -z "$app_id" ]; then
     --web-redirect-uris "$redirect" --query appId -o tsv)
   say "Made the app registration $app_name"
 else
-  say "Found the app registration $app_name"
+  existing "the app registration" "$app_name" "$app_id" \
+    "$(az ad app owner list --id "$app_id" --query "join(', ', [].displayName)" -o tsv)"
   uris=$(az ad app show --id "$app_id" --query "web.redirectUris" -o tsv)
   if ! printf '%s\n' "$uris" | grep -qxF "$redirect"; then
     # shellcheck disable=SC2086

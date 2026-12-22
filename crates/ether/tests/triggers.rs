@@ -365,8 +365,22 @@ async fn schedules_and_triggers_follow_the_pause_rules() {
     assert_eq!(paused.len(), 1);
     assert_eq!(paused[0]["title"], "While Ether was paused");
 
-    // A removed schedule fires no more.
+    // A schedule is removed only through its own project.
     let sid = sched["id"].as_str().unwrap();
+    let p2 = c
+        .ok(
+            "POST",
+            "/projects",
+            Some(json!({"name": "Two", "host": "github", "repo": "acme/two"})),
+        )
+        .await;
+    let p2 = p2["id"].as_str().unwrap();
+    let (s, _) = c
+        .send("DELETE", &format!("/projects/{p2}/schedules/{sid}"), None)
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // A removed schedule fires no more.
     let (s, _) = c
         .send("DELETE", &format!("/projects/{pid}/schedules/{sid}"), None)
         .await;
@@ -566,5 +580,73 @@ async fn a_flood_of_strangers_keeps_the_newest_hundred() {
     assert_eq!(items[0]["number"], 131);
     assert_eq!(items[99]["number"], 32);
     assert_eq!(w.lines().await.len(), 1);
+    w.node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_reads_events_only_for_a_project_that_an_owner_gave_it() {
+    let mut w = world().await;
+    let be = w.c.ok("GET", "/backends", None).await[0]["id"].clone();
+    let agent =
+        w.c.ok(
+            "POST",
+            "/agents",
+            Some(json!({"name": "Rook", "backend": be, "projects": [], "budget_cents": 500})),
+        )
+        .await;
+    let agent_id = agent["id"].as_str().unwrap().to_string();
+    let p =
+        w.c.ok(
+            "POST",
+            "/projects",
+            Some(json!({"name": "Docs", "host": "github", "repo": "acme/app", "agent": agent_id})),
+        )
+        .await;
+    w.pid = p["id"].as_str().unwrap().to_string();
+    let first_project = w.c.ok("GET", "/projects", None).await;
+    assert_eq!(first_project.as_array().unwrap().len(), 2);
+    w.triage().await;
+    let trigger = json!({"name": "Again", "on": "issue", "task": "Triage"});
+    let agent_path = format!("/agents/{agent_id}");
+    let set = |projects: Value| Some(json!({ "projects": projects }));
+
+    // The owner takes the project away: no event is read, and a new trigger
+    // is refused.
+    w.c.ok("PATCH", &agent_path, set(json!([]))).await;
+    w.add(issue(1, T + 10_000));
+    let asked = w.fake.lock().unwrap().since.len();
+    assert!(w.tick(T + MIN).await.is_empty());
+    assert_eq!(w.fake.lock().unwrap().since.len(), asked);
+    let path = format!("/projects/{}/triggers", w.pid);
+    let (s, v) = w.c.send("POST", &path, Some(trigger)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v["message"].as_str().unwrap().contains("not assigned"),
+        "{v}"
+    );
+
+    // With the project back on the agent, the events are read again.
+    w.c.ok("PATCH", &agent_path, set(json!([w.pid]))).await;
+    assert_eq!(w.tick(T + 2 * MIN).await.len(), 1);
+    assert!(w.fake.lock().unwrap().since.len() > asked);
+
+    // A trigger is removed only through its own project.
+    let list = w.c.ok("GET", &path, None).await;
+    let tid = list[0]["id"].as_str().unwrap().to_string();
+    let other = first_project
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .find(|id| *id != w.pid)
+        .unwrap()
+        .to_string();
+    let (s, _) =
+        w.c.send("DELETE", &format!("/projects/{other}/triggers/{tid}"), None)
+            .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = w.c.send("DELETE", &format!("{path}/{tid}"), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
     w.node.stop().await;
 }

@@ -5,6 +5,7 @@ import { api, call } from '../api/client';
 import { keys, useAct, useAgents, useBackends, useGit, usePiLogins, useRepos, useSetup } from '../api/hooks';
 import { addProject } from '../lib/project';
 import { text } from '../lib/changed';
+import { ownGit } from '../lib/picker';
 import { defaultGitAuth, gitAuthOptions, type GitAuth, type GitHostName } from '../lib/settings';
 import { useCtx } from '../shell/me';
 import { ErrorLine, Field, Seg } from './bits';
@@ -411,7 +412,7 @@ export function ProjectForm({ onDone }: { onDone?: (p: Project) => void }) {
   const team = me.deployment.mode === 'team';
   const git = useGit();
   const agents = useAgents();
-  const conns = git.data ?? [];
+  const conns = ownGit(git.data ?? [], me.person);
   const [conn, setConn] = useState('');
   const connId = conn || conns[0]?.id;
   const current: GitConn | undefined = conns.find((c) => c.id === connId);
@@ -440,7 +441,7 @@ export function ProjectForm({ onDone }: { onDone?: (p: Project) => void }) {
     );
   });
 
-  if (conns.length === 0) return <p className="muted">Connect a Git host first.</p>;
+  if (conns.length === 0) return <p className="muted">Connect your Git account first: Settings, Git.</p>;
   const list = (repos.data ?? []).filter((r) => r.full_name.toLowerCase().includes(filter.toLowerCase()));
 
   return (

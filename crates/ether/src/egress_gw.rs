@@ -813,7 +813,7 @@ impl NodeEgress {
         let (head, body) = req.into_parts();
         let mut out = http.request(head.method.clone(), url);
         for (k, v) in head.headers.iter() {
-            if !hop_by_hop(k) && k != axum::http::header::HOST {
+            if !hop_by_hop(k) && k != axum::http::header::HOST && !names_a_method(k) {
                 out = out.header(k, v);
             }
         }
@@ -851,6 +851,15 @@ fn under(url: &str, base: &str, only: &str) -> bool {
         (Some(u), Some(b)) => u.origin() == b.origin() && u.path().starts_with(b.path()),
         _ => false,
     }
+}
+
+/// Headers that ask a server to take the request as another method. The rules
+/// of the gateway are for the method that they see, so these do not go on.
+fn names_a_method(k: &axum::http::HeaderName) -> bool {
+    matches!(
+        k.as_str(),
+        "x-http-method-override" | "x-http-method" | "x-method-override"
+    )
 }
 
 pub(crate) fn hop_by_hop(k: &HeaderName) -> bool {

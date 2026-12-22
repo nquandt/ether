@@ -1172,6 +1172,9 @@ async fn pair_start(
     jar: CookieJar,
     headers: HeaderMap,
 ) -> Result<(CookieJar, Json<PairStart>), Fail> {
+    if app.entra.is_some() {
+        return Err(bad(crate::entra_sign_in::PAIR_OFF));
+    }
     if app.deployment().await?.is_none() {
         return Err(bad(
             "nobody has claimed this Ether yet: run `ether setup` on the node",
@@ -1418,6 +1421,9 @@ async fn answer_pairing(
     Path(id): Path<String>,
     Json(b): Json<PairAnswer>,
 ) -> R<PairRequest> {
+    if app.entra.is_some() {
+        return Err(bad(crate::entra_sign_in::PAIR_OFF));
+    }
     let x = app
         .spaces
         .write(
@@ -2697,7 +2703,13 @@ async fn git_repos(State(app): S, Me(me): Me, Path(id): Path<String>) -> R<Vec<R
         .spaces
         .get::<GitConn>(DEPLOYMENT, &id)
         .await?
+        .filter(|c| visible_to(c.person.as_deref(), false, &me))
         .ok_or_else(|| not_found("connection"))?;
+    if conn.person.is_none() && conn.auth != GitAuth::Entra && !me.owner {
+        return Err(forbidden(
+            "only an owner lists the repositories of a shared connection",
+        ));
+    }
     // A Microsoft Entra connection lists what the signed-in person can see.
     let acts_as = ActsAs::Owner {
         person: me.id.clone(),
@@ -3398,6 +3410,11 @@ async fn delete_schedule(
 ) -> Result<StatusCode, Fail> {
     let (t, _) = member_project(&app, &p, &id).await?;
     app.spaces
+        .get::<Schedule>(&t, &sid)
+        .await?
+        .filter(|s| s.project == id)
+        .ok_or_else(|| not_found("schedule"))?;
+    app.spaces
         .write(
             &t,
             crate::model::Cmd::Delete {
@@ -3439,6 +3456,13 @@ async fn add_trigger(
     if b.task.trim().is_empty() || b.name.trim().is_empty() {
         return Err(bad("give the trigger a name and a task"));
     }
+    let agents = app.spaces.list::<Agent>(&t, None).await?;
+    if !crate::triggers::assigned(&pr, &agents) {
+        return Err(bad(format!(
+            "the agent is not assigned to project {}: an owner adds the project on the agent's page",
+            pr.name
+        )));
+    }
     let tr = Trigger {
         id: new_id("trg"),
         space: t.clone(),
@@ -3462,6 +3486,11 @@ async fn delete_trigger(
     Path((id, tid)): Path<(String, String)>,
 ) -> Result<StatusCode, Fail> {
     let (t, _) = member_project(&app, &p, &id).await?;
+    app.spaces
+        .get::<Trigger>(&t, &tid)
+        .await?
+        .filter(|x| x.project == id)
+        .ok_or_else(|| not_found("trigger"))?;
     app.spaces
         .write(
             &t,
@@ -3958,6 +3987,12 @@ async fn run_gateway(
     if !app.can_see(&p, &space, &t) {
         return Err(forbidden("this space is private"));
     }
+    let run = app
+        .spaces
+        .get::<Run>(&space, &id)
+        .await?
+        .ok_or_else(|| not_found("run"))?;
+    may_read(&app, &p, run.project.as_deref()).await?;
     let v = app
         .spaces
         .query(
