@@ -169,7 +169,7 @@ On GitHub, agents act as the GitHub App, and there is nothing more to do. On Azu
    deploy/azure/ado-grant.sh https://dev.azure.com/<org> "<project>" <agent user ID> <repository> [<repository> ...]
    ```
 
-   This uses one Basic seat. Run it again for each more project.
+   This uses one Basic seat. Run it again for each more project. The agent user can then **read every repository** of the Azure DevOps project, and push only to the repositories that you name. A run reaches only the repositories of its Ether project.
 3. In Ether: Settings, Git, Azure DevOps, **Microsoft Entra**.
 4. In Ether: Agents, the agent, **Agent ID**: enter the two printed values, and choose **Check**.
 
