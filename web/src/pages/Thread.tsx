@@ -16,6 +16,7 @@ import { Markdown } from '../ui/Markdown';
 import { answeredQuestions } from '../lib/answers';
 import { readableError, safeLine } from '../lib/failure';
 import { hostName } from '../lib/host';
+import { allRepos, parseDiff, prsText, runBranch, runChanges, runPrs } from '../lib/repos';
 import { ArrowUp, Back, Close, DetailsIc, External, FileIc, Retry, StopIc } from '../ui/icons';
 
 type Pane = 'diff' | 'details' | null;
@@ -51,7 +52,7 @@ export function ThreadPage() {
   }
   const v = q.data;
   const run = v.run ?? undefined;
-  const files = run?.changes?.files.length ?? 0;
+  const files = runChanges(run).files.length;
 
   const toggle = (p: Pane) => setPane(pane === p ? null : p);
 
@@ -174,7 +175,7 @@ function stateText(v: ThreadView): string {
     case 'stopped':
       return 'Stopped';
     case 'done':
-      return r.pr ? `PR #${r.pr.number} open` : 'Done';
+      return runPrs(r).length > 0 ? `${prsText(runPrs(r))} open` : 'Done';
   }
 }
 
@@ -219,6 +220,8 @@ function Conversation({
 }) {
   const { me } = useCtx();
   const run = v.run ?? undefined;
+  const prs = runPrs(run);
+  const changes = runChanges(run);
   const setup = v.steps.filter((s) => s.kind === 'setup');
   // A company's servers are no news to the people who work in it.
   const company = useCompany();
@@ -251,12 +254,12 @@ function Conversation({
             <StepList steps={v.steps} />
           )}
           {run.plan.length > 0 && <PlanList plan={run.plan} runState={run.state} />}
-          {run.changes && run.changes.files.length > 0 && (
+          {changes.files.length > 0 && (
             <button className="f-fold" style={{ background: 'none', cursor: 'pointer' }} onClick={openDiff}>
               <FileIc />
-              {plural(run.changes.files.length, 'file')} changed
-              <span style={{ color: 'var(--ok)' }}>+{run.changes.additions}</span>
-              <span style={{ color: 'var(--danger)' }}>−{run.changes.deletions}</span>
+              {plural(changes.files.length, 'file')} changed
+              <span style={{ color: 'var(--ok)' }}>+{changes.additions}</span>
+              <span style={{ color: 'var(--danger)' }}>−{changes.deletions}</span>
             </button>
           )}
           {after.map((m) =>
@@ -269,7 +272,9 @@ function Conversation({
               <MessageView key={m.id} m={m} mine={m.author_id === me.person.id} />
             ),
           )}
-          {run.pr && <PrCard v={v} pr={run.pr} run={run} />}
+          {prs.map((pr) => (
+            <PrCard key={pr.url} v={v} pr={pr} run={run} inRepo={(run.repos ?? []).length > 1} />
+          ))}
           <KeptBox v={v} run={run} openDiff={openDiff} />
           {run.state === 'needs_input' && run.question && <QuestionBox v={v} run={run} />}
           {run.state === 'failed' && <FailedBox v={v} run={run} showDetails={() => setDetail('detailed')} />}
@@ -400,12 +405,13 @@ function KeptBox({ v, run, openDiff }: { v: ThreadView; run: Run; openDiff: () =
 /** The fix runs Ether starts by itself on one PR (MAX_FIX_RUNS in runner.rs). */
 const MAX_FIX_RUNS = 3;
 
-function PrCard({ v, pr, run }: { v: ThreadView; pr: PrRef; run: Run }) {
+/** `inRepo`: the run has several repositories, so the card says which one. */
+function PrCard({ v, pr, run, inRepo }: { v: ThreadView; pr: PrRef; run: Run; inRepo: boolean }) {
   const fix = useAct((on: boolean) =>
     call(
       api.POST('/s/{space}/runs/{id}/auto-fix', {
         params: { path: { space: v.thread.space, id: run.id } },
-        body: { auto_fix: on },
+        body: { auto_fix: on, repo: pr.repo },
       }),
     ),
   );
@@ -415,7 +421,14 @@ function PrCard({ v, pr, run }: { v: ThreadView; pr: PrRef; run: Run }) {
     <div className="box">
       <div className="bt">
         <span className="grow">
-          PR #{pr.number} · {pr.title}
+          PR #{pr.number}
+          {inRepo && (
+            <>
+              {' '}
+              in <span className="mono">{pr.repo}</span>
+            </>
+          )}{' '}
+          · {pr.title}
         </span>
         <a className="f-btn" href={pr.url} target="_blank" rel="noreferrer">
           Open on {hostName(pr.url)}
@@ -602,7 +615,7 @@ function FailedBox({ v, run, showDetails }: { v: ThreadView; run: Run; showDetai
         {readableError(run.error || 'The run failed.')}
         {(run.retries ?? 0) > 0 ? ' Ether tried once more, and it failed in the same way.' : ''}
       </div>
-      <span className="bs">{safeLine(step, run.branch, run.pr?.number)}</span>
+      <span className="bs">{safeLine(step, runBranch(run), prsText(runPrs(run)))}</span>
       <div className="acts">
         <button className="f-btn pri" disabled={retry.blocked} onClick={() => retry.mutate(undefined)}>
           <Retry />
@@ -632,7 +645,7 @@ function ThreadComposer({ v }: { v: ThreadView }) {
         ? `Steer ${run.worker}`
         : run?.state === 'failed'
           ? `Tell ${run.worker} what to change, then it retries`
-        : run?.pr
+        : run && runPrs(run).length > 0
           ? `Tell ${run.worker} what to change`
           : 'Write a message';
   // Every message goes through the outbox: it sends at once when a node
@@ -672,39 +685,21 @@ function ThreadComposer({ v }: { v: ThreadView }) {
   );
 }
 
-type FileDiff = { path: string; lines: string[] };
-
-/** Splits a unified diff into its files. */
-function parseDiff(text: string): FileDiff[] {
-  const out: FileDiff[] = [];
-  let cur: FileDiff | null = null;
-  for (const line of text.split('\n')) {
-    const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
-    if (m) {
-      cur = { path: m[2] ?? m[1] ?? '', lines: [] };
-      out.push(cur);
-      continue;
-    }
-    if (!cur) continue;
-    if (/^(index |--- |\+\+\+ |new file mode|deleted file mode|similarity |rename )/.test(line)) continue;
-    cur.lines.push(line);
-  }
-  return out;
-}
-
 function DiffPane({ space, run, close }: { space: string; run: Run; close: () => void }) {
   const diff = useDiff(space, run.id, true);
-  const parsed = useMemo(() => parseDiff(diff.data?.text ?? ''), [diff.data]);
-  const files = run.changes?.files ?? [];
-  const [sel, setSel] = useState(files[0]?.path ?? '');
-  const shown = parsed.find((f) => f.path === sel) ?? parsed[0];
+  const parsed = useMemo(() => (diff.data?.repos ?? []).flatMap((r) => parseDiff(r.folder, r.text)), [diff.data]);
+  const files = runChanges(run).files;
+  const [sel, setSel] = useState(files[0]?.key ?? '');
+  const shown = parsed.find((f) => f.key === sel) ?? parsed[0];
+  const branch = runBranch(run) ?? undefined;
+  const several = (run.repos ?? []).length > 1;
 
   return (
     <div className="side-pane">
       <div className="pane-head">
         <b style={{ fontSize: 14, flex: 1 }}>Changes</b>
-        <span className="faint" style={{ fontSize: 13 }} title={run.branch ?? undefined}>
-          {run.branch}
+        <span className="faint" style={{ fontSize: 13 }} title={branch}>
+          {branch}
         </span>
         <button className="f-ib" onClick={close} aria-label="Close">
           <Close />
@@ -712,8 +707,9 @@ function DiffPane({ space, run, close }: { space: string; run: Run; close: () =>
       </div>
       <div style={{ padding: 8, borderBottom: '1px solid var(--border)', maxHeight: 200, overflowY: 'auto', flex: 'none' }}>
         {files.map((f) => (
-          <button key={f.path} className={'file-row' + (shown?.path === f.path ? ' on' : '')} onClick={() => setSel(f.path)}>
+          <button key={f.key} className={'file-row' + (shown?.key === f.key ? ' on' : '')} onClick={() => setSel(f.key)}>
             <span className="mono grow" style={{ fontSize: 12, color: 'var(--foreground)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {several && <span className="faint">{f.folder}/</span>}
               {f.path}
             </span>
             <span style={{ color: 'var(--ok)', fontSize: 12 }}>+{f.additions}</span>
@@ -767,15 +763,18 @@ function DiffLines({ lines }: { lines: string[] }) {
 function DetailsPane({ v, close, phone }: { v: ThreadView; close: () => void; phone: boolean }) {
   const { me } = useCtx();
   const run = v.run;
+  const changes = runChanges(run);
   const company = useCompany();
   const rows: [string, string][] = [];
   rows.push(['Where', v.project?.name ?? spaceName(me.person.name)]);
-  if (v.thread.repo) rows.push(['Repo', v.thread.repo]);
+  const repos = run?.repos ?? v.thread.repos ?? [];
+  if (repos.length > 0) rows.push([repos.length > 1 ? 'Repos' : 'Repo', allRepos(repos)]);
   if (run) {
     rows.push(['Worker', run.worker]);
     rows.push(['Model', run.model]);
     if (run.holder_name && !company) rows.push(['Node', run.holder_name]);
-    if (run.branch) rows.push(['Branch', run.branch]);
+    const branch = runBranch(run);
+    if (branch) rows.push(['Branch', branch]);
     rows.push(['Spent', money(run.spent_cents)]);
     rows.push(['Tokens', run.tokens.toLocaleString()]);
     rows.push(['Step', String(run.step)]);
@@ -796,9 +795,9 @@ function DetailsPane({ v, close, phone }: { v: ThreadView; close: () => void; ph
           <b style={{ fontSize: 17 }}>Details</b>
           {kv}
           {run && isLive(run) && <StopButton v={v} />}
-          {run?.changes && run.changes.files.length > 0 && (
+          {changes.files.length > 0 && (
             <p className="muted" style={{ fontSize: 14 }}>
-              {plural(run.changes.files.length, 'file')} changed · +{run.changes.additions} −{run.changes.deletions}
+              {plural(changes.files.length, 'file')} changed · +{changes.additions} −{changes.deletions}
             </p>
           )}
         </div>

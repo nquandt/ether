@@ -56,7 +56,7 @@ export interface Clone {
 
 export interface Manifest {
   v: 1;
-  /** One entry for each repository; today at most one. */
+  /** One entry for each repository, also for one that this sandbox does not have. */
   repos: Repo[];
   /** The files outside of every repository of the list, and the keep folder. */
   files: Entry[];
@@ -98,6 +98,11 @@ export function repoName(remote: string): { host: string; name: string } {
   return { host, name: name.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "") };
 }
 
+/** The short name of a repository for people, `team/app`. */
+export function shortName(remote: string): string {
+  return repoName(remote).name.replace("/_git/", "/");
+}
+
 /** A URL that people and the store may see: no user name, password, query or fragment. */
 export function plainUrl(url: string): string {
   try {
@@ -116,9 +121,16 @@ function some(l: string[], max: number, more = 0): string {
   return l.slice(0, max).join("\n") + (rest > 0 ? `\n- and ${rest} more` : "");
 }
 
-/** What the agent must know after a restore; "" when everything is back. */
-export function note(m: Manifest, lost: string[]): string {
+/**
+ * What the agent must know after a restore; "" when everything is back.
+ * `moved`: the repositories whose folder is not the one of before.
+ */
+export function note(m: Manifest, lost: string[], moved: string[] = []): string {
   const out: string[] = [];
+  if (moved.length) {
+    const l = moved.map((s) => `- ${s}`);
+    out.push(`Each repository now has its own folder. Paths of earlier messages began in the repository; put the folder before them:\n${some(l, 20)}`);
+  }
   if (m.skipped.length) {
     const l = m.skipped.map((s) => `- ${s.path} (${s.size ? `${mb(s.size)}, ` : ""}${WHY[s.why] ?? s.why})`);
     out.push(`These files were in the work folder and were not saved. They are gone:\n${some(l, 30, m.more)}`);

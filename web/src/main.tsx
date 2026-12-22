@@ -107,7 +107,7 @@ createRoot(document.getElementById('root')!).render(
       persistOptions={{
         persister,
         maxAge: WEEK,
-        buster: 'v1',
+        buster: 'v2',
         dehydrateOptions: {
           shouldDehydrateQuery: (q) =>
             q.state.status === 'success' &&

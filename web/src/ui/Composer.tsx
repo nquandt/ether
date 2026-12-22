@@ -4,6 +4,7 @@ import { api, call } from '../api/client';
 import { useAct, useBackends, useGit, useProjects, useRepos } from '../api/hooks';
 import { letter } from '../lib/format';
 import { modelOptions, ownGit, ownModels } from '../lib/picker';
+import { allRepos, listProblem, reposText } from '../lib/repos';
 import { useReach } from '../lib/reach';
 import { spaceName, useCtx } from '../shell/me';
 import { ErrorLine } from './bits';
@@ -90,7 +91,7 @@ export function StartComposer({
   const git = useGit();
   const [text, setText] = useState('');
   const [scope, setScope] = useState(fixed ?? PERSONAL);
-  const [repo, setRepo] = useState('');
+  const [picked, setPicked] = useState<string[]>([]);
   const [backend, setBackend] = useState('');
   const [model, setModel] = useState('');
   const conns = ownGit(git.data ?? [], me.person);
@@ -101,13 +102,15 @@ export function StartComposer({
   const noModel = scope === PERSONAL && !!backends.data && mine.length === 0;
   const be = mine.find((b) => b.id === backend) ?? mine[0];
 
+  const problem = scope === PERSONAL ? listProblem(picked.map((name) => ({ name }))) : null;
+
   const start = useAct(() =>
     call(
       api.POST('/threads', {
         body: {
           text: text.trim(),
           project: scope || null,
-          repo: scope === PERSONAL ? repo || null : null,
+          repos: scope === PERSONAL && conn ? picked.map((name) => ({ host: conn.host, name })) : [],
           backend: scope === PERSONAL && be ? be.id : null,
           model: scope === PERSONAL && be ? model || be.default_model : null,
         },
@@ -135,21 +138,33 @@ export function StartComposer({
           onChange={setScope}
           options={[
             { value: PERSONAL, label: spaceName(me.person.name) },
-            ...(projects.data ?? []).filter((p) => p.archived == null).map((p) => ({ value: p.id, label: p.name, group: 'Projects', hint: p.repo })),
+            ...(projects.data ?? []).filter((p) => p.archived == null).map((p) => ({ value: p.id, label: p.name, group: 'Projects', hint: reposText(p.repos) })),
           ]}
         />
       )}
+      {scope === PERSONAL &&
+        picked.map((name) => (
+          <span key={name} className="f-pill soft">
+            <BranchIc size={14} />
+            <span className="mono" style={{ fontSize: 12 }}>
+              {name}
+            </span>
+            <button type="button" aria-label={`Remove ${name}`} style={{ cursor: 'pointer' }} onClick={() => setPicked(picked.filter((x) => x !== name))}>
+              <Close size={12} />
+            </button>
+          </span>
+        ))}
       {scope === PERSONAL && conn && (
         <Picker
           variant="pill"
-          label="Repository"
+          label={picked.length === 0 ? 'Repository' : 'Add a repository'}
           icon={<BranchIc size={14} />}
           mono
-          value={repo}
-          onChange={setRepo}
+          value=""
+          onChange={(name) => name && setPicked([...picked, name])}
           options={[
-            { value: '', label: 'No repo' },
-            ...(repos.data ?? []).map((r) => ({
+            { value: '', label: picked.length === 0 ? 'No repo' : 'Add a repo' },
+            ...(repos.data ?? []).filter((r) => !picked.includes(r.full_name)).map((r) => ({
               value: r.full_name,
               label: r.full_name,
               group: r.full_name.split('/')[0],
@@ -159,10 +174,10 @@ export function StartComposer({
         />
       )}
       {project && (
-        <span className="f-pill soft">
+        <span className="f-pill soft" title={allRepos(project.repos)}>
           <BranchIc size={14} />
           <span className="mono" style={{ fontSize: 12 }}>
-            {project.repo}
+            {reposText(project.repos)}
           </span>
         </span>
       )}
@@ -208,12 +223,12 @@ export function StartComposer({
             focusOn="ether:compose"
             placeholder={placeholder ?? 'Start a task or ask'}
           />
-          <button className="c-round send" disabled={!text.trim() || start.blocked || noModel} onClick={send} aria-label="Start">
+          <button className="c-round send" disabled={!text.trim() || start.blocked || noModel || problem != null} onClick={send} aria-label="Start">
             <ArrowUp />
           </button>
         </div>
         {noModel && <NoOwnModel />}
-        <ErrorLine error={start.error} />
+        <ErrorLine error={problem ?? start.error} />
       </div>
     );
   }
@@ -232,13 +247,13 @@ export function StartComposer({
         <div className="bar">
           {pills}
           <span className="grow" />
-          <button className="send" disabled={!text.trim() || start.blocked || noModel} onClick={send} aria-label="Start">
+          <button className="send" disabled={!text.trim() || start.blocked || noModel || problem != null} onClick={send} aria-label="Start">
             <ArrowUp />
           </button>
         </div>
       </div>
       {noModel && <NoOwnModel />}
-      <ErrorLine error={start.error} />
+      <ErrorLine error={problem ?? start.error} />
     </div>
   );
 }

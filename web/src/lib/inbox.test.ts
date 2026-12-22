@@ -63,7 +63,7 @@ describe('updates', () => {
     ];
     const threads = [
       thread('fin', { updated: NOW - 200 }),
-      thread('pr', { updated: NOW - 50, state: 'idle', pr: { number: 41 } }),
+      thread('pr', { updated: NOW - 50, state: 'idle', prs: [{ number: 41 }] }),
       thread('chat', { project: null, updated: NOW - 10 }),
       thread('run', { state: 'running', updated: NOW - 5 }),
       thread('idle', { state: 'idle', updated: NOW - 5 }),

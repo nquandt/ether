@@ -1186,6 +1186,7 @@ mod tests {
             start: None,
             diff_base: "d".into(),
             diff_start: String::new(),
+            repos: None,
             numstat: String::new(),
             sha_session: hex_sha(session.as_bytes()),
             sha_diff_base: hex_sha(b"d"),

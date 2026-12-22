@@ -49,6 +49,8 @@ pub enum Cmd {
         data: Value,
     },
     /// Merge fields into an object (a JSON merge patch on the top level).
+    /// `{"set": [..]}` for a list of repositories or PRs changes only the
+    /// named entries (see [`crate::types::merge_set`]).
     Patch {
         kind: String,
         id: String,
@@ -358,12 +360,28 @@ fn set_data(tx: &Connection, kind: &str, id: &str, data: &Value) -> Result<(), R
     Ok(())
 }
 
-fn merge(into: &mut Value, patch: &Value) {
+pub fn merge(into: &mut Value, patch: &Value) {
     if let (Some(o), Some(p)) = (into.as_object_mut(), patch.as_object()) {
         for (k, v) in p {
             o.insert(k.clone(), v.clone());
         }
     }
+}
+
+/// [`merge`], for an object of `kind`: a patch may name single entries of a
+/// list of repositories (`repos`) or PRs (`prs`).
+pub fn merge_obj(kind: &str, into: &mut Value, patch: &Value) {
+    let mut patch = patch.clone();
+    for (list, key) in [("repos", "name"), ("prs", "repo")] {
+        let Some(set) = patch[list]["set"].as_array().cloned() else {
+            continue;
+        };
+        crate::types::upgrade(kind, into);
+        let mut all = into[list].as_array().cloned().unwrap_or_default();
+        crate::types::merge_set(&mut all, key, &set);
+        patch[list] = Value::Array(all);
+    }
+    merge(into, &patch);
 }
 
 fn put(
@@ -425,7 +443,7 @@ fn apply(tx: &Transaction<'_>, cmd: &Cmd) -> Result<Out, Refuse> {
             let Some(mut data) = get_raw(tx, kind, id)? else {
                 return refuse(format!("no {kind} {id}"));
             };
-            merge(&mut data, patch);
+            merge_obj(kind, &mut data, patch);
             set_data(tx, kind, id, &data)?;
         }
         Cmd::Delete { kind, id } => {
@@ -489,7 +507,7 @@ fn apply(tx: &Transaction<'_>, cmd: &Cmd) -> Result<Out, Refuse> {
             if let Some(state) = state {
                 put(tx, "runstate", id, &None, 0, state, false)?;
             }
-            merge(&mut run, &patch);
+            merge_obj("run", &mut run, &patch);
             set_data(tx, "run", id, &run)?;
             for e in effects {
                 enqueue(tx, e)?;
@@ -536,7 +554,7 @@ fn apply(tx: &Transaction<'_>, cmd: &Cmd) -> Result<Out, Refuse> {
                     "{CHANGED}: {kind} {id} is at version {now}, not {v}"
                 ));
             }
-            merge(&mut data, patch);
+            merge_obj(kind, &mut data, patch);
             data["version"] = Value::from(now + 1);
             set_data(tx, kind, id, &data)?;
             return Ok(data);
@@ -549,7 +567,7 @@ fn apply(tx: &Transaction<'_>, cmd: &Cmd) -> Result<Out, Refuse> {
             add_step(tx, id, step, seq)?;
             let mut patch = patch.clone();
             patch["step"] = Value::from(seq);
-            merge(&mut run, &patch);
+            merge_obj("run", &mut run, &patch);
             set_data(tx, "run", id, &run)?;
             return Ok(Value::from(seq));
         }

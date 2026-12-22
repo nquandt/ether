@@ -176,12 +176,18 @@ impl GitState {
     /// The same run's reads of a public repository: its limits and its
     /// counts, and nothing else of its route.
     pub(crate) fn public_read(&self, name: &str, upstream: &str) -> GitState {
+        self.sibling(GitRoute {
+            epoch: self.route.epoch,
+            limits: self.route.limits,
+            ..GitRoute::public_read(name, upstream)
+        })
+    }
+
+    /// The route of another repository of the same run: the same counts and
+    /// the same audit.
+    pub(crate) fn sibling(&self, route: GitRoute) -> GitState {
         GitState {
-            route: GitRoute {
-                epoch: self.route.epoch,
-                limits: self.route.limits,
-                ..GitRoute::public_read(name, upstream)
-            },
+            route,
             open: self.open.clone(),
             seq: self.seq.clone(),
             guard: tokio::sync::OnceCell::new(),
@@ -221,7 +227,7 @@ impl Target {
 }
 
 /// Checks the raw path after the run token (as sent, not decoded), the
-/// method and the query against the run's repository `name`. Refused with
+/// method and the query against a repository `name` of the run. Refused with
 /// 404: an encoded or a dot path, another repository, any other path or
 /// query.
 pub fn check_path(
@@ -599,6 +605,22 @@ fn admit(st: &Arc<GitState>, target: Target) -> Result<Call, Response> {
     Ok(Call::new(st.clone(), Some(target), true))
 }
 
+/// The route of the repository that `rest` (the path after the run token)
+/// names, and whether one has that name; else the first one, whose rules
+/// refuse the path.
+fn pick(all: &[Arc<GitState>], rest: &str) -> (Arc<GitState>, bool) {
+    let name = rest.rsplit_once(".git/").map_or("", |(r, _)| r);
+    match all.iter().find(|s| s.route.name.eq_ignore_ascii_case(name)) {
+        Some(s) => (s.clone(), true),
+        None => (all[0].clone(), false),
+    }
+}
+
+/// The other repositories of a run, for a refusal that names the first one.
+fn also(rest: &[Arc<GitState>]) -> String {
+    rest.iter().map(|s| format!(", {}", s.route.name)).collect()
+}
+
 /// The handler of `/git/<run token>/...` on the gateway listener.
 pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let peer: Option<IpAddr> = req
@@ -617,13 +639,18 @@ pub(crate) async fn serve_as(app: &App, caller: crate::gateway::Caller, req: Req
     let Some((token, rest)) = raw.strip_prefix("/git/").and_then(|r| r.split_once('/')) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let st = match crate::gateway::git_state(token, caller) {
+    let all = match crate::gateway::git_states(token, caller) {
         Ok(s) => s,
         Err(r) => return r,
     };
+    let (st, named) = pick(&all, rest);
     let target = match check_path(&st.route.name, rest, req.method(), query.as_deref()) {
         Ok(t) => t,
         Err(e) => {
+            let e = match named || all.len() == 1 {
+                true => e,
+                false => format!("{e}{}", also(&all[1..])),
+            };
             let call = Call::new(st, None, false);
             call.status.store(404, Ordering::SeqCst);
             call.set_result(format!("refused: {e}"));

@@ -49,9 +49,15 @@ SELECT o.kind, o.id, 'title', 'thread', json_extract(o.data, '$.title'), o.id,
   FROM obj o WHERE o.kind = 'thread'
 UNION ALL
 SELECT o.kind, o.id, 'pr', 'pr',
-       'PR #' || json_extract(o.data, '$.pr.number') || ' ' || json_extract(o.data, '$.pr.title'),
+       (SELECT group_concat('PR #' || json_extract(p.value, '$.number') || ' '
+                 || json_extract(p.value, '$.title'), char(10))
+          FROM json_each(CASE WHEN json_type(o.data, '$.prs') IS NOT NULL
+                 THEN json_extract(o.data, '$.prs')
+                 ELSE json_array(json_extract(o.data, '$.pr')) END) p),
        o.id, json_extract(o.data, '$.project'), json_extract(o.data, '$.updated'), NULL
-  FROM obj o WHERE o.kind = 'thread' AND json_extract(o.data, '$.pr.title') IS NOT NULL
+  FROM obj o WHERE o.kind = 'thread'
+   AND COALESCE(json_extract(o.data, '$.prs[0].title'), json_extract(o.data, '$.pr.title'))
+       IS NOT NULL
 UNION ALL
 SELECT o.kind, o.id, 'plan', 'plan',
        (SELECT group_concat(json_extract(p.value, '$.text'), char(10))
@@ -612,8 +618,15 @@ pub async fn read_thread(
         ));
     }
     s.push('\n');
-    if let Some(pr) = &thread.pr {
-        s.push_str(&format!("PR #{} {} ({})\n", pr.number, pr.title, pr.state));
+    for pr in &thread.prs {
+        let of = match thread.prs.len() {
+            1 => String::new(),
+            _ => format!(" in {}", pr.repo),
+        };
+        s.push_str(&format!(
+            "PR #{}{of} {} ({})\n",
+            pr.number, pr.title, pr.state
+        ));
     }
     if let Some(r) = &thread.run
         && let Some(run) = app

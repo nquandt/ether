@@ -5,6 +5,8 @@
  * items).
  */
 
+import { prsText } from './repos';
+
 type Kind = 'question' | 'review' | 'failed' | 'budget' | 'paused' | 'certificate' | 'problem';
 
 export type Item = {
@@ -28,7 +30,7 @@ export type Th = {
   worker: string;
   project?: string | null;
   updated: number;
-  pr?: Pr | null;
+  prs?: Pr[];
 };
 
 /**
@@ -82,11 +84,12 @@ export function updates(
     }
   }
   for (const t of threads ?? []) {
-    if (!t.project && !t.pr) continue;
+    const prs = prsText(t.prs);
+    if (!t.project && !prs) continue;
     if (t.state !== 'done' && t.state !== 'idle') continue;
-    if (t.state === 'idle' && !t.pr) continue;
+    if (t.state === 'idle' && !prs) continue;
     const worker = t.worker || 'Assistant';
-    const title = t.pr ? `${worker} opened PR #${t.pr.number}` : `${worker} finished`;
+    const title = prs ? `${worker} opened ${prs}` : `${worker} finished`;
     out.push({
       key: `t-${t.id}`,
       at: t.updated,
