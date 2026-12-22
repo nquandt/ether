@@ -17,6 +17,7 @@ use ether::local::call;
 use ether::model::DEPLOYMENT;
 use ether::sandbox::SandboxKind;
 use ether::system::ServiceKind;
+use ether::types::{Backend, Run, RunState};
 use ether::update::NodeUpdate;
 use ether::{LocalRequest, LocalResponse, NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
@@ -194,6 +195,55 @@ async fn a_company_shows_its_owners_the_system_and_no_one_a_node() {
         "{problems:?}"
     );
     web.stop().await;
+}
+
+/// A company's servers run everyone's personal chats: nobody opts a node in
+/// there, and Ben has an empty list of nodes.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gateway_of_a_company_runs_the_personal_chat_of_a_member() {
+    let f = fake_entra::start().await;
+    let w = World::new();
+    let node = w
+        .start("node", |c| {
+            c.entra = Some(fake_entra::config(&f));
+            c.sandbox = SandboxKind::Host;
+            c.slots = 1;
+        })
+        .await;
+    let _ana = signed_in(&f, &node, ("Ana", ANA_OID, ADMIN)).await;
+    let mut ben = signed_in(&f, &node, ("Ben", BEN_OID, USERS)).await;
+    let (_, me) = ben.api("GET", "/me", None).await;
+    assert_eq!(me["person"]["space_nodes"], json!([]), "{me}");
+
+    let key = json!({"name": "Mine", "kind": "anthropic", "models": ["m"], "default_model": "m",
+                     "secret": "sk-test", "personal": true});
+    let (s, own) = ben.api("POST", "/backends", Some(key)).await;
+    assert_eq!(s, 200, "{own}");
+    // No call leaves this machine: the model is at a closed local port.
+    let local = json!({"kind": "openai_compatible", "base_url": "http://127.0.0.1:9"});
+    let spaces = &node.app().spaces;
+    spaces
+        .patch::<Backend>(DEPLOYMENT, own["id"].as_str().unwrap(), local)
+        .await
+        .unwrap();
+
+    let (s, v) = ben
+        .api("POST", "/threads", Some(json!({"text": "hello"})))
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let space = me["person"]["space"].as_str().unwrap();
+    let run = v["run"]["id"].as_str().unwrap();
+    let end = Instant::now() + GUARD;
+    // How the run ends is not of interest here: the node took it.
+    loop {
+        let r = spaces.get::<Run>(space, run).await.unwrap().unwrap();
+        if r.state != RunState::Queued {
+            break;
+        }
+        assert!(Instant::now() < end, "no node takes the run: {r:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    node.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
