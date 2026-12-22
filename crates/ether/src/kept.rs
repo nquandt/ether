@@ -60,26 +60,23 @@ pub fn print(parts: &Value) -> String {
 }
 
 /// The restore note of a new sandbox that continues a thread or a run: what
-/// the saved state does not hold. `unsaved` names files that were left out.
-pub fn restore_note(repo: bool, unsaved: &[String]) -> String {
-    let mut s = String::from(if repo {
+/// the saved state does not hold (`docs/design/step-files.md`). The runner
+/// adds the files that it did not get back or that were too big.
+pub fn restore_note(repo: bool) -> String {
+    let (back, stashes) = match repo {
+        true => (
+            "the work folder: your changes, local commits, and also files that Git ignores",
+            "stashes, ",
+        ),
+        false => ("the work folder with your files", ""),
+    };
+    format!(
         "This is a new sandbox: the one of your earlier work in this conversation is gone. \
-         Your conversation is restored, and so are your changes to the repository. These are gone: \
-         tools and packages that you installed, files that Git ignores (for example node_modules, \
-         build output and .env files), local commits (their changes are there, not committed), \
-         stashes, running processes, and all files outside /work. Install or make again what you need."
-    } else {
-        "This is a new sandbox: the one of your earlier work in this conversation is gone. \
-         Your conversation is restored. These are gone: all files that you made, in /work too, \
-         tools and packages that you installed, and running processes. Make again what you need."
-    });
-    if !unsaved.is_empty() {
-        s.push_str("\nThese files were not saved:");
-        for f in unsaved {
-            s.push_str(&format!("\n- {f}"));
-        }
-    }
-    s
+         Your conversation is restored, and so is {back}. These are gone: tools and packages \
+         that you installed, caches and build output (for example node_modules), {stashes}\
+         running processes, and all files outside the work folder. Install or make again what \
+         you need."
+    )
 }
 
 /// Whether `run` still works.
@@ -89,7 +86,7 @@ fn active(run: &Run) -> bool {
 
 /// Deletes the record, if it is still as `rec` says: false if another change
 /// won. An error: the store does not answer, try later.
-async fn delete(app: &App, rec: &KeptSandbox) -> Result<bool, SpaceError> {
+pub async fn delete(app: &App, rec: &KeptSandbox) -> Result<bool, SpaceError> {
     let cmd = Cmd::Batch {
         cmds: vec![
             edit(rec, json!({})),
@@ -539,6 +536,13 @@ impl Keeper {
         true
     }
 
+    /// Gives up the idle sandbox `id` of this node.
+    pub async fn discard(&self, app: &App, id: &str, why: &str) {
+        if let Some(i) = self.item(id) {
+            self.give_up(app, &i, why).await;
+        }
+    }
+
     /// Suspends an idle sandbox (its look says so already).
     async fn suspend(&self, app: &App, item: &Item) {
         let Some(p) = self.group() else { return };
@@ -660,10 +664,7 @@ impl Keeper {
                 return true;
             }
             // A run took it: the next one. The store does not answer: none.
-            if self
-                .item(&old.id)
-                .is_some_and(|i| i.look().at != At::Taken)
-            {
+            if self.item(&old.id).is_some_and(|i| i.look().at != At::Taken) {
                 return false;
             }
         }
@@ -815,11 +816,11 @@ mod tests {
 
     #[test]
     fn the_restore_note_says_what_is_gone() {
-        let n = restore_note(true, &[]);
+        let n = restore_note(true);
         assert!(n.contains("node_modules") && n.contains("stashes"), "{n}");
-        assert!(!n.contains("not saved"), "{n}");
-        assert!(restore_note(false, &[]).contains("all files that you made"));
-        let n = restore_note(true, &["data/big.bin".into()]);
-        assert!(n.ends_with("These files were not saved:\n- data/big.bin"));
+        assert!(n.contains("local commits, and also files that Git ignores"));
+        let n = restore_note(false);
+        assert!(n.contains("the work folder with your files"), "{n}");
+        assert!(!n.contains("stashes") && !n.contains("commits"), "{n}");
     }
 }

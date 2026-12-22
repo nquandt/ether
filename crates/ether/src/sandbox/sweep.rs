@@ -11,16 +11,17 @@
 //!   label and deletes each one whose run is gone or not running (queued,
 //!   paused, done, failed, stopped), or whose epoch is older than the run's.
 //!   A sandbox in state `Unknown`, or whose run cannot be read now, is left
-//!   for the next pass, never treated as stopped.
+//!   for the next pass, never treated as stopped. A sandbox that is kept
+//!   between the turns of a thread is not an orphan: its holder ends it
+//!   ([`crate::kept::view`]).
 //! - **At node start**, before the node takes any run, it deletes every
 //!   sandbox of its own machine's group that it made itself
 //!   ([`sweep_own`]): a sandbox of an earlier process of the node serves no
-//!   run any more.
+//!   run any more. A kept one stays for the node's keeper, which takes it
+//!   over (a shared group) or deletes it.
 //! - **Before a create**, the node deletes the run's sandboxes of an older
 //!   epoch ([`clear_older`], from `Remote::start`): a node that lost the run
 //!   (it died mid-turn) left its sandbox, which a shared group keeps.
-//!
-//! Parking is not built yet, so "parked past its cap" is not a reason yet.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -39,6 +40,8 @@ pub enum RunView {
     Missing,
     /// The space does not answer now, or this node may not read it.
     Unreadable,
+    /// It is kept for its thread, or a later run of the thread uses it.
+    Kept,
     Found {
         state: RunState,
         epoch: u64,
@@ -67,6 +70,7 @@ pub fn verdict(info: &SandboxInfo, run: &RunView) -> Verdict {
     match run {
         RunView::Unreadable => Verdict::Leave("its run cannot be read now"),
         RunView::Missing => Verdict::Destroy("its run is gone"),
+        RunView::Kept => Verdict::Keep,
         RunView::Found {
             state,
             epoch: cur,
@@ -98,8 +102,8 @@ pub struct SweepReport {
     pub stopped: bool,
 }
 
-/// Sweeps the sandboxes of `deployment` in `group`. `lookup(space, run)`
-/// reads a run; `holds()` says whether this node may still sweep (the
+/// Sweeps the sandboxes of `deployment` in `group`. `lookup(space, run,
+/// sandbox)` reads what the store has of a sandbox; `holds()` says whether this node may still sweep (the
 /// deployment lease for a shared group; always true for a local one). It is
 /// checked before each delete.
 pub async fn sweep<L, F>(
@@ -109,14 +113,16 @@ pub async fn sweep<L, F>(
     holds: impl Fn() -> bool,
 ) -> Result<SweepReport, GroupError>
 where
-    L: Fn(String, String) -> F,
+    L: Fn(String, String, String) -> F,
     F: Future<Output = RunView>,
 {
     let want = BTreeMap::from([(LABEL_DEPLOYMENT.to_string(), deployment.to_string())]);
     let mut report = SweepReport::default();
     for info in group.list(&want).await? {
         let run = match (info.label(LABEL_SPACE), info.label(LABEL_RUN)) {
-            (Some(space), Some(run)) => lookup(space.to_string(), run.to_string()).await,
+            (Some(space), Some(run)) => {
+                lookup(space.to_string(), run.to_string(), info.sb.name.clone()).await
+            }
             _ => RunView::Missing,
         };
         match verdict(&info, &run) {
@@ -151,7 +157,7 @@ pub async fn sweep_own<L, F>(
     lookup: L,
 ) -> Result<Vec<String>, GroupError>
 where
-    L: Fn(String, String) -> F,
+    L: Fn(String, String, String) -> F,
     F: Future<Output = RunView>,
 {
     let want = BTreeMap::from([
@@ -161,7 +167,7 @@ where
     let mut gone = Vec::new();
     for info in group.list(&want).await? {
         if let (Some(space), Some(run)) = (info.label(LABEL_SPACE), info.label(LABEL_RUN)) {
-            match lookup(space.to_string(), run.to_string()).await {
+            match lookup(space.to_string(), run.to_string(), info.sb.name.clone()).await {
                 RunView::Found {
                     state: RunState::Running | RunState::NeedsInput,
                     sandbox,
@@ -169,7 +175,7 @@ where
                 } if sandbox == info.sb.name && info.state == SandboxState::Running => continue,
                 // Not known yet (the store may not answer this early): the
                 // periodic sweep decides later.
-                RunView::Unreadable => continue,
+                RunView::Unreadable | RunView::Kept => continue,
                 _ => {}
             }
         }
@@ -300,13 +306,14 @@ mod tests {
     async fn the_sweep_removes_orphans_and_leaves_the_rest() {
         let g = FakeGroup::new(SandboxKind::Host, 16);
         put(&g, "d", "live", 2, "a", SandboxState::Running);
+        put(&g, "d", "kept", 1, "a", SandboxState::Suspended);
         put(&g, "d", "live", 1, "a", SandboxState::Stopped);
         put(&g, "d", "done", 1, "b", SandboxState::Running);
         put(&g, "d", "gone", 1, "b", SandboxState::Running);
         put(&g, "d", "dark", 1, "b", SandboxState::Running);
         put(&g, "d", "odd", 1, "b", SandboxState::Unknown);
         put(&g, "other", "gone", 1, "b", SandboxState::Running);
-        let lookup = |_space: String, run: String| async move {
+        let lookup = |_space: String, run: String, _sandbox: String| async move {
             match run.as_str() {
                 "live" => RunView::Found {
                     state: RunState::Running,
@@ -319,11 +326,12 @@ mod tests {
                     sandbox: String::new(),
                 },
                 "dark" => RunView::Unreadable,
+                "kept" => RunView::Kept,
                 _ => RunView::Missing,
             }
         };
         let r = sweep(&g, "d", lookup, || true).await.expect("sweep");
-        assert_eq!(r.kept, 1);
+        assert_eq!(r.kept, 2);
         let mut destroyed = r.destroyed.clone();
         destroyed.sort();
         assert_eq!(
@@ -350,7 +358,7 @@ mod tests {
         let g = FakeGroup::new(SandboxKind::Host, 16);
         put(&g, "d", "gone1", 1, "a", SandboxState::Running);
         put(&g, "d", "gone2", 1, "a", SandboxState::Running);
-        let r = sweep(&g, "d", |_, _| async { RunView::Missing }, || false)
+        let r = sweep(&g, "d", |_, _, _| async { RunView::Missing }, || false)
             .await
             .expect("sweep");
         assert!(r.stopped);
@@ -366,7 +374,8 @@ mod tests {
         put(&g, "d", "r3", 1, "peer", SandboxState::Running);
         put(&g, "x", "r4", 1, "me", SandboxState::Running);
         put(&g, "d", "r5", 2, "me", SandboxState::Running);
-        let lookup = |_space: String, run: String| async move {
+        put(&g, "d", "r6", 1, "me", SandboxState::Suspended);
+        let lookup = |_space: String, run: String, _sandbox: String| async move {
             match run.as_str() {
                 // The current sandbox of a live run (adopted at epoch 3).
                 "r5" => RunView::Found {
@@ -374,6 +383,7 @@ mod tests {
                     epoch: 3,
                     sandbox: sandbox_name("d", "r5", 2),
                 },
+                "r6" => RunView::Kept,
                 _ => RunView::Missing,
             }
         };

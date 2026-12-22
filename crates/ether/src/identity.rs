@@ -57,6 +57,30 @@ pub async fn bind(app: &App, sandbox: &str, space: &str, run: &str, acts_as: &Ac
     }
 }
 
+/// Binds a kept sandbox to the next run of its thread. Only within the same
+/// space and the same acting identity: a sandbox never changes who it is.
+pub async fn rebind(app: &App, sandbox: &str, space: &str, run: &str, acts_as: &ActsAs) -> Res<()> {
+    let old = app
+        .spaces
+        .get::<SandboxIdentity>(DEPLOYMENT, sandbox)
+        .await?
+        .ok_or_else(|| refused(format!("the sandbox {sandbox} has no bound identity")))?;
+    if old.acts_as != *acts_as || old.space != space {
+        return Err(refused(format!(
+            "the sandbox {sandbox} is bound to another identity"
+        )));
+    }
+    app.spaces
+        .put(
+            DEPLOYMENT,
+            &SandboxIdentity {
+                run: run.into(),
+                ..old
+            },
+        )
+        .await
+}
+
 /// Who `sandbox` acts as.
 pub async fn acting(app: &App, sandbox: &str) -> Res<ActsAs> {
     app.spaces

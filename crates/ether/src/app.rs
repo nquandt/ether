@@ -72,6 +72,8 @@ pub struct App {
     pub group_shared: std::sync::atomic::AtomicBool,
     /// The deployment's runner key, once read (see [`crate::runner_token::key`]).
     pub runner_key: std::sync::OnceLock<Vec<u8>>,
+    /// The sandboxes that stay between the turns of their threads.
+    pub keeper: Arc<crate::kept::Keeper>,
 }
 
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;

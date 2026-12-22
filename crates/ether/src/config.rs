@@ -152,6 +152,22 @@ pub struct NodeConfig {
     /// frees the slot; the answer resumes it on any node. Default 10 min.
     #[serde(default = "default_sandbox_idle_ms")]
     pub sandbox_idle_ms: u64,
+    /// How long a sandbox stays up and connected after a turn, in ms, so the
+    /// next message of the thread starts at once in it (see
+    /// [`crate::kept`]). It starts again after each turn. On a cloud group
+    /// it costs compute for this time. 0: not at all. Default 15 min.
+    #[serde(default = "default_sandbox_warm_ms")]
+    pub sandbox_warm_ms: u64,
+    /// How long a sandbox stays suspended after its warm window, in ms, on a
+    /// group that can suspend; a message in that time resumes it. 0: not at
+    /// all. Default 48 h.
+    #[serde(default = "default_sandbox_keep_ms")]
+    pub sandbox_keep_ms: u64,
+    /// The most suspended sandboxes that this node keeps; at the cap the one
+    /// that is idle longest goes. 0: none. Default: 20 on a shared group,
+    /// the slots on a machine's own group.
+    #[serde(default)]
+    pub sandbox_kept_max: Option<u32>,
     /// An Azure Container Apps sandbox group that this node also makes
     /// sandboxes in (kind `aca` in its sandbox group): the group's resource
     /// ID, its region or endpoint, and the sign-in (a managed identity, or
@@ -497,6 +513,12 @@ fn default_space_lease_ms() -> u64 {
 pub(crate) fn default_sandbox_idle_ms() -> u64 {
     600_000
 }
+fn default_sandbox_warm_ms() -> u64 {
+    15 * 60_000
+}
+fn default_sandbox_keep_ms() -> u64 {
+    48 * 3_600_000
+}
 
 fn default_run_lease_ms() -> u64 {
     30_000
@@ -552,6 +574,9 @@ impl NodeConfig {
             update_program: None,
             labels: Vec::new(),
             sandbox_idle_ms: default_sandbox_idle_ms(),
+            sandbox_warm_ms: default_sandbox_warm_ms(),
+            sandbox_keep_ms: default_sandbox_keep_ms(),
+            sandbox_kept_max: None,
             aca: None,
             entra: None,
             checkpoint_key: None,

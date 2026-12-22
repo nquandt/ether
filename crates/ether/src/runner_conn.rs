@@ -19,6 +19,10 @@
 //!   again later); a free or expired lease (or this node's own) wakes the
 //!   run placement, which adopts the sandbox, and the connection goes on
 //!   once its slot is there (design/remote-runner.md, section 14).
+//! - **Kept.** A sandbox that stays for its thread's next run
+//!   ([`crate::kept`]) keeps its connection. The next run gets a slot of its
+//!   own with a new gateway token; the runner token still names the run that
+//!   made the sandbox (design/remote-runner.md, section 15).
 //! - **Supersede.** A second connection with the same token, run and epoch
 //!   replaces the first: the old one gets `superseded` and is closed. So a
 //!   runner that reconnects always wins over its own dead socket, and a
@@ -61,7 +65,7 @@ use crate::gateway::{self, Caller};
 use crate::runner_protocol::{
     Checkpoint, DOWN_TYPES, Down, Hello, Parsed, RefuseCode, Up, VERSIONS, parse_up,
 };
-use crate::types::{Run, RunState};
+use crate::types::{KeptSandbox, Run, RunState};
 
 /// The largest frame the node takes: a stage with a big session.
 pub const MAX_FRAME: usize = 80 << 20;
@@ -104,9 +108,17 @@ pub struct Expect {
     pub acked: u64,
     /// Whose step files the runner may store and read; none: it has none.
     pub files: Option<crate::step_files::Scope>,
+    /// The run that made the sandbox, if `run` reuses a kept one (see
+    /// [`crate::kept`]): the runner's token and hello name it.
+    pub origin: Option<String>,
 }
 
 impl Expect {
+    /// The run that the runner's token and hello name.
+    fn origin(&self) -> &str {
+        self.origin.as_deref().unwrap_or(&self.run)
+    }
+
     fn key(&self) -> String {
         match &self.sandbox {
             Some(s) => format!("sandbox:{s}"),
@@ -174,6 +186,8 @@ struct Inner {
     pending: Vec<String>,
     replayed: u64,
     hello: Option<Hello>,
+    /// The run is over: the runner stores and reads no step files.
+    files_closed: bool,
     /// The protocol version of the current (or last) connection.
     version: u64,
     /// The request bodies of the Git calls in flight on this connection.
@@ -185,6 +199,14 @@ struct Slot {
     expect: Expect,
     to_run: mpsc::UnboundedSender<Incoming>,
     inner: Mutex<Inner>,
+}
+
+impl Slot {
+    /// Whose step files the runner may store and read now.
+    fn files(&self) -> Option<crate::step_files::Scope> {
+        let open = !self.inner.lock().expect("lock").files_closed;
+        self.expect.files.clone().filter(|_| open)
+    }
 }
 
 /// The slots by sandbox (signed tokens) or by runner token (plain ones).
@@ -277,6 +299,12 @@ impl RunnerConn {
         if let Some(live) = &inner.conn {
             let _ = live.tx.send(Out::Frame(frame(&Down::Ack { seq })));
         }
+    }
+
+    /// The run is over and its sandbox goes idle: from now on the runner can
+    /// store and read no step files.
+    pub fn close_files(&self) {
+        self.slot.inner.lock().expect("lock").files_closed = true;
     }
 
     /// The highest sequence acked so far.
@@ -404,7 +432,7 @@ pub async fn upgrade(
     let target = if crate::runner_token::looks_signed(&token) {
         match crate::runner_token::check(&app, &app.deployment_id, &token).await {
             Ok(c) => match find(&format!("sandbox:{}", c.b), &app.node_id) {
-                Some(s) if s.expect.run == c.r => For::Slot(s),
+                Some(s) if s.expect.origin() == c.r => For::Slot(s),
                 Some(_) => {
                     return (StatusCode::UNAUTHORIZED, "unknown runner token").into_response();
                 }
@@ -446,12 +474,28 @@ enum NoSlot {
 /// free here.
 async fn adopt_slot(app: &App, c: &crate::runner_token::Claims) -> Result<Arc<Slot>, NoSlot> {
     let key = format!("sandbox:{}", c.b);
-    let run = match app.spaces.get::<Run>(&c.s, &c.r).await {
+    let mut run = match app.spaces.get::<Run>(&c.s, &c.r).await {
         Ok(Some(r)) => r,
         Ok(None) => return Err(NoSlot::Refuse(RefuseCode::Run, "the run is gone".into())),
         Err(_) => return Err(NoSlot::Moved(MOVED_RETRY_MS)),
     };
-    if !matches!(run.state, RunState::Running | RunState::NeedsInput) {
+    let live = |r: &Run| matches!(r.state, RunState::Running | RunState::NeedsInput);
+    if !live(&run) {
+        // Its run ended. A kept sandbox waits for the next run of its
+        // thread, or a later run uses it now.
+        match app.spaces.get::<KeptSandbox>(&c.s, &c.b).await {
+            Ok(Some(k)) => match &k.run {
+                None => return Err(NoSlot::Moved(MOVED_MAX_MS)),
+                Some(r) => match app.spaces.get::<Run>(&c.s, r).await {
+                    Ok(Some(r)) if live(&r) => run = r,
+                    _ => return Err(NoSlot::Moved(MOVED_RETRY_MS)),
+                },
+            },
+            Ok(None) => {}
+            Err(_) => return Err(NoSlot::Moved(MOVED_RETRY_MS)),
+        }
+    }
+    if !live(&run) {
         return Err(NoSlot::Refuse(
             RefuseCode::Fenced,
             "the run is not running".into(),
@@ -475,7 +519,7 @@ async fn adopt_slot(app: &App, c: &crate::runner_token::Claims) -> Result<Arc<Sl
         let registered = REGISTERED.notified();
         tokio::pin!(registered);
         registered.as_mut().enable();
-        if let Some(s) = find(&key, &app.node_id).filter(|s| s.expect.run == c.r) {
+        if let Some(s) = find(&key, &app.node_id).filter(|s| s.expect.origin() == c.r) {
             return Ok(s);
         }
         tokio::select! {
@@ -516,8 +560,15 @@ fn admit(slot: &Slot, h: &Hello) -> Result<u64, (RefuseCode, String)> {
         .get(&slot.expect.run)
         .copied()
         .unwrap_or(0);
-    let since = slot.expect.since();
-    if h.run == slot.expect.run && (h.epoch < since || slot.expect.epoch < newest) {
+    // A reused sandbox counts the epochs of the run that made it, so its
+    // hello says nothing of the epoch of the run that uses it now.
+    let reused = slot.expect.origin.is_some();
+    let origin = slot.expect.origin();
+    let since = match reused {
+        true => slot.expect.since,
+        false => slot.expect.since(),
+    };
+    if h.run == origin && (h.epoch < since || slot.expect.epoch < newest) {
         return Err((
             RefuseCode::Fenced,
             format!(
@@ -526,7 +577,7 @@ fn admit(slot: &Slot, h: &Hello) -> Result<u64, (RefuseCode, String)> {
             ),
         ));
     }
-    if h.run != slot.expect.run || h.epoch > slot.expect.epoch {
+    if h.run != origin || (!reused && h.epoch > slot.expect.epoch) {
         return Err((
             RefuseCode::Run,
             "the hello's run or epoch is not the one of the runner token".into(),
@@ -614,7 +665,7 @@ async fn serve(app: Arc<App>, target: For, mut socket: WebSocket) {
             version,
             ops,
             ack: inner.acked,
-            epoch: (version >= 2).then_some(slot.expect.epoch),
+            epoch: (version >= 2 && slot.expect.origin.is_none()).then_some(slot.expect.epoch),
         })));
         for f in inner.pending.drain(..) {
             let _ = tx.send(Out::Frame(f));
@@ -763,7 +814,7 @@ fn on_text(
             Ok(())
         }
         Up::FilePut { call, sealed, data } => {
-            let (app, scope, tx) = (app.clone(), slot.expect.files.clone(), tx.clone());
+            let (app, scope, tx) = (app.clone(), slot.files(), tx.clone());
             tokio::spawn(async move {
                 let d = match scope {
                     Some(s) => s.on_put(&app, call, sealed, &data).await,
@@ -778,7 +829,7 @@ fn on_text(
             Ok(())
         }
         Up::FileGet { call, r#ref } => {
-            let (app, scope, tx) = (app.clone(), slot.expect.files.clone(), tx.clone());
+            let (app, scope, tx) = (app.clone(), slot.files(), tx.clone());
             tokio::spawn(async move {
                 let d = match scope {
                     Some(s) => s.on_get(&app, call, &r#ref).await,

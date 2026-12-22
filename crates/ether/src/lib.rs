@@ -25,6 +25,7 @@ pub mod harness;
 pub mod identity;
 pub mod install;
 pub mod issuer;
+pub mod kept;
 pub mod local;
 pub mod model;
 pub mod node;

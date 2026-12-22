@@ -56,6 +56,12 @@ fn get(env: &impl Env, k: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+fn number<T: std::str::FromStr>(env: &impl Env, k: &str) -> Result<Option<T>, String> {
+    get(env, k)
+        .map(|n| n.parse().map_err(|_| format!("{k} is {n}: give a number")))
+        .transpose()
+}
+
 /// Whether container mode is on: the flag, or `ETHER_CONTAINER`.
 pub fn enabled(flag: bool, env: &impl Env) -> bool {
     flag || get(env, ENV_CONTAINER)
@@ -79,6 +85,9 @@ pub fn data_dir(env: &impl Env) -> Option<PathBuf> {
 /// | `ETHER_BASE_URL` | from `ETHER_HTTP` |
 /// | `ETHER_GATEWAY_HTTP` | loopback (comma-separated addresses) |
 /// | `ETHER_SLOTS` | `0`: no runs (the container has no sandbox driver of its own; runs need the ACA group) |
+/// | `ETHER_SANDBOX_WARM_MS` | `900000`: a sandbox stays up for 15 min after each turn (0: not) |
+/// | `ETHER_SANDBOX_KEEP_MS` | `172800000`: then it stays suspended for 48 h (0: not) |
+/// | `ETHER_SANDBOX_KEPT_MAX` | the most suspended sandboxes per node: 20 on the ACA group |
 /// | `ETHER_WEB` | `web/dist` next to the program |
 /// | `ETHER_ACA_GROUP` | none: the ACA sandbox group's ARM resource ID (the node setting `aca`) |
 /// | `ETHER_ACA_REGION` | none: the group's region; this or `ETHER_ACA_ENDPOINT` with a group |
@@ -143,6 +152,13 @@ pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
             .parse()
             .map_err(|_| format!("ETHER_SLOTS is {n}: give a number"))?,
     };
+    if let Some(n) = number(env, "ETHER_SANDBOX_WARM_MS")? {
+        cfg.sandbox_warm_ms = n;
+    }
+    if let Some(n) = number(env, "ETHER_SANDBOX_KEEP_MS")? {
+        cfg.sandbox_keep_ms = n;
+    }
+    cfg.sandbox_kept_max = number(env, "ETHER_SANDBOX_KEPT_MAX")?;
     cfg.web = get(env, "ETHER_WEB").map(PathBuf::from);
     cfg.aca = aca_from_env(env)?;
     if let Some(f) = get(env, "ETHER_EGRESS_FEEDS") {
@@ -519,6 +535,9 @@ mod tests {
             ("ETHER_BASE_URL", "https://ether.example.com/"),
             ("ETHER_GATEWAY_HTTP", "0.0.0.0:4748"),
             ("ETHER_SLOTS", "4"),
+            ("ETHER_SANDBOX_WARM_MS", "0"),
+            ("ETHER_SANDBOX_KEEP_MS", "60000"),
+            ("ETHER_SANDBOX_KEPT_MAX", "3"),
             ("ETHER_WEB", "/opt/ether/web/dist"),
         ]))
         .unwrap();
@@ -529,6 +548,8 @@ mod tests {
         assert_eq!(c.base_url.as_deref(), Some("https://ether.example.com"));
         assert_eq!(c.gateway_http, Some(vec!["0.0.0.0:4748".to_string()]));
         assert_eq!(c.slots, 4);
+        assert_eq!((c.sandbox_warm_ms, c.sandbox_keep_ms), (0, 60_000));
+        assert_eq!(c.sandbox_kept_max, Some(3));
         assert_eq!(c.web, Some(PathBuf::from("/opt/ether/web/dist")));
         assert_eq!(c.aca, None);
     }

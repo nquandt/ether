@@ -317,7 +317,10 @@ async fn start_run_as(
             .as_ref()
             .map(|p| p.needs.clone())
             .unwrap_or_default(),
-        prefer_node: project.as_ref().and_then(|p| p.prefer_node.clone()),
+        // Best where the sandbox of the thread's last turn still is.
+        prefer_node: crate::kept::holder(app, space, &thread.id)
+            .await
+            .or_else(|| project.as_ref().and_then(|p| p.prefer_node.clone())),
         waiting: None,
         parked: false,
         runner_sandbox: String::new(),
@@ -772,6 +775,7 @@ impl Runner {
                     _ = self.app.wake_runs.notified() => {}
                     _ = stop.changed() => {
                         while jobs.join_next().await.is_some() {}
+                        self.app.keeper.drain(&self.app).await;
                         return;
                     }
                 }
@@ -960,9 +964,28 @@ impl Runner {
         {
             return None;
         }
+        // A sandbox that an earlier run of the thread made: the kept record
+        // says whether this run has it for sure.
+        let made = info.label(crate::sandbox::LABEL_RUN)?;
+        let origin = if made == r.id || made == crate::sandbox::label_value(&r.id) {
+            None
+        } else {
+            let k = self
+                .app
+                .spaces
+                .get::<KeptSandbox>(&r.space, &sb.name)
+                .await
+                .ok()
+                .flatten()?;
+            if k.run.as_deref() != Some(r.id.as_str()) || !k.ready {
+                return None;
+            }
+            Some(k.origin)
+        };
         Some(crate::remote::Adopt {
             sandbox: sb.name,
             since: info.epoch()?,
+            origin,
         })
     }
 
@@ -1602,6 +1625,19 @@ struct Job {
     /// A released sandbox's connection: it gets `moved` once the lease is
     /// free (a drain).
     moving: Option<crate::runner_conn::RunnerConn>,
+    /// The kept record of the run's sandbox, if an earlier run of the
+    /// thread made it (see [`crate::kept`]).
+    kept: Option<KeptSandbox>,
+    /// The sandbox of the run that is done: it stays for the next one.
+    idle: Option<crate::remote::Idle>,
+    /// What a next run must equal to use the sandbox of this one.
+    print: String,
+    /// The person that the thread's runs act for.
+    person: String,
+    /// The kept sandbox was of no use: `run_inner` goes again, with a new
+    /// one.
+    again: bool,
+    no_reuse: bool,
 }
 
 enum End {
@@ -1640,6 +1676,12 @@ impl Job {
             acks: None,
             keeper: None,
             moving: None,
+            kept: None,
+            idle: None,
+            print: String::new(),
+            person: String::new(),
+            again: false,
+            no_reuse: false,
         }
     }
 
@@ -1666,6 +1708,21 @@ impl Job {
         state: Option<Value>,
         effects: Vec<crate::model::NewEffect>,
     ) -> Result<(), String> {
+        self.commit_and(step, patch, state, effects, Vec::new())
+            .await
+            .map(drop)
+    }
+
+    /// [`Job::commit_with`] and `more` commands in one write: all of it or
+    /// nothing. The answers of `more`.
+    async fn commit_and(
+        &mut self,
+        step: Option<(StepKind, String, Option<String>)>,
+        patch: Value,
+        state: Option<Value>,
+        effects: Vec<crate::model::NewEffect>,
+        more: Vec<Cmd>,
+    ) -> Result<Vec<Value>, String> {
         let now = now_ms();
         let mut patch = patch;
         let (step_v, sid, seq) = match step {
@@ -1708,6 +1765,14 @@ impl Job {
             state,
             effects,
         };
+        let alone = more.is_empty();
+        let cmd = match alone {
+            true => cmd,
+            false => Cmd::Batch {
+                cmds: std::iter::once(cmd).chain(more).collect(),
+                effects: Vec::new(),
+            },
+        };
         let out = self
             .app()
             .spaces
@@ -1720,6 +1785,13 @@ impl Job {
         if let (Some(k), Some(f)) = (&self.keeper, files) {
             k.committed(f);
         }
+        let (out, more) = match out {
+            Value::Array(mut a) if !alone && !a.is_empty() => {
+                let more = a.split_off(1);
+                (a.remove(0), more)
+            }
+            out => (out, Vec::new()),
+        };
         // The store may number the step after one that the leader added.
         let seq = out.as_u64().unwrap_or(seq);
         if seq > 0 {
@@ -1736,7 +1808,7 @@ impl Job {
         if let Ok(r) = serde_json::from_value(v) {
             self.run = r;
         }
-        Ok(())
+        Ok(more)
     }
 
     async fn thread_patch(&self, patch: Value) {
@@ -1800,7 +1872,17 @@ impl Job {
             false => Ok(None),
         };
         let res = match res {
-            Ok(None) => self.run_inner(resumed, &mut lost).await,
+            Ok(None) => loop {
+                self.again = false;
+                let res = self.run_inner(resumed, &mut lost).await;
+                if !self.again {
+                    break res;
+                }
+                // With a new sandbox now, from the checkpoint. The old run
+                // token is dead.
+                self.no_reuse = true;
+                self.token = random_hex(24);
+            },
             Ok(Some(end)) => Ok(end),
             Err(e) => Err(e),
         };
@@ -1923,14 +2005,83 @@ impl Job {
         // The sandbox of this lease acts as the run's identity: bound here,
         // in the deployment's records, before any call on its behalf. A
         // reattach keeps the sandbox, and its binding.
-        let adopt = self.adopt.clone().filter(|_| remote.is_some());
-        let sandbox = match &adopt {
-            Some(a) => a.sandbox.clone(),
-            None => crate::sandbox::sandbox_name(&self.r.deployment, &self.run.id, self.epoch),
+        let mut adopt = self.adopt.clone().filter(|_| remote.is_some());
+        let project = match &self.run.project {
+            Some(p) => app.spaces.get::<Project>(&team, p).await.ok().flatten(),
+            None => None,
         };
-        crate::identity::bind(&app, &sandbox, &self.space, &self.run.id, &self.run.acts_as)
+        let sandbox_egress = match &remote {
+            Some((_, kind, _)) => self.sandbox_egress(*kind).await?,
+            None => None,
+        };
+        if let Some((_, kind, command)) = &remote {
+            self.person = app
+                .spaces
+                .get::<Thread>(&self.space, &self.run.thread)
+                .await
+                .map_err(|e| e.to_string())?
+                .map(|t| t.created_by)
+                .unwrap_or_default();
+            self.print = self.print_of(*kind, command, project.as_ref(), sandbox_egress.as_ref());
+        }
+        if let Some(a) = &adopt
+            && a.origin.is_some()
+        {
+            self.kept = app
+                .spaces
+                .get::<KeptSandbox>(&self.space, &a.sandbox)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        // The sandbox of the thread's last turn, if it still is as this run
+        // would make it (see `crate::kept`).
+        let mut reuse = None;
+        if remote.is_some()
+            && adopt.is_none()
+            && !resumed
+            && self.run.retries == 0
+            && !self.no_reuse
+            && let Some(mut t) = app
+                .keeper
+                .pick(
+                    &app,
+                    &self.space,
+                    &self.run.thread,
+                    &self.run.id,
+                    &self.print,
+                )
+                .await
+            && let Some(h) = t.held.take()
+        {
+            match crate::identity::rebind(
+                &app,
+                &h.rec.id,
+                &self.space,
+                &self.run.id,
+                &self.run.acts_as,
+            )
             .await
-            .map_err(|e| e.to_string())?;
+            {
+                Ok(()) => reuse = Some((t, h)),
+                Err(e) => {
+                    app.keeper.drop_rec(&app, &h.rec, &e.to_string()).await;
+                }
+            }
+        }
+        // This run has its slot; the warm sandboxes have the rest.
+        if remote.is_some() {
+            app.keeper.make_room(&app).await;
+        }
+        let sandbox = match (&adopt, &reuse) {
+            (Some(a), _) => a.sandbox.clone(),
+            (_, Some((_, h))) => h.rec.id.clone(),
+            _ => crate::sandbox::sandbox_name(&self.r.deployment, &self.run.id, self.epoch),
+        };
+        if reuse.is_none() {
+            crate::identity::bind(&app, &sandbox, &self.space, &self.run.id, &self.run.acts_as)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         if let Some(repo) = self.run.repo.clone() {
             let g = GitCtx::for_run(&app, &self.run, Some(&sandbox))
                 .await
@@ -2018,9 +2169,10 @@ impl Job {
         if remote.is_some() {
             // The run's current sandbox, and the acks from the store: a
             // fresh sandbox starts at 0, a reattach where the store is.
-            let acked = match adopt {
-                Some(_) => self.run.runner_ack,
-                None => 0,
+            let acked = match (&adopt, &reuse) {
+                (Some(_), _) => self.run.runner_ack,
+                (_, Some((_, h))) => h.rec.acked,
+                _ => 0,
             };
             self.acks = Some(crate::remote::Acks::stored(acked));
             setup["runner_sandbox"] = json!(sandbox);
@@ -2028,16 +2180,46 @@ impl Job {
                 setup["activity"] = json!("Working");
             }
         }
-        self.commit(
-            Some((
-                StepKind::Setup,
-                setup_title,
-                self.run.branch.clone().map(|b| format!("Branch {b}")),
-            )),
-            setup,
-            None,
-        )
-        .await?;
+        let branch_note = self.run.branch.clone().map(|b| format!("Branch {b}"));
+        let mut held = None;
+        if let Some((_taken, mut h)) = reuse {
+            // The claim: the record and the run change in one write, so of
+            // this and a give-up one wins.
+            setup["activity"] = json!("Waking the sandbox");
+            let claim = crate::kept::edit(
+                &h.rec,
+                json!({"run": self.run.id, "ready": false, "node": app.node_id}),
+            );
+            match self
+                .commit_and(None, setup, None, Vec::new(), vec![claim])
+                .await
+            {
+                Ok(out) => {
+                    h.rec = out
+                        .first()
+                        .and_then(crate::kept::edited)
+                        .ok_or("a bad kept record")?;
+                }
+                Err(e) => {
+                    crate::log_line(&format!("[{sandbox}] the kept sandbox was not taken: {e}"));
+                    self.again = true;
+                    return Err(e);
+                }
+            }
+            adopt = Some(crate::remote::Adopt {
+                sandbox: h.rec.id.clone(),
+                since: h.rec.since,
+                origin: Some(h.rec.origin.clone()),
+            });
+            held = Some(h);
+        } else {
+            self.commit(
+                Some((StepKind::Setup, setup_title, branch_note.clone())),
+                setup,
+                None,
+            )
+            .await?;
+        }
 
         // The harness.
         let st = app
@@ -2100,19 +2282,11 @@ impl Job {
         // The Git route of the run on the same token: the runner's clone,
         // fetch and push go through it (the stdio path still clones here).
         let mut git_block = None;
-        let sandbox_egress = match &remote {
-            Some((_, kind, _)) => self.sandbox_egress(*kind).await?,
-            None => None,
-        };
         if let (Some(g), Some(repo), Some(branch)) = (
             &git_ctx,
             self.run.repo.as_deref(),
             self.run.branch.as_deref(),
         ) {
-            let project = match &self.run.project {
-                Some(p) => app.spaces.get::<Project>(&team, p).await.ok().flatten(),
-                None => None,
-            };
             let git_calls = app
                 .spaces
                 .query(
@@ -2158,20 +2332,9 @@ impl Job {
         let mut pi = match remote {
             Some((group, kind, command)) => {
                 let (work, _) = crate::remote::folders(kind);
-                let (image, listener) = match (kind, &self.r.aca_runs) {
-                    (SandboxKind::Aca, Some(a)) => (
-                        a.image.clone(),
-                        crate::remote::Listener::At {
-                            host: a.host.clone(),
-                            port: a.port,
-                            tls: a.tls,
-                        },
-                    ),
-                    _ => (
-                        crate::remote::image_of(kind),
-                        crate::remote::Listener::Local(self.r.listener),
-                    ),
-                };
+                let (image, listener) = self.image_and_listener(kind);
+                // The runner's token names the run that made the sandbox.
+                let origin = adopt.as_ref().and_then(|a| a.origin.as_deref());
                 let since = adopt.as_ref().map_or(self.epoch, |a| a.since);
                 let scope = crate::step_files::Scope {
                     deployment: self.r.deployment.clone(),
@@ -2193,7 +2356,7 @@ impl Job {
                     &app,
                     &self.r.deployment,
                     &self.space,
-                    &self.run.id,
+                    origin.unwrap_or(&self.run.id),
                     &sandbox,
                     since,
                 )
@@ -2205,7 +2368,10 @@ impl Job {
                         return Err(format!("no runner token: {e}"));
                     }
                 };
+                let restore = (adopt.is_none() && has_session)
+                    .then(|| crate::kept::restore_note(git_block.is_some()));
                 let spec = crate::remote::RemoteSpec {
+                    app: Some(app.clone()),
                     group,
                     kind,
                     image,
@@ -2239,17 +2405,24 @@ impl Job {
                         },
                         session: crate::remote::saved_session(session),
                         answer: None,
-                        restore: None,
+                        restore,
                         git: git_block,
                         diff: saved_diff,
                         files: Some(files),
                     },
                 };
-                match Remote::start(spec).await {
-                    Ok(r) => Harness::Remote(Box::new(r)),
-                    Err(e) => {
-                        gateway::finish(&self.token).await;
-                        return Err(e);
+                if let Some(h) = held {
+                    match self.reuse(spec, h, branch_note, lost).await {
+                        Ok(r) => Harness::Remote(Box::new(r)),
+                        Err(r) => return r,
+                    }
+                } else {
+                    match Remote::start(spec).await {
+                        Ok(r) => Harness::Remote(Box::new(r)),
+                        Err(e) => {
+                            gateway::finish(&self.token).await;
+                            return Err(e);
+                        }
                     }
                 }
             }
@@ -2338,15 +2511,35 @@ impl Job {
                     self.moving = Some(conn);
                 }
             }
-            pi => pi.stop().await,
+            // The next message of the thread goes on in it. It is idle only
+            // once the run is done in the store (see `Job::finish`).
+            Harness::Remote(r)
+                if matches!(res, Ok(End::Done))
+                    && r.reusable()
+                    && self.windows(r.ruled(), app.now()).is_some() =>
+            {
+                self.idle = Some(r.keep());
+            }
+            pi => {
+                // The record goes first: nothing may find the sandbox.
+                self.forget_kept().await;
+                pi.stop().await
+            }
         }
         gateway::finish(&self.token).await;
         let end = res?;
         if matches!(end, End::Fenced) {
             return Ok(End::Fenced);
         }
-        if let Some(s) = state {
-            let _ = self.commit(None, json!({}), Some(s)).await;
+        if let Some(s) = state
+            && let Err(e) = self
+                .commit(None, json!({}), Some(s))
+                .await
+            && let Some(idle) = self.idle.take()
+        {
+            // The checkpoint is the state: with none, the sandbox goes.
+            self.end_idle(idle, &format!("its session was not saved: {e}"))
+                .await;
         }
         if matches!(end, End::Stopped | End::Handover | End::Parked) {
             return Ok(end);
@@ -2355,6 +2548,241 @@ impl Job {
             self.ship(&g, &ws).await?;
         }
         Ok(End::Done)
+    }
+
+    /// The image and the node's address for a sandbox of `kind`.
+    fn image_and_listener(&self, kind: SandboxKind) -> (String, crate::remote::Listener) {
+        match (kind, &self.r.aca_runs) {
+            (SandboxKind::Aca, Some(a)) => (
+                a.image.clone(),
+                crate::remote::Listener::At {
+                    host: a.host.clone(),
+                    port: a.port,
+                    tls: a.tls,
+                },
+            ),
+            _ => (
+                crate::remote::image_of(kind),
+                crate::remote::Listener::Local(self.r.listener),
+            ),
+        }
+    }
+
+    /// The fingerprint of the sandbox that this run would make: a kept one
+    /// is used again only if its own is equal. Everything that decides what
+    /// is in a sandbox, what it may reach, and for whom.
+    fn print_of(
+        &self,
+        kind: SandboxKind,
+        command: &[String],
+        project: Option<&Project>,
+        egress: Option<&crate::remote::SandboxEgress>,
+    ) -> String {
+        let (image, listener) = self.image_and_listener(kind);
+        // A local address is one node's, and so are the sandboxes behind it:
+        // they end with the node. A shared group has the gateway's name.
+        let listener = match listener {
+            crate::remote::Listener::Local(_) => "local".to_string(),
+            at => format!("{at:?}"),
+        };
+        crate::kept::print(&json!({
+            "node": [env!("CARGO_PKG_VERSION"), crate::runner_protocol::VERSIONS],
+            "deployment": self.r.deployment,
+            "for": print_for(&self.run, &self.person, self.agent.as_ref(), project),
+            "kind": kind,
+            "image": image,
+            "command": command,
+            "listener": listener,
+            "egress": egress.map(print_egress),
+        }))
+    }
+
+    /// The windows of the run's sandbox if it goes idle at `now`.
+    fn windows(&self, ruled: bool, now: u64) -> Option<(u64, u64)> {
+        let born = self.kept.as_ref().map_or(self.run.started, |k| k.born);
+        self.app().keeper.windows(self.app(), born, ruled, now)
+    }
+
+    /// Brings the kept sandbox to this run. An error is what `run_inner`
+    /// returns: the end of the run, or a second go with a new sandbox.
+    async fn reuse(
+        &mut self,
+        spec: crate::remote::RemoteSpec,
+        held: crate::kept::Held,
+        note: Option<String>,
+        lost: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<Remote, Result<End, String>> {
+        let app = self.r.app.clone();
+        let rec = held.rec.clone();
+        let mut stop = self.stop.clone();
+        let r = tokio::select! {
+            r = Remote::reuse(spec, held) => r.map_err(Err),
+            _ = stop.wait_for(|s| *s) => Err(Ok(End::Handover)),
+            _ = lost.wait_for(|l| *l) => Err(Ok(End::Fenced)),
+            _ = stop_wanted(&app, &self.space, &self.run.id) => Err(Ok(End::Stopped)),
+        };
+        let why = match r {
+            Ok(r) => {
+                let step = (
+                    StepKind::Setup,
+                    format!("Continued in the same sandbox on {}", app.node_name),
+                    note,
+                );
+                let ready = crate::kept::edit(&rec, json!({"ready": true}));
+                match self
+                    .commit_and(
+                        Some(step),
+                        json!({"activity": "Working"}),
+                        None,
+                        Vec::new(),
+                        vec![ready],
+                    )
+                    .await
+                {
+                    Ok(out) => {
+                        self.kept = out.first().and_then(crate::kept::edited);
+                        return Ok(r);
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            Err(e) => e,
+        };
+        gateway::finish(&self.token).await;
+        let end = match why {
+            Ok(end) => {
+                app.keeper.drop_rec(&app, &rec, "its run ended").await;
+                Ok(end)
+            }
+            Err(e) => {
+                app.keeper.drop_rec(&app, &rec, &e).await;
+                self.again = true;
+                Err(e)
+            }
+        };
+        Err(end)
+    }
+
+    /// Deletes the kept record of the run's sandbox, if it has one. A record
+    /// that stays is the keeper's to end: its run is over.
+    async fn forget_kept(&mut self) {
+        if let Some(k) = self.kept.take()
+            && let Err(e) = crate::kept::delete(self.app(), &k).await
+        {
+            eprintln!("[{}] the kept record was not removed: {e}", k.id);
+        }
+    }
+
+    /// The sandbox of a finished run does not stay after all.
+    async fn end_idle(&mut self, idle: crate::remote::Idle, why: &str) {
+        crate::log_line(&format!(
+            "[{}] the sandbox is not kept: {why}",
+            idle.sb.name
+        ));
+        self.forget_kept().await;
+        idle.conn.send(&crate::runner_protocol::Down::Stop);
+        if let Err(e) = idle.group.destroy(&idle.sb).await {
+            eprintln!("[{}] the sandbox was not removed: {e}", idle.sb.name);
+        }
+    }
+
+    /// The end of a run whose sandbox stays: "done" and the idle record are
+    /// one write. The run's token, its Git route and its egress key are dead
+    /// by now. False: nothing is written, and the sandbox is gone.
+    async fn done_and_idle(&mut self, idle: crate::remote::Idle, done: Value) -> bool {
+        let app = self.r.app.clone();
+        let now = app.now();
+        let Some((warm_until, until)) = self.windows(idle.layer.ruled(), now) else {
+            self.end_idle(idle, "the node stops").await;
+            return false;
+        };
+        let acked = self.acks.as_ref().map_or(0, |a| a.held());
+        let mut rec = match &self.kept {
+            Some(k) => KeptSandbox {
+                node: app.node_id.clone(),
+                run: None,
+                ready: false,
+                acked,
+                warm_until,
+                until,
+                idle: now,
+                ..k.clone()
+            },
+            None => KeptSandbox {
+                id: idle.sb.name.clone(),
+                space: self.space.clone(),
+                thread: self.run.thread.clone(),
+                project: self.run.project.clone(),
+                agent: agent_of(&self.run),
+                person: self.person.clone(),
+                origin: self.run.id.clone(),
+                since: self.adopt.as_ref().map_or(self.epoch, |a| a.since),
+                born: self.run.started,
+                print: self.print.clone(),
+                node: app.node_id.clone(),
+                run: None,
+                ready: false,
+                acked,
+                warm_until,
+                until,
+                idle: now,
+                version: 0,
+            },
+        };
+        let cmd = match &self.kept {
+            Some(k) => crate::kept::edit(
+                k,
+                json!({"node": rec.node, "run": null, "ready": false, "acked": acked,
+                       "warm_until": warm_until, "until": until, "idle": now}),
+            ),
+            None => crate::model::insert_cmd(&rec),
+        };
+        // Before the write: the next run of the thread may come at once.
+        let place = app.keeper.reserve(&rec);
+        match self
+            .commit_and(None, done, None, Vec::new(), vec![cmd])
+            .await
+        {
+            Ok(out) => {
+                if self.kept.take().is_some()
+                    && let Some(r) = out.first().and_then(crate::kept::edited)
+                {
+                    rec = r;
+                }
+            }
+            Err(e) => {
+                app.keeper.cancel(&rec);
+                self.end_idle(idle, &e).await;
+                return false;
+            }
+        }
+        idle.conn.ack(acked);
+        // A new egress key now, so that it applies when the next run comes.
+        // No run has it: it opens nothing.
+        let mut failed = None;
+        let mut key = None;
+        if idle.layer.ruled() {
+            let k = crate::sandbox::Secret::new(crate::egress_gw::new_key());
+            match idle
+                .group
+                .set_egress(&idle.sb, &idle.layer.policy(Some(&k)))
+                .await
+            {
+                Ok(()) => key = Some((k, tokio::time::Instant::now())),
+                Err(e) => failed = Some(format!("its egress key was not changed: {e}")),
+            }
+        }
+        let id = rec.id.clone();
+        place.fill(crate::kept::Held {
+            rec,
+            conn: Some(idle.conn),
+            keepalive: Some(idle.keepalive),
+            key,
+        });
+        if let Some(why) = failed {
+            app.keeper.discard(&app, &id, &why).await;
+        }
+        true
     }
 
     /// The egress layer of the run's sandbox: on a local group when the
@@ -3190,6 +3618,11 @@ impl Job {
         let app = self.r.app.clone();
         let _ = std::fs::remove_dir_all(&self.work);
         self.r.idle_runs.end(&self.run.id);
+        if !matches!(res, Ok(End::Done))
+            && let Some(idle) = self.idle.take()
+        {
+            self.end_idle(idle, "its run did not end well").await;
+        }
         match res {
             Ok(End::Parked) => {
                 // Free the lease and the slot; `place` takes the run again
@@ -3225,13 +3658,14 @@ impl Job {
                 }
             }
             Ok(End::Done) => {
-                let _ = self
-                    .commit(
-                        None,
-                        json!({"state": RunState::Done, "activity": null, "question": null}),
-                        None,
-                    )
-                    .await;
+                let done = json!({"state": RunState::Done, "activity": null, "question": null});
+                let kept = match self.idle.take() {
+                    Some(idle) => self.done_and_idle(idle, done.clone()).await,
+                    None => false,
+                };
+                if !kept {
+                    let _ = self.commit(None, done, None).await;
+                }
                 self.thread_patch(json!({"state": ThreadState::Done, "updated": now_ms()}))
                     .await;
             }
@@ -3306,6 +3740,46 @@ impl Job {
                 };
                 let _ = app.inbox(item).await;
             }
+        }
+    }
+}
+
+/// Whom and what a sandbox works for, in its fingerprint.
+fn print_for(run: &Run, person: &str, agent: Option<&Agent>, project: Option<&Project>) -> Value {
+    json!({
+        "space": run.space,
+        "thread": run.thread,
+        "person": person,
+        "acts_as": run.acts_as,
+        "agent_id": agent.map(|a| &a.agent_id),
+        "project": project.map(|p| json!({
+            "id": p.id, "host": p.host, "repo": p.repo, "base": p.default_branch,
+            "acts_as": p.acts_as, "git": p.git, "needs": p.needs,
+        })),
+        "repo": run.repo,
+    })
+}
+
+/// The egress policy of a sandbox, in its fingerprint: all but the key,
+/// which each run has its own of.
+fn print_egress(e: &crate::remote::SandboxEgress) -> Value {
+    json!([
+        e.ruled,
+        e.bypass,
+        e.github,
+        format!("{:?}", e.trust),
+        format!("{:?}", e.rewrite_to)
+    ])
+}
+
+/// Returns once the person asked run `id` to stop.
+async fn stop_wanted(app: &App, space: &str, id: &str) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if let Ok(Some(r)) = app.spaces.get::<Run>(space, id).await
+            && r.stop_requested
+        {
+            return;
         }
     }
 }
@@ -3449,6 +3923,111 @@ mod tests {
 
     /// A parked run waits with no node: only its answer or a Stop brings it
     /// back. Other runs as before.
+    /// Any change of whom a sandbox works for, or with which project
+    /// settings, changes its fingerprint.
+    #[test]
+    fn the_fingerprint_covers_identity_and_project_settings() {
+        let run = || -> Run {
+            serde_json::from_value(json!({
+                "id": "r1", "space": "s1", "thread": "t1", "project": "p1",
+                "acts_as": {"kind": "agent", "agent": "ag1"},
+                "worker": "Dev", "backend": "b", "model": "m", "state": "queued",
+                "step": 0, "plan": [], "holder": "", "holder_name": "", "lease_epoch": 0,
+                "lease_until": 0, "repo": "o/r", "base": "main", "branch": null, "pr": null,
+                "changes": null, "spent_cents": 0, "tokens": 0, "question": null,
+                "error": null, "activity": null, "started": 1, "updated": 1
+            }))
+            .unwrap()
+        };
+        let project = || -> Project {
+            serde_json::from_value(json!({
+                "id": "p1", "space": "s1", "name": "Notes", "key": "NOT", "host": "github",
+                "repo": "o/r", "default_branch": "main",
+                "acts_as": {"kind": "agent", "agent": "ag1"},
+                "members": ["ana"], "next_item": 1, "created": 1
+            }))
+            .unwrap()
+        };
+        let print =
+            |r: &Run, who: &str, p: &Project| crate::kept::print(&print_for(r, who, None, Some(p)));
+        let base = print(&run(), "ana", &project());
+        // The next run of the thread: the same.
+        let mut next = run();
+        next.id = "r2".into();
+        next.started = 2;
+        next.branch = Some("ether/x".into());
+        assert_eq!(print(&next, "ana", &project()), base);
+
+        assert_ne!(print(&run(), "bob", &project()), base);
+        let owner = ActsAs::Owner {
+            person: "ana".into(),
+        };
+        let runs: [fn(&mut Run); 4] = [
+            |r| r.thread = "t2".into(),
+            |r| r.space = "s2".into(),
+            |r| r.repo = Some("o/other".into()),
+            |r| {
+                r.acts_as = ActsAs::Agent {
+                    agent: "ag2".into(),
+                }
+            },
+        ];
+        for change in runs {
+            let mut r = run();
+            change(&mut r);
+            assert_ne!(print(&r, "ana", &project()), base);
+        }
+        let mut r = run();
+        r.acts_as = owner.clone();
+        assert_ne!(print(&r, "ana", &project()), base);
+        let projects: [fn(&mut Project); 5] = [
+            |p| p.id = "p2".into(),
+            |p| p.repo = "o/other".into(),
+            |p| p.default_branch = "dev".into(),
+            |p| {
+                p.git = Some(crate::types::ProjectGit {
+                    limits: None,
+                    protected: vec!["release".into()],
+                })
+            },
+            |p| p.needs.labels = vec!["gpu".into()],
+        ];
+        for change in projects {
+            let mut p = project();
+            change(&mut p);
+            assert_ne!(print(&run(), "ana", &p), base);
+        }
+        let mut p = project();
+        p.acts_as = owner;
+        assert_ne!(print(&run(), "ana", &p), base);
+    }
+
+    #[test]
+    fn the_fingerprint_covers_the_egress_policy_but_not_the_key() {
+        let egress = || crate::remote::SandboxEgress {
+            ruled: vec!["github.com".into()],
+            bypass: Vec::new(),
+            github: "on".into(),
+            key: crate::sandbox::Secret::new(crate::egress_gw::new_key()),
+            trust: crate::remote::Trust::Pem("ca".into()),
+            rewrite_to: None,
+        };
+        let base = print_egress(&egress());
+        assert_eq!(print_egress(&egress()), base, "each run has its own key");
+        let mut e = egress();
+        e.github = "off".into();
+        assert_ne!(print_egress(&e), base);
+        let mut e = egress();
+        e.ruled.push("feed.example".into());
+        assert_ne!(print_egress(&e), base);
+        let mut e = egress();
+        e.bypass.push("pinned.example".into());
+        assert_ne!(print_egress(&e), base);
+        let mut e = egress();
+        e.trust = crate::remote::Trust::Pem("another ca".into());
+        assert_ne!(print_egress(&e), base);
+    }
+
     #[test]
     fn which_runs_a_node_may_take() {
         let now = 1_000;
