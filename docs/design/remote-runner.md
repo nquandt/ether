@@ -200,18 +200,13 @@ With the neutral protocol the node stores the session as opaque bytes. `stage` c
 
 **Parking** means: the node sends `park`, the runner checkpoints, stops the harness and answers `parked`, and the node deletes the sandbox. The next turn, or an answer, then stages a new sandbox from the store; the answer goes into `stage`, and the adapter adds it to the session.
 
-**Locally: an idle window, then park** (decided 2026-12-20).
+**While a run waits on `ask_person`:** the sandbox stays up for an idle window, 10 min by default (`sandbox_idle_ms`). An answer within it goes to the living sandbox. At the end of the window the node parks the run. A node that is out of slots parks its oldest waiting run first, before a queued run waits.
 
-- After a turn ends, or while a run waits on `ask_person`, the local sandbox stays up for an idle window: 10 min by default, the setting `sandbox_idle_ms`.
-- A new turn or an answer within the window reuses the living sandbox: the turn goes down as `turn`, the answer as `tool_result`. Tools that the agent installed and files that Git ignores (`node_modules`, build output) are still there.
-- At the end of the window the node parks the run.
-- A node restart, or a stop of the node, parks it too. Nothing depends on the window: the checkpoint is the state, and a parked run resumes the same way.
-- An idle sandbox holds its slot. A node that is out of slots parks its oldest idle sandbox first, before a queued run waits.
-- There is no warm pool of empty sandboxes in V1.
+**After a turn ends:** the sandbox is kept for the next message of the thread, first warm, then suspended. See section 15.
 
-**In the cloud: park after each turn,** and when a run waits on `ask_person` past a short grace (2 min to start). Suspend instead of delete is an optional fast path for groups with the `suspend` capability, with a cap (30 min to start), after which the sandbox is deleted. It is never needed for correctness.
+There is no warm pool of empty sandboxes in V1. Nothing depends on a kept sandbox: the checkpoint is the state, and a parked run resumes from it.
 
-After a park, only what Git sees in `/work` comes back. The restore note (section 2) tells the agent that tools it installed outside `/work`, and ignored files, may be gone.
+After a park, only what Git sees in `/work` comes back. The restore note tells the agent that tools it installed, and ignored files, are gone (section 15, "What a new sandbox has").
 
 ### The platform exec stream: a note
 
@@ -882,3 +877,105 @@ flowchart LR
 - a sandbox that is gone (its machine died) is restaged from the checkpoint.
 
 The runner's tests cover the reconnect while the sandbox lives and `moved` ([runner/test](../../runner/test)).
+
+## 15. Keep the sandbox between turns
+
+The next message of a thread reuses the sandbox of the one before, so installed tools, `node_modules`, build output and caches are still there, and the follow-up starts at once.
+
+**Why both a warm and a suspended window** (measured on Azure, 2026-12-21). A sandbox reaches the gateway through the VNet only 11 to 13 s after its start, and again 11 to 14 s after a resume. A stop takes 5 to 6 s, a resume 2 to 3 s; memory, processes and disk stay. So suspend keeps the state but not the start time: only a sandbox that still runs answers at once.
+
+**The checkpoint stays the state.** Before a sandbox goes idle, the run is shipped and its session is committed. A kept sandbox is a cache: each problem with it ends in a new sandbox from the checkpoint, at the same lease epoch, and the run does not fail.
+
+### The states
+
+One record per kept sandbox, `KeptSandbox` (kind `kept`), in the space of its thread. Its ID is the sandbox name. It names the thread, the run and epoch that created the sandbox (`origin`, `since`: the labels and the runner token say the same), the holder node, a fingerprint, the last ack, the ends of the two windows, and `run`: the run that uses it now, or none.
+
+"A living sandbox with no run" is a state of its own (`run` is none). A later step can start a sandbox before the first message and put it in this state; that is not built.
+
+```mermaid
+stateDiagram-v2
+  [*] --> InUse: a run creates it
+  InUse --> Warm: done, shipped, committed
+  Warm --> InUse: next message (claim)
+  Warm --> Suspended: warm window over, or its slot is needed
+  Suspended --> InUse: next message (claim, resume)
+  Warm --> Deleted: no suspend, access lost, quota
+  Suspended --> Deleted: window over, cap, quota, access lost
+  InUse --> Deleted: failed, stopped, parked, or the reuse failed
+  Deleted --> [*]
+```
+
+| Setting | Default | 0 means |
+| --- | --- | --- |
+| `sandbox_warm_ms` (`ETHER_SANDBOX_WARM_MS`) | 15 min; it starts again after each turn | not warm |
+| `sandbox_keep_ms` (`ETHER_SANDBOX_KEEP_MS`) | 48 h, after the warm window; only on a group with `suspend` | not suspended: deleted at the end of the warm window |
+| `sandbox_kept_max` (`ETHER_SANDBOX_KEPT_MAX`) | 20 suspended sandboxes per node on a shared group, the node's slots on a machine's own group | none suspended |
+
+With both windows 0, a sandbox is deleted at the end of its run, as before. No sandbox is kept past 6 days after its first run started, because its runner token ends after 7.
+
+- **Who changes the state.** Each change is a compare-and-set on the record's version, in one write with what belongs to it. "Done" and "idle" are one write. The claim is one write with the new run's `runner_sandbox`. A give-up deletes the record first, then the sandbox. So of a claim, a give-up and a sweep, one wins, and the others leave the sandbox alone.
+- **Warm.** The runner stays connected and the node's keepalive runs (every 100 s on ACA, whose own auto-suspend is 300 s), so the group does not suspend it early. The keepalive stops when the warm window ends.
+- **Suspended.** The node calls `stop` on the group. The runner notices the clock jump after the resume and dials again at once.
+
+### When a sandbox is reused
+
+All of these must hold; else the run gets a new sandbox:
+
+- the run is new (not a retry or a move) and continues the thread's session;
+- the record is idle, in its windows, in the same space and thread, and this node holds it (or its holder is gone);
+- the fingerprint is equal: deployment, space, thread, project and its settings (repository, host, base branch, acting identity, Git policy, needs), repository, agent and its Agent ID, acting identity and person, sandbox kind, image, node version, the gateway's stable name, and egress policy;
+- the project is not archived, and the person or the agent still has access.
+
+The claim then binds the sandbox to the new run ([identity.rs](../../crates/ether/src/identity.rs)), and only within the same space and acting identity.
+
+**The working tree.** The node sends `next` with the new stage. The runner stops the old harness, and brings the repository to what a new clone would have: it fetches the base, asks the remote for the run branch, and checks out the pushed branch, or the base if the branch is gone (merged and deleted). A push or a merge by a person is thus taken in. The tree must be clean before and after (Git-ignored files stay), with no merge or rebase under way. Then it answers `ready` with the head, runs the project's setup and starts the harness with the session of the checkpoint. The setup costs little in a kept sandbox: it asks mise what is missing, and installs nothing when the tools are there. The agent's instructions still have the install hint. An error in `ready`, a runner that does not connect in 45 s, or no `ready` in 120 s ends in a new sandbox.
+
+`next` and `ready` are additive: the runner names `ready` in the `ops` of its hello, and a sandbox whose runner does not know it is not kept.
+
+### Tokens between runs
+
+| | In the sandbox | At the end of the run | For the next run |
+| --- | --- | --- | --- |
+| Runner token | no (ACA: in the runner's memory) | stays: it only says which sandbox calls | the same one |
+| Run token (models, feeds, Git route) | never | dead (`gateway::finish`), before the sandbox is idle | a new one, bound to the runner's new connection slot |
+| Egress key | never: the egress proxy adds it | dead with the run token | a new one |
+| Step files of the thread (store and read, over the connection) | - | closed (`close_files`) | the new slot has the new run's scope |
+
+1. **End of the run.** `gateway::finish` removes the run token, its Git route and its egress key. The connection stays up but names a dead token: a model or Git call on it is refused. So is a call that the egress proxy still sends with the old key.
+2. **Idle.** The node makes a new egress key and sets it with `set_egress`. No run has this key, so it opens nothing.
+3. **The next run.** The node registers the sandbox with a new slot that holds the new run token, and binds the idle key to that token. The runner dials again (`moved`) and gets the new slot. The runner's token still names the run that created the sandbox; the slot and the store lookup know it as the `origin`.
+
+ACA applies a new policy 1 to 3 s late. That is why the new key is set when the sandbox goes idle, not when the next message comes. If the message comes sooner, or the key is not known (the node restarted), the node sets a key and waits 4 s before `next`. An application that is later still gives refused calls, never more rights: the old key is dead for ever.
+
+Background processes that the agent left keep running. While the sandbox is idle they reach neither models, nor Git, nor feeds. In the next run they act with that run's rights, which is the same thread, agent, project and person.
+
+### Slots, the cap and the quota
+
+- A warm sandbox counts against the node's slots, but a queued run does not wait for it. When a run starts and there is no slot left for a new sandbox, the oldest warm one is suspended in the background (or deleted, where it cannot be suspended).
+- A suspended sandbox takes no slot. At the cap, the one that has been idle longest is deleted.
+- When the group answers a create or a resume with a quota error, the node deletes its longest-idle kept sandbox and tries again, until none is left.
+
+### The end of a kept sandbox
+
+- **On time:** the holder deletes it at the end of its window.
+- **Early:** every 30 s the holder checks its idle ones. It deletes a sandbox whose thread is gone (a closed quick chat), whose project is archived, whose agent is stopped or gone or no longer in the project, or whose person is gone or no longer a member. (Ether has no archive state for a thread.)
+- **The holder stops or moves:** on a shared group a stop frees the record (`node` is empty), and another gateway takes it over within 30 s. The same goes for a holder with no live node record. On a machine's own group a stop deletes them, and a start deletes what a crash left.
+- **The sweep** reads the record of each sandbox whose creating run has ended. It keeps an idle one in its window, and one that its present run uses. It deletes the rest.
+- **Azure's own auto-delete** is the safety net if no gateway runs: `keep` + 1 h after the suspend. It counts from the suspend, so it never ends a long run.
+
+### What a new sandbox has
+
+When a new sandbox continues a thread or a run, the restore note in the agent's instructions says what is gone, and the runner adds the files that were not saved or did not come back ([step-files.md](step-files.md)). A test holds this table ([kept.test.ts](../../runner/test/kept.test.ts), "what a rebuilt sandbox has and what it loses"):
+
+| | In a new sandbox |
+| --- | --- |
+| The session | back |
+| Changes to tracked files; new files | back, not committed |
+| Local commits that were not pushed, and the agent's other branches | back |
+| Files that Git ignores, and the keep folder `.ether/keep/` | back, up to the limits; what is over them is named |
+| Secret files (`.env` and such) | back, if the deployment has a key for them and the run acts as the same identity |
+| Cache and build folders (`node_modules`, `target`) | lost; the agent is told which |
+| Stashes | lost |
+| Installed tools, processes, files outside the work folder | lost |
+
+With no repository, the files in the work folder come back in the same way.

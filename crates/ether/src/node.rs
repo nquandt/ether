@@ -264,6 +264,11 @@ impl Node {
             wake_runs: Default::default(),
             group_shared: Default::default(),
             runner_key: Default::default(),
+            keeper: crate::kept::Keeper::new(
+                cfg.sandbox_warm_ms,
+                cfg.sandbox_keep_ms,
+                cfg.sandbox_kept_max,
+            ),
         });
         // What this node offers runs, from its config; the group's probe
         // fills in the kinds and images it really has.
@@ -524,13 +529,20 @@ impl Node {
         };
         if let Some(group) = local_group.clone() {
             let (inner, mut stopped) = (inner.clone(), stopped.clone());
+            let stopped_too = stopped.clone();
             let deployment = mesh.cert().deployment.clone();
             let node = mesh.id().to_string();
+            let kind = cfg.sandbox;
             tasks.push((
                 "the sandbox group",
                 tokio::spawn(async move {
-                    sandbox_group_loop(inner, group, deployment, node, &mut stopped).await
+                    sandbox_group_loop(inner, group, kind, deployment, node, &mut stopped).await
                 }),
+            ));
+            // The sandboxes that stay between turns.
+            tasks.push((
+                "the kept sandboxes",
+                tokio::spawn(app.keeper.clone().run(app.clone(), stopped_too)),
             ));
         }
         // The outbox: the outside effects of the spaces that this node leads.
@@ -893,6 +905,7 @@ impl Node {
     pub async fn abort(self) {
         self.runner.abort();
         let _ = self.runner.await;
+        self.inner.app.keeper.forget();
         let leases = std::mem::take(&mut *self.inner.leases.lock().expect("lock"));
         for t in self.tasks.into_iter().map(|(_, t)| t).chain(leases) {
             t.abort();
@@ -951,26 +964,17 @@ fn capacity_now(app: &App) -> Option<crate::sandbox::Capacity> {
 async fn sandbox_group_loop(
     inner: Arc<Inner>,
     group: Arc<dyn crate::sandbox::SandboxGroup>,
+    kind: crate::harness::SandboxKind,
     deployment: String,
     node: String,
     stopped: &mut watch::Receiver<bool>,
 ) {
     use crate::sandbox::sweep;
     let lookup = {
-        let spaces = inner.spaces.clone();
-        move |space: String, run: String| {
-            let spaces = spaces.clone();
-            async move {
-                match spaces.get::<crate::types::Run>(&space, &run).await {
-                    Ok(Some(r)) => sweep::RunView::Found {
-                        state: r.state,
-                        epoch: r.lease_epoch,
-                        sandbox: r.runner_sandbox,
-                    },
-                    Ok(None) => sweep::RunView::Missing,
-                    Err(_) => sweep::RunView::Unreadable,
-                }
-            }
+        let app = inner.app.clone();
+        move |space: String, run: String, sandbox: String| {
+            let app = app.clone();
+            async move { crate::kept::view(&app, &space, &run, &sandbox).await }
         }
     };
     match sweep::sweep_own(&*group, &deployment, &node, lookup.clone()).await {
@@ -983,6 +987,7 @@ async fn sandbox_group_loop(
     }
     let shared = match group.probe().await {
         Ok(c) => {
+            inner.app.keeper.probed(group.clone(), kind, &c);
             if let Some(mut mine) = inner.app.board.mine() {
                 mine.slots = c.max_sandboxes;
                 mine.kinds = c.kinds;

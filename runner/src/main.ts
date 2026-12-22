@@ -32,7 +32,7 @@
 // by default the runner keeps trying while its sandbox lives).
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -52,7 +52,7 @@ import { StepFiles } from "./files.ts";
 import { repoName } from "./manifest.ts";
 import { DEFAULT_SETUP_MS, Setup } from "./setup.ts";
 import { IMAGE_MISE, INSTALL_HINT, installTools, miseEnv } from "./tools.ts";
-import { change, checkpoint, prepare, ship, withSession } from "./workspace.ts";
+import { change, checkpoint, head, prepare, ship, withSession } from "./workspace.ts";
 import type { Step } from "./setup.ts";
 import type { Points } from "./workspace.ts";
 
@@ -155,11 +155,13 @@ export async function run(s: Settings): Promise<number> {
   let saving = false;
   let turn: string | null = null;
   const turns = new Set<string>();
+  /** The runs that `next` named. */
+  const nexts = new Set<string>();
   let parked = false;
   let ended = false;
   // A stop, a park or a cancel ends the project's setup at once; it does not
   // wait behind it in the queue.
-  const stopSetup = new AbortController();
+  let stopSetup = new AbortController();
   let finish: (code: number) => void = () => {};
   const finished = new Promise<number>((r) => (finish = r));
 
@@ -240,8 +242,10 @@ export async function run(s: Settings): Promise<number> {
     return { always, now };
   };
 
-  const onPi = (e: PiEvent): void =>
+  const onPi = (from: Pi, e: PiEvent): void =>
     serial(async () => {
+      // An event of a harness that `next` replaced.
+      if (from !== pi) return;
       if (e.ckpt) await sendCkpt(e.ckpt);
       conn.sendDurable(e.frame);
       if (e.frame.type === "settled") turn = null;
@@ -253,6 +257,47 @@ export async function run(s: Settings): Promise<number> {
       }
     });
 
+  /** Gets the work folder ready for `d`. */
+  const ready = async (d: Stage, kept: boolean): Promise<Stage> => {
+    // A relative work folder is from the runner's working folder (a host
+    // sandbox's own folder).
+    const st: Stage = { ...d, work: resolve(d.work) };
+    stage = st;
+    forward.setTools(st.tools);
+    const before = files;
+    files = st.files && link.on ? new StepFiles({ work: st.work, state: s.state, link, files: st.files, repo: st.git && repoName(st.git.remote) }) : null;
+    // A kept work folder has its files: nothing comes from the store.
+    if (kept) await files?.adopt(before);
+    else await files?.load();
+    const diff = files && !kept ? await files.change(st.diff) : st.diff;
+    points = await prepare(st.work, { ...st, diff }, forward.url, kept);
+    const note = await files?.restore(points, kept);
+    if (note) st.restore = st.restore ? `${st.restore}\n\n${note}` : note;
+    return st;
+  };
+
+  /** Sets the project up and starts the harness. */
+  const start = async (st: Stage): Promise<void> => {
+    // In a kept sandbox the tools are there: a look, and no install.
+    const setup = await setUp(st.work);
+    st.instructions += setup.always;
+    news = [st.restore, setup.now].filter(Boolean).join("\n\n");
+    const p: Pi = new Pi({
+      argv: s.pi,
+      agentDir,
+      stage: st,
+      forward: forward.url,
+      onEvent: (e) => onPi(p, e),
+      onExit: (reason, expected) => {
+        if (expected || ended) return;
+        turn = null;
+        serial(() => void conn.sendDurable({ type: "error", reason }));
+      },
+    });
+    pi = p;
+    p.start();
+  };
+
   const onDown = (d: Down): void => {
     if (!isDownType(d.type)) {
       conn.sendLive({ type: "unknown", op: String((d as { type: unknown }).type) });
@@ -262,32 +307,33 @@ export async function run(s: Settings): Promise<number> {
       case "stage":
         serial(async () => {
           if (stage) return;
-          // A relative work folder is from the runner's working folder (a
-          // host sandbox's own folder).
-          const st: Stage = { ...d, work: resolve(d.work) };
-          stage = st;
-          forward.setTools(st.tools);
-          if (st.files && link.on) files = new StepFiles({ work: st.work, state: s.state, link, files: st.files, repo: st.git && repoName(st.git.remote) });
-          await files?.load();
-          const diff = files ? await files.change(st.diff) : st.diff;
-          points = await prepare(st.work, { ...st, diff }, forward.url);
-          const note = await files?.restore(points);
-          const setup = await setUp(st.work);
-          st.instructions += setup.always;
-          news = [st.restore, note, setup.now].filter(Boolean).join("\n\n");
-          pi = new Pi({
-            argv: s.pi,
-            agentDir,
-            stage: st,
-            forward: forward.url,
-            onEvent: onPi,
-            onExit: (reason, expected) => {
-              if (expected || ended) return;
-              turn = null;
-              serial(() => void conn.sendDurable({ type: "error", reason }));
-            },
-          });
-          pi.start();
+          await start(await ready(d, false));
+        });
+        return;
+      case "next":
+        if (nexts.has(d.run)) return;
+        nexts.add(d.run);
+        // What stopped the run before does not stop this one.
+        stopSetup = new AbortController();
+        serial(async () => {
+          const old = pi;
+          pi = null;
+          turn = null;
+          turns.clear();
+          parked = false;
+          let st: Stage;
+          try {
+            await old?.stop();
+            // The session comes with the stage: the store has the newest one.
+            rmSync(join(agentDir, "sessions"), { recursive: true, force: true });
+            st = await ready(d.stage, true);
+          } catch (e) {
+            conn.sendDurable({ type: "ready", run: d.run, head: null, error: (e as Error).message });
+            return;
+          }
+          // The work folder is right: from here it is like a new sandbox.
+          conn.sendDurable({ type: "ready", run: d.run, head: await head(st.work), error: null });
+          await start(st);
         });
         return;
       case "turn":

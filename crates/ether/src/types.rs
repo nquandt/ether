@@ -731,6 +731,43 @@ pub struct FileChange {
     pub deletions: u64,
 }
 
+/// A sandbox that outlives its run, for the next message of its thread (see
+/// [`crate::kept`]). Its ID is the sandbox's name. Internal: no API has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptSandbox {
+    pub id: String,
+    pub space: String,
+    pub thread: String,
+    pub project: Option<String>,
+    /// The agent that it acts as; none for a person.
+    pub agent: Option<String>,
+    /// The person that its runs act for.
+    pub person: String,
+    /// The run and the lease epoch that made it: its labels and its runner
+    /// token say the same.
+    pub origin: String,
+    pub since: u64,
+    pub born: u64,
+    /// What it was made with ([`crate::kept::print`]): a run reuses it only
+    /// if its own is equal.
+    pub print: String,
+    /// The node that holds it while it is idle; empty: any gateway takes it.
+    pub node: String,
+    /// The run that uses it now; none: it is idle.
+    pub run: Option<String>,
+    /// The runner answered `ready` for `run`.
+    pub ready: bool,
+    /// The last runner sequence that the store holds.
+    pub acked: u64,
+    pub warm_until: u64,
+    pub until: u64,
+    /// Since when it is idle.
+    pub idle: u64,
+    #[serde(default)]
+    pub version: u64,
+}
+obj!(KeptSandbox, "kept", parent: thread, sort: born);
+
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct Run {
     pub id: String,

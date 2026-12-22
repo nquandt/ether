@@ -330,6 +330,11 @@ pub trait SandboxGroup: Send + Sync {
     async fn set_egress(&self, _sb: &SandboxRef, _p: &EgressPolicy) -> Result<(), GroupError> {
         Err(GroupError::Unsupported("set_egress"))
     }
+    /// How long after `set_egress` the new policy applies for sure. Zero: at
+    /// once (the node's own proxy).
+    fn egress_settle(&self, _kind: SandboxKind) -> Duration {
+        Duration::ZERO
+    }
     /// Put a file into a sandbox.
     async fn stage_file(
         &self,
@@ -464,6 +469,11 @@ impl SandboxGroup for LocalGroup {
         self.backend(sb.kind)?.set_egress(sb, p).await
     }
 
+    fn egress_settle(&self, kind: SandboxKind) -> Duration {
+        self.backend(kind)
+            .map_or(Duration::ZERO, |g| g.egress_settle(kind))
+    }
+
     async fn stage_file(
         &self,
         sb: &SandboxRef,
@@ -540,7 +550,10 @@ pub fn local_group(
     }
     if let Some(a) = &cfg.aca {
         match aca::AcaGroup::from_config(a) {
-            Ok(g) => backends.push((SandboxKind::Aca, Arc::new(g))),
+            Ok(g) => backends.push((
+                SandboxKind::Aca,
+                Arc::new(g.delete_after(crate::kept::delete_after(cfg.sandbox_keep_ms))),
+            )),
             Err(e) => eprintln!("the ACA sandbox group: {e}"),
         }
     }

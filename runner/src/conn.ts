@@ -3,7 +3,8 @@
 // (re)connect, and reconnects with backoff (1 s doubling to 15 s). It keeps
 // trying while its sandbox lives: after a gateway restart another gateway
 // adopts this sandbox and its `welcome` brings the new epoch. `moved` makes
-// it dial again at once. A break limit (`breakMs`, off by default) ends the
+// it dial again at once. So does a jump of the clock: the sandbox was
+// suspended and resumed, and the old connection is dead. A break limit (`breakMs`, off by default) ends the
 // runner after a break that long.
 
 import { createHash } from "node:crypto";
@@ -38,8 +39,14 @@ export interface ConnOptions {
   welcomeMs?: number;
   /** A ping each interval; no frame for 3 intervals counts as a break. */
   pingMs?: number;
+  /** The wall clock (tests set it). */
+  now?: () => number;
   log?: (s: string) => void;
 }
+
+/** How often the runner looks at the clock, and the jump that means a suspend. */
+const LOOK_MS = 1000;
+export const JUMP_MS = 15_000;
 
 /** A checkpoint body as its parts. */
 export function parts(seq: number, body: string): CkptPart[] {
@@ -65,6 +72,8 @@ export class Conn {
   private waiters: { ok: () => void; fail: (e: Error) => void }[] = [];
   private timer: NodeJS.Timeout | null = null;
   private pinger: NodeJS.Timeout | null = null;
+  private looker: NodeJS.Timeout | null = null;
+  private looked: number;
   /** Runs from the dial to the `welcome`. */
   private dialer: NodeJS.Timeout | null = null;
   /** The run's epoch from the newest `welcome` (version 2), for the next hello. */
@@ -83,10 +92,12 @@ export class Conn {
       dialMs: 5000,
       welcomeMs: 15000,
       pingMs: 15000,
+      now: Date.now,
       log: (s) => process.stderr.write(`ether-runner: ${s}\n`),
       ...o,
     };
     this.backoff = this.o.backoffMs;
+    this.looked = this.o.now();
   }
 
   get connected(): boolean {
@@ -112,6 +123,20 @@ export class Conn {
     this.dial();
     this.pinger = setInterval(() => this.heartbeat(), this.o.pingMs);
     this.pinger.unref();
+    this.looked = this.o.now();
+    this.looker = setInterval(() => this.look(), LOOK_MS);
+    this.looker.unref();
+  }
+
+  /** Dials again at once if the clock jumped: the sandbox was suspended. */
+  look(): void {
+    const now = this.o.now();
+    const gap = now - this.looked;
+    this.looked = now;
+    if (gap < JUMP_MS || this.ended) return;
+    this.lostAt = null;
+    this.lastFrame = Date.now();
+    this.lost(`the clock jumped by ${Math.round(gap / 1000)} s (a suspend)`, 0);
   }
 
   /** Adds a durable frame to the spool and sends it if connected. */
@@ -162,6 +187,8 @@ export class Conn {
   private clearTimers(): void {
     if (this.timer) clearTimeout(this.timer);
     if (this.pinger) clearInterval(this.pinger);
+    if (this.looker) clearInterval(this.looker);
+    this.looker = null;
     this.stopDialer();
     this.timer = null;
     this.pinger = null;
@@ -339,6 +366,7 @@ export class Conn {
       wait = this.backoff;
       this.backoff = Math.min(this.backoff * 2, this.o.maxBackoffMs);
     }
+    if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
       this.dial();

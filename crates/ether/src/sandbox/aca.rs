@@ -258,6 +258,9 @@ pub struct AcaOpts {
     pub vnet_connection: Option<String>,
     pub blocked_identities: Vec<String>,
     pub auto_suspend_secs: Option<u64>,
+    /// The group deletes a sandbox this long after it was suspended: the
+    /// safety net if no gateway runs. None: it does not.
+    pub delete_after: Option<Duration>,
     /// The sandbox image of runs, which the probe makes ready (see
     /// [`AcaConfig::image`]).
     pub image: Option<String>,
@@ -276,6 +279,7 @@ impl Default for AcaOpts {
             vnet_connection: None,
             blocked_identities: default_blocked_identities(),
             auto_suspend_secs: None,
+            delete_after: None,
             image: None,
             wait: Duration::from_secs(180),
             image_wait: Duration::from_secs(900),
@@ -337,6 +341,12 @@ impl AcaGroup {
     /// The group of a node setting.
     pub fn from_config(c: &AcaConfig) -> Result<Self, String> {
         Ok(AcaGroup::new(c.client()?, AcaOpts::from(c)))
+    }
+
+    /// Sets [`AcaOpts::delete_after`].
+    pub fn delete_after(mut self, after: Option<Duration>) -> Self {
+        self.opts.delete_after = after;
+        self
     }
 
     /// Whether the sandboxes join a VNet (and so may reach the node's
@@ -581,7 +591,12 @@ impl AcaGroup {
                 interval: Some(self.opts.idle_secs()),
                 mode: Some(m::SuspendMode::Memory),
             }),
-            auto_delete_policy: None,
+            auto_delete_policy: self.opts.delete_after.map(|d| m::AutoDeletePolicy {
+                enabled: true,
+                delete_interval_in_seconds: Some(d.as_secs()),
+                delete_interval_in_days: None,
+                trigger: Some(m::AutoDeleteTrigger::AfterSuspend),
+            }),
         });
         Ok(req)
     }
@@ -830,6 +845,11 @@ impl SandboxGroup for AcaGroup {
 
     fn keepalive_every(&self, _kind: SandboxKind) -> Option<Duration> {
         Some(self.opts.keepalive_every())
+    }
+
+    /// A new policy applies 1 to 3 s after the call (measured 2026-12-21).
+    fn egress_settle(&self, _kind: SandboxKind) -> Duration {
+        Duration::from_secs(4)
     }
 
     async fn set_egress(&self, sb: &SandboxRef, p: &EgressPolicy) -> Result<(), GroupError> {

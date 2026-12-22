@@ -108,6 +108,22 @@ A path must be relative, without `..`, `.git`, a drive, a backslash or a reserve
 
 A manifest that is missing falls back to the saved diff, with a note. A store that does not answer fails the start, and the run can be retried: it must not go on with half its files.
 
+When the turn was shipped, the branch is past the start of the manifest. Then the run branch has the commits already, and only the agent's other local branches come back. "Local commits" is in the note only if their last one is not in the branch.
+
+## In a kept sandbox
+
+The next turn of a thread can go on in the sandbox of the last one ([remote-runner.md, section 15](remote-runner.md#15-keep-the-sandbox-between-turns)). Its work folder has the files already, and they may be newer than the store: a background process of the agent may have written after the last checkpoint.
+
+- **Nothing is read and nothing is written back.** The runner does not load the manifest and restores no file, commit or change.
+- **Only changes are sent.** The runner takes over the state of the run before: known files, pieces and the last manifest. A file that changed while the sandbox was idle goes with the first checkpoint of the next run.
+- **Only what the committed manifest names.** The node deletes every other piece (after a commit, or in the sweep of a later run). So the runner takes over only the pieces that its last manifest names, and forgets those of a step that failed. If the manifest in the stage is not its last one, it answers `ready` with an error, and the node uses a new sandbox, which restores from the store.
+- **No sweep before a reuse.** Pieces that no commit named stay until the thread gets a new sandbox or is deleted.
+- **The owner is the same.** The acting identity and the person are in the fingerprint of the kept sandbox, so another owner gets a new sandbox, where the sealed pieces of the first one do not open. The secret files in the first sandbox go with it.
+- **An idle sandbox has no step files.** The node takes no piece from it and gives it none until the next run.
+- **What the run did not ship.** The agent's other branches in the kept repository count as local commits of the new run and are saved again. If the run branch has a commit that was never pushed (made after the ship), the runner refuses, and a new sandbox is used.
+
+Tests: [kept.test.ts](../../runner/test/kept.test.ts), [next.test.ts](../../runner/test/next.test.ts), and on the node [kept.rs](../../crates/ether/tests/kept.rs) (`step_files_go_on_with_a_kept_sandbox_but_not_to_another_person`).
+
 ## Compatibility
 
 All additive in protocol 2: frames `file_put` and `file_get` up, `file_ref` and `file_data` down; the optional `files` in `stage`, in the checkpoint and `kept_out` in `shipped`.

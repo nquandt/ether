@@ -562,6 +562,10 @@ struct World {
 }
 
 impl World {
+    fn sandbox_dir(&self, name: &str) -> PathBuf {
+        self._tmp.path().join("node").join("sandboxes").join(name)
+    }
+
     fn sandboxes(&self) -> Vec<String> {
         let dir = self._tmp.path().join("node").join("sandboxes");
         std::fs::read_dir(dir)
@@ -853,9 +857,69 @@ async fn a_run_through_the_runner_pushes_through_the_git_route() {
     assert!(titles.contains(&format!("Pushed {branch}")), "{titles:?}");
     assert!(titles.contains(&"Opened PR #1".to_string()), "{titles:?}");
 
-    // The sandbox is gone.
-    assert_eq!(w.sandboxes(), Vec::<String>::new());
+    // The sandbox stays for the next message. In the meantime something the
+    // agent started writes a file there.
+    let kept = w.sandboxes();
+    assert_eq!(kept.len(), 1);
+    let notes = files_with(&w.sandbox_dir(&kept[0]), "Task: Write the notes");
+    let work = notes
+        .iter()
+        .find(|p| p.ends_with("ether-notes.md"))
+        .expect("the work folder")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    std::fs::create_dir_all(work.join("local")).unwrap();
+    std::fs::write(work.join("local/late.txt"), "written while idle\n").unwrap();
+
+    // The next message goes on there, with the real runner: no new clone, no
+    // install, the file is still there, and the push goes on the same PR.
+    w.c.ok(
+        "POST",
+        &format!("{path}/messages"),
+        json!({"text": "Write the notes once more"}),
+    )
+    .await;
+    let v =
+        w.c.wait("the second run", &path, |v| {
+            v["run"]["id"] != *run && v["run"]["state"] == "done"
+        })
+        .await;
+    in_one_go(&v);
+    let steps = v["steps"].to_string();
+    assert!(
+        steps.contains("Continued in the same sandbox on "),
+        "{steps}"
+    );
+    assert_eq!(w.sandboxes(), kept);
+    let late = std::fs::read_to_string(work.join("local/late.txt")).unwrap();
+    assert_eq!(late, "written while idle\n");
+    let head2 = head_of(&w.bare, &branch).expect("the branch is there");
+    assert_ne!(head2, head);
+    assert_eq!(git(&w.bare, &["rev-parse", &format!("{head2}^")]), head);
+    assert_eq!(w.gh.lock().unwrap().pulls.len(), 1);
+    // The run's first checkpoint saved that file: it is in the store.
+    let id = v["run"]["id"].as_str().unwrap();
+    let query = ether::model::Query::Get {
+        kind: "runstate".into(),
+        id: id.into(),
+    };
+    let spaces = &w.node.app().spaces;
+    let st = spaces.query(&w.space, query).await.unwrap();
+    let thread = v["thread"]["id"].as_str().unwrap();
+    let at = |r: &str| format!("files/{}/{thread}/{r}", w.space);
+    let mut manifest = Vec::new();
+    for r in st["files"]["manifest"].as_array().expect("a manifest") {
+        let piece = spaces.bucket().get(&at(r.as_str().unwrap())).await.unwrap();
+        manifest.extend(piece.expect("the piece is stored").0);
+    }
+    let manifest = String::from_utf8(manifest).unwrap();
+    assert!(manifest.contains("local/late.txt"), "{manifest}");
+
+    // The node stops: its own machine's sandboxes end with it.
+    let dir = w.sandbox_dir(&kept[0]);
     w.node.stop().await;
+    assert!(!dir.exists());
 }
 
 /// The same run on Azure DevOps in a project that acts as a team agent
@@ -962,7 +1026,7 @@ async fn a_run_on_azure_devops_pushes_and_opens_its_pr_as_the_agent_user() {
         assert!(!v.to_string().contains(t));
     }
     assert_egress(&w, &run, "dev.azure.com").await;
-    assert_eq!(w.sandboxes(), Vec::<String>::new());
+    assert_eq!(w.sandboxes().len(), 1, "kept for the next message");
     w.node.stop().await;
 }
 
@@ -1215,7 +1279,8 @@ async fn the_assistant_recalls_through_the_runner_within_its_scope() {
     let recall: Vec<&GatewayCall> = calls.iter().filter(|c| c.path == "ether/recall").collect();
     assert_eq!(recall.len(), 1, "{calls:?}");
     assert_eq!(recall[0].status, 200);
-    assert_eq!(w.sandboxes(), Vec::<String>::new());
+    // Kept, and the node has one slot: the next thread does not wait for it.
+    assert_eq!(w.sandboxes().len(), 1);
 
     // Reading Ben's thread from Ana's run: refused by the node, and the
     // refusal is the tool's error; nothing of the thread comes back.

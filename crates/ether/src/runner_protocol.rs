@@ -79,6 +79,14 @@ pub enum Up {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         kept_out: Vec<String>,
     },
+    /// The answer to `next`: ready for the turn of `run` at `head`, or why
+    /// not (the node then uses a new sandbox).
+    Ready {
+        seq: u64,
+        run: String,
+        head: Option<String>,
+        error: Option<String>,
+    },
     ToolCall {
         seq: u64,
         call: String,
@@ -153,6 +161,7 @@ impl Up {
             | Up::Error { seq, .. }
             | Up::Parked { seq, .. }
             | Up::Shipped { seq, .. }
+            | Up::Ready { seq, .. }
             | Up::ToolCall { seq, .. }
             | Up::Ckpt { seq, .. } => Some(*seq),
             Up::Hello(_)
@@ -264,6 +273,12 @@ pub enum Down {
         reason: String,
     },
     Stage(Box<Stage>),
+    /// The next run of the thread uses this kept sandbox. `stage` is a
+    /// [`Down::Stage`].
+    Next {
+        run: String,
+        stage: Box<Down>,
+    },
     Turn {
         id: String,
         text: String,
@@ -411,6 +426,7 @@ pub const UP_TYPES: &[&str] = &[
     "error",
     "parked",
     "shipped",
+    "ready",
     "tool_call",
     "ckpt",
     "model_call",
@@ -427,6 +443,7 @@ pub const DOWN_TYPES: &[&str] = &[
     "welcome",
     "refused",
     "stage",
+    "next",
     "turn",
     "steer",
     "park",
@@ -647,6 +664,12 @@ mod tests {
                 error: None,
                 kept_out: vec![".env".into()],
             },
+            Up::Ready {
+                seq: 9,
+                run: "r2".into(),
+                head: None,
+                error: Some("dirty".into()),
+            },
             Up::ToolCall {
                 seq: 9,
                 call: "k1".into(),
@@ -762,6 +785,10 @@ mod tests {
                 }),
             })),
             Down::Stage(Box::default()),
+            Down::Next {
+                run: "r2".into(),
+                stage: Box::new(Down::Stage(Box::default())),
+            },
             Down::Turn {
                 id: "t1".into(),
                 text: "go".into(),

@@ -58,11 +58,16 @@ export class GitTracker {
     this.points = points;
   }
 
-  /** Begins at the clone as it is now: only what differs from it is saved. */
-  static async open(work: string, tmp: string, points: Points): Promise<GitTracker> {
+  /**
+   * Begins at the clone as it is now: only what differs from it is saved. In
+   * a `kept` one the branches beside the run's own are the agent's, from the
+   * runs before: a new clone would not have them, so they are saved.
+   */
+  static async open(work: string, tmp: string, points: Points, kept = false): Promise<GitTracker> {
     const dir = resolve(work, must(await git(work, ["rev-parse", "--git-dir"]), "git rev-parse"));
     const t = new GitTracker(work, dir, tmp, { head: null, ref: null, refs: [] }, points);
-    Object.assign(t.start, await t.refs());
+    const now = await t.refs();
+    Object.assign(t.start, kept ? { ...now, refs: now.refs.filter((r) => r[0] === now.ref) } : now);
     return t;
   }
 
@@ -160,6 +165,35 @@ export class GitTracker {
   }
 }
 
+/** Why branches with these names and commits are refused, or null. */
+async function badRefs(work: string, refs: [string, string][]): Promise<string | null> {
+  if (!refs.every((r) => SHA.test(r[1]))) return "a commit ID that is not one";
+  for (const [name] of refs) {
+    if (!name.startsWith("refs/heads/") || (await git(work, ["check-ref-format", name])).code !== 0) return "a branch name that is not one";
+  }
+  return null;
+}
+
+/**
+ * Makes branches that the clone does not have, and touches nothing else; the
+ * reason if that fails, and then none is there.
+ */
+export async function restoreBranches(work: string, refs: [string, string][], pack: Buffer | null): Promise<string | null> {
+  const bad = await badRefs(work, refs);
+  if (bad) return bad;
+  if (pack) {
+    const r = await git(work, ["index-pack", "--stdin", "--fix-thin"], {}, pack);
+    if (r.code !== 0) return `git index-pack: ${r.err.trim()}`;
+  }
+  // All or none, and only for commits that are complete.
+  for (const [, id] of refs) {
+    const r = await git(work, ["rev-list", "--count", id, "--not", "--all"]);
+    if (r.code !== 0) return `git rev-list: ${r.err.trim()}`;
+  }
+  const r = await git(work, ["update-ref", "--stdin"], {}, refs.map(([name, id]) => `create ${name} ${id}\n`).join(""));
+  return r.code === 0 ? null : `git update-ref: ${r.err.trim()}`;
+}
+
 /**
  * Brings the state back into a clone at the state's start. The work tree
  * stays as it is. On a failure the clone is as before and the reason comes
@@ -168,9 +202,8 @@ export class GitTracker {
 export async function restoreGit(work: string, state: GitState, pack: Buffer | null, start: string): Promise<string | null> {
   const ids = [state.head, ...state.refs.map((r) => r[1]), ...(state.staged ? [state.staged] : [])];
   if (!ids.every((i) => SHA.test(i))) return "a commit ID that is not one";
-  for (const [name] of [...state.refs, ...(state.ref ? [[state.ref]] : [])]) {
-    if (!name.startsWith("refs/heads/") || (await git(work, ["check-ref-format", name])).code !== 0) return "a branch name that is not one";
-  }
+  const bad = await badRefs(work, [...state.refs, ...(state.ref ? [[state.ref, state.head] as [string, string]] : [])]);
+  if (bad) return bad;
   if (state.ref && !state.refs.some((r) => r[0] === state.ref && r[1] === state.head)) return "HEAD is not at its branch";
   const was = (await git(work, ["symbolic-ref", "-q", "HEAD"])).out.trim();
   const step = async (args: string[], input?: Buffer): Promise<void> => {

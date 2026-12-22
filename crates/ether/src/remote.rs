@@ -42,6 +42,9 @@
 //!   epoch, with no create: the runner reconnects and replays. At a drain
 //!   the node releases the sandbox ([`Remote::release`]) in place of a
 //!   destroy.
+//! - **Keep and reuse.** After a turn the sandbox may stay for the next run
+//!   of its thread ([`Remote::keep`], [`Remote::reuse`]; see
+//!   [`crate::kept`]).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
@@ -58,16 +61,24 @@ use crate::sandbox::egress::{EgressPolicy, Route, Secret};
 use crate::sandbox::{self, GroupError, SandboxGroup, SandboxRef, SandboxSpec, SandboxState, Size};
 
 /// How long the node waits for a runner to come back after its connection
-/// broke. The runner itself gives up after 60 s.
+/// broke.
 pub const RECONNECT_GRACE: Duration = Duration::from_secs(90);
 /// How often the node looks at the sandbox while the connection is down.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// How long a kept sandbox's runner gets to connect. A resume on ACA takes
+/// 2 to 3 s and its way to the node 11 to 14 s more (measured 2026-12-21).
+pub const REUSE_CONNECT: Duration = Duration::from_secs(45);
+/// How long it gets then to bring its work folder to the next run.
+pub const REUSE_READY: Duration = Duration::from_secs(120);
 
 /// The session format of Pi's sessions (the runner's `SESSION_FORMAT`).
 const SESSION_FORMAT: u64 = 3;
 
 /// What a run needs to start its runner in a sandbox.
 pub struct RemoteSpec {
+    /// The node, whose kept sandboxes make room in a full group; none in
+    /// tests with no node.
+    pub app: Option<Arc<crate::app::App>>,
     pub group: Arc<dyn SandboxGroup>,
     pub kind: SandboxKind,
     pub image: String,
@@ -145,6 +156,62 @@ pub struct Adopt {
     pub sandbox: String,
     /// The lease epoch that created it.
     pub since: u64,
+    /// The run that made it, if a later run uses it (see [`crate::kept`]).
+    pub origin: Option<String>,
+}
+
+/// What the egress policy of a sandbox is made of, but the key.
+#[derive(Clone, Debug)]
+pub struct Layer {
+    listener: Listener,
+    token_in_env: bool,
+    runner_token: String,
+    egress: Option<SandboxEgress>,
+}
+
+impl Layer {
+    fn of(spec: &RemoteSpec) -> Layer {
+        Layer {
+            listener: spec.listener.clone(),
+            token_in_env: spec.token_in_env,
+            runner_token: spec.runner_token.clone(),
+            egress: spec.egress.clone(),
+        }
+    }
+
+    /// Whether the sandbox has an egress key.
+    pub fn ruled(&self) -> bool {
+        self.egress.is_some()
+    }
+
+    /// The policy with the egress key `key`: only the node's listener (with
+    /// the runner token as a header), and the ruled hosts.
+    pub fn policy(&self, key: Option<&Secret>) -> EgressPolicy {
+        let (host, port) = self.listener.host_port();
+        let route = match self.listener.tls() {
+            true => Route::https(host, port),
+            false => Route::http(host, port),
+        };
+        let mut p = EgressPolicy::only(route.clone());
+        if !self.token_in_env {
+            let bearer = Secret::new(format!("Bearer {}", self.runner_token));
+            p = p.with_header(route, "authorization", bearer);
+        }
+        if let (Some(e), Some(key)) = (&self.egress, key) {
+            p = p.with_ruled(e.ruled.clone(), e.bypass.clone(), key.clone());
+            p.ruled_to = e.rewrite_to.clone();
+        }
+        p
+    }
+}
+
+/// A sandbox that stays after its run (see [`Remote::keep`]).
+pub struct Idle {
+    pub conn: RunnerConn,
+    pub keepalive: Keepalive,
+    pub group: Arc<dyn SandboxGroup>,
+    pub sb: SandboxRef,
+    pub layer: Layer,
 }
 
 /// The acks of a remote run. With `stored`, the node acks the runner only
@@ -330,9 +397,19 @@ const CREATE_TRIES: u32 = 4;
 /// The longest wait between two of them, also when the group asks for more.
 const CREATE_MAX_WAIT: Duration = Duration::from_secs(30);
 
+/// The group is full: gives up the kept sandbox that is idle longest.
+async fn made_room(app: Option<&Arc<crate::app::App>>) -> bool {
+    match app {
+        Some(a) => a.keeper.give_oldest(a).await,
+        None => false,
+    }
+}
+
 /// Creates the sandbox. A group that is busy (429) made nothing, so the same
-/// create goes again after the wait that the group asks for.
+/// create goes again after the wait that the group asks for. A full group
+/// gets it again as long as a kept sandbox can make room.
 async fn create_patiently(
+    app: Option<&Arc<crate::app::App>>,
     group: &dyn SandboxGroup,
     spec: &SandboxSpec,
 ) -> Result<SandboxRef, GroupError> {
@@ -349,6 +426,7 @@ async fn create_patiently(
                 tokio::time::sleep(wait).await;
                 tries += 1;
             }
+            Err(GroupError::Quota(_)) if made_room(app).await => {}
             r => return r,
         }
     }
@@ -402,6 +480,7 @@ pub struct Remote {
     conn: RunnerConn,
     group: Arc<dyn SandboxGroup>,
     sb: SandboxRef,
+    layer: Layer,
     keepalive: Keepalive,
     acks: Arc<Acks>,
     /// The newest checkpoint.
@@ -442,7 +521,9 @@ impl Remote {
             since: spec.adopt.as_ref().map_or(spec.epoch, |a| a.since),
             acked: spec.acks.committed.load(Ordering::SeqCst),
             files: spec.files.clone(),
+            origin: spec.adopt.as_ref().and_then(|a| a.origin.clone()),
         });
+        let layer = Layer::of(&spec);
         // A reattached runner has its stage already and ignores this one.
         let (_, state) = folders(spec.kind);
         conn.send(&Down::Stage(Box::new(spec.stage)));
@@ -452,10 +533,23 @@ impl Remote {
                 kind: spec.kind,
             };
             let keepalive = Keepalive::start(spec.group.clone(), sb.clone());
+            // The egress key of the run's last owner is dead: a new one. A
+            // failure costs the ruled hosts, not the run.
+            if let Some(e) = &spec.egress {
+                crate::gateway::bind_egress(&spec.gateway_token, e.key.expose(), &sb.name);
+                if let Err(e) = spec
+                    .group
+                    .set_egress(&sb, &layer.policy(Some(&e.key)))
+                    .await
+                {
+                    eprintln!("[{}] the new egress key was not set: {e}", sb.name);
+                }
+            }
             return Ok(Remote {
                 conn,
                 group: spec.group,
                 sb,
+                layer,
                 keepalive,
                 acks: spec.acks,
                 ckpt: None,
@@ -469,19 +563,7 @@ impl Remote {
         }
         let (host, port) = spec.listener.host_port();
         let tls = spec.listener.tls();
-        let route = match tls {
-            true => Route::https(host.clone(), port),
-            false => Route::http(host.clone(), port),
-        };
-        let egress = if spec.token_in_env {
-            EgressPolicy::only(route)
-        } else {
-            EgressPolicy::only(route.clone()).with_header(
-                route,
-                "authorization",
-                Secret::new(format!("Bearer {runner_token}")),
-            )
-        };
+        let egress = layer.policy(spec.egress.as_ref().map(|e| &e.key));
         let authority = match (host.contains(':'), tls && port == 443) {
             (_, true) => host.clone(),
             (true, false) => format!("[{host}]:{port}"),
@@ -501,12 +583,7 @@ impl Remote {
             env.insert("ETHER_RUNNER_TOKEN".to_string(), runner_token);
         }
         let name = sandbox::sandbox_name(&spec.deployment, &spec.run, spec.epoch);
-        let mut egress = egress;
         if let Some(e) = &spec.egress {
-            egress = egress.with_ruled(e.ruled.clone(), e.bypass.clone(), e.key.clone());
-            if let Some(to) = &e.rewrite_to {
-                egress.ruled_to = Some(to.clone());
-            }
             env.insert("ETHER_EGRESS_GITHUB".to_string(), e.github.clone());
             match &e.trust {
                 Trust::Pem(pem) => {
@@ -561,7 +638,7 @@ impl Remote {
                 sspec.name
             ),
         }
-        let sb = create_patiently(spec.group.as_ref(), &sspec)
+        let sb = create_patiently(spec.app.as_ref(), spec.group.as_ref(), &sspec)
             .await
             .map_err(|e| format!("the sandbox did not start: {e}"))?;
         let keepalive = Keepalive::start(spec.group.clone(), sb.clone());
@@ -569,6 +646,7 @@ impl Remote {
             conn,
             group: spec.group,
             sb,
+            layer,
             keepalive,
             acks: spec.acks,
             ckpt: None,
@@ -581,6 +659,179 @@ impl Remote {
             gave_up: false,
             seen: false,
         })
+    }
+
+    /// Takes a kept sandbox (`spec.adopt`, with what the node has of it) for
+    /// the next run of its thread. Once this returns, the runner's work
+    /// folder is right for the run and its harness starts. An error: the
+    /// sandbox is of no use, and the caller deletes it.
+    pub async fn reuse(spec: RemoteSpec, held: crate::kept::Held) -> Result<Remote, String> {
+        let a = spec.adopt.clone().ok_or("no sandbox to use again")?;
+        let crate::kept::Held {
+            conn: old,
+            keepalive,
+            key: known,
+            ..
+        } = held;
+        let conn = runner_conn::expect(Expect {
+            run: spec.run.clone(),
+            epoch: spec.epoch,
+            runner_token: spec.runner_token.clone(),
+            gateway_token: Some(spec.gateway_token.clone()),
+            pins: Pins::default(),
+            node: spec.node.clone(),
+            sandbox: Some(a.sandbox.clone()),
+            since: a.since,
+            acked: spec.acks.committed.load(Ordering::SeqCst),
+            files: spec.files.clone(),
+            origin: a.origin.clone(),
+        });
+        let layer = Layer::of(&spec);
+        let sb = SandboxRef {
+            name: a.sandbox,
+            kind: spec.kind,
+        };
+        // The runner dials again, and gets the new slot with the new token.
+        if let Some(old) = old {
+            old.moved(0);
+        }
+        let start = tokio::time::Instant::now();
+        let info = spec
+            .group
+            .inspect(&sb)
+            .await
+            .map_err(|e| format!("the group: {e}"))?
+            .ok_or("it is gone")?;
+        match info.state {
+            SandboxState::Running | SandboxState::Starting => {}
+            SandboxState::Unknown => return Err("its state is unknown".into()),
+            SandboxState::Suspended | SandboxState::Stopped => loop {
+                match spec.group.resume(&sb).await {
+                    Ok(()) => break,
+                    Err(GroupError::Quota(_)) if made_room(spec.app.as_ref()).await => {}
+                    Err(e) => return Err(format!("it was not resumed: {e}")),
+                }
+            },
+        }
+        let keepalive = match keepalive {
+            Some(k) if k.running() => k,
+            _ => Keepalive::start(spec.group.clone(), sb.clone()),
+        };
+        let mut r = Remote {
+            conn,
+            group: spec.group.clone(),
+            sb,
+            layer,
+            keepalive,
+            acks: spec.acks.clone(),
+            ckpt: None,
+            queue: VecDeque::new(),
+            down_since: None,
+            next_look: None,
+            error: None,
+            gave_up: false,
+            seen: true,
+        };
+        tokio::time::timeout_at(start + REUSE_CONNECT, async {
+            while !matches!(r.conn.next().await, Some(Incoming::Connected(_)) | None) {}
+        })
+        .await
+        .map_err(|_| {
+            format!(
+                "its runner did not connect within {} s",
+                REUSE_CONNECT.as_secs()
+            )
+        })?;
+        crate::log_line(&format!(
+            "[{}] the kept sandbox's runner connected in {} ms",
+            r.sb.name,
+            start.elapsed().as_millis()
+        ));
+        if let Some(e) = &spec.egress {
+            // The key that was set when it went idle is this run's now. With
+            // none known, a new one; either way wait until it applies.
+            let (key, set) = match known {
+                Some(k) => k,
+                None => {
+                    r.group
+                        .set_egress(&r.sb, &r.layer.policy(Some(&e.key)))
+                        .await
+                        .map_err(|e| format!("its egress key was not set: {e}"))?;
+                    (e.key.clone(), tokio::time::Instant::now())
+                }
+            };
+            if !crate::gateway::bind_egress(&spec.gateway_token, key.expose(), &r.sb.name) {
+                return Err("the run token is not live".into());
+            }
+            tokio::time::sleep_until(set + r.group.egress_settle(r.sb.kind)).await;
+        }
+        let next = Down::Next {
+            run: spec.run.clone(),
+            stage: Box::new(Down::Stage(Box::new(spec.stage))),
+        };
+        r.conn.send(&next);
+        tokio::time::timeout(REUSE_READY, r.ready(&spec.run, &next))
+            .await
+            .map_err(|_| {
+                format!(
+                    "its work folder was not ready within {} s",
+                    REUSE_READY.as_secs()
+                )
+            })??;
+        Ok(r)
+    }
+
+    /// Waits for the runner's `ready` for `run`. What the last run left is
+    /// dropped. After a break the runner gets `next` again (it takes it
+    /// once).
+    async fn ready(&mut self, run: &str, next: &Down) -> Result<(), String> {
+        loop {
+            match self.conn.next().await.ok_or("its connection ended")? {
+                Incoming::Connected(_) => self.conn.send(next),
+                Incoming::Disconnected { .. } => {}
+                Incoming::Checkpoint { seq, .. } => self.held(seq),
+                Incoming::Event { seq, up } => {
+                    self.held(seq);
+                    if let Up::Ready { run: r, error, .. } = *up
+                        && r == run
+                    {
+                        return match error {
+                            None => Ok(()),
+                            Some(e) => Err(format!("its work folder: {e}")),
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether the sandbox can serve another run after this one: its runner
+    /// is connected, knows `next`, and any node can check its token.
+    pub fn reusable(&self) -> bool {
+        self.error.is_none()
+            && self.down_since.is_none()
+            && crate::runner_token::looks_signed(&self.layer.runner_token)
+            && self
+                .conn
+                .hello()
+                .is_some_and(|h| h.ops.iter().any(|o| o == "ready"))
+    }
+
+    /// Whether the sandbox has an egress key.
+    pub fn ruled(&self) -> bool {
+        self.layer.ruled()
+    }
+
+    /// Lets the sandbox stay after its run: connected and awake.
+    pub fn keep(self) -> Idle {
+        self.conn.close_files();
+        Idle {
+            conn: self.conn,
+            keepalive: self.keepalive,
+            group: self.group,
+            sb: self.sb,
+            layer: self.layer,
+        }
     }
 
     /// The sandbox's name.
@@ -931,6 +1182,7 @@ mod tests {
 
     fn spec(group: Arc<dyn SandboxGroup>, run: &str) -> RemoteSpec {
         RemoteSpec {
+            app: None,
             group,
             kind: SandboxKind::Docker,
             image: "ether-sandbox:fake".into(),
@@ -1039,6 +1291,57 @@ mod tests {
         assert_eq!(g.keepalives(), calls);
         assert_eq!(state(&g, &name).await, Some(SandboxState::Stopped));
         r.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_keepalive_covers_the_whole_warm_window_and_ends_with_it() {
+        // The window, and 10 s (off the 100 s beat).
+        let warm = Duration::from_secs(15 * 60 + 10);
+        // As on ACA: the group suspends after 300 s.
+        let g = Arc::new(
+            FakeGroup::new(SandboxKind::Docker, 4).with_idle_suspend(Duration::from_secs(300)),
+        );
+        let r = Remote::start(spec(g.clone(), "run_warm")).await.unwrap();
+        let name = r.sandbox().to_string();
+        let idle = r.keep();
+        pass(warm).await;
+        assert_eq!(state(&g, &name).await, Some(SandboxState::Running));
+        assert_eq!(g.keepalives(), 9, "every 100 s");
+        // The end of the window drops it (`Keeper::suspend`).
+        drop(idle.keepalive);
+        pass(Duration::from_secs(300)).await;
+        assert_eq!(g.keepalives(), 9);
+        assert_eq!(state(&g, &name).await, Some(SandboxState::Stopped));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_kept_sandbox_whose_runner_does_not_connect_is_of_no_use() {
+        let g = Arc::new(FakeGroup::new(SandboxKind::Docker, 4));
+        let r = Remote::start(spec(g.clone(), "run_quiet")).await.unwrap();
+        let idle = r.keep();
+        let mut next = spec(g.clone(), "run_next");
+        next.adopt = Some(Adopt {
+            sandbox: idle.sb.name.clone(),
+            since: 1,
+            origin: Some("run_quiet".into()),
+        });
+        let rec = serde_json::from_value(json!({
+            "id": idle.sb.name, "space": "s1", "thread": "t1", "project": null,
+            "agent": null, "person": "p-test", "origin": "run_quiet", "since": 1,
+            "born": 1, "print": "", "node": "node_a", "run": "run_next",
+            "ready": false, "acked": 0, "warm_until": 2, "until": 3, "idle": 1
+        }))
+        .unwrap();
+        let held = crate::kept::Held {
+            rec,
+            conn: Some(idle.conn),
+            keepalive: Some(idle.keepalive),
+            key: None,
+        };
+        let t = tokio::time::Instant::now();
+        let e = Remote::reuse(next, held).await.err().expect("no runner");
+        assert!(e.contains("did not connect"), "{e}");
+        assert_eq!(t.elapsed(), REUSE_CONNECT);
     }
 
     #[tokio::test]

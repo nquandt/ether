@@ -40,7 +40,8 @@ use ether::runner_protocol::{Checkpoint, CheckpointFiles, CkptReason, Up};
 use ether::runner_token::{self, Claims};
 use ether::sandbox::fake::FakeGroup;
 use ether::sandbox::{
-    Capabilities, GroupError, SandboxGroup, SandboxInfo, SandboxRef, SandboxSpec, sandbox_name,
+    Capabilities, EgressPolicy, GroupError, SandboxGroup, SandboxInfo, SandboxRef, SandboxSpec,
+    sandbox_name,
 };
 use ether::step_files::CheckpointKey;
 use ether::types::{
@@ -59,6 +60,10 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+/// The sandboxes that stay between turns, with the same nodes and runner.
+#[path = "kept.rs"]
+mod kept;
 
 const T0: u64 = 1_800_000_000;
 const DEP: &str = "dep-1";
@@ -80,6 +85,37 @@ const DONE: &str = "I wrote `notes.md`.";
 struct Spy {
     fake: FakeGroup,
     created: mpsc::UnboundedSender<SandboxSpec>,
+    /// Each stop, resume and egress change, as `stop <name>`.
+    calls: std::sync::Mutex<Vec<String>>,
+    /// The last policy that `set_egress` gave each sandbox.
+    policies: std::sync::Mutex<BTreeMap<String, EgressPolicy>>,
+    /// Each resume fails.
+    no_resume: std::sync::atomic::AtomicBool,
+}
+
+impl Spy {
+    fn new(fake: FakeGroup) -> (Arc<Spy>, mpsc::UnboundedReceiver<SandboxSpec>) {
+        let (created, rx) = mpsc::unbounded_channel();
+        let spy = Spy {
+            fake,
+            created,
+            calls: Default::default(),
+            policies: Default::default(),
+            no_resume: Default::default(),
+        };
+        (Arc::new(spy), rx)
+    }
+
+    fn call(&self, what: &str, sb: &SandboxRef) {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("{what} {}", sb.name));
+    }
+
+    fn called(&self, call: &str) -> bool {
+        self.calls.lock().unwrap().iter().any(|c| c == call)
+    }
 }
 
 #[async_trait::async_trait]
@@ -103,6 +139,27 @@ impl SandboxGroup for Spy {
     }
     async fn inspect(&self, sb: &SandboxRef) -> Result<Option<SandboxInfo>, GroupError> {
         self.fake.inspect(sb).await
+    }
+    async fn stop(&self, sb: &SandboxRef) -> Result<(), GroupError> {
+        self.fake.stop(sb).await?;
+        self.call("stop", sb);
+        Ok(())
+    }
+    async fn resume(&self, sb: &SandboxRef) -> Result<(), GroupError> {
+        if self.no_resume.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(GroupError::Other("no resume".into()));
+        }
+        self.fake.resume(sb).await?;
+        self.call("resume", sb);
+        Ok(())
+    }
+    async fn set_egress(&self, sb: &SandboxRef, p: &EgressPolicy) -> Result<(), GroupError> {
+        self.policies
+            .lock()
+            .unwrap()
+            .insert(sb.name.clone(), p.clone());
+        self.call("set_egress", sb);
+        Ok(())
     }
 }
 
@@ -225,11 +282,15 @@ async fn dial(gateway: std::net::SocketAddr, token: &str) -> Result<Ws, u16> {
 }
 
 async fn hello(ws: &mut Ws, run: &str, epoch: u64) {
+    hello_ops(ws, run, epoch, &[]).await;
+}
+
+async fn hello_ops(ws: &mut Ws, run: &str, epoch: u64, ops: &[&str]) {
     let hello = json!({
         "type": "hello", "versions": [1, 2], "run": run, "epoch": epoch,
         "runner": {"version": "test"},
         "harness": {"name": "pi", "version": "1.5.2", "session_formats": [3]},
-        "image": null, "ack": 0, "ops": [],
+        "image": null, "ack": 0, "ops": ops,
         "state": {"staged": true, "turn": "p1", "pending_tools": [], "parked": false}
     });
     ws.send(Message::Text(hello.to_string().into()))
@@ -282,12 +343,12 @@ impl World {
             deployment: DEP.into(),
             owners: vec![owner.id()],
         };
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (group, rx) = Spy::new(fake);
         let w = World {
             tmp: TempDir::new().unwrap(),
             owner,
             trust,
-            group: Arc::new(Spy { fake, created: tx }),
+            group,
             key: None,
         };
         (w, rx)
@@ -298,6 +359,15 @@ impl World {
     }
 
     async fn start(&self, name: &str, roles: Roles) -> Node {
+        self.start_with(name, roles, |_| {}).await
+    }
+
+    async fn start_with(
+        &self,
+        name: &str,
+        roles: Roles,
+        set: impl FnOnce(&mut NodeConfig),
+    ) -> Node {
         let dir = self.dir(name);
         std::fs::create_dir_all(&dir).unwrap();
         let id = node_id(&dir).unwrap().to_string();
@@ -326,6 +396,7 @@ impl World {
         cfg.stop_drain_ms = GUARD.as_millis() as u64;
         cfg.roles = roles;
         cfg.checkpoint_key = self.key.clone();
+        set(&mut cfg);
         cfg.make_checkpoint_key = false;
         let group: Arc<dyn SandboxGroup> = self.group.clone();
         Node::start_with_group(&dir, &cfg, Some(m), ManualWall::new(T0), group)
