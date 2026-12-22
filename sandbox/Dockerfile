@@ -38,6 +38,7 @@ ENV MISE_DATA_DIR=/opt/mise \
     MISE_TRUSTED_CONFIG_PATHS=/work \
     MISE_YES=1 \
     MISE_GO_SET_GOBIN=false \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     PIP_BREAK_SYSTEM_PACKAGES=1 \
     PATH=/opt/mise/shims:/root/.cargo/bin:/root/go/bin:/root/.dotnet/tools:/root/.local/bin:$PATH
 # The build context is the repository root (the runner lives in runner/).

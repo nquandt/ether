@@ -95,11 +95,12 @@ if [ -n "${ETHER_EGRESS_PROXY:-}" ]; then
     curl -sS -o /dev/null -w "write: %{http_code}\n" -X PUT -d x https://registry.npmjs.org/x'
 
   # Public GitHub, with no token here: repositories that are not the run's
-  # own. Python and trunk are GitHub release files; the two Git clients
+  # own. Python and trunk are GitHub release files (mise checks the signature
+  # of this Python against the signing roots); the two Git clients
   # (Cargo's own and git) read other repositories.
-  echo '3.13.5' > "$root/python/.python-version"
-  printf '[tools]\npython = "3.13.5"\n"github:trunk-rs/trunk" = "0.21.14"\n' > "$root/python/mise.toml"
-  project python 'python 3.13.5, trunk 0.21.14' '
+  echo '3.13.18' > "$root/python/.python-version"
+  printf '[tools]\npython = "3.13.18"\n"github:trunk-rs/trunk" = "0.21.14"\n' > "$root/python/mise.toml"
+  project python 'python 3.13.18, trunk 0.21.14' '
     echo "python $(python -c "import platform; print(platform.python_version())"), $(trunk --version)"'
   printf '[toolchain]\nchannel = "1.90.0"\nprofile = "minimal"\n' > "$root/public/rust-toolchain.toml"
   cat > "$root/public/Cargo.toml" <<'X'

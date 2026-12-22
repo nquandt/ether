@@ -47,7 +47,7 @@ use crate::app::App;
 use crate::config::{EgressConfig, FeedHost};
 use crate::egress_ca::DeploymentCa;
 use crate::git_route::GitCred;
-use crate::github_public::{self, FILE_HOSTS, Kind};
+use crate::github_public::{self, FILE_HOSTS, Kind, SIGNING_HOSTS};
 use crate::sandbox::egress::{EgressHooks, EgressRecord, RuledCall, host_matches};
 use crate::types::GitHost;
 
@@ -73,6 +73,7 @@ pub fn ruled_hosts(cfg: &EgressConfig) -> Vec<String> {
         .collect();
     if cfg.github.is_on() {
         v.extend(FILE_HOSTS.map(String::from));
+        v.extend(SIGNING_HOSTS.map(String::from));
     }
     for f in &cfg.feeds {
         let h = f.host.to_ascii_lowercase();
@@ -98,11 +99,25 @@ pub enum RuledKind {
 }
 
 /// What `host` is for a deployment. A file host of GitHub that is a feed too
-/// stays a feed.
+/// stays a feed. The signing roots are read like a feed, with public GitHub.
 fn kind_in(host: &str, cfg: &EgressConfig) -> Option<RuledKind> {
     kind_of(host, &cfg.feeds).or_else(|| {
-        (cfg.github.is_on() && FILE_HOSTS.iter().any(|h| host_matches(h, host)))
-            .then_some(RuledKind::GithubFiles)
+        if !cfg.github.is_on() {
+            return None;
+        }
+        if FILE_HOSTS.iter().any(|h| host_matches(h, host)) {
+            return Some(RuledKind::GithubFiles);
+        }
+        SIGNING_HOSTS
+            .iter()
+            .find(|h| host_matches(h, host))
+            .map(|h| {
+                RuledKind::Feed(FeedHost {
+                    host: h.to_string(),
+                    path: None,
+                    upstream: None,
+                })
+            })
     })
 }
 
@@ -912,11 +927,19 @@ pub fn rewritten(req: &Request) -> Option<RuledCall> {
     // A rule on a pattern (`*.visualstudio.com`) cannot name the host: the
     // request's own host then, which must match the pattern.
     let host = if ruled.starts_with("*.") {
-        h("x-forwarded-host")
+        let named = h("x-forwarded-host")
             .or_else(|| h("host"))
             .map(|v| v.split(':').next().unwrap_or_default().to_string())
-            .filter(|v| host_matches(&ruled, v))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if host_matches(&ruled, &named) {
+            named
+        } else {
+            // The call is refused then: say what came.
+            crate::log_line(&format!(
+                "egress: a call on the rule {ruled} names the host {named:?}, which does not match"
+            ));
+            String::new()
+        }
     } else {
         ruled
     };
@@ -984,6 +1007,8 @@ mod tests {
                 "*.visualstudio.com",
                 "raw.githubusercontent.com",
                 "codeload.github.com",
+                "tuf-repo-cdn.sigstore.dev",
+                "tuf-repo.github.com",
                 "pkgs.example.test"
             ]
         );
@@ -1014,12 +1039,16 @@ mod tests {
             kind_in("raw.githubusercontent.com", &cfg),
             Some(RuledKind::GithubFiles)
         );
+        // The signing roots are reads with no credential.
+        for h in SIGNING_HOSTS {
+            assert!(matches!(kind_in(h, &cfg), Some(RuledKind::Feed(_))));
+        }
         // Where the files of a release are: only the node goes there.
         for h in crate::github_public::STORAGE {
             assert_eq!(kind_in(h, &cfg), None);
         }
         cfg.github = crate::github_public::PublicGithub::Off;
-        for h in FILE_HOSTS {
+        for h in FILE_HOSTS.into_iter().chain(SIGNING_HOSTS) {
             assert_eq!(kind_in(h, &cfg), None);
             assert!(!ruled_hosts(&cfg).iter().any(|r| r == h));
         }

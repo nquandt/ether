@@ -44,6 +44,10 @@ pub const RAW: &str = "raw.githubusercontent.com";
 pub const CODELOAD: &str = "codeload.github.com";
 /// The ruled hosts that public read adds.
 pub const FILE_HOSTS: [&str; 2] = [RAW, CODELOAD];
+/// The public roots that a signature of a release file is checked against:
+/// Sigstore's own and GitHub's. mise reads them for tools with a build
+/// attestation (Python). Open for reads, as a feed is.
+pub const SIGNING_HOSTS: [&str; 2] = ["tuf-repo-cdn.sigstore.dev", "tuf-repo.github.com"];
 /// Where GitHub redirects to for the files of a release. Never open to a
 /// sandbox: only the node goes there, after a redirect from GitHub.
 pub const STORAGE: [&str; 2] = [
