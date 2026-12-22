@@ -37,6 +37,10 @@ pub const MAX_PACK: u64 = 100 << 20;
 /// The largest piece (`PIECE` in the runner).
 pub const MAX_PIECE: usize = 1 << 20;
 
+/// How the name of a piece ends in the bucket that is sealed with the key of
+/// its space (see [`crate::store_key`]). Its ref stays without it.
+pub(crate) const SEALED: &str = ether_store::seal::SEALED;
+
 /// The deployment secret that seals secret files: 32 random bytes, base64.
 pub const ENV_KEY: &str = "ETHER_CHECKPOINT_KEY";
 /// Deletes at the same time.
@@ -77,7 +81,7 @@ impl From<CheckpointKey> for String {
     }
 }
 
-fn aead(key: &[u8; 32]) -> LessSafeKey {
+pub(crate) fn aead(key: &[u8; 32]) -> LessSafeKey {
     LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key).expect("a key of 32 bytes"))
 }
 
@@ -129,6 +133,14 @@ fn is_ref(r: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Whether `key` is the object of a piece that anyone can read who reads the
+/// bucket: not sealed for its owner, and not with the key of its space.
+pub(crate) fn is_clear(key: &str) -> bool {
+    key.rsplit('/')
+        .next()
+        .is_some_and(|r| is_ref(r) && r.starts_with('p'))
+}
+
 /// Where the pieces of a thread are; none for IDs that are no object key.
 fn prefix(space: &str, thread: &str) -> Option<String> {
     let ok = |s: &str| {
@@ -169,13 +181,18 @@ impl Scope {
         }
         let kind = if sealed { 's' } else { 'p' };
         let r = format!("{kind}{}", crate::app::random_hex(16));
-        let at = self
+        let mut at = self
             .at(&r)
             .ok_or_else(|| self.log("no place for the thread"))?;
         if sealed {
             let k = app.checkpoint_keys.seal_key().await;
             let k = k.map_err(|e| self.log(e))?.ok_or("no_key")?;
             data = seal(&k, &self.aad(&r), data).map_err(|e| self.log(e))?;
+        } else if let Some(why) = app.spaces.locked() {
+            return Err(self.log(why));
+        } else if let Some(s) = app.spaces.sealer(&self.space) {
+            at += SEALED;
+            data = s.seal(&at, &data).map_err(|e| self.log(e))?;
         }
         // A move of the store copies its keys: no new one meanwhile.
         let _gate = app.spaces.gate.read().await;
@@ -191,17 +208,44 @@ impl Scope {
     /// owner) or `store`.
     async fn get(&self, app: &App, r: &str) -> Result<Vec<u8>, &'static str> {
         let at = self.at(r).ok_or("missing")?;
+        if r.starts_with('p') {
+            return self.get_plain(app, &at).await;
+        }
         let got = app.spaces.bucket().get(&at).await;
         let (data, _) = got.map_err(|e| self.log(e))?.ok_or("missing")?;
-        if !r.starts_with('s') {
-            return Ok(data);
-        }
         let (keys, err) = app.checkpoint_keys.all().await;
         let aad = self.aad(r);
         match keys.iter().find_map(|k| open(k, &aad, &data)) {
             Some(d) => Ok(d),
             None => Err(err.map_or("sealed", |e| self.log(e))),
         }
+    }
+
+    /// Reads a piece that is not sealed for its owner: the object that is
+    /// sealed with the space's key, or the clear one from before. The clear
+    /// one may get its seal between the two reads, so the sealed one is
+    /// read once more.
+    async fn get_plain(&self, app: &App, at: &str) -> Result<Vec<u8>, &'static str> {
+        let bucket = app.spaces.bucket();
+        let sealed = format!("{at}{SEALED}");
+        let sealer = app.spaces.sealer(&self.space);
+        let mut order = vec![at, &sealed];
+        if sealer.is_some() {
+            order.insert(0, &sealed);
+        }
+        for key in order {
+            let got = bucket.get(key).await.map_err(|e| self.log(e))?;
+            let Some((data, _)) = got else { continue };
+            if key == at {
+                return Ok(data);
+            }
+            // Not "missing": the piece is there for a node with the key.
+            return match &sealer {
+                Some(s) => s.open(key, data).map_err(|e| self.log(e)),
+                None => Err(self.log("a saved file is encrypted, and this node has no key yet")),
+            };
+        }
+        Err("missing")
     }
 
     /// The answer to `file_put`.
@@ -318,11 +362,17 @@ pub fn change_of(state: &Value, key: &str) -> bool {
 async fn delete(app: &App, prefix: &str, refs: impl IntoIterator<Item = String>) {
     let bucket = app.spaces.bucket();
     let bucket = &bucket;
+    let sealing = app.spaces.sealing_on();
     futures_util::stream::iter(refs.into_iter().filter(|r| is_ref(r)))
         .for_each_concurrent(DELETES, |r| async move {
-            // What stays goes with the next sweep.
-            if let Err(e) = bucket.delete(&format!("{prefix}{r}")).await {
-                eprintln!("step files: delete a piece: {e}");
+            // The clear object first: see `store_key::seal_piece`.
+            let clear = format!("{prefix}{r}");
+            let sealed = (sealing && is_clear(&clear)).then(|| format!("{clear}{SEALED}"));
+            for key in std::iter::once(clear).chain(sealed) {
+                // What stays goes with the next sweep.
+                if let Err(e) = bucket.delete(&key).await {
+                    eprintln!("step files: delete a piece: {e}");
+                }
             }
         })
         .await;
@@ -408,6 +458,7 @@ pub async fn sweep(app: &App, scope: &Scope, run: &str, epoch: u64, state: &Valu
     let old: Vec<String> = keys
         .iter()
         .filter_map(|k| k.strip_prefix(&prefix))
+        .map(|r| r.strip_suffix(SEALED).unwrap_or(r))
         .filter(|r| !keep.contains(*r))
         .map(str::to_string)
         .collect();

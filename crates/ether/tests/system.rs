@@ -146,6 +146,8 @@ async fn a_company_shows_its_owners_the_system_and_no_one_a_node() {
         json!({"running": 0, "suspended": 0, "limit": 3})
     );
     assert_eq!(v["store"]["kind"], "folder");
+    // The Entra token key lasts, so the store is encrypted with a key from it.
+    assert_eq!(v["store"]["encrypted"], true);
 
     // A member and a stranger: refused by the server.
     for (method, path) in [

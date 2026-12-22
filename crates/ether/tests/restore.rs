@@ -2,7 +2,7 @@
 //! deployment from a backup", and docs/install.md).
 //!
 //! The backup is what the documented steps copy: the store folder, the
-//! recovery key, and the key for saved secret files. The restored deployment
+//! recovery key, and the key that encrypts the store. The restored deployment
 //! is a new node with a new key, a new data folder and a store at another
 //! place. The old node and the old store are gone.
 //!
@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use data_encoding::BASE64;
+use data_encoding::{BASE64, HEXLOWER};
 use ether::checkpoint_key::FILE;
 use ether::harness::SandboxKind;
 use ether::model::DEPLOYMENT;
@@ -36,6 +36,7 @@ const T0: u64 = 1_800_000_000;
 const DEP: &str = "dep-1";
 const SPACE: &str = "default";
 const SECRET: &[u8] = b"TOKEN=s3cret";
+const PLAIN: &[u8] = b"a file that no commit has";
 const API_KEY: &str = "sk-restore-test";
 
 struct World {
@@ -44,12 +45,14 @@ struct World {
     trust: TrustRoot,
     /// The recovery key as the owner keeps it: a line of text.
     recovery: String,
+    /// The store is encrypted (with the key that the first node makes).
+    seal: bool,
 }
 
 type Creates = mpsc::UnboundedReceiver<Created>;
 
 impl World {
-    fn new() -> World {
+    fn new(seal: bool) -> World {
         let (owner, second) = (OwnerKey::generate(), OwnerKey::generate());
         let trust = TrustRoot {
             deployment: DEP.into(),
@@ -60,6 +63,7 @@ impl World {
             owner,
             recovery: Recovery::new(trust.clone(), &second).to_string(),
             trust,
+            seal,
         }
     }
 
@@ -70,6 +74,23 @@ impl World {
     /// Starts node `name` on the store folder `store`, with a certificate
     /// from `key` and a sandbox group of its own.
     async fn start(
+        &self,
+        name: &str,
+        store: &str,
+        trust: &TrustRoot,
+        key: &OwnerKey,
+    ) -> (Node, Creates) {
+        let (node, creates) = self.start_only(name, store, trust, key).await;
+        // The spaces open while the node starts; after a crash the old
+        // leases run out first.
+        until("the lead of the shared spaces", || async {
+            node.app().spaces.leads(SPACE) && node.app().spaces.leads(DEPLOYMENT)
+        })
+        .await;
+        (node, creates)
+    }
+
+    async fn start_only(
         &self,
         name: &str,
         store: &str,
@@ -90,6 +111,7 @@ impl World {
         cfg.slots = 1;
         cfg.sandbox = SandboxKind::Host;
         cfg.space_lease_ms = 3_000;
+        cfg.seal_store = self.seal.then_some(true);
         let (created, creates) = mpsc::unbounded_channel();
         let group: Arc<dyn SandboxGroup> = Arc::new(Spy {
             fake: FakeGroup::new(SandboxKind::Host, 4),
@@ -98,18 +120,26 @@ impl World {
         let node = Node::start_with_group(&dir, &cfg, Some(member), ManualWall::new(T0), group)
             .await
             .expect("node starts");
-        // The spaces open while the node starts; after a crash the old
-        // leases run out first.
-        until("the lead of the shared spaces", || async {
-            node.app().spaces.leads(SPACE) && node.app().spaces.leads(DEPLOYMENT)
-        })
-        .await;
         (node, creates)
     }
 
     async fn first(&self, name: &str, store: &str) -> (Node, Creates) {
         self.start(name, store, &self.trust, &self.owner).await
     }
+}
+
+/// The names and the content of a store folder, without the records that a
+/// node writes about itself.
+fn content(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let files = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap());
+    let mut all: Vec<_> = files
+        .map(|e| (e.file_name().into_string().unwrap(), e.path()))
+        .filter(|(n, _)| n.ends_with(".obj"))
+        .filter(|(n, _)| !n.starts_with("nodes~") && !n.starts_with("checkpoint-key"))
+        .map(|(n, p)| (n, std::fs::read(p).unwrap()))
+        .collect();
+    all.sort();
+    all
 }
 
 /// The copy of a store folder, as `cp -r` makes it. The last write of a node
@@ -235,7 +265,7 @@ fn epoch(node: &Node, space: &str) -> u64 {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backup_starts_an_empty_deployment_on_a_new_node() {
-    let w = World::new();
+    let w = World::new(true);
     let (a, mut creates) = w.first("node-a", "store").await;
     let ana = Client::claim(&a, "Ana").await;
     let me = ana.ok("GET", "/me", None).await["person"].clone();
@@ -276,6 +306,15 @@ async fn a_backup_starts_an_empty_deployment_on_a_new_node() {
     else {
         panic!("{put:?}")
     };
+    let put = scope()
+        .on_put(a.app(), "c".into(), false, &BASE64.encode(PLAIN))
+        .await;
+    let Down::FileRef {
+        r#ref: Some(plain), ..
+    } = put
+    else {
+        panic!("{put:?}")
+    };
     let epochs = [DEPLOYMENT, SPACE, space].map(|s| (s, epoch(&a, s)));
 
     // The backup: the node stops, then a copy of the store and of the key
@@ -283,6 +322,28 @@ async fn a_backup_starts_an_empty_deployment_on_a_new_node() {
     let old_id = a.app().node_id.clone();
     a.stop().await;
     copy(&w.dir("store"), &w.dir("backup"));
+    // The store shows none of it: not the chat, the names, the model's key
+    // or the files.
+    let backup = content(&w.dir("backup"));
+    assert!(backup.iter().any(|(n, _)| n.contains("~log~")));
+    let needles = [API_KEY, "Write the notes", "I wrote", "Ana", "acme/billing"];
+    for n in needles
+        .into_iter()
+        .chain([SECRET, PLAIN].map(|b| std::str::from_utf8(b).unwrap()))
+    {
+        // The fence object holds its data in hex.
+        let forms = [
+            n.to_string(),
+            HEXLOWER.encode(n.as_bytes()),
+            BASE64.encode(n.as_bytes()),
+        ];
+        for (name, data) in &backup {
+            for f in &forms {
+                let shows = data.windows(f.len()).any(|w| w == f.as_bytes());
+                assert!(!shows, "{name} shows {n}");
+            }
+        }
+    }
     std::fs::create_dir_all(w.dir("node-b")).unwrap();
     std::fs::copy(w.dir("node-a").join(FILE), w.dir("node-b").join(FILE)).unwrap();
     std::fs::remove_dir_all(w.dir("store")).unwrap();
@@ -292,6 +353,21 @@ async fn a_backup_starts_an_empty_deployment_on_a_new_node() {
     copy(&w.dir("backup"), &w.dir("new-store"));
     let recovery: Recovery = w.recovery.parse().unwrap();
     let key = recovery.key().unwrap();
+
+    // Without the key: the node runs and says why it serves nothing. It
+    // changes nothing in the store.
+    copy(&w.dir("backup"), &w.dir("no-key-store"));
+    let (x, _creates) = w
+        .start_only("node-x", "no-key-store", &recovery.trust, &key)
+        .await;
+    let Err(e) = x.app().deployment().await else {
+        panic!("a store without the key")
+    };
+    assert!(e.to_string().contains("the store is encrypted"), "{e}");
+    assert!(x.app().spaces.roles.lock().unwrap().is_empty());
+    x.stop().await;
+    assert_eq!(content(&w.dir("no-key-store")), backup);
+
     let (b, mut creates) = w.start("node-b", "new-store", &recovery.trust, &key).await;
     assert_ne!(b.app().node_id, old_id);
     // The old node released its leases, so the new one leads at the next
@@ -315,6 +391,7 @@ async fn a_backup_starts_an_empty_deployment_on_a_new_node() {
     let secret = b.app().secret(keyed).await.unwrap();
     assert_eq!(secret.as_deref(), Some(API_KEY));
     assert_eq!(read_file(&b, &file).await.unwrap(), SECRET);
+    assert_eq!(read_file(&b, &plain).await.unwrap(), PLAIN);
 
     // The personal space stays closed on a node that its person did not
     // choose. Ana chooses the new node.
@@ -348,7 +425,7 @@ async fn a_backup_starts_an_empty_deployment_on_a_new_node() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_older_copy_and_a_copy_after_a_crash_both_start() {
-    let w = World::new();
+    let w = World::new(false);
     let (a, _creates) = w.first("node-a", "store").await;
     Client::claim(&a, "Ana").await;
     let put = async |n: &Node, id: &str| {

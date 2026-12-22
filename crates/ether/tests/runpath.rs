@@ -49,7 +49,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use data_encoding::BASE64;
 use ether::harness::SandboxKind;
-use ether::step_files::CheckpointKey;
+use ether::runner_protocol::Down;
+use ether::step_files::{CheckpointKey, Scope};
 use ether::types::{AuthorKind, EgressCall, GatewayCall, GitCall, Run, Thread, ThreadState};
 use ether::{GitHosts, NetworkKind, Node, NodeConfig};
 use ether_lease::ObjectStore;
@@ -994,11 +995,20 @@ async fn a_run_through_the_runner_pushes_through_the_git_route() {
     let spaces = &w.node.app().spaces;
     let st = spaces.query(&w.space, query).await.unwrap();
     let thread = v["thread"]["id"].as_str().unwrap();
-    let at = |r: &str| format!("files/{}/{thread}/{r}", w.space);
+    // The person's own run: the owner counts only for secret files.
+    let scope = Scope {
+        deployment: "dep-1".into(),
+        space: w.space.clone(),
+        thread: thread.into(),
+        owner: String::new(),
+    };
     let mut manifest = Vec::new();
     for r in st["files"]["manifest"].as_array().expect("a manifest") {
-        let piece = spaces.bucket().get(&at(r.as_str().unwrap())).await.unwrap();
-        manifest.extend(piece.expect("the piece is stored").0);
+        let piece = scope.on_get(w.node.app(), String::new(), r.as_str().unwrap());
+        let Down::FileData { data: Some(d), .. } = piece.await else {
+            panic!("the piece is not stored");
+        };
+        manifest.extend(BASE64.decode(d.as_bytes()).unwrap());
     }
     let manifest = String::from_utf8(manifest).unwrap();
     assert!(manifest.contains("local/late.txt"), "{manifest}");

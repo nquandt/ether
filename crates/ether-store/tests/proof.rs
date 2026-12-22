@@ -4,7 +4,8 @@
 //! folder, no clock.
 
 use ether_lease::{Cond, FolderStore, MemStore, ObjectStore};
-use ether_store::{Error, Machine, SpaceStore};
+use ether_store::seal::SEALED;
+use ether_store::{Error, Machine, OpenError, Sealer, SpaceStore};
 use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
@@ -401,7 +402,7 @@ async fn old_request_ids_are_forgotten_by_sequence_number() {
     let tmp = TempDir::new().unwrap();
     let bucket = MemStore::new();
     let mut a: Store<_> =
-        SpaceStore::open_keeping(bucket.clone(), "s", 1, &tmp.path().join("a.db"), KEEP)
+        SpaceStore::open_keeping(bucket.clone(), "s", 1, &tmp.path().join("a.db"), KEEP, None)
             .await
             .unwrap();
     for i in 0..KEEP + 2 {
@@ -418,9 +419,10 @@ async fn old_request_ids_are_forgotten_by_sequence_number() {
         .unwrap()
     };
     assert_eq!(count(&a), KEEP as i64);
-    let mut b: Store<_> = SpaceStore::open_keeping(bucket, "s", 2, &tmp.path().join("b.db"), KEEP)
-        .await
-        .unwrap();
+    let mut b: Store<_> =
+        SpaceStore::open_keeping(bucket, "s", 2, &tmp.path().join("b.db"), KEEP, None)
+            .await
+            .unwrap();
     assert_eq!(count(&b), count(&a));
     // The oldest request is forgotten; the newest is kept.
     assert_eq!(b.write_once("rq-6", add("6", "x")).unwrap().1, 7);
@@ -503,4 +505,225 @@ async fn a_ship_whose_answer_was_lost_does_not_block_the_next() {
         assert_eq!(notes(&b), notes(&a), "{part}");
         assert_eq!(b.seq(), 3, "{part}");
     }
+}
+
+/// A sealer for these tests: it hides the data, takes a new number each
+/// time, and binds the data to the key and the object. Not a cipher.
+struct Toy {
+    key: u8,
+    n: std::sync::atomic::AtomicU8,
+}
+
+fn toy(key: u8) -> std::sync::Arc<dyn Sealer> {
+    let n = Default::default();
+    std::sync::Arc::new(Toy { key, n })
+}
+
+impl Sealer for Toy {
+    fn seal(&self, object: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+        let n = self.n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let body = [object.as_bytes(), b"\n", data].concat();
+        let mut out = vec![self.key, n];
+        out.extend(body.iter().map(|b| b ^ 0x80 ^ n));
+        Ok(out)
+    }
+
+    fn open(&self, object: &str, sealed: Vec<u8>) -> Result<Vec<u8>, OpenError> {
+        if sealed[0] != self.key {
+            return Err(OpenError::NoKey(format!("no key {}", sealed[0])));
+        }
+        let n = sealed[1];
+        let body: Vec<u8> = sealed[2..].iter().map(|b| b ^ 0x80 ^ n).collect();
+        body.strip_prefix([object.as_bytes(), b"\n"].concat().as_slice())
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| OpenError::Bad("changed or moved".into()))
+    }
+}
+
+type Seal = Option<std::sync::Arc<dyn Sealer>>;
+
+async fn open<S: ObjectStore + Clone>(
+    tmp: &TempDir,
+    bucket: &S,
+    epoch: u64,
+    seal: Seal,
+) -> Result<Store<S>, Error> {
+    let path = tmp.path().join(format!("{epoch}.db"));
+    SpaceStore::open_sealed(bucket.clone(), "s", epoch, &path, seal).await
+}
+
+/// The data of every object that holds `text` in some readable form.
+async fn showing(bucket: &MemStore, text: &str) -> Vec<String> {
+    let hex: String = text.bytes().map(|b| format!("{b:02x}")).collect();
+    let mut out = Vec::new();
+    for k in bucket.list("").await.unwrap() {
+        let (d, _) = bucket.get(&k).await.unwrap().unwrap();
+        let has = |t: &str| d.windows(t.len()).any(|w| w == t.as_bytes());
+        if has(text) || has(&hex) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+const MANIFEST: &str = "spaces/s/store/manifest";
+
+#[tokio::test]
+async fn a_sealed_store_restores_and_shows_no_content() {
+    let (tmp, bucket) = (TempDir::new().unwrap(), MemStore::new());
+    let mut a = open(&tmp, &bucket, 1, Some(toy(7))).await.unwrap();
+    a.write(add("1", "SECRET one")).unwrap();
+    a.snapshot().await.unwrap();
+    a.write(add("2", "SECRET two")).unwrap();
+    a.ship().await.unwrap();
+    assert!(!a.wants_seal());
+    assert_eq!(showing(&bucket, "SECRET").await, [""; 0]);
+
+    let b = open(&tmp, &bucket, 2, Some(toy(7))).await.unwrap();
+    assert_eq!(notes(&b), notes(&a));
+    assert_eq!(b.restored().segments, 1);
+    // The leader before it is fenced as with a clear store.
+    a.write(add("3", "late")).unwrap();
+    assert!(matches!(a.ship().await, Err(Error::Fenced { .. })));
+}
+
+/// No key or another key: the open says so and changes nothing, so the
+/// leader that has the key goes on.
+#[tokio::test]
+async fn a_node_that_cannot_open_the_store_leaves_it_alone() {
+    let (tmp, bucket) = (TempDir::new().unwrap(), MemStore::new());
+    let mut a = open(&tmp, &bucket, 1, Some(toy(7))).await.unwrap();
+    a.write(add("1", "x")).unwrap();
+    a.ship().await.unwrap();
+    let before = bucket.get(MANIFEST).await.unwrap();
+    for seal in [None, Some(toy(8))] {
+        let e = open(&tmp, &bucket, 2, seal).await.err().expect("refused");
+        assert!(matches!(e, Error::Locked(_)), "{e}");
+    }
+    assert_eq!(bucket.get(MANIFEST).await.unwrap(), before);
+    a.write(add("2", "y")).unwrap();
+    a.ship().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_swapped_or_changed_object_is_refused() {
+    let (tmp, bucket) = (TempDir::new().unwrap(), MemStore::new());
+    let mut a = open(&tmp, &bucket, 1, Some(toy(7))).await.unwrap();
+    for i in 1..=2 {
+        a.write(add(&i.to_string(), "x")).unwrap();
+        a.ship().await.unwrap();
+    }
+    let log = bucket.list("spaces/s/store/log/").await.unwrap();
+    let (one, _) = bucket.get(&log[0]).await.unwrap().unwrap();
+    let (_, v) = bucket.get(&log[1]).await.unwrap().unwrap();
+    bucket.put(&log[1], &one, Cond::IfMatch(v)).await.unwrap();
+    let e = open(&tmp, &bucket, 2, Some(toy(7))).await.err().unwrap();
+    assert!(e.to_string().contains(&log[1]), "{e}");
+    assert!(!matches!(e, Error::Locked(_)), "{e}");
+}
+
+/// A clear store of an earlier version: it opens as it is, the first
+/// snapshot replaces its objects, and what may be deleted is known.
+#[tokio::test]
+async fn a_clear_store_becomes_sealed_at_the_next_snapshot() {
+    let (tmp, bucket) = (TempDir::new().unwrap(), MemStore::new());
+    let mut old = open(&tmp, &bucket, 1, None).await.unwrap();
+    old.write(add("1", "SECRET one")).unwrap();
+    old.snapshot().await.unwrap();
+    old.write(add("2", "SECRET two")).unwrap();
+    old.ship().await.unwrap();
+
+    let mut a = open(&tmp, &bucket, 2, Some(toy(7))).await.unwrap();
+    assert_eq!(notes(&a), notes(&old));
+    assert!(a.wants_seal());
+    // A write before the snapshot: a sealed segment after clear ones. A
+    // leader that comes now reads both.
+    a.write(add("3", "SECRET three")).unwrap();
+    a.ship().await.unwrap();
+    assert!(a.wants_seal());
+    let clear = async || Store::clear_objects(&bucket, "s", toy(7)).await;
+    assert!(clear().await.is_err(), "the store still needs them");
+    let mut b = open(&tmp, &bucket, 3, Some(toy(7))).await.unwrap();
+    assert_eq!(notes(&b), notes(&a));
+    b.snapshot().await.unwrap();
+    assert!(!b.wants_seal());
+
+    let clear = clear().await.unwrap();
+    assert_eq!(clear.len(), 3, "{clear:?}");
+    assert_eq!(showing(&bucket, "SECRET").await, clear);
+    assert!(clear.iter().all(|k| !k.ends_with(SEALED)));
+
+    // A store that has only a snapshot, with nothing new to ship.
+    let (tmp, bucket) = (TempDir::new().unwrap(), MemStore::new());
+    let mut old = open(&tmp, &bucket, 1, None).await.unwrap();
+    old.write(add("1", "SECRET one")).unwrap();
+    old.snapshot().await.unwrap();
+    // The key comes while the store is open.
+    old.seal_with(toy(7));
+    assert!(old.wants_seal());
+    old.snapshot().await.unwrap();
+    assert!(!old.wants_seal());
+    let b = open(&tmp, &bucket, 2, Some(toy(7))).await.unwrap();
+    assert_eq!(notes(&b), notes(&old));
+}
+
+/// What a version without this code does with a sealed store: its manifest
+/// type does not read, and the error says why. It claims the fence before,
+/// with the data as it is, so nothing is lost.
+#[tokio::test]
+async fn an_earlier_version_stops_with_a_clear_message() {
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct OldManifest {
+        last_seq: u64,
+        snapshot: Option<serde_json::Value>,
+        segments: Vec<String>,
+    }
+    let (tmp, bucket) = (TempDir::new().unwrap(), MemStore::new());
+    let mut a = open(&tmp, &bucket, 1, Some(toy(7))).await.unwrap();
+    a.write(add("1", "x")).unwrap();
+    a.ship().await.unwrap();
+    let (_, raw) = ether_lease::Fence::claim(bucket.clone(), MANIFEST, 2)
+        .await
+        .unwrap();
+    let e = serde_json::from_slice::<OldManifest>(&raw).unwrap_err();
+    assert!(e.to_string().contains("is encrypted"), "{e}");
+    let b = open(&tmp, &bucket, 3, Some(toy(7))).await.unwrap();
+    assert_eq!(notes(&b), notes(&a));
+}
+
+/// An older copy over a newer sealed store, and a lost answer: a name that
+/// is taken is used only when it opens to the same data.
+#[tokio::test]
+async fn a_taken_name_is_used_only_with_the_same_content() {
+    let (tmp, bucket) = (TempDir::new().unwrap(), MemStore::new());
+    let mut a = open(&tmp, &bucket, 1, Some(toy(7))).await.unwrap();
+    a.write(add("1", "kept")).unwrap();
+    a.ship().await.unwrap();
+    let (backup, _) = bucket.get(MANIFEST).await.unwrap().unwrap();
+    a.write(add("2", "lost")).unwrap();
+    a.ship().await.unwrap();
+    let (_, v) = bucket.get(MANIFEST).await.unwrap().unwrap();
+    bucket
+        .put(MANIFEST, &backup, Cond::IfMatch(v))
+        .await
+        .unwrap();
+
+    drop(a);
+    let mut b = open(&tmp, &bucket, 1, Some(toy(7))).await.unwrap();
+    b.write(add("2", "new")).unwrap();
+    b.ship().await.unwrap();
+    let c = open(&tmp, &bucket, 2, Some(toy(7))).await.unwrap();
+    assert_eq!(notes(&c), notes(&b));
+
+    drop(b);
+    let lost = LostAnswers {
+        inner: MemStore::new(),
+        lose: Default::default(),
+    };
+    let mut a = open(&tmp, &lost, 1, Some(toy(7))).await.unwrap();
+    a.write(add("1", "one")).unwrap();
+    lost.lose.lock().unwrap().push("/log/");
+    a.ship().await.unwrap();
+    assert_eq!(lost.list("spaces/s/store/log/").await.unwrap().len(), 1);
 }

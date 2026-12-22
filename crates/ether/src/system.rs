@@ -73,6 +73,8 @@ pub struct SystemStore {
     pub in_sync: bool,
     /// The last save with no error (ms).
     pub last_save: Option<u64>,
+    /// Ether encrypts what it saves ([`crate::store_key`]).
+    pub encrypted: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -142,6 +144,7 @@ pub async fn view(app: &App) -> SystemView {
             kind: app.storage.locations().1.kind().into(),
             in_sync: app.spaces.unshipped().await == 0,
             last_save: health.last_ok,
+            encrypted: app.spaces.sealing_on(),
         },
         problems,
     }

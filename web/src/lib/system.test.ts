@@ -12,7 +12,9 @@ describe('the System section', () => {
     expect(sandboxLine(null)).toBe('None: no gateway offers sandboxes now');
   });
   it('says whether the store is up to date', () => {
-    expect(storeStateLine({ kind: 'azure', in_sync: true, last_save: 1 })).toBe('Azure Blob · up to date');
-    expect(storeStateLine({ kind: 'folder', in_sync: false, last_save: null })).toBe('A folder · not saved yet');
+    expect(storeStateLine({ kind: 'azure', in_sync: true, last_save: 1, encrypted: true })).toBe('Azure Blob · up to date · encrypted');
+    expect(storeStateLine({ kind: 'folder', in_sync: false, last_save: null, encrypted: false })).toBe(
+      'A folder · not saved yet · not encrypted',
+    );
   });
 });

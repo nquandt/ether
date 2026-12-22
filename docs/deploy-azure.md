@@ -34,7 +34,7 @@ flowchart LR
   end
   app <-.->|mesh| gw
   app -->|managed identity| blob[(Blob container<br/>bucket and referee)]
-  app -->|managed identity, at start| kv[(Key Vault<br/>node keys, memberships,<br/>key for secret files)]
+  app -->|managed identity, at start| kv[(Key Vault<br/>node keys, memberships,<br/>key of the store)]
   app --> logs[(Log Analytics)]
   sbx -.->|HTTPS to the gateway's FQDN, VNet only| gw
 ```
@@ -43,7 +43,7 @@ flowchart LR
 - **The gateway app** `<prefix>-gateway`, only for runs on the sandbox group (an internal environment and the group): the same image with `ETHER_ROLES=gateway`, its own node key, ingress on port 4748 for the VNet only, and a private DNS zone for the environment's domain. See [Two apps: the web app and the gateway](#two-apps-the-web-app-and-the-gateway).
 - **A user-assigned managed identity** `<prefix>-node`, with Storage Blob Data Contributor on the blob container only and Key Vault Secrets User on the vault only.
 - **A storage account** with shared keys off, no public blobs, TLS 1.2, and one container (`ether`) for the bucket and the referee. Deleted and replaced data can be restored for 7 days ([Restore deleted data](#restore-deleted-data)).
-- **A Key Vault** with RBAC (no access policies), soft delete and purge protection. The template puts one secret in it: `ether-checkpoint-key`, the key that seals saved secret files (`.env` and such).
+- **A Key Vault** with RBAC (no access policies), soft delete and purge protection. The template puts one secret in it: `ether-checkpoint-key`, the key that encrypts the store in the container. **Without this key all data is lost**: [keep a copy](#make-a-backup).
 - **A Log Analytics workspace** for the container's stdout and stderr.
 - **A VNet** with the environment's subnet (delegated to `Microsoft.App/environments`), and a second subnet only when the optional sandbox group is on.
 
@@ -190,9 +190,11 @@ az keyvault secret set --vault-name <vault> --name ether-gateway-membership \
 
 At each start the node reads its secrets with its managed identity (`IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, which Container Apps sets, with the identity in `ETHER_AZURE_CLIENT_ID`), writes the key to `node.key` in its data folder (only its user can read it), and uses the membership when it has none saved. A key in the vault always wins over a different key on the container's disk. Other secret names: `ETHER_KEYVAULT_NODE_KEY`, `ETHER_KEYVAULT_MEMBERSHIP`.
 
-**The key for saved secret files needs no step.** The template makes the secret `ether-checkpoint-key` when the vault has none (`@onlyIfNotExists`, Bicep 0.38 or later), from new random GUIDs (at least 122 random bits). Later deployments leave it as it is [docs]. The node reads it at each start. Do not change or delete it: files that it sealed would not open any more. A deleted secret can be recovered for 90 days (`az keyvault secret recover`); until then a deployment fails, because the name is taken [docs]. A deployment that has the Entra token key or `ETHER_CHECKPOINT_KEY` goes on with that key; the secret is then only a spare ([step-files.md](design/step-files.md#the-key)).
+**The key that encrypts the store needs no step.** The template makes the secret `ether-checkpoint-key` when the vault has none (`@onlyIfNotExists`, Bicep 0.38 or later), from new random GUIDs (at least 122 random bits). Later deployments leave it as it is [docs]. The node reads it at each start. Do not change or delete it: nothing in the store would open any more. Save a copy now, in another place than the vault ([Make a backup](#make-a-backup), step 4). A deleted secret can be recovered for 90 days (`az keyvault secret recover`); until then a deployment fails, because the name is taken [docs]. A deployment that has the Entra token key or `ETHER_CHECKPOINT_KEY` goes on with that key; the secret is then only a spare ([step-files.md](design/step-files.md#the-key)).
 
-**An earlier deployment** gets the secret when you deploy the new template with the new image. With only a new image, the vault has no secret and the node works as before.
+**An earlier deployment** gets the secret when you deploy the new template with the new image. With only a new image, the vault has no secret and the store stays clear.
+
+**The store of an earlier deployment** is encrypted at the first start of the new image with the key. The old revision runs beside the new one for a short time; the new one waits until no node that it reaches is too old, so nothing is lost. An old revision cannot read the encrypted store, so you cannot go back to an older image after that. It is over when the log says `space <space>: the bucket has no clear object of it` for each space. Soft delete keeps the deleted clear objects for `blobRetentionDays` (7) more days, and older backups stay clear. If other people could read the container before, renew the model keys and Git tokens.
 
 Without `ETHER_KEYVAULT_URL` the node makes its own key on the container's disk and warns: a new container would then be a new node with no membership. Use Key Vault.
 
@@ -294,8 +296,9 @@ The template builds none of the proxies. With runs on the group the environment 
   | `ETHER_KEYVAULT_URL` | none: the node key stays on the container's disk |
   | `ETHER_AZURE_CLIENT_ID` | the system identity |
   | `ETHER_MEMBERSHIP` | none: the membership from Key Vault or the data folder |
-  | `ETHER_CHECKPOINT_KEY` | a key derived from the Entra token key, else the Key Vault secret, else the key of another node; with none, secret files (`.env` and such) are not saved in checkpoints ([step-files.md](design/step-files.md#the-key)). Base64 of 32 random bytes, the same on every node; take it from a secret. You do not need it |
-  | `ETHER_KEYVAULT_CHECKPOINT_KEY` | `ether-checkpoint-key`: the name of the secret in `ETHER_KEYVAULT_URL` with the key for saved secret files. A value that is not the base64 of 32 bytes stops the start |
+  | `ETHER_CHECKPOINT_KEY` | a key derived from the Entra token key, else the Key Vault secret, else the key of another node; with none, the store is not encrypted, and secret files (`.env` and such) are not saved in checkpoints ([step-files.md](design/step-files.md#the-key)). Base64 of 32 random bytes, the same on every node; take it from a secret. You do not need it |
+  | `ETHER_KEYVAULT_CHECKPOINT_KEY` | `ether-checkpoint-key`: the name of the secret in `ETHER_KEYVAULT_URL` with the key that encrypts the store and saved secret files. A value that is not the base64 of 32 bytes stops the start |
+  | `ETHER_SEAL_STORE` | `on` with a key from a setting or Key Vault. `off` keeps a clear store clear; it does not decrypt a store that is encrypted ([architecture.md](architecture.md#what-the-bucket-shows)) |
   | `ETHER_ACA_GROUP` | none: no ACA sandbox group. The group's resource ID (`/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.App/sandboxGroups/<name>`); it makes the node setting `aca` |
   | `ETHER_ACA_ENDPOINT` | none: the group's data-plane endpoint (`managementEndpoint`; the template's `sandboxGroupEndpoint`). This or `ETHER_ACA_REGION` is needed with a group |
   | `ETHER_ACA_REGION` | none: the group's region (such as `centralus`), for the regional endpoint, instead of `ETHER_ACA_ENDPOINT` |
@@ -575,7 +578,7 @@ Azure removes the old data by itself when the time is over. Soft delete does not
 
 For most deployments this is less than a few GB. A longer retention grows it in proportion. These numbers come from the write rates of the code; they are not measured on a real account. Microsoft also says that lists can get slower with many soft-deleted snapshots. If you see that, use a shorter retention.
 
-**Privacy.** A deleted thread stays in the account for the retention too, with its saved files. Its secret files stay sealed.
+**Privacy.** A deleted thread stays in the account for the retention too, with its saved files, encrypted as the rest of the store.
 
 **How to restore.** You need Storage Blob Data Contributor on the storage account. These commands are from Microsoft's documentation; Ether has not tried them on a real deployment.
 
@@ -611,15 +614,15 @@ Soft delete brings back data in the same account. A backup is a second copy, in 
 
 | Part | Where | Without it |
 |---|---|---|
-| **The whole container** (or the prefix that `ETHER_REFEREE` names): `spaces/`, `files/`, `nodes/`, `checkpoint-key.json` | Blob storage | Everything is lost: people, projects, threads, connections and saved files. A part of it is not enough: a space whose manifest, log or snapshot is missing does not open. |
+| **The whole container** (or the prefix that `ETHER_REFEREE` names): `spaces/`, `files/`, `nodes/`, `checkpoint-key.json`, `store-key.json` | Blob storage | Everything is lost: people, projects, threads, connections and saved files. A part of it is not enough: a space whose manifest, log or snapshot is missing does not open. |
 | **The owner folder, or the recovery key** | The owner's computer; never on Azure | No new node can join. Then only an old node key with its membership opens the deployment, until that certificate ends. |
-| **The key for saved secret files**: `ether-checkpoint-key` | Key Vault | Saved secret files (`.env` and such) stay closed. The rest works. |
-| **The token key**: `ether-entra-token-key`, if you use it | Key Vault | People sign in with Microsoft again to connect their account. The key for saved secret files comes from it when it is set, so those files stay closed too. |
+| **The key that encrypts the store**: `ether-checkpoint-key` | Key Vault | **Everything is lost.** The node starts, but opens no space: "the store is encrypted". |
+| **The token key**: `ether-entra-token-key`, if you use it | Key Vault | People sign in with Microsoft again to connect their account. When it is set, the key that encrypts the store comes from it: then **everything is lost** without it too. |
 | **The template parameters** | Your repository | You must collect them again. |
 
 You need not back up the node keys and memberships: a restore makes new ones. With `entraCredential=key_vault_secret` you can make a new client secret.
 
-**Protect the backup like a password.** The store is not encrypted by Ether. It holds the model keys, the Git tokens and every private chat. Keep the vault's secrets in another place than the copy of the container.
+**Keep the key and the copy of the container in two places.** The copy is encrypted; with the key it gives the model keys, the Git tokens and every private chat. A backup from before the store was encrypted is clear: protect it like a password.
 
 ### Make a backup
 
@@ -687,7 +690,7 @@ These commands are from Microsoft's documentation. They were not run on a real d
 - **Old node records.** The old nodes show as offline under Nodes (with Entra: as "does not answer" in Settings, System) and get no runs. Step 10 removes them.
 - **Runs that were under way** go on from their last saved step, once their run lease ended (30 s). Stop what you do not want.
 - **Kept sandboxes** are not in a backup. A thread whose sandbox is gone gets a new one from its saved step.
-- **Saved files** open with the key of the backup. **When that key is lost**, the old secret files stay closed. With Key Vault, the node saves new ones with the key in the new vault at once. A local node (no vault) waits for a node that had the old key and saves no secret files; remove the old nodes, then it makes a new key.
+- **The store opens only with the key of the backup.** With another key (such as the new one that the template made, when step 3 was left out) the node leads nothing, changes nothing and says "the store is encrypted". Put the right key into the vault and restart. A lost key cannot be replaced.
 - **Schedules** that were missed follow their missed-run policy. Events of the Git host since the backup come in by catch-up.
 - **PRs and comments** that waited are sent. Ether first looks for one that it already made, so it makes none twice.
 
@@ -702,7 +705,7 @@ These commands are from Microsoft's documentation. They were not run on a real d
 
 [tests/restore.rs](../crates/ether/tests/restore.rs) runs in CI, with real nodes in one process and a store in a folder:
 
-- A deployment has an owner, a project, a personal space with a finished run, a model key and a sealed secret file. Its node stops, the folder is copied, and the old store is deleted. A new node, signed with the recovery key, starts from the copy. The owner's session and a new sign-in work, the data and the secrets are there, the personal space opens after its person adds the node, and a new message in the old thread runs from the saved session.
+- A deployment has an owner, a project, a personal space with a finished run, a model key and saved files. The store is encrypted, and no object of the copy shows any of it. Its node stops, the folder is copied, and the old store is deleted. A node without the key opens nothing and changes nothing. A new node, signed with the recovery key, starts from the copy. The owner's session and a new sign-in work, the data and the secrets are there, the personal space opens after its person adds the node, and a new message in the old thread runs from the saved session.
 - An older copy starts with the state of its time and takes writes, also after a restart. A copy taken after a crash starts when the old leases ran out.
 
 [tests/proof.rs](../crates/ether-store/tests/proof.rs) proves that the store never takes a left-over object of a newer time.
@@ -750,6 +753,7 @@ A `FAIL` names what answered. Correct it before you connect a real repository. I
 
 Built, but not tried on Azure:
 
+- the encryption of an existing store, and a second deployment that must leave its key as it is ([the key](#4-set-the-nodes-secrets));
 - a restore from a backup, and the restore of deleted data ([steps](#restore-a-deployment-from-a-backup));
 - a gateway that stops with no warning (a planned restart, and a sandbox that is gone in the middle of a run, are seen live);
 - a personal run on Azure DevOps as the person, and an organization on `*.visualstudio.com`.

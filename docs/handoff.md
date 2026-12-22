@@ -192,9 +192,9 @@ Use a repository for tests that has at least one commit on its default branch.
 
 ## Known limits
 
-**Seen live on Azure (2026-12-21):** the two private apps, runs on GitHub and on Azure DevOps with their pull requests, an agent identity on Azure DevOps, builds in Rust, .NET, Go and Node, NuGet and npm packages from a private Azure Artifacts feed as the agent user, a second message in a running and in a suspended sandbox, saved files after a sandbox was gone, a restart of both apps and the delete of a sandbox in the middle of a run, and the isolation of a sandbox.
+**Seen live on Azure (2026-12-21):** the two private apps, runs on GitHub and on Azure DevOps with their pull requests, two agents with their own identities on Azure DevOps, a project whose agent was changed, a project with two repositories, builds in Rust, .NET, Go and Node, NuGet and npm packages from a private Azure Artifacts feed as the agent user, a second message in a running and in a suspended sandbox, saved files after a sandbox was gone, a restart of both apps and the delete of a sandbox in the middle of a run, and the isolation of a sandbox.
 
-**Not seen live, only tested in CI:** a personal run on Azure DevOps as the person, an organization on `*.visualstudio.com`, a restore of a backup on Azure, and a gateway that stops with no warning.
+**Not seen live, only tested in CI:** the encryption of the store, a personal run on Azure DevOps as the person, an organization on `*.visualstudio.com`, a restore of a backup on Azure, and a gateway that stops with no warning.
 
 **Good to know:**
 
@@ -222,7 +222,9 @@ Use a repository for tests that has at least one commit on its default branch.
 
 **Logs.** `az containerapp logs show`, or the Log Analytics workspace, table `ContainerAppConsoleLogs_CL`, for 30 days.
 
-**Backup.** Ether makes none by itself. Copy the whole Blob container on a schedule, and keep the owner folder (or the recovery key) and a backup of the Key Vault keys. Protect a copy as you protect a password. Steps and the restore: [Restore a deployment from a backup](deploy-azure.md#restore-a-deployment-from-a-backup). Stop the old deployment before you start a restored one.
+**The key of the store.** Ether encrypts what it keeps in the Blob container: chats, model keys, Git tokens and saved files. The template makes the key: the secret `ether-checkpoint-key`. **Save a copy outside the vault now** (and of `ether-entra-token-key`, if you use it: then the key comes from that secret). Without it all data is lost. Never change or delete it: a change of the key is not built. Who can only read the container sees IDs, object names, sizes and times. Who can read the vault's secrets can read everything. Give write access to the container to the apps only.
+
+**Backup.** Ether makes none by itself. Copy the whole Blob container on a schedule, and keep the owner folder (or the recovery key). Keep the key of the store in another place than the copy. Steps and the restore: [Restore a deployment from a backup](deploy-azure.md#restore-a-deployment-from-a-backup). Stop the old deployment before you start a restored one.
 
 **Deleted or damaged data in storage:** [Restore deleted data](deploy-azure.md#restore-deleted-data), for 7 days by default.
 
@@ -240,7 +242,7 @@ Use a repository for tests that has at least one commit on its default branch.
 2. Run `ado-grant.sh` for each new agent with only its projects and repositories.
 3. In Ether, make the agents, enter each Agent ID, and choose **Check**.
 4. Give each new agent user its role on the private feeds.
-5. In the settings of each project, choose the new agent. New threads use it.
+5. In the settings of each project, choose the new agent under **Acts as**. Its next message uses the new agent, also in old threads. An open pull request stays the first agent's, and the new agent pushes to it. An agent with no Agent ID stops at the first step and says so; enter it, then choose **Retry**.
 6. When no project uses the first agent, remove its seat in Azure DevOps.
 
 ## Report a problem

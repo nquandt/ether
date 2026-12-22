@@ -1022,12 +1022,20 @@ fn manifest(refs: &[&String]) -> Vec<u8> {
     .into_bytes()
 }
 
-/// The refs of the pieces that the bucket has for the thread.
-async fn pieces(node: &Node, thread: &str) -> BTreeSet<String> {
+/// The objects of the pieces that the bucket has for the thread.
+async fn objects(node: &Node, thread: &str) -> Vec<String> {
     let prefix = format!("files/{SPACE}/{thread}/");
-    let keys = node.app().spaces.bucket().list(&prefix).await.unwrap();
-    keys.iter()
-        .map(|k| k.strip_prefix(&prefix).unwrap().to_string())
+    node.app().spaces.bucket().list(&prefix).await.unwrap()
+}
+
+/// Their refs. The object of a piece that is sealed with the key of its
+/// space has `.sealed` after the ref.
+async fn pieces(node: &Node, thread: &str) -> BTreeSet<String> {
+    objects(node, thread)
+        .await
+        .iter()
+        .map(|k| k.rsplit('/').next().unwrap())
+        .map(|r| r.strip_suffix(".sealed").unwrap_or(r).to_string())
         .collect()
 }
 
@@ -1082,12 +1090,13 @@ async fn the_files_of_a_step_come_to_the_next_node_with_its_session() {
         session(&a, &p.run).await.as_deref() == Some(S1)
     })
     .await;
-    // In the bucket the secret is sealed.
+    // In the bucket every piece is sealed.
     let bucket = a.app().spaces.bucket();
-    for r in pieces(&a, &p.thread).await {
-        let at = format!("files/{SPACE}/{}/{r}", p.thread);
-        let b = bucket.get(&at).await.unwrap().expect("listed");
-        assert!(!b.0.windows(6).any(|w| w == b"s3cret"), "{r}");
+    for at in objects(&a, &p.thread).await {
+        let b = bucket.get(&at).await.unwrap().expect("listed").0;
+        for clear in [&b"s3cret"[..], b"ignored"] {
+            assert!(!b.windows(clear.len()).any(|w| w == clear), "{at}");
+        }
     }
 
     // The second step drops the ignored file: its piece and the old

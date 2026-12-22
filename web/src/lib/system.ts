@@ -27,8 +27,8 @@ export function sandboxLine(c: SystemView['sandboxes']): string {
 
 const STORE: Record<string, string> = { folder: 'A folder', azure: 'Azure Blob', s3: 'S3-compatible' };
 
-/** The kind of the store, and when it was last up to date. */
+/** The kind of the store, when it was last up to date, and whether Ether encrypts it. */
 export function storeStateLine(s: SystemView['store']): string {
   const saved = s.in_sync ? 'up to date' : s.last_save ? `last saved ${agoWords(s.last_save)}` : 'not saved yet';
-  return `${STORE[s.kind] ?? capital(s.kind)} · ${saved}`;
+  return `${STORE[s.kind] ?? capital(s.kind)} · ${saved} · ${s.encrypted ? 'encrypted' : 'not encrypted'}`;
 }
