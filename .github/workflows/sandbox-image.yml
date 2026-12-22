@@ -13,12 +13,19 @@ name: sandbox image
 on:
   push:
     branches: [main]
-    paths: ["sandbox/**", "runner/**", ".github/workflows/sandbox-image.yml"]
+    paths:
+      - "sandbox/**"
+      - "!sandbox/isolation-check.sh"
+      - "runner/**"
+      - "!runner/test/**"
+      - ".github/workflows/sandbox-image.yml"
     tags: ["v*"]
   pull_request:
     paths:
       - "sandbox/**"
+      - "!sandbox/isolation-check.sh"
       - "runner/**"
+      - "!runner/test/**"
       - "crates/ether/src/feeds.rs"
       - "crates/ether/src/egress_gw.rs"
       - "crates/ether/src/github_public.rs"
@@ -74,7 +81,9 @@ jobs:
           cargo test --locked -p ether --test it -- --ignored --nocapture
           --exact egress::a_command_reaches_the_package_hosts_through_the_presets
 
+  # Not on a pull request: toolchains builds the same Dockerfile there (amd64).
   image:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
