@@ -40,7 +40,7 @@ There is no storage key, no Git token of a person and no client secret in the se
 3. **The host name** for people, if you use a proxy ([Your own host name](deploy-azure.md#your-own-host-name)).
 4. **Models.** One API key of a provider, or an endpoint that has the OpenAI chat shape and takes a bearer token. Set a hard budget at the provider: Ether's own cost is an estimate. Azure AI Foundry and Azure AI Gateway are not tested.
 5. **Seats.** On Azure DevOps each agent needs one Basic seat.
-6. **What sandboxes may read.** By default the public package feeds and every public GitHub repository. Both are settings ([feeds](deploy-azure.md#package-feeds), [public GitHub](deploy-azure.md#public-github)). A read can also carry data out in its address.
+6. **What sandboxes may read.** By default the public package feeds and every public GitHub repository. Both are settings ([feeds](deploy-azure.md#package-feeds), [public GitHub](deploy-azure.md#public-github)). Your private Azure Artifacts feeds are closed: name the feeds that builds need in `egressAdoFeeds` ([private feeds](deploy-azure.md#private-feeds)). A read can also carry data out in its address.
 7. **Who is an owner.** An owner sees every team project, and sets models, Git and agents. A member sees only the projects that they are a member of. Keep the owners group small.
 
 **Tools** on an admin computer: the Azure CLI with Bicep 0.38 or later, a Bash shell, a clone of this repository at the release tag, and the `ether` program of the same release ([install.md](install.md)). In Git Bash on Windows, set `MSYS_NO_PATHCONV=1` for `az` commands.
@@ -171,7 +171,8 @@ On GitHub, agents act as the GitHub App, and there is nothing more to do. On Azu
 
    This uses one Basic seat. Run it again for each more project. The agent user can then **read every repository** of the Azure DevOps project, and push only to the repositories that you name. A run reaches only the repositories of its Ether project.
 3. In Ether: Settings, Git, Azure DevOps, **Microsoft Entra**.
-4. In Ether: Agents, the agent, **Agent ID**: enter the two printed values, and choose **Check**.
+4. For a private Azure Artifacts feed, also for a repository on GitHub: in the settings of the feed, add the agent user as **Feed and Upstream Reader (Collaborator)**. Each person who builds in a personal project needs the same role.
+5. In Ether: Agents, the agent, **Agent ID**: enter the two printed values, and choose **Check**.
 
 **Check:** the check names the agent user and the number of repositories that it can read. Correct an error here, not in the first run.
 
@@ -191,7 +192,7 @@ Use a repository for tests that has at least one commit on its default branch.
 
 **Seen live on Azure (2026-12-21):** the two private apps, runs on GitHub and on Azure DevOps with their pull requests, an agent identity on Azure DevOps, builds in Rust, .NET, Go and Node, a second message in a running and in a suspended sandbox, saved files after a sandbox was gone, a restart of both apps and the delete of a sandbox in the middle of a run, and the isolation of a sandbox.
 
-**Not seen live, only tested in CI:** a personal run on Azure DevOps as the person, an organization on `*.visualstudio.com`, a restore of a backup on Azure, and a gateway that stops with no warning.
+**Not seen live, only tested in CI:** a personal run on Azure DevOps as the person, an organization on `*.visualstudio.com`, a private Azure Artifacts feed, a restore of a backup on Azure, and a gateway that stops with no warning.
 
 **Good to know:**
 
@@ -205,6 +206,7 @@ Use a repository for tests that has at least one commit on its default branch.
 - `ether login` and the approval of a device are off with Entra sign-in.
 - Ether asks GitHub and Azure DevOps for news about once a minute. It has no webhooks.
 - Docker does not run inside a sandbox.
+- Private packages work from Azure Artifacts (NuGet and npm). GitHub Packages and private container registries do not work yet.
 - The membership of a node ends after a year. Renew it by hand ([below](#regular-work)).
 - The template has no private endpoints for Blob and Key Vault, no firewall and no NAT gateway.
 
@@ -235,8 +237,9 @@ Use a repository for tests that has at least one commit on its default branch.
 1. Run `agent-id-setup.sh` again with the names of the new agents. It keeps what exists.
 2. Run `ado-grant.sh` for each new agent with only its projects and repositories.
 3. In Ether, make the agents, enter each Agent ID, and choose **Check**.
-4. In the settings of each project, choose the new agent. New threads use it.
-5. When no project uses the first agent, remove its seat in Azure DevOps.
+4. Give each new agent user its role on the private feeds.
+5. In the settings of each project, choose the new agent. New threads use it.
+6. When no project uses the first agent, remove its seat in Azure DevOps.
 
 ## Report a problem
 

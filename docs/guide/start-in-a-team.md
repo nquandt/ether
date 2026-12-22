@@ -47,7 +47,7 @@ Use one thread for one task. For a new task start a new thread: the agent then r
 
 ## What the agent can see and do
 
-- It reads every repository of its project, public code on GitHub and the public package sites that your administrator allows. It reaches nothing else.
+- It reads every repository of its project, public code on GitHub and the package sites and private feeds that your administrator allows. It reaches nothing else.
 - It has no password and no token. Do not write one in a message: a message is saved, and the other members of the project can read it.
 - It pushes only to its own branch.
 - Everybody in the project sees its threads.
