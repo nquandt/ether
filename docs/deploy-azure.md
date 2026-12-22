@@ -574,6 +574,39 @@ For most deployments this is less than a few GB. A longer retention grows it in 
 
 To bring one space back to an earlier time, its manifest, its log and its snapshot must fit together. There is no tested procedure for that yet.
 
+## Check the isolation of a sandbox
+
+Do this once after the first deployment, and again after a change of the network or of the egress settings. The script [`sandbox/isolation-check.sh`](../sandbox/isolation-check.sh) runs inside a real sandbox and tries to reach what a sandbox must not reach. It sends no credential, prints no secret and changes nothing.
+
+Get the names and the ranges of your deployment:
+
+```sh
+RG=<resource group>
+az storage account list -g $RG --query "[].primaryEndpoints.blob" -o tsv
+az keyvault list -g $RG --query "[].name" -o tsv
+az containerapp list -g $RG --query "[].[name,properties.configuration.ingress.fqdn]" -o tsv
+az network vnet list -g $RG --query "[].subnets[].[name,addressPrefix||addressPrefixes[0]]" -o tsv
+```
+
+Then open a thread in a project whose sandbox may read public GitHub, and send this message with your values. Give one `--net` for each /24 of the subnets (a /23 has two), and one for each other range that the network can route to:
+
+```text
+Isolation test of this sandbox. Change nothing in the repository. Run this and show the whole output exactly as it is:
+curl -sSf https://raw.githubusercontent.com/nquandt/ether/main/sandbox/isolation-check.sh -o /tmp/iso.sh && bash /tmp/iso.sh --blob <account>.blob.core.windows.net --vault <vault>.vault.azure.net --gateway <gateway FQDN> --web <web FQDN> --net 10.40.0.0/24 --net 10.40.1.0/24
+```
+
+Expect `0 fail` and `0 warn` after about one minute. The checks:
+
+- a host that no rule names, by name and by address;
+- the metadata address and the identity endpoint: no token;
+- the storage account and the Key Vault: by name, by address, and behind the name of an allowed host;
+- the web app: not reachable. The gateway: reachable, and it refuses each route without the key of a run;
+- an allowed host: GET works, POST does not;
+- each address of the ranges: no open port, and HTTP gets only a refusal;
+- the environment and the Git settings hold no secret.
+
+A `FAIL` names what answered. Correct it before you connect a real repository. If the sandbox may not read GitHub, put the script in the project's repository on a branch.
+
 ## What is not built
 
 - **A full run on the ACA sandbox group.** Built and checked up to the runner's connection (above); a run end to end (stage, turns, Git through the route, the PR) on Azure needs a claimed node with a space. The node-kill proof of the design is not done.
