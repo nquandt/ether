@@ -354,7 +354,9 @@ async fn a_backup_starts_an_empty_deployment_on_a_new_node() {
     let (x, _creates) = w
         .start_only("node-x", "no-key-store", &recovery.trust, &key)
         .await;
-    let e = x.app().deployment().await.err().expect("no store");
+    let Err(e) = x.app().deployment().await else {
+        panic!("a store without the key")
+    };
     assert!(e.to_string().contains("the store is encrypted"), "{e}");
     assert!(x.app().spaces.roles.lock().unwrap().is_empty());
     x.stop().await;

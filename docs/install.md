@@ -214,7 +214,7 @@ Checked on 2026-12-21 with two Linux nodes in containers on two computers and an
 
 4. **Start B** with it: `ether --data <data B> run --member <membership>`. B saves the membership; later starts need no `--member`.
 
-5. **B joins on its own.** Each node writes its certificate and address to the referee (`nodes/<node ID>.json`). B finds the leader there and calls it; the leader checks that the owner key signed B's certificate, takes the call and lists B under Nodes. No ticket is needed. B also gets the key for saved secret files (`.env` and such) from a node that has it; there is nothing to copy ([step-files.md](design/step-files.md#the-key)). A removed node stays refused. `ether join` still works (on A, `ether --data <data A> ticket`; on B, `ether --data <data B> join <ticket>`), for example when the two nodes cannot read the same referee yet.
+5. **B joins on its own.** Each node writes its certificate and address to the referee (`nodes/<node ID>.json`). B finds the leader there and calls it; the leader checks that the owner key signed B's certificate, takes the call and lists B under Nodes. No ticket is needed. B also gets the key for saved secret files (`.env` and such), which also encrypts the store when that is on, from a node that has it; there is nothing to copy ([step-files.md](design/step-files.md#the-key)). A removed node stays refused. `ether join` still works (on A, `ether --data <data A> ticket`; on B, `ether --data <data B> join <ticket>`), for example when the two nodes cannot read the same referee yet.
 
 6. **Check**: `ether --data <data> node status` on each node shows each space as `leader, epoch N` on one node and `follower of <node ID>` on the other, and the peer `online`. Settings, Nodes shows the same. Sign in on either node's address: the session, the data and the writes are the same.
 
@@ -238,9 +238,9 @@ A backup is needed also when the store is a folder on one computer: nothing else
 
 - **The whole store folder**: `<data>/referee` after `ether up` and `ether install`, else the folder in `referee` (and in `bucket`, if it is another one) in `config.json`.
 - **The recovery key**, or the owner folder (`<data>/owner` on a one-node deployment). Without both, no new node can join.
-- **`<data>/checkpoint.key`**: the key for saved secret files (`.env` and such). Without it only those files stay closed.
+- **`<data>/checkpoint.key`**: the key for saved secret files (`.env` and such). Without it only those files stay closed. **With `seal_store` on, everything stays closed without it.**
 
-The store holds model keys, Git tokens and private chats in the clear. Protect the backup like a password.
+The store holds model keys, Git tokens and private chats in the clear. Protect the backup like a password. The reason that this is the default here: the key that Ether made is only on your computer, and with an encrypted store a lost disk would lose the store in the cloud too. To encrypt it, first save a copy of `checkpoint.key` in another place, then set `"seal_store": true` in `config.json` on each node and restart. There is no way back ([what the bucket shows](architecture.md#what-the-bucket-shows)).
 
 **Back up:**
 
