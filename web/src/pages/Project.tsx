@@ -44,7 +44,7 @@ export function WorkHome() {
       {phone && <PhoneTop />}
       <div className="page" style={{ padding: phone ? '0 16px 24px' : '56px 24px 40px', gap: 14 }}>
         <h1 style={{ fontSize: 24, fontWeight: 700 }}>No projects yet</h1>
-        <p className="muted">Work items live in a project. A project is a repo the team works on.</p>
+        <p className="muted">Work items live in a project. A project has one or more repositories that the team works on.</p>
         <ProjectForm />
       </div>
     </div>

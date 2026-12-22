@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readableError, safeLine } from './failure';
+import { readableError, safeLine, sentence } from './failure';
 
 describe('readableError', () => {
   it('reads the message out of a model service answer', () => {
@@ -21,5 +21,12 @@ describe('safeLine', () => {
     expect(safeLine(2, null, 'PR #12')).toBe('Safe: step 1 is saved. The PR #12 is safe.');
     expect(safeLine(2, null, '2 PRs')).toBe('Safe: step 1 is saved. The 2 PRs are safe.');
     expect(safeLine(1, null, '')).toBe('Safe: nothing ran yet. No PR yet.');
+  });
+});
+
+describe('sentence', () => {
+  it('ends a text only once', () => {
+    expect(sentence('The key is wrong')).toBe('The key is wrong.');
+    expect(sentence('The key is wrong.')).toBe('The key is wrong.');
   });
 });

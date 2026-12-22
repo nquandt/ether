@@ -1,6 +1,6 @@
 # Remote sandbox runner
 
-Status: design, 2026-12-20; section 14 (run owners, reattach, drain) built 2026-12-21. Decided (see "Runner in the sandbox" in [decisions.md](../decisions.md#runner-in-the-sandbox-2026-12-20)):
+Status: built, for the local kinds and for the ACA sandbox group, and seen live on Azure (2026-12-21). The page keeps the design of 2026-12-20, so parts of it speak of the ACA group as later work. What the code does today is in [architecture.md](../architecture.md), and the Azure steps are in [deploy-azure.md](../deploy-azure.md). Decided (see "Runner in the sandbox" in [decisions.md](../decisions.md#runner-in-the-sandbox-2026-12-20)):
 
 - the in-sandbox runner, which owns the workspace;
 - Git through the node's Git proxy;
@@ -10,13 +10,13 @@ Status: design, 2026-12-20; section 14 (run owners, reattach, drain) built 2026-
 
 Also decided: model calls and Git calls go over the runner connection, and in the cloud the node key comes from a secret store. The last open questions were answered on 2026-12-20 (section 13):
 
-- the local part is V1, and the ACA group comes after V1;
+- the local part is V1, and the ACA group comes after V1 (changed: both are built);
 - force push on the run branch is allowed, with the ref check only;
-- a local sandbox stays up for an idle window after a turn.
+- a sandbox stays up after a turn: 15 minutes on every kind, then up to 48 hours suspended on a group that can suspend (the 10-minute window below is the first plan).
 
 The page is the design; details may still change in the build.
 
-**Scope.** The focus is the owner's personal deployment and local nodes. The runner, the Git route and egress deny come first for the local kinds (Docker, microsandbox, Host). The Azure Container Apps (ACA) sandbox group is built later by the work team. For ACA, this page is the design and the preflight list, and the sandbox-group interface (section 5) is the contract they build against; the local group implements the same interface first.
+**Scope.** The focus is the owner's personal deployment and local nodes. The runner, the Git route and egress deny come first for the local kinds (Docker, microsandbox, Host). The Azure Container Apps (ACA) sandbox group came after them, on the same sandbox-group interface (section 5).
 
 Goal: agent runs work the same way whether the sandbox is on the node's computer or in a cloud sandbox group (ACA sandboxes, a sandbox in a sandbox group), and whether the node itself runs on a computer or in a container app. This page says:
 
@@ -25,8 +25,6 @@ Goal: agent runs work the same way whether the sandbox is on the node's computer
 - what each platform gives;
 - how it behaves in the cloud and on one computer;
 - the milestones.
-
-Nothing here calls Azure.
 
 **How facts are marked**, where it matters:
 
