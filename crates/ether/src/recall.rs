@@ -550,7 +550,7 @@ pub fn as_text(r: &SearchResult) -> String {
     }
     if !r.missing.is_empty() {
         s.push_str(&format!(
-            "\nNo node could answer for these spaces now, so their results are missing: {}\n",
+            "\nNothing could answer for these spaces now, so their results are missing: {}\n",
             r.missing.join(", ")
         ));
     }

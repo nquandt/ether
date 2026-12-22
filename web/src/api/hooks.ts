@@ -22,6 +22,7 @@ export const keys = {
   copilotSignIn: ['copilot-sign-in'] as const,
   work: ['work'] as const,
   nodes: ['nodes'] as const,
+  system: ['system'] as const,
   people: ['people'] as const,
   oidc: ['oidc'] as const,
   devices: ['devices'] as const,
@@ -59,7 +60,20 @@ export const useBackends = () => useQuery({ queryKey: keys.backends, queryFn: ()
 export const useGit = () => useQuery({ queryKey: keys.git, queryFn: () => call(api.GET('/git')) });
 export const usePiLogins = () => useQuery({ queryKey: keys.piLogins, queryFn: () => call(api.GET('/pi-logins')) });
 export const useWork = () => useQuery({ queryKey: keys.work, queryFn: () => call(api.GET('/work')) });
-export const useNodes = () => useQuery({ queryKey: keys.nodes, queryFn: () => call(api.GET('/nodes')) });
+/**
+ * Whether this Ether is a company's deployment (Microsoft Entra sign-in):
+ * people then see no nodes, and owners get "System" in Settings. Undefined
+ * until it is known.
+ */
+export const useCompany = (): boolean | undefined => useSetup().data?.entra;
+/** The nodes of a personal deployment; a company's Ether refuses the list. */
+export function useNodes() {
+  const company = useCompany();
+  return useQuery({ queryKey: keys.nodes, queryFn: () => call(api.GET('/nodes')), enabled: company === false });
+}
+/** The state of a company's deployment (owners only). */
+export const useSystem = () =>
+  useQuery({ queryKey: keys.system, queryFn: () => call(api.GET('/system')), refetchInterval: 30_000 });
 export const usePeople = () => useQuery({ queryKey: keys.people, queryFn: () => call(api.GET('/people')) });
 /** The signed-in person's own devices (sessions). */
 export const useDevices = () => useQuery({ queryKey: keys.devices, queryFn: () => call(api.GET('/me/devices')) });

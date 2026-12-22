@@ -2554,7 +2554,7 @@ async fn add_ado_entra(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn, 
         .map(|o| o.trim().trim_end_matches('/').to_string())
         .filter(|o| !o.is_empty())
         .or_else(|| app.git_hosts.ado_org())
-        .ok_or_else(|| bad("enter the organization URL (or set ETHER_ADO_ORG on the node)"))?;
+        .ok_or_else(|| bad("enter the organization URL (or set ETHER_ADO_ORG in Ether's settings on the server)"))?;
     let me = ActsAs::Owner {
         person: p.id.clone(),
     };
@@ -3281,7 +3281,7 @@ async fn check_agent(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Agen
         .find_map(|c| c.org)
         .or_else(|| app.git_hosts.ado_org())
         .ok_or_else(|| {
-            bad("connect Azure DevOps first (Settings, Git), or set ETHER_ADO_ORG on the node")
+            bad("connect Azure DevOps first (Settings, Git), or set ETHER_ADO_ORG in Ether's settings on the server")
         })?;
     let acts_as = ActsAs::Agent { agent: id };
     let token = crate::identity::entra_token(&app, &acts_as, &crate::ado::ado_scope())
@@ -3656,7 +3656,7 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
         }
         _ => {
             // A company's servers hold everyone's space (Entra sign-in).
-            if app.entra.is_none() && p.space_nodes.as_ref().is_some_and(|l| l.is_empty()) {
+            if !app.company() && p.space_nodes.as_ref().is_some_and(|l| l.is_empty()) {
                 return Err(Fail::new(
                     StatusCode::CONFLICT,
                     "no_space_node",
@@ -4604,10 +4604,34 @@ async fn patch_update_settings(
     Ok(Json(s))
 }
 
-/// The update state of every node.
+/// In a company's deployment only an owner sees its services (see
+/// [`crate::system`]).
+fn may_see_services(app: &App, p: &Person) -> Result<(), Fail> {
+    if app.company() && !p.owner {
+        return Err(forbidden("only an owner can see the system"));
+    }
+    Ok(())
+}
+
+/// The state of a company's deployment (Microsoft Entra sign-in), for its
+/// owners: the services, the sandboxes, the store and the problems. A
+/// personal deployment has `GET /nodes` instead.
+#[utoipa::path(get, path = "/system", tag = "nodes",
+    responses((status = 200, body = crate::system::SystemView), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
+async fn system(State(app): S, Me(p): Me) -> R<crate::system::SystemView> {
+    if !app.company() {
+        return Err(not_found("system view"));
+    }
+    may_see_services(&app, &p)?;
+    Ok(Json(crate::system::view(&app).await))
+}
+
+/// The update state of every node (with Microsoft Entra sign-in: owners
+/// only).
 #[utoipa::path(get, path = "/updates", tag = "updates",
-    responses((status = 200, body = Vec<crate::update::NodeUpdate>)))]
-async fn updates(State(app): S, _me: Me) -> R<Vec<crate::update::NodeUpdate>> {
+    responses((status = 200, body = Vec<crate::update::NodeUpdate>), (status = 403, body = ApiError)))]
+async fn updates(State(app): S, Me(p): Me) -> R<Vec<crate::update::NodeUpdate>> {
+    may_see_services(&app, &p)?;
     Ok(Json(
         app.spaces
             .list::<crate::update::NodeUpdate>(DEPLOYMENT, None)
@@ -4618,8 +4642,9 @@ async fn updates(State(app): S, _me: Me) -> R<Vec<crate::update::NodeUpdate>> {
 /// Asks the update source now: this node at once, the others at their
 /// next turn (within a minute).
 #[utoipa::path(post, path = "/updates/check", tag = "updates",
-    responses((status = 200, body = Vec<crate::update::NodeUpdate>)))]
-async fn check_updates(State(app): S, _me: Me) -> R<Vec<crate::update::NodeUpdate>> {
+    responses((status = 200, body = Vec<crate::update::NodeUpdate>), (status = 403, body = ApiError)))]
+async fn check_updates(State(app): S, Me(p): Me) -> R<Vec<crate::update::NodeUpdate>> {
+    may_see_services(&app, &p)?;
     let now = now_ms();
     let mut ask = app
         .spaces
@@ -4629,7 +4654,7 @@ async fn check_updates(State(app): S, _me: Me) -> R<Vec<crate::update::NodeUpdat
     ask.check = now;
     app.spaces.put(DEPLOYMENT, &ask).await?;
     app.updater.check_now(&app, now).await;
-    updates(State(app), _me).await
+    updates(State(app), Me(p)).await
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -4678,8 +4703,14 @@ async fn apply_update(
     Ok(Json(ask))
 }
 
-#[utoipa::path(get, path = "/nodes", tag = "nodes", responses((status = 200, body = NodesView)))]
+/// The nodes and a join ticket. Refused with Microsoft Entra sign-in: such a
+/// deployment pairs no computer, and its owners have `GET /system`.
+#[utoipa::path(get, path = "/nodes", tag = "nodes",
+    responses((status = 200, body = NodesView), (status = 403, body = ApiError)))]
 async fn nodes(State(app): S, _me: Me) -> R<NodesView> {
+    if app.company() {
+        return Err(forbidden(crate::entra_sign_in::JOIN_OFF));
+    }
     let mesh = app.spaces.mesh();
     let roles = app.spaces.roles.lock().expect("lock").clone();
     let leads_of = |id: &str| -> Vec<String> {
@@ -4924,6 +4955,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(inbox))
         .routes(routes!(answer_inbox))
         .routes(routes!(nodes))
+        .routes(routes!(system))
         .routes(routes!(update_settings, patch_update_settings))
         .routes(routes!(updates))
         .routes(routes!(check_updates))

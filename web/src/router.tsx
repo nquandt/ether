@@ -8,6 +8,7 @@ import { ProjectPage, WorkHome } from './pages/Project';
 import { SpacePage } from './pages/Space';
 import { AgentsPage } from './pages/Agents';
 import { NodesPage } from './pages/Nodes';
+import { useSetup } from './api/hooks';
 import { SettingsPage } from './pages/Settings';
 import { PairApprovePage } from './ui/pairing';
 import { ArchivedPage, SearchPage } from './pages/Search';
@@ -83,7 +84,13 @@ const archived = createRoute({ getParentRoute: () => rootRoute, path: '/archived
 
 const agents = createRoute({ getParentRoute: () => rootRoute, path: '/agents', component: AgentsPage });
 export const agentRoute = createRoute({ getParentRoute: () => rootRoute, path: '/agents/$id', component: AgentsPage });
-const nodes = createRoute({ getParentRoute: () => rootRoute, path: '/nodes', component: NodesPage });
+/** The Nodes page, or Settings in a company's deployment, which has none. */
+function NodesRoute() {
+  const setup = useSetup();
+  if (setup.data?.entra) return <Navigate to="/settings" replace />;
+  return setup.isPending ? null : <NodesPage />;
+}
+const nodes = createRoute({ getParentRoute: () => rootRoute, path: '/nodes', component: NodesRoute });
 const settings = createRoute({ getParentRoute: () => rootRoute, path: '/settings', component: SettingsPage });
 
 const routeTree = rootRoute.addChildren([

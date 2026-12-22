@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { api, call } from '../api/client';
-import { isActive, needsYou, useAct, useAgents, useBackends, useGit, useInbox, useProjects, useSetup, useStorage, useThreads } from '../api/hooks';
+import { isActive, needsYou, useAct, useAgents, useBackends, useCompany, useGit, useInbox, useProjects, useSetup, useStorage, useThreads } from '../api/hooks';
 import { plural, useIsPhone } from '../lib/format';
 import { gitAuthLabel } from '../lib/settings';
 import { showNudge } from '../lib/storage';
@@ -134,6 +134,7 @@ function Checklist({ done }: { done: Done }) {
   const finish = useAct(() => call(api.PATCH('/deployment', { body: { checklist_done: true } })));
   // Optional: cloud storage. It never counts toward "All done".
   const storage = useStorage();
+  const company = useCompany();
   const dismiss = useAct(() => call(api.PATCH('/me', { body: { storage_nudge_dismissed: true } })));
   const nudge = showNudge(storage.data, me.person.storage_nudge_dismissed);
 
@@ -244,7 +245,7 @@ function Checklist({ done }: { done: Done }) {
             <span className="t">
               Add cloud storage <span className="faint">· optional</span>
             </span>
-            <span className="d">Your data is only on this computer. More than one computer needs it.</span>
+            <span className="d">{company ? "The data is only on the server's own disk." : 'Your data is only on this computer. More than one computer needs it.'}</span>
           </span>
           <Link to="/settings" className="f-btn">
             Add
@@ -255,15 +256,17 @@ function Checklist({ done }: { done: Done }) {
         </div>
       )}
       <ErrorLine error={dismiss.error} />
-      <Link to="/nodes" className="f-row" style={{ margin: 0, paddingLeft: 0, paddingRight: 0 }}>
-        <span className="tx">
-          <span className="t">Pair another computer</span>
-          <span className="d">More sandboxes, and work continues when one computer sleeps</span>
-        </span>
-        <span className="faint">
-          <ChevRight />
-        </span>
-      </Link>
+      {company === false && (
+        <Link to="/nodes" className="f-row" style={{ margin: 0, paddingLeft: 0, paddingRight: 0 }}>
+          <span className="tx">
+            <span className="t">Pair another computer</span>
+            <span className="d">More sandboxes, and work continues when one computer sleeps</span>
+          </span>
+          <span className="faint">
+            <ChevRight />
+          </span>
+        </Link>
+      )}
       {!team && (
         <Link to="/agents" className="f-row" style={{ margin: 0, paddingLeft: 0, paddingRight: 0 }}>
           <span className="tx">

@@ -49,6 +49,7 @@ pub mod spaces;
 pub mod step_files;
 pub mod storage;
 pub mod supervised;
+pub mod system;
 pub mod triggers;
 pub mod types;
 pub mod update;

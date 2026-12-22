@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
-import { needsYou, useAgents, useInbox, useNodes, useProjects, useThreads } from '../api/hooks';
+import { needsYou, useAgents, useCompany, useInbox, useNodes, useProjects, useThreads } from '../api/hooks';
 import { initials, letter, useTheme } from '../lib/format';
 import { banner, copyTime, useReach, useUpdating } from '../lib/reach';
 import { PairBanners } from '../ui/pairing';
@@ -30,6 +30,8 @@ function useCounts() {
   return {
     inbox: needsYou(inbox.data).length,
     agentsRunning: running.size,
+    /** A company's deployment has no Nodes page. */
+    showNodes: useCompany() === false,
     online: nodes.data ? nodes.data.nodes.filter((n) => n.online).length : undefined,
   };
 }
@@ -144,11 +146,13 @@ export function DesktopShell({ children }: { children: ReactNode }) {
           <span>Agents</span>
           {counts.agentsRunning > 0 && <span className="n">{counts.agentsRunning} running</span>}
         </Link>
-        <Link to="/nodes" title={tip('Nodes', 'go-nodes')} className={'f-nav' + on(path === '/nodes')}>
-          <NodeIc />
-          <span>Nodes</span>
-          <span className="n">{offline ? '0 online' : counts.online != null ? `${counts.online} online` : ''}</span>
-        </Link>
+        {counts.showNodes && (
+          <Link to="/nodes" title={tip('Nodes', 'go-nodes')} className={'f-nav' + on(path === '/nodes')}>
+            <NodeIc />
+            <span>Nodes</span>
+            <span className="n">{offline ? '0 online' : counts.online != null ? `${counts.online} online` : ''}</span>
+          </Link>
+        )}
         <div
           style={{
             display: 'flex',
@@ -254,7 +258,7 @@ function OfflineBanner() {
   const updating = useUpdating();
   const qc = useQueryClient();
   const copyAt = copyTime(qc.getQueryCache().getAll().map((q) => q.state.dataUpdatedAt));
-  const b = banner(reach, copyAt, Date.now(), updating);
+  const b = banner(reach, copyAt, Date.now(), updating, useCompany());
   if (!b) return null;
   return (
     <div className="banner warn" role="status">
@@ -338,13 +342,15 @@ export function PhoneShell({
                 </span>
                 <span className="w">{counts.agentsRunning > 0 ? `${counts.agentsRunning} running` : ''}</span>
               </Link>
-              <Link to="/nodes" className="c-row" style={{ minHeight: 54, padding: '0 4px' }}>
-                <NodeIc />
-                <span className="tx">
-                  <span className="t">Nodes</span>
-                </span>
-                <span className="w">{counts.online != null ? `${counts.online} online` : ''}</span>
-              </Link>
+              {counts.showNodes && (
+                <Link to="/nodes" className="c-row" style={{ minHeight: 54, padding: '0 4px' }}>
+                  <NodeIc />
+                  <span className="tx">
+                    <span className="t">Nodes</span>
+                  </span>
+                  <span className="w">{counts.online != null ? `${counts.online} online` : ''}</span>
+                </Link>
+              )}
               <Link to="/settings" className="c-row" style={{ minHeight: 54, padding: '0 4px' }}>
                 <Gear size={18} />
                 <span className="tx">

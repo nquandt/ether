@@ -591,7 +591,7 @@ fn admit(st: &Arc<GitState>, target: Target) -> Result<Call, Response> {
         return Err((
             StatusCode::TOO_MANY_REQUESTS,
             format!(
-                "the run has {max} Git calls open on the Ether Git route, its limit (`git_limits.max_open` in the node config)"
+                "the run has {max} Git calls open on the Ether Git route, its limit (`git_limits.max_open` in Ether's config)"
             ),
         )
             .into_response());
@@ -748,7 +748,7 @@ fn too_big(call: &Call) -> Response {
         call,
         StatusCode::PAYLOAD_TOO_LARGE,
         format!(
-            "the request is larger than the Ether Git route takes ({max} bytes, `git_limits.max_push_bytes` in the node config)"
+            "the request is larger than the Ether Git route takes ({max} bytes, `git_limits.max_push_bytes` in Ether's config)"
         ),
     )
 }
@@ -907,7 +907,7 @@ async fn forward(
             return refuse(
                 call,
                 StatusCode::BAD_GATEWAY,
-                format!("the node has no Git credential for this run: {e}"),
+                format!("Ether has no Git credential for this run: {e}"),
             );
         }
     };
@@ -969,7 +969,7 @@ async fn forward(
         return refuse(
             call,
             StatusCode::BAD_GATEWAY,
-            format!("the Git host refused the node's credential for this run ({status})"),
+            format!("the Git host refused Ether's credential for this run ({status})"),
         );
     }
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);

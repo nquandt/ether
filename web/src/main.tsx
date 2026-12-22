@@ -4,11 +4,12 @@ import { QueryClient } from '@tanstack/react-query';
 import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
 import { createSyncStoragePersister } from '@tanstack/query-sync-storage-persister';
 import { RouterProvider } from '@tanstack/react-router';
-import { ApiError, api, call } from './api/client';
+import { ApiError, api, call, type SetupState } from './api/client';
 import { AccessError, withoutReauthMark } from './pwa/access';
 import { isBusy, watchTyping } from './pwa/activity';
 import { checkForUpdate, startUpdater } from './pwa/updater';
 import { keys } from './api/hooks';
+import { setCompany } from './lib/company';
 import { outbox } from './lib/outbox';
 import { eventOfError, reach, reachCaches } from './lib/reach';
 import { router } from './router';
@@ -30,6 +31,13 @@ const queryClient = new QueryClient({
       retry: (n, e) => !(e instanceof ApiError && e.status < 500) && !(e instanceof AccessError) && n < 1,
     },
   },
+});
+
+// The kind of deployment, for the texts made outside a component.
+queryClient.getQueryCache().subscribe(({ query }) => {
+  if (query.queryKey[0] !== keys.setup[0]) return;
+  const setup = query.state.data as SetupState | undefined;
+  if (setup) setCompany(setup.entra);
 });
 
 // A message written while no node answered waits in the outbox; this posts

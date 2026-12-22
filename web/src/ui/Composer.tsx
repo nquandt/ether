@@ -54,7 +54,7 @@ export function TextBox({
       autoFocus={autoFocus}
       disabled={off}
       aria-label={placeholder}
-      placeholder={off ? 'Changes are off while no node answers' : placeholder}
+      placeholder={off ? 'Changes are off while Ether does not answer' : placeholder}
       onChange={(e) => onChange(e.target.value)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {

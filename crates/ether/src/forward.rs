@@ -453,6 +453,7 @@ mod tests {
         for local in [
             "/version",
             "/nodes",
+            "/system",
             "/events",
             "/me/devices",
             "/sign-out",

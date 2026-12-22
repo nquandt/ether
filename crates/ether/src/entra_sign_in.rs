@@ -61,6 +61,9 @@ pub const GRAPH_PERMISSIONS: &str = "GroupMember.Read.All and User.ReadBasic.All
 /// Why claim codes and invites are refused.
 pub const CLAIM_OFF: &str = "this Ether signs people in with Microsoft Entra ID: claim codes and invites are off. Owners are the members of the deployment's Entra admin group, members the members of its users group; they sign in with Microsoft Entra ID";
 
+/// Why there is no join ticket, and no list of nodes.
+pub const JOIN_OFF: &str = "this Ether is a company's deployment: no computer can be paired with it. An owner sees its services in Settings, System";
+
 /// Why a signed-in device cannot sign another one in: the rules of the tenant
 /// (more factors, a managed device) hold for each device only when it signs in
 /// at Microsoft itself.

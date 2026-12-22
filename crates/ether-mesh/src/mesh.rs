@@ -5,7 +5,7 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -162,6 +162,8 @@ struct State {
     wall: Arc<dyn Wall>,
     app: OnceLock<Arc<dyn AppHandler>>,
     http: OnceLock<Arc<dyn HttpHandler>>,
+    /// This node answers no `join` (see [`Mesh::close_joins`]).
+    joins_closed: AtomicBool,
     /// What this node can do, beyond the mesh's own [`CAP_HTTP`].
     caps: OnceLock<Vec<String>>,
     /// What each peer said it can do, from its last call or answer.
@@ -297,6 +299,7 @@ impl Mesh {
             wall: Arc::new(wall),
             app: OnceLock::new(),
             http: OnceLock::new(),
+            joins_closed: AtomicBool::new(false),
             caps: OnceLock::new(),
             peer_caps: Mutex::new(HashMap::new()),
             conns: Mutex::new(HashMap::new()),
@@ -475,6 +478,12 @@ impl Mesh {
 
     pub fn removals(&self) -> Removals {
         self.state.removals.lock().expect("lock").clone()
+    }
+
+    /// From now on this node refuses each `join` with its ticket. The nodes
+    /// it learns of in another way (a record in the store) are not touched.
+    pub fn close_joins(&self) {
+        self.state.joins_closed.store(true, Ordering::SeqCst);
     }
 
     /// Joins the mesh through the member node at the ticket's address.
@@ -850,6 +859,12 @@ async fn answer(
     let mut body: Option<BodyStream> = None;
     let reply = match call {
         Err(_) => Reply::Refused("bad request".into()),
+        // Before the check, which would add the caller to the peers.
+        Ok(Call {
+            req: Request::Join, ..
+        }) if state.joins_closed.load(Ordering::SeqCst) => {
+            Reply::Refused("this deployment takes no new nodes with a ticket".into())
+        }
         Ok(call) => match state.check(remote, &call.hello) {
             Err(MeshError::Refused(why)) => Reply::Refused(why),
             Err(e) => return Err(e),

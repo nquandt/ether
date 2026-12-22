@@ -1,5 +1,6 @@
 import createClient from 'openapi-fetch';
 import type { components, paths } from './schema';
+import { isCompany } from '../lib/company';
 import { AccessError, accessFetch, probeOnce } from '../pwa/access';
 
 export type S = components['schemas'];
@@ -80,8 +81,11 @@ export function isOffline(e: unknown): boolean {
 
 export function errorText(e: unknown): string {
   if (e instanceof AccessError) return `${e.message} Sign in again.`;
+  // The API says which node or space does not answer; a person in a company
+  // can do nothing with that.
+  if (e instanceof ApiError && e.code === 'unavailable' && isCompany()) return 'Ether cannot do this just now. Try again in a moment.';
   if (e instanceof ApiError) return e.message;
-  if (e instanceof TypeError) return 'Ether did not answer. Is a node on?';
+  if (e instanceof TypeError) return isCompany() ? 'Ether did not answer. Try again in a moment.' : 'Ether did not answer. Is a node on?';
   return e instanceof Error ? e.message : String(e);
 }
 

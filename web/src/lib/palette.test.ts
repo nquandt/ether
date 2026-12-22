@@ -247,6 +247,13 @@ describe('actions', () => {
     expect(key(actions, 'New project')).toEqual([]);
   });
 
+  it('leaves out the commands that this person does not have', () => {
+    const t = titles(actionEntries({ offline: false, theme: 't-dark', hidden: ['go-nodes'] }));
+    expect(t).not.toContain('Go to Nodes');
+    expect(t).toContain('Go to Agents');
+    expect(titles(actions)).toContain('Go to Nodes');
+  });
+
   it('finds an action by its letters in order', () => {
     expect(titles(rank(actions, 'qc'))[0]).toBe('Quick chat');
     expect(titles(rank(actions, 'kbd'))[0]).toBe('Keyboard shortcuts');

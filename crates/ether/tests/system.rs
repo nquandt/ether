@@ -1,0 +1,219 @@
+//! A company's deployment (Microsoft Entra sign-in) shows its owners the
+//! system, and no nodes and no join ticket to anyone:
+//!
+//! - an owner gets the services (web app and gateway), the sandboxes, the
+//!   store and the problems from `GET /system`; a member is refused, and so
+//!   is a person with no session;
+//! - `GET /nodes` is refused for everyone, the update state for members;
+//! - the machine's own socket gives no ticket and joins with none, and the
+//!   services still know each other through the store;
+//! - a personal deployment has its nodes and its ticket, and no system view.
+//!
+//! Local only: direct addresses, a folder store and a fake Entra tenant.
+
+use std::time::{Duration, Instant};
+
+use ether::local::call;
+use ether::model::DEPLOYMENT;
+use ether::sandbox::SandboxKind;
+use ether::system::ServiceKind;
+use ether::update::NodeUpdate;
+use ether::{LocalRequest, LocalResponse, NetworkKind, Node, NodeConfig};
+use ether_mesh::node_id;
+use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use crate::fake_entra::{self, ADMIN, Browser, USERS};
+
+const ANA_OID: &str = "11111111-1111-4111-8111-111111111111";
+const BEN_OID: &str = "22222222-2222-4222-8222-222222222222";
+/// The limit of a wait. Only a guard.
+const GUARD: Duration = Duration::from_secs(60);
+
+struct World {
+    tmp: TempDir,
+    owner: OwnerKey,
+    /// The certificates begin now, so none is near its end.
+    now: u64,
+}
+
+impl World {
+    fn new() -> Self {
+        World {
+            tmp: TempDir::new().unwrap(),
+            owner: OwnerKey::generate(),
+            now: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        }
+    }
+
+    async fn start(&self, name: &str, set: impl FnOnce(&mut NodeConfig)) -> Node {
+        let dir = self.tmp.path().join(name);
+        let id = node_id(&dir).unwrap().to_string();
+        let body = CertBody::new("dep-1", &id, name, Spaces::All, self.now);
+        let member = Membership {
+            trust: TrustRoot {
+                deployment: "dep-1".into(),
+                owners: vec![self.owner.id()],
+            },
+            cert: self.owner.certify(&body),
+        };
+        let mut cfg = NodeConfig::new(
+            self.tmp.path().join("referee"),
+            vec!["default".into()],
+            NetworkKind::Direct,
+        );
+        cfg.http = "127.0.0.1:0".into();
+        cfg.slots = 0;
+        set(&mut cfg);
+        Node::start(&dir, &cfg, Some(member), ManualWall::new(self.now))
+            .await
+            .expect("node starts")
+    }
+}
+
+async fn signed_in(f: &fake_entra::F, node: &Node, who: (&str, &str, &str)) -> Browser {
+    let (name, oid, group) = who;
+    fake_entra::next_person(f, &format!("sub-{name}"), name, oid, group);
+    let mut b = Browser::new(&format!("http://{}", node.http()));
+    b.sign_in().await.unwrap();
+    b
+}
+
+/// What the updater of `node` reports by itself, a moment after the start.
+async fn report(node: &Node, service: ServiceKind) {
+    let app = node.app();
+    let r = NodeUpdate {
+        id: app.node_id.clone(),
+        name: app.node_name.clone(),
+        version: app.version.into(),
+        service: Some(service),
+        ..NodeUpdate::default()
+    };
+    app.spaces.put(DEPLOYMENT, &r).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_company_shows_its_owners_the_system_and_no_one_a_node() {
+    let f = fake_entra::start().await;
+    let w = World::new();
+    let web = w
+        .start("web", |c| {
+            c.entra = Some(fake_entra::config(&f));
+            c.roles = ether::config::Roles::CONTROL;
+        })
+        .await;
+    // The gateway gets no ticket: it knows the web app from the store.
+    let gateway = w
+        .start("gateway", |c| {
+            c.entra = Some(fake_entra::config(&f));
+            c.roles = ether::config::Roles::GATEWAY;
+            c.sandbox = SandboxKind::Host;
+            c.slots = 3;
+        })
+        .await;
+    report(&web, ServiceKind::Web).await;
+    report(&gateway, ServiceKind::Gateway).await;
+
+    let mut ana = signed_in(&f, &web, ("Ana", ANA_OID, ADMIN)).await;
+    let mut ben = signed_in(&f, &web, ("Ben", BEN_OID, USERS)).await;
+
+    // An owner: the two services, once the web app has read the gateway's
+    // record.
+    let end = Instant::now() + GUARD;
+    let v = loop {
+        let (s, v) = ana.api("GET", "/system", None).await;
+        assert_eq!(s, 200, "{v}");
+        if v["problems"] == json!([]) {
+            break v;
+        }
+        assert!(Instant::now() < end, "problems stay: {v}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let version = web.app().version;
+    assert_eq!(
+        v["services"],
+        json!([
+            {"name": "web", "kind": "web", "version": version, "online": true},
+            {"name": "gateway", "kind": "gateway", "version": version, "online": true},
+        ])
+    );
+    assert_eq!(
+        v["sandboxes"],
+        json!({"running": 0, "suspended": 0, "limit": 3})
+    );
+    assert_eq!(v["store"]["kind"], "folder");
+
+    // A member and a stranger: refused by the server.
+    for (method, path) in [
+        ("GET", "/system"),
+        ("GET", "/updates"),
+        ("POST", "/updates/check"),
+    ] {
+        let (s, v) = ben.api(method, path, None).await;
+        assert_eq!(s, 403, "{method} {path}: {v}");
+        assert_eq!(v["message"], "only an owner can see the system");
+    }
+    let mut nobody = Browser::new(&format!("http://{}", web.http()));
+    assert_eq!(nobody.api("GET", "/system", None).await.0, 401);
+    assert_eq!(ana.api("GET", "/updates", None).await.0, 200);
+
+    // No nodes and no ticket, for the owner too.
+    for b in [&mut ana, &mut ben] {
+        let (s, v) = b.api("GET", "/nodes", None).await;
+        assert_eq!(s, 403, "{v}");
+        assert!(v.get("ticket").is_none(), "{v}");
+        assert!(v.get("nodes").is_none(), "{v}");
+    }
+    let dir = w.tmp.path().join("web");
+    for req in [LocalRequest::Ticket, LocalRequest::Join("x".into())] {
+        let r = call(&dir, req).await.unwrap();
+        let LocalResponse::Error(e) = r else {
+            panic!("no refusal")
+        };
+        assert!(e.contains("no computer can be paired"), "{e}");
+    }
+
+    // The gateway stops: that is a problem, in words.
+    gateway.stop().await;
+    let (s, v) = ana.api("GET", "/system", None).await;
+    assert_eq!(s, 200, "{v}");
+    let problems: Vec<&str> = v["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        problems.contains(&"gateway does not answer."),
+        "{problems:?}"
+    );
+    web.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_personal_deployment_keeps_its_nodes_and_its_ticket() {
+    let w = World::new();
+    let node = w.start("mini-1", |_| {}).await;
+    let mut ana = Browser::new(&format!("http://{}", node.http()));
+    let (code, _) = node.app().new_claim(true).await.unwrap();
+    let (s, v) = ana
+        .api("POST", "/claim", Some(json!({"code": code, "name": "Ana"})))
+        .await;
+    assert_eq!(s, 200, "{v}");
+
+    let (s, v) = ana.api("GET", "/nodes", None).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["nodes"][0]["name"], "mini-1");
+    assert!(v["ticket"].as_str().is_some_and(|t| !t.is_empty()), "{v}");
+    let r = call(&w.tmp.path().join("mini-1"), LocalRequest::Ticket)
+        .await
+        .unwrap();
+    assert!(matches!(r, LocalResponse::Ticket(_)));
+    // Its owner has the Nodes page, not the system view.
+    assert_eq!(ana.api("GET", "/system", None).await.0, 404);
+    node.stop().await;
+}
