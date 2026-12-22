@@ -58,7 +58,7 @@ Both images are built in GitHub Actions and pushed to GitHub Container Registry 
 | Image | Built by | Tags |
 | --- | --- | --- |
 | Server: `ghcr.io/<owner>/ether-server` | [server-image.yml](../.github/workflows/server-image.yml) | `<version>` on a `v*` release tag; `test-<short sha>` on a pull request from this repository or a manual run |
-| Sandbox (Pi, Node, Git, `ether-runner`): `ghcr.io/<owner>/ether-sandbox` | [sandbox-image.yml](../.github/workflows/sandbox-image.yml) | `pi-<version>` and `pi-<version>-<commit sha>` on each push to main that changes `sandbox/` or `runner/`; also `<version>` on a `v*` release tag (PR #92); the job summary prints the digest |
+| Sandbox (Pi, Node, Git, `ether-runner`): `ghcr.io/<owner>/ether-sandbox` | [sandbox-image.yml](../.github/workflows/sandbox-image.yml) | `pi-<version>` and `pi-<version>-<commit sha>` on a `v*` release tag or a run by hand; also `<version>` on the tag; the job summary prints the digest |
 
 Note: on 2026-12-21 no release tag has pushed a server image yet. The latest release, v0.1.5, came before the server image workflow (PR #76). Only `test-<short sha>` server images exist. The next release (0.1.6 in [main.example.bicepparam](../deploy/azure/main.example.bicepparam)) is the first to push `ether-server:<version>` and `ether-sandbox:<version>`. Ask for a release, or build the image yourself (`docker build -f deploy/server/Dockerfile .` from the repository root) and push it to your own registry. If your registry is private, the template has no pull credential for it yet; that is a change for you to make.
 
