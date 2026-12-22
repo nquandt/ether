@@ -193,6 +193,164 @@ fn upstream_route(base: &str) -> Route {
     }
 }
 
+/// A service that binds each thinking block to all that came before it, as
+/// the newer Claude models do: the signature is the text of the request
+/// before the block. It keeps each request it took or refused.
+async fn binding_upstream() -> (String, Arc<Mutex<Vec<serde_json::Value>>>) {
+    type Seen = Arc<Mutex<Vec<serde_json::Value>>>;
+    async fn messages(
+        State(seen): State<Seen>,
+        axum::Json(v): axum::Json<serde_json::Value>,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        seen.lock().unwrap().push(v.clone());
+        let turns = v["messages"].as_array().unwrap();
+        for (i, m) in turns.iter().enumerate() {
+            assert_ne!(m["content"], json!([]), "an empty turn");
+            for p in m["content"].as_array().into_iter().flatten() {
+                if p["type"] == "thinking" && p["signature"] != signature(&v, i) {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({"type": "error", "error": {
+                            "type": "invalid_request_error",
+                            "message": format!("messages.{i}.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation."),
+                        }})),
+                    )
+                        .into_response();
+                }
+            }
+        }
+        axum::Json(json!({"next": signature(&v, turns.len())})).into_response()
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Seen::default();
+    let app = axum::Router::new()
+        .route("/v1/messages", axum::routing::post(messages))
+        .with_state(seen.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, seen)
+}
+
+/// What a thinking block at the start of turn `i` of `v` is bound to.
+fn signature(v: &serde_json::Value, i: usize) -> String {
+    json!([v["tools"], v["messages"].as_array().unwrap()[..i]]).to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_goes_on_after_a_change_of_its_tools() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let (base, seen) = binding_upstream().await;
+    let token = "gateway-old-thinking-token";
+    gateway::open(
+        token,
+        Route {
+            kind: BackendKind::Anthropic,
+            ..upstream_route(&base)
+        },
+    );
+    let url = format!("http://{}/gw/{token}/v1/messages", node.gateway());
+    let post = async |v: &serde_json::Value| {
+        let r = reqwest::Client::new()
+            .post(&url)
+            .json(v)
+            .send()
+            .await
+            .unwrap();
+        (r.status(), r.json::<serde_json::Value>().await.unwrap())
+    };
+    let thinking =
+        |s: &serde_json::Value| json!({"type": "thinking", "thinking": "", "signature": s});
+    let text = |t: &str| json!({"type": "text", "text": t});
+
+    // An earlier turn, with the tools of then.
+    let mut v =
+        json!({"tools": [{"name": "old"}], "messages": [{"role": "user", "content": "one"}]});
+    let (s, first) = post(&v).await;
+    assert_eq!(s, StatusCode::OK);
+
+    // The next turn, after an update that has other tools: refused, then
+    // sent again without the old thinking. The text stays; the turn that
+    // was only thinking is gone.
+    v["tools"] = json!([{"name": "new"}]);
+    let turns = v["messages"].as_array_mut().unwrap();
+    turns.push(json!({"role": "assistant", "content": [thinking(&first["next"]), text("two")]}));
+    turns.push(
+        json!({"role": "assistant", "content": [{"type": "redacted_thinking", "data": "x"}]}),
+    );
+    turns.push(json!({"role": "user", "content": "three"}));
+    let (s, second) = post(&v).await;
+    assert_eq!(s, StatusCode::OK, "{second}");
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[1], v);
+        assert_eq!(
+            seen[2]["messages"],
+            json!([
+                {"role": "user", "content": "one"},
+                {"role": "assistant", "content": [text("two")]},
+                {"role": "user", "content": "three"},
+            ])
+        );
+    }
+
+    // The turn after that: the harness still sends the old blocks. The
+    // gateway takes them out at once, and the new thinking stays valid.
+    let turns = v["messages"].as_array_mut().unwrap();
+    turns.push(json!({"role": "assistant", "content": [thinking(&second["next"]), text("four")]}));
+    turns.push(json!({"role": "user", "content": "five"}));
+    let (s, third) = post(&v).await;
+    assert_eq!(s, StatusCode::OK, "{third}");
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 4, "one request, with no refusal before it");
+        assert_eq!(
+            seen[3]["messages"][3]["content"],
+            json!([thinking(&second["next"]), text("four")])
+        );
+    }
+
+    // Any other 400 comes back as it is, once.
+    let (base, up) = refusing_upstream().await;
+    let token = "gateway-other-400-token";
+    gateway::open(
+        token,
+        Route {
+            kind: BackendKind::Anthropic,
+            ..upstream_route(&base)
+        },
+    );
+    let r = reqwest::Client::new()
+        .post(format!("http://{}/gw/{token}/v1/messages", node.gateway()))
+        .json(&v)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(r.text().await.unwrap(), "max_tokens is too large");
+    assert_eq!(up.calls.lock().unwrap().len(), 1);
+    node.stop().await;
+}
+
+async fn refusing_upstream() -> (String, Arc<Upstream>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let up = Arc::new(Upstream::default());
+    let app = axum::Router::new()
+        .fallback(|State(up): State<Arc<Upstream>>, uri: Uri| async move {
+            up.calls
+                .lock()
+                .unwrap()
+                .push((uri.to_string(), String::new()));
+            (StatusCode::BAD_REQUEST, "max_tokens is too large")
+        })
+        .with_state(up.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, up)
+}
+
 /// A POST with the path exactly as given (an HTTP client would clean up
 /// `..` and `%2e`), and the status of the answer.
 async fn raw_post(addr: std::net::SocketAddr, path: &str, body: &str) -> u16 {
