@@ -302,6 +302,51 @@ pub fn ask_person_tool() -> Tool {
     }
 }
 
+/// The answers of the tools that say what happens at the end of a message.
+pub const KEEP_ANSWER: &str = "Noted. When this message ends, Ether pushes nothing and opens no PR. The changes stay in this thread.";
+pub const OPEN_PR_ANSWER: &str = "Noted. When this message ends, Ether commits and pushes the changes, and opens the PR (or updates the open one).";
+
+/// The tools with which the agent says what happens with the changes at the
+/// end of its message (the same two on the stdio path, `sandbox/end.ts`).
+/// Always both, whatever the project's default is: the last call counts, and
+/// the tool list is the same for each message of a thread. The run acts on
+/// the end event of the call (`Job::on_tool`).
+pub fn end_tools() -> Vec<Tool> {
+    vec![
+        Tool {
+            name: "keep_changes".into(),
+            description: "Keep the changes of this message in the thread: Ether pushes nothing and opens no PR when the message ends. \
+                          Use it when the person does not want a push or a PR now."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "reason": {"type": "string", "description": "Why the changes stay, in one short sentence for the person"}
+                },
+                "required": ["reason"]
+            }),
+            route: None,
+        },
+        Tool {
+            name: "open_pr".into(),
+            description: "Ship the changes of this thread: Ether pushes the branch and opens the PR (or updates the open one) when the message ends. \
+                          Use it only when the person asks for a push or a PR."
+                .into(),
+            parameters: json!({"type": "object", "properties": {}}),
+            route: None,
+        },
+    ]
+}
+
+/// The answer of an [`end_tools`] tool.
+fn end_answer(name: &str) -> Option<&'static str> {
+    match name {
+        "keep_changes" => Some(KEEP_ANSWER),
+        "open_pr" => Some(OPEN_PR_ANSWER),
+        _ => None,
+    }
+}
+
 /// The Assistant's recall tools for a remote run, as on the stdio path
 /// (`sandbox/recall.ts`). Each has a route: the runner sends its calls to
 /// the node's gateway tool (`ether/recall`, `ether/thread`) on the runner
@@ -1028,10 +1073,12 @@ impl Remote {
                     "options": options})
             }
             Up::ToolCall { call, name, .. } => {
+                let answer = end_answer(&name);
                 self.conn.send(&Down::ToolResult {
                     call,
-                    text: format!("this node has no tool {name}"),
-                    is_error: true,
+                    is_error: answer.is_none(),
+                    text: answer
+                        .map_or_else(|| format!("this node has no tool {name}"), String::from),
                 });
                 return None;
             }

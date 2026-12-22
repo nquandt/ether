@@ -270,14 +270,16 @@ export async function run(s: Settings): Promise<number> {
     if (kept) await files?.adopt(before);
     else await files?.load();
     const diff = files && !kept ? await files.change(st.diff) : st.diff;
-    points = await prepare(st.work, { ...st, diff }, forward.url, kept);
-    const note = await files?.restore(points, kept);
+    const { note: merged, ...at } = await prepare(st.work, { ...st, diff }, forward.url, kept, points);
+    points = at;
+    const note = [merged, await files?.restore(points, kept)].filter(Boolean).join("\n\n");
     if (note) st.restore = st.restore ? `${st.restore}\n\n${note}` : note;
     return st;
   };
 
-  /** Sets the project up and starts the harness. */
+  /** Sets the project up and starts the harness, if a turn follows. */
   const start = async (st: Stage): Promise<void> => {
+    if (st.ship_only) return;
     // In a kept sandbox the tools are there: a look, and no install.
     const setup = await setUp(st.work);
     st.instructions += setup.always;

@@ -276,7 +276,7 @@ Status:
 | The sandbox stays between turns: 15 min warm, 48 h suspended, then deleted | verified in CI (fake group), not live | `tests/kept.rs`; [design/remote-runner.md, section 15](design/remote-runner.md#15-keep-the-sandbox-between-turns) |
 | Self-update policy "managed by the image" | verified in CI | PR #76, `a_node_in_a_container_never_updates_itself` |
 | Backup: the store is the bucket; each start restores from it | verified live | PR #76 (spaces restored at start) |
-| A tested restore into an empty deployment | not built | [roadmap.md](roadmap.md#after-v1), "Before real teams" |
+| Restore of a backup into an empty deployment | verified in CI (folder store), not on Azure | `crates/ether/tests/restore.rs`; [deploy-azure.md](deploy-azure.md#restore-a-deployment-from-a-backup) |
 | Node certificate renewal | not built | [architecture-drift.md](architecture-drift.md) "Certificate renewal" |
 | Private endpoints, NAT gateway or firewall, DNS, access proxy | not built | [deploy-azure.md, "What is not built"](deploy-azure.md#what-is-not-built) |
 
@@ -301,7 +301,7 @@ From [deploy-azure.md, "What is not built"](deploy-azure.md#what-is-not-built), 
 - **Space keys** (encryption of the store in the bucket) are not built. Anyone who can read the blob container can read the data.
 - **Webhooks** are not built. Ether polls the Git host.
 - **Teams** are not built. Entra agent identities are used on Azure DevOps only (not for GitHub, not for Graph).
-- **Before real teams** ([roadmap.md](roadmap.md#after-v1)): offboarding in one step, an audit view of `gwcall` and `gitcall`, a tested backup restore.
+- **Before real teams** ([roadmap.md](roadmap.md#after-v1)): offboarding in one step, an audit view of `gwcall` and `gitcall`, a restore drill on Azure ([steps](deploy-azure.md#restore-a-deployment-from-a-backup)).
 - **Git route**: on Azure DevOps, protected branches are the branches with an enabled, blocking branch policy (exact or prefix); branch security (deny on a branch) is not read. The mirror cache has no size cap.
 - **Azure DevOps with Agent ID is proven live for a project run only** (2026-12-21: clone, push and PR, all as the agent user). Agent ID is in preview. A personal run (as the person) is not proven live. The repository needs at least one commit on its default branch before the first run ([#177](https://github.com/nquandt/ether/issues/177)).
 - **The delegated token cache is per node**: Disconnect clears it on the node that serves the request; another node may use a cached token until it expires (at most its lifetime, about an hour).
@@ -318,7 +318,7 @@ From [deploy-azure.md, "What is not built"](deploy-azure.md#what-is-not-built), 
 6. **Image source.** Use the public GHCR images, or mirror them into your own registry (then add a pull credential to the template).
 7. **Sandbox size and slots.** Each run's sandbox asks for 2 cores and 4 GiB (`Size::default` in [sandbox/mod.rs](../crates/ether/src/sandbox/mod.rs)). Set `sandboxSlots` against your quota.
 8. **One deployment per trust boundary.** Do not share one deployment across teams or companies that must not see each other's data.
-9. **Backups.** The template keeps deleted and replaced blobs for 7 days (soft delete, no versioning). Decide your own retention (`blobRetentionDays`), and whether the storage account needs a delete lock ([deploy-azure.md](deploy-azure.md#restore-deleted-data)).
+9. **Backups.** The template keeps deleted and replaced blobs for 7 days (soft delete, no versioning). Decide your own retention (`blobRetentionDays`), and whether the storage account needs a delete lock ([deploy-azure.md](deploy-azure.md#restore-deleted-data)). Ether makes no backup by itself: decide how often you copy the container, and where the copy and the owner's recovery key are kept ([steps](deploy-azure.md#restore-a-deployment-from-a-backup)).
 
 ## 6. Operations
 

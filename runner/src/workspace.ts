@@ -71,6 +71,8 @@ export interface SavedChange {
 export interface Points {
   base: string | null;
   start: string | null;
+  /** What the agent must know of changes that did not go back cleanly. */
+  note?: string;
 }
 
 /** The URL the work folder's Git calls go to. */
@@ -142,6 +144,64 @@ async function checkoutRun(work: string, g: GitBlock): Promise<string> {
 /** What Git leaves in .git while a merge, a rebase or the like is under way. */
 const UNDER_WAY = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "index.lock"];
 
+/** Fails with no repository, or in the middle of a merge or the like. */
+function settled(work: string): void {
+  if (!existsSync(`${work}/.git`)) throw new Error("the work folder has no repository");
+  for (const f of UNDER_WAY) if (existsSync(`${work}/.git/${f}`)) throw new Error(`the repository is in the middle of something (${f})`);
+}
+
+/**
+ * A kept sandbox whose last message kept its changes: the work folder stays
+ * as it is, with its commits. Only if the run branch on the remote is still
+ * where the clone saw it; else the node uses a new sandbox, which puts the
+ * changes on the branch as it is now.
+ */
+async function resumeKept(work: string, g: GitBlock, url: string, before: Points | null): Promise<Points> {
+  settled(work);
+  if (!before?.start) throw new Error("the start of the kept changes is not known");
+  const r = await git(work, ["remote", "set-url", "origin", url]);
+  if (r.code !== 0) throw new Error(`git remote set-url failed: ${r.err.trim()}`);
+  const ls = await git(work, ["ls-remote", "origin", `refs/heads/${g.branch}`]);
+  if (ls.code !== 0) throw new Error(`git ls-remote failed: ${ls.err.trim()}`);
+  const lease = readFileSync(`${work}/.git/${LEASE_FILE}`, "utf8").trim();
+  if (ls.out.split("\t")[0].trim() !== lease) throw new Error("the branch has moved on since the changes were kept");
+  return { base: before.base, start: before.start };
+}
+
+/** Where the rest of kept changes goes when Git cannot put them back. */
+const KEPT_PATCH = ".ether/keep/kept-changes.patch";
+
+/**
+ * Puts changes that no branch has back into a new clone. With no pushed
+ * branch: on the commit where they started, also when the base has moved on.
+ * Else on the branch as it is now, as a merge. What does not fit is an error
+ * for a run with no turn; the agent gets it as conflicts and a note.
+ */
+async function putBack(work: string, g: GitBlock, base: string, d: SavedChange, shipOnly: boolean): Promise<Points> {
+  const pushed = readFileSync(`${work}/.git/${LEASE_FILE}`, "utf8").trim();
+  if (!pushed && (await git(work, ["cat-file", "-e", `${d.start}^{commit}`])).code === 0) {
+    const r = await git(work, ["checkout", "-q", "-B", g.branch, d.start]);
+    if (r.code !== 0) throw new Error(`git checkout failed: ${r.err.trim()}`);
+    return { base: d.start, start: d.start };
+  }
+  const start = await head(work);
+  const r = await git(work, ["apply", "--3way", "--binary", "--whitespace=nowarn", "-"], {}, d.patch);
+  const open = split((await git(work, ["diff", "--name-only", "--diff-filter=U", "-z"])).out);
+  // The merge leaves its result staged; the agent's own state was not.
+  const u = await git(work, ["reset", "-q"]);
+  if (u.code !== 0) throw new Error(`git reset failed: ${u.err.trim()}`);
+  if (r.code === 0) return { base, start };
+  if (shipOnly) {
+    throw new Error("the branch has moved on, and the kept changes do not fit on it: send a message, so that the agent brings them together");
+  }
+  if (open.length) {
+    return { base, start, note: `The branch has moved on since your last changes. Ether merged them, with conflicts to solve (look for <<<<<<<) in: ${open.join(", ")}` };
+  }
+  mkdirSync(`${work}/.ether/keep`, { recursive: true });
+  writeFileSync(`${work}/${KEPT_PATCH}`, d.patch);
+  return { base, start, note: `The branch has moved on since your last changes, and Git could not put them back. They are not in the work folder: they are the patch ${KEPT_PATCH}. Bring them back first.` };
+}
+
 /**
  * Brings the repository of a kept sandbox to what a new clone would have:
  * the run branch as the remote has it now, or the base if the remote has no
@@ -150,9 +210,9 @@ const UNDER_WAY = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"
  * merge under way is an error: the node then uses a new sandbox.
  */
 async function refreshRun(work: string, g: GitBlock, url: string): Promise<string> {
-  if (!existsSync(`${work}/.git`)) throw new Error("the work folder has no repository");
+  settled(work);
   const clean = async (): Promise<void> => {
-    for (const f of UNDER_WAY) if (existsSync(`${work}/.git/${f}`)) throw new Error(`the repository is in the middle of something (${f})`);
+    settled(work);
     const s = await git(work, ["status", "--porcelain", "-z", "--untracked-files=all"]);
     if (s.code !== 0) throw new Error(`git status failed: ${s.err.trim()}`);
     if (!split(s.out).every((l) => l.startsWith("?? ") && isSecretFile(work, l.slice(3)))) {
@@ -176,25 +236,35 @@ async function refreshRun(work: string, g: GitBlock, url: string): Promise<strin
  * diff by the start rule: against start if the head is the diff's start,
  * else (with no Git block) against base. Returns the base and start of the
  * run's change. With `kept`, the folder is there from the run before
- * (`next`) and is refreshed in place of a clone.
+ * (`next`) and is refreshed in place of a clone; `before` are the points of
+ * that run. Changes that the last message kept (`git.kept`) are in no branch:
+ * they are never left out.
  */
 export async function prepare(
   work: string,
   stage: Omit<Stage, "diff"> & { diff: SavedChange | null },
   forward: string | null = null,
   kept = false,
+  before: Points | null = null,
 ): Promise<Points> {
   const d = stage.diff;
   if (stage.git) {
+    if (kept && stage.git.kept) return resumeKept(work, stage.git, remoteUrl(stage.git, forward), before);
     const base = await (kept ? refreshRun : cloneRun)(work, stage.git, remoteUrl(stage.git, forward));
-    const h = await head(work);
+    let h = await head(work);
+    const change = d !== null && d.patch.toString("latin1").trim() !== "";
+    let points: Points = { base, start: h };
+    if (change && stage.git.kept && h !== d.start) {
+      points = await putBack(work, stage.git, base, d, stage.ship_only === true);
+      h = await head(work);
+    }
     // The saved change goes back only where the run left it: on the same
     // start. Else the branch moved on (it was pushed) and has it already.
-    if (d && d.patch.toString("latin1").trim() && h === d.start) {
+    if (change && h === d.start) {
       const r = await git(work, ["apply", "--binary", "--whitespace=nowarn", "-"], {}, d.patch);
       if (r.code !== 0) throw new Error(`the saved change does not apply: ${r.err.trim()}`);
     }
-    return { base, start: h };
+    return points;
   }
   // A run with no repository (the Assistant) still needs its work folder:
   // the harness starts in it.

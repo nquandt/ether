@@ -427,6 +427,7 @@
           ]
         },
         "answer": { "description": "The answer to the open ask_person of the saved session.", "type": ["string", "null"] },
+        "ship_only": { "description": "Only a `ship` follows, and no turn: the runner prepares the work folder, and starts no project setup and no harness.", "type": "boolean" },
         "restore": { "description": "The restore note: tool calls that started after the checkpoint, with an unknown outcome.", "type": ["string", "null"] },
         "git": {
           "oneOf": [
@@ -445,7 +446,8 @@
                   "properties": { "name": { "type": "string" }, "email": { "type": "string" } }
                 },
                 "partial": { "type": "boolean" },
-                "reference": { "type": ["string", "null"] }
+                "reference": { "type": ["string", "null"] },
+                "kept": { "description": "The last message of the thread kept its changes: no branch on the remote has them. The runner goes on from the commit they started at (or puts them on the pushed branch if that moved on), and a kept sandbox may have them in its work folder.", "type": "boolean" }
               }
             }
           ]

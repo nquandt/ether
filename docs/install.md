@@ -230,6 +230,50 @@ What happens when a node goes away:
 - **The node comes back**: it starts as a follower of the new leader (the lease epoch went up, so its old leases are fenced) and serves again at once. Each node logs `space <space>: leader, epoch N` or `space <space>: follower of <node ID>` when its role changes.
 - **No sandbox**: a node where neither microsandbox nor Docker runs starts with 0 slots: it serves and leads, and runs no agents. The other nodes take the runs.
 
+## Back up and restore
+
+A backup is needed also when the store is a folder on one computer: nothing else has a second copy. For a store in Azure Blob, see [deploy-azure.md](deploy-azure.md#restore-a-deployment-from-a-backup), which also says what is lost without each part and what a restored deployment does.
+
+**What to keep:**
+
+- **The whole store folder**: `<data>/referee` after `ether up` and `ether install`, else the folder in `referee` (and in `bucket`, if it is another one) in `config.json`.
+- **The recovery key**, or the owner folder (`<data>/owner` on a one-node deployment). Without both, no new node can join.
+- **`<data>/checkpoint.key`**: the key for saved secret files (`.env` and such). Without it only those files stay closed.
+
+The store holds model keys, Git tokens and private chats in the clear. Protect the backup like a password.
+
+**Back up:**
+
+1. Stop the node (Ctrl+C, or its service). With several nodes, stop them all.
+2. Copy the store folder with any tool that copies files, and `checkpoint.key` to another place.
+3. Start the node.
+
+**Restore on a new computer:**
+
+1. The old nodes must not run any more. Two copies of one deployment both act on the Git host.
+2. Copy the store folder to a new, empty folder. Copy `checkpoint.key` into the new data folder.
+3. Set up a new node on the copy. It prints the node ID and the `ether owner sign` command:
+
+   ```
+   ether --data <new data> node setup --referee <new store folder> --name <name>
+   ```
+
+4. Sign it. If the owner folder is lost, the first line makes it again from the recovery key:
+
+   ```
+   ether owner --dir <owner folder> recover --recovery <recovery key>
+   ether owner --dir <owner folder> sign --node <node ID> --name <name>
+   ```
+
+5. Start it: `ether --data <new data> node run --member <membership>`. After a crash of the old node it leads after about 12 s, else at once.
+6. Sign in: `ether --data <new data> node claim` prints a sign-in code for the owner.
+7. Each person opens Settings, "Nodes that hold my personal space", and adds the new node. Until then their private threads stay closed.
+8. Remove the old node: `ether owner --dir <owner folder> remove --node <old node ID>`, then `ether --data <new data> node remove <entry>`.
+
+A folder copy fits a folder only, and a Blob copy fits Blob only: the file names differ. To change the kind of store, restore first and then use `ether storage move`.
+
+[tests/restore.rs](../crates/ether/tests/restore.rs) proves the restore in CI with nodes in one process. It does not run these commands themselves.
+
 ## Azure Blob with Microsoft Entra (no secret)
 
 A SAS runs out and an account key is a secret on every node. With Entra the nodes keep no storage secret: the identity belongs to the deployment's nodes, and a role on one container is all it can do. Two ways (see "Storage identity" in [decisions.md](decisions.md)):
