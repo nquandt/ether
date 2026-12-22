@@ -73,6 +73,30 @@ test("a blocked host is named, with the error and without the noise", async () =
   assert.match(note!, /failed.*\n.*Blocked: dl\.example\.com/s);
 });
 
+test("after a connection fault the install runs once more, and the step says so", async () => {
+  const p = project({ ".tool-versions": "x 1\n" }, "fault");
+  const note = await p.install();
+  assert.deepEqual(p.steps, [
+    { state: "running", title: "Installing x 1", detail: null },
+    { state: "running", title: "Installing x 1, second try after a connection fault", detail: null },
+    { state: "done", title: "Installed x 1 on the second try, after a connection fault (0 ms)", detail: "From .tool-versions" },
+  ]);
+  assert.match(note!, /installed and on PATH/);
+});
+
+test("a second connection fault is the end, and a refusal gets no second try", async () => {
+  const down = project({ ".tool-versions": "x 1\n" }, "down");
+  await down.install();
+  assert.equal(down.steps.length, 3);
+  assert.equal(down.steps.at(-1)!.title, "Could not install x 1 in two tries (0 ms)");
+  assert.match(down.steps.at(-1)!.detail!, /Connection timed out/);
+  for (const how of ["blocked", "github"]) {
+    const p = project({ ".tool-versions": "x 1\n" }, how);
+    await p.install();
+    assert.deepEqual(p.steps.map((s) => s.state), ["running", "failed"]);
+  }
+});
+
 test("a tool from GitHub says that a feed does not help", async () => {
   const p = project({ ".tool-versions": "x 1\n" }, "github");
   await p.install();
