@@ -9,6 +9,7 @@
 //! files, and removes what no manifest names any more.
 
 use std::collections::BTreeSet;
+use std::io::ErrorKind;
 use std::sync::Arc;
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
@@ -242,9 +243,13 @@ impl Scope {
 /// The refs in a manifest's text.
 fn refs_of(json: &[u8]) -> Option<BTreeSet<String>> {
     let m: Value = serde_json::from_slice(json).ok()?;
-    let files = m["files"].as_array()?.iter();
+    let mut blobs: Vec<&Value> = m["files"].as_array()?.iter().collect();
+    for r in m["repos"].as_array()? {
+        blobs.extend(r["files"].as_array()?);
+        blobs.extend([&r["patch"], &r["git"]["pack"]]);
+    }
     let mut out = BTreeSet::new();
-    for b in files.chain([&m["patch"], &m["git"]["pack"]]) {
+    for b in blobs {
         for p in b["pieces"].as_array().into_iter().flatten() {
             out.insert(p["ref"].as_str()?.to_string());
         }
@@ -386,7 +391,9 @@ pub async fn sweep(app: &App, scope: &Scope, run: &str, epoch: u64, state: &Valu
     delete(app, &prefix, old).await;
 }
 
-/// Removes every piece of a thread, when the thread is deleted.
+/// Removes every piece of a thread, when the thread is deleted. A store
+/// credential with no right to delete does not hold the thread: its pieces
+/// stay in the bucket, and the log says so.
 pub async fn forget(app: &App, space: &str, thread: &str) -> Res<()> {
     let Some(prefix) = prefix(space, thread) else {
         return Ok(());
@@ -394,7 +401,13 @@ pub async fn forget(app: &App, space: &str, thread: &str) -> Res<()> {
     let bucket = app.spaces.bucket();
     let failed = |e: StoreError| SpaceError::Unavailable(format!("the thread's files: {e}"));
     for k in bucket.list(&prefix).await.map_err(failed)? {
-        bucket.delete(&k).await.map_err(failed)?;
+        match bucket.delete(&k).await {
+            Err(StoreError::Io(e)) if e.kind() == ErrorKind::PermissionDenied => {
+                eprintln!("step files: the files of a deleted thread stay in the store: {e}");
+                return Ok(());
+            }
+            r => r.map_err(failed)?,
+        }
     }
     Ok(())
 }
@@ -487,17 +500,24 @@ mod tests {
     fn the_refs_of_a_manifest_are_those_of_files_patch_and_pack() {
         let m = json!({
             "files": [{"path": "a", "pieces": [{"ref": "p1"}, {"ref": "p2"}]}, {"path": "l", "link": "a"}],
-            "patch": {"pieces": [{"ref": "p3"}]},
-            "git": {"pack": {"sealed": true, "pieces": [{"ref": "s4"}]}},
+            "repos": [
+                {
+                    "files": [{"path": ".env", "sealed": true, "pieces": [{"ref": "s5"}]}],
+                    "patch": {"pieces": [{"ref": "p3"}]},
+                    "git": {"pack": {"sealed": true, "pieces": [{"ref": "s4"}]}},
+                },
+                {"files": [], "patch": {"pieces": [{"ref": "p6"}]}, "git": null},
+            ],
         });
         let refs = refs_of(m.to_string().as_bytes()).unwrap();
         assert_eq!(
             refs.into_iter().collect::<Vec<_>>(),
-            ["p1", "p2", "p3", "s4"]
+            ["p1", "p2", "p3", "p6", "s4", "s5"]
         );
-        let none = json!({"files": [], "patch": null, "git": null});
+        let none = json!({"files": [], "repos": []});
         assert!(refs_of(none.to_string().as_bytes()).unwrap().is_empty());
         // Not a manifest: nothing may be deleted by it.
         assert_eq!(refs_of(b"{}"), None);
+        assert_eq!(refs_of(br#"{"files": []}"#), None);
     }
 }

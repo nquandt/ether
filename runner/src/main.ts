@@ -49,6 +49,7 @@ import { DEFAULT_CAP, Spool } from "./spool.ts";
 import { egressEnv, githubNote, installSystemCa } from "./egress.ts";
 import { FileLink, StoreError } from "./filelink.ts";
 import { StepFiles } from "./files.ts";
+import { repoName } from "./manifest.ts";
 import { DEFAULT_SETUP_MS, Setup } from "./setup.ts";
 import { IMAGE_MISE, INSTALL_HINT, installTools, miseEnv } from "./tools.ts";
 import { change, checkpoint, prepare, ship, withSession } from "./workspace.ts";
@@ -256,7 +257,7 @@ export async function run(s: Settings): Promise<number> {
           const st: Stage = { ...d, work: resolve(d.work) };
           stage = st;
           forward.setTools(st.tools);
-          if (st.files && link.on) files = new StepFiles({ work: st.work, state: s.state, link, files: st.files });
+          if (st.files && link.on) files = new StepFiles({ work: st.work, state: s.state, link, files: st.files, repo: st.git && repoName(st.git.remote) });
           await files?.load();
           const diff = files ? await files.change(st.diff) : st.diff;
           points = await prepare(st.work, { ...st, diff }, forward.url);

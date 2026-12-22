@@ -4,7 +4,8 @@
 // the Ether tools through ether-tools.json (the runner's /tool route), runs
 // `write` itself in its folder, and keeps a session file.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -96,7 +97,46 @@ async function runTool(name: string, a: Record<string, unknown>): Promise<{ text
   return { text: `no tool ${name}`, isError: true };
 }
 
+// For the test of a node that dies in a turn: a task that says "keep the
+// state" leaves more than its diff, and its first turn never ends. The turn
+// of the next sandbox writes down what it finds.
+const KEEP = "keep the state";
+const ENV = "TOKEN=only-in-the-env-file\n";
+const gitOut = (...a: string[]): string => execFileSync("git", a, { encoding: "utf8" }).trimEnd();
+
+function leaveState(): void {
+  mkdirSync("local/node_modules/x", { recursive: true });
+  writeFileSync("local/node_modules/x/index.js", "x\n");
+  writeFileSync("local/data.txt", "an ignored file\n");
+  writeFileSync("local/big.bin", "");
+  truncateSync("local/big.bin", 20 * 1024 * 1024 + 1);
+  writeFileSync(".env", ENV);
+  writeFileSync(".ether/keep/note.txt", "from the keep folder\n");
+  writeFileSync("committed.txt", "committed\n");
+  gitOut("add", "committed.txt");
+  gitOut("-c", "user.name=Agent", "-c", "user.email=agent@example.invalid", "commit", "-q", "-m", "A local step");
+  writeFileSync("staged.txt", "staged\n");
+  gitOut("add", "staged.txt");
+}
+
+function foundState(): void {
+  const read = (p: string): string | null => (existsSync(p) ? readFileSync(p, "utf8") : null);
+  const found = {
+    ignored: read("local/data.txt"),
+    env: read(".env") === ENV,
+    kept: read(".ether/keep/note.txt"),
+    log: gitOut("log", "--format=%s").split("\n"),
+    branch: gitOut("symbolic-ref", "--short", "HEAD"),
+    status: gitOut("status", "--porcelain").split("\n"),
+    told: readFileSync(join(agentDir, "ETHER.md"), "utf8"),
+  };
+  writeFileSync("resumed.json", JSON.stringify(found, null, 2));
+}
+
+const resumed = readFileSync(sessionFile, "utf8").includes(KEEP);
+
 async function turn(id: string, text: string): Promise<void> {
+  if (resumed) foundState();
   // For the test of a lost runner: the runner (this process's parent) dies.
   if (text.includes("lose the runner")) {
     process.kill(process.ppid, "SIGKILL");
@@ -131,10 +171,12 @@ async function turn(id: string, text: string): Promise<void> {
       const a = JSON.parse(c.args) as Record<string, unknown>;
       out({ type: "tool_execution_start", toolCallId: c.id, toolName: c.name, args: a });
       const r = await runTool(c.name, a);
+      if (text.includes(KEEP)) leaveState();
       const result = { content: [{ type: "text", text: r.text }] };
       record({ role: "toolResult", toolCallId: c.id, toolName: c.name, content: result.content, isError: r.isError });
       out({ type: "tool_execution_end", toolCallId: c.id, toolName: c.name, result, isError: r.isError });
       messages.push({ role: "tool", tool_call_id: c.id, content: r.text });
+      if (text.includes(KEEP)) await new Promise(() => {});
     }
   }
   out({ type: "agent_settled", aborted });

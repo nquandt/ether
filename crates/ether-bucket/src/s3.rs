@@ -146,6 +146,11 @@ impl S3 {
         match s {
             StatusCode::NO_CONTENT | StatusCode::OK => Ok(()),
             StatusCode::NOT_FOUND if body.contains("NoSuchKey") => Ok(()),
+            // A key with no delete permission: not worth another try.
+            s @ StatusCode::FORBIDDEN => Err(StoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                fail("delete", s, &body).to_string(),
+            ))),
             s => Err(fail("delete", s, &body)),
         }
     }

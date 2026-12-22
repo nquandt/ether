@@ -10,7 +10,8 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 import type { Checkpoint, GitBlock, Stage } from "./protocol.ts";
 import { holdsSecret, isSecretFile, isSecretName } from "./secrets.ts";
@@ -181,6 +182,8 @@ export interface Change {
   patch: Buffer;
   /** The new secret files, which the diffs leave out. */
   hidden: string[];
+  /** The repositories inside this one that are new to it; Git holds only their commit. */
+  nested: string[];
 }
 
 /** The paths in a `-z` output. */
@@ -189,29 +192,56 @@ export function split(s: string): string[] {
 }
 
 /** The secret files that an index has and `against` does not; they leave the index. */
-async function hideSecrets(work: string, against: string, env: Record<string, string>): Promise<string[]> {
-  const r = await git(work, ["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=A", "-z", against], env);
+async function hideSecrets(work: string, against: string, env: Record<string, string>): Promise<{ hidden: string[]; nested: string[] }> {
+  const r = await git(work, ["diff", "--cached", "--raw", "--no-renames", "--diff-filter=A", "-z", against], env);
   if (r.code !== 0) throw new Error(`git diff for the secret files failed: ${r.err.trim()}`);
-  const hidden = split(r.out).filter((p) => isSecretFile(work, p));
+  const hidden: string[] = [];
+  const nested: string[] = [];
+  const t = split(r.out);
+  for (let i = 0; i + 1 < t.length; i += 2) {
+    if (t[i].split(" ")[1] === "160000") nested.push(t[i + 1]);
+    else if (isSecretFile(work, t[i + 1])) hidden.push(t[i + 1]);
+  }
   if (hidden.length) {
     const u = await git(work, ["update-index", "--force-remove", "-z", "--stdin"], env, hidden.join("\0") + "\0");
     if (u.code !== 0) throw new Error(`git update-index failed: ${u.err.trim()}`);
   }
-  return hidden;
+  return { hidden, nested };
+}
+
+/**
+ * A copy of the repository's index: with its file times Git does not read
+ * the unchanged files again. The copy is not newer than the index, so a file
+ * that changed right after the index was written is still read.
+ */
+function copyIndex(work: string, index: string): boolean {
+  try {
+    const own = join(work, ".git", "index");
+    const at = Math.floor(statSync(own).mtimeMs / 1000);
+    copyFileSync(own, index);
+    utimesSync(index, at, at);
+    return true;
+  } catch {
+    rmSync(index, { force: true });
+    return false;
+  }
 }
 
 /** The change in the work folder, made with a temporary index. */
 export async function change(work: string, index: string, p: Points): Promise<Change> {
-  const none = { diff_base: "", diff_start: "", numstat: "", patch: Buffer.alloc(0), hidden: [] };
+  const none = { diff_base: "", diff_start: "", numstat: "", patch: Buffer.alloc(0), hidden: [], nested: [] };
   if (!(await isRepo(work))) return none;
   rmSync(index, { force: true });
   const env = { GIT_INDEX_FILE: index };
-  if (await head(work)) await git(work, ["read-tree", "HEAD"], env);
-  const add = await git(work, ["add", "-A"], env);
-  if (add.code !== 0) throw new Error(`git add for a checkpoint failed: ${add.err.trim()}`);
+  if (!copyIndex(work, index) && (await head(work))) await git(work, ["read-tree", "HEAD"], env);
+  // A repository inside with no commit yet makes a plain `add` fail as a whole.
+  const add = await git(work, ["add", "-A", "--ignore-errors"], { ...env, LC_ALL: "C" });
+  const errors = add.err.split("\n").filter((l) => /^(error|fatal):/.test(l));
+  const blank = errors.map((l) => /^error: '(.+?)\/?' does not have a commit checked out$/.exec(l)?.[1]);
+  if (add.code !== 0 && (!blank.length || blank.includes(undefined))) throw new Error(`git add for a checkpoint failed: ${add.err.trim()}`);
   // With no commit yet: the change against the empty tree.
   const empty = (await git(work, ["hash-object", "-t", "tree", "--stdin"], {}, "")).out.trim();
-  const hidden = await hideSecrets(work, p.start ?? p.base ?? empty, env);
+  const { hidden, nested } = await hideSecrets(work, p.start ?? p.base ?? empty, env);
   const diff = (args: string[], against: string | null): Promise<GitOut> =>
     git(work, ["diff", "--cached", ...args, against ?? empty], env);
   const base = await diff(["--binary"], p.base);
@@ -219,7 +249,7 @@ export async function change(work: string, index: string, p: Points): Promise<Ch
   // The numbers against the base, as the run's changes show them.
   const numstat = (await diff(["--numstat"], p.base)).out;
   rmSync(index, { force: true });
-  return { diff_base: base.out, diff_start: start.out, numstat, patch: start.raw, hidden };
+  return { diff_base: base.out, diff_start: start.out, numstat, patch: start.raw, hidden, nested: [...nested, ...blank.filter((b) => b !== undefined)] };
 }
 
 /**
@@ -310,9 +340,9 @@ export async function ship(
       if (r.code !== 0) return { head: await head(work), pushed: false, error: `git reset failed: ${r.err.trim()}` };
     }
   }
-  await git(work, ["add", "-A"]);
+  await git(work, ["add", "-A", "--ignore-errors"]);
   const against = (await head(work)) ?? (await git(work, ["hash-object", "-t", "tree", "--stdin"], {}, "")).out.trim();
-  for (const p of await hideSecrets(work, against, {})) out.add(p);
+  for (const p of (await hideSecrets(work, against, {})).hidden) out.add(p);
   const kept = out.size ? { kept_out: [...out].sort() } : {};
   const staged = await git(work, ["diff", "--cached", "--quiet"]);
   if (staged.code === 1) {

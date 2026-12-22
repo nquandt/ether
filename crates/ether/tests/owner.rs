@@ -16,7 +16,10 @@
 //! - a forged, an expired, another run's and another sandbox's token are
 //!   refused;
 //! - a gateway node dies with its sandbox: the next one restages the run
-//!   in a new sandbox from the checkpoint.
+//!   in a new sandbox from the checkpoint;
+//! - the files of a step (docs/design/step-files.md) are named by the same
+//!   commit as its session, secrets are stored sealed or not at all, and
+//!   what no commit names is removed.
 //!
 //! Nothing here sleeps for a fixed time. A node's run lease is far longer
 //! than the test; where a node must take a run that a dead node held, the
@@ -24,7 +27,7 @@
 //! observable state (a store read, a frame, a create); its time limit is
 //! only a guard that turns a hang into a failure.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,17 +36,19 @@ use ether::config::Roles;
 use ether::harness::SandboxKind;
 use ether::model::{DEPLOYMENT, Query};
 use ether::runner::CONTINUE_MOVED;
-use ether::runner_protocol::{Checkpoint, CkptReason, Up};
+use ether::runner_protocol::{Checkpoint, CheckpointFiles, CkptReason, Up};
 use ether::runner_token::{self, Claims};
 use ether::sandbox::fake::FakeGroup;
 use ether::sandbox::{
     Capabilities, GroupError, SandboxGroup, SandboxInfo, SandboxRef, SandboxSpec, sandbox_name,
 };
+use ether::step_files::CheckpointKey;
 use ether::types::{
     AuthorKind, Message as ThreadMessage, Person, Run, RunState, Step, StepKind, Thread,
     ThreadState,
 };
 use ether::{NetworkKind, Node, NodeConfig};
+use ether_lease::ObjectStore;
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use futures_util::{SinkExt, StreamExt};
@@ -132,6 +137,11 @@ fn hex_sha(b: &[u8]) -> String {
 
 /// A checkpoint of the session `session` (no repository) as one frame.
 fn ckpt(seq: u64, session: &str, reason: CkptReason) -> Up {
+    ckpt_with(seq, session, reason, None)
+}
+
+/// The same with step files: the refs of their manifest.
+fn ckpt_with(seq: u64, session: &str, reason: CkptReason, files: Option<Vec<String>>) -> Up {
     let c = Checkpoint {
         harness: "pi".into(),
         format: 3,
@@ -145,7 +155,7 @@ fn ckpt(seq: u64, session: &str, reason: CkptReason) -> Up {
         sha_session: hex_sha(session.as_bytes()),
         sha_diff_base: hex_sha(b""),
         sha_diff_start: hex_sha(b""),
-        files: None,
+        files: files.map(|manifest| CheckpointFiles { manifest }),
     };
     let bytes = serde_json::to_vec(&c).unwrap();
     Up::Ckpt {
@@ -261,6 +271,8 @@ struct World {
     owner: OwnerKey,
     trust: TrustRoot,
     group: Arc<Spy>,
+    /// The key of the nodes for secret step files.
+    key: Option<CheckpointKey>,
 }
 
 impl World {
@@ -276,6 +288,7 @@ impl World {
             owner,
             trust,
             group: Arc::new(Spy { fake, created: tx }),
+            key: None,
         };
         (w, rx)
     }
@@ -312,6 +325,7 @@ impl World {
         cfg.stop_runs_ms = GUARD.as_millis() as u64;
         cfg.stop_drain_ms = GUARD.as_millis() as u64;
         cfg.roles = roles;
+        cfg.checkpoint_key = self.key.clone();
         let group: Arc<dyn SandboxGroup> = self.group.clone();
         Node::start_with_group(&dir, &cfg, Some(m), ManualWall::new(T0), group)
             .await
@@ -889,4 +903,217 @@ async fn a_gateway_that_dies_with_its_sandbox_restages_from_the_checkpoint() {
     assert_eq!(steps(&b, &p.run).await, want);
     assert_eq!(w.group.fake.creates(), 2);
     b.stop().await;
+}
+
+// ---- Step files ----
+
+/// Stores a piece, as the runner does; its ref, or the error.
+async fn put(ws: &mut Ws, data: &[u8], sealed: bool) -> Result<String, String> {
+    let up = json!({
+        "type": "file_put", "call": "c1", "sealed": sealed,
+        "data": data_encoding::BASE64.encode(data),
+    });
+    ws.send(Message::Text(up.to_string().into())).await.unwrap();
+    let f = until_frame(ws, "file_ref", &mut Vec::new()).await;
+    assert_eq!(f["call"], "c1");
+    match f["ref"].as_str() {
+        Some(r) => Ok(r.to_string()),
+        None => Err(f["error"].as_str().unwrap().to_string()),
+    }
+}
+
+async fn get(ws: &mut Ws, r: &str) -> Result<Vec<u8>, String> {
+    let up = json!({"type": "file_get", "call": "c2", "ref": r});
+    ws.send(Message::Text(up.to_string().into())).await.unwrap();
+    let f = until_frame(ws, "file_data", &mut Vec::new()).await;
+    match f["data"].as_str() {
+        Some(d) => Ok(data_encoding::BASE64.decode(d.as_bytes()).unwrap()),
+        None => Err(f["error"].as_str().unwrap().to_string()),
+    }
+}
+
+/// A manifest that names these refs.
+fn manifest(refs: &[&String]) -> Vec<u8> {
+    let files: Vec<Value> = refs
+        .iter()
+        .map(|r| json!({"path": r, "mode": 420, "size": 1, "pieces": [{"ref": r}]}))
+        .collect();
+    json!({
+        "v": 1, "files": [], "clones": [], "skipped": [], "more": 0, "caches": [],
+        "repos": [{
+            "host": "git.example", "name": "team/app", "folder": "", "start": null, "base": null,
+            "files": files, "patch": null, "git": null, "git_lost": null,
+        }],
+    })
+    .to_string()
+    .into_bytes()
+}
+
+/// The refs of the pieces that the bucket has for the thread.
+async fn pieces(node: &Node, thread: &str) -> BTreeSet<String> {
+    let prefix = format!("files/{SPACE}/{thread}/");
+    let keys = node.app().spaces.bucket().list(&prefix).await.unwrap();
+    keys.iter()
+        .map(|k| k.strip_prefix(&prefix).unwrap().to_string())
+        .collect()
+}
+
+async fn has_pieces(node: &Node, thread: &str, want: &[&String]) {
+    let want: BTreeSet<String> = want.iter().map(|r| r.to_string()).collect();
+    let want = &want;
+    until("the pieces that are named, and no others", || async move {
+        pieces(node, thread).await == *want
+    })
+    .await;
+}
+
+fn a_key() -> Option<CheckpointKey> {
+    let text = data_encoding::BASE64.encode(&[7u8; 32]);
+    Some(CheckpointKey::try_from(text).unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_files_of_a_step_come_to_the_next_node_with_its_session() {
+    let (mut w, mut creates) = World::new(shared_group(SandboxKind::Host));
+    w.key = a_key();
+    let a = w.start("node-a", Roles::BOTH).await;
+    let p = post_run(&a, "run-files").await;
+    let spec = next_create(&mut creates).await;
+    let mut ws = dial(a.gateway(), &token_of(&spec)).await.unwrap();
+    hello(&mut ws, &p.run, 1).await;
+    let mut log = Vec::new();
+    let welcome = until_frame(&mut ws, "welcome", &mut log).await;
+    let ops = welcome["ops"].to_string();
+    assert!(
+        ops.contains("file_ref") && ops.contains("file_data"),
+        "{ops}"
+    );
+    let stage = until_frame(&mut ws, "stage", &mut log).await;
+    assert_eq!(stage["files"]["secrets"], true);
+    assert_eq!(stage["files"]["manifest"], Value::Null);
+    until_frame(&mut ws, "turn", &mut log).await;
+
+    // The first step: an ignored file and a secret.
+    let ignored = put(&mut ws, b"ignored", false).await.unwrap();
+    let secret = put(&mut ws, b"TOKEN=s3cret", true).await.unwrap();
+    let m1 = put(&mut ws, &manifest(&[&ignored, &secret]), false)
+        .await
+        .unwrap();
+    send(
+        &mut ws,
+        &ckpt_with(1, S1, CkptReason::Message, Some(vec![m1.clone()])),
+    )
+    .await;
+    send(&mut ws, &message(2, PLAN, "toolUse")).await;
+    until("the first step committed", || async {
+        session(&a, &p.run).await.as_deref() == Some(S1)
+    })
+    .await;
+    // In the bucket the secret is sealed.
+    let bucket = a.app().spaces.bucket();
+    for r in pieces(&a, &p.thread).await {
+        let at = format!("files/{SPACE}/{}/{r}", p.thread);
+        let b = bucket.get(&at).await.unwrap().expect("listed");
+        assert!(!b.0.windows(6).any(|w| w == b"s3cret"), "{r}");
+    }
+
+    // The second step drops the ignored file: its piece and the old
+    // manifest go.
+    let m2 = put(&mut ws, &manifest(&[&secret]), false).await.unwrap();
+    send(
+        &mut ws,
+        &ckpt_with(3, S2, CkptReason::Tool, Some(vec![m2.clone()])),
+    )
+    .await;
+    send(&mut ws, &tool_start(4)).await;
+    send(&mut ws, &tool_end(5)).await;
+    until("the second step committed", || async {
+        session(&a, &p.run).await.as_deref() == Some(S2)
+    })
+    .await;
+    has_pieces(&a, &p.thread, &[&secret, &m2]).await;
+
+    // The third step's files are stored, and the machine dies before its
+    // checkpoint: they do not count.
+    let orphan = put(&mut ws, b"no commit names it", false).await.unwrap();
+    has_pieces(&a, &p.thread, &[&secret, &m2, &orphan]).await;
+    let b = w.start("node-b", Roles::BOTH).await;
+    shipped(&a, DEPLOYMENT).await;
+    shipped(&a, SPACE).await;
+    a.abort().await;
+    drop(ws);
+    w.group
+        .fake
+        .destroy(&SandboxRef {
+            name: spec.name.clone(),
+            kind: SandboxKind::Host,
+        })
+        .await
+        .unwrap();
+    let skew = RUN_LEASE_MS + 60_000;
+    b.app().set_clock(move || ether::app::now_ms() + skew);
+
+    let spec2 = next_create(&mut creates).await;
+    // Before the new sandbox: what no commit names is gone.
+    assert_eq!(
+        pieces(&b, &p.thread).await,
+        BTreeSet::from([secret.clone(), m2.clone()])
+    );
+    let mut ws = dial(b.gateway(), &token_of(&spec2)).await.unwrap();
+    hello(&mut ws, &p.run, 2).await;
+    let mut log = Vec::new();
+    let stage = until_frame(&mut ws, "stage", &mut log).await;
+    assert_eq!(stage["session"]["data"], S2);
+    assert_eq!(stage["files"]["manifest"], json!([m2]));
+    assert_eq!(stage["files"]["change"], true);
+    assert_eq!(get(&mut ws, &m2).await.unwrap(), manifest(&[&secret]));
+    assert_eq!(get(&mut ws, &secret).await.unwrap(), b"TOKEN=s3cret");
+    assert_eq!(get(&mut ws, &orphan).await, Err("missing".into()));
+    assert_eq!(
+        get(&mut ws, "../../spaces/default").await,
+        Err("missing".into())
+    );
+    until_frame(&mut ws, "turn", &mut log).await;
+
+    // An answer with no files (an older runner in the image): the run ends
+    // well, and its session counts without them.
+    send(&mut ws, &ckpt(1, S3, CkptReason::Message)).await;
+    send(&mut ws, &message(2, DONE, "stop")).await;
+    send(
+        &mut ws,
+        &Up::Settled {
+            seq: 3,
+            aborted: false,
+        },
+    )
+    .await;
+    let done = done_on(&b, &p.run, &p.thread).await;
+    assert_eq!(done.state, RunState::Done, "{done:#?}");
+
+    // The thread is deleted: so are its files.
+    ether::step_files::forget(b.app(), SPACE, &p.thread)
+        .await
+        .unwrap();
+    has_pieces(&b, &p.thread, &[]).await;
+    b.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_no_key_a_node_takes_no_secret_file() {
+    let (w, mut creates) = World::new(shared_group(SandboxKind::Host));
+    let a = w.start("node-a", Roles::BOTH).await;
+    let p = post_run(&a, "run-no-key").await;
+    let spec = next_create(&mut creates).await;
+    let mut ws = dial(a.gateway(), &token_of(&spec)).await.unwrap();
+    hello(&mut ws, &p.run, 1).await;
+    let stage = until_frame(&mut ws, "stage", &mut Vec::new()).await;
+    assert_eq!(stage["files"]["secrets"], false);
+    // Also not from a runner that sends one.
+    assert_eq!(
+        put(&mut ws, b"TOKEN=s3cret", true).await,
+        Err("no_key".into())
+    );
+    assert_eq!(pieces(&a, &p.thread).await, BTreeSet::new());
+    put(&mut ws, b"ignored", false).await.unwrap();
+    a.abort().await;
 }

@@ -10,8 +10,8 @@ import { dirname, join, resolve } from "node:path";
 import { LinkClosed, PIECE, StoreError } from "./filelink.ts";
 import type { FileLink } from "./filelink.ts";
 import { GitTracker, restoreGit } from "./gitstate.ts";
-import type { Blob, Entry, GitState, Manifest, Piece, Why } from "./manifest.ts";
-import { note } from "./manifest.ts";
+import type { Blob, Clone, Entry, GitState, Manifest, Piece, Repo, Why } from "./manifest.ts";
+import { note, plainUrl } from "./manifest.ts";
 import type { StageFiles } from "./protocol.ts";
 import { innerLink, KEEP, scan } from "./scan.ts";
 import type { Found } from "./scan.ts";
@@ -23,6 +23,8 @@ import type { Change, Points, SavedChange } from "./workspace.ts";
 const NAMED = 200;
 /** A file changed this shortly before it was read is read again: a second write in the same clock tick would not show. */
 const RACY_MS = 2000;
+/** Other clones named one by one. */
+const CLONES = 20;
 /** Files that a restore writes at the same time. */
 const WRITERS = 8;
 
@@ -57,6 +59,8 @@ export interface StepOptions {
   state: string;
   link: FileLink;
   files: StageFiles;
+  /** The run's repository, in the work folder itself; null: none. */
+  repo?: { host: string; name: string } | null;
   now?: () => number;
 }
 
@@ -72,6 +76,9 @@ export class StepFiles {
   private sealed = new Map<string, Promise<string>>();
   private last: { json: string; refs: string[] } | null = null;
   private manifest: Manifest | null = null;
+  /** The manifest's entry for the repository of this sandbox. */
+  private saved: Repo | null = null;
+  private clones = new Map<string, { key: string; clone: Clone }>();
   private lost: string[] = [];
 
   constructor(o: StepOptions) {
@@ -97,11 +104,20 @@ export class StepFiles {
       return;
     }
     this.manifest = m;
+    const { host, name } = this.id;
+    for (const r of m.repos) {
+      if (r.folder === "" && r.host === host && r.name === name) this.saved = r;
+      else this.lost.push(`${[r.host, r.name].filter(Boolean).join("/") || "the repository"}: its changes, commits and files (it is not a repository of this sandbox)`);
+    }
+  }
+
+  private get id(): { host: string; name: string } {
+    return this.o.repo ?? { host: "", name: "" };
   }
 
   /** The saved change to put back: the manifest's, so that it fits the files. */
   async change(saved: SavedChange | null): Promise<SavedChange | null> {
-    const m = this.manifest;
+    const m = this.saved;
     if (!m || !this.o.files.change || m.start === null) return saved;
     if (!m.patch) return { base: m.base ?? m.start, start: m.start, patch: "" };
     const b = await this.fetch(m.patch);
@@ -125,14 +141,16 @@ export class StepFiles {
         appendFileSync(exclude, `${had && !had.endsWith("\n") ? "\n" : ""}/.ether/\n`);
       }
       this.tracker = await GitTracker.open(this.o.work, join(this.o.state, "gitstate"), points);
-      if (m?.git && this.o.files.change) await this.commits(m.git, m.start);
-      if (m?.git_lost && this.o.files.change) this.lost.push(m.git_lost);
+      const r = this.saved;
+      if (r?.git && this.o.files.change) await this.commits(r.git, r.start);
+      if (r?.git_lost && this.o.files.change) this.lost.push(r.git_lost);
     }
-    if (m) await this.write(m.files);
+    if (m) await this.write([...m.files, ...(this.saved?.files ?? [])]);
     // The agent finds its keep folder; a link in its place stays as it is.
     if (!this.linked(`${KEEP}/x`)) mkdirSync(join(this.o.work, KEEP), { recursive: true });
-    const text = m || this.lost.length ? note(m ?? empty(points), this.lost) : "";
+    const text = m || this.lost.length ? note(m ?? empty(), this.lost) : "";
     this.manifest = null;
+    this.saved = null;
     return text;
   }
 
@@ -317,7 +335,11 @@ export class StepFiles {
   async step(c: Change): Promise<string[]> {
     const { work, files: lim } = this.o;
     const s = await scan(work, this.repo, this.o.state);
-    const m: Manifest = { ...empty(this.points), caches: s.caches.sort() };
+    const m: Manifest = { ...empty(), caches: s.caches.sort() };
+    // What is saved of the run's repository; `m` itself has what is outside.
+    const r: Repo | null = this.repo
+      ? { ...this.id, folder: "", start: this.points.start, base: this.points.base, files: [], patch: null, git: null, git_lost: null }
+      : null;
     const skip = [...s.skipped];
     const at = new Set(s.files.map((f) => f.path));
     // New secret files that Git does not ignore: the diff leaves them out.
@@ -348,7 +370,7 @@ export class StepFiles {
         continue;
       }
       if (f.link !== undefined) {
-        m.files.push({ path: f.path, link: f.link });
+        (r && !f.keep ? r : m).files.push({ path: f.path, link: f.link });
         count++;
         continue;
       }
@@ -362,12 +384,12 @@ export class StepFiles {
           went.push({ f, secret, size: k.size, pieces: k.pieces.map((p) => Promise.resolve(p)) });
         } else {
           try {
-            const r = await this.file(f, secret, max);
-            if (!r) {
+            const sent = await this.file(f, secret, max);
+            if (!sent) {
               no(secret ? "secret_size" : "size");
               continue;
             }
-            went.push({ f, secret, ...r });
+            went.push({ f, secret, ...sent });
           } catch (e) {
             if ((e as NodeJS.ErrnoException).code !== "ENOENT") no("unreadable");
             continue;
@@ -389,13 +411,17 @@ export class StepFiles {
       }
       if (!this.fresh(w.f.path, w.f.st)) this.remember(w.f.path, w.f.st, w.secret, pieces);
       known.add(w.f.path);
-      m.files.push({ path: w.f.path, mode: w.f.st.mode & 0o777, size: w.size, ...named({ pieces, ...(w.secret ? { sealed: true } : {}) }) });
+      (r && !w.f.keep ? r : m).files.push({ path: w.f.path, mode: w.f.st.mode & 0o777, size: w.size, ...named({ pieces, ...(w.secret ? { sealed: true } : {}) }) });
     }
     for (const p of this.known.keys()) if (!known.has(p)) this.known.delete(p);
 
-    if (this.repo && c.patch.length) m.patch = await this.blob(c.patch, false);
-    if (this.tracker) await this.history(m, hidden);
-    m.files.sort((a, b) => (a.path < b.path ? -1 : 1));
+    if (r) {
+      if (c.patch.length) r.patch = await this.blob(c.patch, false);
+      await this.history(r, hidden);
+      m.repos.push(r);
+    }
+    for (const l of [m.files, r?.files ?? []]) l.sort((a, b) => (a.path < b.path ? -1 : 1));
+    m.clones = await this.others([...s.clones, ...(r ? c.nested : [])].sort());
     skip.sort((a, b) => (a.path < b.path ? -1 : 1));
     m.skipped = skip.slice(0, NAMED);
     m.more = Math.max(0, skip.length - NAMED);
@@ -409,8 +435,10 @@ export class StepFiles {
   /** Forgets each piece that the manifest does not name: the node may delete it. */
   private only(m: Manifest, own: string[]): void {
     const refs = new Set(own);
-    for (const f of m.files) if (f.link === undefined) for (const p of f.pieces) refs.add(p.ref);
-    for (const b of [m.patch, m.git?.pack]) for (const p of b?.pieces ?? []) refs.add(p.ref);
+    for (const l of [m.files, ...m.repos.map((r) => r.files)]) {
+      for (const f of l) if (f.link === undefined) for (const p of f.pieces) refs.add(p.ref);
+    }
+    for (const r of m.repos) for (const b of [r.patch, r.git?.pack]) for (const p of b?.pieces ?? []) refs.add(p.ref);
     for (const map of [this.plain, this.sealed]) {
       for (const [h, p] of map) {
         void p.then(
@@ -423,8 +451,37 @@ export class StepFiles {
     }
   }
 
+  /** The remote and the commit of the agent's own clones; asked of Git again only when one of its files changed. */
+  private async others(folders: string[]): Promise<Clone[]> {
+    const out: Clone[] = [];
+    for (const folder of folders.slice(0, CLONES)) {
+      const at = join(this.o.work, folder);
+      const key = ["HEAD", "logs/HEAD", "config"].map((n) => {
+        try {
+          const st = lstatSync(join(at, ".git", n));
+          return `${st.mtimeMs} ${st.size} ${st.ino}`;
+        } catch {
+          return "";
+        }
+      }).join();
+      let k = this.clones.get(folder);
+      if (k?.key !== key || !key.replaceAll(",", "")) {
+        const [url, commit] = await Promise.all([
+          git(at, ["config", "--get", "remote.origin.url"]),
+          git(at, ["rev-parse", "--verify", "-q", "HEAD"]),
+        ]);
+        const u = url.code === 0 ? url.out.trim() : "";
+        k = { key, clone: { folder, url: u ? plainUrl(u) : null, commit: commit.code === 0 ? commit.out.trim() : null } };
+        this.clones.set(folder, k);
+      }
+      out.push(k.clone);
+    }
+    for (const f of this.clones.keys()) if (!folders.includes(f)) this.clones.delete(f);
+    return out;
+  }
+
   /** Local commits, branches and the staged state. The content is in the patch also when this fails. */
-  private async history(m: Manifest, hidden: string[]): Promise<void> {
+  private async history(m: Repo, hidden: string[]): Promise<void> {
     try {
       const g = await this.tracker!.look(hidden);
       m.git_lost = g.lost;
@@ -455,6 +512,6 @@ function named(b: Blob): Blob {
   return b.sealed ? { sealed: true, pieces: b.pieces.map((p) => ({ ref: p.ref })) } : { pieces: b.pieces };
 }
 
-function empty(p: Points): Manifest {
-  return { v: 1, start: p.start, base: p.base, files: [], patch: null, git: null, git_lost: null, skipped: [], more: 0, caches: [] };
+function empty(): Manifest {
+  return { v: 1, repos: [], files: [], clones: [], skipped: [], more: 0, caches: [] };
 }

@@ -35,6 +35,8 @@ export interface Scan {
   files: Found[];
   skipped: { path: string; size: number; why: Why }[];
   caches: string[];
+  /** Folders with a repository of their own; "" is the work folder. */
+  clones: string[];
 }
 
 /** Where a symlink below `work` leads, if it stays there; null if not. */
@@ -59,7 +61,7 @@ function below(work: string, path: string): string | null {
  * runner's own folder, never saved.
  */
 export async function scan(work: string, repo: boolean, state: string): Promise<Scan> {
-  const out: Scan = { files: [], skipped: [], caches: [] };
+  const out: Scan = { files: [], skipped: [], caches: [], clones: [] };
   const own = below(work, state);
   let seen = 0;
 
@@ -67,7 +69,7 @@ export async function scan(work: string, repo: boolean, state: string): Promise<
     if (path === own) return;
     if (path === ".git") {
       // A repository that the agent made in a folder without one: the files are saved, its history is not.
-      out.skipped.push({ path, size: 0, why: "repository" });
+      out.clones.push("");
       return;
     }
     if (path.includes("\uFFFD")) {
@@ -110,7 +112,7 @@ export async function scan(work: string, repo: boolean, state: string): Promise<
       return;
     }
     if (names.includes(".git")) {
-      out.skipped.push({ path, size: 0, why: "repository" });
+      out.clones.push(path);
       return;
     }
     for (const n of names.sort()) await one(`${path}/${n}`, inIgnored);
