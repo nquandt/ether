@@ -279,6 +279,9 @@ impl Node {
             app.board.set_mine(c);
         }
         mesh.set_http(Arc::new(crate::forward::Leader::new(app.clone())));
+        if app.company() {
+            mesh.close_joins();
+        }
         app.storage.set_issuer(issuer.clone(), wall_now);
         // The egress gateway: the local group's proxy hands it the calls to
         // the ruled hosts, and the gateway listener the ones that the ACA
@@ -948,11 +951,14 @@ fn record_key(id: &str) -> String {
 
 /// The sandbox capacity of this node now, with the free slots and the time
 /// of this moment.
-fn capacity_now(app: &App) -> Option<crate::sandbox::Capacity> {
+pub(crate) fn capacity_now(app: &App) -> Option<crate::sandbox::Capacity> {
     let mut c = app.board.mine()?;
     c.free = c
         .slots
         .saturating_sub(crate::runner::running_count(app) as u32);
+    let (idle, suspended) = app.keeper.count();
+    c.idle = idle as u32;
+    c.suspended = suspended as u32;
     c.at = crate::app::now_ms();
     Some(c)
 }
@@ -1224,7 +1230,7 @@ impl Inner {
         let me = self.mesh.id().to_string();
         // With Entra sign-in this node is one of the company's servers: it
         // may hold everyone's space, and nobody opts it in.
-        let company = self.app.entra.is_some();
+        let company = self.app.company();
         for p in people {
             let allowed = self.mesh.allows(&p.space);
             let may = allowed && (company || p.opted_in(&me));
@@ -1556,6 +1562,11 @@ impl Inner {
     async fn handle(&self, req: LocalRequest) -> LocalResponse {
         match req {
             LocalRequest::Status => LocalResponse::Status(self.status().await),
+            // A company's Ether pairs no computer: its services find each
+            // other through the store.
+            LocalRequest::Ticket | LocalRequest::Join(_) if self.app.company() => {
+                LocalResponse::Error(crate::entra_sign_in::JOIN_OFF.into())
+            }
             LocalRequest::Ticket => LocalResponse::Ticket(self.mesh.ticket().to_string()),
             LocalRequest::Join(text) => match text.parse::<Ticket>() {
                 Err(e) => LocalResponse::Error(e.to_string()),

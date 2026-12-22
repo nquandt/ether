@@ -683,7 +683,7 @@ These commands are from Microsoft's documentation. They were not run on a real d
 ### What a restored deployment does
 
 - **Leases and epochs.** The new node takes each space at the next epoch. After a clean stop it leads at once. After a crash it waits until the old lease ran out on its own clock, about 12 s.
-- **Old node records.** The old nodes show as offline under Nodes and get no runs. Step 10 removes them.
+- **Old node records.** The old nodes show as offline under Nodes (with Entra: as "does not answer" in Settings, System) and get no runs. Step 10 removes them.
 - **Runs that were under way** go on from their last saved step, once their run lease ended (30 s). Stop what you do not want.
 - **Kept sandboxes** are not in a backup. A thread whose sandbox is gone gets a new one from its saved step.
 - **Saved files** open with the key of the backup. **When that key is lost**, the old secret files stay closed. With Key Vault, the node saves new ones with the key in the new vault at once. A local node (no vault) waits for a node that had the old key and saves no secret files; remove the old nodes, then it makes a new key.

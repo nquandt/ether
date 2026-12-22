@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '../api/client';
-import { keys, useMe } from '../api/hooks';
+import { keys, useCompany, useMe } from '../api/hooks';
 import { useIsPhone, useTheme } from '../lib/format';
 import { outbox } from '../lib/outbox';
 import { reach as reachStore, useReach } from '../lib/reach';
@@ -15,7 +15,7 @@ import { pairIdOf } from '../lib/pairing';
 import { MeContext } from './me';
 import { PaletteHost } from './Palette';
 import { runCommand } from './commands';
-import { isMac, isTyping, match, type Pending } from '../lib/shortcuts';
+import { hiddenCommands, isMac, isTyping, match, type Pending } from '../lib/shortcuts';
 import { DesktopShell, PhoneShell } from './Shell';
 import { TabTitle } from './TabTitle';
 
@@ -43,7 +43,7 @@ function Gate() {
   // The stream opens again when a node answers again (a browser gives up on
   // a stream whose reconnect got an error).
   useEvents(signedIn && reach === 'live');
-  useShortcuts(signedIn);
+  useShortcuts(signedIn, useCompany(), !!me.data?.person.owner);
   // The messages that wait in this browser belong to a person in a deployment.
   const dep = me.data?.deployment.id;
   const person = me.data?.person.id;
@@ -134,17 +134,18 @@ function useEvents(on: boolean) {
  * then …" come after the page had the key (bubble phase), and never while the
  * person types or a dialog is open.
  */
-function useShortcuts(on: boolean) {
+function useShortcuts(on: boolean, company: boolean | undefined, owner: boolean) {
   const navigate = useNavigate();
   useEffect(() => {
     if (!on) return;
     const mac = isMac(navigator.platform);
+    const hidden = hiddenCommands(company, owner);
     let pending: Pending = null;
     const handle = (e: KeyboardEvent, chords: boolean) => {
       const mod = mac ? e.metaKey : e.ctrlKey;
       if (chords !== mod) return;
       const typing = isTyping(e.target as HTMLElement | null) || document.querySelector('dialog[open]') != null;
-      const m = match(pending, e, { mac, now: Date.now(), typing });
+      const m = match(pending, e, { mac, now: Date.now(), typing, hidden });
       pending = m.pending;
       if (m.prevent) e.preventDefault();
       if (m.run) runCommand(m.run, navigate);
@@ -157,5 +158,5 @@ function useShortcuts(on: boolean) {
       window.removeEventListener('keydown', capture, true);
       window.removeEventListener('keydown', bubble);
     };
-  }, [on, navigate]);
+  }, [on, navigate, company, owner]);
 }

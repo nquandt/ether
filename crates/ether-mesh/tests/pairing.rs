@@ -581,3 +581,19 @@ async fn a_whole_request_goes_to_the_leader_and_its_answer_streams_back() {
         n.shutdown().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_with_closed_joins_refuses_its_own_ticket() {
+    let dir = TempDir::new().unwrap();
+    let wall = ManualWall::new(T0);
+    let owner = Owner::new();
+    let a = node(&dir, &owner, "web", &wall).await;
+    let b = node(&dir, &owner, "laptop", &wall).await;
+    a.close_joins();
+    refused(b.join(&a.ticket()).await);
+    // The refused caller is not in the address book.
+    assert!(a.peers().is_empty());
+    for n in [a, b] {
+        n.shutdown().await;
+    }
+}

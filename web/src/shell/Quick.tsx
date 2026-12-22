@@ -16,6 +16,7 @@ import {
   useThreads,
   useWork,
 } from '../api/hooks';
+import { isCompany } from '../lib/company';
 import { letter } from '../lib/format';
 import { outbox } from '../lib/outbox';
 import { ownModels } from '../lib/picker';
@@ -464,7 +465,7 @@ function RunLine({ v, run }: { v: ThreadView; run: Run }) {
     return (
       <div className="q-tool">
         <span className="f-live" />
-        <span>{(run.state === 'queued' && run.waiting) || run.activity || (run.state === 'queued' ? 'Waiting for a free node' : 'Reading')}</span>
+        <span>{(run.state === 'queued' && run.waiting) || run.activity || (run.state === 'queued' ? `Waiting for a free ${isCompany() ? 'sandbox' : 'node'}` : 'Reading')}</span>
       </div>
     );
   if (run.state === 'needs_input' && run.question) return <Question v={v} run={run} />;

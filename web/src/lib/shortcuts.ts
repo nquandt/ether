@@ -70,6 +70,16 @@ export const COMMANDS: readonly Command[] = [
   { id: 'close', title: 'Close the palette, a dialog or quick chat', group: 'While typing', keys: { key: 'Escape' }, local: true, noPalette: true },
 ];
 
+/**
+ * The commands that this person does not have. A company's deployment has no
+ * Nodes page, and only its owners see and check its services. While the kind
+ * of deployment is not known, both count as hidden.
+ */
+export function hiddenCommands(company: boolean | undefined, owner: boolean): readonly CommandId[] {
+  if (company === false) return [];
+  return owner ? ['go-nodes'] : ['go-nodes', 'check-updates'];
+}
+
 export const command = (id: CommandId): Command => COMMANDS.find((c) => c.id === id)!;
 
 /** True on a Mac, iPhone or iPad, where the shortcuts use Cmd. */
@@ -105,11 +115,11 @@ export function withKeys(title: string, id: CommandId, mac: boolean): string {
   return t ? `${title} (${t})` : title;
 }
 
-/** The sheet: each group with its commands that have keys, in the order of the list. */
-export function sheet(mac: boolean): { group: Group; rows: { id: CommandId; title: string; caps: string[]; seq: boolean }[] }[] {
+/** The sheet: each group with its commands that have keys, in the order of the list, without the hidden ones. */
+export function sheet(mac: boolean, hidden: readonly CommandId[] = []): { group: Group; rows: { id: CommandId; title: string; caps: string[]; seq: boolean }[] }[] {
   return GROUPS.map((group) => ({
     group,
-    rows: COMMANDS.filter((c) => c.group === group && c.keys).map((c) => ({
+    rows: COMMANDS.filter((c) => c.group === group && c.keys && !hidden.includes(c.id)).map((c) => ({
       id: c.id,
       title: c.title,
       caps: keyCaps(c.keys, mac),
@@ -160,6 +170,8 @@ export type Ctx = {
   now: number;
   /** The focus takes letters (isTyping), or a dialog is open: one-key shortcuts stay off. */
   typing: boolean;
+  /** The commands that this person does not have ({@link hiddenCommands}). */
+  hidden?: readonly CommandId[];
 };
 
 export type Match = {
@@ -194,7 +206,7 @@ export function match(pending: Pending, e: KeyEv, ctx: Ctx): Match {
   if (e.repeat) return { pending, prevent: false };
   if (pending && ctx.now - pending.at <= SEQ_MS) {
     const c = listened.find((c) => c.keys && 'seq' in c.keys && c.keys.seq[0] === pending.key && c.keys.seq[1] === key);
-    if (c) return { pending: null, run: c.id, prevent: true };
+    if (c && !ctx.hidden?.includes(c.id)) return { pending: null, run: c.id, prevent: true };
   }
   if (listened.some((c) => c.keys && 'seq' in c.keys && c.keys.seq[0] === key)) {
     return { pending: { key, at: ctx.now }, prevent: true };

@@ -134,8 +134,10 @@ export function actionEntries(o: {
   theme: 't-light' | 't-dark';
   mac?: boolean;
   recent?: Partial<Record<ActionId, number>>;
+  /** The commands that this person does not have. */
+  hidden?: readonly ActionId[];
 }): Entry[] {
-  return COMMANDS.filter((c) => !c.noPalette && !(o.offline && c.writes)).map((c) => ({
+  return COMMANDS.filter((c) => !c.noPalette && !(o.offline && c.writes) && !o.hidden?.includes(c.id)).map((c) => ({
     key: `action:${c.id}`,
     tab: 'actions' as const,
     title: c.id === 'theme' ? (o.theme === 't-dark' ? 'Switch to the light theme' : 'Switch to the dark theme') : c.title,
