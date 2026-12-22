@@ -181,8 +181,6 @@ An enterprise deployment has no claim. Two Entra groups, set at deploy time, say
 3. Set the five `entra*` parameters it prints (step 3.3) and deploy again (step 3.4).
 4. Add the owners to the admin group and the members to the users group. Open the app URL from inside the VNet and choose "Sign in with Microsoft Entra ID".
 
-With Entra set, people see no nodes and no join ticket. The owners have the state of the web app, the gateway, the sandboxes and the store in Settings, "System".
-
 Leaving a group takes effect at the next sign-in or session renewal (at the latest a day of use later). `ether node claim` and invites are refused while Entra is set.
 
 This step is not verified on Azure: it is proven in CI against a fake Entra (`crates/ether/tests/oidc.rs`).
