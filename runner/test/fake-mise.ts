@@ -1,7 +1,8 @@
 // A fake mise for tests: the two commands that the runner uses. The tools
 // are the lines of .tool-versions in its folder; an installed one is a file
 // in MISE_DATA_DIR. FAKE_MISE picks how it goes: `ok` (default), `blocked`,
-// `github` (blocked at GitHub), `partial` (only the first tool installs), `hang` (the install never
+// `github` (blocked at GitHub), `fault` (a connection fault on the first
+// install only), `down` (one on each install), `partial` (only the first tool installs), `hang` (the install never
 // ends), `bad` (the version file cannot be read).
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -36,6 +37,12 @@ if (process.argv[2] === "ls") {
       "mise ░░░░░░░░░░░░░░░░ 0/1 · 3.0s",
       `mise ERROR Failed to install core:x@1: HTTP status client error (403 Forbidden) for url (${url})`,
       "mise ERROR Version: 1 linux-x64",
+    ]);
+  } else if (how === "down" || (how === "fault" && !existsSync(join(data, "tried")))) {
+    writeFileSync(join(data, "tried"), "");
+    fail([
+      "mise ERROR Failed to install core:x@1: error sending request for url (https://dl.example.com/x)",
+      "mise ERROR tcp connect error: Connection timed out (os error 110)",
     ]);
   } else {
     for (const [i, [name, version]] of tools.entries()) {
