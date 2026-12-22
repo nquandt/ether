@@ -572,7 +572,113 @@ For most deployments this is less than a few GB. A longer retention grows it in 
 4. **Old content of a blob.** Undelete the blob: that brings back its snapshots. Then copy the snapshot that you want over the blob, and delete the other snapshots.
 5. Start the nodes again (`az containerapp revision activate`). Each node opens its spaces from the bucket.
 
-To bring one space back to an earlier time, its manifest, its log and its snapshot must fit together. There is no tested procedure for that yet.
+To bring one space back to an earlier time, its manifest, its log and its snapshot must fit together. There is no tested procedure for that yet. To go back to an earlier time with the whole deployment, use a backup and an empty container (next section).
+
+## Restore a deployment from a backup
+
+Soft delete brings back data in the same account. A backup is a second copy, in another place. It brings a deployment back when the account, the vault or the resource group is gone, or when you must go back to an earlier day. A restore always goes into an **empty** container, with a **new node**. For a local installation, see [install.md](install.md#back-up-and-restore).
+
+### What a backup holds
+
+| Part | Where | Without it |
+|---|---|---|
+| **The whole container** (or the prefix that `ETHER_REFEREE` names): `spaces/`, `files/`, `nodes/`, `checkpoint-key.json` | Blob storage | Everything is lost: people, projects, threads, connections and saved files. A part of it is not enough: a space whose manifest, log or snapshot is missing does not open. |
+| **The owner folder, or the recovery key** | The owner's computer; never on Azure | No new node can join. Then only an old node key with its membership opens the deployment, until that certificate ends. |
+| **The key for saved secret files**: `ether-checkpoint-key` | Key Vault | Saved secret files (`.env` and such) stay closed. The rest works. |
+| **The token key**: `ether-entra-token-key`, if you use it | Key Vault | People sign in with Microsoft again to connect their account. The key for saved secret files comes from it when it is set, so those files stay closed too. |
+| **The template parameters** | Your repository | You must collect them again. |
+
+You need not back up the node keys and memberships: a restore makes new ones. With `entraCredential=key_vault_secret` you can make a new client secret.
+
+**Protect the backup like a password.** The store is not encrypted by Ether. It holds the model keys, the Git tokens and every private chat. Keep the vault's secrets in another place than the copy of the container.
+
+### Make a backup
+
+These commands are from Microsoft's documentation. They were not run on a real deployment. [docs]
+
+1. Stop the nodes: `az containerapp revision deactivate` for each app. A clean stop ships the last writes and releases the leases. A copy under a running node can miss a log segment that its manifest names. Such a space does not open ("missing segment"); no data changes silently, but the backup is of no use for that space.
+2. Copy the container into a new container, one for each backup. You need Storage Blob Data Reader on the source and Storage Blob Data Contributor on the target.
+
+   ```
+   export AZCOPY_AUTO_LOGIN_TYPE=AZCLI
+   azcopy copy 'https://<account>.blob.core.windows.net/ether/*' \
+     'https://<backup account>.blob.core.windows.net/<backup container>' --recursive
+   ```
+
+3. Start the nodes again: `az containerapp revision activate`.
+4. Save the secrets, once and after each change. Do it for `ether-checkpoint-key`, and for `ether-entra-token-key` if you use it:
+
+   ```
+   az keyvault secret download --vault-name <vault> --name ether-checkpoint-key \
+     --encoding utf-8 --file <safe place>/ether-checkpoint-key
+   ```
+
+   The file is the secret in the clear. `az keyvault secret backup` makes an encrypted file instead, but it can only be restored into a vault of the same subscription and geography, where no secret has that name. The template makes `ether-checkpoint-key` in a new vault, so the steps below use the value.
+
+### Restore into an empty deployment
+
+1. **Stop the old deployment for good**, if any of it still runs. See [the old deployment still runs](#what-a-restored-deployment-does).
+2. **Deploy the template** into a new resource group, with the same parameters ([section 3](#3-deploy-the-template)). It makes an empty container and a new vault. The node cannot start yet, because the vault has no node key. That is right: do not set the node key before step 6.
+3. **Put the saved secrets into the new vault.** This writes over the new key that the template made:
+
+   ```
+   az keyvault secret set --vault-name <new vault> --name ether-checkpoint-key \
+     --encoding utf-8 --file <safe place>/ether-checkpoint-key
+   ```
+
+   Do the same for `ether-entra-token-key`, if you use it.
+4. **Copy the backup into the container.** First check that it is empty; the list must print nothing:
+
+   ```
+   az storage blob list --account-name <new account> --auth-mode login \
+     --container-name ether --num-results 1 --query '[].name' -o tsv
+   azcopy copy 'https://<backup account>.blob.core.windows.net/<backup container>/*' \
+     'https://<new account>.blob.core.windows.net/ether' --recursive
+   ```
+
+   Copy everything. Do not leave out the `lease` objects: they hold the epoch, and without it the store refuses the new node.
+5. **Make a new node key and sign it**, on the owner's computer. If the owner folder is lost, make it again from the recovery key first:
+
+   ```
+   ether owner --dir <owner folder> recover --recovery <recovery key>
+   ether --data <key folder> node id
+   ether owner --dir <owner folder> sign --node <node ID> --name server-1
+   ```
+
+   With the gateway app, make a second pair. Do not run `ether owner init`: it makes another deployment, and the store would not fit it.
+6. **Set the node's secrets** ([section 4](#4-set-the-nodes-secrets)) and restart the revision. The log says `space default: leader, epoch N`.
+7. **Sign in.** With Microsoft Entra ID, run `entra-setup.sh` for the new deployment first: the federated credential names the old managed identity, and the redirect URL may be new. For agents with an Agent ID, run `agent-id-setup.sh` again for the same reason. Without Entra, old sessions still work on the same address; else `ether node claim` prints a sign-in code for the owner.
+8. **Personal spaces, without Entra only.** Each person opens Settings, "Nodes that hold my personal space", and adds the new node. Until then their private threads stay closed. With Entra there is no step.
+9. **Check**: a project, an old thread, a model connection, and a new message.
+10. **Remove the old nodes.** `ether owner --dir <owner folder> remove --node <old node ID>` prints an entry; give it to a node with `ether node remove <entry>`. Then an old node key is of no use any more.
+
+### What a restored deployment does
+
+- **Leases and epochs.** The new node takes each space at the next epoch. After a clean stop it leads at once. After a crash it waits until the old lease ran out on its own clock, about 12 s.
+- **Old node records.** The old nodes show as offline under Nodes and get no runs. Step 10 removes them.
+- **Runs that were under way** go on from their last saved step, once their run lease ended (30 s). Stop what you do not want.
+- **Kept sandboxes** are not in a backup. A thread whose sandbox is gone gets a new one from its saved step.
+- **Saved files** open with the key of the backup. **When that key is lost**, the old secret files stay closed. With Key Vault, the node saves new ones with the key in the new vault at once. A local node (no vault) waits for a node that had the old key and saves no secret files; remove the old nodes, then it makes a new key.
+- **Schedules** that were missed follow their missed-run policy. Events of the Git host since the backup come in by catch-up.
+- **PRs and comments** that waited are sent. Ether first looks for one that it already made, so it makes none twice.
+
+**Danger cases:**
+
+- **The old deployment still runs.** Both have the same deployment ID and trust root, and each has its own store, so no lease keeps them apart. Data does not mix, but both act: schedules run twice, both answer the same PR, and on one sandbox group each can delete the sandboxes of the other. In the first seconds the new node can also send requests to the old one. Ether does not prevent this. Stop the old deployment first. This holds for a restore drill too: do it with no way to the Git host and with another sandbox group.
+- **An older backup** goes into an empty container only. The state is the one of that day. Work after it is lost in Ether; commits and PRs stay on the Git host. The epochs go back too, and that is safe in an empty container.
+- **A copy over a container that has data.** Do not do it. The old epochs and numbers come again and name objects that are still there. The store sees that and never takes the other object as its own, but spaces and files of two times would be mixed. A node that still runs would write over the copy.
+- **A backup of a place that the store has moved away from** (Settings, Storage). Its leases say `moved`, and no node leads there. Back up the place that `ETHER_REFEREE` names now.
+
+### What is proved
+
+[tests/restore.rs](../crates/ether/tests/restore.rs) runs in CI, with real nodes in one process and a store in a folder:
+
+- A deployment has an owner, a project, a personal space with a finished run, a model key and a sealed secret file. Its node stops, the folder is copied, and the old store is deleted. A new node, signed with the recovery key, starts from the copy. The owner's session and a new sign-in work, the data and the secrets are there, the personal space opens after its person adds the node, and a new message in the old thread runs from the saved session.
+- An older copy starts with the state of its time and takes writes, also after a restart. A copy taken after a crash starts when the old leases ran out.
+
+[tests/proof.rs](../crates/ether-store/tests/proof.rs) proves that the store never takes a left-over object of a newer time.
+
+**Not run:** any of these steps on real Azure (`azcopy`, Key Vault, the template in a second resource group, Entra and Agent ID with a new identity). The runs in the test use a fake sandbox group and a runner that the test plays. A run under way at the time of the backup, and the old deployment running next to the new one, are not tested.
 
 ## Check the isolation of a sandbox
 
@@ -612,7 +718,7 @@ A `FAIL` names what answered. Correct it before you connect a real repository. I
 - **A full run on the ACA sandbox group.** Built and checked up to the runner's connection (above); a run end to end (stage, turns, Git through the route, the PR) on Azure needs a claimed node with a space. The node-kill proof of the design is not done.
 - **The egress layer's rewrite on ACA.** Built and tested against the fake data plane; the template sets it to the gateway app's FQDN, but it is not tried live ([The egress layer on ACA](#the-egress-layer-on-aca)).
 - **The two apps on Azure.** The gateway app, its HTTPS ingress, the private DNS zone and a reattach after a gateway restart are tested in one process with a fake group ([tests/owner.rs](../crates/ether/tests/owner.rs)) and checked with `bicep build`; not deployed.
-- **The key for saved secret files and soft delete on Azure.** The template passes `bicep build`; the secret, a second deployment that must leave it as it is, and a restore are not tried on Azure.
+- **The key for saved secret files and soft delete on Azure.** The template passes `bicep build`; the secret, a second deployment that must leave it as it is, and a restore ([steps](#restore-a-deployment-from-a-backup)) are not tried on Azure.
 - **Private endpoints** for Blob and Key Vault, and a NAT gateway or firewall for outbound traffic.
 - **The access proxy**, DNS and certificates.
 - **Azure DevOps with the node's identity against a real organization.** Tested with a fake identity endpoint and a fake Azure DevOps only.
