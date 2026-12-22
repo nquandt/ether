@@ -248,7 +248,7 @@ Use a repository for tests that has at least one commit on its default branch.
 
 ## Known limits
 
-**Seen live on Azure (2026-12-22):** the two private apps, runs on GitHub and on Azure DevOps with their pull requests, two agents with their own identities on Azure DevOps, a personal run on Azure DevOps as the person, a project whose agent was changed, a project with two repositories, builds in Rust, .NET, Go and Node, NuGet and npm packages from a private Azure Artifacts feed as the agent user, a second message in a running and in a suspended sandbox, saved files after a sandbox was gone, a restart of both apps and the delete of a sandbox in the middle of a run, a gateway that stops with no warning, the encryption of a store that had data, and the isolation of a sandbox.
+**Seen live on Azure (2026-12-22):** a new deployment from an empty resource group with this guide and version 0.1.8 (isolation check: 0 fail), the two private apps, runs on GitHub and on Azure DevOps with their pull requests, two agents with their own identities on Azure DevOps, a personal run on Azure DevOps as the person, a project whose agent was changed, a project with two repositories, builds in Rust, .NET, Go and Node, NuGet and npm packages from a private Azure Artifacts feed as the agent user, a second message in a running and in a suspended sandbox, saved files after a sandbox was gone, a restart of both apps and the delete of a sandbox in the middle of a run, a gateway that stops with no warning, the encryption of a store that had data, and the isolation of a sandbox.
 
 **Not seen live, only tested in CI:** an organization on `*.visualstudio.com`, a project with repositories of several GitHub organizations, and a restore of a backup on Azure.
 
@@ -256,6 +256,7 @@ Use a repository for tests that has at least one commit on its default branch.
 
 - Ether, not the agent, writes the comments on work items, issues and pull requests. The author is the one that the thread acts as: the agent user or the GitHub App in a project, the person in a personal chat.
 - The first message of a thread, and a message to a suspended sandbox, wait about 13 seconds for the private network.
+- A sandbox can fail to connect at its start. Ether waits 90 seconds, then makes a new one by itself. The thread shows `Failed, retrying once`. We saw this once.
 - After a new version starts, people wait up to about a minute.
 - A new version starts all apps together. A node of an older version may not read the data of a newer one: there is no way back except a restore.
 - Personal chats need the person's own model. They never use the shared models, so that they do not spend the team's budget.
