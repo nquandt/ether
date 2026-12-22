@@ -7,7 +7,9 @@
 //! needs (kind, image, labels). Among the nodes that pass, a preference is a
 //! short hold ([`HOLD_MS`]), not a negotiation: a node that is not the better
 //! one waits that long before it claims, if a live record shows that a better
-//! node has a free slot. The run lease decides any race, as before. A run
+//! node has a free slot. For the preferred machine a "busy" from before the
+//! run counts as free too: its slot is often the one that the thread's last
+//! turn just gave back. The run lease decides any race, as before. A run
 //! that no node can place stays queued with its reason, which the leader of
 //! its space writes into the run.
 
@@ -116,7 +118,10 @@ pub fn claim(
         if p == me {
             return Claim::Take;
         }
-        if others.iter().any(|(id, c)| id == p && ready(c)) {
+        // Records are up to two passes old: "no free slot" proves something
+        // only if it was written since the run waits.
+        let maybe = |c: &Capacity| ready(c) || (c.at < want.since && qualifies(c, want.needs));
+        if others.iter().any(|(id, c)| id == p && maybe(c)) {
             return Claim::Hold;
         }
     }
@@ -260,6 +265,11 @@ mod tests {
         // caller passes live records only), or there is no preference.
         let busy = vec![("node-p".to_string(), cap(0, &[D], &[], 10_000))];
         assert_eq!(claim("node-a", &mine, &busy, &w, 10_000), Claim::Take);
+        // Busy in a record from before the run waited: its slot may be free
+        // now (the thread's last turn ended there), so the hold applies.
+        let before = vec![("node-p".to_string(), cap(0, &[D], &[], 9_999))];
+        assert_eq!(claim("node-a", &mine, &before, &w, 10_000), Claim::Hold);
+        assert_eq!(claim("node-a", &mine, &before, &w, 15_000), Claim::Take);
         assert_eq!(claim("node-a", &mine, &[], &w, 10_000), Claim::Take);
         assert_eq!(
             claim("node-a", &mine, &pref, &want(None), 10_000),

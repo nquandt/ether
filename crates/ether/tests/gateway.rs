@@ -485,3 +485,48 @@ fn futures_stream(
     let (a, b) = s.as_bytes().split_at(s.len() / 2);
     futures_util::stream::iter([Ok(a.to_vec()), Ok(b.to_vec())])
 }
+
+/// The end of a run does not wait for the model: a call that the service has
+/// not answered ends with its run token, and still leaves its record. So a
+/// node that stops in the middle of a turn hands the run over at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_in_flight_ends_with_its_run() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    // A model that takes each call and never answers.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (called, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let app = axum::Router::new().fallback(move || {
+        called.send(()).unwrap();
+        std::future::pending::<StatusCode>()
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (token, run) = ("gateway-in-flight-test-token", "run-gw-in-flight");
+    gateway::open_run(
+        token,
+        upstream_route(&base),
+        GatewayLimits::default(),
+        RunAudit {
+            app: node.app().clone(),
+            space: "default".into(),
+            run: run.into(),
+            calls: 0,
+        },
+    );
+    let url = format!("http://{}/gw/{token}/chat/completions", node.gateway());
+    let call = tokio::spawn(reqwest::Client::new().post(url).body("{}").send());
+    calls.recv().await.unwrap();
+
+    gateway::finish(token).await;
+    let status = call.await.unwrap().unwrap().status();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let recs = node
+        .app()
+        .spaces
+        .list::<GatewayCall>("default", Some(run))
+        .await
+        .unwrap();
+    assert_eq!(recs.iter().map(|r| r.status).collect::<Vec<_>>(), [503]);
+    node.stop().await;
+}

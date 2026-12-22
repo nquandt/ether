@@ -560,7 +560,13 @@ fn diff_key(entry: &Value) -> String {
 }
 
 async fn put_diff(app: &App, space: &str, run: &str, repos: &[Value]) -> Res<()> {
-    let data = json!({ "repos": repos });
+    let mut data = json!({ "repos": repos });
+    // The form of v0.1.7, for the nodes that are not updated yet.
+    if let [one] = repos {
+        for f in ["text", "restore", "start"] {
+            data[f] = one[f].clone();
+        }
+    }
     app.spaces
         .write(
             space,

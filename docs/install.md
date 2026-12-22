@@ -230,6 +230,18 @@ What happens when a node goes away:
 - **The node comes back**: it starts as a follower of the new leader (the lease epoch went up, so its old leases are fenced) and serves again at once. Each node logs `space <space>: leader, epoch N` or `space <space>: follower of <node ID>` when its role changes.
 - **No sandbox**: a node where neither microsandbox nor Docker runs starts with 0 slots: it serves and leads, and runs no agents. The other nodes take the runs.
 
+Update the nodes one by one: the last release (v0.1.7) and this version work on one store, and a run goes on when its node stops for the update. Until every node has the new version, keep one repository in each project. With `ETHER_CHECKPOINT_KEY` set, the store is encrypted only when no old node is left; after that, there is no way back to the old version.
+
+Checked on 2026-12-21 on one computer, with two or three Linux machines in containers (each with its own sandbox engine, data folder and node key) and a folder store, and with the runner path on (`ETHER_SANDBOX_RUNNER=1`):
+
+- Runs spread over three machines with one slot each; the fourth run waits, and goes to the machine that is free first (Docker and microsandbox).
+- A machine loses its power in the middle of a turn: another one takes the run 21 to 29 s later and has all files, also ignored and secret files and local commits (Docker and microsandbox).
+- A node stops cleanly in the middle of a turn: another one takes the run after 2 s.
+- The next message goes to the machine with the kept sandbox. When that machine is off, another one makes a new sandbox with all files (Docker).
+- An update from v0.1.7, one node at a time, with a run in its turn at each stop, with and without `ETHER_CHECKPOINT_KEY` (Docker).
+
+Without `ETHER_SANDBOX_RUNNER=1` (the default for Docker and microsandbox today) a run also goes on at another machine, but only with the changes that Git shows: ignored files, secret files and the local commits themselves are lost (their content stays as a change). The test is [scripts/mesh-live](../scripts/mesh-live/mesh.mjs).
+
 ## Back up and restore
 
 A backup is needed also when the store is a folder on one computer: nothing else has a second copy. For a store in Azure Blob, see [deploy-azure.md](deploy-azure.md#restore-a-deployment-from-a-backup), which also says what is lost without each part and what a restored deployment does.

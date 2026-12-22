@@ -368,20 +368,67 @@ pub fn merge(into: &mut Value, patch: &Value) {
     }
 }
 
+impl Cmd {
+    /// The command with the fields of v0.1.7 too: each node applies it with
+    /// its own code, also when it replays the log of an earlier leader.
+    pub fn both_forms(mut self) -> Cmd {
+        self.add_old_form();
+        self
+    }
+
+    fn add_old_form(&mut self) {
+        match self {
+            Cmd::Put { kind, data, .. }
+            | Cmd::Insert { kind, data, .. }
+            | Cmd::Ensure { kind, data, .. } => crate::types::both(kind, data),
+            Cmd::Patch { kind, patch, .. } | Cmd::Edit { kind, patch, .. } => {
+                crate::types::both(kind, patch)
+            }
+            Cmd::RunCommit { patch, .. } | Cmd::RunStep { patch, .. } => {
+                crate::types::both("run", patch)
+            }
+            Cmd::Batch { cmds, .. } => cmds.iter_mut().for_each(Cmd::add_old_form),
+            _ => {}
+        }
+    }
+}
+
 /// [`merge`], for an object of `kind`: a patch may name single entries of a
-/// list of repositories (`repos`) or PRs (`prs`).
+/// list of repositories (`repos`) or PRs (`prs`). The object gets the form of
+/// v0.1.7 too (see [`crate::types::both`]), and takes a patch in that form.
 pub fn merge_obj(kind: &str, into: &mut Value, patch: &Value) {
+    use crate::types::{LISTS, both, old_fields, upgrade};
     let mut patch = patch.clone();
+    let old = |l| old_fields(kind, l);
+    if LISTS.iter().all(|l| old(l).is_empty()) {
+        return merge(into, &patch);
+    }
+    upgrade(kind, into);
     for (list, key) in [("repos", "name"), ("prs", "repo")] {
         let Some(set) = patch[list]["set"].as_array().cloned() else {
             continue;
         };
-        crate::types::upgrade(kind, into);
         let mut all = into[list].as_array().cloned().unwrap_or_default();
         crate::types::merge_set(&mut all, key, &set);
         patch[list] = Value::Array(all);
     }
+    // The new form of a patch says it all; its old form is for older nodes.
+    if let Some(p) = patch.as_object_mut() {
+        for l in LISTS.iter().filter(|l| into[**l].is_array()) {
+            if p.contains_key(*l) {
+                old(l).iter().for_each(|f| drop(p.remove(*f)));
+            }
+        }
+    }
+    both(kind, into);
+    if let Some(o) = into.as_object_mut() {
+        for l in LISTS.iter().filter(|l| patch.get(**l).is_some()) {
+            old(l).iter().for_each(|f| drop(o.remove(*f)));
+        }
+    }
     merge(into, &patch);
+    upgrade(kind, into);
+    both(kind, into);
 }
 
 fn put(
