@@ -40,12 +40,12 @@ class Box {
     const before = this.files;
     const files = new StepFiles({
       work: this.work, state: this.state, link: this.store.link(), files: { ...LIMITS, manifest, change: goesOn },
-      repo: this.from ? { host: "git.example", name: "team/app" } : null,
+      repos: [{ folder: "", change: goesOn, ...(this.from ? { host: "git.example", name: "team/app" } : { host: "", name: "" }) }],
     });
     if (before) await files.adopt(before);
     else await files.load();
-    this.points = await prepare(this.work, { ...this.stage, diff: before ? null : await files.change(null) }, null, before !== null);
-    this.told = await files.restore(this.points, before !== null);
+    this.points = await prepare(this.work, { ...this.stage, diff: before ? null : await files.change("", null) }, null, before !== null);
+    this.told = await files.restore(new Map([["", this.points]]), before && new Set([""]));
     this.files = files;
   }
 
@@ -60,7 +60,7 @@ class Box {
   }
 
   async step(): Promise<string[]> {
-    return this.files!.step(await change(this.work, join(this.state, "ckpt-index"), this.points));
+    return this.files!.step(new Map([["", await change(this.work, join(this.state, "ckpt-index"), this.points)]]));
   }
 
   async ship(): Promise<void> {

@@ -60,7 +60,18 @@ export interface SetupEv {
 export interface SettledEv { type: "settled"; seq: number; aborted: boolean }
 export interface ErrorEv { type: "error"; seq: number; reason: string }
 export interface ParkedEv { type: "parked"; seq: number; ckpt: number | null }
-export interface ShippedEv { type: "shipped"; seq: number; head: string | null; pushed: boolean; error: string | null; kept_out?: string[] }
+/** How the ship of one repository ended. */
+export interface ShippedRepo { folder: string; head: string | null; pushed: boolean; error: string | null; kept_out?: string[] }
+export interface ShippedEv {
+  type: "shipped";
+  seq: number;
+  head: string | null;
+  pushed: boolean;
+  error: string | null;
+  kept_out?: string[];
+  /** One entry for each repository that `stage.repos` named and that is there; the fields above are then empty. */
+  repos?: ShippedRepo[];
+}
 export interface ReadyEv { type: "ready"; seq: number; run: string; head: string | null; error: string | null }
 export interface ToolCallEv { type: "tool_call"; seq: number; call: string; name: string; args: Json }
 export interface CkptPart { type: "ckpt"; seq: number; part: number; parts: number; sha256: string; data: string }
@@ -130,6 +141,17 @@ export interface Checkpoint {
   sha_diff_start: string;
   /** The step's files, if the node takes them (docs/design/step-files.md). */
   files?: { manifest: string[] };
+  /** The change of each repository, if `stage.repos` named them; the points and diffs above are then empty. */
+  repos?: CheckpointRepo[];
+}
+
+export interface CheckpointRepo {
+  folder: string;
+  base: string | null;
+  start: string | null;
+  diff_base: string;
+  diff_start: string;
+  numstat: string;
 }
 
 /** A piece of a file for the store; the node seals it if `sealed`. */
@@ -167,6 +189,16 @@ export interface GitBlock {
   reference?: string | null;
 }
 
+export interface SavedDiff { base: string; start: string; patch: string }
+
+/** One repository of the run, in its own folder of the work folder. */
+export interface StageRepo extends GitBlock {
+  folder: string;
+  diff: SavedDiff | null;
+  /** The saved change and commits belong to this run's branch. */
+  change: boolean;
+}
+
 export interface Stage {
   type: "stage";
   work: string;
@@ -180,8 +212,10 @@ export interface Stage {
   answer: string | null;
   restore: string | null;
   git: GitBlock | null;
-  diff: { base: string; start: string; patch: string } | null;
+  diff: SavedDiff | null;
   files?: StageFiles;
+  /** The run's repositories; `git` and `diff` are then null. Only to a runner whose `ops` name `repos`. */
+  repos?: StageRepo[];
 }
 
 export interface Welcome { type: "welcome"; version: number; ops: string[]; ack: number; epoch?: number }
@@ -282,6 +316,9 @@ type Missing<U, L extends readonly string[]> = Exclude<U, L[number]>;
 const _upComplete: [Missing<Up["type"], typeof UP_TYPES>] extends [never] ? true : never = true;
 const _downComplete: [Missing<Down["type"], typeof DOWN_TYPES>] extends [never] ? true : never = true;
 export const _complete = _upComplete && _downComplete;
+
+/** What this runner can do besides the frame types, for `ops` in `hello`. */
+export const ABILITIES = ["repos"] as const;
 
 export function isDownType(t: string): t is Down["type"] {
   return (DOWN_TYPES as readonly string[]).includes(t);

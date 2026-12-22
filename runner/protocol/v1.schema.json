@@ -93,7 +93,7 @@
         },
         "image": { "description": "The sandbox image digest, if the runner knows it.", "type": ["string", "null"] },
         "ack": { "description": "The last ack the runner holds (0: none).", "type": "integer", "minimum": 0 },
-        "ops": { "description": "The frame types the runner knows.", "type": "array", "items": { "type": "string" } },
+        "ops": { "description": "The frame types the runner knows, and its other abilities: `repos` is a stage with a list of repositories.", "type": "array", "items": { "type": "string" } },
         "state": {
           "type": "object",
           "required": ["staged", "turn", "pending_tools", "parked"],
@@ -200,7 +200,23 @@
         "head": { "type": ["string", "null"] },
         "pushed": { "type": "boolean" },
         "error": { "type": ["string", "null"] },
-        "kept_out": { "description": "New secret files that the commit leaves out.", "type": "array", "items": { "type": "string" } }
+        "kept_out": { "description": "New secret files that the commit leaves out.", "type": "array", "items": { "type": "string" } },
+        "repos": {
+          "description": "One entry for each repository that `stage.repos` named and that is there. One that fails does not stop the others. The fields above are then empty.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["folder", "head", "pushed", "error"],
+            "additionalProperties": false,
+            "properties": {
+              "folder": { "type": "string" },
+              "head": { "type": ["string", "null"] },
+              "pushed": { "type": "boolean" },
+              "error": { "type": ["string", "null"] },
+              "kept_out": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
       }
     },
     "ready": {
@@ -267,6 +283,23 @@
           "required": ["manifest"],
           "additionalProperties": false,
           "properties": { "manifest": { "type": "array", "items": { "type": "string" } } }
+        },
+        "repos": {
+          "description": "The change of each repository, if `stage.repos` named them. The points and diffs above are then empty. A repository that is not here (its clone failed, or its folder is gone) keeps what an earlier checkpoint saved.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["folder", "base", "start", "diff_base", "diff_start", "numstat"],
+            "additionalProperties": false,
+            "properties": {
+              "folder": { "type": "string" },
+              "base": { "type": ["string", "null"] },
+              "start": { "type": ["string", "null"] },
+              "diff_base": { "type": "string" },
+              "diff_start": { "type": "string" },
+              "numstat": { "type": "string" }
+            }
+          }
         }
       }
     },
@@ -403,7 +436,7 @@
       "properties": { "type": { "const": "next" }, "run": { "type": "string" }, "stage": { "$ref": "#/$defs/stage" } }
     },
     "stage": {
-      "description": "What the runner needs to start the harness. `git` and `diff` are filled by the Git route; until then the work folder is given as it is.",
+      "description": "What the runner needs to start the harness. `git` and `diff` are the older form of `repos`, for one repository that is the work folder itself.",
       "type": "object",
       "required": ["type", "work", "instructions", "model", "api", "tools", "session", "answer", "restore", "git", "diff"],
       "additionalProperties": false,
@@ -475,6 +508,41 @@
             "max_secret": { "type": "integer" },
             "max_count": { "type": "integer" },
             "max_pack": { "type": "integer" }
+          }
+        },
+        "repos": {
+          "description": "The run's repositories, each in its own folder of the work folder: a `git` block each, with the folder, the saved change, and whether the saved change and commits belong to this run's branch. `git` and `diff` are then null. The runner clones them at the same time; one that fails does not stop the others, and goes up as a failed `setup` step. If all fail, the runner sends `error`.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["folder", "remote", "base", "branch", "author", "diff", "change"],
+            "additionalProperties": false,
+            "properties": {
+              "folder": { "description": "One folder name.", "type": "string" },
+              "remote": { "type": "string" },
+              "base": { "type": "string" },
+              "branch": { "type": "string" },
+              "author": {
+                "type": "object",
+                "required": ["name", "email"],
+                "additionalProperties": false,
+                "properties": { "name": { "type": "string" }, "email": { "type": "string" } }
+              },
+              "partial": { "type": "boolean" },
+              "reference": { "type": ["string", "null"] },
+              "diff": {
+                "oneOf": [
+                  { "type": "null" },
+                  {
+                    "type": "object",
+                    "required": ["base", "start", "patch"],
+                    "additionalProperties": false,
+                    "properties": { "base": { "type": "string" }, "start": { "type": "string" }, "patch": { "type": "string" } }
+                  }
+                ]
+              },
+              "change": { "type": "boolean" }
+            }
           }
         }
       }

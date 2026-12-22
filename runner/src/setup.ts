@@ -3,7 +3,8 @@
 // took. The install of the project's tools (tools.ts) is its only step today;
 // a next step (a command that a project sets, such as `dotnet restore`)
 // comes after it on the same Setup, and so gets the same time limit, stop,
-// output and handling of a failure.
+// output and handling of a failure. Several repositories are set up one
+// after the other on the same Setup too.
 
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
@@ -22,6 +23,7 @@ export interface Step {
 }
 
 export interface SetupOptions {
+  /** The folder where the commands run; `at` changes it. */
   work: string;
   env: NodeJS.ProcessEnv;
   /** For all steps together. */
@@ -51,7 +53,9 @@ function kill(p: ChildProcess): void {
 }
 
 export class Setup {
-  readonly work: string;
+  work: string;
+  /** What the titles name, with several repositories. */
+  #of = "";
   readonly #o: SetupOptions;
   readonly #now: () => number;
   readonly #start: number;
@@ -64,13 +68,24 @@ export class Setup {
     this.#start = this.#step = this.#now();
   }
 
+  /** The next steps are for this folder; the titles name it as `name`. */
+  at(work: string, name: string | null): void {
+    this.work = work;
+    this.#of = name ? ` for ${name}` : "";
+  }
+
+  /** Whether the run stopped, or the time for the whole setup is over. */
+  get over(): boolean {
+    return this.#o.signal.aborted || this.#now() - this.#start >= this.#o.limitMs;
+  }
+
   /** The clock of the next step starts here. */
   begin(): void {
     this.#step = this.#now();
   }
 
   running(title: string): void {
-    this.#o.onStep({ state: "running", title, detail: null });
+    this.#o.onStep({ state: "running", title: title + this.#of, detail: null });
   }
 
   done(title: string, detail: string | null): void {
@@ -103,7 +118,7 @@ export class Setup {
       if (o.signal.aborted) return resolve({ code: null, out, err, ended: "stop" });
       const [cmd, ...args] = argv;
       const p = spawn(cmd, args, {
-        cwd: o.work,
+        cwd: this.work,
         env: { ...o.env, NO_COLOR: "1" },
         stdio: ["ignore", "pipe", "pipe"],
         detached: process.platform !== "win32",
@@ -128,7 +143,7 @@ export class Setup {
   }
 
   #timed(title: string): string {
-    return `${title} (${took(this.#now() - this.#step)})`;
+    return `${title}${this.#of} (${took(this.#now() - this.#step)})`;
   }
 }
 
