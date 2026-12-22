@@ -2649,14 +2649,12 @@ impl Job {
                         res = Err(e);
                     }
                 }
-                Ok(End::Done) => {
-                    if !gits.is_empty() {
-                        if let Some(s) = r.state() {
-                            let _ = self.commit(None, json!({}), Some(s)).await;
-                        }
-                        if let Err(e) = self.ship_remote(&gits, r).await {
-                            res = Err(e);
-                        }
+                Ok(End::Done) if !gits.is_empty() => {
+                    if let Some(s) = r.state() {
+                        let _ = self.commit(None, json!({}), Some(s)).await;
+                    }
+                    if let Err(e) = self.ship_remote(&gits, r).await {
+                        res = Err(e);
                     }
                 }
                 _ => {}
