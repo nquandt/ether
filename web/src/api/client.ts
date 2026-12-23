@@ -24,6 +24,10 @@ export type ThreadView = S['ThreadView'];
 export type Message = S['Message'];
 export type Run = S['Run'];
 export type Step = S['Step'];
+export type Start = S['Start'];
+export type ProjectSandbox = S['ProjectSandbox'];
+export type SandboxLimits = S['SandboxLimits'];
+export type StartStep = S['StartStep'];
 export type PrRef = S['PrRef'];
 export type WorkItem = S['WorkItem'];
 /** A work item in the lists: with its assignee, its cost and how far its newest run is. */

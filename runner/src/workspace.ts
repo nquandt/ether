@@ -481,7 +481,8 @@ export function withSession(c: Checkpoint, session: string | null): Checkpoint {
  * the branch's head as the clone saw it (or on its absence), so a push by
  * someone else in the meantime is not overwritten. New secret files stay out
  * of the commit; if local commits since `start` hold one, one commit without
- * it takes their place.
+ * it takes their place. `commits` are those of the branch that the base
+ * does not have.
  */
 export async function ship(
   work: string,
@@ -489,7 +490,7 @@ export async function ship(
   g: GitBlock | null,
   forward: string | null = null,
   start: string | null = null,
-): Promise<{ head: string | null; pushed: boolean; error: string | null; kept_out?: string[] }> {
+): Promise<{ head: string | null; pushed: boolean; error: string | null; kept_out?: string[]; commits?: number }> {
   if (!(await isRepo(work))) return { head: null, pushed: false, error: "the work folder is not a Git repository" };
   const author = g?.author ?? { name: "Ether agent", email: "agent@ether.invalid" };
   const who = ["-c", `user.name=${author.name}`, "-c", `user.email=${author.email}`];
@@ -515,7 +516,10 @@ export async function ship(
   }
   const h = await head(work);
   // With nothing new since the start, the remote has it all: no push, and no new branch.
-  if (!g || (start && h === start)) return { head: h, pushed: false, error: null, ...kept };
+  if (!g) return { head: h, pushed: false, error: null, ...kept };
+  const count = await git(work, ["rev-list", "--count", `refs/remotes/origin/${g.base}..HEAD`]);
+  const commits = count.code === 0 ? { commits: Number(count.out.trim()) } : {};
+  if (start && h === start) return { head: h, pushed: false, error: null, ...kept, ...commits };
   const ref = `refs/heads/${g.branch}`;
   const lease = await git(work, ["cat-file", "-e", "HEAD"]).then(() =>
     import("node:fs").then((fs) => {
@@ -532,5 +536,5 @@ export async function ship(
   const p = await git(work, args);
   if (p.code !== 0) return { head: h, pushed: false, error: `push failed: ${(p.err || p.out).trim()}`, ...kept };
   if (h) writeFileSync(`${work}/.git/${LEASE_FILE}`, h);
-  return { head: h, pushed: !p.out.includes("[up to date]"), error: null, ...kept };
+  return { head: h, pushed: !p.out.includes("[up to date]"), error: null, ...kept, ...commits };
 }

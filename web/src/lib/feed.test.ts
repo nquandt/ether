@@ -19,7 +19,7 @@ const run = (state: 'running' | 'done' | 'needs_input' = 'running') => ({ state,
 
 /** The feed in short: a message by its text, a group by its label. */
 const short = (f: FeedItem[]) =>
-  f.map((i) => (i.type === 'message' ? i.m.body : i.type === 'line' ? `(${i.text})` : `[${i.label}]`));
+  f.map((i) => (i.type === 'message' ? i.m.body : i.type === 'line' ? `(${i.text})` : i.type === 'start' ? `<${i.where}>` : `[${i.label}]`));
 const groups = (f: FeedItem[]) => f.filter((i): i is Group => i.type === 'steps' || i.type === 'setup');
 
 describe('feedOf', () => {
@@ -100,6 +100,53 @@ describe('feedOf', () => {
     const steps = [step('tool', 'Read a.ts', 2000), step('error', 'Failed', 3000, 'No answer.')];
     expect(short(feedOf([], steps, { state: 'failed', started: 1000, error: 'No answer.' }))).toEqual(['[Read 1 file]']);
     expect(groups(feedOf([], steps, run()))[0]).toMatchObject({ label: 'Read 1 file', failed: 1, problem: { text: 'Failed', hint: null } });
+  });
+
+  it('shows the start of the sandbox in place of its steps', () => {
+    const steps = [
+      step('setup', 'Set up on n1', 2000),
+      step('setup', 'Cloned o/r (4 s)', 3000),
+      step('error', 'The setup command failed (exit 1) (2 s)', 4000, 'boom'),
+      step('tool', 'Read a.ts', 5000),
+    ];
+    const start = {
+      at: steps[0]!.seq,
+      ready: 4000,
+      steps: [{ what: 'command' as const, state: 'failed' as const, title: 'The setup command failed (exit 1)', started: 3000, ended: 4000 }],
+    };
+    const f = feedOf([msg('person', 'Fix it', 900)], steps, { ...run(), start });
+    expect(short(f)).toEqual(['Fix it', '<Set up on n1>', '[Read 1 file]']);
+    // Before the first step is there, the start is at the end.
+    expect(short(feedOf([msg('person', 'Fix it', 900)], [], { ...run(), start }))).toEqual(['Fix it', '<null>']);
+  });
+
+  it('keeps the first try, and says each end of a failed run one time', () => {
+    const steps = [
+      step('setup', 'Set up on n1', 2000),
+      step('tool', 'Read a.ts', 3000),
+      step('error', 'Failed, retrying once', 4000, 'No memory.'),
+      step('setup', 'Set up on n2', 5000),
+      step('tool', 'Read b.ts', 6000),
+      step('error', 'Failed', 7000, 'No memory.'),
+    ];
+    const start = { at: steps[3]!.seq, ready: 5500, steps: [] };
+    const tries = [
+      { node: 'n1', error: 'No memory.', step: 2, at: 4000 },
+      { node: 'n2', error: 'No memory.', step: 2, at: 7000 },
+    ];
+    const f = feedOf([], steps, { state: 'failed', started: 1000, error: 'No memory.', start, tries });
+    expect(short(f)).toEqual(['[Set up on n1 · 1 step · 1s]', '[Read 1 file]', '<Set up on n2>', '[Read 1 file]']);
+    // While the second try works, the first error is in view.
+    expect(groups(feedOf([], steps.slice(0, 5), { ...run(), start, tries: tries.slice(0, 1) }))[1]).toMatchObject({ failed: 1 });
+  });
+
+  it('says on a line of its own that another node continued', () => {
+    const f = feedOf(
+      [],
+      [step('tool', 'Read a.ts', 2000), step('note', 'n1 went offline. n2 continues this run from step 5.', 3000), step('tool', 'Read b.ts', 4000)],
+      run(),
+    );
+    expect(short(f)).toEqual(['[Read 1 file]', '(n1 went offline. n2 continues this run from step 5.)', '[Read 1 file]']);
   });
 
   it('shows a question and an answer that no message holds', () => {

@@ -63,19 +63,22 @@ export interface ToolEndEv {
   result: string;
   is_error: boolean;
 }
-/** A step of the runner's own setup (the project's tools), for the thread. */
+/** The parts of the start of a sandbox that the runner knows; `ready`: the harness runs. */
+export type SetupWhat = "clone" | "tools" | "command" | "ready";
+/** A step of the start of the sandbox, for the thread. */
 export interface SetupEv {
   type: "setup";
   seq: number;
   state: "running" | "done" | "failed";
   title: string;
   detail: string | null;
+  what?: SetupWhat;
 }
 export interface SettledEv { type: "settled"; seq: number; aborted: boolean }
 export interface ErrorEv { type: "error"; seq: number; reason: string }
 export interface ParkedEv { type: "parked"; seq: number; ckpt: number | null }
 /** How the ship of one repository ended. */
-export interface ShippedRepo { folder: string; head: string | null; pushed: boolean; error: string | null; kept_out?: string[] }
+export interface ShippedRepo { folder: string; head: string | null; pushed: boolean; error: string | null; kept_out?: string[]; commits?: number }
 export interface ShippedEv {
   type: "shipped";
   seq: number;
@@ -234,6 +237,8 @@ export interface Stage {
   repos?: StageRepo[];
   /** Only a `ship` follows, and no turn: no project setup and no harness. */
   ship_only?: boolean;
+  /** The project's setup command, after the install of the tools. Only to a runner whose `ops` name `setup_command`. */
+  setup?: { command: string; limit_ms: number };
 }
 
 export interface Welcome { type: "welcome"; version: number; ops: string[]; ack: number; epoch?: number }
@@ -336,7 +341,9 @@ const _downComplete: [Missing<Down["type"], typeof DOWN_TYPES>] extends [never] 
 export const _complete = _upComplete && _downComplete;
 
 /** What this runner can do besides the frame types, for `ops` in `hello`. */
-export const ABILITIES = ["repos"] as const;
+export const ABILITIES = ["repos", "setup_command"] as const;
+/** What a node can do besides the frame types, in `ops` of `welcome`: it takes `setup` frames for the clone and for `ready`. */
+export const NODE_START = "start";
 
 export function isDownType(t: string): t is Down["type"] {
   return (DOWN_TYPES as readonly string[]).includes(t);

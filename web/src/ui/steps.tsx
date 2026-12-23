@@ -70,7 +70,7 @@ function StepRow({ r, openAtFirst }: { r: Row; openAtFirst: boolean }) {
 }
 
 /** The whole command of a step, and its output, cut to a screenful until the reader asks for the rest. */
-function Output({ command, text }: { command: string | null; text: string }) {
+export function Output({ command, text }: { command: string | null; text: string }) {
   const [all, setAll] = useState(false);
   const cut = cutOutput(text);
   return (

@@ -1330,6 +1330,178 @@ body {
   min-height: 36px;
 }
 
+/* The start of a sandbox: each step has its mark and its time. */
+.o .stg-h .st-m,
+.o .st-h .st-m {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  color: var(--faint);
+}
+.o .st-h .st-m.done {
+  color: var(--ok);
+}
+.o .st-h .st-m.failed {
+  color: var(--danger);
+  font-weight: 700;
+}
+.o .st-h .tm {
+  flex: none;
+  font-size: 12px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.o ol.st-start {
+  list-style: none;
+}
+
+/* The sheet of a run on a phone: its state, a row for each fact, two buttons. */
+.o .rs-h {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 17px;
+}
+.o .rs-h b {
+  flex: 1;
+}
+.o .rs-st {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--field);
+  font-size: 13px;
+}
+.o .rs-r {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 8px 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: none;
+  font: inherit;
+  font-size: 15px;
+  text-align: left;
+  color: var(--foreground);
+}
+.o .rs-r:last-child {
+  border-bottom: 0;
+}
+.o .rs-r .k {
+  width: 84px;
+  flex: none;
+  color: var(--muted-foreground);
+}
+.o .rs-r .v {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+.o .rs-r .v > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.o .rs-r .v .mono {
+  font-size: 13px;
+}
+.o .rs-r .v > .m {
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.o .rs-r .go {
+  display: inline-flex;
+  flex: none;
+  color: var(--faint);
+}
+.o .rs-f {
+  display: flex;
+  gap: 10px;
+}
+.o .c-cta.quiet {
+  box-shadow: var(--segment-shadow);
+  background: var(--segment-on);
+  color: var(--foreground);
+}
+.o .c-cta.stop {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+/* The links under the main button of a failed run, on a phone. */
+.o .ph-links {
+  display: flex;
+  align-items: center;
+}
+.o .ph-links .c-tb {
+  min-height: 40px;
+}
+
+/* The bar of the composer in a thread: the model, and what Enter does now. */
+.o .th-bar .mod {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--faint);
+}
+.o .th-bar .hint {
+  flex: none;
+}
+
+/* Changes: a file's name above its code, and where the branch is. */
+.o .d-sum {
+  display: inline-flex;
+  gap: 8px;
+  flex: none;
+  font-size: 12px;
+}
+.o .d-add {
+  color: var(--ok);
+}
+.o .d-del {
+  color: var(--danger);
+}
+.o .d-path {
+  flex: none;
+  padding: 10px 20px;
+  font-size: 12px;
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+.o .d-foot {
+  flex: none;
+  padding: 10px 20px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+
+/* The sandbox settings: the numbers side by side. */
+.o .sb-form {
+  display: contents;
+}
+.o .sb-nums {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.o .sb-nums.two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.o.ph-app .sb-nums {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 /* The side panes: changes and details */
 .o .side-pane {
   width: 600px;
@@ -1697,6 +1869,24 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* The state under the title opens the sheet with the run. */
+.o.ph-app .th-nav .th-st {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin: -4px 0;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  pointer-events: auto;
+}
+.o.ph-app .th-nav .th-st > :first-child {
+  flex: none;
+}
 .o.ph-app .ph-main {
   flex: 1;
   min-height: 0;
@@ -1949,6 +2139,9 @@ body {
 .o .f-head > .st > :not(.tx) {
   flex: none;
 }
+.o .f-head > .st > .tx.narrow {
+  display: none;
+}
 .o .f-head > .f-seg,
 .o .f-head > .f-utabs,
 .o .f-head > .hd-wide,
@@ -1990,6 +2183,16 @@ body {
   .o .th-head > .st {
     flex-shrink: 0;
   }
+  /* With the panel or the split open, the title and the state need the room of
+     the breadcrumb: it goes as a whole, not to a letter and a bar. The state
+     is one or two words. */
+  .o .th-head > .crumb,
+  .o .th-head > .st > .tx.wide {
+    display: none;
+  }
+  .o .f-head > .st > .tx.narrow {
+    display: inline;
+  }
 }
 @container (max-width: 680px) {
   .o .f-head .hd-wide {
@@ -1997,9 +2200,6 @@ body {
   }
   .o .f-head .hd-narrow {
     display: inline-flex;
-  }
-  .o .f-head > .st > .tx {
-    display: none;
   }
 }
 @container (max-width: 420px) {

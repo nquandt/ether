@@ -45,7 +45,7 @@ Between the messages, a thread shows what the agent did. Choose how much of it y
 | Detailed | Each step as a row: the tool, the file or command, the result |
 | Verbose | The same rows with every output open, and a row for each time the agent stopped to think |
 
-At every level you can click a line to open or close it. A long output shows its first lines and a button for the rest. The setup of the sandbox is one line that opens the same way.
+At every level you can click a line to open or close it. A long output shows its first lines and a button for the rest.
 
 A failed step is red. When its group is closed, the line says how many steps failed and names the last one. A failed step is not a failed run: agents often run a test that fails, then fix it.
 
@@ -54,6 +54,26 @@ While a run works, the last line of the thread says what it does now.
 Ether remembers your level in this browser.
 
 Open a step to see its output. A shell step also shows the full command.
+
+## The start of the sandbox
+
+A run works in a sandbox: a small, separate computer. Before the agent begins, Ether makes the sandbox, connects to it, clones the repositories, installs the tools that they declare, and runs the setup command of the project. The thread shows each of these steps with its time. When the sandbox is ready, they fold into one line, such as "Set up on mini-1 · 4 steps · 32s". Click the line to see them again.
+
+When a step fails, the line says so in red and the output is in the step. The agent still begins, except when there is no sandbox or no repository.
+
+An owner, or the person who made the project, sets the setup command and the size of the sandbox in the project: **Settings**, **Sandbox**. The setup command is for what each run needs, such as `npm ci`. Everyone in the project can read it, so do not put a secret in it. An owner sets the limits for all projects in **Settings**, **Sandboxes**.
+
+## When a run fails
+
+A red box at the end of the thread says what happened, what is saved, and what is on GitHub or Azure DevOps. Ether tries one more time by itself before it shows the box.
+
+- **Retry** goes on from the last saved step.
+- **Retry with 8 GB** (or another size) shows when the sandbox had not enough memory or disk, and the limit permits more. The larger size stays for this thread only. **Retry as it was** uses the same size again.
+- Or write what the agent must change, and send it.
+
+If the repository is empty, the run cannot start. Make a first commit in it, for example a README, then select **Retry**.
+
+When a computer goes offline, another one continues the run. A line in the thread says so.
 
 ## When the model has a rate limit
 
@@ -72,4 +92,4 @@ The panel button at the top right opens a panel next to the thread. It shows:
 
 On a wide window the panel opens by itself when it has a plan, an output or a link to show. If you close it, it stays closed in every thread until you open it again.
 
-On a phone, a strip under the title shows the plan and the outputs in short. Tap it to open the panel as a sheet.
+On a phone, a strip under the title shows the plan and the outputs in short. Tap it, or the state under the title, to open the sheet of the run. The sheet has the plan, the agent, the cost and the branch, and the button **Stop run**.

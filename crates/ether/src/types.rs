@@ -299,6 +299,9 @@ pub struct Deployment {
     /// own.
     #[serde(default)]
     pub logo: Option<LogoColors>,
+    /// The most that a project may set for its sandboxes.
+    #[serde(default)]
+    pub sandbox_limits: crate::sandbox_settings::SandboxLimits,
     /// Goes up by one with each save from an edit form. Send it back as
     /// `version` in the PATCH: if the object changed since, the answer is
     /// 409 `changed` with the current object.
@@ -609,6 +612,9 @@ pub struct Project {
     /// What happens with the changes at the end of a message.
     #[serde(default)]
     pub when_done: WhenDone,
+    /// The setup command and the size of its sandboxes.
+    #[serde(default)]
+    pub sandbox: crate::sandbox_settings::ProjectSandbox,
 }
 obj!(Project, "project", sort: created);
 upgraded!(Project);
@@ -1240,6 +1246,18 @@ pub struct Run {
     /// node of an older version started it (see [`crate::progress`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<u64>,
+    /// What its newest sandbox did before the agent began.
+    #[serde(default)]
+    pub start: Option<crate::start_steps::Start>,
+    /// Why it failed.
+    #[serde(default)]
+    pub failure: Option<crate::failure::Failure>,
+    /// The tries that failed, since a person started or retried it.
+    #[serde(default)]
+    pub tries: Vec<crate::failure::FailedTry>,
+    /// More memory or disk than the project sets, for this thread.
+    #[serde(default)]
+    pub more_room: Option<crate::sandbox_settings::MoreRoom>,
 }
 obj!(Run, "run", opt_parent: project, sort: started);
 upgraded!(Run);
@@ -1271,6 +1289,13 @@ pub struct RunRepo {
     /// [`Run::kept`]).
     #[serde(default)]
     pub kept: bool,
+    /// The commits of the run branch on the host; none before the first push
+    /// (or if an older version pushed it).
+    #[serde(default)]
+    pub commits: Option<u32>,
+    /// The work folder has changes that the branch on the host does not have.
+    #[serde(default)]
+    pub unpushed: bool,
     /// What it kept (`kept_print` in the runner): a message that changes
     /// nothing of it does not ship it. Internal: not in the API.
     #[serde(default)]
@@ -1295,6 +1320,8 @@ impl RunRepo {
             pr: None,
             changes: None,
             kept: false,
+            commits: None,
+            unpushed: false,
             kept_print: None,
             fixed_sha: None,
             seen_comment: 0,
