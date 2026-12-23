@@ -146,20 +146,18 @@ async fn actor(
             })
         })
     };
-    match project.as_ref().map(|p| p.acts_as.clone()) {
+    // The agent that the person chose for the thread comes before the
+    // project's. The rules are the same for both.
+    let acting = project.as_ref().map(|p| match &thread.agent {
+        Some(agent) => ActsAs::Agent {
+            agent: agent.clone(),
+        },
+        None => p.acts_as.clone(),
+    });
+    match acting {
         Some(ActsAs::Agent { agent }) => {
-            let a = app
-                .spaces
-                .get::<Agent>(&team, &agent)
-                .await?
-                .ok_or_else(|| refused("the project's agent is gone"))?;
             let project = project.as_ref().expect("an agent comes from a project");
-            if !a.projects.contains(&project.id) {
-                return Err(refused(format!(
-                    "{} is not assigned to project {}: an owner adds the project on the agent's page",
-                    a.name, project.name
-                )));
-            }
+            let a = crate::progress::agent_of(app, &team, &agent, project).await?;
             if a.stopped {
                 return Err(refused(format!(
                     "{} is stopped: start it on its Agent page",
@@ -360,7 +358,8 @@ async fn start_run_as(
     };
     let (repos, finished) = repos_of(project.as_ref(), &thread, prev.as_ref());
     let now = now_ms();
-    let run = Run {
+    let mut run = Run {
+        number: None,
         id: key.clone().unwrap_or_else(|| new_id("run")),
         space: space.into(),
         thread: thread.id.clone(),
@@ -410,11 +409,7 @@ async fn start_run_as(
         kept: prev.as_ref().and_then(|p| p.kept.clone()),
         ship_only: why == Why::OpenPr,
     };
-    if key.is_some() {
-        app.spaces.insert(space, &run).await?;
-    } else {
-        app.spaces.put(space, &run).await?;
-    }
+    crate::progress::save_new_run(app, space, &mut run, key.is_some()).await?;
     // The next run continues the Pi session of the previous one.
     if let Some(p) = &prev {
         let st = app
@@ -1460,12 +1455,21 @@ impl Runner {
             Checks::None
         };
         next.failed_checks = checks.failed.clone();
+        next.check_counts = checks.counts();
+        if let Some(at) = &pull.merged_at {
+            next.merged_at = pr
+                .merged_at
+                .or_else(|| crate::triggers::ms_of_iso(at))
+                .or_else(|| Some(now_ms()));
+        }
         let fresh = judged.fresh;
         next.review_comments = judged.count;
         next.outside_comments = judged.outside;
         next.review = judged.review;
         if next.state != pr.state
             || next.checks != pr.checks
+            || next.check_counts != pr.check_counts
+            || next.failed_checks != pr.failed_checks
             || next.review_comments != pr.review_comments
             || next.outside_comments != pr.outside_comments
             || next.review != pr.review

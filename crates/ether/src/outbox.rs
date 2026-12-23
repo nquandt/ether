@@ -538,6 +538,8 @@ async fn opened<I: SpaceIo>(
         outside_push: false,
         branch_deleted: false,
         private: result["private"].as_bool(),
+        check_counts: None,
+        merged_at: None,
     };
     cmds.push(Cmd::RunStep {
         id: p.run.clone(),
