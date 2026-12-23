@@ -18,7 +18,7 @@ For how the code works, see [architecture.md](../architecture.md). For setup det
 | Projects | Make a project, add members, choose who it acts as, what happens when a message is done, archive it | to write |
 | [Threads](threads.md) | How much detail you see, the panel with the plan and the outputs. Still to write: start a thread, steer a run, stop and retry | started |
 | Work items and pull requests | Start work from an item, the PR card, keep the changes and open the PR later, auto-fix of checks and review comments | to write |
-| Inbox | Questions, reviews, failures, budgets, "While Ether was paused"; answer and snooze | to write |
+| [Inbox](inbox.md) | Questions, problems and updates; who sees a problem and when it goes away | written |
 | Agents | Make an agent, its model, budget and kill switch, which projects it works on | to write |
 | The Assistant | Your own space, what the Assistant can see and do, asking about past work | to write |
 | Quick chat | Ask about the page you are on: the (+) button or Ctrl+J, keep a chat as a thread | to write |

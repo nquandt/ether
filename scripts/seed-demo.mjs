@@ -683,8 +683,8 @@ async function main() {
   });
   problem('model', 'model_sign_in', 'seed-model', 2 * hour, {
     kind: 'problem',
-    title: 'Your Demo model sign-in ended',
-    body: 'Demo model no longer takes your sign-in. Your threads are safe. Runs with this model fail until you sign in again.',
+    title: 'Demo model refused its shared key',
+    body: "The model's service no longer takes the key or the identity of Ether. Threads are safe. Agents that use this model fail until you correct it.",
   });
   problem('stopped', 'agent_stopped', wren.id, 5 * hour, {
     kind: 'problem',

@@ -688,6 +688,17 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/
 - **A personal access token stays possible**, for a deployment with no app and for a repository where the app is not installed.
 - **One renewal at a time, across the nodes.** GitHub takes a refresh token one time. Two nodes that renew at once would sign the person out.
 
+### Problems in the Inbox (2026-12-23)
+
+- **Only the person who can act sees a problem.** A personal connection: that person only, never an owner. A shared connection, an agent or a budget: each owner. A member with no right to correct it would only worry.
+- **A problem is an item with a cause (`about`), not a new kind.** A node of an earlier version drops objects of a kind that it does not know. With a new field it still shows the item.
+- **Only an answer 401 means "refused".** A 403 or a 5xx can be a missing right, a limit or a fault of the service; "Connect again" would not help.
+- **To connect again keeps the connection.** A new token or key for the same account or model replaces the refused one and keeps its ID, so projects and agents need no change.
+- **To raise the budget above the spend starts an agent that stopped at its budget.** An agent that an owner stopped stays stopped.
+- **No time limit for a question.** The board says "waits up to 24 h, then pauses". Ether pauses the run after the idle time to free its sandbox, and an answer starts it again at any time. The text says that, and there is no new policy.
+- **The banner of the store comes after 1 minute.** One late save is no problem, and a banner that comes and goes makes people ignore it.
+- **A takeover is a wait, not a refusal (#213).** The new process waits for the lease of the old one. To take it at once would risk two writers.
+
 ## Open questions
 
 Topology and reach (owner questions, 2026-12-20; for after V1):
