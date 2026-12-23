@@ -297,6 +297,7 @@ export function PhoneShell({
   const tab = path === '/inbox' ? 'inbox' : path.startsWith('/projects') || path === '/work' ? 'work' : path === '/' || path === '/threads' || path === '/space' ? 'threads' : '';
   return (
     <div className={`o ph-app ${theme}` + (tabs ? '' : ' no-tabs')}>
+      <div className="ph-status" />
       {offline && <OfflineBanner />}
       <PairBanners />
       <main className="ph-main">{children}</main>
