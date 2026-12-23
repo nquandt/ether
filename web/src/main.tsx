@@ -114,6 +114,7 @@ createRoot(document.getElementById('root')!).render(
             q.queryKey[0] !== 'diff' &&
             q.queryKey[0] !== 'repos' &&
             q.queryKey[0] !== 'copilot-sign-in' &&
+            q.queryKey[0] !== 'github-sign-in' &&
             // A claim code is a one-time secret: never kept.
             q.queryKey[0] !== 'claim-check' &&
             // Pairing requests live 10 minutes: never kept.

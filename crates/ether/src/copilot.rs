@@ -24,6 +24,8 @@ use utoipa::ToSchema;
 
 use crate::app::{App, new_id, now_ms, sha256_hex};
 use crate::config::CopilotHosts;
+pub use crate::device_flow::SignInState;
+use crate::device_flow::{DeviceFlow, Poll};
 use crate::model::DEPLOYMENT;
 use crate::types::{Backend, BackendKind};
 
@@ -31,7 +33,6 @@ use crate::types::{Backend, BackendKind};
 const CLIENT_ID: &str = "Iv1.b507a08c87ecfe98";
 /// The scope of the GitHub token.
 const SCOPE: &str = "read:user";
-const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// The headers that the Copilot API expects from a client.
 pub const COPILOT_HEADERS: [(&str, &str); 4] = [
     ("User-Agent", "GitHubCopilotChat/0.35.0"),
@@ -45,25 +46,8 @@ const COPILOT_API_VERSION: &str = "2026-06-01";
 const DEFAULT_API: &str = "https://api.individual.githubcopilot.com";
 /// A cached Copilot token is renewed when less than this is left.
 const TOKEN_MARGIN_MS: u64 = 5 * 60 * 1000;
-/// RFC 8628: the poll interval when GitHub names none, and the step that
-/// `slow_down` adds when it names no new interval.
-const DEFAULT_INTERVAL_S: u64 = 5;
-const SLOW_DOWN_STEP_S: u64 = 5;
 /// The models offered when the Copilot model list cannot be read.
 const FALLBACK_MODELS: [&str; 3] = ["claude-sonnet-4.6", "claude-haiku-4.5", "gemini-3.8-flash"];
-
-/// The state of a device sign-in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SignInState {
-    /// Waiting for the person to enter the code on GitHub.
-    Pending,
-    SignedIn,
-    Failed,
-    /// The code expired before the person entered it.
-    Expired,
-    Cancelled,
-}
 
 /// A device sign-in to GitHub Copilot. The device code stays on the node.
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -115,7 +99,7 @@ pub struct Copilot {
     hosts: CopilotHosts,
     http: reqwest::Client,
     clock: Mutex<Clock>,
-    poll_unit: Mutex<Duration>,
+    device: DeviceFlow,
     flows: Mutex<HashMap<String, Flow>>,
     tokens: Mutex<HashMap<String, Cached>>,
 }
@@ -123,10 +107,10 @@ pub struct Copilot {
 impl Copilot {
     pub fn new(hosts: CopilotHosts) -> Self {
         Copilot {
+            device: DeviceFlow::new(hosts.github(), COPILOT_HEADERS[0].1),
             hosts,
             http: reqwest::Client::new(),
             clock: Mutex::new(Arc::new(now_ms)),
-            poll_unit: Mutex::new(Duration::from_secs(1)),
             flows: Mutex::default(),
             tokens: Mutex::default(),
         }
@@ -141,16 +125,12 @@ impl Copilot {
     /// Sets the length of one second of the poll interval. Tests set zero,
     /// so the poll loop does not wait.
     pub fn set_poll_unit(&self, d: Duration) {
-        *self.poll_unit.lock().expect("the poll lock") = d;
+        self.device.set_poll_unit(d);
     }
 
     fn now(&self) -> u64 {
         let f = self.clock.lock().expect("the clock lock").clone();
         f()
-    }
-
-    fn wait_for(&self, interval_s: u64) -> Duration {
-        *self.poll_unit.lock().expect("the poll lock") * interval_s.max(1) as u32
     }
 
     /// The person's sign-in, if one started on this node.
@@ -298,34 +278,6 @@ impl Copilot {
             .map(String::from)
             .ok_or_else(|| "GitHub /user has no login".into())
     }
-
-    fn form(&self, url: String, form: &[(&str, &str)]) -> RequestBuilder {
-        self.http
-            .post(url)
-            .header("Accept", "application/json")
-            .header("User-Agent", COPILOT_HEADERS[0].1)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(form_body(form))
-    }
-}
-
-/// An `application/x-www-form-urlencoded` body.
-fn form_body(fields: &[(&str, &str)]) -> String {
-    let enc = |s: &str| {
-        s.bytes()
-            .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                    (b as char).to_string()
-                }
-                _ => format!("%{b:02X}"),
-            })
-            .collect::<String>()
-    };
-    fields
-        .iter()
-        .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
-        .collect::<Vec<_>>()
-        .join("&")
 }
 
 /// Adds the Copilot client headers.
@@ -399,39 +351,14 @@ pub fn api_of(model: &str) -> &'static str {
 pub async fn start_sign_in(app: &Arc<App>, person: &str) -> Result<CopilotSignIn, String> {
     let c = &app.copilot;
     c.cancel(person);
-    let resp = c
-        .form(
-            format!("{}/login/device/code", c.hosts.github()),
-            &[("client_id", CLIENT_ID), ("scope", SCOPE)],
-        )
-        .send()
-        .await
-        .map_err(|e| format!("GitHub did not answer: {e}"))?;
-    if !resp.status().is_success() {
-        let s = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(format!("GitHub refused the device sign-in ({s}): {text}"));
-    }
-    let v: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let (Some(device_code), Some(user_code), Some(uri), Some(expires_in)) = (
-        v["device_code"].as_str(),
-        v["user_code"].as_str(),
-        v["verification_uri"].as_str(),
-        v["expires_in"].as_u64(),
-    ) else {
-        return Err("GitHub gave a device code without its fields".into());
-    };
-    if !(uri.starts_with("https://") || uri.starts_with("http://")) {
-        return Err("GitHub gave a verification URL that is not a web address".into());
-    }
-    let interval = v["interval"].as_u64().unwrap_or(DEFAULT_INTERVAL_S);
+    let code = c.device.start(CLIENT_ID, Some(SCOPE)).await?;
     let state = CopilotSignIn {
         state: SignInState::Pending,
-        user_code: user_code.into(),
-        verification_uri: uri.into(),
-        expires_in,
-        expires_at: c.now() + expires_in * 1000,
-        interval,
+        user_code: code.user_code,
+        verification_uri: code.verification_uri,
+        expires_in: code.expires_in,
+        expires_at: c.now() + code.expires_in * 1000,
+        interval: code.interval,
         login: None,
         backend: None,
         error: None,
@@ -440,7 +367,7 @@ pub async fn start_sign_in(app: &Arc<App>, person: &str) -> Result<CopilotSignIn
     let task = tokio::spawn(poll(
         app.clone(),
         person.to_string(),
-        device_code.to_string(),
+        code.device_code,
         tx.clone(),
     ));
     c.flows.lock().expect("the flows lock").insert(
@@ -451,45 +378,6 @@ pub async fn start_sign_in(app: &Arc<App>, person: &str) -> Result<CopilotSignIn
         },
     );
     Ok(state)
-}
-
-enum Poll {
-    Done(String),
-    Pending,
-    SlowDown(Option<u64>),
-}
-
-async fn poll_once(c: &Copilot, device_code: &str) -> Result<Poll, String> {
-    let resp = c
-        .form(
-            format!("{}/login/oauth/access_token", c.hosts.github()),
-            &[
-                ("client_id", CLIENT_ID),
-                ("device_code", device_code),
-                ("grant_type", DEVICE_GRANT),
-            ],
-        )
-        .send()
-        .await
-        .map_err(|e| format!("GitHub did not answer: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("GitHub answered {}", resp.status()));
-    }
-    let v: Value = resp.json().await.map_err(|e| e.to_string())?;
-    if let Some(t) = v["access_token"].as_str() {
-        return Ok(Poll::Done(t.into()));
-    }
-    match v["error"].as_str() {
-        Some("authorization_pending") => Ok(Poll::Pending),
-        Some("slow_down") => Ok(Poll::SlowDown(v["interval"].as_u64())),
-        Some("expired_token") => Err("the code expired: start again".into()),
-        Some("access_denied") => Err("the sign-in was denied on GitHub".into()),
-        Some(e) => Err(match v["error_description"].as_str() {
-            Some(d) => format!("the sign-in failed: {e}: {d}"),
-            None => format!("the sign-in failed: {e}"),
-        }),
-        None => Err("GitHub gave an answer without a token or an error".into()),
-    }
 }
 
 /// The poll loop of one sign-in, then the store of the login.
@@ -512,20 +400,18 @@ async fn poll(
     };
     let github_token = loop {
         // RFC 8628: wait one interval before each poll, the first too.
-        tokio::time::sleep(c.wait_for(interval)).await;
+        tokio::time::sleep(c.device.wait_for(interval)).await;
         if c.now() >= deadline {
             return fail(
                 SignInState::Expired,
                 "the code expired before it was entered: start again".into(),
             );
         }
-        match poll_once(c, &device_code).await {
-            Ok(Poll::Done(t)) => break t,
+        match c.device.poll(CLIENT_ID, &device_code, interval).await {
+            Ok(Poll::Done(v)) => break v["access_token"].as_str().unwrap_or_default().to_string(),
             Ok(Poll::Pending) => {}
             Ok(Poll::SlowDown(next)) => {
-                interval = next
-                    .filter(|i| *i > 0)
-                    .unwrap_or(interval + SLOW_DOWN_STEP_S);
+                interval = next;
                 tx.send_modify(|s| s.interval = interval);
             }
             Err(e) => return fail(SignInState::Failed, e),

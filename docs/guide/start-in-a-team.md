@@ -49,7 +49,7 @@ In a project with an agent they belong to the project and run as the agent. They
 
 ## Your own chats
 
-**Threads** in your own space are private: nobody else can open them. They use a model of your own, not the agents' shared models. Add one in **Settings**: your GitHub Copilot plan or an API key. Without one you can still do everything in projects.
+**Threads** in your own space are private: nobody else can open them. They use a model of your own, not the agents' shared models. Add one in **Settings**: your GitHub Copilot plan or an API key. Without one you can still do everything in projects. To work on GitHub repositories there, select **Sign in with GitHub** in **Settings**, **My Git**: your threads then read and open pull requests as you.
 
 ## What the agent can see and do
 

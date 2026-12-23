@@ -485,6 +485,37 @@ impl Github {
             .ok_or_else(|| GhError("no app slug in the answer".into()))
     }
 
+    /// With the app JWT: the client ID of the app.
+    pub async fn app_client_id(&self) -> Res<String> {
+        let v = self.get("/app").await?;
+        v["client_id"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| GhError("no client ID in the answer".into()))
+    }
+
+    /// With the token of a person who signed in with a GitHub App: the
+    /// repositories that both the person and the app may reach.
+    pub async fn user_app_repos(&self) -> Res<Vec<Repo>> {
+        let on = self
+            .list_in("/user/installations", Some("installations"))
+            .await?;
+        let mut out = Vec::new();
+        for i in on.iter().filter(|i| i["suspended_at"].is_null()) {
+            let Some(o) = installed(i).and_then(|o| o.installation) else {
+                continue;
+            };
+            let list = self
+                .list_in(
+                    &format!("/user/installations/{o}/repositories"),
+                    Some("repositories"),
+                )
+                .await?;
+            out.extend(list.iter().map(repo_of));
+        }
+        Ok(out)
+    }
+
     /// With the app JWT: the installation of the app on a repository.
     pub async fn repo_installation(&self, repo: &str) -> Res<u64> {
         let v = self.get(&format!("/repos/{repo}/installation")).await?;

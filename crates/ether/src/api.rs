@@ -2871,6 +2871,9 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
     if b.auth == Some(GitAuth::Entra) {
         return add_ado_entra(&app, &p, b).await.map(Json);
     }
+    if b.auth == Some(GitAuth::User) {
+        return Err(bad("sign in to GitHub: POST /git/sign-in"));
+    }
     let token = b.token.trim().to_string();
     if token.is_empty() {
         return Err(bad("enter the token"));
@@ -2923,6 +2926,7 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
         installation_id: None,
         account,
         owners,
+        ended: false,
         created: now_ms(),
     };
     app.spaces.put(DEPLOYMENT, &conn).await?;
@@ -2985,6 +2989,7 @@ async fn add_ado_entra(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn, 
         app_id: None,
         installation_id: None,
         account: None,
+        ended: false,
         created: now_ms(),
     };
     app.spaces.put(DEPLOYMENT, &conn).await?;
@@ -3059,10 +3064,51 @@ async fn add_github_app(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn,
         installation_id: Some(installation),
         account: None,
         owners: Some(owners),
+        ended: false,
         created: now_ms(),
     };
     app.spaces.put(DEPLOYMENT, &conn).await?;
     Ok(conn)
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewGithubSignIn {
+    /// The connection of the GitHub App to sign in with. If not given, the
+    /// first GitHub App of the deployment.
+    pub app: Option<String>,
+}
+
+/// Starts a sign-in to GitHub with the deployment's GitHub App, for the
+/// signed-in person: they enter the code on GitHub, and Ether waits for it
+/// (follow it with `GET /git/sign-in`). It makes a personal connection.
+#[utoipa::path(post, path = "/git/sign-in", tag = "git", request_body = NewGithubSignIn,
+    responses((status = 200, body = GithubSignIn), (status = 502, body = ApiError)))]
+async fn github_sign_in(
+    State(app): S,
+    Me(p): Me,
+    Json(b): Json<NewGithubSignIn>,
+) -> R<GithubSignIn> {
+    crate::github_user::start(&app, &p.id, b.app.as_deref())
+        .await
+        .map(Json)
+        .map_err(|e| Fail::new(StatusCode::BAD_GATEWAY, "unavailable", e))
+}
+
+/// The signed-in person's sign-in to GitHub.
+#[utoipa::path(get, path = "/git/sign-in", tag = "git",
+    responses((status = 200, body = GithubSignIn), (status = 404, body = ApiError)))]
+async fn github_sign_in_status(State(app): S, Me(p): Me) -> R<GithubSignIn> {
+    crate::github_user::status(&app, &p.id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| not_found("sign-in"))
+}
+
+/// Stops the signed-in person's sign-in to GitHub.
+#[utoipa::path(delete, path = "/git/sign-in", tag = "git", responses((status = 204)))]
+async fn github_sign_in_cancel(State(app): S, Me(p): Me) -> Result<StatusCode, Fail> {
+    crate::github_user::cancel(&app, &p.id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// A personal connection belongs to its person, a shared one to the owners.
@@ -3096,7 +3142,12 @@ async fn refresh_git(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<GitC
         .await
         .map_err(|e| bad(format!("the Git host did not say what it covers: {e}")))?;
     if owners.is_empty() {
-        return Err(bad("the GitHub App is on no account now: install it first"));
+        return Err(bad(match conn.auth {
+            GitAuth::User => {
+                "the GitHub App is on no account that you can reach: ask an owner of the organization to install it"
+            }
+            _ => "the GitHub App is on no account now: install it first",
+        }));
     }
     let conn = crate::connections::keep_owners(&app, &conn, owners).await?;
     Ok(Json(shown_git(conn, &p)))
@@ -5574,6 +5625,11 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(pi_logins))
         .routes(routes!(azure_models))
         .routes(routes!(git_conns, add_git))
+        .routes(routes!(
+            github_sign_in,
+            github_sign_in_status,
+            github_sign_in_cancel
+        ))
         .routes(routes!(delete_git))
         .routes(routes!(git_repos))
         .routes(routes!(refresh_git))

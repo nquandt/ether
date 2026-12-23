@@ -413,6 +413,10 @@ pub enum GitAuth {
     App,
     /// A personal access token.
     Pat,
+    /// A person who signed in to GitHub with the deployment's GitHub App
+    /// ([`crate::github_user`]): always personal. It reaches what both the
+    /// person and the app may reach.
+    User,
     /// Azure DevOps with Microsoft Entra: no stored secret. Each call uses
     /// an Entra token of the run's acting identity: an agent's Agent ID
     /// agent user for a project run of the agent, the person (their
@@ -444,7 +448,8 @@ pub struct GitConn {
     /// The person who owns a personal connection; none for an agent connection.
     pub person: Option<String>,
     /// For a GitHub App connection: the app ID (or client ID). The private
-    /// key is the connection's secret.
+    /// key is the connection's secret. For a person's sign-in with the app:
+    /// the client ID.
     #[serde(default)]
     pub app_id: Option<String>,
     /// For a GitHub App connection: its first installation. The one of a
@@ -461,9 +466,47 @@ pub struct GitConn {
     /// `POST /git/{id}/refresh`.
     #[serde(default)]
     pub owners: Option<Vec<GitOwner>>,
+    /// For a person's sign-in: GitHub takes it no more (it expired, or the
+    /// person revoked it), so the person signs in again.
+    #[serde(default)]
+    pub ended: bool,
     pub created: u64,
 }
 obj!(GitConn, "gitconn", sort: created);
+
+/// A person's sign-in to GitHub with the deployment's GitHub App. One per
+/// person, in the deployment space, so each node can show it. The device
+/// code is not here: it stays on the node that polls GitHub.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct GithubSignIn {
+    /// The person.
+    pub id: String,
+    /// This try. A new one replaces it.
+    pub attempt: String,
+    pub state: crate::device_flow::SignInState,
+    /// The code that the person enters on GitHub.
+    pub user_code: String,
+    /// Where the person enters the code.
+    pub verification_uri: String,
+    /// When the code expires (ms since 1970).
+    pub expires_at: u64,
+    /// The GitHub login, once signed in.
+    pub login: Option<String>,
+    /// The person's Git connection, once signed in.
+    pub connection: Option<String>,
+    pub error: Option<String>,
+    pub created: u64,
+}
+obj!(GithubSignIn, "githubsignin", sort: created);
+
+/// The node that renews a person's GitHub tokens now. A refresh token works
+/// one time, so only one node uses it. The ID is made from the refresh token.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TokenRenewal {
+    pub id: String,
+    pub created: u64,
+}
+obj!(TokenRenewal, "tokenrenewal", sort: created);
 
 /// A secret value. The API never returns this kind.
 #[derive(Clone, Debug, Serialize, Deserialize)]

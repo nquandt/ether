@@ -152,7 +152,7 @@ Runs use Pi (`@earendil-works/pi-coding-agent` 1.5.2) in RPC mode. Pi calls mode
 
 ## Not in V1 yet
 
-From the locked boards, the web client does not have these yet: the GitHub App user token for a person ("via Ether"; a person connects a token), creating the GitHub App from Ether (the manifest flow), the Terminal and Preview tabs, comments on a line, the bench score, node standby and node events, QR pairing of a node (`ether pair`; the QR sign-in of a new device is done), the store-degraded banner and voice input. In Quick chat: the box "Start a thread with <agent>" that hands the chat and its findings to an agent, and action buttons that the answer proposes (such as "Ask Rook to fix BIL-210"). The board audit ([board-audit.md](board-audit.md)) lists every board element that differs.
+From the locked boards, the web client does not have these yet: creating the GitHub App from Ether (the manifest flow), the Terminal and Preview tabs, comments on a line, the bench score, node standby and node events, QR pairing of a node (`ether pair`; the QR sign-in of a new device is done), the store-degraded banner and voice input. In Quick chat: the box "Start a thread with <agent>" that hands the chat and its findings to an agent, and action buttons that the answer proposes (such as "Ask Rook to fix BIL-210"). The board audit ([board-audit.md](board-audit.md)) lists every board element that differs.
 
 ## The web client with no node on
 
@@ -205,15 +205,28 @@ Agents push and open PRs as the deployment's GitHub App. Make the app by hand on
 
 1. A name and a homepage URL (any). Turn off the webhook (Ether polls).
 2. Repository permissions: Contents read and write, Pull requests read and write, Checks read, Issues read, Metadata read.
-3. Create it, note its App ID, and generate a private key (a `.pem` file).
-4. Install the app on the account or organization, on the repositories that agents may use.
-5. In Ether: Settings, Git for this Ether, Connect, GitHub, GitHub App. Enter the App ID and paste the key. Leave the other two fields empty to use every installation of the app. To use only one, give the installation ID (the number at the end of the installation's settings URL) or one repository where the app is installed.
+3. Select **Enable Device Flow**, so that people can sign in to GitHub with the app (below). An owner of the app can also do this later.
+4. Create it, note its App ID, and generate a private key (a `.pem` file).
+5. Install the app on the account or organization, on the repositories that agents may use.
+6. In Ether: Settings, Git for this Ether, Connect, GitHub, GitHub App. Enter the App ID and paste the key. Leave the other two fields empty to use every installation of the app. To use only one, give the installation ID (the number at the end of the installation's settings URL) or one repository where the app is installed.
 
 For a second organization, install the same app there (GitHub lets you do this only if the app is public: "Any account"), then select **Refresh** on the connection. Refresh takes every installation of the app. Anybody can install a public app, so look at the organizations that the connection shows after a Refresh, and remove an installation that you do not know in the settings of the app. Or make a second app and connect it too. Settings, Git shows which organizations each connection covers. Ether chooses the connection by the owner of the repository.
 
 Ether checks the key and gets an installation token before it saves the connection. The key is a secret of the deployment; tokens never go into a sandbox.
 
 Azure DevOps build validation policies count as checks of a PR next to the statuses: Ether reads the PR's policy evaluations, so the token needs Code (read) for them.
+
+## Sign in with GitHub
+
+A person's own threads read repositories and open pull requests as that person. With a GitHub App in the deployment they need no personal access token:
+
+1. Settings, You, My Git, **Sign in with GitHub**. Ether shows a code and the link to GitHub.
+2. Enter the code on GitHub and approve the app.
+3. The connection shows as one row: the GitHub login, Signed in, and the organizations that it covers. Nobody else sees it.
+
+It reaches only the repositories that both the person and the app can reach. If a repository is missing, an owner of the organization installs the app there. If an organization uses SAML single sign-on, the person needs an active session with it when they approve. Ether renews the tokens by itself. After 6 months without use, or after the person revokes the app in GitHub (Settings, Applications), Ether asks for a new sign-in. "Sign out" deletes the tokens in Ether.
+
+If the page says that the app does not let people sign in with a code, an owner of the app turns on "Enable Device Flow" in its settings on GitHub.
 
 ## Sign in with GitHub Copilot
 

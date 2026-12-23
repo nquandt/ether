@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rsa::{KeyPair, KeySize};
@@ -15,11 +16,11 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use data_encoding::{BASE64, BASE64URL_NOPAD};
-use ether::app::App;
+use ether::app::{App, sha256_hex};
 use ether::identity::{ado_authorization, bind, public_read_token};
 use ether::model::DEPLOYMENT;
 use ether::runner::{Host, git_conn};
-use ether::types::{ActsAs, GitAuth, GitConn, GitHost, GitOwner};
+use ether::types::{ActsAs, GitAuth, GitConn, GitHost, GitOwner, TokenRenewal};
 use ether::{GitHosts, NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -77,6 +78,25 @@ struct Fake {
     /// The installation tokens given out: (installation, request body).
     minted: Vec<(u64, Value)>,
     down: bool,
+    /// The sign-ins of people with the app.
+    people: People,
+}
+
+/// The sign-ins with app `1` (client ID `Iv1`): one person, `octo`.
+#[derive(Default)]
+struct People {
+    /// The app has "Enable Device Flow" off.
+    off: bool,
+    approved: bool,
+    /// The number of the pair that works; 0 before the sign-in.
+    pair: u64,
+    /// The refresh calls, also the refused ones.
+    refreshes: u64,
+    /// The token endpoint gives no answer.
+    down: bool,
+    revoked: bool,
+    /// The installations that the person can reach.
+    reach: Vec<u64>,
 }
 
 type FakeS = Arc<Mutex<Fake>>;
@@ -121,7 +141,8 @@ fn github(state: FakeS) -> Router {
     async fn app(State(s): State<FakeS>, h: HeaderMap) -> Response {
         let id = app_of(&h);
         match s.lock().unwrap().apps.contains_key(&id) {
-            true => Json(json!({"slug": format!("app-{id}")})).into_response(),
+            true => Json(json!({"slug": format!("app-{id}"), "client_id": format!("Iv{id}")}))
+                .into_response(),
             false => no(StatusCode::UNAUTHORIZED),
         }
     }
@@ -159,7 +180,63 @@ fn github(state: FakeS) -> Router {
         Json(json!({"repositories": repos_of(&s.lock().unwrap().owner_of(id))}))
     }
     async fn user(h: HeaderMap) -> Json<Value> {
-        Json(json!({"login": format!("user-{}", bearer(&h)), "id": 7}))
+        let t = bearer(&h);
+        let login = match t.starts_with("ghu_") {
+            true => "octo".into(),
+            false => format!("user-{t}"),
+        };
+        Json(json!({"login": login, "id": 7}))
+    }
+    async fn code(State(s): State<FakeS>, body: String) -> Response {
+        // A GitHub App: its client ID and no scope.
+        assert_eq!(body, "client_id=Iv1");
+        let mut g = s.lock().unwrap();
+        if g.people.off {
+            let e = json!({"error": "device_flow_disabled"});
+            return (StatusCode::BAD_REQUEST, Json(e)).into_response();
+        }
+        g.people.approved = false;
+        Json(json!({"device_code": "dev-1", "user_code": "ABCD-1234",
+            "verification_uri": "https://github.com/login/device",
+            "expires_in": 900, "interval": 5}))
+        .into_response()
+    }
+    async fn token(State(s): State<FakeS>, body: String) -> Response {
+        // No client secret: a token of the device flow needs none.
+        assert!(body.contains("client_id=Iv1") && !body.contains("secret"));
+        let mut g = s.lock().unwrap();
+        let p = &mut g.people;
+        if p.down {
+            return no(StatusCode::BAD_GATEWAY);
+        }
+        if body.contains("grant_type=refresh_token") {
+            p.refreshes += 1;
+            let now = format!("refresh_token=ghr_{}", p.pair);
+            if p.revoked || !body.ends_with(&now) {
+                return Json(json!({"error": "bad_refresh_token"})).into_response();
+            }
+        } else if !p.approved {
+            return Json(json!({"error": "authorization_pending"})).into_response();
+        }
+        p.pair += 1;
+        Json(
+            json!({"access_token": format!("ghu_{}", p.pair), "expires_in": 28800,
+            "refresh_token": format!("ghr_{}", p.pair)}),
+        )
+        .into_response()
+    }
+    async fn my_installations(State(s): State<FakeS>, h: HeaderMap) -> Response {
+        let g = s.lock().unwrap();
+        // The access token of an older pair works no more.
+        if bearer(&h) != format!("ghu_{}", g.people.pair) {
+            return no(StatusCode::UNAUTHORIZED);
+        }
+        let on = g.apps["1"].iter().filter(|i| g.people.reach.contains(&i.0));
+        let on: Vec<Value> = on.map(installation).collect();
+        Json(json!({"installations": on})).into_response()
+    }
+    async fn my_repos(State(s): State<FakeS>, UrlPath(id): UrlPath<u64>) -> Json<Value> {
+        Json(json!({"repositories": repos_of(&s.lock().unwrap().owner_of(id))}))
     }
     async fn user_repos(State(s): State<FakeS>, h: HeaderMap) -> Response {
         let g = s.lock().unwrap();
@@ -188,6 +265,10 @@ fn github(state: FakeS) -> Router {
         .route("/app/installations/{id}", get(one))
         .route("/app/installations/{id}/access_tokens", post(mint))
         .route("/installation/repositories", get(of_installation))
+        .route("/login/device/code", post(code))
+        .route("/login/oauth/access_token", post(token))
+        .route("/user/installations", get(my_installations))
+        .route("/user/installations/{id}/repositories", get(my_repos))
         .route("/user", get(user))
         .route("/user/repos", get(user_repos))
         .route("/repos/{o}/{r}", get(repo))
@@ -279,8 +360,10 @@ impl World {
         );
         cfg.http = "127.0.0.1:0".into();
         cfg.slots = 0;
+        let hub = serve(github(fake.clone())).await;
         cfg.git_hosts = GitHosts {
-            github_api: Some(serve(github(fake.clone())).await),
+            github_api: Some(hub.clone()),
+            github_git: Some(hub),
             ..Default::default()
         };
         let ado = serve(azure_devops()).await;
@@ -377,6 +460,7 @@ impl World {
             installation_id: installation,
             account: None,
             owners: None,
+            ended: false,
             created: 1,
         };
         let mut old = serde_json::to_value(&conn).unwrap();
@@ -575,7 +659,7 @@ async fn apps_and_tokens_together_each_take_their_owner() {
     assert_eq!(w.token(&w.as_ben, "world/tool").await.unwrap(), "ben");
     let e = w.token(&w.as_ben, "globex/app").await.unwrap_err();
     assert!(e.contains("no GitHub connection of yours covers"), "{e}");
-    assert!(e.contains("Connect a token that reaches globex/app"), "{e}");
+    assert!(e.contains("connect a token that reaches globex/app"), "{e}");
 
     // A personal connection is only for its person.
     let path = format!("/git/{}/refresh", id_of(&ben));
@@ -739,4 +823,184 @@ async fn a_single_organization_can_be_replaced() {
     );
     assert!(w.org(&agent(), "initech/shop/app").await.is_err());
     w.node.stop().await;
+}
+
+// ---- A person signs in to GitHub with the app ----
+
+/// A deployment with app 1 on two organizations; the person `octo` reaches
+/// the first one.
+async fn with_app() -> World {
+    let mut on = installed(&[(11, "acme"), (22, "globex")]);
+    on.push((33, "asleep".into(), true));
+    let mut w = World::new(Fake {
+        apps: HashMap::from([("1".into(), on)]),
+        people: People {
+            reach: vec![11, 33],
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .await;
+    let app = json!({"host": "github", "auth": "app", "app_id": "1", "private_key": pem()});
+    w.connect(app).await;
+    w.app().github_device.set_poll_unit(Duration::ZERO);
+    w
+}
+
+/// Follows Ben's sign-in as the page does, until it is over.
+async fn followed(w: &mut World) -> Value {
+    loop {
+        let s = w.ben.ok("GET", "/git/sign-in", None).await;
+        if s["state"] != "pending" {
+            return s;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn ben_signs_in(w: &mut World) -> String {
+    let s = w.ben.ok("POST", "/git/sign-in", Some(json!({}))).await;
+    assert_eq!(s["user_code"], "ABCD-1234");
+    assert_eq!(s["state"], "pending");
+    w.fake.lock().unwrap().people.approved = true;
+    let s = followed(w).await;
+    assert_eq!(s["state"], "signed_in", "{s}");
+    assert_eq!(s["login"], "octo");
+    s["connection"].as_str().unwrap().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_signs_in_with_the_app_for_their_own_runs_only() {
+    let mut w = with_app().await;
+    let id = ben_signs_in(&mut w).await;
+
+    // Ben's own connection. It covers what both Ben and the app reach, and
+    // no answer has a token.
+    let mine = w.ben.ok("GET", "/git", None).await;
+    let c = mine.as_array().unwrap().iter().find(|c| c["id"] == *id);
+    let c = c.unwrap();
+    assert_eq!((&c["auth"], &c["login"]), (&json!("user"), &json!("octo")));
+    assert_eq!(owners(c), ["acme"]);
+    assert!(!mine.to_string().contains("ghu_") && !mine.to_string().contains("ghr_"));
+    let repos = w.ben.ok("GET", &format!("/git/{id}/repos"), None).await;
+    assert_eq!(names(&repos), ["acme/app"]);
+
+    // Ben's runs act as Ben; the agent and Ana act as the app.
+    assert_eq!(w.token(&w.as_ben, "acme/app").await.unwrap(), "ghu_1");
+    assert_eq!(w.token(&agent(), "acme/app").await.unwrap(), "ghs_11");
+    assert_eq!(w.token(&w.as_ana, "acme/app").await.unwrap(), "ghs_11");
+    let hers = w.ana.ok("GET", "/git", None).await;
+    assert!(!hers.to_string().contains(&id));
+
+    // A second sign-in of the same account renews the connection.
+    assert_eq!(ben_signs_in(&mut w).await, id);
+    assert_eq!(w.token(&w.as_ben, "acme/app").await.unwrap(), "ghu_2");
+
+    // Sign out: the connection and its tokens are gone.
+    w.ben.ok("DELETE", &format!("/git/{id}"), None).await;
+    assert_eq!(w.app().secret(&id).await.unwrap(), None);
+    w.token(&w.as_ben, "acme/app").await.unwrap_err();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_github_sign_in_renews_its_tokens_one_time_for_all_callers() {
+    let mut w = with_app().await;
+    let id = ben_signs_in(&mut w).await;
+    let t0 = w.app().now();
+    const MIN: u64 = 60 * 1000;
+
+    // 8 hours of life: with an hour left the token stays.
+    w.app().set_clock(move || t0 + 7 * 60 * MIN);
+    assert_eq!(w.token(&w.as_ben, "acme/app").await.unwrap(), "ghu_1");
+
+    // Shortly before the end GitHub does not answer: the token still works.
+    w.app().set_clock(move || t0 + 475 * MIN);
+    w.fake.lock().unwrap().people.down = true;
+    assert_eq!(w.token(&w.as_ben, "acme/app").await.unwrap(), "ghu_1");
+    w.fake.lock().unwrap().people.down = false;
+
+    // Many callers at once: GitHub takes the refresh token one time, and
+    // each caller gets the new token.
+    let calls = (0..8).map(|_| w.token(&w.as_ben, "acme/app"));
+    for t in futures_util::future::join_all(calls).await {
+        assert_eq!(t.unwrap(), "ghu_2");
+    }
+    assert_eq!(w.fake.lock().unwrap().people.refreshes, 1);
+
+    // A node that died in a renewal: its claim holds for 30 s, then the
+    // next caller renews.
+    let stored = w.app().secret(&id).await.unwrap().unwrap();
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    let rt = stored["refresh"].as_str().unwrap();
+    let dead = TokenRenewal {
+        id: format!("gh-{}-0", sha256_hex(rt)),
+        created: t0 + 950 * MIN,
+    };
+    w.app().spaces.insert(DEPLOYMENT, &dead).await.unwrap();
+    w.app().set_clock(move || t0 + 951 * MIN);
+    assert_eq!(w.token(&w.as_ben, "acme/app").await.unwrap(), "ghu_3");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_github_sign_in_asks_for_a_new_one() {
+    let mut w = with_app().await;
+    let id = ben_signs_in(&mut w).await;
+    let t0 = w.app().now();
+    w.app().set_clock(move || t0 + 9 * 3600 * 1000);
+
+    // GitHub gives no answer: that says nothing about the sign-in.
+    w.fake.lock().unwrap().people.down = true;
+    let e = w.token(&w.as_ben, "acme/app").await.unwrap_err();
+    assert!(e.contains("did not renew your sign-in now"), "{e}");
+    assert!(!w.stored(&id).await.ended);
+    w.fake.lock().unwrap().people.down = false;
+
+    w.fake.lock().unwrap().people.revoked = true;
+    let e = w.token(&w.as_ben, "acme/app").await.unwrap_err();
+    assert!(e.contains("sign in to GitHub again"), "{e}");
+    assert!(w.stored(&id).await.ended);
+    // Ether does not ask GitHub again and again.
+    let n = w.fake.lock().unwrap().people.refreshes;
+    w.token(&w.as_ben, "acme/app").await.unwrap_err();
+    assert_eq!(w.fake.lock().unwrap().people.refreshes, n);
+
+    w.fake.lock().unwrap().people.revoked = false;
+    assert_eq!(ben_signs_in(&mut w).await, id);
+    assert!(!w.stored(&id).await.ended);
+    w.token(&w.as_ben, "acme/app").await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_github_sign_in_says_what_is_missing() {
+    // No app: there is nothing to sign in with.
+    let mut w = World::new(Fake::default()).await;
+    let start = Some(json!({}));
+    let (s, v) = w.ben.send("POST", "/git/sign-in", start.clone()).await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY);
+    assert!(v.to_string().contains("no GitHub App"), "{v}");
+
+    // The app does not allow the device flow: the text names the setting.
+    let mut w = with_app().await;
+    w.fake.lock().unwrap().people.off = true;
+    let (s, v) = w.ben.send("POST", "/git/sign-in", start.clone()).await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY);
+    assert!(v.to_string().contains("Enable Device Flow"), "{v}");
+    w.fake.lock().unwrap().people.off = false;
+
+    // Cancelled: nothing stays, also when the person approves later.
+    w.ben.ok("POST", "/git/sign-in", start.clone()).await;
+    w.ben.ok("DELETE", "/git/sign-in", None).await;
+    let (s, _) = w.ben.send("GET", "/git/sign-in", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // The node that polls is gone, or the person waits too long.
+    w.ben.ok("POST", "/git/sign-in", start).await;
+    let t0 = w.app().now();
+    w.app().set_clock(move || t0 + 900 * 1000);
+    assert_eq!(followed(&mut w).await["state"], "expired");
+
+    // A token given as a sign-in is refused.
+    let b = json!({"host": "github", "auth": "user", "token": "ghu_x"});
+    let (s, _) = w.ben.send("POST", "/git", Some(b)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
 }

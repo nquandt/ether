@@ -265,6 +265,10 @@ impl Node {
             running: Default::default(),
             git_hosts: cfg.git_hosts.clone(),
             copilot: crate::copilot::Copilot::new(cfg.copilot_hosts.clone()),
+            github_device: Arc::new(crate::device_flow::DeviceFlow::new(
+                cfg.git_hosts.github_git(),
+                "ether-node",
+            )),
             azure_models: Default::default(),
             throttle: Default::default(),
             clock: crate::app::wall_clock(),

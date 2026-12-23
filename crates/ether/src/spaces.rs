@@ -883,6 +883,14 @@ impl Spaces {
             .map(|_| ())
     }
 
+    pub async fn delete<T: Obj>(&self, space: &str, id: &str) -> Res<()> {
+        let cmd = Cmd::Delete {
+            kind: T::KIND.into(),
+            id: id.into(),
+        };
+        self.write(space, cmd).await.map(|_| ())
+    }
+
     pub async fn seq(&self, space: &str) -> Res<u64> {
         Ok(self.query(space, Query::Seq).await?.as_u64().unwrap_or(0))
     }

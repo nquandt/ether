@@ -244,6 +244,7 @@ async fn personal_logins_and_tokens_are_their_persons_only() {
                     installation_id: None,
                     account: None,
                     owners: None,
+                    ended: false,
                     created: 1,
                 },
             )

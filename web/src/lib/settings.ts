@@ -102,7 +102,7 @@ export function looksLikeCode(code: string): boolean {
   return /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code);
 }
 
-export type GitAuth = 'app' | 'pat' | 'entra';
+export type GitAuth = 'app' | 'pat' | 'user' | 'entra';
 export type GitHostName = 'github' | 'azure_devops';
 
 /**
@@ -142,7 +142,12 @@ export function ownersText(g: { owners?: { name: string }[] | null }): string {
 
 /** How a Git connection signs in, in words. */
 export function gitAuthLabel(auth: GitAuth): string {
-  return auth === 'app' ? 'GitHub App' : auth === 'entra' ? 'Microsoft Entra' : 'Token';
+  return auth === 'app' ? 'GitHub App' : auth === 'entra' ? 'Microsoft Entra' : auth === 'user' ? 'Signed in' : 'Token';
+}
+
+/** The GitHub Apps of this Ether that a person can sign in to GitHub with. */
+export function signInApps<C extends { host: GitHostName; auth: GitAuth; person?: string | null }>(conns: C[]): C[] {
+  return conns.filter((c) => c.host === 'github' && c.auth === 'app' && !c.person);
 }
 
 /**
