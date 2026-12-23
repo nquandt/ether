@@ -651,6 +651,11 @@ impl Thread {
     pub fn person(&self) -> Option<String> {
         Some(self.created_by.clone()).filter(|p| !p.is_empty())
     }
+
+    /// A run works in it, or waits for a person.
+    pub fn works(&self) -> bool {
+        matches!(self.state, ThreadState::Running | ThreadState::NeedsYou)
+    }
 }
 
 impl Project {
@@ -809,6 +814,30 @@ impl Obj for Thread {
     }
     fn sort(&self) -> i64 {
         self.updated as i64
+    }
+}
+
+/// A thread that one person archived: it is in that person's own space, under
+/// the ID of the thread, so nobody else loses the thread from their lists.
+///
+/// The mark holds until the thread changes: a new message or a new run makes
+/// `updated` of the thread later than `seen`, and the thread is back.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ArchivedThread {
+    /// The ID of the thread.
+    pub id: String,
+    /// The space of the thread.
+    pub space: String,
+    /// `updated` of the thread when the person archived it.
+    pub seen: u64,
+    pub at: u64,
+}
+obj!(ArchivedThread, "archived_thread", sort: at);
+
+impl ArchivedThread {
+    /// The mark still holds for `t`.
+    pub fn holds(&self, t: &Thread) -> bool {
+        self.space == t.space && self.seen >= t.updated && !t.works()
     }
 }
 

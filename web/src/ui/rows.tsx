@@ -1,11 +1,13 @@
-import { Fragment } from 'react';
+import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
-import type { Project, Thread } from '../api/client';
-import { isActive } from '../api/hooks';
+import { errorText, type ListedThread, type Project, type Thread } from '../api/client';
+import { isActive, useArchive } from '../api/hooks';
+import { threadGroups } from '../lib/work';
 import { ago, useIsPhone } from '../lib/format';
 import { prsText } from '../lib/repos';
 import { spaceName, useCtx } from '../shell/me';
 import { Dot } from './bits';
+import { ArchiveIc, UnarchiveIc } from './icons';
 
 export function useWhere() {
   const { me } = useCtx();
@@ -33,49 +35,92 @@ export function threadLine(t: Thread, where: string, meId: string): { tone?: 'in
   }
 }
 
+/**
+ * Archives a thread, or puts it back, from its row: a button next to the
+ * link of the row, not in it. A thread that works has none.
+ */
+export function ArchiveButton({ t, size }: { t: Thread & { archived?: boolean }; size?: number }) {
+  const act = useArchive();
+  if (isActive(t)) return null;
+  const label = t.archived ? 'Unarchive' : 'Archive';
+  return (
+    <button
+      type="button"
+      className="arch"
+      aria-label={`${label} ${t.title}`}
+      title={act.error ? `Could not ${label.toLowerCase()} it: ${errorText(act.error)}` : label}
+      disabled={act.blocked}
+      onClick={() => act.mutate({ space: t.space, id: t.id, on: !t.archived })}
+    >
+      {t.archived ? <UnarchiveIc size={size} /> : <ArchiveIc size={size} />}
+    </button>
+  );
+}
+
 /** `here`: the page is the place of the thread, so the row does not name it. */
-export function ThreadRow({ t, projects, phone, here }: { t: Thread; projects?: Project[]; phone?: boolean; here?: boolean }) {
+export function ThreadRow({ t, projects, phone, here }: { t: Thread & { archived?: boolean }; projects?: Project[]; phone?: boolean; here?: boolean }) {
   const { me } = useCtx();
   const where = useWhere()(t, projects);
   const line = threadLine(t, here ? '' : where, me.person.id);
   return (
-    <Link
-      to="/threads/$space/$id"
-      params={{ space: t.space, id: t.id }}
-      className={phone ? 'c-row' : 'f-row'}
-      style={phone ? undefined : { margin: 0 }}
-    >
-      <span className="tx">
-        <span className="t">{t.title}</span>
-        <span className="d" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-          {line.tone && <Dot tone={line.tone} />}
-          {line.text}
+    <div className={'th-row' + (isActive(t) ? '' : ' can')}>
+      <Link
+        to="/threads/$space/$id"
+        params={{ space: t.space, id: t.id }}
+        className={phone ? 'c-row' : 'f-row'}
+        style={phone ? undefined : { margin: 0 }}
+      >
+        <span className="tx">
+          <span className="t">{t.title}</span>
+          <span className="d" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+            {line.tone && <Dot tone={line.tone} />}
+            {line.text}
+          </span>
         </span>
-      </span>
-      <span className="w">{ago(t.updated)}</span>
-    </Link>
+        <span className="w">{ago(t.updated)}</span>
+      </Link>
+      <ArchiveButton t={t} />
+    </div>
   );
 }
 
-/** The threads of a page, the same on each page that lists them: Running, then Recent. */
-export function ThreadList({ threads, projects, here }: { threads: Thread[]; projects?: Project[]; here?: boolean }) {
+/**
+ * The threads of a page, the same on each page that lists them: Running, then
+ * Recent, then a line that opens the archived ones. `max`: how many recent
+ * ones show before "All threads".
+ */
+export function ThreadList({ threads, projects, here, max }: { threads: ListedThread[]; projects?: Project[]; here?: boolean; max?: number }) {
   const phone = useIsPhone();
-  const groups = [
-    { label: 'Running', rows: threads.filter(isActive) },
-    { label: 'Recent', rows: threads.filter((t) => !isActive(t)) },
-  ].filter((g) => g.rows.length > 0);
+  const [all, setAll] = useState(false);
+  const [old, setOld] = useState(false);
+  const { running, recent, archived } = threadGroups(threads);
+  const cut = max != null && recent.length > max;
+  const group = (label: string, rows: ListedThread[]) =>
+    rows.length > 0 && (
+      <>
+        <p className={phone ? 'c-h' : 'f-h'} style={{ padding: phone ? '14px 0 4px' : '14px 16px 6px' }}>
+          {label}
+        </p>
+        {rows.map((t) => (
+          <ThreadRow key={t.id} t={t} projects={projects} phone={phone} here={here} />
+        ))}
+      </>
+    );
   return (
     <div className={phone ? 'c-flush' : undefined}>
-      {groups.map((g) => (
-        <Fragment key={g.label}>
-          <p className={phone ? 'c-h' : 'f-h'} style={{ padding: phone ? '14px 0 4px' : '14px 16px 6px' }}>
-            {g.label}
-          </p>
-          {g.rows.map((t) => (
-            <ThreadRow key={t.id} t={t} projects={projects} phone={phone} here={here} />
-          ))}
-        </Fragment>
-      ))}
+      {group('Running', running)}
+      {group('Recent', cut && !all ? recent.slice(0, max) : recent)}
+      {cut && (
+        <button type="button" className="f-more" onClick={() => setAll(!all)}>
+          {all ? 'Fewer threads' : 'All threads'}
+        </button>
+      )}
+      {archived.length > 0 && (
+        <button type="button" className="f-more" aria-expanded={old} onClick={() => setOld(!old)}>
+          {old ? 'Hide archived' : `Archived · ${archived.length}`}
+        </button>
+      )}
+      {old && group('Archived', archived)}
     </div>
   );
 }

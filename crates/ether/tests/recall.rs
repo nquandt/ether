@@ -531,3 +531,55 @@ impl Team {
         v["hits"][0]["space"].as_str().unwrap().to_string()
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_archives_a_thread_for_themselves_until_it_changes() {
+    async fn archived(c: &mut Client, id: &str) -> bool {
+        let list = c.ok("GET", "/threads", None).await;
+        let mut all = list.as_array().unwrap().iter();
+        let t = all.find(|t| t["id"] == id).expect("it is in the list");
+        t["archived"].as_bool().unwrap()
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let mut t = team(&tmp).await;
+    let id = t.house_thread.clone();
+    let path = format!("/s/{}/threads/{id}", t.house_thread_space().await);
+    let archive = format!("{path}/archive");
+
+    // Not while it works, and not by a person who may not read it.
+    let (s, v) = t.ana.send("POST", &archive, None).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    let (s, v) = t.cy.send("POST", &archive, None).await;
+    assert!(s.is_client_error(), "{s} {v}");
+
+    t.ana.ok("POST", &format!("{path}/stop"), None).await;
+    assert!(!archived(&mut t.ana, &id).await);
+    let v = t.ana.ok("POST", &archive, None).await;
+    assert_eq!(v["archived"], true, "{v}");
+    assert!(archived(&mut t.ana, &id).await);
+    assert_eq!(t.ana.ok("GET", &path, None).await["archived"], true);
+    // Only for her: Ben keeps it. The search still finds it for both.
+    assert!(!archived(&mut t.ben, &id).await);
+    assert_eq!(t.ben.ok("GET", &path, None).await["archived"], false);
+    assert!(!t.ana.search("q=roofer").await.is_empty());
+
+    // Back by hand; a second time changes nothing.
+    for _ in 0..2 {
+        let v = t.ana.ok("POST", &format!("{path}/unarchive"), None).await;
+        assert_eq!(v["archived"], false, "{v}");
+    }
+    assert!(!archived(&mut t.ana, &id).await);
+
+    // Back by itself when something happens in it, and it stays back.
+    t.ana.ok("POST", &archive, None).await;
+    let text = json!({"text": "And the gutters?"});
+    t.ben
+        .ok("POST", &format!("{path}/messages"), Some(text))
+        .await;
+    assert!(!archived(&mut t.ana, &id).await);
+    t.ana.ok("POST", &format!("{path}/stop"), None).await;
+    assert!(!archived(&mut t.ana, &id).await);
+
+    t.node.stop().await;
+}

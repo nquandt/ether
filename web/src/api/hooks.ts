@@ -182,6 +182,14 @@ export function needsYou(items: InboxItem[] | undefined, now = Date.now()): Inbo
   return (items ?? []).filter((i) => i.resolved == null && (i.snoozed_until ?? 0) <= now);
 }
 
+/** Archives a thread for this person, or puts it back: other people keep it in their lists. */
+export function useArchive() {
+  return useAct(({ space, id, on }: { space: string; id: string; on: boolean }) => {
+    const params = { path: { space, id } };
+    return call(on ? api.POST('/s/{space}/threads/{id}/archive', { params }) : api.POST('/s/{space}/threads/{id}/unarchive', { params }));
+  });
+}
+
 export function isActive(t: Thread): boolean {
   return t.state === 'running' || t.state === 'needs_you';
 }

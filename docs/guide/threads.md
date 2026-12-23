@@ -11,6 +11,22 @@
 
 On a phone, **Threads** has the list and the composer on one page, **Work** has the links to your space and your projects at the top, and the arrow in a thread goes back to the page before it.
 
+## Archive a thread
+
+Archive a thread when you do not want to see it in your lists any more. Select the archive button:
+
+- in **Recent** in the sidebar, when you point at the thread;
+- in each list of threads, at the end of the row;
+- in the header of the thread.
+
+The thread leaves **Recent** and your lists. Nothing is deleted, and search still finds it. The archive is yours alone: other people keep the thread in their lists.
+
+To see your archived threads, select **Archived** at the end of a list of threads. To put one back, select its button again. A thread also comes back by itself when something new happens in it, such as a message or a run.
+
+You cannot archive a thread that works or waits for an answer. Stop it first.
+
+## What a thread is
+
 A thread is one conversation about one task. You write what you want, an agent or the Assistant works on it, and the thread keeps the messages, the steps and the results together.
 
 This page covers how to read a thread. How to start, steer and stop one is still to write.

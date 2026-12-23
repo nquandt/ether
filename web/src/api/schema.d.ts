@@ -1135,6 +1135,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/s/{space}/threads/{id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Archives a thread for the person who asks: it leaves their lists until
+         *     something new happens in it. Nothing is deleted, search still finds it,
+         *     and other people keep it in their lists.
+         */
+        post: operations["archive_thread"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/s/{space}/threads/{id}/messages": {
         parameters: {
             query?: never;
@@ -1187,6 +1208,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["stop_thread"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/s/{space}/threads/{id}/unarchive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Puts an archived thread back in the lists of the person who asks. */
+        post: operations["unarchive_thread"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2112,6 +2150,14 @@ export interface components {
             kind: "drop_older_than";
             /** Format: int64 */
             ms: number;
+        };
+        /** @description A thread as one person sees it in a list. */
+        ListedThread: components["schemas"]["Thread"] & {
+            /**
+             * @description The person archived it, and nothing happened in it since. Only this
+             *     person's lists leave it out.
+             */
+            archived: boolean;
         };
         MeInfo: {
             deployment: components["schemas"]["Deployment"];
@@ -3180,6 +3226,8 @@ export interface components {
         /** @enum {string} */
         ThreadState: "idle" | "running" | "needs_you" | "failed" | "done";
         ThreadView: {
+            /** @description The person who asks archived it, and nothing happened in it since. */
+            archived: boolean;
             messages: components["schemas"]["Message"][];
             project?: components["schemas"]["Project"] | null;
             run?: components["schemas"]["Run"] | null;
@@ -5426,6 +5474,36 @@ export interface operations {
             };
         };
     };
+    archive_thread: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadView"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     post_message: {
         parameters: {
             query?: never;
@@ -5491,6 +5569,28 @@ export interface operations {
         };
     };
     stop_thread: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadView"];
+                };
+            };
+        };
+    };
+    unarchive_thread: {
         parameters: {
             query?: never;
             header?: never;
@@ -5651,7 +5751,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Thread"][];
+                    "application/json": components["schemas"]["ListedThread"][];
                 };
             };
         };

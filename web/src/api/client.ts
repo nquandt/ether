@@ -16,6 +16,8 @@ export type Repo = S['Repo'];
 export type Project = S['Project'];
 export type Agent = S['Agent'];
 export type Thread = S['Thread'];
+/** A thread in this person's lists: `archived` is theirs alone. */
+export type ListedThread = S['ListedThread'];
 export type ThreadView = S['ThreadView'];
 export type Message = S['Message'];
 export type Run = S['Run'];
