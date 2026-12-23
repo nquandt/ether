@@ -5786,7 +5786,7 @@ pub fn service(app: Arc<App>) -> axum::Router {
         r = r.fallback(|| async {
             (
                 StatusCode::NOT_FOUND,
-                "The web client is not built on this node. Build it with `npm run build` in web/, or set --web.",
+                "The web client is not built on this node. Build it with `npm run build` in web/, and put `web/dist` next to the program.",
             )
         });
     }
