@@ -223,6 +223,9 @@ fn put_of(
             typed::<Run>(data)
         }
         "step" => typed::<Step>(data),
+        "gwcall" => typed::<GatewayCall>(data),
+        "gitcall" => typed::<GitCall>(data),
+        "egresscall" => typed::<EgressCall>(data),
         "workitem" => typed::<WorkItem>(data),
         "inbox" => typed::<InboxItem>(data),
         "schedule" => typed::<Schedule>(data),

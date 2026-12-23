@@ -263,7 +263,8 @@ pub async fn run(app: std::sync::Arc<App>, mut stop: tokio::sync::watch::Receive
             _ = stop.changed() => return,
         }
         tokio::select! {
-            _ = resume(&app) => {}
+            // Boxed: the node's start holds this future on its stack.
+            _ = Box::pin(resume(&app)) => {}
             _ = stop.changed() => return,
         }
     }
