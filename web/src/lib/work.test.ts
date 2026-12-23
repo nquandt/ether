@@ -167,9 +167,15 @@ describe('the page of an item', () => {
 
   it('asks for the next step that fits', () => {
     expect(decisionOf(item(full('passed')), th('idle'))?.kind).toBe('review');
-    expect(decisionOf(item(full('failed', 'approved')), th('idle'))).toMatchObject({ kind: 'fix', ask: 'Ask Rook to fix' });
+    expect(decisionOf(item(full('failed', 'approved')), th('idle'))).toMatchObject({ kind: 'fix', lead: 'CI failed', text: 'on PR #7', ask: 'Ask Rook to fix' });
     expect(decisionOf(item(full('passed', 'changes_requested')), th('idle'))?.kind).toBe('changes');
     expect(decisionOf({ state: 'doing' }, { ...th('needs_you'), question: 'Which rate?' })).toMatchObject({ kind: 'answer', text: 'Which rate?' });
+  });
+
+  it('says what failed over the docked button', () => {
+    const i = item(full('failed', null, { failed_checks: ['lint'] }));
+    expect(decisionLine(decisionOf(i, th('idle'))!, i.prs)).toBe('CI failed on PR #7 · lint');
+    expect(decisionLine(decisionOf({ state: 'doing' }, th('failed'))!, [])).toBe('Rook stopped');
   });
 
   it('has no decision while work goes on, or when it is over', () => {

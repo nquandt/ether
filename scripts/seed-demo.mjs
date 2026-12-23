@@ -107,6 +107,7 @@ function pr(number, title, branch, state, checks, review = 'none', extra = {}) {
     state,
     checks,
     failed_checks: [],
+    check_counts: checks === 'none' ? null : { passed: 5, failed: 0, running: 0, total: 5 },
     review_comments: 0,
     review,
     auto_fix: false,
@@ -174,9 +175,9 @@ async function main() {
       agent: rook.id,
     });
     marks.push({ space: 'team', kind: 'project', id: project.id });
-  } else if (project.repo !== repo) {
-    console.log(`Reusing project "${projectName}" (repo ${project.repo}).`);
   }
+  const projectRepo = project.repos?.[0]?.name || repo;
+  if (projectRepo !== repo) console.log(`Reusing project "${projectName}" (repo ${projectRepo}).`);
   await api('PATCH', `/agents/${rook.id}`, { projects: [project.id] });
   await api('PATCH', `/agents/${wren.id}`, { projects: [project.id] });
 
@@ -194,14 +195,14 @@ async function main() {
   }
 
   // Work items through the public API; the seed links them to threads.
-  const item = async (title, body) => {
-    const w = await api('POST', '/work', { project: project.id, title, body });
+  const item = async (title, body, assignee) => {
+    const w = await api('POST', '/work', { project: project.id, title, body, assignee });
     marks.push({ space: 'team', kind: 'workitem', id: w.id });
     return w;
   };
   const todo = [
-    await item('Add a dark mode toggle to the settings page', 'Follow the system by default; remember the choice per device.'),
-    await item('Document the release checklist', ''),
+    await item('Add a dark mode toggle to the settings page', 'Follow the system by default; remember the choice per device.', { kind: 'agent', agent: rook.id }),
+    await item('Document the release checklist', '', { kind: 'person', person: me.id }),
     await item('Rate-limit the sign-in endpoint', 'Five tries a minute per address, then a 429 with Retry-After.'),
   ];
   const linked = {};
@@ -217,6 +218,9 @@ async function main() {
   const node = 'demo-node';
   const agentActs = (a) => ({ kind: 'agent', agent: a.id });
 
+  // Each project and each person's space counts its own runs.
+  const count = { team: 30, me: 0 };
+
   function thread(space, key, o) {
     const id = sid(`th-${key}`);
     const runId = o.run ? sid(`run-${key}`) : null;
@@ -227,7 +231,7 @@ async function main() {
       id,
       space: '',
       project: space === 'team' ? project.id : null,
-      repo: space === 'team' ? project.repo : o.repo || null,
+      repo: space === 'team' ? projectRepo : o.repo || null,
       title: o.title,
       created_by: o.by || me.id,
       worker: o.worker,
@@ -255,6 +259,7 @@ async function main() {
       const r = o.run;
       add('run', {
         id: runId,
+        number: ++count[space],
         space: '',
         thread: id,
         project: space === 'team' ? project.id : null,
@@ -269,7 +274,7 @@ async function main() {
         holder_name: '',
         lease_epoch: 0,
         lease_until: 0,
-        repo: space === 'team' ? project.repo : o.repo || null,
+        repo: space === 'team' ? projectRepo : o.repo || null,
         base: 'main',
         branch: o.pr ? o.pr.branch : r.branch || null,
         pr: o.pr || null,
@@ -304,6 +309,7 @@ async function main() {
         body: o.itemBody || '',
         state: o.itemState,
         thread: id,
+        assignee: o.agent ? { kind: 'agent', agent: o.agent.id } : null,
         pr: o.pr || null,
         updated: at(last),
       });
@@ -312,7 +318,7 @@ async function main() {
   }
 
   const setupSteps = (ago) => [
-    ['setup', 'Cloned the repository', `${project.repo} at main`, ago],
+    ['setup', 'Cloned the repository', `${projectRepo} at main`, ago],
     ['setup', 'Started the sandbox', 'host sandbox, 2 CPU', ago - 1000],
   ];
   const changes = {
@@ -485,7 +491,9 @@ async function main() {
   done('pending', {
     agent: rook,
     title: 'Cache the project list on the client',
-    pr: pr(9001, 'Cache the project list', 'ether/cache-projects', 'open', 'pending'),
+    pr: pr(9001, 'Cache the project list', 'ether/cache-projects', 'open', 'pending', 'none', {
+      check_counts: { passed: 3, failed: 0, running: 2, total: 5 },
+    }),
     messages: [
       ['me', 'The project list loads on every page. Cache it.', 2 * hour],
       ['agent', 'Opened PR #9001 (demo). Checks are running.', 90 * min],
@@ -496,6 +504,7 @@ async function main() {
     title: 'Run the web tests on Windows in CI',
     pr: pr(9002, 'Web tests on Windows', 'ether/ci-windows', 'open', 'failed', 'none', {
       failed_checks: ['web (windows-latest)', 'clippy'],
+      check_counts: { passed: 6, failed: 2, running: 0, total: 8 },
       auto_fix: true,
     }),
     fixRuns: 3,
@@ -543,7 +552,10 @@ async function main() {
     agent: rook,
     title: 'Fix the flaky clock test',
     itemState: 'done',
-    pr: pr(9006, 'Fix the flaky clock test', 'ether/clock-test', 'merged', 'passed', 'approved'),
+    pr: pr(9006, 'Fix the flaky clock test', 'ether/clock-test', 'merged', 'passed', 'approved', {
+      // In this month on each day, for the count on the agent page.
+      merged_at: Math.max(at(2 * day), Date.parse(`${new Date(now).toISOString().slice(0, 7)}-01T00:00:00Z`)),
+    }),
     messages: [
       ['me', 'The clock test fails one time in twenty. Find out why.', 3 * day],
       ['agent', 'It read the real clock. It now uses the test clock: PR #9006 (demo).', 3 * day - hour],
@@ -743,7 +755,7 @@ async function main() {
     title: 'Tidy the README of my dotfiles',
     worker: 'Assistant',
     state: 'needs_you',
-    repo: project.repo,
+    repo: projectRepo,
     messages: [
       ['me', 'Tidy the README: shorter, with an install section.', 15 * min],
       ['agent', 'Should the install section use the script or manual steps?', 10 * min],
@@ -757,7 +769,7 @@ async function main() {
   });
 
   const r = await seed({ put });
-  console.log(`Seeded project "${projectName}" (${project.repo}): ${r.written} objects, ${marks.length} marked.`);
+  console.log(`Seeded project "${projectName}" (${projectRepo}): ${r.written} objects, ${marks.length} marked.`);
   console.log(`Open ${base}/projects/${project.id}/work`);
 }
 

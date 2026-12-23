@@ -128,7 +128,7 @@ export function decisionOf(i: { state: string; prs?: HostPr[] }, t: Th | undefin
   }
   if (open.length === 0) return null;
   if (open.some((p) => p.checks === 'failed')) {
-    return { kind: 'fix', tone: 'danger', lead: 'CI failed.', text: failedText(open), links: links('Open'), ask: ask('to fix') };
+    return { kind: 'fix', tone: 'danger', lead: 'CI failed', text: failedText(open).replace(/^CI failed /, ''), links: links('Open'), ask: ask('to fix') };
   }
   if (open.some((p) => p.review === 'changes_requested')) {
     return { kind: 'changes', tone: 'warn', lead: 'A reviewer asked for changes.', text: '', links: links('Open'), ask: ask('for a change') };
@@ -161,7 +161,7 @@ export function decisionLine(d: Decision, prs: RowPr[] | undefined): string {
   if (d.kind === 'merge' || d.kind === 'review') {
     return [d.kind === 'merge' ? 'Approved' : 'Not approved yet', passedText(prs)].filter(Boolean).join(' · ');
   }
-  return d.kind === 'fix' && d.text.startsWith('CI') ? d.text : d.lead.replace(/\.$/, '');
+  return d.lead === 'CI failed' ? `${d.lead} ${d.text}` : d.lead.replace(/\.$/, '');
 }
 
 /** How many Todo items a list shows before "N more". */

@@ -2996,3 +2996,43 @@ body {
   font-size: 14px;
   color: var(--muted-foreground);
 }
+/* The rows of a profile start where its text starts. */
+.o .page .list-row.a-run {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+}
+.o .page .list-row.a-run::before {
+  left: 0;
+  right: 0;
+}
+.o .a-run .tx {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+}
+.o .a-run .t {
+  flex: 1;
+  font-weight: 500;
+}
+.o .a-run .d {
+  flex: none;
+}
+.o .a-run .w {
+  width: 72px;
+  text-align: right;
+}
+.o.ph-app .a-runs .c-row {
+  margin: 0 -16px;
+  padding-inline: 16px;
+}
+/* A person on a white card or row. */
+.o.t-light :is(.w-row, .f-card, .w-facts) .f-av:not(.ag, .none) {
+  background: var(--accent);
+}
+/* The ring of an open picker is outside its text. */
+.o .f-kv.w-facts > span:has(.w-pick) {
+  overflow: visible;
+}

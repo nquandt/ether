@@ -240,7 +240,7 @@ function RecentRuns({ agent }: { agent: string }) {
   const rows = (runs.data ?? []).slice(0, 10);
   if (rows.length === 0) return null;
   return (
-    <div>
+    <div className="a-runs">
       <p className="f-h" style={{ padding: '6px 0' }}>
         Recent runs
       </p>
@@ -331,7 +331,7 @@ function AgentIdPart({ a, owner }: { a: Agent; owner: boolean }) {
             ) : (
               <>
                 <span>Not set up</span>
-                <span>Its project runs on Azure DevOps stop until an owner sets it up.</span>
+                <span style={{ whiteSpace: 'normal' }}>Its project runs on Azure DevOps stop until an owner sets it up.</span>
               </>
             )}
           </div>
