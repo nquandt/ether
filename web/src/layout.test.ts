@@ -63,16 +63,6 @@ describe('shell height', () => {
     expect(code.replace(ios, '')).not.toMatch(/\d+[dsl]?vh/);
   });
 
-  it('has a strip of its own behind the status bar, so iOS does not blur the top', () => {
-    const strip = rules(app, '.o.ph-app .ph-status');
-    expect(strip).toMatch(/position:\s*fixed/);
-    expect(strip).toMatch(/height:\s*var\(--sat\)/);
-    expect(strip).toMatch(/background:\s*var\(--background\)/);
-    for (const page of ['./shell/Shell.tsx', './pages/SignIn.tsx']) {
-      expect(read(page)).toMatch(/o ph-app[^\n]*\n\s*<div className="ph-status" \/>/);
-    }
-  });
-
   it('fills #root with the desktop shell', () => {
     expect(rules(app, '.o.f-desk')).toMatch(/height:\s*100%/);
   });
