@@ -1511,6 +1511,87 @@ async fn the_assistant_recalls_through_the_runner_within_its_scope() {
     w.node.stop().await;
 }
 
+/// The tools of the registry through a real runner: an agent adds a work
+/// item in its project, and the hand-over of the Assistant waits for Ana.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_works_with_ether_through_the_runner() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    let path = w
+        .thread("Note it\nuse tool ether_work_create {\"title\": \"Loose tile\"}")
+        .await;
+    let v =
+        w.c.wait("the agent's work item", &path, |v| {
+            v["run"]["state"] == "done"
+        })
+        .await;
+    let answer = last_agent_message(&v);
+    assert!(answer.contains("Made work item"), "{answer}");
+    let steps = v["steps"].as_array().unwrap();
+    assert!(
+        steps
+            .iter()
+            .any(|s| s["title"] == "Added a work item Loose tile"),
+        "{steps:#?}"
+    );
+    let line = v["messages"].as_array().unwrap();
+    let line = line.iter().find(|m| m["author"] == "system");
+    let line = line.expect("the line in the thread")["body"].as_str();
+    assert!(line.unwrap().starts_with("Made work item ["), "{line:?}");
+    let project = v["thread"]["project"].as_str().unwrap().to_string();
+
+    // The same tool for another place, and a tool that is not for an agent.
+    let path = w
+        .thread("Look\nuse tool ether_project_read {\"project\": \"Private\"}")
+        .await;
+    let v =
+        w.c.wait("the refused read", &path, |v| v["run"]["state"] == "done")
+            .await;
+    let answer = last_agent_message(&v);
+    assert!(
+        answer.contains("no such project that this run can see"),
+        "{answer}"
+    );
+
+    let text = format!(
+        "Hand it over\nuse tool ether_handover {}",
+        json!({"project": project, "brief": "Fix the loose tile"})
+    );
+    let t =
+        w.c.ok(
+            "POST",
+            "/threads",
+            json!({"text": text, "backend": w.backend}),
+        )
+        .await;
+    let path = format!(
+        "/s/{}/threads/{}",
+        t["thread"]["space"].as_str().unwrap(),
+        t["thread"]["id"].as_str().unwrap()
+    );
+    let v =
+        w.c.wait("the waiting card", &path, |v| v["run"]["state"] == "done")
+            .await;
+    let answer = last_agent_message(&v);
+    assert!(answer.contains("This waits for the person"), "{answer}");
+    let (st, cards) = w.c.send("GET", "/cards", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let id = cards[0]["id"].as_str().expect("one card").to_string();
+    let c =
+        w.c.ok("POST", &format!("/cards/{id}"), json!({"approve": true}))
+            .await;
+    assert_eq!(c["state"], "approved", "{c}");
+    let made = c["link"].as_str().unwrap().rsplit('/').next().unwrap();
+    let path = format!("/s/{}/threads/{made}", w.space);
+    let v =
+        w.c.wait("the new thread", &path, |v| v["run"]["state"] == "done")
+            .await;
+    assert_eq!(v["messages"][0]["body"], "Fix the loose tile");
+    w.node.stop().await;
+}
+
 /// The changes of the message at `v` stay in the thread: nothing about it
 /// looks broken, and the diff is there.
 async fn assert_kept(w: &mut World, v: &Value, title: &str, reason: Value) {
