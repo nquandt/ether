@@ -622,12 +622,18 @@ async fn a_run_goes_on_after_its_node_dies_mid_turn() {
             (3, StepKind::Tool, a_name.clone(), "Wrote notes.md".into()),
             (
                 4,
+                StepKind::Note,
+                b_name.clone(),
+                format!("{a_name} went offline. {b_name} continues this run from step 3.")
+            ),
+            (
+                5,
                 StepKind::Setup,
                 b_name.clone(),
                 format!("Set up on {b_name}")
             ),
             (
-                5,
+                6,
                 StepKind::Model,
                 b_name.clone(),
                 "I wrote `notes.md`.".into()
