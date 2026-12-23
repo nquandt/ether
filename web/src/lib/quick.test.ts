@@ -24,6 +24,7 @@ describe('pageContext', () => {
     );
     expect(pageContext('/projects/p1/overview', {}, data)).toBe('Billing · Overview');
     expect(pageContext('/projects/p1/agents', {}, data)).toBe('Billing · Agents');
+    expect(pageContext('/projects/p1/settings/members', {}, data)).toBe('Billing · Settings · Members');
     expect(pageContext('/projects/gone/work', {}, {})).toBe('A project · Work board');
   });
 
@@ -37,7 +38,8 @@ describe('pageContext', () => {
     expect(pageContext('/search', { q: ' flaky ' }, data)).toBe('Search · “flaky”');
     expect(pageContext('/search', {}, data)).toBe('Search');
     expect(pageContext('/agents/a1', {}, data)).toBe('Agents · Rook');
-    expect(pageContext('/nodes', {}, data)).toBe('Nodes · 3 online');
+    expect(pageContext('/settings/nodes', {}, data)).toBe('Settings · Nodes and storage · 3 online');
+    expect(pageContext('/settings/my-models', {}, data)).toBe('Settings · My models');
     expect(pageContext('/settings', {}, data)).toBe('Settings');
     expect(pageContext('/archived', {}, data)).toBe('Archived projects');
     expect(pageContext('/elsewhere', {}, data)).toBe('Ether');
@@ -46,7 +48,7 @@ describe('pageContext', () => {
   it('leaves out counts that are not loaded yet', () => {
     expect(pageContext('/', {}, {})).toBe('New chat');
     expect(pageContext('/inbox', {}, {})).toBe('Inbox');
-    expect(pageContext('/nodes', {}, {})).toBe('Nodes');
+    expect(pageContext('/settings/nodes', {}, {})).toBe('Settings · Nodes and storage');
   });
 });
 

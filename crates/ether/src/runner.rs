@@ -76,7 +76,7 @@ fn slug(text: &str) -> String {
 // ---- Starting and controlling runs (any node, through the store) ----
 
 /// Why a personal chat of a team does not start on a shared model.
-const OWN_MODEL: &str = "a personal chat uses a model of your own, not the shared models of the agents: add one in Settings, You";
+const OWN_MODEL: &str = "a personal chat uses a model of your own, not the shared models of the agents: add one in Settings, My models";
 
 /// Why nothing starts for a person who left the Entra groups, or whom an
 /// owner removed.
@@ -142,7 +142,7 @@ async fn actor(
             refused(if is_team {
                 OWN_MODEL
             } else {
-                "add a model first: Settings, Models"
+                "add a model first: Settings, My models or Shared models"
             })
         })
     };

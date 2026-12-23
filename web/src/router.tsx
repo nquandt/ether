@@ -1,4 +1,4 @@
-import { createRootRoute, createRoute, createRouter, Navigate } from '@tanstack/react-router';
+import { createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
 import { Root } from './shell/Root';
 import { Home, ThreadsPage } from './pages/Home';
 import { Claim } from './pages/SignIn';
@@ -8,10 +8,8 @@ import { ProjectPage } from './pages/Project';
 import { WorkPage } from './pages/Work';
 import { SpacePage } from './pages/Space';
 import { AgentsPage } from './pages/Agents';
-import { NodesPage } from './pages/Nodes';
-import { useSetup } from './api/hooks';
 import { GoOnce, useProjectLink } from './shell/places';
-import { SettingsPage } from './pages/Settings';
+import { SettingsPage } from './pages/settings/Settings';
 import { PairApprovePage } from './ui/pairing';
 import { ArchivedPage, SearchPage } from './pages/Search';
 
@@ -75,6 +73,13 @@ export const projectRoute = createRoute({
   component: ProjectPage,
 });
 
+/** A page of a project's Settings tab. */
+const projectSettings = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/projects/$id/settings/$page',
+  component: ProjectPage,
+});
+
 const projectIndex = createRoute({
   getParentRoute: () => rootRoute,
   path: '/projects/$id',
@@ -100,14 +105,8 @@ const archived = createRoute({ getParentRoute: () => rootRoute, path: '/archived
 
 const agents = createRoute({ getParentRoute: () => rootRoute, path: '/agents', component: AgentsPage });
 export const agentRoute = createRoute({ getParentRoute: () => rootRoute, path: '/agents/$id', component: AgentsPage });
-/** The Nodes page, or Settings in a company's deployment, which has none. */
-function NodesRoute() {
-  const setup = useSetup();
-  if (setup.data?.entra) return <Navigate to="/settings" replace />;
-  return setup.isPending ? null : <NodesPage />;
-}
-const nodes = createRoute({ getParentRoute: () => rootRoute, path: '/nodes', component: NodesRoute });
 const settings = createRoute({ getParentRoute: () => rootRoute, path: '/settings', component: SettingsPage });
+const settingsPage = createRoute({ getParentRoute: () => rootRoute, path: '/settings/$page', component: SettingsPage });
 
 const routeTree = rootRoute.addChildren([
   home,
@@ -120,11 +119,12 @@ const routeTree = rootRoute.addChildren([
   work,
   space,
   projectRoute,
+  projectSettings,
   projectIndex,
   agents,
   agentRoute,
-  nodes,
   settings,
+  settingsPage,
   searchRoute,
   archived,
 ]);

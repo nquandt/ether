@@ -37,7 +37,7 @@ export const newChat = (navigate: Navigate) => void navigate({ to: '/' }).then((
  * the field or the panel handles).
  */
 export function runCommand(id: CommandId, navigate: Navigate): boolean {
-  const go = (to: '/threads' | '/inbox' | '/work' | '/agents' | '/nodes' | '/settings' | '/search') => void navigate({ to });
+  const go = (to: '/threads' | '/inbox' | '/work' | '/agents' | '/settings' | '/search') => void navigate({ to });
   switch (id) {
     case 'new-chat':
       newChat(navigate);
@@ -73,7 +73,7 @@ export function runCommand(id: CommandId, navigate: Navigate): boolean {
       go('/agents');
       return true;
     case 'go-nodes':
-      go('/nodes');
+      void navigate({ to: '/settings/$page', params: { page: 'nodes' } });
       return true;
     case 'go-settings':
       go('/settings');

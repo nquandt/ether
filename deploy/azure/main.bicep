@@ -111,7 +111,7 @@ param egressGithub string = 'on'
 @description('OPTIONAL: the private Azure Artifacts feeds (NuGet and npm) that run sandboxes may read, comma-separated: <org>/<project>/<feed>, <org>/<feed> for a feed of the organization, or <org> for all its feeds. A run reads as its own Azure DevOps identity (the agent user of a project run, the person of a personal run), so give that identity a role on the feed. Empty: none (docs/deploy-azure.md, "Private feeds").')
 param egressAdoFeeds string = ''
 
-@description('OPTIONAL: the Azure DevOps organization URL, https://dev.azure.com/<org>. A project run acts as its team agent\'s Agent ID agent user, a personal run as the person (their own Microsoft account); the deployment\'s identity is never an Azure DevOps identity. An owner connects it in Settings, Git, Azure DevOps, Microsoft Entra. It needs Entra sign-in (entraClientId) and, for team agents, agentIdBlueprint; the agent users need access in the organization first: deploy/azure/ado-grant.sh.')
+@description('OPTIONAL: the Azure DevOps organization URL, https://dev.azure.com/<org>. A project run acts as its team agent\'s Agent ID agent user, a personal run as the person (their own Microsoft account); the deployment\'s identity is never an Azure DevOps identity. An owner connects it in Settings, Shared Git, Azure DevOps, Microsoft Entra. It needs Entra sign-in (entraClientId) and, for team agents, agentIdBlueprint; the agent users need access in the organization first: deploy/azure/ado-grant.sh.')
 param adoOrgUrl string = ''
 
 @description('Tags on every resource.')

@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react';
 
-/** The person's theme choice (Settings → You). The server keeps it on the person. */
+/** The person's theme choice (Settings → Profile). The server keeps it on the person. */
 export type ThemeChoice = 'system' | 'light' | 'dark';
 export type ThemeClass = 't-light' | 't-dark';
 

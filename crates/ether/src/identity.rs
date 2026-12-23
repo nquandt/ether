@@ -141,7 +141,7 @@ pub async fn ado_authorization(app: &App, sandbox: &str, org: &str) -> Res<Strin
             .await
             .map(|t| format!("Bearer {t}")),
         None => Err(refused(format!(
-            "connect Azure DevOps first: the organization \"{org}\" (Settings, Git), with a token that may read packages"
+            "connect Azure DevOps first: the organization \"{org}\" (Settings, My accounts or Shared Git), with a token that may read packages"
         ))),
     }
 }
@@ -191,7 +191,7 @@ pub async fn entra_token(app: &App, acts_as: &ActsAs, scope: &str) -> Res<String
 }
 
 /// Why a person's run cannot reach Azure DevOps: no Microsoft account.
-pub const CONNECT_ACCOUNT: &str = "connect your Microsoft account: sign out and sign in again with Microsoft (Settings, Account), so that Ether can act as you on Azure DevOps";
+pub const CONNECT_ACCOUNT: &str = "connect your Microsoft account: sign out and sign in again with Microsoft (Settings, My accounts), so that Ether can act as you on Azure DevOps";
 
 async fn person_token(
     app: &App,

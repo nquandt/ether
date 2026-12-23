@@ -4,6 +4,8 @@
  * sets the title.
  */
 
+import { settingsTitle } from './settingsPages';
+
 /** The name that a new deployment gets; many have it, so it names none. */
 const DEFAULT_NAME = 'Ether';
 
@@ -17,7 +19,6 @@ const PAGES: Record<string, string> = {
   search: 'Search',
   archived: 'Archived',
   agents: 'Agents',
-  nodes: 'Nodes',
   settings: 'Settings',
   pair: 'New device',
   claim: 'Set up',
@@ -27,6 +28,8 @@ const PAGES: Record<string, string> = {
 /** The page of a path: "/inbox" is Inbox. None for a path with no name. */
 export function pageOf(pathname: string): string | undefined {
   if (pathname.startsWith('/threads/')) return 'Thread';
+  const [first, second] = pathname.split('/').filter(Boolean);
+  if (first === 'settings') return settingsTitle(second) ?? PAGES.settings;
   return PAGES[pathname.split('/')[1] ?? ''];
 }
 

@@ -293,7 +293,7 @@ function ItemView({ i, where, onDone }: { i: InboxItem; where: string; onDone: (
         </Link>
       )}
       {i.kind === 'paused' && i.project && !i.thread && (
-        <Link className="f-btn" to="/projects/$id/$tab" params={{ id: i.project, tab: 'settings' }} search={{}}>
+        <Link className="f-btn" to="/projects/$id/settings/$page" params={{ id: i.project, page: 'outside' }}>
           Open the project
         </Link>
       )}

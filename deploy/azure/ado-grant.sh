@@ -148,4 +148,4 @@ JSON
   done
 done
 
-echo "Done. Next: in Ether, Settings, Git, Azure DevOps, Microsoft Entra; then each agent's Agent ID on its page."
+echo "Done. Next: in Ether, Settings, Shared Git, Azure DevOps, Microsoft Entra; then each agent's Agent ID on its page."

@@ -106,8 +106,10 @@ async fn pick(app: &App, host: GitHost, acts_as: &ActsAs, repo: Option<&str>) ->
     let s = scope(app, host, acts_as).await?;
     let Some(first) = s.all().next() else {
         return Err(refused(match host {
-            GitHost::Github => "connect GitHub first: Settings, Git",
-            GitHost::AzureDevops => "connect Azure DevOps first: Settings, Git",
+            GitHost::Github => "connect GitHub first: Settings, My accounts or Shared Git",
+            GitHost::AzureDevops => {
+                "connect Azure DevOps first: Settings, My accounts or Shared Git"
+            }
         }));
     };
     let Some(repo) = repo else {
@@ -126,10 +128,10 @@ async fn pick(app: &App, host: GitHost, acts_as: &ActsAs, repo: Option<&str>) ->
                     whose(acts_as),
                     match acts_as {
                         ActsAs::Agent { .. } => format!(
-                            "An owner of this Ether can connect {org} (Settings, Git)."
+                            "An owner of this Ether can connect {org} (Settings, Shared Git)."
                         ),
                         ActsAs::Owner { .. } => format!(
-                            "Connect a token of {org}, or ask an owner of this Ether to connect it (Settings, Git)."
+                            "Connect a token of {org} (Settings, My accounts), or ask an owner of this Ether to connect it (Settings, Shared Git)."
                         ),
                     }
                 ))
@@ -196,10 +198,10 @@ async fn github(app: &App, s: &Scope, acts_as: &ActsAs, repo: &str) -> Res<GitCo
         whose(acts_as),
         match acts_as {
             ActsAs::Agent { .. } => format!(
-                "An owner of this Ether can install the GitHub App on {owner} and then select Refresh on the connection (Settings, Git), or connect a token that reaches {repo}."
+                "An owner of this Ether can install the GitHub App on {owner} and then select Refresh on the connection (Settings, Shared Git), or connect a token that reaches {repo}."
             ),
             ActsAs::Owner { .. } => format!(
-                "Sign in to GitHub or connect a token that reaches {repo} (Settings, Git). If {owner} has this Ether's GitHub App, an owner of this Ether selects Refresh on its connection."
+                "Sign in to GitHub or connect a token that reaches {repo} (Settings, My accounts). If {owner} has this Ether's GitHub App, an owner of this Ether selects Refresh on its connection."
             ),
         }
     )))
