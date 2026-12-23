@@ -288,7 +288,7 @@ If one of these is wrong, do not let people in yet, and [report it](#report-a-pr
 
 **Not seen live, only tested in CI:** an organization on `*.visualstudio.com`, a project with repositories of several GitHub organizations, and a restore of a backup on Azure.
 
-**Tested with the real Microsoft Entra ID, but not yet through a deployed Ether:** the sign-in with the app's own permission, new in 0.1.12. An app with no consent at all signed a person in with their groups, also with **Assignment required** on. The renewed token had the groups, and had none a few seconds after the person left the group.
+**The sign-in with the app's own permission, new in 0.1.12:** seen live on Azure, after an update from 0.1.11 and with a new sign-in. The daily renewal was tested with the real Microsoft Entra ID, but not yet through a deployed Ether, so [check it](#check-the-renewal-of-the-sign-in). An app with no consent at all signed a person in with their groups, also with **Assignment required** on. The renewed token had the groups, and had none a few seconds after the person left the group.
 
 **Good to know:**
 
