@@ -655,6 +655,16 @@ Ether pushed the branch and opened a PR at the end of each message with a diff, 
 - **The plan is in the side panel,** not in the feed (the boards have it in the feed). On a phone it is in the sheet, with the strip of the ThreadPhone board.
 - **Outputs are in the side panel too.** A pull request is one kind of output; files and artifacts ([#156](https://github.com/nquandt/ether/issues/156)) come later in the same list. The PR card at the end of the feed stays.
 
+### The start of a sandbox and its settings (2026-12-23)
+
+- **The start is one block in the feed**, live while the sandbox starts and one line after. It is not a level of detail: a person who waits wants to see for what.
+- **The setup command is a setting of the project, not a file of the repository.** The admin of the project sets it, so a pull request cannot change what the next sandbox runs. It has the rights of the run and no more.
+- **A setup command that fails does not end the run**, as with the tools: the agent often can go on or repair it. The thread shows the output.
+- **The deployment has the limits, the project its values.** Only an owner sets the limits (4 CPUs, 8 GB of memory, 50 GB of disk, 30 minutes for the setup command to begin with). A lower limit also counts for a project that has a higher value.
+- **A disk size is for Azure only.** Docker has a disk limit only with some storage drivers, and microsandbox has none here. The settings page says so.
+- **"Retry with N GB" is for the thread, not for the project.** One heavy task does not make each sandbox of the project larger. The size is double what the sandbox had, up to the limit.
+- **An empty repository is an error in plain words.** To start from an empty tree, the run would push the first commit of the base branch, which the Git route does not permit. A person makes the first commit.
+
 ## UI v1 (locked 2026-12-19)
 
 See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/first-run-failures-2026-12-19](../design/first-run-failures-2026-12-19/README.md).
@@ -671,6 +681,16 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/
 - **A thread keeps its project, or the person's own space, selected** in the sidebar, not Threads.
 - **One list of threads**: Threads, the Threads tab of a project and the own space show the same groups (Running, Recent). A page of one place has a composer that starts a thread there; Threads, the page of every place, has a filter and no composer.
 - **Work is a page** with the work items of all projects. Before, it went to the board of one project, which repeated the link of that project. On a phone it also has the links to the projects, which had no link there.
+
+### Work items, run numbers and the agent of a thread (2026-12-23)
+
+- **A run number counts in one place**: a project, or the own space of a person. It is stored with the run. The first number is the count of the runs that were there before, plus one. Runs from before have no number, and so do runs that a node of version 0.1.20 or older starts.
+- **A project thread may use any agent that has the project in its list.** A project that acts as its owner may use one too. The team agent stays the default. The agent is stored on the thread, so each later message goes to the same agent.
+- **The assignee is a person or an agent.** An agent as assignee is the agent that Start uses. When an item with no assignee starts, it gets the agent that works. A new assignee does not change the agent of a thread that exists.
+- **Ether never merges.** "Merge in GitHub" opens the pull request on its host.
+- **No budget for a work item**, so its spend has no limit next to it.
+- **The board and the list have the same "Needs you" group.** The column shows only when it has an item.
+- **An agent page shows a run only to a person who may read its project.** The spend and the count of merged pull requests are for all its projects.
 
 ### Archive a thread (2026-12-23)
 

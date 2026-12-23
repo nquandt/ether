@@ -107,6 +107,7 @@ function pr(number, title, branch, state, checks, review = 'none', extra = {}) {
     state,
     checks,
     failed_checks: [],
+    check_counts: checks === 'none' ? null : { passed: 5, failed: 0, running: 0, total: 5 },
     review_comments: 0,
     review,
     auto_fix: false,
@@ -174,9 +175,11 @@ async function main() {
       agent: rook.id,
     });
     marks.push({ space: 'team', kind: 'project', id: project.id });
-  } else if (project.repo !== repo) {
-    console.log(`Reusing project "${projectName}" (repo ${project.repo}).`);
   }
+  const projectRepo = project.repos?.[0]?.name || repo;
+  if (projectRepo !== repo) console.log(`Reusing project "${projectName}" (repo ${projectRepo}).`);
+  // The API gives a list of repositories; the demo has one.
+  project.repo = projectRepo;
   await api('PATCH', `/agents/${rook.id}`, { projects: [project.id] });
   await api('PATCH', `/agents/${wren.id}`, { projects: [project.id] });
 
@@ -194,14 +197,14 @@ async function main() {
   }
 
   // Work items through the public API; the seed links them to threads.
-  const item = async (title, body) => {
-    const w = await api('POST', '/work', { project: project.id, title, body });
+  const item = async (title, body, assignee) => {
+    const w = await api('POST', '/work', { project: project.id, title, body, assignee });
     marks.push({ space: 'team', kind: 'workitem', id: w.id });
     return w;
   };
   const todo = [
-    await item('Add a dark mode toggle to the settings page', 'Follow the system by default; remember the choice per device.'),
-    await item('Document the release checklist', ''),
+    await item('Add a dark mode toggle to the settings page', 'Follow the system by default; remember the choice per device.', { kind: 'agent', agent: rook.id }),
+    await item('Document the release checklist', '', { kind: 'person', person: me.id }),
     await item('Rate-limit the sign-in endpoint', 'Five tries a minute per address, then a 429 with Retry-After.'),
   ];
   const linked = {};
@@ -217,6 +220,9 @@ async function main() {
   const node = 'demo-node';
   const agentActs = (a) => ({ kind: 'agent', agent: a.id });
 
+  // Each project and each person's space counts its own runs.
+  const count = { team: 30, me: 0 };
+
   function thread(space, key, o) {
     const id = sid(`th-${key}`);
     const runId = o.run ? sid(`run-${key}`) : null;
@@ -227,7 +233,7 @@ async function main() {
       id,
       space: '',
       project: space === 'team' ? project.id : null,
-      repo: space === 'team' ? project.repo : o.repo || null,
+      repo: space === 'team' ? projectRepo : o.repo || null,
       title: o.title,
       created_by: o.by || me.id,
       worker: o.worker,
@@ -255,6 +261,7 @@ async function main() {
       const r = o.run;
       add('run', {
         id: runId,
+        number: ++count[space],
         space: '',
         thread: id,
         project: space === 'team' ? project.id : null,
@@ -266,10 +273,10 @@ async function main() {
         step: (r.steps || []).length,
         plan: r.plan || [],
         holder: '',
-        holder_name: '',
+        holder_name: r.node || '',
         lease_epoch: 0,
         lease_until: 0,
-        repo: space === 'team' ? project.repo : o.repo || null,
+        repo: space === 'team' ? projectRepo : o.repo || null,
         base: 'main',
         branch: o.pr ? o.pr.branch : r.branch || null,
         pr: o.pr || null,
@@ -279,6 +286,26 @@ async function main() {
         question: r.question || null,
         error: r.error || null,
         activity: r.activity || null,
+        // The branch of its repository on the host, the start of its sandbox
+        // and why it failed.
+        ...(r.on_host
+          ? {
+              repos: [
+                {
+                  host: 'github',
+                  name: project.repo,
+                  folder: project.repo.split('/')[1],
+                  base: 'main',
+                  branch: r.branch,
+                  changes: r.changes || null,
+                  ...r.on_host,
+                },
+              ],
+            }
+          : {}),
+        start: r.start || null,
+        failure: r.failure || null,
+        tries: r.tries || [],
         started: at(r.started || last + 10 * min),
         updated: at(last),
         fix_runs: r.fix_runs || 0,
@@ -305,6 +332,7 @@ async function main() {
         body: o.itemBody || '',
         state: o.itemState,
         thread: id,
+        assignee: o.agent ? { kind: 'agent', agent: o.agent.id } : null,
         pr: o.pr || null,
         updated: at(last),
       });
@@ -313,8 +341,25 @@ async function main() {
   }
 
   const setupSteps = (ago) => [
-    ['setup', 'Cloned the repository', `${project.repo} at main`, ago],
+    ['setup', 'Cloned the repository', `${projectRepo} at main`, ago],
     ['setup', 'Started the sandbox', 'host sandbox, 2 CPU', ago - 1000],
+  ];
+  // What a sandbox did before the agent began: [what, title, seconds, state,
+  // output]. Without `ready`, it still starts.
+  const start = (seq, ago, steps, ready = true) => {
+    let t = at(ago);
+    const list = steps.map(([what, title, seconds, state = 'done', detail = null]) => {
+      const started = t;
+      t += seconds * 1000;
+      return { what, title, state, started, ended: state === 'running' ? null : t, detail };
+    });
+    return { at: seq, steps: list, ready: ready ? t : null };
+  };
+  const setUp = [
+    ['create', 'Created the sandbox', 3],
+    ['connect', 'Connected', 1],
+    ['clone', `Cloned ${project.repo}`, 6],
+    ['tools', 'Installed node 24', 22],
   ];
   const changes = {
     files: [
@@ -418,13 +463,39 @@ async function main() {
         { text: 'Open a PR', state: 'todo' },
       ],
       steps: [
-        ...setupSteps(39 * min),
+        ['setup', 'Set up on ci-west-2', null, 39 * min],
         ['model', 'Planned the change', null, 35 * min],
         ['tool', 'Wrote web/src/lib/theme.ts', null, 20 * min],
+        ['note', 'ci-west-2 went offline. mini-1 continues this run from step 3.', null, 15 * min],
         ['tool', 'Ran npm test', '3 passed', 12 * min],
       ],
+      node: 'mini-1',
+      start: start(1, 39 * min, [
+        ...setUp,
+        ['command', 'The setup command failed (exit code 1): npm run build:icons', 9, 'failed', 'npm error Missing script: "build:icons"'],
+      ]),
+      branch: 'rook/theme-picker',
+      on_host: { commits: null, unpushed: true },
       changes,
       diff,
+    },
+  });
+
+  // A sandbox that starts.
+  thread('team', 'starting', {
+    title: 'Explain how the sign-in works',
+    worker: 'Rook',
+    agent: rook,
+    state: 'running',
+    messages: [['me', 'Explain how the sign-in works, with the files.', min / 2 + 1000]],
+    run: {
+      state: 'running',
+      started: min / 2,
+      spent: 0,
+      tokens: 0,
+      node: 'mini-1',
+      steps: [['setup', 'Set up on mini-1', null, min / 2]],
+      start: start(1, min / 2, [...setUp.slice(0, 3), ['tools', 'Installing node 24', 0, 'running']], false),
     },
   });
 
@@ -440,19 +511,30 @@ async function main() {
     messages: [
       ['me', 'Upgrade the HTTP client to the next major version and fix what breaks.', 5 * hour],
       ['agent', 'Updated the version and fixed 6 call sites. The build fails in the TLS feature: the new version renamed it.', 4 * hour + 30 * min],
-      ['system', 'The run failed: the sandbox ran out of disk while building.', 4 * hour + 20 * min],
     ],
     run: {
       state: 'failed',
       started: 5 * hour - min,
-      error: 'No space left on device (os error 28) while building in the sandbox. 2.1 GB of 2.0 GB used.',
+      error: 'the sandbox ran out of memory and stopped',
       spent: 61,
       steps: [
-        ...setupSteps(5 * hour - min),
+        ['setup', 'Set up on ci-west-2', null, 5 * hour - min],
         ['tool', 'Ran cargo update -p http-client', null, 4 * hour + 50 * min],
         ['tool', 'Ran cargo build', 'error: feature `rustls` not found', 4 * hour + 35 * min],
-        ['error', 'Run failed', 'No space left on device (os error 28)', 4 * hour + 20 * min],
+        ['error', 'Failed, retrying once', 'the sandbox ran out of memory and stopped', 4 * hour + 28 * min],
+        ['setup', 'Set up on mini-1', null, 4 * hour + 27 * min],
+        ['tool', 'Edited src/client.rs', null, 4 * hour + 24 * min],
+        ['error', 'Failed', 'the sandbox ran out of memory and stopped', 4 * hour + 20 * min],
       ],
+      node: 'mini-1',
+      start: start(5, 4 * hour + 27 * min, setUp),
+      failure: { kind: 'memory', during: 'cargo build', had_gb: 4, more_gb: 8 },
+      tries: [
+        { node: 'ci-west-2', error: 'the sandbox ran out of memory and stopped', step: 3, at: at(4 * hour + 28 * min) },
+        { node: 'mini-1', error: 'the sandbox ran out of memory and stopped', step: 7, at: at(4 * hour + 20 * min) },
+      ],
+      branch: 'wren/http-client',
+      on_host: { commits: 2, unpushed: false },
     },
   });
 
@@ -486,7 +568,9 @@ async function main() {
   done('pending', {
     agent: rook,
     title: 'Cache the project list on the client',
-    pr: pr(9001, 'Cache the project list', 'ether/cache-projects', 'open', 'pending'),
+    pr: pr(9001, 'Cache the project list', 'ether/cache-projects', 'open', 'pending', 'none', {
+      check_counts: { passed: 3, failed: 0, running: 2, total: 5 },
+    }),
     messages: [
       ['me', 'The project list loads on every page. Cache it.', 2 * hour],
       ['agent', 'Opened PR #9001 (demo). Checks are running.', 90 * min],
@@ -497,6 +581,7 @@ async function main() {
     title: 'Run the web tests on Windows in CI',
     pr: pr(9002, 'Web tests on Windows', 'ether/ci-windows', 'open', 'failed', 'none', {
       failed_checks: ['web (windows-latest)', 'clippy'],
+      check_counts: { passed: 6, failed: 2, running: 0, total: 8 },
       auto_fix: true,
     }),
     fixRuns: 3,
@@ -546,7 +631,10 @@ async function main() {
     agent: rook,
     title: 'Fix the flaky clock test',
     itemState: 'done',
-    pr: pr(9006, 'Fix the flaky clock test', 'ether/clock-test', 'merged', 'passed', 'approved'),
+    pr: pr(9006, 'Fix the flaky clock test', 'ether/clock-test', 'merged', 'passed', 'approved', {
+      // In this month on each day, for the count on the agent page.
+      merged_at: Math.max(at(2 * day), Date.parse(`${new Date(now).toISOString().slice(0, 7)}-01T00:00:00Z`)),
+    }),
     messages: [
       ['me', 'The clock test fails one time in twenty. Find out why.', 3 * day],
       ['agent', 'It read the real clock. It now uses the test clock: PR #9006 (demo).', 3 * day - hour],
@@ -647,8 +735,8 @@ async function main() {
     run: sid('run-failed'),
     agent: wren.id,
     title: 'Wren stopped: Upgrade the HTTP client',
-    body: 'No space left on device (os error 28) while building in the sandbox.',
-    options: ['Retry', 'Dismiss'],
+    body: 'The sandbox ran out of memory during `cargo build` (4 GB limit).',
+    options: ['Retry with 8 GB', 'Retry', 'Dismiss'],
     created: at(4 * hour + 20 * min),
   });
   inbox('budget', {
@@ -771,7 +859,7 @@ async function main() {
     title: 'Tidy the README of my dotfiles',
     worker: 'Assistant',
     state: 'needs_you',
-    repo: project.repo,
+    repo: projectRepo,
     messages: [
       ['me', 'Tidy the README: shorter, with an install section.', 15 * min],
       ['agent', 'Should the install section use the script or manual steps?', 10 * min],
@@ -785,7 +873,7 @@ async function main() {
   });
 
   const r = await seed({ put });
-  console.log(`Seeded project "${projectName}" (${project.repo}): ${r.written} objects, ${marks.length} marked.`);
+  console.log(`Seeded project "${projectName}" (${projectRepo}): ${r.written} objects, ${marks.length} marked.`);
   console.log(`Open ${base}/projects/${project.id}/work`);
 }
 

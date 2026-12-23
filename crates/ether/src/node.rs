@@ -1320,7 +1320,10 @@ impl Inner {
                 if let Err(e) = self.lease(p.space.clone()).await {
                     eprintln!("{}: lease failed: {e}", p.space);
                 }
-            } else {
+            } else if crate::spaces::is_personal(&p.space) {
+                // The opt-in is about personal spaces only. A space of the
+                // node's config stays: the next request would join it again,
+                // and the node would leave it again, without end.
                 self.leave(&p.space).await;
             }
         }

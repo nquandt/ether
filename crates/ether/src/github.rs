@@ -87,6 +87,24 @@ pub struct CheckSummary {
     pub details: String,
 }
 
+impl CheckSummary {
+    /// The number of checks in each state; none when there is no check.
+    pub fn counts(&self) -> Option<crate::types::CheckCounts> {
+        let (passed, failed, running) = (
+            self.passed as u64,
+            self.failed.len() as u64,
+            self.pending as u64,
+        );
+        let total = passed + failed + running;
+        (total > 0).then_some(crate::types::CheckCounts {
+            passed,
+            failed,
+            running,
+            total,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ReviewComment {
     pub id: u64,

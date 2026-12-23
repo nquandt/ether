@@ -46,6 +46,10 @@ export function pageContext(path: string, search: Record<string, unknown>, d: Pa
     case 'inbox':
       return d.waiting != null ? `Inbox · ${d.waiting} waiting` : 'Inbox';
     case 'work': {
+      if (second) {
+        const i = d.work?.find((w) => w.id === second);
+        return i ? `Work item · ${i.key}` : 'A work item';
+      }
       const open = d.work?.filter((w) => w.state !== 'done').length;
       return open != null ? `Work · ${plural(open, 'open item')}` : 'Work';
     }
@@ -158,6 +162,8 @@ export function refsOf<I extends { key: string }>(text: string, items: I[] | und
  */
 export function fabPlace(path: string, phone: boolean): 'hidden' | 'corner' | 'above-tabs' {
   if (path.startsWith('/threads/')) return 'hidden';
+  // The decision of a work item is docked there.
+  if (phone && path.startsWith('/work/')) return 'hidden';
   if (phone) return path === '/' || path === '/threads' ? 'hidden' : 'above-tabs';
   return 'corner';
 }

@@ -59,6 +59,33 @@ export function ErrorLine({ error }: { error: unknown }) {
   );
 }
 
+/** Text with code in backticks. */
+export function Ticks({ text }: { text: string }) {
+  return (
+    <>
+      {text.split('`').map((t, i) =>
+        i % 2 ? (
+          <span key={i} className="mono">
+            {t}
+          </span>
+        ) : (
+          t
+        ),
+      )}
+    </>
+  );
+}
+
+/** Added and deleted lines; a zero says nothing. */
+export function Delta({ additions, deletions }: { additions: number; deletions: number }) {
+  return (
+    <>
+      {additions > 0 && <span className="d-add">+{additions}</span>}
+      {deletions > 0 && <span className="d-del">−{deletions}</span>}
+    </>
+  );
+}
+
 /** A query's loading state and error, shown above its data. */
 export function QueryState({ q, what }: { q: { data?: unknown; isPending: boolean; error: unknown }; what: string }) {
   const state = loadState(q);

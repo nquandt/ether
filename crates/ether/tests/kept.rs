@@ -122,6 +122,10 @@ async fn follow_up(node: &Node, p: &Posted, text: &str) -> Posted {
     let mut person: Person = s.get(DEPLOYMENT, &id).await.unwrap().unwrap();
     person.space = SPACE.into();
     s.put(DEPLOYMENT, &person).await.unwrap();
+    // The space is one of the node's own, so the node keeps it, also when the
+    // person opted in only the node before this one.
+    node.sync_people().await.unwrap();
+    assert!(s.leads(SPACE), "the node left a space of its config");
     let url = format!(
         "http://{}/api/v1/s/{SPACE}/threads/{}/messages",
         node.http(),

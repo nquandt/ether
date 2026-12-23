@@ -93,7 +93,7 @@
         },
         "image": { "description": "The sandbox image digest, if the runner knows it.", "type": ["string", "null"] },
         "ack": { "description": "The last ack the runner holds (0: none).", "type": "integer", "minimum": 0 },
-        "ops": { "description": "The frame types the runner knows, and its other abilities: `repos` is a stage with a list of repositories.", "type": "array", "items": { "type": "string" } },
+        "ops": { "description": "The frame types the runner knows, and its other abilities: `repos` is a stage with a list of repositories, `setup_command` a stage with a setup command.", "type": "array", "items": { "type": "string" } },
         "state": {
           "type": "object",
           "required": ["staged", "turn", "pending_tools", "parked"],
@@ -169,7 +169,7 @@
       }
     },
     "setup": {
-      "description": "A step of the runner's own setup, before the first turn: the install of the tools that the repository declares. `running` is what it does now; `done` and `failed` end it, with the time in the title. A failure does not end the run. A node that does not know this type answers `unknown` and the run goes on.",
+      "description": "A step of the start of the sandbox, before the first turn: the clone, the install of the tools that the repository declares, and the project's setup command. `running` is what it does now; `done` and `failed` end it, with the time in the title. A failure does not end the run. A node that does not know this type answers `unknown` and the run goes on.",
       "type": "object",
       "required": ["type", "seq", "state", "title", "detail"],
       "additionalProperties": false,
@@ -178,7 +178,8 @@
         "seq": { "$ref": "#/$defs/seq" },
         "state": { "enum": ["running", "done", "failed"] },
         "title": { "type": "string" },
-        "detail": { "type": ["string", "null"] }
+        "detail": { "type": ["string", "null"] },
+        "what": { "description": "Which part of the start it is; without it, the tools. `ready`: the harness runs now, and the title says nothing. `clone` and `ready` go only to a node whose `ops` in `welcome` name `start`.", "enum": ["clone", "tools", "command", "ready"] }
       }
     },
     "settled": {
@@ -225,7 +226,8 @@
               "head": { "type": ["string", "null"] },
               "pushed": { "type": "boolean" },
               "error": { "type": ["string", "null"] },
-              "kept_out": { "type": "array", "items": { "type": "string" } }
+              "kept_out": { "type": "array", "items": { "type": "string" } },
+              "commits": { "description": "The commits of the run branch that the base branch does not have.", "type": "integer", "minimum": 0 }
             }
           }
         }
@@ -410,7 +412,7 @@
       "properties": {
         "type": { "const": "welcome" },
         "version": { "description": "The protocol version for this connection.", "type": "integer", "minimum": 1 },
-        "ops": { "type": "array", "items": { "type": "string" } },
+        "ops": { "description": "The frame types the node knows, and its other abilities: `start` is a `setup` frame for the clone and for `ready`.", "type": "array", "items": { "type": "string" } },
         "ack": { "description": "The last sequence the node has acked for this run.", "type": "integer", "minimum": 0 },
         "epoch": { "description": "Version 2. The run's lease epoch now; a new gateway that adopted the sandbox sends a newer one. The runner names it in its next hello.", "type": "integer", "minimum": 1 }
       }
@@ -473,6 +475,13 @@
         },
         "answer": { "description": "The answer to the open ask_person of the saved session.", "type": ["string", "null"] },
         "ship_only": { "description": "Only a `ship` follows, and no turn: the runner prepares the work folder, and starts no project setup and no harness.", "type": "boolean" },
+        "setup": {
+          "description": "The project's setup command. The runner runs it with `sh` after the install of the tools, once in a sandbox (again only if the run stopped it): in the repository, or in the work folder with several repositories or none. It has the rights of the agent's own commands. A failure or the time limit does not end the run. Only to a runner whose `ops` name `setup_command`; an older one ignores it.",
+          "type": "object",
+          "required": ["command", "limit_ms"],
+          "additionalProperties": false,
+          "properties": { "command": { "type": "string" }, "limit_ms": { "type": "integer", "minimum": 1 } }
+        },
         "restore": { "description": "The restore note: tool calls that started after the checkpoint, with an unknown outcome.", "type": ["string", "null"] },
         "git": {
           "oneOf": [

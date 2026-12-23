@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { errorText, type ListedThread, type Project, type Thread } from '../api/client';
-import { isActive, useArchive } from '../api/hooks';
+import { isActive, useArchive, usePeople } from '../api/hooks';
 import { threadGroups } from '../lib/work';
 import { ago, useIsPhone } from '../lib/format';
+import { ciText, stepText, type Progress } from '../lib/progress';
 import { prsText } from '../lib/repos';
 import { spaceName, useCtx } from '../shell/me';
 import { Dot } from './bits';
@@ -17,21 +18,23 @@ export function useWhere() {
   };
 }
 
-export function threadLine(t: Thread, where: string, meId: string): { tone?: 'info' | 'warn' | 'danger'; text: string } {
+/** What a thread does now, for its row. `by`: the name of the person who started it. */
+export function threadLine(t: Thread & Progress, where: string, meId: string, by?: string): { tone?: 'info' | 'warn' | 'danger'; text: string } {
   const worker = t.worker || 'Assistant';
   const at = where && ` · ${where}`;
   switch (t.state) {
     case 'running':
-      return { tone: 'info', text: `${worker}${at}` };
+      return { tone: 'info', text: [`${worker}${at}`, stepText(t)].filter(Boolean).join(' · ') };
     case 'needs_you':
-      return { tone: 'warn', text: `${worker} asks you${at}` };
+      return { tone: 'warn', text: t.question ? `${worker}${at} · ${t.question}` : `${worker} asks you${at}` };
     case 'failed':
       return { tone: 'danger', text: `Failed · ${worker}${at}` };
     default:
+      if (ciText(t.prs)) return { tone: 'info', text: `${worker}${at} · ${ciText(t.prs)}` };
       if (t.prs?.length) return { text: `${worker} opened ${prsText(t.prs)}${at}` };
       // Its project started it: a schedule or a trigger.
       if (!t.created_by) return { text: `${worker}${at}` };
-      return { text: `${t.created_by === meId ? 'You' : 'Someone'} and ${worker}${at}` };
+      return { text: `${t.created_by === meId ? 'You' : (by ?? 'Someone')} and ${worker}${at}` };
   }
 }
 
@@ -61,7 +64,9 @@ export function ArchiveButton({ t, size }: { t: Thread & { archived?: boolean };
 export function ThreadRow({ t, projects, phone, here }: { t: Thread & { archived?: boolean }; projects?: Project[]; phone?: boolean; here?: boolean }) {
   const { me } = useCtx();
   const where = useWhere()(t, projects);
-  const line = threadLine(t, here ? '' : where, me.person.id);
+  const people = usePeople();
+  const by = people.data?.find((p) => p.id === t.created_by)?.name.split(' ')[0];
+  const line = threadLine(t, here ? '' : where, me.person.id, by);
   return (
     <div className={'th-row' + (isActive(t) ? '' : ' can')}>
       <Link
@@ -74,7 +79,7 @@ export function ThreadRow({ t, projects, phone, here }: { t: Thread & { archived
           <span className="t">{t.title}</span>
           <span className="d" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             {line.tone && <Dot tone={line.tone} />}
-            {line.text}
+            <span className="cut">{line.text}</span>
           </span>
         </span>
         <span className="w">{ago(t.updated)}</span>

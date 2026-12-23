@@ -17,9 +17,9 @@ For how the code works, see [architecture.md](../architecture.md). For setup det
 | Sign in on a new device | Approve from a signed-in device, enter a code, sign in with the deployment's provider (with Microsoft Entra ID, no code: your groups decide), your devices | to write |
 | Projects | Make a project, add members, choose who it acts as, what happens when a message is done, archive it | to write |
 | [Threads](threads.md) | How much detail you see, the panel with the plan and the outputs. Still to write: start a thread, steer a run, stop and retry | started |
-| Work items and pull requests | Start work from an item, the PR card, keep the changes and open the PR later, auto-fix of checks and review comments | to write |
+| [Work items](work-items.md) | The board and the list, the page of an item, who has it, what you decide. Still to write: keep the changes and open the PR later, auto-fix | started |
 | [Inbox](inbox.md) | Questions, problems and updates; who sees a problem and when it goes away | written |
-| Agents | Make an agent, its model, budget and kill switch, which projects it works on | to write |
+| [Agents](agents.md) | See what an agent does, ask it, its budget and its runs. Still to write: make an agent, its model, its projects | started |
 | The Assistant | Your own space, what the Assistant can see and do, asking about past work | to write |
 | Quick chat | Ask about the page you are on: the (+) button or Ctrl+J, keep a chat as a thread | to write |
 | [Keyboard shortcuts and the command palette](keyboard-shortcuts.md) | Every shortcut, the palette, the shortcuts sheet | written |

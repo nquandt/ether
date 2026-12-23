@@ -300,6 +300,9 @@ pub struct Deployment {
     /// own.
     #[serde(default)]
     pub logo: Option<LogoColors>,
+    /// The most that a project may set for its sandboxes.
+    #[serde(default)]
+    pub sandbox_limits: crate::sandbox_settings::SandboxLimits,
     /// Goes up by one with each save from an edit form. Send it back as
     /// `version` in the PATCH: if the object changed since, the answer is
     /// 409 `changed` with the current object.
@@ -610,6 +613,9 @@ pub struct Project {
     /// What happens with the changes at the end of a message.
     #[serde(default)]
     pub when_done: WhenDone,
+    /// The setup command and the size of its sandboxes.
+    #[serde(default)]
+    pub sandbox: crate::sandbox_settings::ProjectSandbox,
 }
 obj!(Project, "project", sort: created);
 upgraded!(Project);
@@ -852,6 +858,10 @@ pub struct Thread {
     /// ("Billing · Work board · 29 items").
     #[serde(default)]
     pub context: Option<String>,
+    /// The agent that the person chose for the thread. None: the agent of
+    /// its project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// The parent of every quick chat, so that one list finds them (see
@@ -974,6 +984,16 @@ pub enum ReviewState {
     ChangesRequested,
 }
 
+/// How many checks of a PR are in each state, when Ether last read them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CheckCounts {
+    pub passed: u64,
+    pub failed: u64,
+    /// Checks that wait or run.
+    pub running: u64,
+    pub total: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct PrRef {
     #[serde(default = "github")]
@@ -1016,6 +1036,13 @@ pub struct PrRef {
     /// on them.
     #[serde(default)]
     pub ci_fixed: Option<CiFixed>,
+    /// The checks by state. None: Ether did not read them yet, or the PR has
+    /// no checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_counts: Option<CheckCounts>,
+    /// When the PR was merged (ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_at: Option<u64>,
 }
 
 /// Failed checks of a PR that pass again after fix runs.
@@ -1228,6 +1255,22 @@ pub struct Run {
     /// model.
     #[serde(default)]
     pub ship_only: bool,
+    /// Its number in the project or the personal space: 1, 2, 3. None: a
+    /// node of an older version started it (see [`crate::progress`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
+    /// What its newest sandbox did before the agent began.
+    #[serde(default)]
+    pub start: Option<crate::start_steps::Start>,
+    /// Why it failed.
+    #[serde(default)]
+    pub failure: Option<crate::failure::Failure>,
+    /// The tries that failed, since a person started or retried it.
+    #[serde(default)]
+    pub tries: Vec<crate::failure::FailedTry>,
+    /// More memory or disk than the project sets, for this thread.
+    #[serde(default)]
+    pub more_room: Option<crate::sandbox_settings::MoreRoom>,
 }
 obj!(Run, "run", opt_parent: project, sort: started);
 upgraded!(Run);
@@ -1259,6 +1302,13 @@ pub struct RunRepo {
     /// [`Run::kept`]).
     #[serde(default)]
     pub kept: bool,
+    /// The commits of the run branch on the host; none before the first push
+    /// (or if an older version pushed it).
+    #[serde(default)]
+    pub commits: Option<u32>,
+    /// The work folder has changes that the branch on the host does not have.
+    #[serde(default)]
+    pub unpushed: bool,
     /// What it kept (`kept_print` in the runner): a message that changes
     /// nothing of it does not ship it. Internal: not in the API.
     #[serde(default)]
@@ -1287,6 +1337,8 @@ impl RunRepo {
             pr: None,
             changes: None,
             kept: false,
+            commits: None,
+            unpushed: false,
             kept_print: None,
             fixed_sha: None,
             seen_comment: 0,
@@ -1657,6 +1709,14 @@ pub enum ItemState {
     Done,
 }
 
+/// Who a work item goes to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Assignee {
+    Agent { agent: String },
+    Person { person: String },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 #[serde(remote = "Self")]
 pub struct WorkItem {
@@ -1677,6 +1737,11 @@ pub struct WorkItem {
     /// 409 `changed` with the current object.
     #[serde(default)]
     pub version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<Assignee>,
+    /// The person who added it. None: it is from before Ether kept this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
 }
 obj!(WorkItem, "workitem", parent: project, sort: updated);
 upgraded!(WorkItem);

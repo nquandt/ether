@@ -306,6 +306,11 @@ pub trait SandboxGroup: Send + Sync {
     async fn list(&self, labels: &BTreeMap<String, String>)
     -> Result<Vec<SandboxInfo>, GroupError>;
     async fn inspect(&self, sb: &SandboxRef) -> Result<Option<SandboxInfo>, GroupError>;
+    /// Whether a stopped sandbox is known to have run out of memory. False
+    /// where the backend does not say why it stopped.
+    async fn out_of_memory(&self, _sb: &SandboxRef) -> bool {
+        false
+    }
     /// Suspend where the backend can (`Capabilities::suspend`).
     async fn stop(&self, _sb: &SandboxRef) -> Result<(), GroupError> {
         Err(GroupError::Unsupported("stop"))
@@ -443,6 +448,13 @@ impl SandboxGroup for LocalGroup {
 
     async fn inspect(&self, sb: &SandboxRef) -> Result<Option<SandboxInfo>, GroupError> {
         self.backend(sb.kind)?.inspect(sb).await
+    }
+
+    async fn out_of_memory(&self, sb: &SandboxRef) -> bool {
+        match self.backend(sb.kind) {
+            Ok(g) => g.out_of_memory(sb).await,
+            Err(_) => false,
+        }
     }
 
     async fn stop(&self, sb: &SandboxRef) -> Result<(), GroupError> {

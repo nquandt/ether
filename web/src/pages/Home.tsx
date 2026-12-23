@@ -64,6 +64,7 @@ export function ThreadsPage() {
 
 /** The start page: the composer and what needs you. On a phone also the threads, which the sidebar has elsewhere. */
 export function Home() {
+  const { agent } = useSearch({ strict: false }) as { agent?: string };
   const { offline } = useCtx();
   const phone = useIsPhone();
   const checklist = useSetupList();
@@ -85,6 +86,7 @@ export function Home() {
             {waiting[0]!.title}
             {waiting.length > 1 && ` and ${waiting.length - 1} more`}
           </span>
+          <span className="to">Inbox</span>
           <ChevRight />
         </Link>
       )}
@@ -116,7 +118,7 @@ export function Home() {
       <>
         <PhoneTop title="Threads" place="All projects" />
         <div className="scroll" style={{ padding: '8px 16px 16px' }}>{lists}</div>
-        <StartComposer docked />
+        <StartComposer key={agent} docked agent={agent} />
       </>
     );
   }
@@ -134,7 +136,7 @@ export function Home() {
             <h1 style={{ fontSize: 26, lineHeight: '32px', fontWeight: 700, letterSpacing: '-0.02em', textAlign: 'center' }}>
               What should we work on?
             </h1>
-            <StartComposer />
+            <StartComposer key={agent} agent={agent} />
             <div style={{ paddingTop: 8 }}>{needs}</div>
           </>
         )}

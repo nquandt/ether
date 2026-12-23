@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useLocation, useParams } from '@tanstack/react-router';
-import type { MeInfo, Project, ThreadView } from '../api/client';
+import type { ListedItem, MeInfo, Project, ThreadView } from '../api/client';
 import { keys, useKnown } from '../api/hooks';
 import { pageOf, tabTitle } from '../lib/title';
 
@@ -11,17 +11,20 @@ import { pageOf, tabTitle } from '../lib/title';
  */
 export function TabTitle() {
   const { pathname } = useLocation();
-  const { space = '', id = '' } = useParams({ strict: false });
+  const { space = '', id = '', item } = useParams({ strict: false });
   const page = pathname.split('/')[1];
   const me = useKnown<MeInfo>(keys.me);
   const thread = useKnown<ThreadView>(keys.thread(space, id));
   const projects = useKnown<Project[]>(keys.projects);
+  const work = useKnown<ListedItem[]>(keys.work);
   const what =
     page === 'threads'
       ? thread?.thread.title
       : page === 'projects'
         ? projects?.find((p) => p.id === id)?.name
-        : undefined;
+        : page === 'work'
+          ? work?.find((i) => i.id === item)?.title
+          : undefined;
   const title = tabTitle(what || pageOf(pathname), me?.deployment.name, window.location.host);
   useEffect(() => {
     document.title = title;
