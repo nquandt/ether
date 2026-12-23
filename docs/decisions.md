@@ -624,7 +624,7 @@ Research (read 2026-12-21): Vercel Sandbox, E2B, Anthropic's sandbox-runtime (`s
 
 Issue [#153](https://github.com/nquandt/ether/issues/153). An owner removes a person in one step in Settings, People and sign-in.
 
-- **Ends:** all sessions and sign-ins that wait (at once, also an open event stream); the runs that act as the person or that they started; their place in projects; their own models, Git accounts and Microsoft account, with the secrets. Ether cannot cancel a key at its provider, and the dialog says so.
+- **Ends:** all sessions and sign-ins that wait (at once, also an open event stream; an open page then shows the sign-in); the runs that act as the person or that they started; their place in projects; their own models, Git accounts and Microsoft account, with the secrets. Ether cannot cancel a key at its provider, and the dialog says so.
 - **Schedules and triggers follow who they act as.** Those of a project that acts as the person stop. Those of a project with an agent go on, also when the person made them.
 - **Stays:** threads, work items and who did what, with the name. The personal space also stays, and nobody else can open it. Ether does not delete it: a deletion that nobody can undo needs its own decision.
 - **A project keeps at least one member.** Where the person is the only one, the owner who removes them takes the place.

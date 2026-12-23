@@ -115,7 +115,11 @@ function useEvents(on: boolean) {
     // proxy in front of a node that is away). During an update, that counts
     // as no node: the app then asks every 2 s until the node is back.
     es.addEventListener('error', () => {
-      if (es.readyState === EventSource.CLOSED && reachStore.updatingTo()) reachStore.send({ type: 'failed' });
+      if (es.readyState !== EventSource.CLOSED) return;
+      if (reachStore.updatingTo()) reachStore.send({ type: 'failed' });
+      // The sign-in ended elsewhere (an owner removed the person, or the
+      // device was signed out): the answer of `me` shows the sign-in page.
+      else void qc.invalidateQueries({ queryKey: keys.me });
     });
     es.addEventListener('open', () => {
       // Open again after a restart: the node is back.

@@ -28,8 +28,8 @@ export function AuditPage() {
   return (
     <>
       <EtherHead title="Audit">
-        What the runs in projects did outside their sandbox: the model calls, the Git calls and the network connections. Personal chats are
-        not here. An entry has no prompt, no answer and no key.
+        What the runs in projects did outside their sandbox: the model calls, the Git calls and the network connections. Only owners see
+        this page. Personal chats are not here. An entry has no prompt, no answer and no key.
       </EtherHead>
       <AuditList />
     </>

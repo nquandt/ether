@@ -1,5 +1,5 @@
 import type { AuditEntry, AuditFilter } from '../api/client';
-import { plural } from './format';
+import { capital, plural } from './format';
 
 /** The audit page: its filters, its lines and its file links. Pure functions. */
 
@@ -89,7 +89,7 @@ export function dollars(micros: number): string {
 /** The other facts of an entry, each with its name. */
 export function auditFacts(e: AuditEntry): [string, string][] {
   const out: [string, string][] = [['Time', new Date(e.created).toLocaleString()]];
-  out.push(['Result', e.result]);
+  out.push(['Result', capital(e.result)]);
   if (e.tokens != null) out.push(['Tokens', e.tokens.toLocaleString()]);
   if (e.cost_micros != null) out.push(['Cost at list prices', dollars(e.cost_micros)]);
   if (e.ms != null) out.push(['Took', e.ms < 1000 ? `${e.ms} ms` : `${(e.ms / 1000).toFixed(1)} s`]);
