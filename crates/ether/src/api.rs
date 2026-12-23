@@ -882,6 +882,10 @@ async fn set_space_nodes(app: &App, mut p: Person, list: Vec<String>) -> R<Perso
     app.spaces
         .patch::<Person>(DEPLOYMENT, &p.id, json!({ "space_nodes": list }))
         .await?;
+    // The next request for the space finds it here, if this node may hold it.
+    if list.contains(&app.node_id) {
+        app.spaces.wanted(&p.space).await;
+    }
     p.space_nodes = Some(list);
     Ok(Json(p))
 }
@@ -3107,7 +3111,7 @@ async fn add_github_app(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn,
         ended: false,
         created: now_ms(),
     };
-    keep_git(&app, &mut conn, pem.trim()).await?;
+    keep_git(app, &mut conn, pem.trim()).await?;
     Ok(conn)
 }
 

@@ -494,6 +494,13 @@ impl Node {
                                 // `done` tells the request that waits: the
                                 // first turn ran, or the join failed or was
                                 // not made (dropped).
+                                // A person opts a node in: the "no" of the
+                                // last look at the people can be old.
+                                if inner.spaces.may_hold(&space) == Some(false)
+                                    && let Err(e) = inner.sync_people().await
+                                {
+                                    eprintln!("the personal spaces: {e}");
+                                }
                                 if inner.spaces.may_hold(&space) == Some(false) {
                                     continue;
                                 }

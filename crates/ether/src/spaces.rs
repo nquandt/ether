@@ -287,6 +287,27 @@ impl Spaces {
         }
     }
 
+    /// Looks at `space` again as [`Spaces::want`] does, and waits until this
+    /// node took part in its lease or found that it may not.
+    pub async fn wanted(&self, space: &str) {
+        if let Some(tx) = self.want.get() {
+            let (done, looked) = tokio::sync::oneshot::channel();
+            if tx.send((space.to_string(), done)).is_ok() {
+                let _ = looked.await;
+            }
+        }
+    }
+
+    /// Whether no node leads `space` now, as this node sees it: a request
+    /// for it would wait for a leader.
+    pub fn leaderless(&self, space: &str) -> bool {
+        match self.role_of(space) {
+            Some(Role::Follower { leader }) => leader.is_none(),
+            Some(Role::Leader { .. }) => !self.leads(space),
+            None => false,
+        }
+    }
+
     /// Stops serving `space` here: this node left its lease.
     pub(crate) fn forget(&self, space: &str) {
         if self.led.lock().expect("lock").remove(space).is_some() {
@@ -1272,13 +1293,6 @@ mod tests {
         names
     }
 
-    /// A node that loses the lease of a space and takes it back opens the
-    /// space again, while the store of the lost lease is still open: here a
-    /// request that waits for its ship holds it. The new store restores
-    /// into a file of its own; on Windows a restore into the file of the
-    /// old store failed with "being used by another process" (os error 32)
-    /// and the node did not lead the space. The old store deletes its
-    /// file when the last holder drops it.
     #[test]
     fn the_time_with_no_save_counts_from_the_first_failure() {
         let mut h = ShipHealth::default();
@@ -1292,6 +1306,13 @@ mod tests {
         assert_eq!((h.last_ok, h.error), (Some(127_000), None));
     }
 
+    /// A node that loses the lease of a space and takes it back opens the
+    /// space again, while the store of the lost lease is still open: here a
+    /// request that waits for its ship holds it. The new store restores
+    /// into a file of its own; on Windows a restore into the file of the
+    /// old store failed with "being used by another process" (os error 32)
+    /// and the node did not lead the space. The old store deletes its
+    /// file when the last holder drops it.
     #[tokio::test]
     async fn a_lease_taken_back_opens_while_the_old_store_is_open() {
         let tmp = tempfile::TempDir::new().unwrap();

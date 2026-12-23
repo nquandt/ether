@@ -530,12 +530,32 @@ enum Net {
     Direct,
 }
 
-#[tokio::main]
-async fn main() {
+/// The stack of the command: the start of a node in a debug build needs more
+/// than the 1 MB that Windows gives the main thread.
+const STACK: usize = 8 << 20;
+
+fn main() {
     let cli = Cli::parse_from(with_node_group(std::env::args_os().collect()));
-    if let Err(e) = run_cli(cli).await {
-        eprintln!("error: {e}");
-        std::process::exit(1);
+    let command = std::thread::Builder::new()
+        .name("ether".into())
+        .stack_size(STACK)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("the runtime starts")
+                .block_on(run_cli(cli))
+                .map_err(|e| e.to_string())
+        })
+        .expect("a thread starts");
+    match command.join() {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        // The thread said why.
+        Err(_) => std::process::exit(101),
     }
 }
 

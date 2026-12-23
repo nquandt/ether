@@ -826,6 +826,10 @@ impl Updater {
         // The settings are in the deployment space. Without its leader, as in
         // the first seconds of a start, there is nothing to check yet: this is
         // no failed update, so it is not kept and not shown.
+        // It does not wait for the leader either: the next turn comes.
+        if app.spaces.leaderless(DEPLOYMENT) {
+            return report;
+        }
         let (settings, ask) = match self.asked(app).await {
             Ok(v) => v,
             Err(e) => {
