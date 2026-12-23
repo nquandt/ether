@@ -2802,9 +2802,8 @@ body {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  /* A long text scrolls here: Approve stays near it, and nothing is cut. */
-  max-height: 320px;
-  overflow-y: auto;
+  /* The full height: Approve comes after all of the text, so no part of it
+     can hide in a box that scrolls. */
 }
 .o .tc-acts {
   display: flex;
@@ -2823,9 +2822,6 @@ body {
 .o .tc.sm .tc-lines {
   font-size: 13px;
   line-height: 19px;
-}
-.o .tc.sm .tc-lines dd {
-  max-height: 200px;
 }
 .o .own-link {
   color: var(--foreground);

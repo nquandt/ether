@@ -799,9 +799,9 @@ async fn start(
     match crate::runner::start_run_once(app, Some(p), &team, &id, run).await {
         Ok(r) => Ok(Did::new(
             "Started a thread with",
-            &r.worker,
+            &format!("{} in {}", r.worker, pr.name),
             link,
-            &format!("{} in {}", crate::runner::title_of(brief), pr.name),
+            &crate::runner::title_of(brief),
             brief.into(),
         )),
         Err(SpaceError::Refused(w)) => {

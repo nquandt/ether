@@ -1266,12 +1266,14 @@ async fn a_run_stopped_in_a_turn_goes_on_elsewhere_with_its_files_and_commits() 
     let path = w.thread("Write the notes, keep the state").await;
     let space = w.space.clone();
     // The tool call is committed, with the checkpoint before it. The fake Pi
-    // waits then for ever: the turn does not end.
+    // waits then for ever: the turn does not end. The view reads the run
+    // before the steps, so the step can show one answer before the changes.
     let v =
-        w.c.wait("the tool call", &path, |v| {
+        w.c.wait("the tool call and the changes", &path, |v| {
             v["steps"]
                 .as_array()
                 .is_some_and(|s| s.iter().any(|s| s["kind"] == "tool"))
+                && !v["run"]["repos"][0]["changes"].is_null()
         })
         .await;
     assert_eq!(v["run"]["state"], "running", "{v:#}");

@@ -609,7 +609,7 @@ async fn a_run_cannot_approve_its_own_card() {
     let lines = w.lines(&run).await;
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
-        lines[0].starts_with("Started a thread with [Rook](/threads/"),
+        lines[0].starts_with("Started a thread with [Rook in House](/threads/"),
         "{lines:?}"
     );
     let (st, _) = w
@@ -947,7 +947,7 @@ async fn a_quick_chat_proposes_and_the_person_acts() {
     sp.patch::<Run>(&w.ana_space, &chat.run, run).await.unwrap();
     let late = w.node.app().now() + 48 * 3600 * 1000;
     let closed = ether::quick::sweep(w.node.app(), late).await.unwrap();
-    assert_eq!(closed, [chat.thread.clone()]);
+    assert_eq!(closed, std::slice::from_ref(&chat.thread));
     let left = sp.list::<ToolCard>(&w.ana_space, None).await.unwrap();
     assert!(
         left.iter()
