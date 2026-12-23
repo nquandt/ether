@@ -491,6 +491,11 @@ impl Spaces {
         self.dir.join(format!("{space}.{n}.db"))
     }
 
+    /// The spaces that this node leads now.
+    pub fn leading(&self) -> Vec<String> {
+        self.led.lock().expect("lock").keys().cloned().collect()
+    }
+
     pub fn leads(&self, space: &str) -> bool {
         self.led.lock().expect("lock").contains_key(space)
     }

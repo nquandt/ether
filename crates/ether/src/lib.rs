@@ -6,6 +6,7 @@ pub mod ado_feeds;
 pub mod agent_id;
 pub mod api;
 pub mod app;
+pub mod audit;
 pub mod authors;
 pub mod azure_models;
 pub mod checkpoint_key;

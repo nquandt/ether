@@ -25,6 +25,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::*;
+use crate::audit::{self, AuditFilter, AuditFormat, AuditPage};
 use crate::model::{DEPLOYMENT, Obj, Query};
 use crate::spaces::SpaceError;
 use crate::types::*;
@@ -1010,7 +1011,8 @@ async fn remove_person(State(app): S, Me(me): Me, Path(id): Path<String>) -> R<P
 }
 
 /// Lets a removed person back in (owners only): they can sign in again. With
-/// Entra sign-in their groups still decide.
+/// Entra sign-in their groups still decide. Memberships and accounts do not
+/// come back.
 #[utoipa::path(put, path = "/people/{id}/access", tag = "setup",
     params(("id" = String, Path, description = "The person's ID")),
     responses((status = 200, body = Person), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
@@ -3594,6 +3596,94 @@ async fn patch_project(
         app.spaces.put(&t, &Watermark { id, at, from: at }).await?;
     }
     Ok(Json(saved))
+}
+
+// ---- The audit (see `crate::audit`) ----
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AuditPlace {
+    /// `next` of the page before.
+    pub cursor: Option<String>,
+    /// 1 to 200. Default 50.
+    pub limit: Option<usize>,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AuditFile {
+    /// Default `csv`.
+    pub format: Option<AuditFormat>,
+}
+
+/// The team space, if `p` may read the audit: an owner all of it, the person
+/// who made a project that project.
+async fn may_audit(app: &App, p: &Person, f: &AuditFilter) -> Result<String, Fail> {
+    let t = team(app).await?;
+    if p.owner {
+        return Ok(t);
+    }
+    let pr = match &f.project {
+        Some(id) => app.spaces.get::<Project>(&t, id).await?,
+        None => None,
+    };
+    if !pr.is_some_and(|pr| pr.admin() == Some(p.id.as_str())) {
+        return Err(forbidden(
+            "only an owner, or the person who made the project, reads the audit",
+        ));
+    }
+    Ok(t)
+}
+
+/// The model calls, Git calls and network connections of the runs in the
+/// team space, newest first. An owner reads all of them; the person who made
+/// a project reads those of that project (send `project`).
+#[utoipa::path(get, path = "/audit", tag = "deployment", params(AuditFilter, AuditPlace),
+    responses((status = 200, body = AuditPage), (status = 403, body = ApiError)))]
+async fn audit_page(
+    State(app): S,
+    Me(p): Me,
+    Q(f): Q<AuditFilter>,
+    Q(at): Q<AuditPlace>,
+) -> R<AuditPage> {
+    let t = may_audit(&app, &p, &f).await?;
+    let cursor = match at.cursor.as_deref() {
+        Some(c) => Some(audit::Cursor::parse(c).ok_or_else(|| bad("this cursor is not valid"))?),
+        None => None,
+    };
+    let limit = at.limit.unwrap_or(50).clamp(1, 200);
+    let names = audit::Names::read(&app, &t).await?;
+    let (entries, next) = audit::page(&app, &t, &names, &f, cursor, limit).await?;
+    Ok(Json(AuditPage::new(&app, entries, next)))
+}
+
+/// All records of the filter as one file.
+#[utoipa::path(get, path = "/audit/export", tag = "deployment", params(AuditFilter, AuditFile),
+    responses((status = 200, body = String, content_type = "text/csv"), (status = 403, body = ApiError)))]
+async fn audit_export(
+    State(app): S,
+    Me(p): Me,
+    Q(f): Q<AuditFilter>,
+    Q(file): Q<AuditFile>,
+) -> Result<Response, Fail> {
+    let t = may_audit(&app, &p, &f).await?;
+    let names = audit::Names::read(&app, &t).await?;
+    let (kind, name) = match file.format.unwrap_or_default() {
+        AuditFormat::Csv => (
+            "text/csv; charset=utf-8",
+            "attachment; filename=\"ether-audit.csv\"",
+        ),
+        AuditFormat::Json => (
+            "application/json",
+            "attachment; filename=\"ether-audit.json\"",
+        ),
+    };
+    let body = audit::export(app, t, names, f, file.format.unwrap_or_default());
+    Ok((
+        [("content-type", kind), ("content-disposition", name)],
+        axum::body::Body::from_stream(body),
+    )
+        .into_response())
 }
 
 /// The owner of the deployment, or the person who made the project.

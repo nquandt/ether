@@ -225,6 +225,7 @@ impl Node {
             CAP_REQ.to_string(),
             crate::forward::CAP_PROOF.to_string(),
             crate::store_key::CAP_SEAL.to_string(),
+            crate::audit::CAP_AUDIT.to_string(),
         ]);
         let web_dir = cfg
             .web
@@ -259,6 +260,7 @@ impl Node {
             data_dir: dir.to_path_buf(),
             base_url,
             base_url_set: cfg.base_url.is_some(),
+            audit_days: cfg.audit_days,
             slots: cfg.slots,
             web_dir,
             version: env!("CARGO_PKG_VERSION"),

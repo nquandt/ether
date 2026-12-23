@@ -18,6 +18,7 @@ mod access;
 mod ado_enterprise;
 mod ado_feeds;
 mod api;
+mod audit;
 mod azure_models;
 mod checkpoint_key;
 mod cli;
