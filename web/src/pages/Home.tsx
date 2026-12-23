@@ -105,11 +105,8 @@ export function Home() {
     const setupFirst = checklist && setup.data;
     return (
       <>
-        <PhoneTop />
-        <div className="scroll" style={{ padding: '0 16px 16px' }}>
-          <h1 className="c-title" style={{ padding: '4px 0 12px' }}>
-            Threads
-          </h1>
+        <PhoneTop title="Threads" place="All projects" />
+        <div className="scroll" style={{ padding: '8px 16px 16px' }}>
           {setupFirst ? <Checklist done={setup.data!} /> : lists}
         </div>
         {!setupFirst && <StartComposer docked />}

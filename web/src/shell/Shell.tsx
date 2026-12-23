@@ -7,18 +7,20 @@ import { initials, letter, useTheme } from '../lib/format';
 import { banner, copyTime, useReach, useUpdating } from '../lib/reach';
 import { PairBanners } from '../ui/pairing';
 import { LogoTile } from '../ui/Logo';
-import { AgentIc, AskIc, ChevDown, Gear, InboxIc, NewChatIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
+import { AgentIc, AskIc, ChevDown, ChevRight, Gear, InboxIc, NewChatIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
 import { splitArchived } from '../lib/search';
-import { inSpace, projectOf } from '../lib/places';
+import { inSpace, phoneTab, projectOf, switchTo } from '../lib/places';
 import { recentThreads } from '../lib/work';
 import { Dot } from '../ui/bits';
 import { ArchiveButton, threadLine, useWhere } from '../ui/rows';
 import { isMac, withKeys, type CommandId } from '../lib/shortcuts';
 import { fabPlace } from '../lib/quick';
-import { newChat, openNewProject, openPalette, openQuick } from './commands';
+import { newChat, openNewProject, openPalette, openPlaces, openQuick, PLACES_EVENT } from './commands';
 import { spaceName, useCtx } from './me';
 import { useProjectLink, useVisits } from './places';
 import { QuickChat } from './Quick';
+import { PickerMenu } from '../ui/Picker';
+import { OWN_SPACE } from '../ui/PlacePicker';
 
 /** A tooltip with the shortcut of its command: "Inbox (G then I)". */
 const tip = (title: string, id: CommandId) => withKeys(title, id, isMac(navigator.platform));
@@ -294,9 +296,10 @@ export function PhoneShell({
   useVisits();
   const tabs = !path.startsWith('/threads/');
   const theme = useTheme();
-  const tab = path === '/inbox' ? 'inbox' : path.startsWith('/projects') || path === '/work' ? 'work' : path === '/' || path === '/threads' || path === '/space' ? 'threads' : '';
+  const tab = phoneTab(path);
+  const shell = useRef<HTMLDivElement>(null);
   return (
-    <div className={`o ph-app ${theme}` + (tabs ? '' : ' no-tabs')}>
+    <div ref={shell} className={`o ph-app ${theme}` + (tabs ? '' : ' no-tabs')}>
       {offline && <OfflineBanner />}
       <PairBanners />
       <main className="ph-main">{children}</main>
@@ -318,6 +321,7 @@ export function PhoneShell({
           </Link>
         </nav>
       )}
+      <PlaceSheet anchor={shell} />
       {menu && (
         <>
           <div className="m-scrim" onClick={closeMenu} />
@@ -335,14 +339,15 @@ export function PhoneShell({
               </span>
             </div>
             <div>
-              {!offline && (
-                <button className="c-row" style={{ minHeight: 54, padding: '0 4px' }} onClick={openNewProject}>
-                  <Plus />
-                  <span className="tx">
-                    <span className="t">New project</span>
-                  </span>
-                </button>
-              )}
+              <button className="c-row" style={{ minHeight: 54, padding: '0 4px' }} onClick={openPlaces}>
+                <WorkIc />
+                <span className="tx">
+                  <span className="t">Projects</span>
+                </span>
+                <span className="w">
+                  <ChevRight />
+                </span>
+              </button>
               <Link to="/agents" className="c-row" style={{ minHeight: 54, padding: '0 4px' }}>
                 <AgentIc />
                 <span className="tx">
@@ -372,20 +377,32 @@ export function PhoneShell({
 }
 
 /**
- * The top bar of a phone page: the avatar menu and page actions, then
- * search, then `end` (the New item button of the ProjectPhone board).
+ * The top bar of a phone page, one row: the avatar menu, the title with the
+ * place under it, page actions, search, then `end` (New item in a project).
+ * `place` makes it a button that opens the list of places: with a title it is
+ * the line under it ("Threads" in "All projects"), else it is the title.
  */
-export function PhoneTop({ children, end }: { children?: ReactNode; end?: ReactNode }) {
+export function PhoneTop({ title, place, sub, children, end }: { title?: string; place?: string; sub?: ReactNode; children?: ReactNode; end?: ReactNode }) {
   const { me, openMenu } = useCtx();
   // Quick chat is the floating (+) button; where that is hidden (a composer
   // at the bottom), it is here.
   const quickHere = fabPlace(useLocation().pathname, true) === 'hidden';
+  const button = place !== undefined && (
+    <button type="button" className="ph-place" onClick={openPlaces} aria-haspopup="listbox" aria-label={`${place}. Go to another project`}>
+      <span>{place}</span>
+      <ChevDown size={title ? 14 : 18} />
+    </button>
+  );
   return (
     <div className="ph-top">
       <button className="c-me" style={{ border: 0, color: 'var(--foreground)' }} onClick={openMenu} aria-label="Menu">
         {initials(me.person.name)}
       </button>
-      <span className="grow" />
+      <div className="ph-title">
+        <h1>{title ?? button}</h1>
+        {title && button}
+        {sub && <p>{sub}</p>}
+      </div>
       {children}
       {quickHere && (
         <button type="button" className="c-ic" onClick={openQuick} aria-label="Quick chat">
@@ -397,5 +414,47 @@ export function PhoneTop({ children, end }: { children?: ReactNode; end?: ReactN
       </button>
       {end}
     </div>
+  );
+}
+
+const ALL = 'all';
+
+/** The list of places of a phone, which has no sidebar: a pick keeps the tab. */
+function PlaceSheet({ anchor }: { anchor: React.RefObject<HTMLDivElement | null> }) {
+  const { me } = useCtx();
+  const [open, setOpen] = useState(false);
+  const projects = useProjects();
+  const threads = useThreads().data;
+  const navigate = useNavigate();
+  const link = useProjectLink();
+  const path = useLocation().pathname;
+  useEffect(() => {
+    const show = () => setOpen(true);
+    window.addEventListener(PLACES_EVENT, show);
+    return () => window.removeEventListener(PLACES_EVENT, show);
+  }, []);
+  if (!open || !anchor.current) return null;
+  const value = projectOf(path, threads) ?? (inSpace(path, threads) ? OWN_SPACE : ['/', '/threads', '/work'].includes(path) ? ALL : '');
+  const go = (v: string) => {
+    setOpen(false);
+    if (v === value) return;
+    const to = switchTo(path, v === ALL ? { kind: 'all' } : v === OWN_SPACE ? { kind: 'space' } : { kind: 'project', id: v });
+    if (typeof to === 'string') void navigate({ to });
+    else if ('last' in to) void navigate(link(to.last));
+    else void navigate({ to: '/projects/$id/$tab', params: { id: to.project, tab: to.tab }, search: {} });
+  };
+  return (
+    <PickerMenu
+      anchor={anchor.current}
+      label="Go to"
+      value={value}
+      options={[
+        { value: ALL, label: 'All projects' },
+        { value: OWN_SPACE, label: spaceName(me.person.name), hint: 'Private to you' },
+        ...splitArchived(projects.data).active.map((p) => ({ value: p.id, label: p.name, group: 'Projects' })),
+      ]}
+      onPick={go}
+      onClose={() => setOpen(false)}
+    />
   );
 }

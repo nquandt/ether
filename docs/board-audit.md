@@ -66,7 +66,7 @@ Ranked by value to a person who uses Ether every day. V1 unless noted.
 11. **Diff split polish**: "N files +a −d" title, the file path label, "not pushed yet", a header that fits at 1440 px (ThreadDiff). S.
 12. **Phone first-run polish**: stacked Who cards, a docked Continue, the owner footer, the token page with a back link, one title and no tab bar during setup (FirstRunWhoPhone, FirstRunSetupPhone, FirstRunTokenPhone). S.
 13. **Agent list and profile**: amber row at 80% of budget, run number and cost on recent runs, "PRs merged" (Agent, AgentPhone). S.
-14. **Phone space switcher** on Threads and Work (StartPhone, ProjectPhone). M.
+14. **Phone space switcher** on Threads and Work (StartPhone, ProjectPhone). M. Done in 0.1.21.
 15. **Offline strip**: a countdown, "Now", the "agent keeps working" note, one line tall (OfflinePhone). S.
 16. **Nodes**: mesh name, "This browser" box, "Pair a node" as the main button, readable Leads (Nodes). S.
 17. **Composer details**: model and effort chip, "Enter steers now", a red Stop (Thread). S.
@@ -127,7 +127,7 @@ After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 y
 | Start | "All threads" link | present (not in screenshot) | Shown only with more than 12 done threads. | S | no | V1 |
 | StartPhone | Status bar, avatar, search icon | present | Matches. | S | no | V1 |
 | StartPhone | Large title "Threads" | present | Matches. | S | no | V1 |
-| StartPhone | Space switcher under the title | missing | No space or project filter on the phone Threads home. | M | no | V1 |
+| StartPhone | Space switcher under the title | present | The line under the title opens the list of places (0.1.21). | M | no | V1 |
 | StartPhone | "N need you" banner | present | Matches. | S | no | V1 |
 | StartPhone | Running rows with progress | partial | As on desktop: no step or CI count. | M | yes: as above | V1 |
 | StartPhone | Recent rows | present | Matches. | S | no | V1 |
@@ -270,7 +270,7 @@ After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 y
 | Project | Done folded "Show done items" | present | In code. | S | no | V1 |
 | Project | Merged item text in Done | partial | A merged PR reads "Approved · PR #n". | S | no | V1 |
 | ProjectPhone | Top bar: avatar, search, plus | present | Plus is New item on the Work tab. | S | no | V1 |
-| ProjectPhone | Large title "Work" + project switcher | partial | The title is the project name with a tab row; no switcher. | M | no | V1 |
+| ProjectPhone | Large title "Work" + project switcher | present | The title is the project name and opens the list of places (0.1.21). | M | no | V1 |
 | ProjectPhone | Group headers | present | Matches. | S | no | V1 |
 | ProjectPhone | Needs-you rows: dot, bold title, "KEY · Rook asks ..." | present | Shorter text ("asks you"). | S | no | V1 |
 | ProjectPhone | Review rows "KEY · Rook · approved" | partial | "KEY · Approved · PR #n", no worker name. | S | no | V1 |

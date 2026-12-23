@@ -68,6 +68,32 @@ export function inSpace(path: string, threads: readonly ThreadAt[] | undefined):
   return first === 'threads' && !!threads?.some((t) => t.id === third && t.space === second && !t.project);
 }
 
+/** The place that a page shows: a project, the person's own space, or every place. */
+export type Where = { kind: 'project'; id: string } | { kind: 'space' } | { kind: 'all' };
+
+/**
+ * The page after the person picks another place on a phone: the same tab
+ * there. `last`: the page has no such tab, so the project opens where the
+ * person left it.
+ */
+export function switchTo(path: string, to: Where): '/threads' | '/work' | '/space' | { project: string; tab: Tab } | { last: string } {
+  const [first, , third] = path.split('/').filter(Boolean);
+  const tab = first === undefined || first === 'threads' || first === 'space' ? 'threads' : first === 'work' ? 'work' : first === 'projects' && isTab(third) ? third : null;
+  if (to.kind === 'space') return '/space';
+  if (to.kind === 'all') return tab === 'work' ? '/work' : '/threads';
+  return tab ? { project: to.id, tab } : { last: to.id };
+}
+
+/** The place of the tab bar that a page belongs to, on a phone. */
+export function phoneTab(path: string): 'threads' | 'inbox' | 'work' | null {
+  const [first, , third] = path.split('/').filter(Boolean);
+  if (first === undefined || first === 'threads' || first === 'space') return 'threads';
+  if (first === 'inbox') return 'inbox';
+  if (first === 'work') return 'work';
+  if (first === 'projects') return third === 'threads' ? 'threads' : 'work';
+  return null;
+}
+
 /** The places after a visit to a page. The same object when nothing changed. */
 export function visited(p: Places, path: string, view: string | undefined, threads: readonly ThreadAt[] | undefined): Places {
   const project = projectOf(path, threads);

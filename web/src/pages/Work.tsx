@@ -1,12 +1,11 @@
 import { useState } from 'react';
-import { Link, useNavigate, useSearch } from '@tanstack/react-router';
+import { useNavigate, useSearch } from '@tanstack/react-router';
 import type { WorkItem } from '../api/client';
 import { useProjects, useThreads, useWork } from '../api/hooks';
-import { letter, plural, useIsPhone } from '../lib/format';
+import { plural, useIsPhone } from '../lib/format';
 import { splitArchived } from '../lib/search';
 import { workGroups } from '../lib/work';
-import { spaceName, useCtx } from '../shell/me';
-import { useProjectLink } from '../shell/places';
+import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
 import { Empty, QueryState } from '../ui/bits';
 import { ProjectForm } from '../ui/forms';
@@ -19,11 +18,10 @@ export function WorkPage() {
   const phone = useIsPhone();
   const navigate = useNavigate();
   const search = useSearch({ from: '/work' });
-  const { me, offline } = useCtx();
+  const { offline } = useCtx();
   const projects = useProjects();
   const threads = useThreads();
   const work = useWork();
-  const link = useProjectLink();
   const [showDone, setShowDone] = useState(false);
   const active = splitArchived(projects.data).active;
   const name = (id: string) => active.find((p) => p.id === id)?.name;
@@ -32,7 +30,7 @@ export function WorkPage() {
   if (projects.data && active.length === 0) {
     return (
       <div className="f-col scroll" style={{ alignItems: 'center' }}>
-        {phone && <PhoneTop />}
+        {phone && <PhoneTop title="Work" />}
         <div className="page" style={{ padding: phone ? '0 16px 24px' : '56px 24px 40px', gap: 14 }}>
           <h1 style={{ fontSize: 24, fontWeight: 700 }}>No projects yet</h1>
           <p className="muted">Work items live in a project. A project has one or more repositories that the team works on.</p>
@@ -55,23 +53,7 @@ export function WorkPage() {
   if (phone) {
     return (
       <>
-        <PhoneTop />
-        <h1 className="c-title" style={{ padding: '4px 16px 2px' }}>
-          Work
-        </h1>
-        {/* A phone has no sidebar: these are the links to the projects. */}
-        <nav className="ph-projs" aria-label="Projects">
-          <Link to="/space" className="f-pill soft">
-            <span className="l">{letter(me.person.name)}</span>
-            {spaceName(me.person.name)}
-          </Link>
-          {active.map((p) => (
-            <Link key={p.id} {...link(p.id)} className="f-pill soft">
-              <span className="l">{letter(p.name)}</span>
-              {p.name}
-            </Link>
-          ))}
-        </nav>
+        <PhoneTop title="Work" place="All projects" />
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>
           <QueryState q={work} what="the work items" />
           <PhoneWorkList items={items} threadOf={tOf} onOpen={open} />

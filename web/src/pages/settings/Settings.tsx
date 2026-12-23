@@ -63,10 +63,7 @@ export function SettingsPage() {
   if (phone) {
     return (
       <>
-        <PhoneTop />
-        <h1 className="c-title" style={{ padding: '4px 16px 10px' }}>
-          Settings
-        </h1>
+        <PhoneTop title="Settings" />
         {frame}
       </>
     );

@@ -67,10 +67,8 @@ export function InboxPage() {
     const sum = updatesSummary(ups);
     return (
       <>
-        <PhoneTop />
+        <PhoneTop title="Inbox" sub={sub} />
         <div className="scroll">
-          <h1 className="c-title">Inbox</h1>
-          <p className="c-sub">{sub}</p>
           {loading}
           {open.map((i) => (
             <PhoneItem key={i.id} i={i} line={line(i)} onOpen={() => setSel(i.id)} />
