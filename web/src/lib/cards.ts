@@ -32,7 +32,7 @@ export type Piece = { text: string; href?: string };
 export function ownLinks(line: string): Piece[] {
   const out: Piece[] = [];
   let at = 0;
-  for (const m of line.matchAll(/\[([^[\]]+)\]\((\/(?:threads|projects)\/[A-Za-z0-9_\-/?=&.]*)\)/g)) {
+  for (const m of line.matchAll(/\[([^[\]]+)\]\((\/(?:threads|projects|work)\/[A-Za-z0-9_\-/?=&.]*)\)/g)) {
     if (m.index > at) out.push({ text: line.slice(at, m.index) });
     out.push({ text: m[1] ?? '', href: m[2] });
     at = m.index + m[0].length;
