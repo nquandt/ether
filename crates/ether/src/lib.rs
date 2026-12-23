@@ -33,6 +33,7 @@ pub mod install;
 pub mod issuer;
 pub mod kept;
 pub mod local;
+pub mod logo;
 pub mod model;
 pub mod node;
 pub mod oidc;

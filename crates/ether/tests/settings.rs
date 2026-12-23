@@ -59,6 +59,11 @@ impl Client {
 }
 
 async fn start(tmp: &TempDir) -> Node {
+    start_with(tmp, None).await
+}
+
+/// A node that serves the web client from `web`.
+async fn start_with(tmp: &TempDir, web: Option<std::path::PathBuf>) -> Node {
     let owner = OwnerKey::generate();
     let trust = TrustRoot {
         deployment: "dep-1".into(),
@@ -78,6 +83,7 @@ async fn start(tmp: &TempDir) -> Node {
     );
     cfg.http = "127.0.0.1:0".into();
     cfg.slots = 0;
+    cfg.web = web;
     Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
         .await
         .expect("node starts")
@@ -614,6 +620,73 @@ async fn a_stale_form_gets_409_changed_with_the_current_object() {
         .await;
     assert_eq!(s, StatusCode::CONFLICT);
     assert_eq!(body["current"]["name"], "App 2");
+
+    node.stop().await;
+}
+
+/// An owner sets the colors of the logo: the icons and the manifest follow,
+/// for a browser that is not signed in too, and Ether's own come back.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_sets_the_colors_of_the_logo() {
+    let tmp = TempDir::new().unwrap();
+    let web = tmp.path().join("web");
+    std::fs::create_dir(&web).unwrap();
+    std::fs::write(web.join("index.html"), "<!doctype html>").unwrap();
+    std::fs::write(web.join("favicon.svg"), "<svg>own</svg>").unwrap();
+    std::fs::write(
+        web.join("manifest.webmanifest"),
+        r#"{"id":"/","icons":[{"src":"/icon-192.png"}]}"#,
+    )
+    .unwrap();
+    let node = start_with(&tmp, Some(web)).await;
+    let (mut ana, _, mut ben, _) = ana_and_ben(&node).await;
+    let base = format!("http://{}", node.http());
+    let get = |path: &'static str| {
+        let url = format!("{base}{path}");
+        async move {
+            let r = reqwest::get(url).await.unwrap();
+            assert_eq!(r.status(), StatusCode::OK, "{path}");
+            assert_eq!(r.headers()["cache-control"], "no-store", "{path}");
+            let kind = r.headers()["content-type"].to_str().unwrap().to_string();
+            (kind, r.bytes().await.unwrap())
+        }
+    };
+    assert_eq!(&get("/favicon.svg").await.1[..], b"<svg>own</svg>");
+
+    let red = json!({"logo": {"background": "#CC0033", "mark": "#ffffff"}});
+    let (s, _) = ben.send("PATCH", "/deployment", Some(red.clone())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    for bad in ["red", "", "#fff\"/><script>"] {
+        let body = json!({"logo": {"background": bad, "mark": "#ffffff"}});
+        let (s, _) = ana.send("PATCH", "/deployment", Some(body)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let d = ana.ok("PATCH", "/deployment", Some(red)).await;
+    assert_eq!(d["logo"]["background"], "#cc0033");
+
+    let (kind, svg) = get("/favicon.svg").await;
+    assert_eq!(kind, "image/svg+xml");
+    assert!(String::from_utf8_lossy(&svg).contains("#cc0033"));
+    let (kind, png) = get("/apple-touch-icon.png").await;
+    assert_eq!(kind, "image/png");
+    assert!(png.starts_with(b"\x89PNG"));
+    let (kind, manifest) = get("/manifest.webmanifest").await;
+    assert_eq!(kind, "application/manifest+json");
+    let m: Value = serde_json::from_slice(&manifest).unwrap();
+    assert_eq!(m["id"], "/");
+    assert_eq!(m["icons"][0]["src"], "/icon-192.png?v=cc0033-ffffff");
+    let setup = Client::new(&base).ok("GET", "/setup", None).await;
+    assert_eq!(setup["logo"]["mark"], "#ffffff");
+
+    // Another change keeps the colors; two empty texts take them away.
+    let d = ana
+        .ok("PATCH", "/deployment", Some(json!({"name": "Lab"})))
+        .await;
+    assert_eq!(d["logo"]["background"], "#cc0033");
+    let none = json!({"logo": {"background": "", "mark": ""}});
+    let d = ana.ok("PATCH", "/deployment", Some(none)).await;
+    assert_eq!(d["logo"], Value::Null);
+    assert_eq!(&get("/favicon.svg").await.1[..], b"<svg>own</svg>");
 
     node.stop().await;
 }

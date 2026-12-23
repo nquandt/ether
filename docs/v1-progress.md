@@ -216,6 +216,15 @@ Ether checks the key and gets an installation token before it saves the connecti
 
 Azure DevOps build validation policies count as checks of a PR next to the statuses: Ether reads the PR's policy evaluations, so the token needs Code (read) for them.
 
+## Logo colors
+
+A person can use more than one Ether, for example one at home and one at work. An owner gives each one its own logo colors: Settings, This Ether, **Logo colors**. Everybody sees them, also before the sign-in: in the app, on the browser tab and on the app icon.
+
+- The setting is `Deployment.logo` (`background` and `mark`, each `#rrggbb`), changed with `PATCH /deployment`. `GET /setup` gives it without a session.
+- With colors set, the node draws the icons and changes the manifest ([logo.rs](../crates/ether/src/logo.rs)). Without, it serves the files of the web build.
+- The address of each icon has the colors in it (`?v=`), so a browser gets the new icon. The service worker keeps no icon and no manifest.
+- An app that is already installed gets the new icon when its platform looks for it. An iPhone does not look again: remove the app from the home screen and add it again.
+
 ## Sign in with GitHub
 
 A person's own threads read repositories and open pull requests as that person. With a GitHub App in the deployment they need no personal access token:

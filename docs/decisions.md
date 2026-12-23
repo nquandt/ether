@@ -8,6 +8,7 @@ This file lists the owner's decisions up to 2026-12-22. The architecture page gi
 - **Two rhythms.** Quick personal chats that go to history, and focused project work with platform tools (MCP) scoped to the project.
 - **Not a "factory".** Ether is a project and product environment where people and team agents work together.
 - **Design first.** Describe, diagram and decide everything before any build. No code until the owner says the design is done.
+- **Logo colors per deployment, not per person.** They say which Ether this is, and the tab icon and the app icon must be right before a sign-in. An owner sets them.
 
 ## Vocabulary and identity
 

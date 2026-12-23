@@ -30,6 +30,8 @@ import { UpdatesSection } from './Updates';
 import { Confirm, Dot, ErrorLine, Field, Group, QueryState, Seg, useConfirm } from '../ui/bits';
 import { Picker } from '../ui/Picker';
 import { Changed, useEdit } from '../ui/changed';
+import { isFaint, markOn, SWATCHES, type LogoColors } from '../lib/logo';
+import { LogoTile } from '../ui/Logo';
 import { GitForm, GithubSignInButtons, kindName, ModelForm, useCopilotSignIn, useGithubSignIn } from '../ui/forms';
 import { ChevDown, ChevRight, Copy, Plus } from '../ui/icons';
 import { PairRequestRow } from '../ui/pairing';
@@ -953,6 +955,72 @@ const modeText: Record<Mode, { label: string; effect: string }> = {
   team: { label: 'My team', effect: 'New projects act as an agent, with its own model and budget.' },
 };
 
+/** The colors of the logo, for everybody: they show which Ether a tab or an app is. */
+function LogoForm() {
+  const { me } = useCtx();
+  const saved = me.deployment.logo ?? null;
+  const [colors, setColors] = useState<LogoColors | null>(saved);
+  const save = useAct((logo: LogoColors) => call(api.PATCH('/deployment', { body: { logo } })));
+  const pick = (background: string) => setColors({ background, mark: markOn(background) });
+  const same = colors?.background === saved?.background && colors?.mark === saved?.mark;
+  return (
+    <Group
+      label="Logo colors"
+      hint="Everybody sees them in the app, on the browser tab and on the app icon. An app that is already on a home screen can keep its old icon: on an iPhone, remove it and add it again."
+    >
+      <div className="logo-colors">
+        <LogoTile colors={colors} />
+        <button type="button" className="f-btn" aria-pressed={!colors} disabled={!colors} onClick={() => setColors(null)}>
+          Standard
+        </button>
+        {SWATCHES.map((s) => (
+          <button
+            key={s.name}
+            type="button"
+            className="swatch"
+            title={s.name}
+            aria-label={s.name}
+            aria-pressed={colors?.background === s.color}
+            style={{ background: s.color }}
+            onClick={() => pick(s.color)}
+          />
+        ))}
+      </div>
+      <div className="logo-colors">
+        <label>
+          <input type="color" value={colors?.background ?? '#131417'} onChange={(e) => pick(e.target.value)} />
+          Background
+        </label>
+        <label>
+          <input
+            type="color"
+            value={colors?.mark ?? '#e4e5e8'}
+            onChange={(e) => setColors({ background: colors?.background ?? '#131417', mark: e.target.value })}
+          />
+          Letter
+        </label>
+      </div>
+      {colors && isFaint(colors) && <span className="fh">The letter is hard to see on this background.</span>}
+      {!same && (
+        <div className="acts">
+          <button
+            type="button"
+            className="f-btn"
+            disabled={save.blocked}
+            onClick={() => save.mutate(colors ?? { background: '', mark: '' })}
+          >
+            Save the colors
+          </button>
+          <button type="button" className="f-btn" onClick={() => setColors(saved)}>
+            Cancel
+          </button>
+        </div>
+      )}
+      <ErrorLine error={save.error} />
+    </Group>
+  );
+}
+
 function DeploymentSection() {
   const { me } = useCtx();
   const [name, setName] = useState(me.deployment.name);
@@ -982,6 +1050,7 @@ function DeploymentSection() {
         </div>
         <Changed edit={rename} fields={fields} load={(c) => setName(text('name')(c))} />
       </form>
+      <LogoForm key={JSON.stringify(me.deployment.logo)} />
       <Group label="Who it is for" hint="Sets who new projects act as. Projects keep their own setting.">
         <span>
           <Seg

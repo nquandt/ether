@@ -2,8 +2,7 @@
 // node is on. The build (vite.config.ts) fills in SHELL and VERSION.
 //
 // Rules:
-// - The shell (index.html, the hashed assets, the manifest and icons) is
-//   kept at install. A new build has a new VERSION, and the old copy goes.
+// - The shell (index.html and the hashed assets) is kept at install. A new build has a new VERSION, and the old copy goes.
 // - A page load asks the network first, and takes the kept index.html only
 //   when no node answers.
 // - The API (/api/, /gw/) never goes through this worker's cache. The
@@ -12,6 +11,8 @@
 // - /version.json (the build id the app checks for a new build) and
 //   /cdn-cgi/ (a sign-in proxy such as Cloudflare Access) are never kept or
 //   answered here either.
+// - The manifest and the icons are never kept here: an owner can change the
+//   colors of the logo, and the node draws them (crates/ether/src/logo.rs).
 // - A page load that the network answers with a redirect (a sign-in proxy
 //   whose session ran out) gets that redirect as it is, so the browser goes to
 //   the sign-in page; the kept page is only for no answer at all.
@@ -21,7 +22,7 @@
 const VERSION = '__VERSION__';
 const SHELL = __SHELL__;
 const CACHE = `ether-shell-${VERSION}`;
-const BYPASS = ['/api/', '/gw/', '/cdn-cgi/', '/version.json'];
+const BYPASS = ['/api/', '/gw/', '/cdn-cgi/', '/version.json', '/manifest.webmanifest', '/icon', '/favicon', '/apple-touch-icon'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
