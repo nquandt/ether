@@ -39,6 +39,7 @@ struct FakeState {
     creates: u32,
     destroys: u32,
     keepalives: u32,
+    out_of_memory: bool,
 }
 
 /// See the module documentation.
@@ -88,6 +89,11 @@ impl FakeGroup {
         self.idle = Some(idle);
         self.caps.needs_keepalive = true;
         self
+    }
+
+    /// Each sandbox that stops from now on ran out of memory.
+    pub fn run_out_of_memory(&self) {
+        self.state.lock().expect("lock").out_of_memory = true;
     }
 
     /// How many `keepalive` calls the group got.
@@ -177,6 +183,10 @@ impl conformance::Faults for FakeGroup {
 
 #[async_trait::async_trait]
 impl SandboxGroup for FakeGroup {
+    async fn out_of_memory(&self, _sb: &SandboxRef) -> bool {
+        self.state.lock().expect("lock").out_of_memory
+    }
+
     async fn probe(&self) -> Result<Capabilities, GroupError> {
         Ok(self.caps.clone())
     }

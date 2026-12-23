@@ -57,6 +57,10 @@ pub enum Up {
         state: SetupState,
         title: String,
         detail: Option<String>,
+        /// Which part of the start it is (see [`crate::start_steps`]). None
+        /// from a runner before 0.1.21: the tools.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        what: Option<String>,
     },
     Settled {
         seq: u64,
@@ -288,6 +292,9 @@ pub struct ShippedRepo {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept_out: Vec<String>,
+    /// The commits of the run branch. None from a runner before 0.1.21.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commits: Option<u32>,
 }
 
 /// The change of one repository, in a checkpoint.
@@ -434,7 +441,23 @@ pub struct Stage {
     /// Only a `ship` follows, and no turn: no project setup, no harness.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ship_only: bool,
+    /// The project's setup command, after the install of the tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<StageSetup>,
 }
+
+/// The setup command of a stage.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageSetup {
+    pub command: String,
+    pub limit_ms: u64,
+}
+
+/// The ability of a runner to run [`Stage::setup`].
+pub const SETUP_COMMAND: &str = "setup_command";
+/// The ability of a node, in the `ops` of its `welcome`, to take `setup`
+/// frames for the clone and for the end of the start.
+pub const START: &str = "start";
 
 /// The ability of a runner, in the `ops` of its `hello`, to take
 /// [`Stage::repos`].
@@ -743,6 +766,7 @@ mod tests {
                 state: SetupState::Failed,
                 title: "Could not install go 1.24.5 (3 s)".into(),
                 detail: None,
+                what: Some("tools".into()),
             },
             Up::Settled {
                 seq: 5,
@@ -777,6 +801,7 @@ mod tests {
                         pushed: true,
                         error: None,
                         kept_out: vec![".env".into()],
+                        commits: Some(2),
                     },
                     ShippedRepo {
                         folder: "web".into(),
@@ -784,6 +809,7 @@ mod tests {
                         pushed: false,
                         error: Some("rejected".into()),
                         kept_out: Vec::new(),
+                        commits: None,
                     },
                 ]),
             },
@@ -908,6 +934,10 @@ mod tests {
                 }),
                 repos: None,
                 ship_only: true,
+                setup: Some(StageSetup {
+                    command: "dotnet restore".into(),
+                    limit_ms: 600_000,
+                }),
             })),
             Down::Stage(Box::new(Stage {
                 repos: Some(vec![StageRepo {
