@@ -284,7 +284,7 @@ pub async fn renewed_claims(
         .await
         .map_err(NoClaims::Failed)?;
     let r = match entra
-        .redeem(&d.token_endpoint, &rt, crate::entra_sign_in::RENEW_SCOPE)
+        .redeem(&d.token_endpoint, &rt, &entra.cfg.renew_scope())
         .await
     {
         Ok(r) => r,

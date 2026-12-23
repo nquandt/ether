@@ -29,7 +29,7 @@ There is no storage key, no Git token of a person and no client secret in the se
 | Contributor on the subscription | To register the resource providers, once, and to make the resource group |
 | Contributor, and User Access Administrator (or Owner), on the resource group | The template: it also makes role assignments |
 | Key Vault Secrets Officer on the new vault | Parts 4 and 5. The template gives it to `vaultAdminPrincipalId`: a person, or a group with `vaultAdminPrincipalType` `Group` |
-| May make app registrations and groups. **No admin consent and no Microsoft Graph permission** | Sign-in |
+| May make app registrations and groups. **No admin consent, no Microsoft Graph permission, and nobody has to agree to an app** | Sign-in |
 | Agent ID Administrator, and Privileged Role Administrator or Global Administrator for the consent ([what to ask for](#what-to-ask-your-tenant-admin-for)) | Agent identities, and people as themselves on Azure DevOps (Azure DevOps only) |
 | Organization admin (Project Collection Administrator) | Access of the agent to Azure DevOps |
 | Owner of the GitHub organization | The GitHub App |
@@ -211,7 +211,9 @@ With Entra sign-in, people see no nodes and there is no join ticket. The owners 
 
 People stay signed in: Ether reads the groups again once a day, with no question to the person. A person who leaves both groups loses access at that check, at the latest after a day of use. The schedules and triggers of a project with an agent run as the agent and go on. To remove somebody at once, use Settings, **People**, **Remove**.
 
-If the sign-in fails, read the code that starts with `AADSTS` on the page of Microsoft, and see [Sign-in with Microsoft Entra ID](deploy-azure.md#sign-in-with-microsoft-entra-id).
+Nobody sees "Need admin approval", also in a tenant that lets no person agree to an app: the script gives the app its own permission, and the sign-in asks for that. If you see it, or `AADSTS65001`, run the script again with `--use-existing`, and check that both apps run 0.1.12 or later.
+
+If the sign-in fails for another reason, read the code that starts with `AADSTS` on the page of Microsoft, and see [Sign-in with Microsoft Entra ID](deploy-azure.md#sign-in-with-microsoft-entra-id).
 
 ## 6. A model and Git
 
@@ -269,7 +271,7 @@ Use a repository for tests that has at least one commit on its default branch.
 
 ### Check the renewal of the sign-in
 
-Do this before you let other people in: use the first day with the owners only. Ether reads the groups once a day with a renewed sign-in token, and nobody has seen that with the real Microsoft Entra ID yet ([Known limits](#known-limits)).
+Do this before you let other people in: use the first day with the owners only. Ether reads the groups once a day with a renewed sign-in token. This was tested with the real Microsoft Entra ID, but a rule of your tenant (Conditional Access) can stop it ([Known limits](#known-limits)).
 
 1. As an owner, sign in with Microsoft.
 2. More than 24 hours later, open Ether in the same browser. You must still be signed in, and still be an owner.
@@ -284,7 +286,9 @@ If one of these is wrong, do not let people in yet, and [report it](#report-a-pr
 
 **Seen live on Azure (2026-12-22):** a new deployment from an empty resource group with this guide and version 0.1.8 (isolation check: 0 fail), its update to 0.1.9, the two private apps, runs on GitHub and on Azure DevOps with their pull requests, two agents with their own identities on Azure DevOps, a personal run on Azure DevOps as the person, a project whose agent was changed, a project with two repositories, builds in Rust, .NET, Go and Node, NuGet and npm packages from a private Azure Artifacts feed as the agent user, a second message in a running and in a suspended sandbox, saved files after a sandbox was gone, a restart of both apps and the delete of a sandbox in the middle of a run, a gateway that stops with no warning, the encryption of a store that had data, and the isolation of a sandbox.
 
-**Not seen live, only tested in CI:** the renewal of the sign-in without Microsoft Graph, new in 0.1.11 (if Entra leaves the groups out of a renewed token, Ether signs people out at the daily check, and they must sign in each day; the schedules of a project with an agent go on: [check it first](#check-the-renewal-of-the-sign-in)), an organization on `*.visualstudio.com`, a project with repositories of several GitHub organizations, and a restore of a backup on Azure.
+**Not seen live, only tested in CI:** an organization on `*.visualstudio.com`, a project with repositories of several GitHub organizations, and a restore of a backup on Azure.
+
+**The sign-in with the app's own permission, new in 0.1.12:** seen live on Azure, after an update from 0.1.11 and with a new sign-in. The daily renewal was tested with the real Microsoft Entra ID, but not yet through a deployed Ether, so [check it](#check-the-renewal-of-the-sign-in). An app with no consent at all signed a person in with their groups, also with **Assignment required** on. The renewed token had the groups, and had none a few seconds after the person left the group.
 
 **Good to know:**
 
@@ -315,7 +319,9 @@ If one of these is wrong, do not let people in yet, and [report it](#report-a-pr
 3. Set the two new digests, and deploy as in part 3. A deployment removes each app secret and setting that you added by hand and that is not in the template. If you put your own sign-in (Easy Auth) in front of the web app, set its client secret again, and restart the app.
 4. See both apps with the new version in Settings, **System**.
 
-**From 0.1.10 or older:** Ether no longer asks Microsoft Graph. Run `entra-setup.sh` of part 5 again with `--use-existing` and `--token-key-vault`, set `entraTokenKeySecretName` if it is empty, and deploy. If you granted `GroupMember.Read.All` and `User.ReadBasic.All`, remove them from the app registration. Then [check the renewal of the sign-in](#check-the-renewal-of-the-sign-in).
+**From 0.1.11 or older, before you deploy:** run `entra-setup.sh` of part 5 again with `--use-existing` and `--token-key-vault`. It gives the sign-in app its own permission `sign-in`. Without it nobody can sign in to the new version. The older version goes on working after the script. People need no approval from an admin any more.
+
+**From 0.1.10 or older, also:** Ether no longer asks Microsoft Graph. Set `entraTokenKeySecretName` if it is empty, and deploy. If you granted `GroupMember.Read.All` and `User.ReadBasic.All`, remove them from the app registration. Then [check the renewal of the sign-in](#check-the-renewal-of-the-sign-in).
 
 Do not go back to an older image: it cannot always read what a newer one wrote. Go forward, or restore the backup.
 

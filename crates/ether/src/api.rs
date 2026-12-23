@@ -1886,11 +1886,9 @@ async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String
     let (verifier, challenge) = crate::oidc::pkce();
     let state = random_hex(32);
     let nonce = random_hex(16);
-    // With Entra and a token key, also a refresh token: the person's
-    // delegated Azure DevOps calls (see `crate::identity`).
     let scope = match &app.entra {
-        Some(e) if e.keeps_refresh_tokens() => crate::oidc::ENTRA_SIGN_IN_SCOPE,
-        _ => crate::oidc::SIGN_IN_SCOPE,
+        Some(e) => e.cfg.sign_in_scope(),
+        None => crate::oidc::SIGN_IN_SCOPE.to_string(),
     };
     let to = crate::oidc::authorize_url(
         &d,
@@ -1899,7 +1897,7 @@ async fn start_login(app: &App, jar: &CookieJar, q: OidcStart) -> Result<(String
         &state,
         &nonce,
         &challenge,
-        scope,
+        &scope,
     )?;
     drop_expired_logins(app)
         .await

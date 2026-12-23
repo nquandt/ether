@@ -45,6 +45,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub const CLIENT: &str = "ether-test-client";
+/// The sign-in app's own permission.
+pub const OWN_SCOPE: &str = "api://ether-test-client/sign-in";
 pub const ADMIN: &str = "00000000-0000-0000-0000-0000000000a1";
 pub const USERS: &str = "00000000-0000-0000-0000-0000000000b2";
 /// The client ID of the deployment's managed identity.
@@ -172,6 +174,11 @@ async fn authorize(State(f): State<F>, Query(q): Query<HashMap<String, String>>)
     let mut f = f.lock().unwrap();
     assert_eq!(q["client_id"], CLIENT);
     let scope = q["scope"].clone();
+    // Without the app's own permission Entra wants a consent.
+    assert!(
+        scope.starts_with(&format!("{OWN_SCOPE} openid profile")),
+        "consent_required: {scope}"
+    );
     f.log.scopes.push(scope.clone());
     let code = format!("code-{}", q["state"]);
     let p = Pending {
@@ -291,8 +298,8 @@ async fn token(
             if let Err(e) = app_auth(&form, &headers) {
                 return refuse(f, format!("refresh_token: {e}"));
             }
-            let renew =
-                form.get("scope").map(String::as_str) == Some("openid profile offline_access");
+            let renew = form.get("scope").map(String::as_str)
+                == Some(format!("{OWN_SCOPE} openid profile offline_access").as_str());
             if !renew && let Err(e) = want(&form, "scope", &format!("{ADO_SCOPE} offline_access")) {
                 return refuse(f, format!("refresh_token: {e}"));
             }
@@ -333,7 +340,7 @@ async fn token(
                 let id_token =
                     jsonwebtoken::encode(&h, &claims, &EncodingKey::from_ec_der(&f.key)).unwrap();
                 return Json(json!({
-                    "access_token": "graph-at", "refresh_token": new, "id_token": id_token,
+                    "access_token": "own-at", "refresh_token": new, "id_token": id_token,
                     "token_type": "Bearer", "expires_in": 300,
                 }))
                 .into_response();
