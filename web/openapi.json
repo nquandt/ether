@@ -192,6 +192,224 @@
         }
       }
     },
+    "/audit": {
+      "get": {
+        "tags": [
+          "deployment"
+        ],
+        "summary": "The model calls, Git calls and network connections of the runs in the\nteam space, newest first. An owner reads all of them; the person who made\na project reads those of that project (send `project`).",
+        "operationId": "audit_page",
+        "parameters": [
+          {
+            "name": "person",
+            "in": "query",
+            "description": "The ID of the person whom the run acts as, or who started its thread.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "agent",
+            "in": "query",
+            "description": "The ID of the agent that the run acts as.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AuditKind"
+            }
+          },
+          {
+            "name": "result",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AuditResult"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "The oldest time, in ms.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The newest time, in ms.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next` of the page before.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/audit/export": {
+      "get": {
+        "tags": [
+          "deployment"
+        ],
+        "summary": "All records of the filter as one file.",
+        "operationId": "audit_export",
+        "parameters": [
+          {
+            "name": "person",
+            "in": "query",
+            "description": "The ID of the person whom the run acts as, or who started its thread.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "agent",
+            "in": "query",
+            "description": "The ID of the agent that the run acts as.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AuditKind"
+            }
+          },
+          {
+            "name": "result",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AuditResult"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "The oldest time, in ms.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The newest time, in ms.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Default `csv`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AuditFormat"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/azure-models": {
       "get": {
         "tags": [
@@ -1783,7 +2001,7 @@
         "tags": [
           "setup"
         ],
-        "summary": "Lets a removed person back in (owners only): they can sign in again. With\nEntra sign-in their groups still decide.",
+        "summary": "Lets a removed person back in (owners only): they can sign in again. With\nEntra sign-in their groups still decide. Memberships and accounts do not\ncome back.",
         "operationId": "restore_person",
         "parameters": [
           {
@@ -1830,7 +2048,7 @@
         "tags": [
           "setup"
         ],
-        "summary": "Removes a person at once (owners only): all their sessions end, Ether\nforgets their Microsoft account, and nothing new starts for them, also\nnot their schedules and triggers. They cannot sign in, whatever their\nEntra groups say, until an owner lets them back in. What they made stays.",
+        "summary": "Removes a person in one step (owners only). All their sessions and\nwaiting sign-ins end, their work stops, they leave every project, and\nEther deletes their own models, Git accounts and Microsoft account with\nthe secrets. They cannot sign in, whatever their Entra groups say, until\nan owner lets them back in. What they made stays, with their name.\n`cleared` in the answer says that nothing is left to do; without it Ether\ngoes on by itself. The same call again is safe.",
         "operationId": "remove_person",
         "parameters": [
           {
@@ -1858,6 +2076,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/people/{id}/removal": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "What the removal of a person would do now (owners only), for the dialog\nbefore it.",
+        "operationId": "removal_plan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The person's ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemovalPlan"
                 }
               }
             }
@@ -3744,6 +4011,188 @@
           }
         }
       },
+      "AuditEntry": {
+        "type": "object",
+        "description": "One record of the audit.",
+        "required": [
+          "id",
+          "kind",
+          "created",
+          "run",
+          "action",
+          "target",
+          "ok",
+          "result"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "What was done, in a word or two: `call`, `fetch`, `push`, `connect`."
+          },
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agent_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bytes_down": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "bytes_up": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The bytes that left the sandbox, and those that came back.",
+            "minimum": 0
+          },
+          "cost_micros": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "At list prices, in millionths of a US dollar.",
+            "minimum": 0
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AuditKind"
+          },
+          "ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "person": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who the run acts as, or who started its thread. None: a schedule or a\ntrigger of a project started it."
+          },
+          "person_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "result": {
+            "type": "string",
+            "description": "The answer in short: `200`, `refused: <why>`."
+          },
+          "run": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string",
+            "description": "The model, the repository, or the host with its port."
+          },
+          "thread": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The thread of the run. None if the run is not there."
+          },
+          "tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "AuditFormat": {
+        "type": "string",
+        "enum": [
+          "csv",
+          "json"
+        ]
+      },
+      "AuditKind": {
+        "type": "string",
+        "enum": [
+          "model",
+          "git",
+          "network"
+        ]
+      },
+      "AuditPage": {
+        "type": "object",
+        "description": "One page of the audit.",
+        "required": [
+          "entries",
+          "keep_days"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEntry"
+            }
+          },
+          "keep_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Ether deletes a record after this number of days. 0: never.",
+            "minimum": 0
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send it as `cursor` for the next page. None: this is the end."
+          }
+        }
+      },
+      "AuditResult": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "failed"
+        ]
+      },
       "AuthorKind": {
         "type": "string",
         "enum": [
@@ -4598,6 +5047,33 @@
           "created"
         ],
         "properties": {
+          "cache_read_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Input from the provider's cache.",
+            "minimum": 0
+          },
+          "cache_write_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Input that the provider put in its cache.",
+            "minimum": 0
+          },
+          "cost_micros": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The cost at list prices, in millionths of a US dollar.",
+            "minimum": 0
+          },
           "created": {
             "type": "integer",
             "format": "int64",
@@ -4606,14 +5082,38 @@
           "id": {
             "type": "string"
           },
+          "input_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The usage as the provider's answer told it, once the answer ended\n(see [`crate::usage`]). None: it told none, the call failed, or the\nrecord is of an older version. New input, without the cached part.",
+            "minimum": 0
+          },
           "kind": {
             "$ref": "#/components/schemas/BackendKind",
             "description": "The backend kind of the run."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model that the call asked for."
           },
           "ms": {
             "type": "integer",
             "format": "int64",
             "description": "From the call to the answer's headers (a stream goes on after it).",
+            "minimum": 0
+          },
+          "output_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
             "minimum": 0
           },
           "path": {
@@ -6704,6 +7204,15 @@
           "created"
         ],
         "properties": {
+          "cleared": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the removal was complete: no session, no running work, no\nmembership and no account is left. None while Ether still works on it.",
+            "minimum": 0
+          },
           "created": {
             "type": "integer",
             "format": "int64",
@@ -6731,6 +7240,22 @@
           "removed": {
             "type": "boolean",
             "description": "An owner removed the person: they cannot sign in and nothing starts\nfor them, whatever their groups say, until an owner lets them back in."
+          },
+          "removed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When an owner removed the person. None also for a person whom an\nearlier version removed.",
+            "minimum": 0
+          },
+          "removed_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The owner who removed them (a person ID)."
           },
           "space": {
             "type": "string",
@@ -7167,6 +7692,85 @@
           },
           "text": {
             "type": "string"
+          }
+        }
+      },
+      "RemovalPlan": {
+        "type": "object",
+        "description": "What a removal does, for the dialog before it. Only counts: the names of\na person's accounts are their own.",
+        "required": [
+          "sessions",
+          "waiting_sign_ins",
+          "runs",
+          "projects",
+          "only_member",
+          "models",
+          "git_accounts",
+          "microsoft",
+          "schedules_stop",
+          "schedules_stay",
+          "entra",
+          "last_owner"
+        ],
+        "properties": {
+          "entra": {
+            "type": "boolean",
+            "description": "People sign in through the deployment's Microsoft Entra groups: take\nthe person out of the group too."
+          },
+          "git_accounts": {
+            "type": "integer",
+            "description": "Their own Git accounts.",
+            "minimum": 0
+          },
+          "last_owner": {
+            "type": "boolean",
+            "description": "The person is the last owner: they cannot be removed."
+          },
+          "microsoft": {
+            "type": "boolean",
+            "description": "Ether keeps a Microsoft account of the person."
+          },
+          "models": {
+            "type": "integer",
+            "description": "Their own models (keys and logins).",
+            "minimum": 0
+          },
+          "only_member": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The projects where they are the only member: the owner who removes\nthem takes their place."
+          },
+          "projects": {
+            "type": "integer",
+            "description": "The projects that the person is a member of.",
+            "minimum": 0
+          },
+          "runs": {
+            "type": "integer",
+            "description": "Runs that work, wait or queue for the person.",
+            "minimum": 0
+          },
+          "schedules_stay": {
+            "type": "integer",
+            "description": "Schedules and triggers that the person added to projects that act as\nan agent: they go on.",
+            "minimum": 0
+          },
+          "schedules_stop": {
+            "type": "integer",
+            "description": "Schedules and triggers of projects that act as the person: they stop.",
+            "minimum": 0
+          },
+          "sessions": {
+            "type": "integer",
+            "description": "The devices that are signed in as the person.",
+            "minimum": 0
+          },
+          "waiting_sign_ins": {
+            "type": "integer",
+            "description": "Sign-ins that the person approved and that no device used yet.",
+            "minimum": 0
           }
         }
       },

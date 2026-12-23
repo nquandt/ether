@@ -22,6 +22,7 @@ export const ETHER_PAGES = [
   { id: 'nodes', title: 'Nodes and storage' },
   { id: 'system', title: 'System' },
   { id: 'updates', title: 'Updates' },
+  { id: 'audit', title: 'Audit' },
 ] as const satisfies readonly Page[];
 
 export const PROJECT_PAGES = [
@@ -30,6 +31,7 @@ export const PROJECT_PAGES = [
   { id: 'members', title: 'Members' },
   { id: 'automation', title: 'Schedules and triggers' },
   { id: 'outside', title: 'People from outside' },
+  { id: 'audit', title: 'Audit' },
 ] as const satisfies readonly Page[];
 
 export type YouPage = (typeof YOU_PAGES)[number]['id'];
@@ -38,7 +40,7 @@ export type SettingsPageId = YouPage | EtherPage;
 export type ProjectPageId = (typeof PROJECT_PAGES)[number]['id'];
 
 /**
- * The shared pages that this person has. General is only for an owner. A
+ * The shared pages that this person has. General and Audit are only for an owner. A
  * personal Ether has nodes; a company's has the system page and the updates
  * of its services, both for its owners. While the kind of deployment is not
  * known (`company` undefined), the pages that depend on it are left out.
@@ -47,6 +49,7 @@ export function etherPages(owner: boolean, company: boolean | undefined): Page<E
   return ETHER_PAGES.filter(({ id }) => {
     switch (id) {
       case 'general':
+      case 'audit':
         return owner;
       case 'nodes':
         return company === false;
@@ -59,6 +62,9 @@ export function etherPages(owner: boolean, company: boolean | undefined): Page<E
     }
   });
 }
+
+/** The pages of a project that this person has: the audit is for its admin. */
+export const projectPages = (admin: boolean): Page<ProjectPageId>[] => PROJECT_PAGES.filter((p) => admin || p.id !== 'audit');
 
 /** The page where an owner finds the storage. */
 export const storagePage = (company: boolean | undefined): EtherPage => (company ? 'system' : 'nodes');

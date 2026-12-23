@@ -1,8 +1,8 @@
-import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, call } from './client';
 import { guarded, useReach, useUpdating } from '../lib/reach';
 import { mergeRepos } from '../lib/repos';
-import type { InboxItem, Thread } from './client';
+import type { AuditFilter, InboxItem, Thread } from './client';
 import type { components } from './schema';
 
 export const keys = {
@@ -28,6 +28,8 @@ export const keys = {
   nodes: ['nodes'] as const,
   system: ['system'] as const,
   people: ['people'] as const,
+  removal: (id: string) => ['removal', id] as const,
+  audit: (f: object) => ['audit', f] as const,
   oidc: ['oidc'] as const,
   devices: ['devices'] as const,
   pairings: ['pairings'] as const,
@@ -82,6 +84,27 @@ export function useNodes() {
 export const useSystem = () =>
   useQuery({ queryKey: keys.system, queryFn: () => call(api.GET('/system')), refetchInterval: 30_000 });
 export const usePeople = () => useQuery({ queryKey: keys.people, queryFn: () => call(api.GET('/people')) });
+/**
+ * The audit, page by page. A change elsewhere does not read it again: the
+ * list would move while a person reads it.
+ */
+export const useAudit = (filter: AuditFilter) =>
+  useInfiniteQuery({
+    queryKey: keys.audit(filter),
+    queryFn: ({ pageParam }) => call(api.GET('/audit', { params: { query: { ...filter, cursor: pageParam } } })),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (p) => p.next ?? undefined,
+    staleTime: 'static',
+    gcTime: 0,
+  });
+/** What the removal of a person would do now. */
+export const useRemoval = (id: string, enabled: boolean) =>
+  useQuery({
+    queryKey: keys.removal(id),
+    queryFn: () => call(api.GET('/people/{id}/removal', { params: { path: { id } } })),
+    enabled,
+    gcTime: 0,
+  });
 /** The signed-in person's own devices (sessions). */
 export const useDevices = () => useQuery({ queryKey: keys.devices, queryFn: () => call(api.GET('/me/devices')) });
 /** New devices that wait for a signed-in person to approve them. */

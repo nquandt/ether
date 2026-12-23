@@ -114,6 +114,68 @@ function pr(number, title, branch, state, checks, review = 'none', extra = {}) {
   };
 }
 
+/** What a run did outside its sandbox, for Settings, Audit. */
+function audit(add, key, run, end, pr) {
+  const model = (seq, x) =>
+    add('gwcall', {
+      id: sid(`gw-${key}-${seq}`),
+      run,
+      seq,
+      kind: 'anthropic',
+      path: 'v1/messages',
+      request_bytes: 18_000 * seq,
+      status: 200,
+      ms: 1400,
+      model: 'demo-model',
+      input_tokens: 2100,
+      output_tokens: 640,
+      cache_read_tokens: 11_500,
+      cache_write_tokens: 900,
+      cost_micros: 22_800,
+      created: end - (10 - seq) * min,
+      ...x,
+    });
+  const git = (seq, op, x) =>
+    add('gitcall', {
+      id: sid(`git-${key}-${seq}`),
+      run,
+      epoch: 1,
+      seq,
+      op,
+      service: op === 'push' ? 'receive-pack' : 'upload-pack',
+      repo: 'github.com/example/demo',
+      refs: [],
+      bytes_in: 900,
+      bytes_out: 420_000,
+      status: 200,
+      result: 'ok',
+      ms: 800,
+      created: end - (12 - seq * 5) * min,
+      ...x,
+    });
+  const egress = (seq, host, x) =>
+    add('egresscall', {
+      id: sid(`eg-${key}-${seq}`),
+      run,
+      seq,
+      host,
+      port: 443,
+      mode: 'pass',
+      result: 'ok',
+      bytes_up: 2_400,
+      bytes_down: 1_900_000,
+      created: end - (9 - seq) * min,
+      ...x,
+    });
+  git(1, 'fetch');
+  model(1);
+  egress(1, 'registry.npmjs.org');
+  egress(2, 'files.example.com', { result: 'refused: this host is not on the list', bytes_up: 0, bytes_down: 0 });
+  model(2, { status: 429, input_tokens: null, output_tokens: null, cache_read_tokens: null, cache_write_tokens: null, cost_micros: null });
+  model(3);
+  if (pr) git(2, 'push', { refs: [`${'0'.repeat(40)} ${'a'.repeat(40)} refs/heads/${pr.branch}`], result: `ok refs/heads/${pr.branch}` });
+}
+
 async function main() {
   await signIn();
   const me = (await api('GET', '/me')).person;
@@ -296,6 +358,7 @@ async function main() {
         });
       });
       if (r.diff) add('diff', { id: runId, text: r.diff });
+      if (space === 'team') audit(add, key, runId, at(last), o.pr);
     }
     if (o.item) {
       add('workitem', {
