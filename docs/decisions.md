@@ -662,6 +662,15 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/
 - The PR card with auto-fix is in V1. The install coach, changes ordered for reading, and the project overview with Ask the project come after V1.
 - Quick chat is in V1 (see "Quick chat moves to V1"). Sidebar shortcuts are polish after V1.
 
+### One place for each link (2026-12-23)
+
+- **New chat and Threads were the same page.** Now New chat is the start page (`/`) and Threads is the list (`/threads`). The composer sits lower on a large screen.
+- **The sidebar has Recent**: the eight threads that changed last, with their state. The start page no longer lists threads on a desktop; a phone has no sidebar, so there it does.
+- **A project opens where the person left it**, with the thread that was open. The place is in the browser, per person.
+- **A thread keeps its project, or the person's own space, selected** in the sidebar, not Threads.
+- **One list of threads**: Threads, the Threads tab of a project and the own space show the same groups (Running, Recent). A page of one place has a composer that starts a thread there; Threads, the page of every place, has a filter and no composer.
+- **Work is a page** with the work items of all projects. Before, it went to the board of one project, which repeated the link of that project. On a phone it also has the links to the projects, which had no link there.
+
 ## Open questions
 
 Topology and reach (owner questions, 2026-12-20; for after V1):
@@ -672,4 +681,4 @@ Topology and reach (owner questions, 2026-12-20; for after V1):
 - **Work and home personal spaces.** Proposal: the same merged view first. Later, a linked space: one deployment gets read access to a space of another (the bucket path and the space key, encrypted to its nodes). The per-space log and key allow this without a redesign; it is a policy question.
 
 - Quick chat: small writes from a quick chat (V1 reads only); one Assistant per space or per user.
-- Sidebar shortcuts (polish after V1): last tab on project click, icons on hover, pinned views.
+- Sidebar shortcuts (polish after V1): icons on hover, pinned views.

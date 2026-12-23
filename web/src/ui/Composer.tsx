@@ -68,7 +68,8 @@ export function TextBox({
   );
 }
 
-const PERSONAL = '';
+/** The person's own space, as the place of a new thread. */
+export const PERSONAL = '';
 
 /**
  * Starts a thread: where (a project or the person's space), repo, model.
@@ -128,7 +129,7 @@ export function StartComposer({
 
   const pills = (
     <>
-      {!fixed && (
+      {fixed === undefined && (
         <Picker
           variant="pill"
           label="Where"

@@ -46,4 +46,4 @@ Quick chat is a short chat with the Assistant about the page you are on. Open it
 
 ## New chat
 
-**New chat** is at the top of the sidebar. It opens Threads with the cursor in the composer, ready for your first message. N does the same.
+**New chat** is at the top of the sidebar. It opens the start page with the cursor in the composer, ready for your first message. N does the same.

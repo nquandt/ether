@@ -27,7 +27,7 @@ export const askQuick = (text: string) => window.dispatchEvent(new CustomEvent<s
 
 type Navigate = ReturnType<typeof useNavigate>;
 
-/** A new chat: Threads home with its composer focused (the menu item, N, the palette). */
+/** A new chat: the start page with its composer focused (the menu item, N, the palette). */
 export const newChat = (navigate: Navigate) => void navigate({ to: '/' }).then(() => send(COMPOSE_EVENT));
 
 /**
@@ -37,7 +37,7 @@ export const newChat = (navigate: Navigate) => void navigate({ to: '/' }).then((
  * the field or the panel handles).
  */
 export function runCommand(id: CommandId, navigate: Navigate): boolean {
-  const go = (to: '/' | '/inbox' | '/work' | '/agents' | '/nodes' | '/settings' | '/search') => void navigate({ to });
+  const go = (to: '/threads' | '/inbox' | '/work' | '/agents' | '/nodes' | '/settings' | '/search') => void navigate({ to });
   switch (id) {
     case 'new-chat':
       newChat(navigate);
@@ -61,7 +61,7 @@ export function runCommand(id: CommandId, navigate: Navigate): boolean {
       go('/search');
       return true;
     case 'go-threads':
-      go('/');
+      go('/threads');
       return true;
     case 'go-inbox':
       go('/inbox');

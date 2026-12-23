@@ -8,8 +8,8 @@
 const DEFAULT_NAME = 'Ether';
 
 const PAGES: Record<string, string> = {
-  '': 'Threads',
-  threads: 'Thread',
+  '': 'New chat',
+  threads: 'Threads',
   inbox: 'Inbox',
   work: 'Work',
   projects: 'Project',
@@ -26,6 +26,7 @@ const PAGES: Record<string, string> = {
 
 /** The page of a path: "/inbox" is Inbox. None for a path with no name. */
 export function pageOf(pathname: string): string | undefined {
+  if (pathname.startsWith('/threads/')) return 'Thread';
   return PAGES[pathname.split('/')[1] ?? ''];
 }
 

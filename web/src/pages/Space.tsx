@@ -1,48 +1,52 @@
 import { useThreads } from '../api/hooks';
-import { useIsPhone } from '../lib/format';
+import { letter, useIsPhone } from '../lib/format';
 import { spaceName, useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
 import { Empty } from '../ui/bits';
-import { ThreadRow } from '../ui/rows';
+import { PERSONAL, StartComposer } from '../ui/Composer';
+import { ThreadList } from '../ui/rows';
 
-/** The person's own space: their threads outside any project. */
+/** The person's own space: a project of their own, so it reads as the Threads tab of one. */
 export function SpacePage() {
   const { me } = useCtx();
   const phone = useIsPhone();
   const threads = useThreads();
+  const name = spaceName(me.person.name);
   const mine = (threads.data ?? []).filter((t) => !t.project);
   const body = (
-    <>
-      {mine.map((t) => (
-        <ThreadRow key={t.id} t={t} projects={undefined} phone={phone} />
-      ))}
-      {threads.data && mine.length === 0 && (
-        <Empty title="No threads here yet">Threads you start outside a project stay here, private to you.</Empty>
-      )}
-    </>
+    <div className="scroll" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+      <div className="page" style={{ padding: phone ? '12px 16px' : '24px 24px', gap: 12 }}>
+        <StartComposer project={PERSONAL} placeholder={`Start a thread in ${name}`} />
+        <ThreadList threads={mine} here />
+        {threads.data && mine.length === 0 && (
+          <Empty title="No threads here yet">Threads you start outside a project stay here, private to you.</Empty>
+        )}
+      </div>
+    </div>
   );
   if (phone) {
     return (
       <>
         <PhoneTop />
-        <div className="scroll" style={{ padding: '0 16px 16px' }}>
-          <h1 className="c-title" style={{ padding: '4px 0 12px' }}>
-            {spaceName(me.person.name)}
-          </h1>
-          {body}
-        </div>
+        <h1 className="c-title" style={{ padding: '4px 16px 2px' }}>
+          {name}
+        </h1>
+        {body}
       </>
     );
   }
   return (
     <div className="f-col">
       <div className="f-head">
-        <b role="heading" aria-level={1}>{spaceName(me.person.name)}</b>
+        <span className="f-proj p-chip">
+          <span className="l">{letter(me.person.name)}</span>
+          <b role="heading" aria-level={1}>
+            {name}
+          </b>
+        </span>
         <span className="st">Private to you</span>
       </div>
-      <div className="scroll" style={{ padding: '8px 0' }}>
-        {body}
-      </div>
+      {body}
     </div>
   );
 }

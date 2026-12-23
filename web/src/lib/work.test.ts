@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { needsYou, phoneWorkLine, workGroups, workLine } from './work';
+import { needsYou, recentThreads, phoneWorkLine, workGroups, workLine } from './work';
 
 const th = (state: string) => ({ state, worker: 'Rook' });
 const pr = (checks: string, review: string | null = null) => ({ number: 7, checks, review });
+
+describe('recentThreads', () => {
+  it('has the threads that changed last, the newest first', () => {
+    const t = [3, 9, 1, 5].map((updated) => ({ updated }));
+    expect(recentThreads(t, 3).map((x) => x.updated)).toEqual([9, 5, 3]);
+    expect(t[0]?.updated).toBe(3);
+  });
+});
 
 describe('workLine', () => {
   it('says what goes on with the item now', () => {

@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link, useCanGoBack, useParams, useRouter } from '@tanstack/react-router';
 import type { InboxItem, Message, PrRef, Run, ThreadView } from '../api/client';
 import { api, call } from '../api/client';
 import { useAct, useDiff, useInbox, useThread } from '../api/hooks';
@@ -14,6 +14,7 @@ import { panelShown, readPrefs, useIsWide, writePrefs, type ThreadPrefs } from '
 import { outbox, useQueued, type QueuedView } from '../lib/outbox';
 import { useReach } from '../lib/reach';
 import { spaceName, useCtx } from '../shell/me';
+import { useProjectLink } from '../shell/places';
 import { COMPOSE_EVENT } from '../shell/commands';
 import { Dot, ErrorLine, PlanList, QueryState, Seg, useEscape } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
@@ -31,6 +32,29 @@ export function ThreadPage() {
   return <OneThread key={`${space}/${id}`} space={space} id={id} />;
 }
 
+/** The way out of a thread on a phone: the page before it, else (a link from elsewhere) the threads of its project. */
+function BackLink({ project }: { project: string | undefined }) {
+  const router = useRouter();
+  const canGoBack = useCanGoBack();
+  const to = project
+    ? ({ to: '/projects/$id/$tab', params: { id: project, tab: 'threads' }, search: {} } as const)
+    : ({ to: '/threads' } as const);
+  return (
+    <Link
+      {...to}
+      className="c-back"
+      aria-label="Back"
+      onClick={(e) => {
+        if (!canGoBack) return;
+        e.preventDefault();
+        router.history.back();
+      }}
+    >
+      <Back />
+    </Link>
+  );
+}
+
 /** How this person reads threads; a change is kept for the next visit. */
 function useThreadPrefs(person: string): [ThreadPrefs, (p: Partial<ThreadPrefs>) => void] {
   const [prefs, setPrefs] = useState(() => readPrefs(window.localStorage, person));
@@ -46,6 +70,7 @@ function OneThread({ space, id }: { space: string; id: string }) {
   const phone = useIsPhone();
   const wide = useIsWide();
   const { me } = useCtx();
+  const projectLink = useProjectLink();
   const q = useThread(space, id);
   const [prefs, setPrefs] = useThreadPrefs(me.person.id);
   const { level } = prefs;
@@ -66,9 +91,7 @@ function OneThread({ space, id }: { space: string; id: string }) {
       <div className="f-col">
         {phone ? (
           <div className="c-nav">
-            <Link to="/" className="c-back" aria-label="Threads">
-              <Back />
-            </Link>
+            <BackLink project={undefined} />
             <div className="mid">{state}</div>
           </div>
         ) : (
@@ -102,9 +125,7 @@ function OneThread({ space, id }: { space: string; id: string }) {
       <div className="f-col">
         {phone ? (
           <div className="c-nav">
-            <Link to="/" className="c-back" aria-label="Threads">
-              <Back />
-            </Link>
+            <BackLink project={v.project?.id} />
             <div className="mid">
               <b role="heading" aria-level={1}>{v.thread.title}</b>
               <span>{stateText(v)}</span>
@@ -120,19 +141,20 @@ function OneThread({ space, id }: { space: string; id: string }) {
                 One span, so a narrow header cuts it as a whole, not to bare slashes. */}
             <span className="crumb">
               {v.project ? (
-                <Link to="/projects/$id/$tab" params={{ id: v.project.id, tab: 'work' }} search={{}}>
+                <Link {...projectLink(v.project.id)}>
                   {v.project.name}
                 </Link>
               ) : (
                 <Link to="/space">{spaceName(me.person.name)}</Link>
               )}
-              <span className="sep">/</span>
-              {v.project ? (
-                <Link to="/projects/$id/$tab" params={{ id: v.project.id, tab: 'threads' }} search={{}}>
-                  Threads
-                </Link>
-              ) : (
-                <Link to="/space">Threads</Link>
+              {/* A person's space is its list of threads: one link. */}
+              {v.project && (
+                <>
+                  <span className="sep">/</span>
+                  <Link to="/projects/$id/$tab" params={{ id: v.project.id, tab: 'threads' }} search={{}}>
+                    Threads
+                  </Link>
+                </>
               )}
               <span className="sep">/</span>
             </span>

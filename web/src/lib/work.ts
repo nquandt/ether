@@ -69,3 +69,11 @@ export function threadStateText(state: string): string {
       return state;
   }
 }
+
+/** How many threads the sidebar lists under Recent. */
+export const RECENT = 8;
+
+/** The threads of the sidebar: the ones that changed last, the newest first. */
+export function recentThreads<T extends { updated: number }>(threads: readonly T[], max = RECENT): T[] {
+  return [...threads].sort((a, b) => b.updated - a.updated).slice(0, max);
+}

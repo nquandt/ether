@@ -93,6 +93,23 @@ body {
 .o .f-proj:hover {
   color: var(--foreground);
 }
+/* The projects and the recent threads scroll; the places above and the
+   account below stay. */
+.o .f-mid {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.o .f-mid > * {
+  flex: none;
+}
+.o .f-mid .f-proj .n {
+  flex: 1;
+}
 /* A long project name ends in an ellipsis on one line. */
 .o .f-proj .n {
   min-width: 0;
@@ -2329,4 +2346,21 @@ body {
   box-shadow: none;
   padding: var(--sat) var(--sar) var(--sab) var(--sal);
   z-index: 40;
+}
+/* Work of every project: the project's name in a column of its own. */
+.o .list-row .w-proj {
+  width: 120px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.o.ph-app .ph-projs {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  padding: 8px 16px;
+  overflow-x: auto;
+}
+.o.ph-app .ph-projs > a {
+  flex: none;
 }
