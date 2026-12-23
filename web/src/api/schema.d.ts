@@ -77,6 +77,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/azure-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The Azure OpenAI models that Ether knows the settings of. */
+        get: operations["azure_models"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/backends": {
         parameters: {
             query?: never;
@@ -1503,11 +1520,27 @@ export interface components {
          * @enum {string}
          */
         AzureAuthMode: "managed" | "federated";
+        /**
+         * @description How an `azure_openai` backend reaches its models. The connection decides
+         *     the resource of the token and the hosts that the endpoint may have (see
+         *     [`crate::azure_models`]).
+         * @enum {string}
+         */
+        AzureMode: "foundry" | "ai_gateway";
         /** @description A model backend of the inference layer. */
         Backend: {
             /** @description For `github_copilot`: the GitHub login that signed in. */
             account?: string | null;
+            azure?: components["schemas"]["AzureMode"] | null;
             base_url?: string | null;
+            /**
+             * @description For `azure_openai`: the model behind each of `models`, by its name in
+             *     Pi's catalog. A deployment name or an alias can be any name, and Pi
+             *     must know the model's thinking, tool and price settings.
+             */
+            catalog?: {
+                [key: string]: string;
+            };
             /** Format: int64 */
             created: number;
             default_model: string;
@@ -1532,7 +1565,7 @@ export interface components {
             version?: number;
         };
         /** @enum {string} */
-        BackendKind: "anthropic" | "openai" | "openai_compatible" | "pi_login" | "github_copilot" | "echo";
+        BackendKind: "anthropic" | "openai" | "openai_compatible" | "azure_openai" | "pi_login" | "github_copilot" | "echo";
         BackendPatch: {
             /** @description The default model; one of the backend's models. */
             default_model?: string | null;
@@ -2201,7 +2234,15 @@ export interface components {
             projects: string[];
         };
         NewBackend: {
+            azure?: components["schemas"]["AzureMode"] | null;
             base_url?: string | null;
+            /**
+             * @description For `azure_openai`: the model behind each of `models`, one of
+             *     `GET /azure-models`. Leave out a model whose name is in that list.
+             */
+            catalog?: {
+                [key: string]: string;
+            };
             default_model: string;
             kind: components["schemas"]["BackendKind"];
             models: string[];
@@ -3414,6 +3455,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    azure_models: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string[];
                 };
             };
         };

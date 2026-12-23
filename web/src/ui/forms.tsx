@@ -1,13 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Agent, BackendKind, Project } from '../api/client';
+import type { Agent, AzureMode, BackendKind, Project } from '../api/client';
 import { api, call } from '../api/client';
-import { keys, useAct, useAgents, useBackends, useGit, usePiLogins, useSetup } from '../api/hooks';
+import { keys, useAct, useAgents, useAzureModels, useBackends, useGit, usePiLogins, useSetup } from '../api/hooks';
 import { addProject } from '../lib/project';
 import { listProblem, type FormRepo } from '../lib/repos';
 import { text } from '../lib/changed';
 import { ownGit } from '../lib/picker';
-import { defaultGitAuth, gitAuthOptions, type GitAuth, type GitHostName } from '../lib/settings';
+import { azureForms, azureModel, defaultGitAuth, gitAuthOptions, type GitAuth, type GitHostName } from '../lib/settings';
 import { useCtx } from '../shell/me';
 import { ErrorLine, Field, Seg } from './bits';
 import { Changed, useEdit } from './changed';
@@ -18,6 +18,7 @@ import { RepoList } from './RepoList';
 const kinds: { value: BackendKind; label: string }[] = [
   { value: 'anthropic', label: 'Anthropic' },
   { value: 'openai', label: 'OpenAI' },
+  { value: 'azure_openai', label: 'Azure OpenAI' },
   { value: 'openai_compatible', label: 'Endpoint' },
   { value: 'pi_login', label: 'Pi login' },
   { value: 'echo', label: 'Try-out' },
@@ -26,6 +27,7 @@ const kinds: { value: BackendKind; label: string }[] = [
 const kindNames: Record<BackendKind, string> = {
   anthropic: 'Anthropic',
   openai: 'OpenAI',
+  azure_openai: 'Azure OpenAI',
   openai_compatible: 'Endpoint',
   pi_login: 'Pi login',
   github_copilot: 'GitHub Copilot',
@@ -59,6 +61,14 @@ export function ModelForm({ onDone, scope = 'all' }: { onDone?: () => void; scop
   const [baseUrl, setBaseUrl] = useState('');
   const [models, setModels] = useState('');
   const [provider, setProvider] = useState('');
+  const [azure, setAzure] = useState<AzureMode>('foundry');
+  const [behind, setBehind] = useState('');
+  const isAzure = kind === 'azure_openai';
+  const known = useAzureModels(isAzure);
+  const azureText = azureForms[azure];
+  // The model behind the deployment or alias: the picked one, else the one
+  // with the same name.
+  const catalog = behind || azureModel(models, known.data ?? []);
   const logins = usePiLogins();
   const add = useAct(() => {
     const list = models
@@ -66,6 +76,22 @@ export function ModelForm({ onDone, scope = 'all' }: { onDone?: () => void; scop
       .map((m) => m.trim())
       .filter(Boolean);
     const echo = kind === 'echo';
+    if (isAzure) {
+      const model = models.trim();
+      return call(
+        api.POST('/backends', {
+          body: {
+            name: name.trim() || kindNames[kind],
+            kind,
+            azure,
+            base_url: baseUrl.trim(),
+            models: [model],
+            default_model: model,
+            catalog: { [model]: catalog },
+          },
+        }),
+      );
+    }
     return call(
       api.POST('/backends', {
         body: {
@@ -92,7 +118,8 @@ export function ModelForm({ onDone, scope = 'all' }: { onDone?: () => void; scop
   const ok =
     (!needsModel || models.trim()) &&
     (kind !== 'anthropic' && kind !== 'openai' ? true : secret.trim()) &&
-    (kind !== 'openai_compatible' || baseUrl.trim()) &&
+    ((kind !== 'openai_compatible' && !isAzure) || baseUrl.trim()) &&
+    (!isAzure || catalog) &&
     (kind !== 'pi_login' || provider);
 
   return (
@@ -137,7 +164,46 @@ export function ModelForm({ onDone, scope = 'all' }: { onDone?: () => void; scop
           <input className="inp" type="password" value={secret} onChange={(e) => setSecret(e.target.value)} autoComplete="off" />
         </Field>
       )}
-      {needsModel && (
+      {isAzure && (
+        <>
+          <p className="muted" style={{ fontSize: 14 }}>
+            Ether signs in to Azure with its own managed identity, so there is no API key.
+          </p>
+          <Seg
+            value={azure}
+            options={[
+              { value: 'foundry', label: azureForms.foundry.label },
+              { value: 'ai_gateway', label: azureForms.ai_gateway.label },
+            ]}
+            onChange={setAzure}
+            label="Connection"
+          />
+          <Field label="Endpoint" hint={azureText.endpointHint}>
+            <input className="inp" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder={azureText.endpoint} />
+          </Field>
+          <div className="two">
+            <Field label={azureText.model} hint={azureText.modelHint}>
+              <input className="inp" value={models} onChange={(e) => setModels(e.target.value)} />
+            </Field>
+            <Field label="Name">
+              <input className="inp" value={name} onChange={(e) => setName(e.target.value)} placeholder={kindNames[kind]} />
+            </Field>
+          </div>
+          <Field label="Azure OpenAI model" hint="The model behind that name. Ether takes its thinking, tool and price settings.">
+            <Picker
+              label="Azure OpenAI model"
+              value={catalog}
+              onChange={setBehind}
+              options={(known.data ?? []).map((m) => ({ value: m, label: m }))}
+            />
+          </Field>
+          <p className="muted" style={{ fontSize: 14 }}>
+            The identity needs the role {azureText.role}. Ether asks the model for one word before it saves.
+          </p>
+          <ErrorLine error={known.error} />
+        </>
+      )}
+      {needsModel && !isAzure && (
         <div className="two">
           <Field label="Models" hint="One or more, with commas. The first is the default.">
             <input className="inp" value={models} onChange={(e) => setModels(e.target.value)} />

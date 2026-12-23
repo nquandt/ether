@@ -575,6 +575,8 @@ async fn store(app: &App, person: &str, github_token: &str) -> Result<(String, S
         name: "GitHub Copilot".into(),
         kind: BackendKind::GithubCopilot,
         base_url: None,
+        azure: None,
+        catalog: Default::default(),
         models,
         default_model,
         provider: None,

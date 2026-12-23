@@ -208,6 +208,7 @@ fn echo_route() -> Route {
         provider: None,
         backend: "be-test".into(),
         person: None,
+        azure: None,
         recall: None,
     }
 }

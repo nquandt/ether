@@ -115,6 +115,8 @@ fn personal(id: &str, kind: BackendKind, person: &str) -> Backend {
         name: "login".into(),
         kind,
         base_url: None,
+        azure: None,
+        catalog: Default::default(),
         models: vec!["m-1".into(), "m-2".into()],
         default_model: "m-1".into(),
         provider: Some("anthropic".into()),

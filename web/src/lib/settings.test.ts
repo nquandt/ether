@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { backendRow, defaultGitAuth, entraActsAs, gitAuthLabel, gitAuthOptions, joined, looksLikeCode, microsoftLine, names, normalizeCode, ownersText, removeModelEffect, spaceNodeRows } from './settings';
+import { azureModel, backendRow, defaultGitAuth, entraActsAs, gitAuthLabel, gitAuthOptions, joined, looksLikeCode, microsoftLine, names, normalizeCode, ownersText, removeModelEffect, spaceNodeRows } from './settings';
 
 const base = { base_url: null, provider: null, account: null, person: null };
+
+describe('azureModel', () => {
+  it('knows a deployment with the name of its model, and no other name', () => {
+    const known = ['gpt-6-luna', 'gpt-6-sol'];
+    expect(azureModel(' GPT-6-Luna ', known)).toBe('gpt-6-luna');
+    expect(azureModel('support/assistant', known)).toBe('');
+    expect(azureModel('', known)).toBe('');
+  });
+});
 
 describe('backendRow', () => {
   it('does not say the kind twice when the name is the kind', () => {

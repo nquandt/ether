@@ -66,6 +66,7 @@ fn echo_route() -> Route {
         provider: None,
         backend: "be-test".into(),
         person: None,
+        azure: None,
         recall: None,
     }
 }
@@ -189,6 +190,7 @@ fn upstream_route(base: &str) -> Route {
         provider: None,
         backend: "be-test".into(),
         person: None,
+        azure: None,
         recall: None,
     }
 }

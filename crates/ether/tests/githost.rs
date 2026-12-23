@@ -1313,6 +1313,132 @@ async fn kept_changes_on_the_stdio_path() {
     node.stop().await;
 }
 
+/// A scheduled run of a project with a shared Azure OpenAI model behind an
+/// Azure AI Gateway, with the real Pi. Nobody is signed in. Each model call
+/// takes an hour of the tokens' clock, so each call needs a new token. The
+/// model thinks, calls a tool, and answers with the result.
+async fn azure_schedule(backend: Value, audience: &str) {
+    use crate::fake_azure::Azure;
+    let tmp = TempDir::new().unwrap();
+    let bare = tmp.path().join("git").join("team").join("app.git");
+    bare_repo(tmp.path(), &bare);
+    let state: GhS = Arc::new(Mutex::new(Gh {
+        bare: bare.clone(),
+        own: ("ether-bot".into(), "User".into()),
+        ..Default::default()
+    }));
+    let hosts = GitHosts {
+        github_api: Some(serve(fake_github(state)).await),
+        github_git: Some(file_url(&tmp.path().join("git"))),
+        ..Default::default()
+    };
+    let node = start_node(tmp.path(), hosts).await;
+    let az = Azure::start(&node).await;
+    let mut c = Client {
+        http: reqwest::Client::new(),
+        base: format!("http://{}", node.http()),
+        cookie: None,
+    };
+    let (code, _) = node.app().new_claim(true).await.unwrap();
+    c.ok("POST", "/claim", json!({"code": code, "name": "Ana"}))
+        .await;
+    let be = c.ok("POST", "/backends", backend.clone()).await;
+    let conn = json!({"host": "github", "token": "gh-test-token"});
+    c.ok("POST", "/git", conn).await;
+    let rook = json!({"name": "Rook", "backend": be["id"], "projects": []});
+    let rook = c.ok("POST", "/agents", rook).await;
+    let p = json!({"name": "App", "host": "github", "repo": "team/app", "agent": rook["id"]});
+    let p = c.ok("POST", "/projects", p).await;
+    az.state.lock().unwrap().per_call = crate::fake_azure::LIFE;
+    let every = json!({"name": "Notes", "task": "Write the notes", "every_minutes": 1440,
+        "first": 1, "missed": {"kind": "run_once"}});
+    let at = format!("/projects/{}/schedules", p["id"].as_str().unwrap());
+    c.ok("POST", &at, every).await;
+    let (s, v) = c.send("POST", "/sign-out", None).await;
+    assert!(s.is_success(), "{v}");
+    assert_eq!(c.send("GET", "/me", None).await.0, StatusCode::UNAUTHORIZED);
+
+    let space = p["space"].as_str().unwrap();
+    let end = Instant::now() + GUARD;
+    let run = loop {
+        let runs = node.app().spaces.list::<ether::types::Run>(space, None);
+        let run = runs.await.unwrap().into_iter().next();
+        let run = run.map(|r| serde_json::to_value(r).unwrap());
+        if let Some(r) = run.as_ref().filter(|r| r["state"] == "done") {
+            break r.clone();
+        }
+        let failed = run.as_ref().is_some_and(|r| r["state"] == "failed");
+        assert!(
+            !failed && Instant::now() < end,
+            "{run:#?} {:#?}",
+            az.calls()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(run["model"], backend["default_model"]);
+
+    // The tool ran, and its file is on the run's branch.
+    let branch = git(&bare, &["branch", "--format=%(refname:short)"]);
+    let branch = branch
+        .lines()
+        .find(|b| *b != "main")
+        .unwrap_or_else(|| panic!("no branch: {run:#} {:#?}", az.calls()));
+    let sha = head_of(&bare, branch).unwrap();
+    assert_eq!(notes_at(&bare, &sha), "Notes from Azure");
+
+    // The call that checked the model (its token still serves the run's
+    // first call), then the run's two. The second needs a new token, and has
+    // the result of the tool and the thinking.
+    let calls = az.calls();
+    assert_eq!(calls.len(), 3, "{calls:#?}");
+    assert_eq!(az.asked(), [audience, audience]);
+    let (first, last) = (&calls[1], &calls[2]);
+    assert_ne!(
+        first.headers["authorization"],
+        last.headers["authorization"]
+    );
+    for call in [first, last] {
+        assert_eq!(call.body["model"], backend["default_model"]);
+        assert_eq!(call.body["stream"], true);
+        assert_eq!(call.body["store"], false);
+        // The alias has the thinking settings of the model behind it.
+        assert!(call.body["reasoning"]["effort"].is_string(), "{call:#?}");
+    }
+    let kinds: Vec<&str> = last.body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["type"].as_str())
+        .filter(|k| *k != "message")
+        .collect();
+    assert_eq!(
+        kinds,
+        ["reasoning", "function_call", "function_call_output"]
+    );
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_runs_on_azure_through_a_gateway_with_nobody_signed_in() {
+    if pi_enabled() {
+        let b = json!({"name": "Luna", "kind": "azure_openai", "azure": "ai_gateway",
+            "base_url": crate::fake_azure::GATEWAY, "models": ["support/assistant"],
+            "default_model": "support/assistant",
+            "catalog": {"support/assistant": "gpt-6-luna"}});
+        azure_schedule(b, "https://ai.gateway.azure.com").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_runs_on_foundry_with_nobody_signed_in() {
+    if pi_enabled() {
+        let b = json!({"name": "Luna", "kind": "azure_openai", "azure": "foundry",
+            "base_url": crate::fake_azure::FOUNDRY, "models": ["gpt-6-luna"],
+            "default_model": "gpt-6-luna"});
+        azure_schedule(b, "https://cognitiveservices.azure.com").await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_pr_loop_works_on_github() {
     if pi_enabled() {

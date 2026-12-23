@@ -34,6 +34,8 @@ pub struct App {
     pub git_hosts: crate::config::GitHosts,
     /// GitHub Copilot logins: sign-ins in progress and Copilot tokens.
     pub copilot: crate::copilot::Copilot,
+    /// Azure OpenAI with the node's managed identity.
+    pub azure_models: crate::azure_models::AzureModels,
     /// The clock of sessions, pairing requests and run leases (ms since
     /// 1970). Tests set it with [`App::set_clock`].
     pub clock: std::sync::Mutex<Clock>,

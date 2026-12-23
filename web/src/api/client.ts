@@ -10,6 +10,7 @@ export type MeInfo = S['MeInfo'];
 export type SetupState = S['SetupState'];
 export type Backend = S['Backend'];
 export type BackendKind = S['BackendKind'];
+export type AzureMode = S['AzureMode'];
 export type GitConn = S['GitConn'];
 export type Repo = S['Repo'];
 export type Project = S['Project'];

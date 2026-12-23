@@ -40,6 +40,32 @@ export function backendRow(b: BackendLike, kindName: string, me?: string): { tit
   return { title: sameAsKind ? kindName : name, detail: parts.join(' · ') };
 }
 
+/** The texts of the two connections to Azure OpenAI in the model form. */
+export const azureForms = {
+  foundry: {
+    label: 'Direct to Foundry',
+    endpoint: 'https://<resource>.openai.azure.com',
+    endpointHint: 'The endpoint of the Foundry or Azure OpenAI resource.',
+    model: 'Deployment name',
+    modelHint: 'The name of the deployment in Azure.',
+    role: 'Cognitive Services OpenAI User on the Foundry resource',
+  },
+  ai_gateway: {
+    label: 'Azure AI Gateway',
+    endpoint: 'https://<gateway>.ai.gateway.azure.com/default/models/openai/v1/responses',
+    endpointHint: "The Responses URL of the alias in the gateway's catalog.",
+    model: 'Alias',
+    modelHint: 'The alias that the gateway publishes. It must list the Responses API.',
+    role: 'AI Gateway Models User on the alias',
+  },
+} as const;
+
+/** The known Azure model with the name of a deployment or alias, or ''. */
+export function azureModel(name: string, known: readonly string[]): string {
+  const n = name.trim().toLowerCase();
+  return known.find((m) => m === n) ?? '';
+}
+
 /** "Joined 2h ago", "Joined yesterday", "Joined just now". */
 export function joined(created: number, now = Date.now()): string {
   const a = agoWords(created, now);

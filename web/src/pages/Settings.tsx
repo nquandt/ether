@@ -671,6 +671,7 @@ function SharedModelRow({ b }: { b: Backend }) {
   const del = useAct(() => call(api.DELETE('/backends/{id}', { params: { path: { id: b.id } } })));
   const row = backendRow(b, kindName(b.kind), me.person.id);
   const using = (agents.data ?? []).filter((a) => a.backend === b.id);
+  const forgets = b.has_secret ? ' Ether forgets its key.' : '';
   return (
     <ExpandRow title={row.title} detail={row.detail} open={open} onToggle={() => setOpen(!open)}>
       {using.length > 0 && <p className="s-note">Used by {using.map((a) => a.name).join(', ')}.</p>}
@@ -694,8 +695,8 @@ function SharedModelRow({ b }: { b: Backend }) {
         title={`Remove ${row.title}?`}
         effect={
           agents.data
-            ? `${removeModelEffect(b.id, agents.data)} Ether forgets its key.`
-            : 'Agents that use it stop working until you pick another model. Ether forgets its key.'
+            ? `${removeModelEffect(b.id, agents.data)}${forgets}`
+            : `Agents that use it stop working until you pick another model.${forgets}`
         }
         action="Remove"
         busy={del.blocked}

@@ -305,6 +305,10 @@ pub enum BackendKind {
     Openai,
     /// Any endpoint with the OpenAI chat shape (Foundry, LiteLLM, OpenRouter).
     OpenaiCompatible,
+    /// Azure OpenAI with the node's managed identity: no key. Direct to a
+    /// Foundry resource or through an Azure AI Gateway ([`AzureMode`]). Only
+    /// a shared model.
+    AzureOpenai,
     /// A personal login that Pi holds on the node (`pi auth login`). Only for
     /// the person's own runs, never for agents.
     PiLogin,
@@ -321,6 +325,18 @@ impl BackendKind {
     pub fn is_personal(self) -> bool {
         matches!(self, BackendKind::PiLogin | BackendKind::GithubCopilot)
     }
+}
+
+/// How an `azure_openai` backend reaches its models. The connection decides
+/// the resource of the token and the hosts that the endpoint may have (see
+/// [`crate::azure_models`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AzureMode {
+    /// A Foundry resource. A model is an Azure deployment name.
+    Foundry,
+    /// An Azure AI Gateway. A model is an alias that the gateway publishes.
+    AiGateway,
 }
 
 /// A model backend of the inference layer.
@@ -340,6 +356,14 @@ pub struct Backend {
     /// For `github_copilot`: the GitHub login that signed in.
     #[serde(default)]
     pub account: Option<String>,
+    /// For `azure_openai`: the connection.
+    #[serde(default)]
+    pub azure: Option<AzureMode>,
+    /// For `azure_openai`: the model behind each of `models`, by its name in
+    /// Pi's catalog. A deployment name or an alias can be any name, and Pi
+    /// must know the model's thinking, tool and price settings.
+    #[serde(default)]
+    pub catalog: BTreeMap<String, String>,
     pub has_secret: bool,
     pub created: u64,
     /// Goes up by one with each save from an edit form. Send it back as
@@ -351,6 +375,11 @@ pub struct Backend {
 obj!(Backend, "backend", sort: created);
 
 impl Backend {
+    /// The name of `model` in Pi's catalog.
+    pub fn catalog_name<'a>(&'a self, model: &'a str) -> &'a str {
+        self.catalog.get(model).map_or(model, String::as_str)
+    }
+
     /// One person's own model (a login, or their own API key): never an
     /// agent's.
     pub fn is_personal(&self) -> bool {

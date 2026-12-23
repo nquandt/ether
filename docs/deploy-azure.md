@@ -438,6 +438,64 @@ Pay-as-you-go prices of the Azure price list, Central US, 2026-12-22, before any
 
 So the idle minutes after a message cost more than the 48 hours, and a longer window for suspended sandboxes is cheap. The limit on Azure's side is 2,000 cores for sandboxes ([quotas](https://learn.microsoft.com/en-us/azure/container-apps/quotas)); Ether's own caps are far below it.
 
+## Azure OpenAI with the managed identity
+
+A shared model for the agents, with no API key. Ether calls the Responses API of Azure OpenAI with its own managed identity `<prefix>-node` (`ETHER_AZURE_CLIENT_ID`). It does not use the sign-in of a person or an agent's Agent ID, so scheduled runs work when nobody is signed in. Sandboxes never get the token. No template setting is needed.
+
+There are two connections. Each has its own token audience and its own hosts, and Ether sends the token nowhere else. There is no setting for the audience.
+
+| | Direct to Foundry | Azure AI Gateway |
+| --- | --- | --- |
+| Endpoint | `https://<resource>.openai.azure.com` or `https://<resource>.services.ai.azure.com` | The Responses URL in the gateway's catalog, usually `https://<gateway>.ai.gateway.azure.com/default/models/openai/v1/responses` |
+| Model | The Azure deployment name | The alias that the gateway publishes |
+| Token audience | `https://cognitiveservices.azure.com` | `https://ai.gateway.azure.com` |
+| Role of `<prefix>-node` | Cognitive Services OpenAI User on the Foundry resource | AI Gateway Models User on the alias |
+| Role of the gateway's own identity | none | Cognitive Services OpenAI User on the Foundry resource |
+
+**1. Give the role.** First get the identity:
+
+```sh
+NODE=$(az identity show -g <resource group> -n <prefix>-node --query principalId -o tsv)
+```
+
+Then do one of these. Direct to Foundry:
+
+```sh
+az role assignment create --assignee-object-id "$NODE" --assignee-principal-type ServicePrincipal \
+  --role "Cognitive Services OpenAI User" --scope <Foundry resource ID>
+```
+
+Azure AI Gateway (`a6b68e3d-a1f0-4c60-8678-237c050cf4ea` is AI Gateway Models User):
+
+```sh
+az role assignment create --assignee-object-id "$NODE" --assignee-principal-type ServicePrincipal \
+  --role a6b68e3d-a1f0-4c60-8678-237c050cf4ea --scope <resource ID of the alias>
+```
+
+The scope `<gateway resource ID>/workspaces/default` also works, but it gives every alias. In Git Bash, put `MSYS_NO_PATHCONV=1` before these commands. A new role can take some minutes.
+
+**2. For the gateway: check the alias.** Its page in the catalog must list the **Responses** API. An alias has only the APIs that all its backends have in common.
+
+**3. Connect it.** An owner opens **Settings → Models for this Ether → Add → Azure OpenAI**, selects the connection, and enters the endpoint and the deployment name or alias. If that name is not the name of the model, select the model behind it: Ether takes its thinking, tool and price settings. Ether asks the model for a few words before it saves. If Azure refuses, the message says which role or name to check. With two apps, update both to the same release first.
+
+**4. Network.** The app that serves the gateway must reach the endpoint. With a private endpoint, the VNet must resolve its name.
+
+If the policies of the gateway must apply to every call, remove the direct Foundry role of `<prefix>-node` after the change to the gateway. Ether never goes from the gateway to a direct call by itself, but only the missing role enforces it.
+
+A run can ask only for the deployments or aliases that you connected, and only with tools that run in its sandbox. Ether refuses a tool that Azure would run (web search, a remote MCP server), a link to a file or an image, and anything that Azure would store. All runs share one identity, and such a request would go around the network rules of the sandbox.
+
+What Ether does not do here: a key as a fallback, redirects, a custom domain of the gateway, other API shapes than Responses, and a quota per agent or person (all calls come from one identity).
+
+### Test it
+
+Ether's own tests use a fake Azure. Do this once with the real services, with key access of the Foundry resource disabled:
+
+1. Connect the model, as above. The save already proves the token, the role and the name.
+2. Select the model for an agent of a project, and start a thread that changes a file. The answer must stream, and the change must be in the PR: this proves the tool calls.
+3. Add a schedule to the project and sign out. Its next run must be `done`.
+4. If you change a thread from the direct connection to the gateway: send it a message again. The thinking of the earlier turns is encrypted for the first resource, and this was not tested.
+5. Send a message again after more than 24 hours. A token of a managed identity lives for up to 24 hours, so this proves a new one.
+
 ## The egress layer on ACA
 
 A run's sandbox reaches GitHub and Azure DevOps at their real URLs, and the node adds the credential ([architecture.md, 3b](architecture.md#3b-the-egress-layer)). On the group, the platform's egress proxy does the TLS part: there is no Ether CA in the sandbox.

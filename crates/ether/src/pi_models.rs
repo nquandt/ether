@@ -23,11 +23,28 @@ static TABLE: LazyLock<Map<String, Value>> = LazyLock::new(|| {
 const WINDOW: u64 = 200_000;
 const MAX_OUTPUT: u64 = 32_000;
 
-/// The entry of `models` in Pi's `models.json`.
-pub fn entry(kind: BackendKind, provider: Option<&str>, api: &str, model: &str) -> Value {
+/// The names of the models that Pi knows on Azure with the Responses API.
+pub fn azure() -> Vec<&'static str> {
+    TABLE
+        .iter()
+        .filter(|(_, m)| m["api"] == "openai-responses")
+        .filter_map(|(id, _)| id.strip_prefix("azure/"))
+        .collect()
+}
+
+/// The entry of `models` in Pi's `models.json`. `catalog` is the model's name
+/// in the table: other than `model` when the service calls it by a name of
+/// its own (an Azure deployment or alias).
+pub fn entry(
+    kind: BackendKind,
+    provider: Option<&str>,
+    api: &str,
+    model: &str,
+    catalog: &str,
+) -> Value {
     let mut m = json!({"id": model, "name": model, "contextWindow": WINDOW, "maxTokens": 16_384});
-    let Some(known) = find(kind, provider, model) else {
-        let (i, o) = guess_cost(model);
+    let Some(known) = find(kind, provider, catalog) else {
+        let (i, o) = guess_cost(catalog);
         m["cost"] = json!({"input": i, "output": o, "cacheRead": i / 10.0, "cacheWrite": i * 1.25});
         return m;
     };
@@ -60,6 +77,8 @@ fn find(kind: BackendKind, provider: Option<&str>, model: &str) -> Option<&'stat
         (BackendKind::Echo, _) => None,
         (BackendKind::Anthropic, _) => of("anthropic", model),
         (BackendKind::Openai, _) => of("openai", model),
+        // Azure takes fewer request settings than OpenAI for the same model.
+        (BackendKind::AzureOpenai, _) => of("azure", model),
         (BackendKind::GithubCopilot, _) => of("github-copilot", model),
         (BackendKind::PiLogin, Some(p)) => of(p, model),
         // Another gateway: `anthropic/claude-sonnet-4.6`, or the bare name.
@@ -101,6 +120,7 @@ mod tests {
             None,
             "anthropic-messages",
             "claude-sonnet-5-5",
+            "claude-sonnet-5-5",
         );
         assert_eq!(m["compat"]["supportsMidConvoSystemMessages"], true);
         assert_eq!(m["compat"]["supportsMidConvoEffort"], true);
@@ -113,9 +133,40 @@ mod tests {
             None,
             "anthropic-messages",
             "claude-sonnet-5.5",
+            "claude-sonnet-5.5",
         );
         assert_eq!(c["compat"]["supportsMidConvoSystemMessages"], true);
         assert!(c["compat"].get("supportsMidConvoEffort").is_none());
+    }
+
+    #[test]
+    fn an_azure_alias_gets_the_settings_of_its_model_on_azure() {
+        let of = |model, catalog| {
+            entry(
+                BackendKind::AzureOpenai,
+                None,
+                "openai-responses",
+                model,
+                catalog,
+            )
+        };
+        let mut alias = of("support/assistant", "gpt-6-luna");
+        assert_eq!(alias["id"], "support/assistant");
+        assert_eq!(alias["reasoning"], true);
+        assert_eq!(alias["thinkingLevelMap"]["high"], "high");
+        assert_eq!(alias["compat"]["supportsOpenAIGrammarTools"], true);
+        // OpenAI itself takes these; Pi does not send them to Azure.
+        for key in ["supportsMidConvoEffort", "supportsToolSearch"] {
+            assert!(TABLE["openai/gpt-6-luna"]["compat"][key] == true, "{key}");
+            assert!(alias["compat"].get(key).is_none(), "{key}");
+        }
+        let direct = of("gpt-6-luna", "gpt-6-luna");
+        for key in ["id", "name"] {
+            alias[key] = direct[key].clone();
+        }
+        assert_eq!(alias, direct);
+        assert!(azure().contains(&"gpt-6-luna"));
+        assert!(!azure().iter().any(|m| m.starts_with("deepseek")));
     }
 
     #[test]
@@ -130,13 +181,20 @@ mod tests {
     /// OpenAI with chat completions.
     #[test]
     fn settings_of_another_api_are_left_out() {
-        let m = entry(BackendKind::Openai, None, "openai-completions", "gpt-5.5");
+        let m = entry(
+            BackendKind::Openai,
+            None,
+            "openai-completions",
+            "gpt-5.5",
+            "gpt-5.5",
+        );
         assert!(m.get("compat").is_none() && m.get("reasoning").is_none());
         assert!(m["cost"]["input"].as_f64().unwrap() > 0.0);
         let r = entry(
             BackendKind::OpenaiCompatible,
             None,
             "openai-completions",
+            "anthropic/claude-sonnet-4.6",
             "anthropic/claude-sonnet-4.6",
         );
         assert!(r.get("compat").is_none());
@@ -150,9 +208,16 @@ mod tests {
             None,
             "openai-completions",
             "our-sonnet",
+            "our-sonnet",
         );
         assert_eq!(m["cost"]["input"], 3.0);
-        let e = entry(BackendKind::Echo, None, "openai-completions", "echo");
+        let e = entry(
+            BackendKind::Echo,
+            None,
+            "openai-completions",
+            "echo",
+            "echo",
+        );
         assert_eq!(e["cost"]["input"], 0.0);
     }
 }
