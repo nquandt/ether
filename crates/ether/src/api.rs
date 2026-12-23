@@ -251,6 +251,7 @@ impl FromRequestParts<Arc<App>> for Me {
                 .spaces
                 .get::<Person>(DEPLOYMENT, &s.person)
                 .await?
+                .filter(|p| !p.removed)
                 .map(Me)
                 .ok_or_else(unauth);
         }
@@ -280,6 +281,10 @@ async fn session_of(app: &App, jar: &CookieJar) -> Result<Option<(Session, Perso
     let Some(person) = app.spaces.get::<Person>(DEPLOYMENT, &s.person).await? else {
         return Ok(None);
     };
+    // A session that a removal did not reach yet.
+    if person.removed {
+        return Ok(None);
+    }
     Ok(Some((s, person)))
 }
 
@@ -610,7 +615,7 @@ async fn admit(
         let people = app.spaces.list::<Person>(DEPLOYMENT, None).await?;
         if let Some(o) = people
             .into_iter()
-            .filter(|p| p.owner)
+            .filter(|p| p.owner && !p.removed)
             .min_by_key(|p| p.created)
         {
             return Ok(o);
@@ -632,6 +637,9 @@ async fn new_person(
         version: 0,
         inactive: false,
         removed: false,
+        removed_at: None,
+        removed_by: None,
+        cleared: None,
         space: format!("me-{}", &id[2..]),
         id,
         name: name.into(),
@@ -754,20 +762,8 @@ async fn me(State(app): S, Me(p): Me) -> R<MeInfo> {
 #[utoipa::path(delete, path = "/me/microsoft", tag = "setup",
     responses((status = 204, description = "Forgotten")))]
 async fn forget_microsoft(State(app): S, Me(p): Me) -> Result<StatusCode, Fail> {
-    forget_account(&app, &p).await?;
+    crate::identity::forget_all(&app, &p).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// Forgets the person's Microsoft account and the tokens made from it.
-async fn forget_account(app: &App, p: &Person) -> Result<(), Fail> {
-    crate::identity::forget(app, p).await?;
-    if let Some(e) = &app.entra {
-        e.delegated()
-            .lock()
-            .await
-            .retain(|k, _| !k.starts_with(&format!("{} ", p.id)));
-    }
-    Ok(())
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -968,31 +964,49 @@ async fn people(State(app): S, _me: Me) -> R<Vec<Person>> {
 /// Why a removed person cannot sign in.
 const REMOVED: &str = "an owner removed you from this Ether: ask an owner to let you back in";
 
-/// Removes a person at once (owners only): all their sessions end, Ether
-/// forgets their Microsoft account, and nothing new starts for them, also
-/// not their schedules and triggers. They cannot sign in, whatever their
-/// Entra groups say, until an owner lets them back in. What they made stays.
+impl From<crate::offboard::No> for Fail {
+    fn from(n: crate::offboard::No) -> Self {
+        use crate::offboard::No;
+        match n {
+            No::NotOwner => forbidden("only an owner can remove people"),
+            No::Yourself => bad("you cannot remove yourself: another owner does it"),
+            No::LastOwner => bad(
+                "this person is the last owner, and an Ether keeps at least one: make another person an owner first",
+            ),
+            No::NotFound => not_found("person"),
+            No::Space(e) => e.into(),
+        }
+    }
+}
+
+/// What the removal of a person would do now (owners only), for the dialog
+/// before it.
+#[utoipa::path(get, path = "/people/{id}/removal", tag = "setup",
+    params(("id" = String, Path, description = "The person's ID")),
+    responses((status = 200, body = crate::offboard::RemovalPlan), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
+async fn removal_plan(
+    State(app): S,
+    Me(me): Me,
+    Path(id): Path<String>,
+) -> R<crate::offboard::RemovalPlan> {
+    if !me.owner {
+        return Err(forbidden("only an owner can remove people"));
+    }
+    Ok(Json(crate::offboard::plan(&app, &id).await?))
+}
+
+/// Removes a person in one step (owners only). All their sessions and
+/// waiting sign-ins end, their work stops, they leave every project, and
+/// Ether deletes their own models, Git accounts and Microsoft account with
+/// the secrets. They cannot sign in, whatever their Entra groups say, until
+/// an owner lets them back in. What they made stays, with their name.
+/// `cleared` in the answer says that nothing is left to do; without it Ether
+/// goes on by itself. The same call again is safe.
 #[utoipa::path(delete, path = "/people/{id}/access", tag = "setup",
     params(("id" = String, Path, description = "The person's ID")),
     responses((status = 200, body = Person), (status = 400, body = ApiError), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
 async fn remove_person(State(app): S, Me(me): Me, Path(id): Path<String>) -> R<Person> {
-    if !me.owner {
-        return Err(forbidden("only an owner can remove people"));
-    }
-    if me.id == id {
-        return Err(bad("you cannot remove yourself: another owner does it"));
-    }
-    let p = app
-        .spaces
-        .get::<Person>(DEPLOYMENT, &id)
-        .await?
-        .ok_or_else(|| not_found("person"))?;
-    end_access(&app, &p, json!({ "removed": true, "inactive": true })).await?;
-    Ok(Json(Person {
-        removed: true,
-        inactive: true,
-        ..p
-    }))
+    Ok(Json(crate::offboard::remove(&app, &me, &id).await?))
 }
 
 /// Lets a removed person back in (owners only): they can sign in again. With
@@ -1004,33 +1018,7 @@ async fn restore_person(State(app): S, Me(me): Me, Path(id): Path<String>) -> R<
     if !me.owner {
         return Err(forbidden("only an owner can let people back in"));
     }
-    let p = app
-        .spaces
-        .get::<Person>(DEPLOYMENT, &id)
-        .await?
-        .ok_or_else(|| not_found("person"))?;
-    if !p.removed {
-        return Ok(Json(p));
-    }
-    // With Entra the person stays inactive until a sign-in finds them in a
-    // group.
-    let inactive = app.entra.is_some();
-    app.spaces
-        .write(
-            DEPLOYMENT,
-            crate::model::Cmd::Touch {
-                kind: "person".into(),
-                id: p.id.clone(),
-                parent: None,
-                patch: json!({ "removed": false, "inactive": inactive }),
-            },
-        )
-        .await?;
-    Ok(Json(Person {
-        removed: false,
-        inactive,
-        ..p
-    }))
+    Ok(Json(crate::offboard::restore(&app, &id).await?))
 }
 
 // ---- Your devices ----
@@ -2352,7 +2340,7 @@ async fn end_access(app: &App, p: &Person, patch: Value) -> Result<(), Fail> {
             )
             .await?;
     }
-    forget_account(app, p).await
+    Ok(crate::identity::forget_all(app, p).await?)
 }
 
 /// At a session renewal, and before a schedule or a trigger starts work: the
@@ -5510,7 +5498,12 @@ pub fn restart_event(version: Option<&str>) -> Option<Event> {
 /// `version`; the stream then ends, and the node is back in a few seconds.
 #[utoipa::path(get, path = "/events", tag = "events",
     responses((status = 200, description = "text/event-stream of `change`, `pairing` and `restart` events", body = Change)))]
-async fn events(State(app): S, Me(p): Me) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+async fn events(
+    State(app): S,
+    Me(p): Me,
+    jar: CookieJar,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let session = sha256_hex(&session_token(&jar).unwrap_or_default());
     let spaces = app.spaces_of(&p).await.unwrap_or_default();
     let mut rx = app.spaces.subscribe();
     let mut restart = app.updater.restart_requested();
@@ -5557,6 +5550,10 @@ async fn events(State(app): S, Me(p): Me) -> Sse<impl Stream<Item = Result<Event
                     && dep_seq != Some(seq)
                 {
                     dep_seq = Some(seq);
+                    // Signed out, or removed: the stream ends too.
+                    if session_ended(&app, &session, &p.id).await {
+                        return;
+                    }
                     if let Ok(list) = app.spaces.list::<Pairing>(DEPLOYMENT, None).await {
                         let now = app.now();
                         let ids: Vec<String> = list
@@ -5594,6 +5591,18 @@ async fn events(State(app): S, Me(p): Me) -> Sse<impl Stream<Item = Result<Event
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
+/// Whether the session of an open stream is gone, or an owner removed its
+/// person. No answer of the store now is no reason to end the stream.
+async fn session_ended(app: &App, session: &str, person: &str) -> bool {
+    matches!(
+        app.spaces.get::<Session>(DEPLOYMENT, session).await,
+        Ok(None)
+    ) || matches!(
+        app.spaces.get::<Person>(DEPLOYMENT, person).await,
+        Ok(None | Some(Person { removed: true, .. }))
+    )
+}
+
 /// A small stream from a task that sends into a channel.
 fn async_stream<F, Fut>(f: F) -> impl Stream<Item = Result<Event, Infallible>>
 where
@@ -5628,6 +5637,9 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(invite))
         .routes(routes!(people))
         .routes(routes!(remove_person, restore_person))
+        .routes(routes!(removal_plan))
+        .routes(routes!(audit_page))
+        .routes(routes!(audit_export))
         .routes(routes!(devices))
         .routes(routes!(name_device, sign_out_device))
         .routes(routes!(sign_out_others))

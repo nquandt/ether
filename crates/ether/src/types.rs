@@ -105,6 +105,17 @@ pub struct Person {
     /// for them, whatever their groups say, until an owner lets them back in.
     #[serde(default)]
     pub removed: bool,
+    /// When an owner removed the person. None also for a person whom an
+    /// earlier version removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_at: Option<u64>,
+    /// The owner who removed them (a person ID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_by: Option<String>,
+    /// When the removal was complete: no session, no running work, no
+    /// membership and no account is left. None while Ether still works on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleared: Option<u64>,
     /// Goes up by one with each save from an edit form. Send it back as
     /// `version` in the PATCH: if the object changed since, the answer is
     /// 409 `changed` with the current object.

@@ -32,6 +32,7 @@ mod git_route;
 mod githost;
 mod local;
 mod nodeloss;
+mod offboard;
 mod oidc;
 mod outbox;
 mod owner;

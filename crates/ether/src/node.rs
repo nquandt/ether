@@ -512,6 +512,16 @@ impl Node {
                 }),
             ));
         }
+        // Removals of people that did not come to their end.
+        tasks.push((
+            "the removed people",
+            tokio::spawn(crate::offboard::run(app.clone(), stopped.clone())),
+        ));
+        // The audit records that are too old.
+        tasks.push((
+            "the old audit records",
+            tokio::spawn(crate::audit::run(app.clone(), stopped.clone())),
+        ));
         // Keep this node's issuer key in the deployment space, and the list of
         // published keys up to date, for the JWKS.
         {

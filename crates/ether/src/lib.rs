@@ -36,6 +36,7 @@ pub mod local;
 pub mod logo;
 pub mod model;
 pub mod node;
+pub mod offboard;
 pub mod oidc;
 pub mod outbox;
 pub mod outside;
