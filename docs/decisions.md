@@ -468,7 +468,7 @@ Before this, the gateway sent a POST for any path after the run token to the pro
 
 - **A path allowlist per backend kind**: only the model endpoints that Pi calls. Anthropic and a Pi login for `anthropic`: `v1/messages` (with `?beta=true`, as the Anthropic SDK sends it). OpenAI, OpenAI-compatible, Echo and the other Pi logins: `chat/completions`. GitHub Copilot: `chat/completions`, `responses` and `v1/messages` (the shape follows the model). Azure OpenAI: `responses`. The gateway checks the raw path: any percent encoding, a backslash, an empty, `.` or `..` part, and any other query are refused. Everything else gets 403 with the reason, and nothing goes upstream. `ether/…` tool paths keep their own checks.
 - **Limits per run** (`gateway_limits` in the node config): at most 2,000 calls (`max_calls`, over all resumes of the run; then 429) and 32 MiB per request (`max_request_bytes`; then 413, since the same body would fail again). Why 32 MiB and not 8: Pi sends the whole conversation at each call and keeps each image up to 4.5 MiB, so two images in a history pass 8 MiB; 32 MB is also the most that the Anthropic API takes.
-- **An audit record per call** (kind `gwcall`, parent the run, in the run's space): the call's number in the run, the backend kind, the path, the request size, the status and the time to the answer's headers. Never a header or a body. `GET /s/{space}/runs/{id}/gateway` gives the count and the last 500; no web view yet.
+- **An audit record per call** (kind `gwcall`, parent the run, in the run's space): the call's number in the run, the backend kind, the path, the request size, the status and the time to the answer's headers, and since 2026-12-23 the model, the tokens and the cost. Never a header or a body. `GET /s/{space}/runs/{id}/gateway` gives the count and the last 500; the web view is [the audit](#the-audit-2026-12-23).
 - **A token bound to its sandbox, where the address tells.** Docker Engine on Linux: the node listens on the bridge, the runner reads the container's address after the start and before the first prompt, and the gateway then takes the token only from that address (the peer address of the connection). Host processes and other containers are refused. Docker Desktop (Windows, macOS) sends the calls of every container from one address of its own, and rootless Docker from its network helper, so the gateway cannot tell containers apart: the token stays unbound there. Microsandbox: not bound (its calls come over the host's loopback); after V1, vsock. If the address is not found, the run goes on unbound and the node logs it.
 - **After V1** (see [roadmap.md](roadmap.md#after-v1)): a channel per sandbox (vsock for microsandbox, a Unix socket for Docker on Linux) with a sandbox network allowlist; the port stays as the fallback for Docker Desktop.
 
@@ -619,6 +619,39 @@ Choices made in the build:
 - **The clone URL in the sandbox is the real one** (`route.public`) when the run has the layer; without it, the runner keeps `/git/<run token>/...` over its connection.
 
 Research (read 2026-12-21): Vercel Sandbox, E2B, Anthropic's sandbox-runtime (`srt`) and Cloudflare's sandbox all end TLS only for the hosts they rule, with a CA per sandbox or deployment, and pass the rest; the ACA egress policy ([sandboxes.azure.com/docs: Egress](https://sandboxes.azure.com/docs/sandboxes/sandbox/egress)) has `Transform` and `Rewrite` actions, a webhook action (`hookRef`), and in full inspection a platform CA at `/etc/ssl/certs/adc-egress-proxy-ca.crt`; open issues in [microsoft/azure-container-apps](https://github.com/microsoft/azure-container-apps/issues): a stale CA in long-lived sandboxes (#1749), `egressPolicyId` not applied (#1865), a private upstream CA not trusted on static rules (#1894, set a certificates `TrustBundle` at create). Node reads extra CAs only with `NODE_EXTRA_CA_CERTS` or `NODE_USE_SYSTEM_CA=1`; Python `requests` with `REQUESTS_CA_BUNDLE`; tools on rustls with webpki-roots ignore a custom CA.
+
+## Remove a person (2026-12-23)
+
+Issue [#153](https://github.com/nquandt/ether/issues/153). An owner removes a person in one step in Settings, People and sign-in.
+
+- **Ends:** all sessions and sign-ins that wait (at once, also an open event stream); the runs that act as the person or that they started; their place in projects; their own models, Git accounts and Microsoft account, with the secrets. Ether cannot cancel a key at its provider, and the dialog says so.
+- **Schedules and triggers follow who they act as.** Those of a project that acts as the person stop. Those of a project with an agent go on, also when the person made them.
+- **Stays:** threads, work items and who did what, with the name. The personal space also stays, and nobody else can open it. Ether does not delete it: a deletion that nobody can undo needs its own decision.
+- **A project keeps at least one member.** Where the person is the only one, the owner who removes them takes the place.
+- **The last owner cannot be removed, and nobody removes themselves.**
+- **With Entra sign-in,** the removal also blocks the next sign-in, whatever the groups say, until an owner lets the person back in. The person must also leave the group: other apps use it too.
+- **It comes to its end.** The first write marks the person as removed, and from there each request of theirs gets 401. The rest is steps that can run again; the leader of the deployment space goes on with them every 10 seconds until nothing is left (`Person.cleared`). A person whom an older version removed is not changed by this: an owner chooses "Finish".
+- **Let back in** gives the sign-in back, and no membership or account.
+
+## The audit (2026-12-23)
+
+Issue [#153](https://github.com/nquandt/ether/issues/153). One list of the records that a node already keeps: model calls (`gwcall`), Git calls (`gitcall`) and network connections (`egresscall`).
+
+- **Who reads it.** An owner reads the records of all projects. The person who made a project reads those of that project, on the project's Settings tab. Other members read none.
+- **Personal chats are not in it,** also not for an owner. The page says so.
+- **What an entry has:** time, person, agent, project, thread, target, result, size, tokens and cost. No prompt, answer, header or secret, no title of a thread, and no query of a URL.
+- **90 days.** Before this, the records stayed for ever and grew with each call. The leader of each space deletes older ones once an hour. `audit_days` in the node config (`ETHER_AUDIT_DAYS` in a container) changes it (0: keep them); give all nodes the same value. The records of a run that still works stay.
+- **A new record kind** (tool calls) is one row in `audit.rs`.
+
+## The gateway counts tokens (2026-12-23)
+
+Issue [#191](https://github.com/nquandt/ether/issues/191). Before this, the budget used the numbers that the runner in the sandbox sent.
+
+- **The gateway reads the usage in the provider's answer,** streamed or not: Anthropic messages, OpenAI chat completions and responses, also through Copilot and Azure. It asks OpenAI and Copilot for the usage of a streamed chat (`stream_options.include_usage`).
+- **The cost is at list prices** from Pi's model list. For a model that is not in the list, Ether estimates the price from its name.
+- **The runner's report is only a fallback,** for a provider that tells no usage.
+- **Each call counts one time.** The usage is in the call's record, and the run keeps how much of it is booked. A node that takes over the run reads the records and books the difference. If a node of an earlier version booked in between, the open difference is dropped: a small part can be missing, and nothing counts twice.
+- **A call that is cut** counts with the usage that came before the cut.
 
 ## Trusted authors (2026-12-21)
 
