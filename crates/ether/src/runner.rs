@@ -20,6 +20,7 @@ use crate::remote::Remote;
 use crate::runner_protocol::CheckpointRepo;
 use crate::spaces::{Res, SpaceError};
 use crate::throttle::Why as Limit;
+use crate::tools::registry::Who;
 use crate::types::*;
 
 /// The runs that run on the node of `app` now.
@@ -2539,7 +2540,15 @@ impl Job {
                 finished.push((k, String::new()));
             }
         }
-        let mut instructions = self.instructions(recall, quick.as_deref());
+        // The runner registers the tools of the registry; the stdio path has
+        // only the older recall tools.
+        let who = match (&self.run.project, &quick) {
+            (Some(_), _) => Who::Project,
+            (None, Some(_)) => Who::QuickChat,
+            (None, None) => Who::Assistant,
+        };
+        let tools = remote.is_some().then_some(who);
+        let mut instructions = self.instructions(recall, tools, quick.as_deref());
         let has_session = session.is_some();
         let mut pi = match remote {
             Some((group, kind, command)) => {
@@ -2610,16 +2619,7 @@ impl Job {
                         model: self.run.model.clone(),
                         model_entry: Some(model_entry),
                         api: api.into(),
-                        tools: {
-                            let mut t = vec![crate::remote::ask_person_tool()];
-                            if !self.run.repos.is_empty() {
-                                t.extend(crate::remote::end_tools());
-                            }
-                            if recall {
-                                t.extend(crate::remote::recall_tools());
-                            }
-                            t
-                        },
+                        tools: crate::tools::registry::for_run(who, !self.run.repos.is_empty()),
                         session: crate::remote::saved_session(session),
                         answer: None,
                         restore,
@@ -3297,7 +3297,7 @@ impl Job {
         crate::quick::rules(&t)
     }
 
-    fn instructions(&self, recall: bool, quick: Option<&str>) -> String {
+    fn instructions(&self, recall: bool, tools: Option<Who>, quick: Option<&str>) -> String {
         // The same text for each message: what changes from one to the next
         // (a failed clone, a new sandbox) comes in the prompt.
         let mut s = String::from("You work inside Ether, in a sandbox, in the folder /work.\n");
@@ -3311,7 +3311,9 @@ impl Job {
         if !self.run.repos.is_empty() {
             s.push_str(end_rules(self.when_done));
         }
-        if recall {
+        if let Some(who) = tools {
+            s.push_str(crate::tools::registry::rules(who));
+        } else if recall {
             s.push_str(
                 "\nYou are the person's Assistant, in their own space. You can look back at their whole history: \
                  recall_search finds their past threads, messages, decisions, plans, work items and PRs, in their own space \
@@ -4662,6 +4664,9 @@ fn plan_of(text: &str) -> Vec<PlanItem> {
 }
 
 fn tool_title(name: &Value, args: &Value, done: bool) -> String {
+    if let Some(t) = crate::tools::title(name.as_str().unwrap_or_default(), args, done) {
+        return t;
+    }
     let path = args["path"].as_str().unwrap_or_default();
     match name.as_str().unwrap_or_default() {
         "write" => format!("{} {path}", if done { "Wrote" } else { "Writing" }),

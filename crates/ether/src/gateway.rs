@@ -179,6 +179,8 @@ struct Entry {
     /// Where the audit records of the calls go.
     audit: Option<mpsc::UnboundedSender<Record>>,
     run: Option<String>,
+    /// The space of the run: with `run`, whom its Ether tools serve.
+    space: Option<String>,
     /// The Git routes of the run: one for each of its repositories.
     git: Vec<Arc<GitState>>,
     /// The base of the public reads of a run with no repository.
@@ -287,6 +289,7 @@ pub fn open_run(token: &str, route: Route, limits: GatewayLimits, audit: RunAudi
         run,
         calls,
     } = audit;
+    let run_space = space.clone();
     let writer = tokio::spawn(async move {
         while let Some(rec) = rx.recv().await {
             let (id, res) = match &rec {
@@ -301,6 +304,9 @@ pub fn open_run(token: &str, route: Route, limits: GatewayLimits, audit: RunAudi
     });
     WRITERS.lock().expect("lock").insert(token.into(), writer);
     insert(token, route, limits, calls, Some((tx, run)));
+    if let Some(e) = ROUTES.lock().expect("lock").get_mut(token) {
+        e.space = Some(run_space);
+    }
 }
 
 fn insert(
@@ -324,6 +330,7 @@ fn insert(
             conn: None,
             audit,
             run,
+            space: None,
             git: Vec::new(),
             public_git: None,
             egress: None,
@@ -798,6 +805,8 @@ struct Admitted {
     limits: GatewayLimits,
     seq: u64,
     audit: Option<(mpsc::UnboundedSender<Record>, String)>,
+    /// The run's space and ID.
+    run: Option<(String, String)>,
     refused: Refused,
     wait: Arc<Wait>,
     live: watch::Receiver<()>,
@@ -863,6 +872,7 @@ fn admit(token: &str, caller: Caller) -> Result<Admitted, Response> {
         limits: e.limits,
         seq: e.calls,
         audit: e.audit.clone().zip(e.run.clone()),
+        run: e.space.clone().zip(e.run.clone()),
         refused: e.refused.clone(),
         wait: e.wait.clone(),
         live: e.live.subscribe(),
@@ -976,7 +986,10 @@ async fn call(
     };
     *request_bytes = body.len() as u64;
     let rest = match target {
-        Target::Tool(op) => return ether_tool(app, route, op, &body).await,
+        Target::Tool(op @ ("recall" | "thread")) => {
+            return ether_tool(app, route, op, &body).await;
+        }
+        Target::Tool(name) => return crate::tools::serve(app, a.run.as_ref(), name, &body).await,
         Target::Model(p) => p,
     };
     // Nobody waits for the answer once the run is over. The end of the run
@@ -1315,14 +1328,19 @@ fn echo(body: &[u8]) -> Response {
             .is_some_and(|c| c.iter().any(|t| t["function"]["name"] == "write"))
     });
     let recalled = msgs.iter().any(|m| {
-        m["tool_calls"]
-            .as_array()
-            .is_some_and(|c| c.iter().any(|t| t["function"]["name"] == "recall_search"))
+        m["tool_calls"].as_array().is_some_and(|c| {
+            c.iter().any(|t| {
+                t["function"]["name"] == "recall_search"
+                    || t["function"]["name"] == "ether_recall_search"
+            })
+        })
     });
     let read = msgs.iter().any(|m| {
         m["tool_calls"].as_array().is_some_and(|c| {
-            c.iter()
-                .any(|t| t["function"]["name"] == "recall_read_thread")
+            c.iter().any(|t| {
+                t["function"]["name"] == "recall_read_thread"
+                    || t["function"]["name"] == "ether_thread_read"
+            })
         })
     });
     let stream = req["stream"].as_bool().unwrap_or(false);
@@ -1330,12 +1348,22 @@ fn echo(body: &[u8]) -> Response {
     let read_words = read_words(&task);
 
     let first_line = task.lines().next().unwrap_or("the task").trim().to_string();
-    let (tools, text): (Vec<(&str, Value)>, String) = if let Some((space, thread)) = &read_words
+    // `use tool <name> <JSON>`: calls that one tool, then says its answer.
+    let used = use_tool(&task);
+    let (tools, text): (Vec<(&str, Value)>, String) = if let Some((name, args)) = &used {
+        match called_now(&msgs, name) {
+            false => (vec![(name.as_str(), args.clone())], String::new()),
+            true => (
+                Vec::new(),
+                format!("The tool said:\n\n{}", text_of(&last["content"])),
+            ),
+        }
+    } else if let Some((space, thread)) = &read_words
         && !read
     {
         (
             vec![(
-                "recall_read_thread",
+                offered(&req, "ether_thread_read", "recall_read_thread"),
                 json!({"space": space, "thread": thread}),
             )],
             String::new(),
@@ -1349,7 +1377,13 @@ fn echo(body: &[u8]) -> Response {
     } else if let Some(q) = &recall_words
         && !recalled
     {
-        (vec![("recall_search", json!({"q": q}))], String::new())
+        (
+            vec![(
+                offered(&req, "ether_recall_search", "recall_search"),
+                json!({"q": q}),
+            )],
+            String::new(),
+        )
     } else if recall_words.is_some() && last["role"] == "tool" {
         let found = tool_results
             .last()
@@ -1446,6 +1480,16 @@ fn echo(body: &[u8]) -> Response {
     (StatusCode::OK, [("content-type", "text/event-stream")], sse).into_response()
 }
 
+/// The tool call that a task of the Echo model asks for, on a line of its
+/// own: `use tool ether_work_list {"project": "Billing"}`.
+fn use_tool(task: &str) -> Option<(String, Value)> {
+    let line = task
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("use tool "))?;
+    let (name, args) = line.split_once(' ').unwrap_or((line, "{}"));
+    Some((name.to_string(), serde_json::from_str(args).ok()?))
+}
+
 /// The tool that a task of the Echo model asks for at its end.
 fn end_tool(task: &str) -> Option<&'static str> {
     let t = task.to_lowercase();
@@ -1454,6 +1498,15 @@ fn end_tool(task: &str) -> Option<&'static str> {
         () if t.contains("ship it") => Some("open_pr"),
         () => None,
     }
+}
+
+/// `new` if the request offers a tool with that name, else `old` (the stdio
+/// path has the older names).
+fn offered<'a>(req: &Value, new: &'a str, old: &'a str) -> &'a str {
+    let has = req["tools"]
+        .as_array()
+        .is_some_and(|t| t.iter().any(|t| t["function"]["name"] == new));
+    if has { new } else { old }
 }
 
 /// Whether the model called `tool` since the person's last message.
@@ -1466,7 +1519,8 @@ fn called_now(msgs: &[Value], tool: &str) -> bool {
         .any(|c| c["function"]["name"] == tool)
 }
 
-/// The Assistant's recall tools (`sandbox/recall.ts`): a search of the
+/// The Assistant's recall tools of the stdio path (`sandbox/recall.ts`), and
+/// of a runner that started before the tool registry: a search of the
 /// person's history, and the text of one thread. They answer only for the
 /// person of the run, and only for what that person can read now.
 async fn ether_tool(app: &App, route: &Route, op: &str, body: &[u8]) -> Response {

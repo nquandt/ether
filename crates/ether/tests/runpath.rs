@@ -1454,7 +1454,10 @@ async fn the_assistant_recalls_through_the_runner_within_its_scope() {
         .list::<GatewayCall>(&ana_space, Some(&run))
         .await
         .unwrap();
-    let recall: Vec<&GatewayCall> = calls.iter().filter(|c| c.path == "ether/recall").collect();
+    let recall: Vec<&GatewayCall> = calls
+        .iter()
+        .filter(|c| c.path == "ether/ether_recall_search")
+        .collect();
     assert_eq!(recall.len(), 1, "{calls:?}");
     assert_eq!(recall[0].status, 200);
     // Kept, and the node has one slot: the next thread does not wait for it.
@@ -1486,7 +1489,7 @@ async fn the_assistant_recalls_through_the_runner_within_its_scope() {
     let detail = errors[0]["detail"].as_str().unwrap_or_default();
     assert!(
         detail.contains("the node refused the call (400)")
-            && detail.contains("you can read only your own space and your projects"),
+            && detail.contains("no such thread that this run can see"),
         "{detail}"
     );
     let answer = last_agent_message(&v);
@@ -1499,7 +1502,10 @@ async fn the_assistant_recalls_through_the_runner_within_its_scope() {
         .list::<GatewayCall>(&ana_space, Some(&run))
         .await
         .unwrap();
-    let read: Vec<&GatewayCall> = calls.iter().filter(|c| c.path == "ether/thread").collect();
+    let read: Vec<&GatewayCall> = calls
+        .iter()
+        .filter(|c| c.path == "ether/ether_thread_read")
+        .collect();
     assert_eq!(read.len(), 1, "{calls:?}");
     assert_eq!(read[0].status, 400);
     w.node.stop().await;

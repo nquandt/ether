@@ -50,5 +50,6 @@ mod slow_open;
 mod stop;
 mod storage;
 mod system;
+mod tools;
 mod triggers;
 mod updates;
