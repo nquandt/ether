@@ -8,7 +8,7 @@ Open the address and choose **Sign in with Microsoft Entra ID**. There is no cod
 
 ## Your first task
 
-1. Open a project in the side bar. You see a project when you are a member of it. To make one, choose the (+) next to the projects, **New project**, and choose a repository and an agent. The first time, Ether asks you to connect your own GitHub account; it shows you only what you may read.
+1. Open a project in the side bar. You see a project when you are a member of it. To make one, choose the (+) next to the projects, **New project** (on a phone: the search icon, then **New project**), and choose a repository and an agent. The first time, Ether asks you to connect your own GitHub account; it shows you only what you may read.
 2. In the box, write what you want: what must change, where, and how you will know that it is right. "Fix the date on the invoice page. It shows the American order. Add a test." is better than "fix dates".
 3. The first message of a thread starts after about 15 seconds. You can close the page: the work goes on.
 4. While the agent works, write more at any time to steer it, or choose **Stop**. What it did so far is saved.

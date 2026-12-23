@@ -16,7 +16,7 @@ const send = (name: string) => window.dispatchEvent(new Event(name));
 
 /** Opens the command palette (the search icon of the sidebar and the phone top bar). */
 export const openPalette = () => send(PALETTE_EVENT);
-/** Opens the New project dialog (the sidebar +, the phone menu, the palette). */
+/** Opens the New project dialog (the sidebar +, the palette). */
 export const openNewProject = () => send(NEW_PROJECT_EVENT);
 /** The list of places on a phone: every place, the person's own space, the projects. */
 export const PLACES_EVENT = 'ether:places';

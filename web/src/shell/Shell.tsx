@@ -348,14 +348,6 @@ export function PhoneShell({
                   <ChevRight />
                 </span>
               </button>
-              {!offline && (
-                <button className="c-row" style={{ minHeight: 54, padding: '0 4px' }} onClick={openNewProject}>
-                  <Plus />
-                  <span className="tx">
-                    <span className="t">New project</span>
-                  </span>
-                </button>
-              )}
               <Link to="/agents" className="c-row" style={{ minHeight: 54, padding: '0 4px' }}>
                 <AgentIc />
                 <span className="tx">
