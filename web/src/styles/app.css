@@ -117,6 +117,84 @@ body {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+/* A thread with its archive button: the button lies over the end of the row,
+   and with a pointer it shows in place of the time. */
+.o .th-row,
+.o .side-th {
+  position: relative;
+}
+.o .th-row + .th-row .f-row::before,
+.o .th-row + .th-row .c-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  border-top: 1px solid var(--border);
+}
+.o .arch {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.o .arch:hover {
+  color: var(--foreground);
+  background: var(--segment-on);
+}
+.o .side-th .arch {
+  right: 3px;
+  width: 24px;
+  height: 24px;
+}
+@media (hover: hover) {
+  .o .arch {
+    opacity: 0;
+  }
+  .o .th-row:hover .arch,
+  .o .side-th:hover .arch,
+  .o .arch:focus-visible {
+    opacity: 1;
+  }
+  .o .th-row.can:hover .w,
+  .o .th-row.can:has(.arch:focus-visible) .w {
+    visibility: hidden;
+  }
+  .o .side-th.can:hover .f-proj,
+  .o .side-th.can:has(.arch:focus-visible) .f-proj {
+    padding-right: 32px;
+  }
+}
+/* A finger has no hover: the button is always there, after the time. */
+@media (hover: none) {
+  .o .th-row.can .f-row,
+  .o .th-row.can .c-row,
+  .o.ph-app .c-flush .th-row.can .c-row {
+    padding-right: 40px;
+  }
+  .o .side-th.can .f-proj {
+    padding-right: 32px;
+  }
+  .o .th-row .arch {
+    right: 4px;
+    width: 40px;
+    height: 40px;
+    color: var(--faint);
+  }
+  .o.ph-app .c-flush .arch {
+    right: -12px;
+  }
+}
 .o .f-row:hover {
   background: var(--accent);
 }
@@ -1515,6 +1593,10 @@ body {
 .o.ph-app .c-flush .c-row {
   padding-left: 0;
   padding-right: 0;
+}
+.o.ph-app .c-flush .th-row + .th-row .c-row::before {
+  left: 0;
+  right: 0;
 }
 .o.ph-app .c-flush .c-row + .c-row::before {
   left: 0;

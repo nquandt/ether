@@ -50,7 +50,7 @@ export type Entry = {
   target: Target;
 };
 
-type ThreadIn = { id: string; space: string; title: string; updated: number };
+type ThreadIn = { id: string; space: string; title: string; updated: number; archived?: boolean };
 type ProjectIn = { id: string; name: string; archived?: number | null };
 type ItemIn = { id: string; key: string; title: string; project: string; updated: number };
 type HitIn = {
@@ -69,8 +69,9 @@ export const threadEntry = (t: ThreadIn, where?: string): Entry => ({
   key: `thread:${t.space}:${t.id}`,
   tab: 'threads',
   title: t.title || 'Thread',
-  hint: where,
-  at: t.updated,
+  hint: t.archived ? [where, 'Archived'].filter(Boolean).join(' · ') : where,
+  // With nothing typed, the palette lists the entries that have a time.
+  at: t.archived ? undefined : t.updated,
   target: { kind: 'thread', space: t.space, id: t.id },
 });
 

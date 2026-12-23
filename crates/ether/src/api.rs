@@ -25,7 +25,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::*;
-use crate::model::{DEPLOYMENT, Query};
+use crate::model::{DEPLOYMENT, Obj, Query};
 use crate::spaces::SpaceError;
 use crate::types::*;
 
@@ -3575,10 +3575,7 @@ async fn archive_project(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<
         .list_q::<Thread>(&t, q)
         .await?
         .into_iter()
-        .filter(|th| {
-            th.project.as_deref() == Some(id.as_str())
-                && matches!(th.state, ThreadState::Running | ThreadState::NeedsYou)
-        })
+        .filter(|th| th.project.as_deref() == Some(id.as_str()) && th.works())
         .count();
     if working > 0 {
         let what = if working == 1 {
@@ -4087,9 +4084,19 @@ pub struct ThreadFilter {
     pub project: Option<String>,
 }
 
+/// A thread as one person sees it in a list.
+#[derive(Serialize, ToSchema)]
+pub struct ListedThread {
+    #[serde(flatten)]
+    pub thread: Thread,
+    /// The person archived it, and nothing happened in it since. Only this
+    /// person's lists leave it out.
+    pub archived: bool,
+}
+
 #[utoipa::path(get, path = "/threads", tag = "threads", params(ThreadFilter),
-    responses((status = 200, body = Vec<Thread>)))]
-async fn threads(State(app): S, Me(p): Me, Q(f): Q<ThreadFilter>) -> R<Vec<Thread>> {
+    responses((status = 200, body = Vec<ListedThread>)))]
+async fn threads(State(app): S, Me(p): Me, Q(f): Q<ThreadFilter>) -> R<Vec<ListedThread>> {
     let ids = readable_ids(&app, &p).await?;
     let mut out = Vec::new();
     for space in app.spaces_of(&p).await? {
@@ -4123,7 +4130,69 @@ async fn threads(State(app): S, Me(p): Me, Q(f): Q<ThreadFilter>) -> R<Vec<Threa
     // Only the threads of the projects that the person may read.
     out.retain(|t| in_readable(t.project.as_deref(), &ids));
     out.sort_by_key(|t| std::cmp::Reverse(t.updated));
+    let marks: std::collections::BTreeMap<String, ArchivedThread> =
+        match app.spaces.list::<ArchivedThread>(&p.space, None).await {
+            Ok(l) => l.into_iter().map(|a| (a.id.clone(), a)).collect(),
+            Err(SpaceError::Unavailable(_)) => Default::default(),
+            Err(e) => return Err(e.into()),
+        };
+    let out = out
+        .into_iter()
+        .map(|thread| ListedThread {
+            archived: marks.get(&thread.id).is_some_and(|a| a.holds(&thread)),
+            thread,
+        })
+        .collect();
     Ok(Json(out))
+}
+
+/// Archives a thread for the person who asks: it leaves their lists until
+/// something new happens in it. Nothing is deleted, search still finds it,
+/// and other people keep it in their lists.
+#[utoipa::path(post, path = "/s/{space}/threads/{id}/archive", tag = "threads",
+    params(("space" = String, Path), ("id" = String, Path)),
+    responses((status = 200, body = ThreadView), (status = 409, body = ApiError)))]
+async fn archive_thread(
+    State(app): S,
+    Me(p): Me,
+    Path((space, id)): Path<(String, String)>,
+) -> R<ThreadView> {
+    let mut view = thread_view(&app, &p, &space, &id).await?;
+    if view.thread.works() {
+        return Err(Fail::new(
+            StatusCode::CONFLICT,
+            "refused",
+            "this thread still works or waits for an answer: stop it first, then archive",
+        ));
+    }
+    let mark = ArchivedThread {
+        id,
+        space,
+        seen: view.thread.updated,
+        at: now_ms(),
+    };
+    app.spaces.put(&p.space, &mark).await?;
+    view.archived = true;
+    Ok(Json(view))
+}
+
+/// Puts an archived thread back in the lists of the person who asks.
+#[utoipa::path(post, path = "/s/{space}/threads/{id}/unarchive", tag = "threads",
+    params(("space" = String, Path), ("id" = String, Path)),
+    responses((status = 200, body = ThreadView)))]
+async fn unarchive_thread(
+    State(app): S,
+    Me(p): Me,
+    Path((space, id)): Path<(String, String)>,
+) -> R<ThreadView> {
+    let mut view = thread_view(&app, &p, &space, &id).await?;
+    let cmd = crate::model::Cmd::Delete {
+        kind: ArchivedThread::KIND.into(),
+        id,
+    };
+    app.spaces.write(&p.space, cmd).await?;
+    view.archived = false;
+    Ok(Json(view))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -4147,6 +4216,8 @@ pub struct NewThread {
 #[derive(Serialize, ToSchema)]
 pub struct ThreadView {
     pub thread: Thread,
+    /// The person who asks archived it, and nothing happened in it since.
+    pub archived: bool,
     pub messages: Vec<Message>,
     pub run: Option<Run>,
     pub steps: Vec<Step>,
@@ -4258,7 +4329,14 @@ async fn thread_view(app: &App, p: &Person, space: &str, id: &str) -> Result<Thr
         Some(w) => app.spaces.get::<WorkItem>(&t, w).await?,
         None => None,
     };
+    let archived = match app.spaces.get::<ArchivedThread>(&p.space, id).await {
+        Ok(mark) => mark.is_some_and(|a| a.holds(&thread)),
+        // A personal space can be paused while the team space is on.
+        Err(SpaceError::Unavailable(_)) => false,
+        Err(e) => return Err(e.into()),
+    };
     Ok(ThreadView {
+        archived,
         thread,
         messages,
         run,
@@ -5517,6 +5595,8 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(threads, new_thread))
         .routes(routes!(get_thread))
         .routes(routes!(post_message))
+        .routes(routes!(archive_thread))
+        .routes(routes!(unarchive_thread))
         .routes(routes!(stop_thread))
         .routes(routes!(open_thread_pr))
         .routes(routes!(quick_chats, new_quick_chat))

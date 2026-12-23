@@ -111,6 +111,17 @@ export const ArrowUp = ({ size = 16 }: P) => (
     <path d="M12 19V5M6 11l6-6 6 6" />
   </Svg>
 );
+export const ArchiveIc = ({ size = 16 }: P) => (
+  <Svg size={size}>
+    <path d="M3.5 4.5h17v4h-17zM5 8.5V19.5h14V8.5M10 12.5h4" />
+  </Svg>
+);
+/** Out of the archive: the box with an arrow up. */
+export const UnarchiveIc = ({ size = 16 }: P) => (
+  <Svg size={size}>
+    <path d="M3.5 4.5h17v4h-17zM5 8.5V19.5h14V8.5M12 17v-5.5M9.5 13.5 12 11l2.5 2.5" />
+  </Svg>
+);
 export const Close = ({ size = 18 }: P) => (
   <Svg size={size}>
     <path d="M6 6l12 12M18 6 6 18" />

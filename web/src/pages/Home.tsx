@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { api, call } from '../api/client';
-import { isActive, needsYou, useAct, useAgents, useBackends, useCompany, useGit, useInbox, useProjects, useSetup, useStorage, useThreads } from '../api/hooks';
+import { needsYou, useAct, useAgents, useBackends, useCompany, useGit, useInbox, useProjects, useSetup, useStorage, useThreads } from '../api/hooks';
 import { plural, useIsPhone } from '../lib/format';
 import { gitAuthLabel } from '../lib/settings';
 import { showNudge } from '../lib/storage';
@@ -13,7 +13,7 @@ import { StartComposer } from '../ui/Composer';
 import { AgentForm, CopilotSignInButton, GitForm, kindName, ModelForm, ProjectForm } from '../ui/forms';
 import { Check, ChevRight } from '../ui/icons';
 import { OWN_SPACE, PlacePicker } from '../ui/PlacePicker';
-import { ThreadList, ThreadRow } from '../ui/rows';
+import { ThreadList } from '../ui/rows';
 import { PausedView } from './Paused';
 
 /** How many done threads the list of a phone shows before "All threads". */
@@ -69,11 +69,6 @@ export function Home() {
   const projects = useProjects();
   const inbox = useInbox();
   const waiting = needsYou(inbox.data);
-  const list = threads.data ?? [];
-  const running = list.filter(isActive);
-  const [all, setAll] = useState(false);
-  const done = list.filter((t) => !isActive(t));
-  const recent = all ? done : done.slice(0, RECENT);
   const checklist = me.person.owner && setup.data && !setup.data.checklist_done;
 
   if (offline && !threads.data) return <PausedView />;
@@ -99,31 +94,7 @@ export function Home() {
     <>
       <QueryState q={threads} what="your threads" />
       {needs}
-      {running.length > 0 && (
-        <>
-          <p className="c-h" style={{ padding: '8px 0 4px' }}>
-            Running
-          </p>
-          {running.map((t) => (
-            <ThreadRow key={t.id} t={t} projects={projects.data} phone />
-          ))}
-        </>
-      )}
-      {recent.length > 0 && (
-        <>
-          <p className="c-h" style={{ padding: '14px 0 4px' }}>
-            Recent
-          </p>
-          {recent.map((t) => (
-            <ThreadRow key={t.id} t={t} projects={projects.data} phone />
-          ))}
-          {done.length > RECENT && (
-            <button type="button" className="f-more" onClick={() => setAll(!all)}>
-              {all ? 'Fewer threads' : 'All threads'}
-            </button>
-          )}
-        </>
-      )}
+      <ThreadList threads={threads.data ?? []} projects={projects.data} max={RECENT} />
     </>
   );
 
@@ -138,7 +109,7 @@ export function Home() {
           <h1 className="c-title" style={{ padding: '4px 0 12px' }}>
             Threads
           </h1>
-          {setupFirst ? <Checklist done={setup.data!} /> : <div className="c-flush">{lists}</div>}
+          {setupFirst ? <Checklist done={setup.data!} /> : lists}
         </div>
         {!setupFirst && <StartComposer docked />}
       </>

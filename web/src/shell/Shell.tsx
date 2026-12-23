@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
-import { needsYou, useAgents, useCompany, useInbox, useNodes, useProjects, useThreads } from '../api/hooks';
+import { isActive, needsYou, useAgents, useCompany, useInbox, useNodes, useProjects, useThreads } from '../api/hooks';
 import { initials, letter, useTheme } from '../lib/format';
 import { banner, copyTime, useReach, useUpdating } from '../lib/reach';
 import { PairBanners } from '../ui/pairing';
@@ -12,7 +12,7 @@ import { splitArchived } from '../lib/search';
 import { inSpace, projectOf } from '../lib/places';
 import { recentThreads } from '../lib/work';
 import { Dot } from '../ui/bits';
-import { threadLine, useWhere } from '../ui/rows';
+import { ArchiveButton, threadLine, useWhere } from '../ui/rows';
 import { isMac, withKeys, type CommandId } from '../lib/shortcuts';
 import { fabPlace } from '../lib/quick';
 import { newChat, openNewProject, openPalette, openQuick } from './commands';
@@ -154,16 +154,18 @@ export function DesktopShell({ children }: { children: ReactNode }) {
               {recent.map((t) => {
                 const { tone } = threadLine(t, '', me.person.id);
                 return (
-                  <Link
-                    key={t.id}
-                    to="/threads/$space/$id"
-                    params={{ space: t.space, id: t.id }}
-                    className={'f-proj' + on(path === `/threads/${t.space}/${t.id}`)}
-                    title={`${t.title} · ${where(t, projects.data)}`}
-                  >
-                    <span className="n">{t.title}</span>
-                    {tone && <Dot tone={tone} />}
-                  </Link>
+                  <div key={t.id} className={'side-th' + (isActive(t) ? '' : ' can')}>
+                    <Link
+                      to="/threads/$space/$id"
+                      params={{ space: t.space, id: t.id }}
+                      className={'f-proj' + on(path === `/threads/${t.space}/${t.id}`)}
+                      title={`${t.title} · ${where(t, projects.data)}`}
+                    >
+                      <span className="n">{t.title}</span>
+                      {tone && <Dot tone={tone} />}
+                    </Link>
+                    <ArchiveButton t={t} size={15} />
+                  </div>
                 );
               })}
             </>

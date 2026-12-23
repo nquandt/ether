@@ -73,7 +73,17 @@ export function threadStateText(state: string): string {
 /** How many threads the sidebar lists under Recent. */
 export const RECENT = 8;
 
-/** The threads of the sidebar: the ones that changed last, the newest first. */
-export function recentThreads<T extends { updated: number }>(threads: readonly T[], max = RECENT): T[] {
-  return [...threads].sort((a, b) => b.updated - a.updated).slice(0, max);
+/** The threads of the sidebar: the ones that changed last, the newest first, without the archived ones. */
+export function recentThreads<T extends { updated: number; archived?: boolean }>(threads: readonly T[], max = RECENT): T[] {
+  return threads.filter((t) => !t.archived).sort((a, b) => b.updated - a.updated).slice(0, max);
+}
+
+/** The groups of a thread list. An older server does not say `archived`. */
+export function threadGroups<T extends { state: string; archived?: boolean }>(threads: readonly T[]) {
+  const works = (t: T) => t.state === 'running' || t.state === 'needs_you';
+  return {
+    running: threads.filter((t) => works(t)),
+    recent: threads.filter((t) => !works(t) && !t.archived),
+    archived: threads.filter((t) => !works(t) && t.archived),
+  };
 }

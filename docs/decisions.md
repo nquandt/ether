@@ -671,6 +671,13 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/
 - **One list of threads**: Threads, the Threads tab of a project and the own space show the same groups (Running, Recent). A page of one place has a composer that starts a thread there; Threads, the page of every place, has a filter and no composer.
 - **Work is a page** with the work items of all projects. Before, it went to the board of one project, which repeated the link of that project. On a phone it also has the links to the projects, which had no link there.
 
+### Archive a thread (2026-12-23)
+
+- **The archive is personal.** In a team, the sidebar lists the threads of every project that a person reads. If the archive were on the thread, one person would take it out of the lists of the others. So the mark (`archived_thread`) is in the person's own space. The archive of a project stays shared.
+- **New activity brings the thread back.** The mark keeps the time of the last change of the thread; a later change ends it. No code that writes messages or runs knows about the archive.
+- **A thread that works or waits is not archived.** It would come back when its run ends.
+- **Archived threads are at the end of each thread list**, behind one line with their number. There is no separate page. An archive in the sidebar needs no confirmation, because nothing is deleted.
+
 ## Open questions
 
 Topology and reach (owner questions, 2026-12-20; for after V1):

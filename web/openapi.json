@@ -6,7 +6,7 @@
     "license": {
       "name": ""
     },
-    "version": "0.1.15"
+    "version": "0.1.16"
   },
   "servers": [
     {
@@ -2663,6 +2663,53 @@
         }
       }
     },
+    "/s/{space}/threads/{id}/archive": {
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Archives a thread for the person who asks: it leaves their lists until\nsomething new happens in it. Nothing is deleted, search still finds it,\nand other people keep it in their lists.",
+        "operationId": "archive_thread",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadView"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/s/{space}/threads/{id}/messages": {
       "post": {
         "tags": [
@@ -2773,6 +2820,44 @@
           "threads"
         ],
         "operationId": "stop_thread",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/s/{space}/threads/{id}/unarchive": {
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Puts an archived thread back in the lists of the person who asks.",
+        "operationId": "unarchive_thread",
         "parameters": [
           {
             "name": "space",
@@ -2991,7 +3076,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/Thread"
+                    "$ref": "#/components/schemas/ListedThread"
                   }
                 }
               }
@@ -5041,6 +5126,26 @@
           }
         ],
         "description": "What an event trigger does with an event that Ether sees late (it came\nin while Ether was paused)."
+      },
+      "ListedThread": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Thread"
+          },
+          {
+            "type": "object",
+            "required": [
+              "archived"
+            ],
+            "properties": {
+              "archived": {
+                "type": "boolean",
+                "description": "The person archived it, and nothing happened in it since. Only this\nperson's lists leave it out."
+              }
+            }
+          }
+        ],
+        "description": "A thread as one person sees it in a list."
       },
       "MeInfo": {
         "type": "object",
@@ -7863,10 +7968,15 @@
         "type": "object",
         "required": [
           "thread",
+          "archived",
           "messages",
           "steps"
         ],
         "properties": {
+          "archived": {
+            "type": "boolean",
+            "description": "The person who asks archived it, and nothing happened in it since."
+          },
           "messages": {
             "type": "array",
             "items": {

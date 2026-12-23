@@ -1,8 +1,8 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Link, useCanGoBack, useParams, useRouter } from '@tanstack/react-router';
 import type { InboxItem, Message, PrRef, Run, ThreadView } from '../api/client';
-import { api, call } from '../api/client';
-import { useAct, useDiff, useInbox, useThread } from '../api/hooks';
+import { api, call, errorText } from '../api/client';
+import { isActive, useAct, useArchive, useDiff, useInbox, useThread } from '../api/hooks';
 import { follows } from '../lib/follow';
 import { liveText } from '../lib/runline';
 import { keptText } from '../lib/kept';
@@ -24,12 +24,30 @@ import { panelContent, PlanBar, ThreadPanel } from './ThreadPanel';
 import { readableError, safeLine, sentence } from '../lib/failure';
 import { hostName } from '../lib/host';
 import { parseDiff, prsText, runBranch, runChanges, runPrs } from '../lib/repos';
-import { ArrowUp, Back, ChevRight, Close, DetailsIc, External, FileIc, Retry, StopIc } from '../ui/icons';
+import { ArchiveIc, ArrowUp, Back, ChevRight, Close, DetailsIc, External, FileIc, Retry, StopIc, UnarchiveIc } from '../ui/icons';
 
 export function ThreadPage() {
   const { space, id } = useParams({ from: '/threads/$space/$id' });
   // Another thread starts anew: its panel, its open groups, its place.
   return <OneThread key={`${space}/${id}`} space={space} id={id} />;
+}
+
+/** Archives the open thread for this person, or puts it back. The page stays, so a second press undoes it. */
+function ArchiveThread({ v }: { v: ThreadView }) {
+  const act = useArchive();
+  if (isActive(v.thread)) return null;
+  const label = v.archived ? 'Unarchive this thread' : 'Archive this thread';
+  return (
+    <button
+      className={'f-ib' + (v.archived ? ' on' : '')}
+      onClick={() => act.mutate({ space: v.thread.space, id: v.thread.id, on: !v.archived })}
+      disabled={act.blocked}
+      aria-label={label}
+      title={act.error ? `Could not do it: ${errorText(act.error)}` : label}
+    >
+      {v.archived ? <UnarchiveIc /> : <ArchiveIc />}
+    </button>
+  );
 }
 
 /** The way out of a thread on a phone: the page before it, else (a link from elsewhere) the threads of its project. */
@@ -131,6 +149,7 @@ function OneThread({ space, id }: { space: string; id: string }) {
               <span>{stateText(v)}</span>
             </div>
             <span className="grow" />
+            <ArchiveThread v={v} />
             <button className="f-ib" onClick={togglePanel} aria-label="About this thread">
               <DetailsIc />
             </button>
@@ -193,6 +212,7 @@ function OneThread({ space, id }: { space: string; id: string }) {
               </button>
             )}
             {run && isLive(run) && <StopButton v={v} />}
+            <ArchiveThread v={v} />
             <button
               className={'f-ib' + (panel && !diff ? ' on' : '')}
               onClick={togglePanel}
@@ -327,6 +347,10 @@ function isLive(r: Run): boolean {
 }
 
 function stateText(v: ThreadView): string {
+  return v.archived ? `${runText(v)} · Archived` : runText(v);
+}
+
+function runText(v: ThreadView): string {
   const r = v.run;
   if (!r) return v.thread.state === 'idle' ? 'No run yet' : v.thread.state;
   switch (r.state) {
