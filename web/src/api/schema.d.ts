@@ -380,6 +380,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/git/sign-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The signed-in person's sign-in to GitHub. */
+        get: operations["github_sign_in_status"];
+        put?: never;
+        /**
+         * Starts a sign-in to GitHub with the deployment's GitHub App, for the
+         *     signed-in person: they enter the code on GitHub, and Ether waits for it
+         *     (follow it with `GET /git/sign-in`). It makes a personal connection.
+         */
+        post: operations["github_sign_in"];
+        /** Stops the signed-in person's sign-in to GitHub. */
+        delete: operations["github_sign_in_cancel"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/git/{id}": {
         parameters: {
             query?: never;
@@ -1926,7 +1949,7 @@ export interface components {
             git_count: number;
         };
         /** @enum {string} */
-        GitAuth: "app" | "pat" | "entra";
+        GitAuth: "app" | "pat" | "user" | "entra";
         /**
          * @description The audit record of one call on the Git route (see
          *     [`crate::git_route`]). Never a header or a body: the service, the ref
@@ -1994,12 +2017,18 @@ export interface components {
             account?: string | null;
             /**
              * @description For a GitHub App connection: the app ID (or client ID). The private
-             *     key is the connection's secret.
+             *     key is the connection's secret. For a person's sign-in with the app:
+             *     the client ID.
              */
             app_id?: string | null;
             auth: components["schemas"]["GitAuth"];
             /** Format: int64 */
             created: number;
+            /**
+             * @description For a person's sign-in: GitHub takes it no more (it expired, or the
+             *     person revoked it), so the person signs in again.
+             */
+            ended?: boolean;
             host: components["schemas"]["GitHost"];
             id: string;
             /**
@@ -2053,6 +2082,34 @@ export interface components {
              */
             installation?: number | null;
             name: string;
+        };
+        /**
+         * @description A person's sign-in to GitHub with the deployment's GitHub App. One per
+         *     person, in the deployment space, so each node can show it. The device
+         *     code is not here: it stays on the node that polls GitHub.
+         */
+        GithubSignIn: {
+            /** @description This try. A new one replaces it. */
+            attempt: string;
+            /** @description The person's Git connection, once signed in. */
+            connection?: string | null;
+            /** Format: int64 */
+            created: number;
+            error?: string | null;
+            /**
+             * Format: int64
+             * @description When the code expires (ms since 1970).
+             */
+            expires_at: number;
+            /** @description The person. */
+            id: string;
+            /** @description The GitHub login, once signed in. */
+            login?: string | null;
+            state: components["schemas"]["SignInState"];
+            /** @description The code that the person enters on GitHub. */
+            user_code: string;
+            /** @description Where the person enters the code. */
+            verification_uri: string;
         };
         Hit: {
             /** @description The project is archived (read-only). */
@@ -2335,6 +2392,13 @@ export interface components {
             repo?: string | null;
             /** @description For a token connection: the token. */
             token?: string;
+        };
+        NewGithubSignIn: {
+            /**
+             * @description The connection of the GitHub App to sign in with. If not given, the
+             *     first GitHub App of the deployment.
+             */
+            app?: string | null;
         };
         NewMessage: {
             /**
@@ -4097,6 +4161,81 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ApiError"];
                 };
+            };
+        };
+    };
+    github_sign_in_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GithubSignIn"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    github_sign_in: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewGithubSignIn"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GithubSignIn"];
+                };
+            };
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    github_sign_in_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

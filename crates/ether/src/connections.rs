@@ -12,7 +12,7 @@
 //!    ([`GitConn::owners`]): a person's own ones first, then the shared ones,
 //!    each the oldest first. If several cover it, a token must also see the
 //!    repository.
-//! 3. On GitHub, if none covers it: a token that can see the repository (a
+//! 3. On GitHub, if none covers it: a token (or a sign-in) that can see the repository (a
 //!    public one of somebody else, or an organization that the account came
 //!    into later).
 //! 4. Else the call stops, and the text names the owner and says what to do.
@@ -168,7 +168,7 @@ async fn github(app: &App, s: &Scope, acts_as: &ActsAs, repo: &str) -> Res<GitCo
     // this repository (a fine-grained one, or selected repositories).
     if found.len() > 1 {
         for c in &found {
-            if c.auth != GitAuth::Pat || sees(app, c, repo).await.unwrap_or(false) {
+            if c.auth == GitAuth::App || sees(app, c, repo).await.unwrap_or(false) {
                 return Ok(c.clone());
             }
         }
@@ -178,7 +178,7 @@ async fn github(app: &App, s: &Scope, acts_as: &ActsAs, repo: &str) -> Res<GitCo
     }
     // A token that the host cannot answer for now: its call says why.
     let mut unsure = None;
-    for c in s.all().filter(|c| c.auth == GitAuth::Pat) {
+    for c in s.all().filter(|c| c.auth != GitAuth::App) {
         match sees(app, c, repo).await {
             Ok(true) => return Ok(c.clone()),
             Ok(false) => {}
@@ -199,7 +199,7 @@ async fn github(app: &App, s: &Scope, acts_as: &ActsAs, repo: &str) -> Res<GitCo
                 "An owner of this Ether can install the GitHub App on {owner} and then select Refresh on the connection (Settings, Git), or connect a token that reaches {repo}."
             ),
             ActsAs::Owner { .. } => format!(
-                "Connect a token that reaches {repo} (Settings, Git). If {owner} has this Ether's GitHub App, an owner of this Ether selects Refresh on its connection."
+                "Sign in to GitHub or connect a token that reaches {repo} (Settings, Git). If {owner} has this Ether's GitHub App, an owner of this Ether selects Refresh on its connection."
             ),
         }
     )))
@@ -228,7 +228,7 @@ async fn with_owners(app: &App, c: &GitConn) -> Res<GitConn> {
                 ..c.clone()
             },
         }),
-        Err(_) if c.auth == GitAuth::Pat => Ok(c.clone()),
+        Err(_) if c.auth != GitAuth::App => Ok(c.clone()),
         Err(e) => Err(refused(format!(
             "Ether could not read the owner that the GitHub App connection {} covers: {e}",
             c.login
@@ -279,8 +279,13 @@ pub(crate) async fn read_owners(
                 _ => gh.app_installations().await,
             }
         }
+        (GitHost::Github, GitAuth::User) => {
+            let token = secret(app, c).await.map_err(said)?;
+            let gh = Github::new(&app.git_hosts, &token);
+            Ok(repo_owners(&gh.user_app_repos().await?))
+        }
         (GitHost::Github, _) => {
-            let token = app.secret(&c.id).await.map_err(said)?.unwrap_or_default();
+            let token = secret(app, c).await.map_err(said)?;
             let repos = Github::new(&app.git_hosts, &token).repos().await?;
             Ok(token_owners(&c.login, &repos))
         }
@@ -298,9 +303,21 @@ pub(crate) fn org_owner(org: &str) -> Vec<GitOwner> {
 /// The owners that a GitHub token reaches: its account, and the owners of the
 /// repositories that it lists.
 pub(crate) fn token_owners(login: &str, repos: &[Repo]) -> Vec<GitOwner> {
+    names_of(std::iter::once(login).chain(owner_names(repos)))
+}
+
+/// The owners of `repos`, each one time.
+pub(crate) fn repo_owners(repos: &[Repo]) -> Vec<GitOwner> {
+    names_of(owner_names(repos))
+}
+
+fn owner_names(repos: &[Repo]) -> impl Iterator<Item = &str> {
+    repos.iter().filter_map(|r| r.full_name.split('/').next())
+}
+
+fn names_of<'a>(names: impl Iterator<Item = &'a str>) -> Vec<GitOwner> {
     let mut out: Vec<GitOwner> = Vec::new();
-    let names = repos.iter().filter_map(|r| r.full_name.split('/').next());
-    for name in std::iter::once(login).chain(names) {
+    for name in names {
         if !name.is_empty() && !out.iter().any(|o| o.name.eq_ignore_ascii_case(name)) {
             out.push(GitOwner {
                 name: name.into(),
@@ -326,11 +343,7 @@ async fn sees(app: &App, c: &GitConn, repo: &str) -> Result<bool, GhError> {
             return Ok(true);
         }
     }
-    let token = app
-        .secret(&c.id)
-        .await
-        .map_err(|e| GhError(e.to_string()))?
-        .unwrap_or_default();
+    let token = secret(app, c).await.map_err(|e| GhError(e.to_string()))?;
     let yes = Github::new(&app.git_hosts, &token).sees(repo).await?;
     if yes {
         SEEN.lock()
@@ -465,7 +478,12 @@ pub(crate) async fn conn_token(
     .map_err(|e| refused(format!("GitHub App token: {e}")))
 }
 
+/// The stored secret of a connection: a token, or the key of a GitHub App.
+/// Of a person's sign-in, the access token ([`crate::github_user`]).
 async fn secret(app: &App, conn: &GitConn) -> Res<String> {
+    if conn.auth == GitAuth::User {
+        return crate::github_user::token(app, conn).await;
+    }
     app.secret(&conn.id)
         .await?
         .ok_or_else(|| refused("the Git token is gone"))
@@ -543,13 +561,18 @@ pub(crate) async fn repos(app: &App, conn: &GitConn, acts_as: &ActsAs) -> Res<Ve
         return Ok(list);
     }
     if conn.auth != GitAuth::App {
-        let token = secret(app, conn).await?;
-        let list = Github::new(&app.git_hosts, &token)
-            .repos()
-            .await
-            .map_err(said)?;
+        let gh = Github::new(&app.git_hosts, &secret(app, conn).await?);
+        let (list, owners) = if conn.auth == GitAuth::User {
+            let list = gh.user_app_repos().await.map_err(said)?;
+            let owners = repo_owners(&list);
+            (list, owners)
+        } else {
+            let list = gh.repos().await.map_err(said)?;
+            let owners = token_owners(&conn.login, &list);
+            (list, owners)
+        };
         // The list is the answer; a write that fails only leaves the old owners.
-        let _ = keep_owners(app, conn, token_owners(&conn.login, &list)).await;
+        let _ = keep_owners(app, conn, owners).await;
         return Ok(list);
     }
     let conn = with_owners(app, conn).await?;

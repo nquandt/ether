@@ -628,7 +628,7 @@ There is no fallback: a team agent with no Agent ID stops its run with "set up t
    deploy/azure/entra-setup.sh ... --grant-ado --ado-admin-consent --token-key-vault <vault name>
    ```
 
-   `--grant-ado` adds the delegated Azure DevOps permission `user_impersonation` to the sign-in app (people's sign-in then asks for it and for `offline_access`); `--ado-admin-consent` consents for the tenant. `--token-key-vault` makes the token key (a random 32-byte secret, `ether-entra-token-key` unless `--token-key-name` says otherwise) in the vault if it is not there; it is never printed. Deploy with `entraTokenKeySecretName` set to its name (`ETHER_ENTRA_TOKEN_KEY_SECRET`). Without it the deployment keeps no Microsoft account tokens and personal runs on Azure DevOps refuse.
+   `--grant-ado` adds the delegated Azure DevOps permission `user_impersonation` to the sign-in app. The normal sign-in does not ask for it: Ether asks for it only when a person's own run or an own list needs Azure DevOps. A deployment that uses only GitHub does not need this option; `--ado-admin-consent` consents for the tenant. `--token-key-vault` makes the token key (a random 32-byte secret, `ether-entra-token-key` unless `--token-key-name` says otherwise) in the vault if it is not there; it is never printed. Deploy with `entraTokenKeySecretName` set to its name (`ETHER_ENTRA_TOKEN_KEY_SECRET`). Without it the deployment keeps no Microsoft account tokens and personal runs on Azure DevOps refuse.
 2. Make the Agent ID objects ([deploy/azure/agent-id-setup.sh](../deploy/azure/agent-id-setup.sh)), as an Agent ID Administrator who may also consent for the tenant:
 
    ```bash

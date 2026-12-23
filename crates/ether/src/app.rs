@@ -34,6 +34,8 @@ pub struct App {
     pub git_hosts: crate::config::GitHosts,
     /// GitHub Copilot logins: sign-ins in progress and Copilot tokens.
     pub copilot: crate::copilot::Copilot,
+    /// The sign-in to GitHub with the deployment's GitHub App.
+    pub github_device: Arc<crate::device_flow::DeviceFlow>,
     /// Azure OpenAI with the node's managed identity.
     pub azure_models: crate::azure_models::AzureModels,
     /// The model services that limit their calls now.

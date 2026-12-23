@@ -678,6 +678,15 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/
 - **A thread that works or waits is not archived.** It would come back when its run ends.
 - **Archived threads are at the end of each thread list**, behind one line with their number. There is no separate page. An archive in the sidebar needs no confirmation, because nothing is deleted.
 
+### A person signs in to GitHub with the app (2026-12-23)
+
+- **The GitHub App that the agents use also signs people in.** An organization approves one app, one time. A second OAuth app would need its own approval.
+- **The device flow, not the web flow.** It needs no client secret and no callback address, so it works the same on a laptop, behind a tunnel and on Azure. The app needs one setting: Enable Device Flow. The renewal of a token from the device flow needs no secret either.
+- **Always personal.** The token reaches what both the person and the app reach. Only the person's own runs use it, never an agent, and it never goes into a sandbox.
+- **Not the login of the GitHub CLI.** Its app has wide permissions on everything that the person reaches, and its tokens are not for another product.
+- **A personal access token stays possible**, for a deployment with no app and for a repository where the app is not installed.
+- **One renewal at a time, across the nodes.** GitHub takes a refresh token one time. Two nodes that renew at once would sign the person out.
+
 ## Open questions
 
 Topology and reach (owner questions, 2026-12-20; for after V1):

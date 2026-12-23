@@ -674,6 +674,7 @@ async fn a_run_reads_the_feed_with_the_token_of_its_azure_devops_connection() {
         installation_id: None,
         account: None,
         owners: None,
+        ended: false,
         created: T0,
     };
     app.spaces.put(DEPLOYMENT, &conn).await.unwrap();

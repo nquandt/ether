@@ -23,6 +23,7 @@ export const keys = {
   repos: (id: string) => ['repos', id] as const,
   piLogins: ['pi-logins'] as const,
   copilotSignIn: ['copilot-sign-in'] as const,
+  githubSignIn: ['github-sign-in'] as const,
   work: ['work'] as const,
   nodes: ['nodes'] as const,
   system: ['system'] as const,

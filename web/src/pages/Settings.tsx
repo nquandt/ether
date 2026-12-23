@@ -5,7 +5,7 @@ import { useAct, useAgents, useBackends, useCompany, useDevices, useGit, useNode
 import { agoWords, capital, initials, useIsPhone } from '../lib/format';
 import { deviceRow } from '../lib/pairing';
 import { text } from '../lib/changed';
-import { backendRow, entraActsAs, gitAuthLabel, joined, microsoftLine, ownersText, removeModelEffect, spaceNodeRows } from '../lib/settings';
+import { backendRow, entraActsAs, gitAuthLabel, joined, microsoftLine, ownersText, removeModelEffect, signInApps, spaceNodeRows } from '../lib/settings';
 import {
   credentialLine,
   emptyForm,
@@ -30,7 +30,7 @@ import { UpdatesSection } from './Updates';
 import { Confirm, Dot, ErrorLine, Field, Group, QueryState, Seg, useConfirm } from '../ui/bits';
 import { Picker } from '../ui/Picker';
 import { Changed, useEdit } from '../ui/changed';
-import { GitForm, kindName, ModelForm, useCopilotSignIn } from '../ui/forms';
+import { GitForm, GithubSignInButtons, kindName, ModelForm, useCopilotSignIn, useGithubSignIn } from '../ui/forms';
 import { ChevDown, ChevRight, Copy, Plus } from '../ui/icons';
 import { PairRequestRow } from '../ui/pairing';
 
@@ -140,6 +140,9 @@ function YouSection() {
   const mine = (backends.data ?? []).filter((b) => b.person === me.person.id);
   const hasCopilot = mine.some((b) => b.kind === 'github_copilot');
   const myGit = (git.data ?? []).filter((g) => g.person === me.person.id);
+  const apps = signInApps(git.data ?? []);
+  const signedIn = myGit.some((g) => g.auth === 'user');
+  const github = useGithubSignIn();
   const info = oidc.data;
   const company = useCompany();
 
@@ -186,19 +189,32 @@ function YouSection() {
         {addPi && <ModelForm scope="personal" onDone={() => setAddPi(false)} />}
       </Part>
 
-      <Part title="My Git token">
-        <QueryState q={git} what="your Git tokens" />
+      <Part title="My Git">
+        <QueryState q={git} what="your Git connections" />
+        {github.panel}
         {myGit.map((g) => (
-          <GitRow key={g.id} g={g} />
+          <GitRow
+            key={g.id}
+            g={g}
+            onSignInAgain={g.ended && apps.length === 1 && !github.panel ? () => github.begin(apps[0]?.id) : undefined}
+            signInBlocked={github.blocked}
+          />
         ))}
-        {git.data && myGit.length === 0 && !addGit && (
-          <EmptyLine>Your own threads use your token to read repos and open pull requests as you.</EmptyLine>
+        {git.data && myGit.length === 0 && !addGit && !github.panel && (
+          <EmptyLine>
+            Your own threads read repos and open pull requests as you.{' '}
+            {apps.length > 0 ? 'Sign in with GitHub, or connect a token.' : 'Connect a token.'} Agents never use it.
+          </EmptyLine>
         )}
-        <div className="acts">
-          <AddButton open={addGit} onClick={() => setAddGit(!addGit)}>
-            Connect a token
-          </AddButton>
-        </div>
+        {!github.panel && (
+          <div className="acts">
+            {(!signedIn || apps.length > 1) && <GithubSignInButtons s={github} apps={apps} />}
+            <AddButton open={addGit} onClick={() => setAddGit(!addGit)}>
+              Connect a token
+            </AddButton>
+          </div>
+        )}
+        <ErrorLine error={github.error} />
         {addGit && <GitForm personal onDone={() => setAddGit(false)} />}
       </Part>
 
@@ -564,27 +580,37 @@ function LoginRow({ b, onSignInAgain, signInBlocked }: { b: Backend; onSignInAga
 function gitDetail(g: GitConn, me: string): { title: string; detail: string } {
   const parts = [g.host === 'github' ? 'GitHub' : 'Azure DevOps'];
   if (g.org) parts.push(g.org);
-  parts.push(g.auth === 'entra' ? entraActsAs() : gitAuthLabel(g.auth));
+  if (g.ended) parts.push('Sign-in ended: sign in again');
+  else parts.push(g.auth === 'entra' ? entraActsAs() : gitAuthLabel(g.auth));
   const owners = ownersText(g);
-  if (owners) parts.push(owners);
+  if (owners && !g.ended) parts.push(owners);
   if (g.person) parts.push(g.person === me ? 'Personal · you' : 'Personal');
   return { title: g.login, detail: parts.join(' · ') };
 }
 
-/** A Git connection with Remove, after a confirm. */
-function GitRow({ g }: { g: GitConn }) {
+/**
+ * A Git connection with Remove, after a confirm. `onSignInAgain`: for the
+ * person's own GitHub sign-in.
+ */
+function GitRow({ g, onSignInAgain, signInBlocked }: { g: GitConn; onSignInAgain?: () => void; signInBlocked?: boolean }) {
   const { me } = useCtx();
   const confirm = useConfirm();
   const del = useAct(() => call(api.DELETE('/git/{id}', { params: { path: { id: g.id } } })));
   const refresh = useAct(() => call(api.POST('/git/{id}/refresh', { params: { path: { id: g.id } } })));
   const row = gitDetail(g, me.person.id);
+  const signIn = g.auth === 'user';
   const canRemove = g.person ? g.person === me.person.id : me.person.owner;
   return (
     <div className="s-row">
       <div className="list-row" style={{ cursor: 'default' }}>
         <span className="t">{row.title}</span>
         <span className="d">{row.detail}</span>
-        {canRemove && g.host === 'github' && (
+        {onSignInAgain && (
+          <button type="button" className="f-btn" disabled={signInBlocked} onClick={onSignInAgain}>
+            Sign in again
+          </button>
+        )}
+        {canRemove && g.host === 'github' && !g.ended && (
           <button
             type="button"
             className="f-btn"
@@ -600,24 +626,26 @@ function GitRow({ g }: { g: GitConn }) {
           <button
             type="button"
             className="f-btn danger"
-            aria-label={`Remove ${row.title} (${row.detail})`}
+            aria-label={`${signIn ? 'Sign out of' : 'Remove'} ${row.title} (${row.detail})`}
             disabled={del.blocked}
             onClick={() => confirm.ask('del')}
           >
-            Remove
+            {signIn ? 'Sign out' : 'Remove'}
           </button>
         )}
       </div>
       <div style={{ padding: confirm.is('del') || del.error || refresh.error ? '0 16px 12px' : 0 }}>
         <Confirm
           open={confirm.is('del')}
-          title={`Remove ${row.title}?`}
+          title={signIn ? `Sign out of GitHub (${row.title})?` : `Remove ${row.title}?`}
           effect={
-            g.person
+            signIn
+              ? 'Your own threads can no longer read repos or open pull requests with it. Ether forgets its tokens. To revoke them too: GitHub, Settings, Applications.'
+              : g.person
               ? 'Your own threads can no longer read repos or open pull requests with it. Ether forgets the token.'
               : 'Projects that use it can no longer push or open pull requests until you connect Git again. Ether forgets the secret.'
           }
-          action="Remove"
+          action={signIn ? 'Sign out' : 'Remove'}
           busy={del.blocked}
           onConfirm={() => del.mutate(undefined, { onSettled: confirm.close })}
           onCancel={confirm.close}

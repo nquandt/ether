@@ -6,7 +6,7 @@
     "license": {
       "name": ""
     },
-    "version": "0.1.16"
+    "version": "0.1.17"
   },
   "servers": [
     {
@@ -862,6 +862,82 @@
               }
             }
           }
+        }
+      }
+    },
+    "/git/sign-in": {
+      "get": {
+        "tags": [
+          "git"
+        ],
+        "summary": "The signed-in person's sign-in to GitHub.",
+        "operationId": "github_sign_in_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubSignIn"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "git"
+        ],
+        "summary": "Starts a sign-in to GitHub with the deployment's GitHub App, for the\nsigned-in person: they enter the code on GitHub, and Ether waits for it\n(follow it with `GET /git/sign-in`). It makes a personal connection.",
+        "operationId": "github_sign_in",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewGithubSignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubSignIn"
+                }
+              }
+            }
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "git"
+        ],
+        "summary": "Stops the signed-in person's sign-in to GitHub.",
+        "operationId": "github_sign_in_cancel",
+        "responses": {
+          "204": {}
         }
       }
     },
@@ -4592,6 +4668,7 @@
         "enum": [
           "app",
           "pat",
+          "user",
           "entra"
         ]
       },
@@ -4709,7 +4786,7 @@
               "string",
               "null"
             ],
-            "description": "For a GitHub App connection: the app ID (or client ID). The private\nkey is the connection's secret."
+            "description": "For a GitHub App connection: the app ID (or client ID). The private\nkey is the connection's secret. For a person's sign-in with the app:\nthe client ID."
           },
           "auth": {
             "$ref": "#/components/schemas/GitAuth"
@@ -4718,6 +4795,10 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "ended": {
+            "type": "boolean",
+            "description": "For a person's sign-in: GitHub takes it no more (it expired, or the\nperson revoked it), so the person signs in again."
           },
           "host": {
             "$ref": "#/components/schemas/GitHost"
@@ -4813,6 +4894,71 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "GithubSignIn": {
+        "type": "object",
+        "description": "A person's sign-in to GitHub with the deployment's GitHub App. One per\nperson, in the deployment space, so each node can show it. The device\ncode is not here: it stays on the node that polls GitHub.",
+        "required": [
+          "id",
+          "attempt",
+          "state",
+          "user_code",
+          "verification_uri",
+          "expires_at",
+          "created"
+        ],
+        "properties": {
+          "attempt": {
+            "type": "string",
+            "description": "This try. A new one replaces it."
+          },
+          "connection": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The person's Git connection, once signed in."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the code expires (ms since 1970).",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "The person."
+          },
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The GitHub login, once signed in."
+          },
+          "state": {
+            "$ref": "#/components/schemas/SignInState"
+          },
+          "user_code": {
+            "type": "string",
+            "description": "The code that the person enters on GitHub."
+          },
+          "verification_uri": {
+            "type": "string",
+            "description": "Where the person enters the code."
           }
         }
       },
@@ -5672,6 +5818,18 @@
           "token": {
             "type": "string",
             "description": "For a token connection: the token."
+          }
+        }
+      },
+      "NewGithubSignIn": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The connection of the GitHub App to sign in with. If not given, the\nfirst GitHub App of the deployment."
           }
         }
       },

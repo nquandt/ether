@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Agent, AzureMode, BackendKind, Project } from '../api/client';
 import { api, call } from '../api/client';
@@ -252,53 +252,125 @@ export function useCopilotSignIn() {
   }, [state, reset, qc]);
   const cancel = useAct(() => call(api.DELETE('/copilot/sign-in')));
 
-  let panel: ReactNode = null;
-  if (waiting && start.data) {
-    const d = start.data;
-    const done = state !== 'pending';
-    panel = (
-      <div className="form">
-        <Field label="Enter this code on GitHub" hint="Ether waits until you approve it on GitHub.">
-          <span className="copy-line" style={{ maxWidth: 420 }}>
-            <span style={{ fontFamily: 'var(--mono, monospace)', fontSize: 16 }}>{d.user_code}</span>
-            <button type="button" className="f-ib" aria-label="Copy the code" onClick={() => void navigator.clipboard?.writeText(d.user_code)}>
-              <Copy />
-            </button>
-          </span>
-        </Field>
-        <a href={d.verification_uri} target="_blank" rel="noreferrer">
-          {d.verification_uri}
-          <span className="faint"> (opens in a new tab)</span>
-        </a>
-        <p className="muted" style={{ fontSize: 14 }} role="status" aria-live="polite">
-          {done ? '' : 'Waiting for GitHub…'}
-        </p>
-        {done && status.data?.error && (
-          <p className="err" role="alert">
-            {status.data.error}
-          </p>
-        )}
-        <ErrorLine error={status.error ?? cancel.error} />
-        <div className="acts">
-          {done ? (
-            <button type="button" className="f-btn" disabled={start.blocked} onClick={() => start.mutate(undefined)}>
-              Try again
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="f-btn"
-              disabled={cancel.blocked}
-              onClick={() => cancel.mutate(undefined, { onSettled: () => reset() })}
-            >
-              Cancel
-            </button>
-          )}
-        </div>
-      </div>
-    );
-  }
+  const panel = waiting && start.data && (
+    <DeviceCode
+      code={start.data.user_code}
+      uri={start.data.verification_uri}
+      done={state !== 'pending'}
+      failed={status.data?.error}
+      error={status.error ?? cancel.error}
+      again={start.blocked ? undefined : () => start.mutate(undefined)}
+      cancel={cancel.blocked ? undefined : () => cancel.mutate(undefined, { onSettled: () => reset() })}
+    />
+  );
   return { begin: () => start.mutate(undefined), blocked: start.blocked, error: start.error, panel };
+}
+
+/**
+ * The code of a device sign-in, to enter on GitHub, while the node waits.
+ * `again` and `cancel` are undefined while their call runs.
+ */
+function DeviceCode(p: {
+  code: string;
+  uri: string;
+  done: boolean;
+  failed?: string | null;
+  error: unknown;
+  again?: () => void;
+  cancel?: () => void;
+}) {
+  return (
+    <div className="form">
+      <Field label="Enter this code on GitHub" hint="Ether waits until you approve it on GitHub.">
+        <span className="copy-line" style={{ maxWidth: 420 }}>
+          <span style={{ fontFamily: 'var(--mono, monospace)', fontSize: 16 }}>{p.code}</span>
+          <button type="button" className="f-ib" aria-label="Copy the code" onClick={() => void navigator.clipboard?.writeText(p.code)}>
+            <Copy />
+          </button>
+        </span>
+      </Field>
+      <a href={p.uri} target="_blank" rel="noreferrer">
+        {p.uri}
+        <span className="faint"> (opens in a new tab)</span>
+      </a>
+      <p className="muted" style={{ fontSize: 14 }} role="status" aria-live="polite">
+        {p.done ? '' : 'Waiting for GitHub…'}
+      </p>
+      {p.done && p.failed && (
+        <p className="err" role="alert">
+          {p.failed}
+        </p>
+      )}
+      <ErrorLine error={p.error} />
+      <div className="acts">
+        {p.done ? (
+          <button type="button" className="f-btn" disabled={!p.again} onClick={p.again}>
+            Try again
+          </button>
+        ) : (
+          <button type="button" className="f-btn" disabled={!p.cancel} onClick={p.cancel}>
+            Cancel
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A sign-in of the person to GitHub with a GitHub App of this Ether:
+ * `begin(app)` starts it with the app of a connection (undefined: the first
+ * one), `panel` shows the code. It makes the person's own Git connection.
+ */
+export function useGithubSignIn(onDone?: () => void) {
+  const qc = useQueryClient();
+  const start = useAct((app: string | undefined) => {
+    qc.removeQueries({ queryKey: keys.githubSignIn });
+    return call(api.POST('/git/sign-in', { body: { app } }));
+  });
+  const waiting = !!start.data;
+  // The node polls GitHub; the page follows the node.
+  const status = useQuery({
+    queryKey: keys.githubSignIn,
+    queryFn: () => call(api.GET('/git/sign-in')),
+    enabled: waiting,
+    refetchInterval: (q) => (q.state.data && q.state.data.state !== 'pending' ? false : 2000),
+  });
+  // An answer for an earlier try says nothing about this one.
+  const now = status.data?.attempt === start.data?.attempt ? status.data : undefined;
+  const state = waiting ? (now?.state ?? 'pending') : undefined;
+  const { reset } = start;
+  const done = useRef(onDone);
+  done.current = onDone;
+  useEffect(() => {
+    if (state === 'signed_in') {
+      reset();
+      void qc.invalidateQueries();
+      done.current?.();
+    }
+  }, [state, reset, qc]);
+  const cancel = useAct(() => call(api.DELETE('/git/sign-in')));
+  const panel = waiting && start.data && (
+    <DeviceCode
+      code={start.data.user_code}
+      uri={start.data.verification_uri}
+      done={state !== 'pending'}
+      failed={now?.error}
+      error={status.error ?? cancel.error}
+      again={start.blocked ? undefined : () => start.mutate(start.variables)}
+      cancel={cancel.blocked ? undefined : () => cancel.mutate(undefined, { onSettled: () => reset() })}
+    />
+  );
+  return { begin: (app?: string) => start.mutate(app), blocked: start.blocked, error: start.error, panel };
+}
+
+/** "Sign in with GitHub": one button for each GitHub App of this Ether. */
+export function GithubSignInButtons({ s, apps }: { s: ReturnType<typeof useGithubSignIn>; apps: { id: string; login: string }[] }) {
+  return apps.map((a) => (
+    <button key={a.id} type="button" className="f-btn" disabled={s.blocked} onClick={() => s.begin(a.id)}>
+      Sign in with GitHub{apps.length > 1 ? ` (${a.login})` : ''}
+    </button>
+  ));
 }
 
 /** "Sign in with GitHub Copilot", then the device code while it waits. */

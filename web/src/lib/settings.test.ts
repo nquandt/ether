@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { azureModel, backendRow, defaultGitAuth, entraActsAs, gitAuthLabel, gitAuthOptions, joined, looksLikeCode, microsoftLine, names, normalizeCode, ownersText, removeModelEffect, spaceNodeRows } from './settings';
+import { azureModel, backendRow, defaultGitAuth, entraActsAs, gitAuthLabel, gitAuthOptions, joined, looksLikeCode, microsoftLine, names, normalizeCode, ownersText, removeModelEffect, signInApps, spaceNodeRows } from './settings';
 
 const base = { base_url: null, provider: null, account: null, person: null };
 
@@ -103,6 +103,16 @@ describe('defaultGitAuth', () => {
   it('opens on a token on Azure DevOps, which works on every install', () => {
     expect(defaultGitAuth(true, 'azure_devops')).toBe('pat');
     expect(defaultGitAuth(false, 'azure_devops')).toBe('pat');
+  });
+});
+
+describe('signInApps', () => {
+  it('gives the GitHub Apps of this Ether only', () => {
+    const app = { host: 'github' as const, auth: 'app' as const, person: null };
+    const pat = { host: 'github' as const, auth: 'pat' as const, person: null };
+    const mine = { host: 'github' as const, auth: 'user' as const, person: 'ana' };
+    const ado = { host: 'azure_devops' as const, auth: 'entra' as const, person: null };
+    expect(signInApps([pat, app, mine, ado])).toEqual([app]);
   });
 });
 
