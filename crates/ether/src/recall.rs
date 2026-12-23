@@ -399,10 +399,44 @@ fn plain(parts: &[Part]) -> String {
         .collect()
 }
 
+/// What a search or a read may reach: a person's own space and the projects
+/// that they read now, or the one project of an agent's run.
+#[derive(Clone, Debug)]
+pub struct Reach {
+    /// The person's own space; None for the run of a project.
+    pub own: Option<String>,
+    pub projects: Vec<Project>,
+}
+
+impl Reach {
+    /// All that `person` reads now, archived projects included.
+    pub async fn of(app: &App, person: &Person) -> Result<Reach, SpaceError> {
+        let projects = match app.deployment().await? {
+            Some(d) => app
+                .spaces
+                .list::<Project>(&d.team_space, None)
+                .await?
+                .into_iter()
+                .filter(|p| p.readable_by(person))
+                .collect(),
+            None => Vec::new(),
+        };
+        Ok(Reach {
+            own: Some(person.space.clone()),
+            projects,
+        })
+    }
+}
+
 /// Searches every space that `person` reads now: their own space, and in
 /// the team space the projects that they are a member of, archived ones
 /// included. A person who left a project finds nothing of it.
 pub async fn search(app: &App, person: &Person, f: &Filter) -> Result<SearchResult, RecallError> {
+    search_in(app, &Reach::of(app, person).await?, f).await
+}
+
+/// [`search`] within `reach`, and nothing else.
+pub async fn search_in(app: &App, reach: &Reach, f: &Filter) -> Result<SearchResult, RecallError> {
     let expr = match_expr(&f.q).ok_or_else(|| RecallError::Bad("type a word to search".into()))?;
     if let (Some(a), Some(b)) = (f.from, f.to)
         && a >= b
@@ -411,27 +445,21 @@ pub async fn search(app: &App, person: &Person, f: &Filter) -> Result<SearchResu
     }
     let limit = f.limit.unwrap_or(DEFAULT_HITS).clamp(1, MAX_HITS);
     let team = app.deployment().await?.map(|d| d.team_space);
-    let mine: Vec<Project> = match &team {
-        Some(t) => app
-            .spaces
-            .list::<Project>(t, None)
-            .await?
-            .into_iter()
-            .filter(|p| p.readable_by(person))
-            .collect(),
-        None => Vec::new(),
-    };
+    let mine = &reach.projects;
+    let own = reach.own.as_deref();
     // (space, the projects to keep there; None keeps all)
     let mut plan: Vec<(String, Option<Vec<String>>)> = Vec::new();
     let all_mine = || mine.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
     match f.space.as_deref().filter(|s| !s.is_empty()) {
         None => {
-            plan.push((person.space.clone(), None));
+            if let Some(own) = own {
+                plan.push((own.to_string(), None));
+            }
             if let Some(t) = &team {
                 plan.push((t.clone(), Some(all_mine())));
             }
         }
-        Some(s) if s == person.space => plan.push((person.space.clone(), None)),
+        Some(s) if Some(s) == own => plan.push((s.to_string(), None)),
         Some(s) if team.as_deref() == Some(s) => plan.push((s.to_string(), Some(all_mine()))),
         Some(s) => {
             if !mine.iter().any(|p| p.id == s) {
@@ -572,13 +600,24 @@ pub async fn read_thread(
     space: &str,
     id: &str,
 ) -> Result<String, String> {
+    let reach = Reach::of(app, person).await.map_err(|e| e.to_string())?;
+    read_thread_in(app, &reach, space, id).await
+}
+
+/// [`read_thread`] within `reach`, and nothing else.
+pub async fn read_thread_in(
+    app: &App,
+    reach: &Reach,
+    space: &str,
+    id: &str,
+) -> Result<String, String> {
     use crate::types::{Message, Run, Step, StepKind, Thread};
     let team = app
         .deployment()
         .await
         .map_err(|e| e.to_string())?
         .map(|d| d.team_space);
-    let own = space == person.space;
+    let own = reach.own.as_deref() == Some(space);
     if !own && team.as_deref() != Some(space) {
         return Err("you can read only your own space and your projects".into());
     }
@@ -588,15 +627,13 @@ pub async fn read_thread(
         .await
         .map_err(|e| e.to_string())?
         .ok_or("no such thread")?;
-    let mut project = None;
+    let mut project: Option<&Project> = None;
     if !own {
         let pid = thread.project.as_deref().ok_or("no such thread")?;
-        let pr = app
-            .spaces
-            .get::<Project>(space, pid)
-            .await
-            .map_err(|e| e.to_string())?
-            .filter(|p| p.readable_by(person))
+        let pr = reach
+            .projects
+            .iter()
+            .find(|p| p.id == pid)
             .ok_or("you are not a member of this thread's project")?;
         project = Some(pr);
     }
@@ -606,7 +643,7 @@ pub async fn read_thread(
         day_of(thread.created),
         thread.worker
     ));
-    if let Some(p) = &project {
+    if let Some(p) = project {
         s.push_str(&format!(
             " · project {}{}",
             p.name,
