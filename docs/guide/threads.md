@@ -22,6 +22,14 @@ While a run works, the last line of the thread says what it does now.
 
 Ether remembers your level in this browser.
 
+Open a step to see its output. A shell step also shows the full command.
+
+## When the model has a rate limit
+
+A model service can refuse a call because of its rate limit. Ether then waits and sends the call again. The run does not fail, and you do nothing. The thread shows "Waiting for the model's rate limit" while it waits.
+
+By default a call waits up to 30 minutes. If you see this often, ask the owner to raise the quota of the model.
+
 ## The panel
 
 The panel button at the top right opens a panel next to the thread. It shows:

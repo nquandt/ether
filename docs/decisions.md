@@ -69,6 +69,17 @@ The first team has Foundry with keys disabled, and an Azure AI Gateway. One back
 - **The body is checked too** (`allowed` in [azure_models.rs](../crates/ether/src/azure_models.rs)): all runs share one identity, so code in a sandbox could else ask for any deployment, read an answer that another run stored, or let Azure fetch a URL or call an MCP server for it. Only the connected models, `store: false`, `function` and `custom` tools, and content that is in the request. This is what Pi sends.
 - **Ether asks the model before it saves.** A missing role, a wrong name and an alias with no Responses API are then an error in the form, not in the first run.
 
+### A rate limit makes a run wait (2026-12-23)
+
+The first team met the rate limit of its Foundry deployment, and the run failed. The node ended a run at the first failed model call, so Pi's own retries never came, and the one retry of the run met the same limit at once.
+
+- **The gateway waits, for every backend kind.** On 429, on 503 and 529 (no capacity), and on a rate limit in the first events of a stream that started with 200. It uses the service's own time (`retry-after-ms`, `retry-after`, or the time in the message), else 2 s, doubled up to 60 s. The sandbox sees only the final answer.
+- **One pause for all runs of a backend and model.** They share one quota. After the pause one call goes, and each good answer lets one more go at a time, so the runs do not hit the limit again together. The state is in memory on each node: two gateways find the limit each for itself, with a random part in the pause.
+- **At most 30 minutes for one call** (`gateway_limits.max_wait_secs`; 0: do not wait), and 10 minutes for a service with no capacity, which may be down. A service that says to wait longer ends the call at once. The run then fails with the reason, with no retry at once; a person can retry it.
+- **A used-up plan does not wait** (`insufficient_quota`, `usage_limit_reached`, billing), and neither does Ether's own `max_calls`.
+- **The run says that it waits** ("Waiting for the model's rate limit"), and the `gwcall` record has `waited_ms`.
+- **Other failures of a call are Pi's to retry** (500, 502, a broken stream: three times, from 2 s). The run fails only when Pi gives up. Pi's own 5-minute limit for silence is off, since the gateway holds the call; the gateway has the same limit for the service. So the server image and the sandbox image must be of the same release: an older sandbox image hangs up after 5 minutes and asks again.
+
 ## Channels and plugins
 
 - Ether is the client. Teams, Slack, email and others are channels into the same agents and threads.

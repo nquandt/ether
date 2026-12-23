@@ -6,7 +6,7 @@ resolver = "3"
 edition = "2024"
 license-file = "LICENSE.md"
 repository = "https://github.com/nquandt/ether"
-version = "0.1.13"
+version = "0.1.14"
 
 [workspace.dependencies]
 clap = { version = "4", features = ["derive"] }

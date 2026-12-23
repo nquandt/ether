@@ -272,6 +272,7 @@ impl AzureModels {
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
+                .read_timeout(crate::gateway::SILENCE)
                 .build()
                 .expect("the HTTP client builds"),
             setup: Mutex::new(Arc::new(setup(

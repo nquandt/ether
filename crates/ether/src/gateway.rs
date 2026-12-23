@@ -28,10 +28,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -43,6 +44,7 @@ use tokio::task::JoinHandle;
 use crate::app::App;
 pub use crate::config::GatewayLimits;
 use crate::git_route::{GitRoute, GitState};
+use crate::throttle::{self, Limited, Refusal, Why};
 use crate::types::{ActsAs, AzureMode, Backend, BackendKind, EgressCall, GatewayCall, GitCall};
 
 /// The service of the gateway listener (the sandbox listener):
@@ -188,8 +190,69 @@ struct Entry {
     egress_seq: u64,
     /// The thinking blocks that the model's service refused ([`old_thinking`]).
     refused: Refused,
+    /// What the calls of the run wait for now.
+    wait: Arc<Wait>,
     /// Closes with the token: a model call in flight ends then.
     live: watch::Sender<()>,
+}
+
+/// How a run stands with the limits of its model service.
+#[derive(Default)]
+struct Wait {
+    now: Mutex<Option<Why>>,
+    /// The last call waited as long as it may, and failed.
+    gave_up: AtomicBool,
+}
+
+/// While it lives, the run waits.
+struct Waiting<'a>(&'a Wait);
+
+impl<'a> Waiting<'a> {
+    fn new(w: &'a Wait, why: Why) -> Self {
+        *w.now.lock().expect("lock") = Some(why);
+        Waiting(w)
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        *self.0.now.lock().expect("lock") = None;
+    }
+}
+
+/// Adds the time until its drop, also when the caller goes away.
+struct Timed<'a>(tokio::time::Instant, &'a mut Duration);
+
+impl<'a> Timed<'a> {
+    fn new(total: &'a mut Duration) -> Self {
+        Timed(tokio::time::Instant::now(), total)
+    }
+}
+
+impl Drop for Timed<'_> {
+    fn drop(&mut self) {
+        *self.1 += self.0.elapsed();
+    }
+}
+
+/// How long a model service may send nothing, before its answer or in it.
+/// Pi's own limit for this is off, since the gateway holds calls longer.
+pub const SILENCE: Duration = Duration::from_secs(300);
+
+/// What the run of a token waits for now, if its model service takes no
+/// calls.
+pub fn waits(token: &str) -> Option<Why> {
+    let routes = ROUTES.lock().expect("lock");
+    *routes.get(token)?.wait.now.lock().expect("lock")
+}
+
+/// True if the last model call of the run failed because the service took no
+/// calls for too long: to try again at once does not help.
+pub fn gave_up(token: &str) -> bool {
+    let routes = ROUTES.lock().expect("lock");
+    routes
+        .get(token)
+        .is_some_and(|e| e.wait.gave_up.load(Ordering::Relaxed))
 }
 
 /// The thinking blocks that a run no longer sends, by a hash of their
@@ -266,6 +329,7 @@ fn insert(
             egress: None,
             egress_seq: 0,
             refused: Default::default(),
+            wait: Default::default(),
             live: watch::Sender::new(()),
         },
     );
@@ -735,6 +799,7 @@ struct Admitted {
     seq: u64,
     audit: Option<(mpsc::UnboundedSender<Record>, String)>,
     refused: Refused,
+    wait: Arc<Wait>,
     live: watch::Receiver<()>,
 }
 
@@ -799,6 +864,7 @@ fn admit(token: &str, caller: Caller) -> Result<Admitted, Response> {
         seq: e.calls,
         audit: e.audit.clone().zip(e.run.clone()),
         refused: e.refused.clone(),
+        wait: e.wait.clone(),
         live: e.live.subscribe(),
     })
 }
@@ -808,13 +874,21 @@ pub async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
-    serve(&app, Caller::Http(peer), req).await
+    // A caller that hangs up drops this call.
+    serve(&app, Caller::Http(peer), req, std::future::pending()).await
 }
 
 /// One gateway call, from the listener or from a runner connection: `req`
 /// is a POST to `/gw/<run token>/<rest>`. The token check, the path
-/// allowlist, the limits and the audit are the same for both.
-pub async fn serve(app: &App, caller: Caller, req: Request) -> Response {
+/// allowlist, the limits and the audit are the same for both. `gone` ends
+/// when nobody waits for the answer any more: a call that waits for a rate
+/// limit must not go out then, since the runner sends it again.
+pub async fn serve(
+    app: &App,
+    caller: Caller,
+    req: Request,
+    gone: impl Future<Output = ()>,
+) -> Response {
     let started = Instant::now();
     // The raw path, not decoded: an encoded path is refused, never decoded
     // into another endpoint.
@@ -828,7 +902,18 @@ pub async fn serve(app: &App, caller: Caller, req: Request) -> Response {
         Err(r) => return r,
     };
     let mut request_bytes = 0u64;
-    let resp = call(app, &a, rest, query.as_deref(), req, &mut request_bytes).await;
+    let mut waited = Duration::ZERO;
+    let resp = call(
+        app,
+        &a,
+        rest,
+        query.as_deref(),
+        req,
+        &mut request_bytes,
+        &mut waited,
+        gone,
+    )
+    .await;
     if let Some((tx, run)) = &a.audit {
         let now = crate::app::now_ms();
         let _ = tx.send(Record::Gw(GatewayCall {
@@ -840,12 +925,14 @@ pub async fn serve(app: &App, caller: Caller, req: Request) -> Response {
             request_bytes,
             status: resp.status().as_u16(),
             ms: started.elapsed().as_millis() as u64,
+            waited_ms: waited.as_millis() as u64,
             created: now,
         }));
     }
     resp
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn call(
     app: &App,
     a: &Admitted,
@@ -853,6 +940,8 @@ async fn call(
     query: Option<&str>,
     req: Request,
     request_bytes: &mut u64,
+    waited: &mut Duration,
+    gone: impl Future<Output = ()>,
 ) -> Response {
     let route = &a.route;
     let target = match check_path(route.kind, route.provider.as_deref(), rest, query) {
@@ -895,38 +984,171 @@ async fn call(
     // the model.
     let mut live = a.live.clone();
     tokio::select! {
-        r = model(app, a, rest, headers, body) => r,
+        r = model(app, a, rest, headers, body, waited) => r,
+        _ = gone => (StatusCode::SERVICE_UNAVAILABLE, "the runner is gone").into_response(),
         _ = live.changed() => (StatusCode::SERVICE_UNAVAILABLE, "the run ended").into_response(),
     }
 }
 
-/// One call of a model endpoint: the service's answer, as it comes.
+/// One call of a model endpoint: the service's answer, as it comes. While
+/// the service is over its limit, the call waits and goes again (see
+/// [`crate::throttle`]); `waited` counts that time.
 async fn model(
     app: &App,
     a: &Admitted,
     rest: &str,
     headers: HeaderMap,
-    body: axum::body::Bytes,
+    body: Bytes,
+    waited: &mut Duration,
 ) -> Response {
-    let route = &a.route;
-    if route.kind == BackendKind::Echo {
+    if a.route.kind == BackendKind::Echo {
         return echo(&body);
     }
-    if route.kind == BackendKind::AzureOpenai {
-        let Some((mode, models)) = &route.azure else {
-            return (StatusCode::BAD_GATEWAY, "no Azure connection").into_response();
-        };
-        if let Err(e) = crate::azure_models::allowed(models, &body) {
-            return (StatusCode::FORBIDDEN, e).into_response();
-        }
-        // None of the sandbox's headers: the node sets all of them.
-        return match app.azure_models.send(*mode, &route.upstream, body).await {
-            Ok(r) => passed_on(r),
-            Err(e) => {
-                eprintln!("gateway: {e}");
-                (StatusCode::BAD_GATEWAY, e).into_response()
+    #[derive(serde::Deserialize)]
+    struct Asks {
+        model: Option<String>,
+    }
+    let asks = serde_json::from_slice::<Asks>(&body).ok();
+    let name = asks.and_then(|m| m.model).unwrap_or_default();
+    let key = format!("{} {name}", a.route.backend);
+    let most = Duration::from_secs(a.limits.max_wait_secs);
+    let mut last: Option<Limited> = None;
+    loop {
+        let pass = if most.is_zero() {
+            app.throttle.free(&key)
+        } else {
+            let why = app.throttle.waits(&key);
+            let _shows = why.map(|w| Waiting::new(&a.wait, w));
+            let left = most.saturating_sub(*waited);
+            let _time = Timed::new(waited);
+            match tokio::time::timeout(left, app.throttle.enter(&key)).await {
+                Ok(pass) => pass,
+                Err(_) => {
+                    drop(_time);
+                    let why = last.as_ref().map(|l| l.why).or(why);
+                    return give_up(a, &name, *waited, why.unwrap_or(Why::Rate), last);
+                }
             }
         };
+        let mut resp = match ask(app, a, rest, &headers, body.clone()).await {
+            Ok(r) => r,
+            Err(r) => return r,
+        };
+        let h = answer_headers(&resp);
+        let status = resp.status();
+        let streams = h
+            .get("content-type")
+            .is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream"));
+        let limited = if status.is_success() && streams {
+            match throttle::start_of(&mut resp).await {
+                Ok(held) => {
+                    pass.taken();
+                    a.wait.gave_up.store(false, Ordering::Relaxed);
+                    return passed_on(held, resp);
+                }
+                Err(Refusal::Limited(l)) => l,
+                Err(Refusal::Broken(e)) => return (StatusCode::BAD_GATEWAY, e).into_response(),
+            }
+        } else if matches!(status.as_u16(), 429 | 503 | 529) {
+            let headers = resp.headers().clone();
+            let answer = match resp.bytes().await {
+                Ok(b) => b,
+                Err(e) => return (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+            };
+            let header = |k: &str| Some(headers.get(k)?.to_str().ok()?.to_string());
+            match throttle::limited(status.as_u16(), header, &answer) {
+                Some(l) => l,
+                None => return (status, h, answer).into_response(),
+            }
+        } else {
+            if status.is_success() {
+                pass.taken();
+                a.wait.gave_up.store(false, Ordering::Relaxed);
+            }
+            return passed_on(Vec::new(), resp);
+        };
+        if most.is_zero() {
+            return give_up(a, &name, *waited, limited.why, Some(limited));
+        }
+        let pause = pass.refused(limited.why, limited.after);
+        let most = match limited.why {
+            Why::Rate => most,
+            Why::Busy => most.min(throttle::LONGEST_BUSY),
+        };
+        if *waited + limited.after.unwrap_or(pause) > most {
+            return give_up(a, &name, *waited, limited.why, Some(limited));
+        }
+        eprintln!(
+            "gateway: the service of the model {name} takes no calls now ({:?}); the next one goes in {:.1} s",
+            limited.why,
+            pause.as_secs_f64()
+        );
+        last = Some(limited);
+    }
+}
+
+/// The error of a call that may wait no longer.
+fn give_up(
+    a: &Admitted,
+    name: &str,
+    waited: Duration,
+    why: Why,
+    last: Option<Limited>,
+) -> Response {
+    a.wait.gave_up.store(true, Ordering::Relaxed);
+    let (status, what) = match why {
+        Why::Busy => (StatusCode::SERVICE_UNAVAILABLE, "has no capacity"),
+        Why::Rate => (StatusCode::TOO_MANY_REQUESTS, "is over its rate limit"),
+    };
+    let mut e = format!("The model {name} {what}.");
+    if waited >= Duration::from_secs(1) {
+        e += &format!(" Ether waited {}.", span(waited));
+    }
+    if let Some(d) = last.as_ref().and_then(|l| l.after) {
+        e += &format!(" The service says to wait {} more.", span(d));
+    }
+    e += " Retry later, or give the model more quota.";
+    if let Some(l) = last.filter(|l| !l.says.is_empty()) {
+        e += &format!(" The service said: {}", l.says);
+    }
+    eprintln!("gateway: {e}");
+    (status, e).into_response()
+}
+
+/// A time in words, rounded up.
+fn span(d: Duration) -> String {
+    let n = d.as_secs_f64().ceil() as u64;
+    let (n, unit) = match n {
+        0..120 => (n, "second"),
+        120..7200 => (n.div_ceil(60), "minute"),
+        _ => (n.div_ceil(3600), "hour"),
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Sends one call to the model's service. An error is the gateway's own
+/// answer.
+async fn ask(
+    app: &App,
+    a: &Admitted,
+    rest: &str,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Result<reqwest::Response, Response> {
+    let route = &a.route;
+    if route.kind == BackendKind::AzureOpenai {
+        let Some((mode, models)) = &route.azure else {
+            return Err((StatusCode::BAD_GATEWAY, "no Azure connection").into_response());
+        };
+        if let Err(e) = crate::azure_models::allowed(models, &body) {
+            return Err((StatusCode::FORBIDDEN, e).into_response());
+        }
+        // None of the sandbox's headers: the node sets all of them.
+        let sent = app.azure_models.send(*mode, &route.upstream, body).await;
+        return sent.map_err(|e| {
+            eprintln!("gateway: {e}");
+            (StatusCode::BAD_GATEWAY, e).into_response()
+        });
     }
     let mut upstream = route.upstream.clone();
     let mut copilot = None;
@@ -935,29 +1157,34 @@ async fn model(
         let github_token = match app.secret(&route.backend).await {
             Ok(Some(t)) => t,
             Ok(None) => {
-                return (
+                return Err((
                     StatusCode::UNAUTHORIZED,
                     "the GitHub Copilot login is gone: sign in again in Settings, Models",
                 )
-                    .into_response();
+                    .into_response());
             }
-            Err(e) => return (StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response(),
+            Err(e) => {
+                return Err((StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response());
+            }
         };
         match app.copilot.token(&person, &github_token).await {
             Ok(t) => {
                 upstream = t.api.clone();
                 copilot = Some(t.token);
             }
-            Err(e) => return (StatusCode::UNAUTHORIZED, e).into_response(),
+            Err(e) => return Err((StatusCode::UNAUTHORIZED, e).into_response()),
         }
     }
     let url = format!("{upstream}/{rest}");
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .read_timeout(SILENCE)
+        .build()
+        .expect("the HTTP client builds");
     let messages = rest == "v1/messages";
     let body = messages
         .then(|| old_thinking(&body, &mut a.refused.lock().expect("lock"), false))
         .flatten()
-        .map(axum::body::Bytes::from)
+        .map(Bytes::from)
         .unwrap_or(body);
     let mut out = client.post(&url).body(body.clone());
     for (k, v) in headers.iter() {
@@ -1000,44 +1227,36 @@ async fn model(
                     o
                 }
                 None => {
-                    return (
+                    return Err((
                         StatusCode::UNAUTHORIZED,
                         format!("the Pi login for {provider} is not ready: run `pi auth login {provider}` on this node"),
                     )
-                        .into_response();
+                        .into_response());
                 }
             }
         }
         _ => out,
     };
     let again = if messages { out.try_clone() } else { None };
-    let resp = match out.send().await {
-        Ok(r) => r,
-        Err(e) => return (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
-    };
+    let failed = |e: reqwest::Error| (StatusCode::BAD_GATEWAY, e.to_string()).into_response();
+    let resp = out.send().await.map_err(failed)?;
     if resp.status() == StatusCode::BAD_REQUEST
         && let Some(again) = again
     {
         let h = answer_headers(&resp);
-        let answer = match resp.bytes().await {
-            Ok(b) => b,
-            Err(e) => return (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
-        };
+        let answer = resp.bytes().await.map_err(failed)?;
         let without = refuses_thinking(&answer)
             .then(|| old_thinking(&body, &mut a.refused.lock().expect("lock"), true))
             .flatten();
         let Some(without) = without else {
-            return (StatusCode::BAD_REQUEST, h, answer).into_response();
+            return Err((StatusCode::BAD_REQUEST, h, answer).into_response());
         };
         eprintln!(
             "gateway: the conversation's tools or instructions changed; the run goes on without its earlier thinking"
         );
-        return match again.body(without).send().await {
-            Ok(r) => passed_on(r),
-            Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
-        };
+        return again.body(without).send().await.map_err(failed);
     }
-    passed_on(resp)
+    Ok(resp)
 }
 
 fn answer_headers(resp: &reqwest::Response) -> HeaderMap {
@@ -1048,11 +1267,13 @@ fn answer_headers(resp: &reqwest::Response) -> HeaderMap {
     h
 }
 
-/// The service's answer, as it comes.
-fn passed_on(resp: reqwest::Response) -> Response {
+/// The service's answer, as it comes; `held` is what was read of it.
+fn passed_on(held: Vec<Bytes>, resp: reqwest::Response) -> Response {
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let h = answer_headers(&resp);
-    (status, h, Body::from_stream(resp.bytes_stream())).into_response()
+    let held = futures_util::stream::iter(held.into_iter().map(Ok));
+    let all = futures_util::StreamExt::chain(held, resp.bytes_stream());
+    (status, h, Body::from_stream(all)).into_response()
 }
 
 /// A model with fixed answers, in the OpenAI chat shape. It writes one file,
@@ -1570,6 +1791,7 @@ mod tests {
                 recall: None,
             },
             GatewayLimits {
+                max_wait_secs: 0,
                 max_calls: 2,
                 max_request_bytes: 10,
             },

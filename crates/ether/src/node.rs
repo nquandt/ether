@@ -266,6 +266,7 @@ impl Node {
             git_hosts: cfg.git_hosts.clone(),
             copilot: crate::copilot::Copilot::new(cfg.copilot_hosts.clone()),
             azure_models: Default::default(),
+            throttle: Default::default(),
             clock: crate::app::wall_clock(),
             stopped: stopped.clone(),
             updater: crate::update::Updater::new(

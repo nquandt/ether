@@ -484,6 +484,8 @@ If the policies of the gateway must apply to every call, remove the direct Found
 
 A run can ask only for the deployments or aliases that you connected, and only with tools that run in its sandbox. Ether refuses a tool that Azure would run (web search, a remote MCP server), a link to a file or an image, and anything that Azure would store. All runs share one identity, and such a request would go around the network rules of the sandbox.
 
+**Rate limits.** All runs share the quota of the deployment (tokens and requests per minute). When it is used up, Ether does not fail: the runs wait, say "Waiting for the model's rate limit", and go on one after the other. A call waits for at most 30 minutes. This needs the server image and the sandbox image of the same release. If runs often wait, raise the quota of the deployment in Foundry, or the token limit of the gateway's policy. The log of the gateway app has a line for each refusal (`takes no calls now`).
+
 What Ether does not do here: a key as a fallback, redirects, a custom domain of the gateway, other API shapes than Responses, and a quota per agent or person (all calls come from one identity).
 
 ### Test it
@@ -494,7 +496,8 @@ Ether's own tests use a fake Azure. Do this once with the real services, with ke
 2. Select the model for an agent of a project, and start a thread that changes a file. The answer must stream, and the change must be in the PR: this proves the tool calls.
 3. Add a schedule to the project and sign out. Its next run must be `done`.
 4. If you change a thread from the direct connection to the gateway: send it a message again. The thinking of the earlier turns is encrypted for the first resource, and this was not tested.
-5. Send a message again after more than 24 hours. A token of a managed identity lives for up to 24 hours, so this proves a new one.
+5. Start more threads at one time than the quota of the deployment takes. They must wait and then get done.
+6. Send a message again after more than 24 hours. A token of a managed identity lives for up to 24 hours, so this proves a new one.
 
 ## The egress layer on ACA
 

@@ -125,6 +125,13 @@ pub fn models_json(spec: &Spec) -> Value {
     }}})
 }
 
+/// Pi's `settings.json`: no limit on the time that an answer takes. The
+/// gateway holds a call while the model's service is over its rate limit,
+/// longer than Pi's own 5 minutes.
+pub fn settings_json() -> Value {
+    json!({"httpIdleTimeoutMs": 0})
+}
+
 /// The gateway address of the default Docker bridge (where `host-gateway`
 /// points on Linux), if Docker answers.
 pub async fn docker_bridge() -> Option<std::net::IpAddr> {
@@ -201,6 +208,7 @@ impl Pi {
             spec.home.join("models.json"),
             serde_json::to_vec_pretty(&models_json(spec))?,
         )?;
+        std::fs::write(spec.home.join("settings.json"), settings_json().to_string())?;
         std::fs::write(spec.home.join("ask.ts"), ASK_EXTENSION)?;
         if spec.repo {
             std::fs::write(spec.home.join("end.ts"), END_EXTENSION)?;

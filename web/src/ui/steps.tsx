@@ -51,31 +51,32 @@ export function StepGroup({ g, level }: { g: Group; level: Level }) {
 
 function StepRow({ r, openAtFirst }: { r: Row; openAtFirst: boolean }) {
   const [open, setOpen] = useState(openAtFirst);
-  const has = r.detail != null;
+  const has = r.detail != null || r.command != null;
   const took = r.took != null ? lasted(r.took) : null;
   return (
     <div className={'st-r' + (r.failed ? ' bad' : '')}>
       <button type="button" className="st-h" aria-expanded={has ? open : undefined} disabled={!has} onClick={() => setOpen(!open)}>
         <span className="k">{r.tool}</span>
-        <span className={'x' + (r.code ? ' mono' : '')} title={r.text}>
+        <span className={'x' + (r.code ? ' mono' : '')} title={r.command ?? r.text}>
           {r.text || took}
         </span>
         {r.hint && <span className="h">{r.hint}</span>}
         <time>{clock(r.at)}</time>
         <span className="ch">{has && <ChevRight />}</span>
       </button>
-      {has && open && <Output text={r.detail ?? ''} />}
+      {has && open && <Output command={r.command} text={r.detail ?? ''} />}
     </div>
   );
 }
 
-/** The output of a step, cut to a screenful until the reader asks for the rest. */
-function Output({ text }: { text: string }) {
+/** The whole command of a step, and its output, cut to a screenful until the reader asks for the rest. */
+function Output({ command, text }: { command: string | null; text: string }) {
   const [all, setAll] = useState(false);
   const cut = cutOutput(text);
   return (
     <div className="st-o">
-      <pre>{all ? text.trimEnd() : cut.text}</pre>
+      {command && <pre className="cmd">{command.trim()}</pre>}
+      {text && <pre>{all ? text.trimEnd() : cut.text}</pre>}
       {cut.more > 0 && (
         <button type="button" onClick={() => setAll(!all)}>
           {all ? 'Show less' : `Show ${cut.more} more lines`}

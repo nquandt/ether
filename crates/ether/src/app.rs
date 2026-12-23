@@ -36,6 +36,8 @@ pub struct App {
     pub copilot: crate::copilot::Copilot,
     /// Azure OpenAI with the node's managed identity.
     pub azure_models: crate::azure_models::AzureModels,
+    /// The model services that limit their calls now.
+    pub throttle: crate::throttle::Throttle,
     /// The clock of sessions, pairing requests and run leases (ms since
     /// 1970). Tests set it with [`App::set_clock`].
     pub clock: std::sync::Mutex<Clock>,

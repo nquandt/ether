@@ -134,6 +134,13 @@ describe('rows', () => {
     ]);
   });
 
+  it('has the whole command for the open row', () => {
+    const command = `cd app && ${'x'.repeat(200)}`;
+    const s = { ...step('error', `Ran \`${command.slice(0, 80)}\``, 1, 'boom'), command };
+    expect(rows([s])[0]).toMatchObject({ text: `${command.slice(0, 80)}…`, command, detail: 'boom' });
+    expect(rows([step('tool', 'Ran `ls`', 1)])[0]?.command).toBeNull();
+  });
+
   it('marks a command that the server cut', () => {
     expect(rows([step('tool', `Ran \`${'x'.repeat(80)}\``, 1)])[0]?.text).toBe(`${'x'.repeat(80)}…`);
     expect(rows([step('tool', `Ran \`${'x'.repeat(79)}\``, 1)])[0]?.text).toBe('x'.repeat(79));

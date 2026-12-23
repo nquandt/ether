@@ -382,6 +382,7 @@ async fn a_run_token_reaches_only_its_model_endpoints_within_its_limits() {
         GatewayLimits {
             max_calls: 15,
             max_request_bytes: 1024,
+            ..Default::default()
         },
         RunAudit {
             app: node.app().clone(),

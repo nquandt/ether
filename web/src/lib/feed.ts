@@ -41,6 +41,8 @@ export type Row = {
   failed: boolean;
   /** The result in a few words, when the output says it: "212 passed", "exit 1". */
   hint: string | null;
+  /** The whole shell command, when the server gives it: `text` can be only its start. */
+  command: string | null;
   detail: string | null;
   at: number;
   /** For a model call: how long it took (ms), when it can be told. */
@@ -120,7 +122,7 @@ const ROW_KIND: Partial<Record<Step['kind'], [Kind, string]>> = {
 };
 
 function rowOf(s: Step, before: number | null): Row {
-  const base = { id: s.id, detail: s.detail?.trim() ? s.detail : null, at: s.created, took: null };
+  const base = { id: s.id, command: s.command?.trim() ? s.command : null, detail: s.detail?.trim() ? s.detail : null, at: s.created, took: null };
   if (s.kind === 'model') {
     const said = s.title !== 'Model call';
     return {
