@@ -1,17 +1,19 @@
-import { Fragment, useState, type ReactNode } from 'react';
-import { Link } from '@tanstack/react-router';
+import { useState, type ReactNode } from 'react';
+import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { api, call } from '../api/client';
 import { isActive, needsYou, useAct, useAgents, useBackends, useCompany, useGit, useInbox, useProjects, useSetup, useStorage, useThreads } from '../api/hooks';
 import { plural, useIsPhone } from '../lib/format';
 import { gitAuthLabel } from '../lib/settings';
 import { showNudge } from '../lib/storage';
-import { useCtx } from '../shell/me';
+import { splitArchived } from '../lib/search';
+import { spaceName, useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
 import { Dot, Empty, ErrorLine, QueryState } from '../ui/bits';
 import { StartComposer } from '../ui/Composer';
 import { AgentForm, CopilotSignInButton, GitForm, kindName, ModelForm, ProjectForm } from '../ui/forms';
 import { Check, ChevRight } from '../ui/icons';
-import { ThreadRow } from '../ui/rows';
+import { OWN_SPACE, PlacePicker } from '../ui/PlacePicker';
+import { ThreadList, ThreadRow } from '../ui/rows';
 import { PausedView } from './Paused';
 
 /** How many done threads the list of a phone shows before "All threads". */
@@ -22,35 +24,36 @@ export function ThreadsPage() {
   const phone = useIsPhone();
   const threads = useThreads();
   const projects = useProjects();
-  const { offline } = useCtx();
+  const navigate = useNavigate();
+  const search = useSearch({ strict: false }) as { in?: string };
+  const { me, offline } = useCtx();
   if (phone) return <Home />;
   if (offline && !threads.data) return <PausedView />;
-  const list = threads.data ?? [];
-  const groups = [
-    { label: 'Running', rows: list.filter(isActive) },
-    { label: 'Recent', rows: list.filter((t) => !isActive(t)) },
-  ].filter((g) => g.rows.length > 0);
+  const active = splitArchived(projects.data).active;
+  const list = (threads.data ?? []).filter(
+    (t) => !search.in || (search.in === OWN_SPACE ? !t.project : t.project === search.in),
+  );
   return (
     <div className="f-col">
       <div className="f-head">
         <b role="heading" aria-level={1}>
           Threads
         </b>
+        <span className="grow" />
+        <PlacePicker
+          value={search.in}
+          projects={active}
+          space={spaceName(me.person.name)}
+          onChange={(p) => void navigate({ to: '/threads', search: { in: p }, replace: true })}
+        />
       </div>
       <div className="scroll" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
         <div className="page" style={{ padding: '12px 24px 40px', gap: 0 }}>
           <QueryState q={threads} what="your threads" />
-          {groups.map((g) => (
-            <Fragment key={g.label}>
-              <p className="f-h" style={{ padding: '14px 16px 6px' }}>
-                {g.label}
-              </p>
-              {g.rows.map((t) => (
-                <ThreadRow key={t.id} t={t} projects={projects.data} />
-              ))}
-            </Fragment>
-          ))}
-          {threads.data && list.length === 0 && <Empty title="No threads yet">Start one with New chat.</Empty>}
+          <ThreadList threads={list} projects={projects.data} here={!!search.in} />
+          {threads.data && list.length === 0 && (
+            <Empty title={search.in ? 'No threads here yet' : 'No threads yet'}>Start one with New chat.</Empty>
+          )}
         </div>
       </div>
     </div>

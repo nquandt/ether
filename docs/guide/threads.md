@@ -3,12 +3,13 @@
 ## Find your way
 
 - **New chat** opens the start page: a composer, and what needs you.
-- **Threads** lists every thread that you can see.
+- **Threads** lists every thread that you can see. The filter at the top right shows one project, or your own space.
+- **Work** lists the work items of all your projects, what needs you first. The board of one project is on its **Work** tab.
+- Your own space and the **Threads** tab of a project look the same: a composer that starts a thread there, then its threads.
 - **Recent** in the sidebar has the eight threads that changed last. A dot shows that a thread works, asks you, or failed.
 - A project opens where you left it: the tab, or the thread that was open. Select the project again to go from the thread up to its tab. Each browser keeps this for itself.
-- **Work** opens the work items of the project that you had open last.
 
-On a phone, **Threads** has the list and the composer on one page, and the arrow in a thread goes back to the page before it.
+On a phone, **Threads** has the list and the composer on one page, **Work** has the links to your space and your projects at the top, and the arrow in a thread goes back to the page before it.
 
 A thread is one conversation about one task. You write what you want, an agent or the Assistant works on it, and the thread keeps the messages, the steps and the results together.
 

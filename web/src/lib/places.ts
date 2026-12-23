@@ -9,8 +9,6 @@ export type Tab = (typeof TABS)[number];
 /** The last tab of a project with its view, and the thread that was open after it. */
 export type Place = { tab: Tab; view?: string; thread?: { space: string; id: string } };
 export type Places = {
-  /** The project that was open last: what Work opens. */
-  last?: string;
   projects: Record<string, Place>;
 };
 
@@ -39,7 +37,7 @@ export function readPlaces(store: Store, person: string): Places {
       const place = placeOf(v);
       if (place) projects[id] = place;
     }
-    return { projects, ...(isText(p?.last) ? { last: p.last } : {}) };
+    return { projects };
   } catch {
     return { projects: {} };
   }
@@ -63,6 +61,13 @@ export function projectOf(path: string, threads: readonly ThreadAt[] | undefined
   return threads?.find((t) => t.id === third && t.space === second)?.project ?? null;
 }
 
+/** Whether a page is of the person's own space: the space itself, or a thread of no project. */
+export function inSpace(path: string, threads: readonly ThreadAt[] | undefined): boolean {
+  if (path === '/space') return true;
+  const [first, second, third] = path.split('/').filter(Boolean).map(decodeURIComponent);
+  return first === 'threads' && !!threads?.some((t) => t.id === third && t.space === second && !t.project);
+}
+
 /** The places after a visit to a page. The same object when nothing changed. */
 export function visited(p: Places, path: string, view: string | undefined, threads: readonly ThreadAt[] | undefined): Places {
   const project = projectOf(path, threads);
@@ -77,8 +82,8 @@ export function visited(p: Places, path: string, view: string | undefined, threa
   } else if (isTab(third)) {
     place = { tab: third, ...(view ? { view } : {}) };
   } else return p;
-  if (p.last === project && JSON.stringify(before) === JSON.stringify(place)) return p;
-  return { last: project, projects: { ...p.projects, [project]: place } };
+  if (JSON.stringify(before) === JSON.stringify(place)) return p;
+  return { projects: { ...p.projects, [project]: place } };
 }
 
 /**

@@ -9,7 +9,7 @@ import { PairBanners } from '../ui/pairing';
 import { LogoMark } from '../ui/Logo';
 import { AgentIc, AskIc, Gear, InboxIc, NewChatIc, NodeIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
 import { splitArchived } from '../lib/search';
-import { projectOf } from '../lib/places';
+import { inSpace, projectOf } from '../lib/places';
 import { recentThreads } from '../lib/work';
 import { Dot } from '../ui/bits';
 import { threadLine, useWhere } from '../ui/rows';
@@ -128,7 +128,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
               </button>
             )}
           </p>
-          <Link to="/space" className={'f-proj' + on(path === '/space')}>
+          <Link to="/space" className={'f-proj' + on(inSpace(path, threads.data))}>
             <span className="l">{letter(me.person.name)}</span>
             <span className="n">{spaceName(me.person.name)}</span>
           </Link>

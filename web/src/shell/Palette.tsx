@@ -27,6 +27,7 @@ import { setThemeChoice, useThemeChoice, type ThemeChoice } from '../lib/theme';
 import { ProjectForm } from '../ui/forms';
 import { AgentIc, AskIc, Close, Gear, InboxIc, NewChatIc, NodeIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
 import { spaceName, useCtx } from './me';
+import { useProjectLink } from './places';
 import {
   askQuick,
   NEW_PROJECT_EVENT,
@@ -223,6 +224,7 @@ function Palette({ close }: { close: () => void }) {
     document.getElementById(`${listId}-o${index}`)?.scrollIntoView({ block: 'nearest' });
   }, [listId, index, st.tab, text]);
 
+  const projectLink = useProjectLink();
   const run = (e: Entry) => {
     const t = e.target;
     if (t.kind === 'action') saveRecent(t.action);
@@ -237,7 +239,7 @@ function Palette({ close }: { close: () => void }) {
         void navigate({ to: '/threads/$space/$id', params: { space: t.space, id: t.id } });
         return;
       case 'project':
-        void navigate({ to: '/projects/$id/$tab', params: { id: t.id, tab: 'work' }, search: {} });
+        void navigate(projectLink(t.id));
         return;
       case 'space':
         void navigate({ to: '/space' });

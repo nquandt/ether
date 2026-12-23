@@ -21,39 +21,16 @@ import { allRepos, listProblem, listText, reposText, type FormRepo } from '../li
 import { foldedOnPhone, phoneWorkLine, threadStateText, workGroups, workLine } from '../lib/work';
 import { everyText, lateText, missedText, nextText } from '../lib/schedule';
 import { useCtx } from '../shell/me';
-import { GoOnce, usePlaces } from '../shell/places';
 import { PhoneTop } from '../shell/Shell';
 import { TABS, type Tab } from '../lib/places';
 import { Confirm, Dot, Empty, ErrorLine, Field, Group, Seg, useEscape } from '../ui/bits';
 import { Changed, useEdit } from '../ui/changed';
 import { StartComposer } from '../ui/Composer';
-import { ProjectForm } from '../ui/forms';
 import { AskIc, Close, External, FilterIc, Plus } from '../ui/icons';
 import { Picker } from '../ui/Picker';
 import { RepoList } from '../ui/RepoList';
-import { ThreadRow } from '../ui/rows';
+import { ThreadList, ThreadRow } from '../ui/rows';
 import { AgentRow } from './Agents';
-
-/** Work in the sidebar: the work of the project that was open last, else of the first. */
-export function WorkHome() {
-  const projects = useProjects();
-  const phone = useIsPhone();
-  const { last } = usePlaces();
-  const active = projects.data?.filter((p) => p.archived == null) ?? [];
-  const first = active.find((p) => p.id === last) ?? active[0];
-  if (first) return <GoOnce to={{ to: '/projects/$id/$tab', params: { id: first.id, tab: 'work' }, search: {} }} />;
-  if (!projects.data) return <div className="f-col" />;
-  return (
-    <div className="f-col scroll" style={{ alignItems: 'center' }}>
-      {phone && <PhoneTop />}
-      <div className="page" style={{ padding: phone ? '0 16px 24px' : '56px 24px 40px', gap: 14 }}>
-        <h1 style={{ fontSize: 24, fontWeight: 700 }}>No projects yet</h1>
-        <p className="muted">Work items live in a project. A project has one or more repositories that the team works on.</p>
-        <ProjectForm />
-      </div>
-    </div>
-  );
-}
 
 const cols: { state: ItemState; label: string }[] = [
   { state: 'todo', label: 'Todo' },
@@ -238,7 +215,7 @@ function ProjectOverview({ p }: { p: Project }) {
               Running
             </p>
             {live.map((t) => (
-              <ThreadRow key={t.id} t={t} projects={[p]} phone={phone} />
+              <ThreadRow key={t.id} t={t} phone={phone} here />
             ))}
           </div>
         )}
@@ -291,7 +268,6 @@ function ProjectThreads({ p }: { p: Project }) {
   const phone = useIsPhone();
   const search = useSearch({ from: '/projects/$id/$tab' });
   const threads = useThreads();
-  const projects = useProjects();
   const list = (threads.data ?? []).filter((t) => t.project === p.id);
   return (
     <div className="scroll" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
@@ -302,18 +278,14 @@ function ProjectThreads({ p }: { p: Project }) {
             placeholder={search.ask ? `Ask about ${p.name}: the code, the work, the PRs` : `Start a thread in ${p.name}`}
           />
         )}
-        <div>
-          {list.map((t) => (
-            <ThreadRow key={t.id} t={t} projects={projects.data} phone={phone} />
-          ))}
-        </div>
+        <ThreadList threads={list} here />
         {threads.data && list.length === 0 && <Empty title="No threads in this project yet" />}
       </div>
     </div>
   );
 }
 
-function threadOf(i: WorkItem, threads: Thread[] | undefined): Thread | undefined {
+export function threadOf(i: WorkItem, threads: Thread[] | undefined): Thread | undefined {
   return i.thread ? threads?.find((t) => t.id === i.thread) : undefined;
 }
 
@@ -326,9 +298,10 @@ function openItem(navigate: ReturnType<typeof useNavigate>, project: string, ite
  * line of what is going on, the one action that is yours, who works on it,
  * and when it changed. The whole row opens the peek.
  */
-function WorkRow({
+export function WorkRow({
   i,
   t,
+  project,
   needs,
   on,
   onOpen,
@@ -336,6 +309,8 @@ function WorkRow({
 }: {
   i: WorkItem;
   t: Thread | undefined;
+  /** The name of its project, on a page of more than one. */
+  project?: string;
   needs?: boolean;
   on?: boolean;
   onOpen: () => void;
@@ -375,6 +350,11 @@ function WorkRow({
         </span>
       ) : (
         <span className="f-av none" title="No one yet" />
+      )}
+      {project && (
+        <span className="w w-proj" title={project}>
+          {project}
+        </span>
       )}
       <span className="w">{ago(i.updated)}</span>
     </div>
@@ -539,7 +519,7 @@ function WorkBoard({ p }: { p: Project }) {
  * into a link each. An amber or red dot leads an item that needs you; a
  * blue dot marks a run.
  */
-function PhoneWorkList({
+export function PhoneWorkList({
   items,
   threadOf: tOf,
   onOpen,
@@ -631,7 +611,7 @@ function NewItem({ p, close }: { p: Project; close: () => void }) {
   );
 }
 
-function Peek({ i, t, close }: { i: WorkItem; t: Thread | undefined; close: () => void }) {
+export function Peek({ i, t, close }: { i: WorkItem; t: Thread | undefined; close: () => void }) {
   const navigate = useNavigate();
   useEscape(true, close);
   const start = useAct(() => call(api.POST('/work/{id}/start', { params: { path: { id: i.id } } })));

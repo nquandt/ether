@@ -147,13 +147,14 @@ function OneThread({ space, id }: { space: string; id: string }) {
               ) : (
                 <Link to="/space">{spaceName(me.person.name)}</Link>
               )}
-              <span className="sep">/</span>
-              {v.project ? (
-                <Link to="/projects/$id/$tab" params={{ id: v.project.id, tab: 'threads' }} search={{}}>
-                  Threads
-                </Link>
-              ) : (
-                <Link to="/space">Threads</Link>
+              {/* A person's space is its list of threads: one link. */}
+              {v.project && (
+                <>
+                  <span className="sep">/</span>
+                  <Link to="/projects/$id/$tab" params={{ id: v.project.id, tab: 'threads' }} search={{}}>
+                    Threads
+                  </Link>
+                </>
               )}
               <span className="sep">/</span>
             </span>

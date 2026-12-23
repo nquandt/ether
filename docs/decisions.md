@@ -667,7 +667,9 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/
 - **New chat and Threads were the same page.** Now New chat is the start page (`/`) and Threads is the list (`/threads`). The composer sits lower on a large screen.
 - **The sidebar has Recent**: the eight threads that changed last, with their state. The start page no longer lists threads on a desktop; a phone has no sidebar, so there it does.
 - **A project opens where the person left it**, with the thread that was open. The place is in the browser, per person.
-- **A thread of a project keeps the project selected** in the sidebar, not Threads.
+- **A thread keeps its project, or the person's own space, selected** in the sidebar, not Threads.
+- **One list of threads**: Threads, the Threads tab of a project and the own space show the same groups (Running, Recent). A page of one place has a composer that starts a thread there; Threads, the page of every place, has a filter and no composer.
+- **Work is a page** with the work items of all projects. Before, it went to the board of one project, which repeated the link of that project. On a phone it also has the links to the projects, which had no link there.
 
 ## Open questions
 
@@ -680,4 +682,3 @@ Topology and reach (owner questions, 2026-12-20; for after V1):
 
 - Quick chat: small writes from a quick chat (V1 reads only); one Assistant per space or per user.
 - Sidebar shortcuts (polish after V1): icons on hover, pinned views.
-- Work in the sidebar opens the board of one project, so it repeats the project's own link. Proposal: one page with the open items of all projects.

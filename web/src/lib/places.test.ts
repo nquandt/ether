@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { openAt, projectOf, readPlaces, visited, writePlaces, type Places } from './places';
+import { inSpace, openAt, projectOf, readPlaces, visited, writePlaces, type Places } from './places';
 
 const threads = [
   { space: 's1', id: 't1', project: 'p1' },
@@ -18,13 +18,20 @@ describe('places', () => {
     expect(projectOf('/inbox', threads)).toBeNull();
   });
 
+  it('knows a page of the own space', () => {
+    expect(inSpace('/space', undefined)).toBe(true);
+    expect(inSpace('/threads/me/t3', threads)).toBe(true);
+    expect(inSpace('/threads/s1/t1', threads)).toBe(false);
+    expect(inSpace('/threads/me/gone', threads)).toBe(false);
+    expect(inSpace('/threads', threads)).toBe(false);
+  });
+
   it('opens a project where the person left it', () => {
     let p = visited(none, '/projects/p1/work', 'list', threads);
     expect(openAt(p, 'p1', '/inbox', threads)).toEqual({ tab: 'work', view: 'list' });
     p = visited(p, '/projects/p1/agents', undefined, threads);
     p = visited(p, '/projects/p2/overview', undefined, threads);
     expect(openAt(p, 'p1', '/projects/p2/overview', threads)).toEqual({ tab: 'agents' });
-    expect(p.last).toBe('p2');
     expect(openAt(none, 'p1', '/', threads)).toEqual({ tab: 'work' });
   });
 
