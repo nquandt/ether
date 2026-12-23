@@ -9,8 +9,8 @@ import { looksLikeCode, normalizeCode } from '../lib/settings';
 import { ErrorLine, Field } from '../ui/bits';
 import { LogoTile } from '../ui/Logo';
 
-/** A page outside the app: no sidebar, one centered column. */
-export function Bare({ children, side }: { children: ReactNode; side?: ReactNode }) {
+/** A page outside the app: no sidebar, one centered column. `dock`: the main action of a phone, at the bottom. */
+export function Bare({ children, side, dock }: { children: ReactNode; side?: ReactNode; dock?: ReactNode }) {
   const phone = useIsPhone();
   const theme = useTheme();
   const setup = useSetup();
@@ -20,6 +20,7 @@ export function Bare({ children, side }: { children: ReactNode; side?: ReactNode
         <div className="scroll">
           <div style={{ padding: '24px 20px 40px', display: 'flex', flexDirection: 'column', gap: 8 }}>{children}</div>
         </div>
+        {dock && <div className="ph-dock">{dock}</div>}
       </div>
     );
   }
@@ -110,8 +111,8 @@ function ClaimForm({ code: initial }: { code?: string }) {
         label="Code"
         hint={
           <>
-            From <code className="cmd">ether claim</code> on the node, or from an invite. It works one time, for 10
-            minutes.
+            Ether printed it when it started. For a new one, run <code className="cmd">ether claim</code> on the node. An invite
+            has one too. It works one time, for 10 minutes.
           </>
         }
       >

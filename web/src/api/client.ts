@@ -15,6 +15,8 @@ export type GitConn = S['GitConn'];
 export type Repo = S['Repo'];
 export type Project = S['Project'];
 export type Agent = S['Agent'];
+/** An agent in the lists: with the work that this person may see. */
+export type ListedAgent = S['ListedAgent'];
 export type Thread = S['Thread'];
 /** A thread in this person's lists: `archived` is theirs alone. */
 export type ListedThread = S['ListedThread'];
@@ -28,6 +30,9 @@ export type SandboxLimits = S['SandboxLimits'];
 export type StartStep = S['StartStep'];
 export type PrRef = S['PrRef'];
 export type WorkItem = S['WorkItem'];
+/** A work item in the lists: with its assignee, its cost and how far its newest run is. */
+export type ListedItem = S['ListedItem'];
+export type Assignee = S['Assignee'];
 export type ItemState = S['ItemState'];
 export type InboxItem = S['InboxItem'];
 export type NodesView = S['NodesView'];
@@ -92,8 +97,8 @@ export function isOffline(e: unknown): boolean {
 export function errorText(e: unknown): string {
   if (e instanceof AccessError) return `${e.message} Sign in again.`;
   // The API says which node or space does not answer; a person in a company
-  // can do nothing with that.
-  if (e instanceof ApiError && e.code === 'unavailable' && isCompany()) return 'Ether cannot do this just now. Try again in a moment.';
+  // can do nothing with that. "Ether starts just now" names none.
+  if (e instanceof ApiError && e.code === 'unavailable' && isCompany() && !e.message.startsWith('Ether ')) return 'Ether cannot do this just now. Try again in a moment.';
   if (e instanceof ApiError) return e.message;
   if (e instanceof TypeError) return isCompany() ? 'Ether did not answer. Try again in a moment.' : 'Ether did not answer. Is a node on?';
   return e instanceof Error ? e.message : String(e);

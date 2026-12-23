@@ -1,42 +1,40 @@
 import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
-import type { InboxItem } from '../api/client';
+import type { InboxItem, Thread } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, useInbox, useProjects, useThreads } from '../api/hooks';
-import { ago, agoWords, capital, useIsPhone } from '../lib/format';
-import { itemLine, needLine, openItems, updates, updatesSummary, UPDATES_SHOWN, type Update } from '../lib/inbox';
+import { useAct, useAgents, useBackends, useGit, useInbox, useProjects, useThread, useThreads, useWork } from '../api/hooks';
+import { ago, agoWords, capital, letter, useIsPhone } from '../lib/format';
+import {
+  budgetText,
+  ciText,
+  headText,
+  isProblem,
+  itemLine,
+  itemTone,
+  needLine,
+  openItems,
+  partOf,
+  resolvedText,
+  runText,
+  updates,
+  updatesSummary,
+  UPDATES_SHOWN,
+  waitText,
+  type Part,
+  type Update,
+} from '../lib/inbox';
 import { spaceName, useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
-import { Dot, ErrorLine, QueryState, type Tone } from '../ui/bits';
+import { Dot, ErrorLine, QueryState, Seg } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
 import { Alarm, Back, ChevRight, Close } from '../ui/icons';
-
-// The calm rules of the boards: amber needs you, red failed.
-const tone: Record<InboxItem['kind'], Tone> = {
-  question: 'warn',
-  review: 'warn',
-  failed: 'danger',
-  budget: 'warn',
-  paused: 'warn',
-  certificate: 'danger',
-  problem: 'danger',
-};
-
-const kindName: Record<InboxItem['kind'], string> = {
-  question: 'Question',
-  review: 'Review',
-  failed: 'Failed',
-  budget: 'Budget',
-  paused: 'Paused',
-  certificate: 'Certificate',
-  problem: 'Problem',
-};
 
 /**
  * The Inbox, as on the Inbox boards: a large title, "N need you", the items
  * that need the person (questions, reviews and problems), then Updates:
  * finished runs, opened PRs, and the items already answered, dismissed or
- * snoozed. The desktop shows the selected item next to the list; the phone
+ * snoozed. Three segments show all of it, what needs the person, or only the
+ * problems. The desktop shows the selected item next to the list; the phone
  * answers a question in its row and opens an item over the list.
  */
 export function InboxPage() {
@@ -47,21 +45,43 @@ export function InboxPage() {
   const { me } = useCtx();
   const [sel, setSel] = useState<string | null>(null);
   const [allUpdates, setAllUpdates] = useState(false);
+  const [part, setPart] = useState<Part>('all');
+  const agents = useAgents();
   const now = Date.now();
-  const open = openItems(inbox.data, now);
+  const every = openItems(inbox.data, now);
   const projectName = (id: string | null | undefined) =>
     id ? (projects.data?.find((p) => p.id === id)?.name ?? 'Project') : spaceName(me.person.name);
-  const where = (i: InboxItem) => projectName(i.project);
-  const who = (i: InboxItem) => (i.thread ? threads.data?.find((t) => t.id === i.thread)?.worker : undefined);
-  const line = (i: InboxItem) => itemLine(i, who(i), where(i), kindName[i.kind]);
-  const ups = updates(inbox.data, threads.data, projectName, now);
+  // A connection, a model sign-in or an agent is in no project.
+  const where = (i: InboxItem) => (i.about && !i.project ? undefined : projectName(i.project));
+  const threadOf = (i: InboxItem) => (i.thread ? threads.data?.find((t) => t.space === i.space && t.id === i.thread) : undefined);
+  const line = (i: InboxItem) => {
+    const t = threadOf(i);
+    const extra = i.kind === 'review' ? ciText(t?.prs) : i.kind === 'budget' ? budgetText(agents.data?.find((a) => a.id === i.agent)) : '';
+    return itemLine(i, t?.worker, where(i), extra);
+  };
+  const { open, ups } = partOf(part, every, updates(inbox.data, threads.data, projectName, now));
+  const parts = every.length > 0 && (
+    <div className="ib-parts">
+      <Seg
+        value={part}
+        onChange={setPart}
+        label="Show"
+        options={[
+          { value: 'needs', label: 'Needs you' },
+          { value: 'problems', label: 'Problems' },
+          { value: 'all', label: 'All' },
+        ]}
+      />
+    </div>
+  );
+  const none = part === 'problems' && every.length > 0 && !every.some(isProblem) && <p className="muted ib-none">No problems.</p>;
   const current = (inbox.data ?? []).find((i) => i.id === sel) ?? (phone ? undefined : open[0]);
   const loading = (
     <div style={{ padding: phone ? '8px 20px' : '8px 24px' }}>
       <QueryState q={inbox} what="the inbox" />
     </div>
   );
-  const sub = inbox.data ? needLine(open.length) : '';
+  const sub = inbox.data ? needLine(every.length) : '';
 
   if (phone) {
     const sum = updatesSummary(ups);
@@ -69,7 +89,9 @@ export function InboxPage() {
       <>
         <PhoneTop title="Inbox" sub={sub} />
         <div className="scroll">
+          {parts}
           {loading}
+          {none}
           {open.map((i) => (
             <PhoneItem key={i.id} i={i} line={line(i)} onOpen={() => setSel(i.id)} />
           ))}
@@ -100,7 +122,7 @@ export function InboxPage() {
                 Inbox
               </button>
             </div>
-            <ItemView key={current.id} i={current} where={where(current)} onDone={() => setSel(null)} />
+            <ItemView key={current.id} i={current} t={threadOf(current)} where={where(current)} onDone={() => setSel(null)} />
           </div>
         )}
       </>
@@ -113,10 +135,12 @@ export function InboxPage() {
       <section className="f-list scroll ib-list" aria-label="Inbox">
         <h1 className="f-ptitle">Inbox</h1>
         <p className="f-psub">{sub}</p>
+        {parts}
         {loading}
+        {none}
         {open.map((i) => (
           <button key={i.id} className={'f-row' + (current?.id === i.id ? ' on' : '')} onClick={() => setSel(i.id)}>
-            <span className="dot" style={{ background: `var(--${tone[i.kind]})` }} />
+            <span className="dot" style={{ background: `var(--${itemTone(i)})` }} />
             <span className="tx">
               <span className="t b">{i.title}</span>
               <span className="d">{line(i)}</span>
@@ -140,7 +164,7 @@ export function InboxPage() {
       </section>
       <div className="f-col">
         {current ? (
-          <ItemView key={current.id} i={current} where={where(current)} onDone={() => setSel(null)} />
+          <ItemView key={current.id} i={current} t={threadOf(current)} where={where(current)} onDone={() => setSel(null)} />
         ) : (
           <div className="f-head" />
         )}
@@ -185,7 +209,7 @@ function PhoneItem({ i, line, onOpen }: { i: InboxItem; line: string; onOpen: ()
   if (!inline) {
     return (
       <button className="c-row" onClick={onOpen}>
-        <span className="c-dot" style={{ background: `var(--${tone[i.kind]})` }} />
+        <span className="c-dot" style={{ background: `var(--${itemTone(i)})` }} />
         <span className="tx">
           <span className="t" style={{ fontWeight: 600 }}>
             {i.title}
@@ -198,7 +222,7 @@ function PhoneItem({ i, line, onOpen }: { i: InboxItem; line: string; onOpen: ()
   }
   return (
     <div className="c-row ib-q">
-      <span className="c-dot" style={{ background: `var(--${tone[i.kind]})` }} />
+      <span className="c-dot" style={{ background: `var(--${itemTone(i)})` }} />
       <span className="tx">
         <button className="ib-open" onClick={onOpen}>
           <span className="t" style={{ fontWeight: 600 }}>
@@ -237,18 +261,75 @@ function tomorrow(): number {
   return d.getTime();
 }
 
-/** What the item is and where, for the header: "Question · Billing". */
-function headText(i: InboxItem, where: string): string {
-  return `${kindName[i.kind]} · ${where}`;
+/**
+ * The one main action of a problem that the person corrects somewhere: the
+ * page of the connection or the model, the agent again, or its budget. Ether
+ * closes the item when the cause is gone.
+ */
+function Remedy({ i, onDone }: { i: InboxItem; onDone: () => void }) {
+  const { me } = useCtx();
+  const git = useGit();
+  const backends = useBackends();
+  const resume = useAct((id: string) => call(api.PATCH('/agents/{id}', { params: { path: { id } }, body: { stopped: false } })));
+  if (!i.about) return null;
+  const { cause, subject } = i.about;
+  const mine = (list: { id: string; person?: string | null }[] | undefined) => list?.find((x) => x.id === subject)?.person === me.person.id;
+  switch (cause) {
+    case 'git_connection':
+      return (
+        <Link className="f-btn lg pri" to="/settings/$page" params={{ page: mine(git.data) ? 'my-accounts' : 'shared-git' }}>
+          Connect again
+        </Link>
+      );
+    case 'model_sign_in':
+      return (
+        <Link className="f-btn lg pri" to="/settings/$page" params={{ page: mine(backends.data) ? 'my-models' : 'shared-models' }}>
+          Sign in again
+        </Link>
+      );
+    case 'agent_stopped':
+      return (
+        <>
+          <button className="f-btn lg pri" disabled={resume.blocked} onClick={() => resume.mutate(subject, { onSuccess: onDone })}>
+            Resume
+          </button>
+          <ErrorLine error={resume.error} />
+        </>
+      );
+    case 'budget_used':
+      return (
+        <Link className="f-btn lg pri" to="/agents/$id" params={{ id: subject }}>
+          Raise the budget
+        </Link>
+      );
+  }
+}
+
+/** What the run of a question does while it waits, and how far it is. */
+function RunFoot({ i, thread, who }: { i: InboxItem; thread: string; who: string }) {
+  const run = useThread(i.space, thread).data?.run;
+  if (!run || (i.run && run.id !== i.run)) return null;
+  return (
+    <p className="ib-foot">
+      {i.kind === 'question' && run.state === 'needs_input' ? `${waitText(who, run)} ` : ''}
+      {runText(run)}
+    </p>
+  );
 }
 
 /**
- * One inbox item, as on the Inbox board: a header with Snooze, Open the
- * thread and Dismiss; then when and from which thread, the item in large
- * type, its body, the choices, and an answer box for a question.
+ * One inbox item, as on the Inbox board: a header with who asks and where,
+ * Snooze, Open the thread and Dismiss; then when and from which thread, the
+ * item in large type, its body, the choices or the one action of a problem,
+ * and an answer box for a question.
  */
-function ItemView({ i, where, onDone }: { i: InboxItem; where: string; onDone: () => void }) {
+function ItemView({ i, t, where, onDone }: { i: InboxItem; t: Thread | undefined; where: string | undefined; onDone: () => void }) {
   const phone = useIsPhone();
+  const work = useWork();
+  const agents = useAgents();
+  const worker = t?.worker ?? agents.data?.find((a) => a.id === (i.agent ?? i.about?.subject))?.name;
+  const key = t?.work_item ? work.data?.find((w) => w.id === t.work_item)?.key : undefined;
+  const head = headText(i, worker, where, key);
   const act = useAnswer(i);
   const [text, setText] = useState('');
   const [snoozing, setSnoozing] = useState(false);
@@ -285,7 +366,7 @@ function ItemView({ i, where, onDone }: { i: InboxItem; where: string; onDone: (
           Open the thread
         </Link>
       )}
-      {i.agent && !i.thread && (
+      {i.agent && i.about?.cause !== 'budget_used' && (
         <Link className="f-btn" to="/agents/$id" params={{ id: i.agent }}>
           Open the agent
         </Link>
@@ -308,8 +389,14 @@ function ItemView({ i, where, onDone }: { i: InboxItem; where: string; onDone: (
       {!phone && (
         <div className="f-head">
           <span className="st">
-            <Dot tone={done ? 'faint' : tone[i.kind]} />
-            <span className="tx">{headText(i, where)}</span>
+            {worker ? (
+              <span className="f-av ag" style={{ width: 22, height: 22, fontSize: 10 }} aria-hidden="true">
+                {letter(worker)}
+              </span>
+            ) : (
+              <Dot tone={done ? 'faint' : itemTone(i)} />
+            )}
+            <span className="tx">{head}</span>
           </span>
           <span className="grow" />
           {actions}
@@ -319,8 +406,9 @@ function ItemView({ i, where, onDone }: { i: InboxItem; where: string; onDone: (
       <div className="scroll">
         <div className="ib-item" style={phone ? { padding: '8px 16px 24px' } : undefined}>
           <p className="ib-when">
-            {phone ? `${headText(i, where)} · ` : ''}
+            {phone ? `${head} · ` : ''}
             {phone ? agoWords(i.created) : capital(agoWords(i.created))}
+            {t ? ` · ${t.title}` : ''}
           </p>
           <h2 className="ib-title">{i.title}</h2>
           {i.body && <p className="ib-body">{i.body}</p>}
@@ -341,9 +429,14 @@ function ItemView({ i, where, onDone }: { i: InboxItem; where: string; onDone: (
             </div>
           )}
           {done ? (
-            <p className="muted">{i.answer ? `Answered: ${i.answer}` : 'Dismissed.'}</p>
+            <p className="muted">{i.answer ? `Answered: ${i.answer}` : `${resolvedText(i)}.`}</p>
           ) : (
             <>
+              {i.about && (
+                <div className="acts" style={{ gap: 10, paddingTop: 6 }}>
+                  <Remedy i={i} onDone={onDone} />
+                </div>
+              )}
               {i.options.length > 0 && (
                 <div className="acts" style={{ gap: 10, paddingTop: 6 }}>
                   {i.options.map((o, n) => (
@@ -368,6 +461,7 @@ function ItemView({ i, where, onDone }: { i: InboxItem; where: string; onDone: (
                   />
                 </div>
               )}
+              {i.thread && <RunFoot i={i} thread={i.thread} who={worker ?? 'The run'} />}
             </>
           )}
           {phone && (

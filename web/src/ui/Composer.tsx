@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { api, call } from '../api/client';
-import { useAct, useBackends, useGit, useProjects, useRepos } from '../api/hooks';
+import { useAct, useAgents, useBackends, useGit, useProjects, useRepos } from '../api/hooks';
 import { letter } from '../lib/format';
+import { agentOptions, projectForAgent } from '../lib/agents';
 import { modelOptions, ownGit, ownModels } from '../lib/picker';
 import { allRepos, listProblem, ownerOf, reposText, sameRepo } from '../lib/repos';
 import { useReach } from '../lib/reach';
 import { spaceName, useCtx } from '../shell/me';
 import { ErrorLine } from './bits';
-import { ArrowUp, BranchIc, Close, CubeIc, Plus } from './icons';
+import { AgentIc, ArrowUp, BranchIc, Close, CubeIc, Plus } from './icons';
 import { Picker } from './Picker';
 
 /**
@@ -80,10 +81,13 @@ export function StartComposer({
   project: fixed,
   placeholder,
   docked,
+  agent: asked,
 }: {
   project?: string;
   placeholder?: string;
   docked?: boolean;
+  /** "Ask <agent>": the new thread is for this agent, in a project that it may work in. */
+  agent?: string;
 }) {
   const { me } = useCtx();
   const navigate = useNavigate();
@@ -91,13 +95,28 @@ export function StartComposer({
   const backends = useBackends();
   const git = useGit();
   const [text, setText] = useState('');
-  const [scope, setScope] = useState(fixed ?? PERSONAL);
+  const agents = useAgents();
+  const [where, setWhere] = useState<string | null>(null);
+  const askedAgent = agents.data?.find((a) => a.id === asked);
+  const scope = where ?? fixed ?? (askedAgent && projectForAgent(askedAgent, projects.data)?.id) ?? PERSONAL;
+  const setScope = (v: string) => {
+    setWhere(v);
+    setAgent('');
+  };
+  const [agent, setAgent] = useState(asked ?? '');
   const [picked, setPicked] = useState<{ host: 'github' | 'azure_devops'; name: string }[]>([]);
   const [backend, setBackend] = useState('');
   const [model, setModel] = useState('');
   const conns = ownGit(git.data ?? [], me.person);
   const repos = useRepos(scope === PERSONAL ? conns : []);
   const project = projects.data?.find((p) => p.id === scope);
+  const crew = project ? agentOptions(project, agents.data ?? [], me.person.id) : [];
+  // '' is the choice of the project.
+  const chosen = crew.find((o) => o.value === agent)?.value ?? '';
+  const asks =
+    askedAgent && project && (chosen === asked || (!chosen && project.acts_as.kind === 'agent' && project.acts_as.agent === asked))
+      ? `Ask ${askedAgent.name}`
+      : undefined;
   const mine = ownModels(backends.data ?? [], me.person.id, me.deployment.mode === 'team');
   const noModel = scope === PERSONAL && !!backends.data && mine.length === 0;
   const be = mine.find((b) => b.id === backend) ?? mine[0];
@@ -110,6 +129,7 @@ export function StartComposer({
         body: {
           text: text.trim(),
           project: scope || null,
+          agent: chosen || null,
           repos: scope === PERSONAL ? picked : [],
           backend: scope === PERSONAL && be ? be.id : null,
           model: scope === PERSONAL && be ? model || be.default_model : null,
@@ -118,7 +138,8 @@ export function StartComposer({
     ),
   );
 
-  const [opts, setOpts] = useState(false);
+  // "Ask <agent>" shows whom and where, also on the phone.
+  const [opts, setOpts] = useState(asked !== undefined);
   const send = () =>
     start.mutate(undefined, {
       onSuccess: (v) => {
@@ -141,6 +162,9 @@ export function StartComposer({
             ...(projects.data ?? []).filter((p) => p.archived == null).map((p) => ({ value: p.id, label: p.name, group: 'Projects', hint: reposText(p.repos) })),
           ]}
         />
+      )}
+      {crew.length > 0 && (
+        <Picker variant="pill" label="Agent" icon={<AgentIc size={14} />} value={chosen} onChange={setAgent} options={crew} />
       )}
       {scope === PERSONAL &&
         picked.map((r) => (
@@ -224,7 +248,7 @@ export function StartComposer({
             onChange={setText}
             onSend={send}
             focusOn="ether:compose"
-            placeholder={placeholder ?? 'Start a task or ask'}
+            placeholder={placeholder ?? asks ?? 'Start a task or ask'}
           />
           <button className="c-round send" disabled={!text.trim() || start.blocked || noModel || problem != null} onClick={send} aria-label="Start">
             <ArrowUp />
@@ -245,7 +269,7 @@ export function StartComposer({
           onSend={send}
           autoFocus
           focusOn="ether:compose"
-          placeholder={placeholder ?? 'Describe the task, or ask a question'}
+          placeholder={placeholder ?? asks ?? 'Describe a task or ask a question'}
         />
         <div className="bar">
           {pills}

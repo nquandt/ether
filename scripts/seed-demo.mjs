@@ -107,6 +107,7 @@ function pr(number, title, branch, state, checks, review = 'none', extra = {}) {
     state,
     checks,
     failed_checks: [],
+    check_counts: checks === 'none' ? null : { passed: 5, failed: 0, running: 0, total: 5 },
     review_comments: 0,
     review,
     auto_fix: false,
@@ -236,11 +237,11 @@ async function main() {
       agent: rook.id,
     });
     marks.push({ space: 'team', kind: 'project', id: project.id });
-  } else if (project.repos?.[0]?.name !== repo) {
-    console.log(`Reusing project "${projectName}" (repo ${project.repos?.[0]?.name}).`);
   }
+  const projectRepo = project.repos?.[0]?.name || repo;
+  if (projectRepo !== repo) console.log(`Reusing project "${projectName}" (repo ${projectRepo}).`);
   // The API gives a list of repositories; the demo has one.
-  project.repo = project.repos?.[0]?.name ?? repo;
+  project.repo = projectRepo;
   await api('PATCH', `/agents/${rook.id}`, { projects: [project.id] });
   await api('PATCH', `/agents/${wren.id}`, { projects: [project.id] });
 
@@ -258,14 +259,14 @@ async function main() {
   }
 
   // Work items through the public API; the seed links them to threads.
-  const item = async (title, body) => {
-    const w = await api('POST', '/work', { project: project.id, title, body });
+  const item = async (title, body, assignee) => {
+    const w = await api('POST', '/work', { project: project.id, title, body, assignee });
     marks.push({ space: 'team', kind: 'workitem', id: w.id });
     return w;
   };
   const todo = [
-    await item('Add a dark mode toggle to the settings page', 'Follow the system by default; remember the choice per device.'),
-    await item('Document the release checklist', ''),
+    await item('Add a dark mode toggle to the settings page', 'Follow the system by default; remember the choice per device.', { kind: 'agent', agent: rook.id }),
+    await item('Document the release checklist', '', { kind: 'person', person: me.id }),
     await item('Rate-limit the sign-in endpoint', 'Five tries a minute per address, then a 429 with Retry-After.'),
   ];
   const linked = {};
@@ -281,6 +282,9 @@ async function main() {
   const node = 'demo-node';
   const agentActs = (a) => ({ kind: 'agent', agent: a.id });
 
+  // Each project and each person's space counts its own runs.
+  const count = { team: 30, me: 0 };
+
   function thread(space, key, o) {
     const id = sid(`th-${key}`);
     const runId = o.run ? sid(`run-${key}`) : null;
@@ -291,7 +295,7 @@ async function main() {
       id,
       space: '',
       project: space === 'team' ? project.id : null,
-      repo: space === 'team' ? project.repo : o.repo || null,
+      repo: space === 'team' ? projectRepo : o.repo || null,
       title: o.title,
       created_by: o.by || me.id,
       worker: o.worker,
@@ -319,6 +323,7 @@ async function main() {
       const r = o.run;
       add('run', {
         id: runId,
+        number: ++count[space],
         space: '',
         thread: id,
         project: space === 'team' ? project.id : null,
@@ -333,7 +338,7 @@ async function main() {
         holder_name: r.node || '',
         lease_epoch: 0,
         lease_until: 0,
-        repo: space === 'team' ? project.repo : o.repo || null,
+        repo: space === 'team' ? projectRepo : o.repo || null,
         base: 'main',
         branch: o.pr ? o.pr.branch : r.branch || null,
         pr: o.pr || null,
@@ -366,6 +371,7 @@ async function main() {
         started: at(r.started || last + 10 * min),
         updated: at(last),
         fix_runs: r.fix_runs || 0,
+        parked: r.parked || false,
       });
       (r.steps || []).forEach(([kind, title, detail, ago], i) => {
         add('step', {
@@ -389,6 +395,7 @@ async function main() {
         body: o.itemBody || '',
         state: o.itemState,
         thread: id,
+        assignee: o.agent ? { kind: 'agent', agent: o.agent.id } : null,
         pr: o.pr || null,
         updated: at(last),
       });
@@ -397,7 +404,7 @@ async function main() {
   }
 
   const setupSteps = (ago) => [
-    ['setup', 'Cloned the repository', `${project.repo} at main`, ago],
+    ['setup', 'Cloned the repository', `${projectRepo} at main`, ago],
     ['setup', 'Started the sandbox', 'host sandbox, 2 CPU', ago - 1000],
   ];
   // What a sandbox did before the agent began: [what, title, seconds, state,
@@ -624,7 +631,9 @@ async function main() {
   done('pending', {
     agent: rook,
     title: 'Cache the project list on the client',
-    pr: pr(9001, 'Cache the project list', 'ether/cache-projects', 'open', 'pending'),
+    pr: pr(9001, 'Cache the project list', 'ether/cache-projects', 'open', 'pending', 'none', {
+      check_counts: { passed: 3, failed: 0, running: 2, total: 5 },
+    }),
     messages: [
       ['me', 'The project list loads on every page. Cache it.', 2 * hour],
       ['agent', 'Opened PR #9001 (demo). Checks are running.', 90 * min],
@@ -635,6 +644,7 @@ async function main() {
     title: 'Run the web tests on Windows in CI',
     pr: pr(9002, 'Web tests on Windows', 'ether/ci-windows', 'open', 'failed', 'none', {
       failed_checks: ['web (windows-latest)', 'clippy'],
+      check_counts: { passed: 6, failed: 2, running: 0, total: 8 },
       auto_fix: true,
     }),
     fixRuns: 3,
@@ -650,7 +660,9 @@ async function main() {
   done('review', {
     agent: rook,
     title: 'Show the node name in the header',
-    pr: pr(9003, 'Node name in the header', 'ether/header-node', 'open', 'passed'),
+    pr: pr(9003, 'Node name in the header', 'ether/header-node', 'open', 'passed', 'none', {
+      ci_fixed: { at: at(day - 2 * hour), tries: 2 },
+    }),
     messages: [
       ['me', 'Show which node serves the page, in the header.', day],
       ['agent', 'Done: PR #9003 (demo). Checks pass; it waits for a review.', day - hour],
@@ -682,7 +694,10 @@ async function main() {
     agent: rook,
     title: 'Fix the flaky clock test',
     itemState: 'done',
-    pr: pr(9006, 'Fix the flaky clock test', 'ether/clock-test', 'merged', 'passed', 'approved'),
+    pr: pr(9006, 'Fix the flaky clock test', 'ether/clock-test', 'merged', 'passed', 'approved', {
+      // In this month on each day, for the count on the agent page.
+      merged_at: Math.max(at(2 * day), Date.parse(`${new Date(now).toISOString().slice(0, 7)}-01T00:00:00Z`)),
+    }),
     messages: [
       ['me', 'The clock test fails one time in twenty. Find out why.', 3 * day],
       ['agent', 'It read the real clock. It now uses the test clock: PR #9006 (demo).', 3 * day - hour],
@@ -809,6 +824,31 @@ async function main() {
     body: 'Renew it on the owner machine with `ether owner sign`.',
     created: at(26 * hour),
   });
+  // Problems that Ether finds itself: each goes to who can correct it.
+  const problem = (key, cause, subject, ago, o) =>
+    inbox(key, { project: null, person: me.id, about: { cause, subject }, created: at(ago), ...o });
+  problem('git', 'git_connection', 'seed-git', 50 * min, {
+    kind: 'problem',
+    title: 'GitHub refused the shared connection',
+    body: 'The connection demo-team expired or was removed on GitHub. Threads and changes are safe. Agents cannot read or push until you connect it again.',
+  });
+  problem('model', 'model_sign_in', 'seed-model', 2 * hour, {
+    kind: 'problem',
+    title: 'Demo model refused its shared key',
+    body: "The model's service no longer takes the key or the identity of Ether. Threads are safe. Agents that use this model fail until you correct it.",
+  });
+  problem('stopped', 'agent_stopped', wren.id, 5 * hour, {
+    kind: 'problem',
+    agent: wren.id,
+    title: 'Wren is stopped',
+    body: 'It starts no work, and its runs stopped. Its threads and changes are safe. It works again when you resume it.',
+  });
+  problem('spent', 'budget_used', rook.id, 6 * hour, {
+    kind: 'budget',
+    agent: rook.id,
+    title: 'Rook used its budget and stopped',
+    body: 'It used $20.00 of $20.00 this month. Its threads and changes are safe. It starts again when you raise the budget.',
+  });
   inbox('done', {
     kind: 'question',
     thread: sid('th-answered'),
@@ -882,7 +922,7 @@ async function main() {
     title: 'Tidy the README of my dotfiles',
     worker: 'Assistant',
     state: 'needs_you',
-    repo: project.repo,
+    repo: projectRepo,
     messages: [
       ['me', 'Tidy the README: shorter, with an install section.', 15 * min],
       ['agent', 'Should the install section use the script or manual steps?', 10 * min],
@@ -896,7 +936,7 @@ async function main() {
   });
 
   const r = await seed({ put });
-  console.log(`Seeded project "${projectName}" (${project.repo}): ${r.written} objects, ${marks.length} marked.`);
+  console.log(`Seeded project "${projectName}" (${projectRepo}): ${r.written} objects, ${marks.length} marked.`);
   console.log(`Open ${base}/projects/${project.id}/work`);
 }
 

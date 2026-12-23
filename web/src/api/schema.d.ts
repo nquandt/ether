@@ -1619,6 +1619,17 @@ export interface components {
              */
             version?: number | null;
         };
+        /** @description The run that an agent works on. */
+        AgentWork: {
+            project?: string | null;
+            /** Format: int64 */
+            run_number?: number | null;
+            space: string;
+            /** Format: int64 */
+            started: number;
+            state: components["schemas"]["RunState"];
+            thread: string;
+        };
         ApiError: {
             /**
              * @description `refused`, `unavailable`, `not_found`, `unauthorized`, `forbidden`,
@@ -1635,6 +1646,16 @@ export interface components {
         ApplyBody: {
             /** @description Default: the newest version that a node shows as available. */
             version?: string | null;
+        };
+        /** @description Who a work item goes to. */
+        Assignee: {
+            agent: string;
+            /** @enum {string} */
+            kind: "agent";
+        } | {
+            /** @enum {string} */
+            kind: "person";
+            person: string;
         };
         /** @description One record of the audit. */
         AuditEntry: {
@@ -1794,6 +1815,20 @@ export interface components {
         };
         /** @enum {string} */
         Channel: "stable" | "preview";
+        /** @description How many checks of a PR are in each state, when Ether last read them. */
+        CheckCounts: {
+            /** Format: int64 */
+            failed: number;
+            /** Format: int64 */
+            passed: number;
+            /**
+             * Format: int64
+             * @description Checks that wait or run.
+             */
+            running: number;
+            /** Format: int64 */
+            total: number;
+        };
         CheckReport: {
             /** @description What failed, in words. */
             error?: string | null;
@@ -1809,6 +1844,16 @@ export interface components {
         };
         /** @enum {string} */
         Checks: "none" | "pending" | "passed" | "failed";
+        /** @description Failed checks of a PR that pass again after fix runs. */
+        CiFixed: {
+            /** Format: int64 */
+            at: number;
+            /**
+             * Format: int32
+             * @description How many fix runs it took.
+             */
+            tries: number;
+        };
         ClaimBody: {
             code: string;
             email?: string | null;
@@ -2331,6 +2376,7 @@ export interface components {
             snooze_until?: number | null;
         };
         InboxItem: {
+            about?: components["schemas"]["ProblemAbout"] | null;
             /**
              * @description The agent it is about: the agent of a budget item, or the agent that
              *     the run acts as. None for older items and for runs of a person.
@@ -2393,8 +2439,35 @@ export interface components {
             /** Format: int64 */
             ms: number;
         };
+        /** @description An agent as the lists show it. */
+        ListedAgent: components["schemas"]["Agent"] & {
+            /**
+             * Format: int64
+             * @description When its last run changed; only runs that the person may read count.
+             */
+            last_run?: number | null;
+            /**
+             * Format: int64
+             * @description How many of its PRs were merged this month.
+             */
+            merged_this_month: number;
+            working?: components["schemas"]["AgentWork"] | null;
+        };
+        /** @description A work item as the lists show it. */
+        ListedItem: components["schemas"]["WorkItem"] & components["schemas"]["Progress"] & {
+            /**
+             * Format: int64
+             * @description How many runs it had.
+             */
+            runs: number;
+            /**
+             * Format: int64
+             * @description What all its runs cost.
+             */
+            spent_cents: number;
+        };
         /** @description A thread as one person sees it in a list. */
-        ListedThread: components["schemas"]["Thread"] & {
+        ListedThread: components["schemas"]["Thread"] & components["schemas"]["Progress"] & {
             /**
              * @description The person archived it, and nothing happened in it since. Only this
              *     person's lists leave it out.
@@ -2414,6 +2487,13 @@ export interface components {
             person: components["schemas"]["Person"];
             /** @description The spaces that this person sees: the team space first. */
             spaces: string[];
+            /**
+             * Format: int64
+             * @description The leader of the deployment space cannot save to the store: for how
+             *     long, in ms. None while saves go through. The reason is for an owner
+             *     only (`GET /deployment/storage`).
+             */
+            store_unsaved_ms?: number | null;
         };
         MePatch: {
             /** @description An empty string removes the email. */
@@ -2665,6 +2745,11 @@ export interface components {
             task: string;
         };
         NewThread: {
+            /**
+             * @description For a project thread: the agent that works in it, one that has the
+             *     project in its list. None: the agent of the project.
+             */
+            agent?: string | null;
             /** @description A model backend for a personal thread; else the first one. */
             backend?: string | null;
             from?: string | null;
@@ -2691,6 +2776,7 @@ export interface components {
             task: string;
         };
         NewWorkItem: {
+            assignee?: components["schemas"]["Assignee"] | null;
             body?: string | null;
             project: string;
             /** @description Start a run for it at once. */
@@ -2717,6 +2803,12 @@ export interface components {
         NodeUpdate: {
             /** @description A newer (or, when pinned, the pinned) version that the source offers. */
             available?: string | null;
+            /**
+             * Format: int64
+             * @description When the certificate of the node ends, in ms (none from an older
+             *     node).
+             */
+            cert_expires?: number | null;
             /**
              * Format: int64
              * @description When the node last asked the source (ms).
@@ -2979,11 +3071,18 @@ export interface components {
             branch: string;
             /** @description The branch is gone from the host: the next run makes a new branch. */
             branch_deleted?: boolean;
+            check_counts?: components["schemas"]["CheckCounts"] | null;
             checks: components["schemas"]["Checks"];
+            ci_fixed?: components["schemas"]["CiFixed"] | null;
             failed_checks: string[];
             /** @description The head commit of the PR when Ether last read it. */
             head?: string | null;
             host?: components["schemas"]["GitHost"];
+            /**
+             * Format: int64
+             * @description When the PR was merged (ms).
+             */
+            merged_at?: number | null;
             /** Format: int64 */
             number: number;
             /**
@@ -3011,6 +3110,44 @@ export interface components {
             state: string;
             title: string;
             url: string;
+        };
+        /** @description The problem of an Inbox item: the client shows its main action. */
+        ProblemAbout: {
+            cause: components["schemas"]["ProblemCause"];
+            /** @description The ID of the Git connection, the model or the agent. */
+            subject: string;
+        };
+        /**
+         * @description What is wrong, for an item that closes by itself (see
+         *     [`crate::problems`]).
+         * @enum {string}
+         */
+        ProblemCause: "git_connection" | "model_sign_in" | "agent_stopped" | "budget_used";
+        /** @description How far the newest run of a thread is. */
+        Progress: {
+            /**
+             * Format: int64
+             * @description And how many of them are done.
+             */
+            plan_done?: number | null;
+            /**
+             * Format: int64
+             * @description While the run works and it has a plan: how many items the plan has.
+             */
+            plan_size?: number | null;
+            /** @description The question that the run waits on. */
+            question?: string | null;
+            /**
+             * Format: int64
+             * @description The number of the run in its project or space. None: a node of an
+             *     older version started the run.
+             */
+            run_number?: number | null;
+            /**
+             * Format: int64
+             * @description While the run works: its last step.
+             */
+            step?: number | null;
         };
         Project: {
             acts_as: components["schemas"]["ActsAs"];
@@ -3235,6 +3372,12 @@ export interface components {
             /** @description What the run needs of the node that takes it (from its project). */
             needs?: components["schemas"]["Needs"];
             /**
+             * Format: int64
+             * @description Its number in the project or the personal space: 1, 2, 3. None: a
+             *     node of an older version started it (see [`crate::progress`]).
+             */
+            number?: number | null;
+            /**
              * @description The run waited on a question past the idle window: its sandbox is
              *     gone and it holds no slot. The answer (or Stop) resumes it on any
              *     node.
@@ -3308,6 +3451,12 @@ export interface components {
             /** @description The run branch: the same name in each repository. */
             branch?: string | null;
             changes?: components["schemas"]["Changes"] | null;
+            /**
+             * Format: int32
+             * @description For the PR loop: the fix runs for failed checks since they last
+             *     passed.
+             */
+            ci_tries?: number;
             /**
              * Format: int32
              * @description The commits of the run branch on the host; none before the first push
@@ -3543,6 +3692,12 @@ export interface components {
         };
         /** @description One service of the deployment. */
         SystemService: {
+            /**
+             * Format: int64
+             * @description When its certificate ends, in ms. None for a service that has not
+             *     said it yet.
+             */
+            cert_expires?: number | null;
             kind?: components["schemas"]["ServiceKind"] | null;
             name: string;
             /** @description Whether it answers now. */
@@ -3576,6 +3731,11 @@ export interface components {
          */
         Theme: "system" | "light" | "dark";
         Thread: {
+            /**
+             * @description The agent that the person chose for the thread. None: the agent of
+             *     its project.
+             */
+            agent?: string | null;
             /**
              * @description For a quick chat: the page that the person asked from, in words
              *     ("Billing · Work board · 29 items").
@@ -3744,9 +3904,12 @@ export interface components {
             start: string;
         };
         WorkItem: {
+            assignee?: components["schemas"]["Assignee"] | null;
             body: string;
             /** Format: int64 */
             created: number;
+            /** @description The person who added it. None: it is from before Ether kept this. */
+            created_by?: string | null;
             id: string;
             /** @description For example `BIL-212`. */
             key: string;
@@ -3767,9 +3930,12 @@ export interface components {
             version?: number;
         };
         WorkPatch: {
+            assignee?: components["schemas"]["Assignee"] | null;
             body?: string | null;
             state?: components["schemas"]["ItemState"] | null;
             title?: string | null;
+            /** @description `true`: the item goes to nobody. */
+            unassign?: boolean | null;
             /**
              * Format: int64
              * @description The `version` of the object when the form opened. If it changed
@@ -3801,7 +3967,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Agent"][];
+                    "application/json": components["schemas"]["ListedAgent"][];
                 };
             };
         };
@@ -6498,7 +6664,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkItem"][];
+                    "application/json": components["schemas"]["ListedItem"][];
                 };
             };
         };

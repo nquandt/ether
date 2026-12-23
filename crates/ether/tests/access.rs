@@ -679,3 +679,336 @@ async fn a_change_from_another_site_is_refused() {
     assert_eq!(read.send().await.unwrap().status(), StatusCode::OK);
     node.stop().await;
 }
+
+/// Ana's team with the project Billing of Rook, and the agent Wren. Ben is
+/// not a member of Billing. Returns the IDs of the project and of Wren.
+async fn billing(ana: &mut Client, rook: &Value) -> (String, String) {
+    let p = ana
+        .ok(
+            "POST",
+            "/projects",
+            Some(json!({"name": "Billing", "host": "github", "repo": "acme/billing", "agent": rook["id"]})),
+        )
+        .await;
+    let wren = ana
+        .ok(
+            "POST",
+            "/agents",
+            Some(json!({"name": "Wren", "backend": rook["backend"], "projects": [], "budget_cents": 500})),
+        )
+        .await;
+    let id = |v: &Value| v["id"].as_str().unwrap().to_string();
+    (id(&p), id(&wren))
+}
+
+/// Ends the newest run of a thread, so that the next message starts one.
+async fn end_run(node: &Node, thread: &Value, spent_cents: i64) {
+    let app = node.app();
+    let run = thread["run"]["id"].as_str().unwrap();
+    app.spaces
+        .patch::<ether::types::Run>(
+            "default",
+            run,
+            json!({"state": "done", "spent_cents": spent_cents}),
+        )
+        .await
+        .unwrap();
+    app.spaces
+        .patch::<ether::types::Thread>(
+            "default",
+            thread["thread"]["id"].as_str().unwrap(),
+            json!({"state": "done"}),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_uses_the_agent_that_the_person_chose() {
+    let w = World::new();
+    let node = w.start("node-a").await;
+    let (mut ana, _, rook) = team(&node).await;
+    let (p, wren) = billing(&mut ana, &rook).await;
+    let ask = |agent: Value| json!({"project": p, "text": "Fix the totals", "agent": agent});
+
+    // Wren does not have the project yet, and an agent needs a project.
+    let (s, v) = ana.send("POST", "/threads", Some(ask(json!(wren)))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let why = v["message"].as_str().unwrap();
+    assert!(
+        why.contains("Wren is not assigned to project Billing"),
+        "{v}"
+    );
+    let (s, v) = ana
+        .send("POST", "/threads", Some(ask(json!("ag-nobody"))))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let (s, v) = ana
+        .send(
+            "POST",
+            "/threads",
+            Some(json!({"text": "Fix the totals", "agent": wren})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+
+    ana.ok(
+        "PATCH",
+        &format!("/agents/{wren}"),
+        Some(json!({"projects": [p]})),
+    )
+    .await;
+    let view = ana.ok("POST", "/threads", Some(ask(json!(wren)))).await;
+    assert_eq!(view["run"]["acts_as"]["agent"], wren);
+    assert_eq!(view["thread"]["worker"], "Wren");
+
+    // The next run of the thread is by the same agent.
+    end_run(&node, &view, 0).await;
+    let th = view["thread"]["id"].as_str().unwrap();
+    ana.ok(
+        "POST",
+        &format!("/s/default/threads/{th}/messages"),
+        Some(json!({"text": "And the cents"})),
+    )
+    .await;
+    let next = ana
+        .ok("GET", &format!("/s/default/threads/{th}"), None)
+        .await;
+    assert_ne!(next["run"]["id"], view["run"]["id"]);
+    assert_eq!(next["run"]["acts_as"]["agent"], wren);
+
+    // With no choice, the project's own agent works.
+    let view = ana.ok("POST", "/threads", Some(ask(Value::Null))).await;
+    assert_eq!(view["run"]["acts_as"]["agent"], rook["id"]);
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_runs_of_a_project_have_their_own_numbers() {
+    let w = World::new();
+    let node = w.start("node-a").await;
+    let (mut ana, _, rook) = team(&node).await;
+    let (p, _) = billing(&mut ana, &rook).await;
+    let ask = json!({"project": p, "text": "Fix the totals"});
+    let first = ana.ok("POST", "/threads", Some(ask.clone())).await;
+    assert_eq!(first["run"]["number"], 1);
+    let second = ana.ok("POST", "/threads", Some(ask.clone())).await;
+    assert_eq!(second["run"]["number"], 2);
+
+    // Two that start at the same time have two numbers.
+    let (mut a, mut b) = (ana.on(&node), ana.on(&node));
+    let (x, y) = tokio::join!(
+        a.ok("POST", "/threads", Some(ask.clone())),
+        b.ok("POST", "/threads", Some(ask.clone())),
+    );
+    let mut two = [&x, &y].map(|v| v["run"]["number"].as_u64().unwrap());
+    two.sort();
+    assert_eq!(two, [3, 4]);
+
+    // Another project starts at 1.
+    let docs = ana
+        .ok(
+            "POST",
+            "/projects",
+            Some(
+                json!({"name": "Docs", "host": "github", "repo": "acme/docs", "agent": rook["id"]}),
+            ),
+        )
+        .await;
+    let v = ana
+        .ok(
+            "POST",
+            "/threads",
+            Some(json!({"project": docs["id"], "text": "Write the guide"})),
+        )
+        .await;
+    assert_eq!(v["run"]["number"], 1);
+
+    // The list says the number, and the step while the run works.
+    let run = second["run"]["id"].as_str().unwrap();
+    node.app()
+        .spaces
+        .patch::<ether::types::Run>(
+            "default",
+            run,
+            json!({"state": "running", "step": 6, "plan": [
+                {"text": "Read", "state": "done"},
+                {"text": "Change", "state": "doing"},
+                {"text": "Test", "state": "todo"},
+            ]}),
+        )
+        .await
+        .unwrap();
+    let all = ana.ok("GET", "/threads", None).await;
+    let row = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == second["thread"]["id"])
+        .unwrap();
+    assert_eq!(
+        (
+            &row["run_number"],
+            &row["step"],
+            &row["plan_size"],
+            &row["plan_done"]
+        ),
+        (&json!(2), &json!(6), &json!(3), &json!(1)),
+        "{row}"
+    );
+    node.stop().await;
+}
+
+/// A run of an older version has no number. The numbers start after such
+/// runs, so that a new run does not look like the first one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_numbers_start_after_the_runs_of_an_older_version() {
+    let w = World::new();
+    let node = w.start("node-a").await;
+    let (mut ana, _, rook) = team(&node).await;
+    let (p, _) = billing(&mut ana, &rook).await;
+    let app = node.app();
+    for id in ["run-old-1", "run-old-2"] {
+        let old = json!({
+            "id": id, "space": "default", "thread": "th-old", "project": p,
+            "acts_as": {"kind": "agent", "agent": rook["id"]}, "worker": "Rook", "backend": "b",
+            "model": "echo", "state": "done", "step": 7, "plan": [], "holder": "", "holder_name": "",
+            "lease_epoch": 0, "lease_until": 0, "repos": [], "spent_cents": 5, "tokens": 0,
+            "question": null, "error": null, "activity": null, "started": 1, "updated": 2,
+        });
+        let old: ether::types::Run = serde_json::from_value(old).unwrap();
+        app.spaces.put("default", &old).await.unwrap();
+    }
+    let v = ana
+        .ok(
+            "POST",
+            "/threads",
+            Some(json!({"project": p, "text": "Fix the totals"})),
+        )
+        .await;
+    assert_eq!(v["run"]["number"], 3);
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_work_item_has_an_assignee_a_creator_and_its_cost() {
+    let w = World::new();
+    let node = w.start("node-a").await;
+    let (mut ana, mut ben, rook) = team(&node).await;
+    let (p, wren) = billing(&mut ana, &rook).await;
+    let ana_id = ana.ok("GET", "/me", None).await["person"]["id"].clone();
+    let ben_id = ben.ok("GET", "/me", None).await["person"]["id"].clone();
+    let item = ana
+        .ok(
+            "POST",
+            "/work",
+            Some(json!({"project": p, "title": "Round the cents"})),
+        )
+        .await;
+    assert_eq!(item["created_by"], ana_id);
+    assert_eq!(item["assignee"], Value::Null);
+    let path = format!("/work/{}", item["id"].as_str().unwrap());
+    let to_ben = json!({"assignee": {"kind": "person", "person": ben_id}});
+    let to_wren = json!({"assignee": {"kind": "agent", "agent": wren}});
+
+    // It goes only to who may work in the project.
+    for (who, why) in [
+        (&to_ben, "Ben is not a member of project Billing"),
+        (&to_wren, "Wren is not assigned to project Billing"),
+    ] {
+        let (s, v) = ana.send("PATCH", &path, Some(who.clone())).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+        assert!(v["message"].as_str().unwrap().contains(why), "{v}");
+        let mut new = who.clone();
+        new["project"] = json!(p);
+        new["title"] = json!("Mine");
+        let (s, v) = ana.send("POST", "/work", Some(new)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    }
+    // And a person who is not a member changes nothing.
+    for body in [to_ben.clone(), json!({"unassign": true})] {
+        let (s, v) = ben.send("PATCH", &path, Some(body)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    }
+
+    ana.ok(
+        "PATCH",
+        &format!("/projects/{p}"),
+        Some(json!({"add_member": ben_id})),
+    )
+    .await;
+    let v = ben.ok("PATCH", &path, Some(to_ben)).await;
+    assert_eq!(v["assignee"]["person"], ben_id);
+    let v = ben
+        .ok("PATCH", &path, Some(json!({"unassign": true})))
+        .await;
+    assert_eq!(v["assignee"], Value::Null);
+
+    // The agent that has the item works on it.
+    ana.ok(
+        "PATCH",
+        &format!("/agents/{wren}"),
+        Some(json!({"projects": [p]})),
+    )
+    .await;
+    ben.ok("PATCH", &path, Some(to_wren)).await;
+    let v = ben.ok("POST", &format!("{path}/start"), None).await;
+    let th = v["thread"]["id"].as_str().unwrap().to_string();
+    let at = format!("/s/default/threads/{th}");
+    let view = ben.ok("GET", &at, None).await;
+    assert_eq!(view["run"]["acts_as"]["agent"], wren);
+
+    // The spend is of all its runs.
+    end_run(&node, &view, 120).await;
+    ben.ok(
+        "POST",
+        &format!("{at}/messages"),
+        Some(json!({"text": "And the tax"})),
+    )
+    .await;
+    let view = ben.ok("GET", &at, None).await;
+    end_run(&node, &view, 45).await;
+    let all = ana.ok("GET", "/work", None).await;
+    assert_eq!(
+        (
+            &all[0]["spent_cents"],
+            &all[0]["runs"],
+            &all[0]["run_number"]
+        ),
+        (&json!(165), &json!(2), &json!(2)),
+        "{all}"
+    );
+
+    // An item with no assignee goes to the project's agent when it starts.
+    let v = ana
+        .ok(
+            "POST",
+            "/work",
+            Some(json!({"project": p, "title": "Add the tax", "start": true})),
+        )
+        .await;
+    assert_eq!(v["assignee"]["agent"], rook["id"]);
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_shows_its_work_only_to_the_members_of_the_project() {
+    let w = World::new();
+    let node = w.start("node-a").await;
+    let (mut ana, mut ben, rook) = team(&node).await;
+    let (p, _) = billing(&mut ana, &rook).await;
+    ana.ok(
+        "POST",
+        "/threads",
+        Some(json!({"project": p, "text": "Fix the totals"})),
+    )
+    .await;
+    let id = rook["id"].as_str().unwrap();
+    let a = agent_of(&mut ana, id).await;
+    assert_eq!(a["working"]["project"], p, "{a}");
+    assert_eq!(a["working"]["run_number"], 1);
+    let a = agent_of(&mut ben, id).await;
+    assert_eq!(a["working"], Value::Null, "{a}");
+    assert_eq!(a["last_run"], Value::Null);
+    node.stop().await;
+}

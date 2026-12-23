@@ -27,6 +27,7 @@ use utoipa_axum::routes;
 use crate::app::*;
 use crate::audit::{self, AuditFilter, AuditFormat, AuditPage};
 use crate::model::{DEPLOYMENT, Obj, Query};
+use crate::progress::{self, ListedAgent, ListedItem, Progress};
 use crate::spaces::SpaceError;
 use crate::types::*;
 
@@ -707,6 +708,11 @@ pub struct MeInfo {
     /// Agent ID. None without Entra.
     #[serde(default)]
     pub microsoft: Option<MicrosoftInfo>,
+    /// The leader of the deployment space cannot save to the store: for how
+    /// long, in ms. None while saves go through. The reason is for an owner
+    /// only (`GET /deployment/storage`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_unsaved_ms: Option<u64>,
 }
 
 /// The Microsoft Entra state of a person and of the deployment.
@@ -755,6 +761,7 @@ async fn me(State(app): S, Me(p): Me) -> R<MeInfo> {
         spaces,
         oidc_linked,
         microsoft,
+        store_unsaved_ms: app.spaces.health().unsaved_ms(now_ms()),
     }))
 }
 
@@ -874,6 +881,10 @@ async fn set_space_nodes(app: &App, mut p: Person, list: Vec<String>) -> R<Perso
     app.spaces
         .patch::<Person>(DEPLOYMENT, &p.id, json!({ "space_nodes": list }))
         .await?;
+    // The next request for the space finds it here, if this node may hold it.
+    if list.contains(&app.node_id) {
+        app.spaces.wanted(&p.space).await;
+    }
     p.space_nodes = Some(list);
     Ok(Json(p))
 }
@@ -2619,19 +2630,15 @@ async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<B
             )));
         }
     }
-    let id = new_id("be");
-    if let Some(s) = &secret {
-        app.set_secret(&id, s.trim()).await?;
-    }
     let azure_mode = azure.as_ref().and(b.azure);
     let (base_url, catalog) = match azure {
         Some((base, catalog)) => (Some(base), catalog),
         None if personal => (None, Default::default()),
         None => (b.base_url, Default::default()),
     };
-    let backend = Backend {
+    let mut backend = Backend {
         version: 0,
-        id,
+        id: new_id("be"),
         name: b.name,
         kind: b.kind,
         base_url,
@@ -2649,7 +2656,15 @@ async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<B
         has_secret: secret.is_some(),
         created: now_ms(),
     };
+    if let Some(s) = &secret {
+        // A new key for a model whose key was refused: it stays that model.
+        if let Some(old) = crate::problems::replaced_backend(&app, &backend).await? {
+            (backend.id, backend.created) = (old.id, old.created);
+        }
+        app.set_secret(&backend.id, s.trim()).await?;
+    }
     app.spaces.put(DEPLOYMENT, &backend).await?;
+    app.problems.renewed(&backend.id);
     Ok(Json(backend))
 }
 
@@ -2667,6 +2682,7 @@ async fn delete_backend(
         None => {}
     }
     remove_backend(&app, &id).await?;
+    app.problems.wake();
     if let Some(person) = be.and_then(|b| b.person) {
         app.copilot.forget(&person);
     }
@@ -2931,10 +2947,8 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
     if let Some(org) = &b.org {
         crate::connections::keep_short(&app, person.as_deref(), Some(org)).await?;
     }
-    let id = new_id("git");
-    app.set_secret(&id, &token).await?;
-    let conn = GitConn {
-        id,
+    let mut conn = GitConn {
+        id: new_id("git"),
         host: b.host,
         auth: GitAuth::Pat,
         login,
@@ -2947,8 +2961,20 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
         ended: false,
         created: now_ms(),
     };
-    app.spaces.put(DEPLOYMENT, &conn).await?;
+    keep_git(&app, &mut conn, &token).await?;
     Ok(Json(conn))
+}
+
+/// Stores a new connection and its secret. When the host refused the
+/// credential of the same account before, the connection keeps its ID.
+async fn keep_git(app: &App, conn: &mut GitConn, secret: &str) -> Result<(), Fail> {
+    if let Some(id) = crate::problems::replaced_git(app, conn).await? {
+        conn.id = id;
+    }
+    app.set_secret(&conn.id, secret).await?;
+    app.spaces.put(DEPLOYMENT, conn).await?;
+    app.problems.renewed(&conn.id);
+    Ok(())
 }
 
 /// The login of a Microsoft Entra connection: it acts as no one of its own.
@@ -3070,8 +3096,7 @@ async fn add_github_app(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn,
     )
     .await
     .map_err(|e| bad(format!("GitHub gave no installation token: {e}")))?;
-    app.set_secret(&id, pem.trim()).await?;
-    let conn = GitConn {
+    let mut conn = GitConn {
         id,
         host: GitHost::Github,
         auth: GitAuth::App,
@@ -3085,7 +3110,7 @@ async fn add_github_app(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn,
         ended: false,
         created: now_ms(),
     };
-    app.spaces.put(DEPLOYMENT, &conn).await?;
+    keep_git(app, &mut conn, pem.trim()).await?;
     Ok(conn)
 }
 
@@ -3195,6 +3220,7 @@ async fn delete_git(State(app): S, Me(p): Me, Path(id): Path<String>) -> Result<
             )
             .await?;
     }
+    app.problems.wake();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3789,10 +3815,12 @@ async fn unarchive_project(State(app): S, Me(p): Me, Path(id): Path<String>) -> 
     Ok(Json(pr))
 }
 
-#[utoipa::path(get, path = "/agents", tag = "agents", responses((status = 200, body = Vec<Agent>)))]
-async fn agents(State(app): S, _me: Me) -> R<Vec<Agent>> {
+#[utoipa::path(get, path = "/agents", tag = "agents", responses((status = 200, body = Vec<ListedAgent>)))]
+async fn agents(State(app): S, Me(p): Me) -> R<Vec<ListedAgent>> {
     let t = team(&app).await?;
-    Ok(Json(app.spaces.list::<Agent>(&t, None).await?))
+    let ids = readable_ids(&app, &p).await?;
+    let all = app.spaces.list::<Agent>(&t, None).await?;
+    Ok(Json(progress::of_agents(&app, &t, all, &ids).await?))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -3903,6 +3931,14 @@ async fn patch_agent(
     }
     if let Some(x) = b.budget_cents {
         a.budget_cents = x;
+        // Ether stopped it at its budget: a higher budget starts it again.
+        let month = crate::runner::month_of(now_ms());
+        if a.stopped
+            && crate::problems::over_budget(&before, &month)
+            && !crate::problems::over_budget(&a, &month)
+        {
+            a.stopped = false;
+        }
     }
     if let Some(x) = b.agent_id {
         let x = AgentIdSetup {
@@ -3919,7 +3955,9 @@ async fn patch_agent(
     if let Some(x) = b.stopped {
         a.stopped = x;
     }
-    Ok(Json(save_edit(&app, &t, &before, &a, b.version).await?))
+    let saved = save_edit(&app, &t, &before, &a, b.version).await?;
+    app.problems.wake();
+    Ok(Json(saved))
 }
 
 /// What an agent's Agent ID reaches on Azure DevOps.
@@ -4267,6 +4305,8 @@ pub struct ListedThread {
     /// The person archived it, and nothing happened in it since. Only this
     /// person's lists leave it out.
     pub archived: bool,
+    #[serde(flatten)]
+    pub progress: Progress,
 }
 
 #[utoipa::path(get, path = "/threads", tag = "threads", params(ThreadFilter),
@@ -4311,10 +4351,16 @@ async fn threads(State(app): S, Me(p): Me, Q(f): Q<ThreadFilter>) -> R<Vec<Liste
             Err(SpaceError::Unavailable(_)) => Default::default(),
             Err(e) => return Err(e.into()),
         };
+    let mut runs = progress::of_threads(&app, &out).await?;
     let out = out
         .into_iter()
         .map(|thread| ListedThread {
             archived: marks.get(&thread.id).is_some_and(|a| a.holds(&thread)),
+            progress: thread
+                .run
+                .as_ref()
+                .and_then(|r| runs.remove(r))
+                .unwrap_or_default(),
             thread,
         })
         .collect();
@@ -4386,6 +4432,9 @@ pub struct NewThread {
     pub backend: Option<String>,
     pub model: Option<String>,
     pub from: Option<String>,
+    /// For a project thread: the agent that works in it, one that has the
+    /// project in its list. None: the agent of the project.
+    pub agent: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -4426,6 +4475,14 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
             (p.space.clone(), None)
         }
     };
+    if let Some(a) = &b.agent {
+        let Some(pr) = &project else {
+            return Err(bad(
+                "an agent works in a project only: choose a project, or leave out the agent",
+            ));
+        };
+        progress::agent_of(&app, &t, a, pr).await?;
+    }
     let title = crate::runner::title_of(text);
     let now = now_ms();
     let mut repos = Vec::new();
@@ -4460,6 +4517,7 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
         quick: false,
         expires: None,
         context: None,
+        agent: b.agent,
     };
     app.spaces.put(&space, &thread).await?;
     app.add_message(
@@ -4704,6 +4762,7 @@ async fn new_quick_chat(State(app): S, Me(p): Me, Json(b): Json<NewQuickChat>) -
         quick: true,
         expires: Some(crate::quick::expires_after(now)),
         context: crate::quick::clean_context(b.context.as_deref()),
+        agent: None,
     };
     app.spaces.put(&space, &thread).await?;
     app.add_message(
@@ -4986,8 +5045,8 @@ pub struct WorkFilter {
 
 /// The work items of the projects that the signed-in person may read.
 #[utoipa::path(get, path = "/work", tag = "work", params(WorkFilter),
-    responses((status = 200, body = Vec<WorkItem>)))]
-async fn work(State(app): S, Me(p): Me, Q(f): Q<WorkFilter>) -> R<Vec<WorkItem>> {
+    responses((status = 200, body = Vec<ListedItem>)))]
+async fn work(State(app): S, Me(p): Me, Q(f): Q<WorkFilter>) -> R<Vec<ListedItem>> {
     let t = team(&app).await?;
     let ids = readable_ids(&app, &p).await?;
     let mut items = app
@@ -4996,7 +5055,7 @@ async fn work(State(app): S, Me(p): Me, Q(f): Q<WorkFilter>) -> R<Vec<WorkItem>>
         .await?;
     items.retain(|i| ids.contains(&i.project));
     items.reverse();
-    Ok(Json(items))
+    Ok(Json(progress::of_items(&app, &t, items).await?))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -5007,6 +5066,8 @@ pub struct NewWorkItem {
     /// Start a run for it at once.
     #[serde(default)]
     pub start: bool,
+    /// An agent that may work in the project, or a person who may read it.
+    pub assignee: Option<Assignee>,
 }
 
 #[utoipa::path(post, path = "/work", tag = "work", request_body = NewWorkItem,
@@ -5014,6 +5075,9 @@ pub struct NewWorkItem {
 async fn add_work(State(app): S, Me(p): Me, Json(b): Json<NewWorkItem>) -> R<WorkItem> {
     let (t, mut pr) = readable_project(&app, &p, &b.project).await?;
     writable(&pr)?;
+    if let Some(a) = &b.assignee {
+        progress::check_assignee(&app, &t, &pr, a).await?;
+    }
     let n = pr.next_item;
     pr.next_item += 1;
     app.spaces.put(&t, &pr).await?;
@@ -5030,6 +5094,8 @@ async fn add_work(State(app): S, Me(p): Me, Json(b): Json<NewWorkItem>) -> R<Wor
         prs: Vec::new(),
         created: now,
         updated: now,
+        assignee: b.assignee,
+        created_by: Some(p.id.clone()),
     };
     app.spaces.put(&t, &item).await?;
     if b.start {
@@ -5049,6 +5115,25 @@ async fn start_item(
 ) -> Result<(WorkItem, String), Fail> {
     if item.thread.is_some() {
         return Err(bad("the work item has a thread"));
+    }
+    let project = app
+        .spaces
+        .get::<Project>(t, &item.project)
+        .await?
+        .ok_or_else(|| not_found("project"))?;
+    // The agent that has the item works on it. With no assignee, the item
+    // goes to the agent of the project.
+    let chosen = match &item.assignee {
+        Some(Assignee::Agent { agent }) => Some(agent.clone()),
+        _ => None,
+    };
+    if let Some(a) = &chosen {
+        progress::agent_of(app, t, a, &project).await?;
+    }
+    if let (None, ActsAs::Agent { agent }) = (&item.assignee, &project.acts_as) {
+        item.assignee = Some(Assignee::Agent {
+            agent: agent.clone(),
+        });
     }
     let now = now_ms();
     let text = if item.body.is_empty() {
@@ -5074,6 +5159,7 @@ async fn start_item(
         quick: false,
         expires: None,
         context: None,
+        agent: chosen,
     };
     app.spaces.put(t, &thread).await?;
     app.add_message(
@@ -5115,6 +5201,10 @@ pub struct WorkPatch {
     pub title: Option<String>,
     pub body: Option<String>,
     pub state: Option<ItemState>,
+    /// An agent that may work in the project, or a person who may read it.
+    pub assignee: Option<Assignee>,
+    /// `true`: the item goes to nobody.
+    pub unassign: Option<bool>,
     /// The `version` of the object when the form opened. If it changed
     /// since, nothing is saved: 409 `changed` with the current object. Leave
     /// it out to save anyway (the last write wins).
@@ -5146,6 +5236,14 @@ async fn patch_work(
     }
     if let Some(x) = b.state {
         item.state = x;
+    }
+    if let Some(a) = b.assignee {
+        let (_, project) = readable_project(&app, &p, &item.project).await?;
+        progress::check_assignee(&app, &t, &project, &a).await?;
+        item.assignee = Some(a);
+    }
+    if b.unassign == Some(true) {
+        item.assignee = None;
     }
     item.updated = now_ms();
     Ok(Json(save_edit(&app, &t, &before, &item, b.version).await?))
@@ -5202,6 +5300,7 @@ async fn answer_inbox(
         .spaces
         .get::<InboxItem>(&space, &id)
         .await?
+        .filter(|i| i.person.as_ref().is_none_or(|x| *x == p.id))
         .ok_or_else(|| not_found("inbox item"))?;
     may_read(&app, &p, item.project.as_deref()).await?;
     if item.resolved.is_some() {
@@ -5562,9 +5661,15 @@ async fn nodes(State(app): S, _me: Me) -> R<NodesView> {
         slots: Some(app.slots),
         running: Some(crate::runner::running_count(&app)),
     }];
+    // What each other node says of itself (none from an older node).
+    let reports: Vec<crate::update::NodeUpdate> =
+        app.spaces.list(DEPLOYMENT, None).await.unwrap_or_default();
+    let gateways = app.board.live(crate::app::now_ms());
     for (p, r) in mesh.ping_peers(crate::node::PEER_PING_LIMIT).await {
         let problem = r.err().map(|e| e.to_string());
         let id = p.id.to_string();
+        let report = reports.iter().find(|x| x.id == id);
+        let room = gateways.iter().find(|(n, _)| *n == id).map(|(_, c)| c);
         nodes.push(NodeInfo {
             leads: leads_of(&id),
             id,
@@ -5572,9 +5677,9 @@ async fn nodes(State(app): S, _me: Me) -> R<NodesView> {
             this_node: false,
             online: problem.is_none(),
             problem,
-            cert_expires: None,
-            slots: None,
-            running: None,
+            cert_expires: report.and_then(|x| x.cert_expires),
+            slots: room.map(|c| c.slots as usize),
+            running: room.map(|c| c.slots.saturating_sub(c.free) as usize),
         });
     }
     Ok(Json(NodesView {

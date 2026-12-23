@@ -53,6 +53,7 @@ macro_rules! obj {
         }
     };
 }
+pub(crate) use obj;
 
 /// A type whose stored objects of an older version are brought to the new
 /// form when they are read (see [`upgrade`]). It derives serde with
@@ -868,6 +869,10 @@ pub struct Thread {
     /// ("Billing · Work board · 29 items").
     #[serde(default)]
     pub context: Option<String>,
+    /// The agent that the person chose for the thread. None: the agent of
+    /// its project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// The parent of every quick chat, so that one list finds them (see
@@ -990,6 +995,16 @@ pub enum ReviewState {
     ChangesRequested,
 }
 
+/// How many checks of a PR are in each state, when Ether last read them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CheckCounts {
+    pub passed: u64,
+    pub failed: u64,
+    /// Checks that wait or run.
+    pub running: u64,
+    pub total: u64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct PrRef {
     #[serde(default = "github")]
@@ -1028,6 +1043,25 @@ pub struct PrRef {
     /// The repository is private; none: not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private: Option<bool>,
+    /// The last time that its failed checks passed again after Ether worked
+    /// on them.
+    #[serde(default)]
+    pub ci_fixed: Option<CiFixed>,
+    /// The checks by state. None: Ether did not read them yet, or the PR has
+    /// no checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_counts: Option<CheckCounts>,
+    /// When the PR was merged (ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_at: Option<u64>,
+}
+
+/// Failed checks of a PR that pass again after fix runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CiFixed {
+    pub at: u64,
+    /// How many fix runs it took.
+    pub tries: u32,
 }
 
 impl PrRef {
@@ -1237,6 +1271,10 @@ pub struct Run {
     /// model.
     #[serde(default)]
     pub ship_only: bool,
+    /// Its number in the project or the personal space: 1, 2, 3. None: a
+    /// node of an older version started it (see [`crate::progress`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
     /// What its newest sandbox did before the agent began.
     #[serde(default)]
     pub start: Option<crate::start_steps::Start>,
@@ -1298,6 +1336,10 @@ pub struct RunRepo {
     pub fixed_sha: Option<String>,
     #[serde(default)]
     pub seen_comment: u64,
+    /// For the PR loop: the fix runs for failed checks since they last
+    /// passed.
+    #[serde(default)]
+    pub ci_tries: u32,
 }
 
 impl RunRepo {
@@ -1316,6 +1358,7 @@ impl RunRepo {
             kept_print: None,
             fixed_sha: None,
             seen_comment: 0,
+            ci_tries: 0,
         }
     }
 
@@ -1716,6 +1759,14 @@ pub enum ItemState {
     Done,
 }
 
+/// Who a work item goes to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Assignee {
+    Agent { agent: String },
+    Person { person: String },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 #[serde(remote = "Self")]
 pub struct WorkItem {
@@ -1736,6 +1787,11 @@ pub struct WorkItem {
     /// 409 `changed` with the current object.
     #[serde(default)]
     pub version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<Assignee>,
+    /// The person who added it. None: it is from before Ether kept this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
 }
 obj!(WorkItem, "workitem", parent: project, sort: updated);
 upgraded!(WorkItem);
@@ -1756,8 +1812,32 @@ pub enum InboxKind {
     /// A node certificate expires soon.
     Certificate,
     /// An outside effect (a PR, a comment) failed on every try. Retry
-    /// tries it again.
+    /// tries it again. Or, with `about`, something that the person must
+    /// correct (see [`ProblemAbout`]).
     Problem,
+}
+
+/// What is wrong, for an item that closes by itself (see
+/// [`crate::problems`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProblemCause {
+    /// The Git host refuses a Git connection: connect it again.
+    GitConnection,
+    /// A model's service refuses the login or the key.
+    ModelSignIn,
+    /// An owner stopped the agent: resume it.
+    AgentStopped,
+    /// The agent used its budget of the month: raise the budget.
+    BudgetUsed,
+}
+
+/// The problem of an Inbox item: the client shows its main action.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ProblemAbout {
+    pub cause: ProblemCause,
+    /// The ID of the Git connection, the model or the agent.
+    pub subject: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -1784,6 +1864,9 @@ pub struct InboxItem {
     /// For a problem: the key of the effect in the outbox of the space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect: Option<String>,
+    /// For an item that closes by itself when its cause is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<ProblemAbout>,
 }
 obj!(InboxItem, "inbox", sort: created);
 

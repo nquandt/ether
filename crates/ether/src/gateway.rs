@@ -1059,10 +1059,19 @@ async fn model(
                 }
             }
         };
+        let ear = crate::problems::Ear::new(app, &a.route.backend);
         let mut resp = match ask(app, a, rest, &headers, body.clone()).await {
             Ok(r) => r,
-            Err(r) => return r,
+            Err(r) => {
+                // The gateway's own 401: GitHub takes the Copilot login no
+                // more. (A Pi login that is missing is about this node.)
+                if a.route.kind == BackendKind::GithubCopilot {
+                    ear.status(r.status().as_u16());
+                }
+                return r;
+            }
         };
+        ear.status(resp.status().as_u16());
         let h = answer_headers(&resp);
         let status = resp.status();
         let streams = h

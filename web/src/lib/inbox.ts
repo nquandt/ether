@@ -5,9 +5,11 @@
  * items).
  */
 
+import { money, plural } from './format';
 import { prsText } from './repos';
 
 type Kind = 'question' | 'review' | 'failed' | 'budget' | 'paused' | 'certificate' | 'problem';
+type Cause = 'git_connection' | 'model_sign_in' | 'agent_stopped' | 'budget_used';
 
 export type Item = {
   id: string;
@@ -19,9 +21,11 @@ export type Item = {
   answer?: string | null;
   thread?: string | null;
   project?: string | null;
+  agent?: string | null;
+  about?: { cause: Cause; subject: string } | null;
 };
 
-type Pr = { number: number };
+type Pr = { number: number; checks?: string; state?: string; ci_fixed?: { at: number; tries: number } | null };
 export type Th = {
   id: string;
   space: string;
@@ -40,6 +44,90 @@ export type Th = {
  */
 export const problemKinds: Kind[] = ['failed', 'budget', 'paused', 'certificate', 'problem'];
 
+/** The parts of the Inbox: all of it, what needs the person, only the problems. */
+export type Part = 'needs' | 'problems' | 'all';
+
+/** Whether an item is a problem and not a question or a review. */
+export const isProblem = (i: Pick<Item, 'kind'>): boolean => problemKinds.includes(i.kind);
+
+/** The open items and the updates of one part. Updates are only in `all`. */
+export function partOf<I extends Item>(part: Part, open: I[], ups: Update[]): { open: I[]; ups: Update[] } {
+  if (part === 'all') return { open, ups };
+  return { open: part === 'problems' ? open.filter(isProblem) : open, ups: [] };
+}
+
+/** Red: something stopped. Amber: something waits for the person. */
+export function itemTone(i: Pick<Item, 'kind' | 'about'>): 'warn' | 'danger' {
+  switch (i.about?.cause) {
+    case 'agent_stopped':
+      return 'danger';
+    case 'budget_used':
+    case 'git_connection':
+    case 'model_sign_in':
+      return 'warn';
+  }
+  return i.kind === 'failed' || i.kind === 'certificate' || i.kind === 'problem' ? 'danger' : 'warn';
+}
+
+const KIND: Record<Kind, string> = {
+  question: 'Question',
+  review: 'Review',
+  failed: 'Failed',
+  budget: 'Budget',
+  paused: 'Paused',
+  certificate: 'Certificate',
+  problem: 'Problem',
+};
+const CAUSE: Record<Cause, string> = {
+  git_connection: 'Git connection',
+  model_sign_in: 'Model sign-in',
+  agent_stopped: 'Agent',
+  budget_used: 'Budget',
+};
+
+/** What an item is, in one or two words. */
+export const kindName = (i: Pick<Item, 'kind' | 'about'>): string => (i.about ? CAUSE[i.about.cause] : KIND[i.kind]);
+
+/** The checks of the open PRs: one that is behind counts for all. */
+export function ciText(prs: Pr[] | undefined): string {
+  const open = (prs ?? []).filter((p) => (p.state ?? 'open') === 'open');
+  if (open.some((p) => p.checks === 'failed')) return 'CI failed';
+  if (open.some((p) => p.checks === 'pending')) return 'CI running';
+  return open.some((p) => p.checks === 'passed') ? 'CI passed' : '';
+}
+
+const short = (cents: number) => (cents % 100 === 0 ? '$' + cents / 100 : money(cents));
+
+/** "$32 of $40" of an agent. */
+export function budgetText(a: { spent_cents: number; budget_cents: number } | undefined): string {
+  return a ? short(a.spent_cents) + ' of ' + short(a.budget_cents) : '';
+}
+
+/** The header of an open item: "Rook asks · Billing · BIL-212". */
+export function headText(i: Item, who: string | undefined, where: string | undefined, key: string | undefined): string {
+  const lead = who && i.kind === 'question' ? `${who} asks` : who && i.kind === 'review' ? `${who} asks for a review` : kindName(i);
+  return [lead, where, key].filter(Boolean).join(' · ');
+}
+
+type RunLine = { step: number; plan: unknown[]; spent_cents: number; parked?: boolean };
+
+/**
+ * What happens to the run while its question is open. A question has no
+ * limit; the run gives its sandbox back after a while and goes on with the
+ * answer.
+ */
+export function waitText(who: string, r: Pick<RunLine, 'parked'> | null | undefined): string {
+  return r?.parked
+    ? `${who} is paused, uses no sandbox and keeps its work. Your answer starts it again.`
+    : `${who} waits for your answer, with no time limit. After a few minutes it pauses to free its sandbox and keeps its work.`;
+}
+
+/** "Step 6 · $1.84 so far". */
+export function runText(r: RunLine | null | undefined): string {
+  if (!r) return '';
+  return [r.step > 0 ? `Step ${r.step}` : '', `${money(r.spent_cents)} so far`].filter(Boolean).join(' · ');
+}
+
 /** "3 need you", "1 needs you", "Nothing needs you". */
 export function needLine(n: number): string {
   if (n === 0) return 'Nothing needs you';
@@ -53,11 +141,17 @@ export function openItems<I extends Item>(items: I[] | undefined, now: number): 
     .sort((a, b) => b.created - a.created);
 }
 
-/** The line under an item that needs you: who asks and where ("Rook · Billing"). */
-export function itemLine(i: Item, who: string | undefined, where: string, kindName: string): string {
-  if (problemKinds.includes(i.kind) || !who) return `${kindName} · ${where}`;
-  return `${who} · ${where}`;
+/**
+ * The line under an item that needs you: who asks and where, and the state of
+ * the checks or the budget ("Rook · Billing · CI passed"). `where` is
+ * undefined for a problem that is in no project.
+ */
+export function itemLine(i: Item, who: string | undefined, where: string | undefined, extra = ''): string {
+  return [isProblem(i) || !who ? kindName(i) : who, where, extra].filter(Boolean).join(' · ');
 }
+
+/** How an item with no answer ended: a problem also closes by itself. */
+export const resolvedText = (i: Pick<Item, 'about'>): string => (i.about ? 'Closed' : 'Dismissed');
 
 export type Update =
   | { key: string; at: number; title: string; line: string; item: string }
@@ -75,15 +169,26 @@ export function updates(
   now: number,
 ): Update[] {
   const out: Update[] = [];
+  const line = (what: string, i: Item) => (i.about && !i.project ? `${what} · ${kindName(i)}` : `${what} · ${where(i.project)}`);
   for (const i of items ?? []) {
     if (i.resolved != null) {
-      const what = i.answer ? `Answered: ${i.answer}` : 'Dismissed';
-      out.push({ key: `i-${i.id}`, at: i.resolved, title: i.title, line: `${what} · ${where(i.project)}`, item: i.id });
+      const what = i.answer ? `Answered: ${i.answer}` : resolvedText(i);
+      out.push({ key: `i-${i.id}`, at: i.resolved, title: i.title, line: line(what, i), item: i.id });
     } else if ((i.snoozed_until ?? 0) > now) {
-      out.push({ key: `i-${i.id}`, at: i.created, title: i.title, line: `Snoozed · ${where(i.project)}`, item: i.id });
+      out.push({ key: `i-${i.id}`, at: i.created, title: i.title, line: line('Snoozed', i), item: i.id });
     }
   }
   for (const t of threads ?? []) {
+    for (const p of t.prs ?? []) {
+      if (!p.ci_fixed) continue;
+      out.push({
+        key: `c-${t.id}-${p.number}-${p.ci_fixed.at}`,
+        at: p.ci_fixed.at,
+        title: `CI fixed on PR #${p.number}`,
+        line: [t.worker, where(t.project), plural(p.ci_fixed.tries, 'try', 'tries')].filter(Boolean).join(' · '),
+        thread: { space: t.space, id: t.id },
+      });
+    }
     const prs = prsText(t.prs);
     if (!t.project && !prs) continue;
     if (t.state !== 'done' && t.state !== 'idle') continue;

@@ -103,3 +103,6 @@ export function deviceRow(
   if (!d.this_device) parts.push(used);
   return { title, detail: parts.join(' · ') };
 }
+
+/** More than one device waits: "3 new devices want to sign in as you." */
+export const waitingText = (n: number): string => `${n} new devices want to sign in as you.`;

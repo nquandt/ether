@@ -1,29 +1,31 @@
 import { useEffect } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { useLocation, useParams } from '@tanstack/react-router';
-import type { MeInfo, Project, ThreadView } from '../api/client';
-import { keys } from '../api/hooks';
+import type { ListedItem, MeInfo, Project, ThreadView } from '../api/client';
+import { keys, useKnown } from '../api/hooks';
 import { pageOf, tabTitle } from '../lib/title';
 
 /**
  * Sets the title of the browser tab: the thread, project or page, and which
- * Ether it is. It only follows what the pages load (`enabled: false`): it
+ * Ether it is. It only follows what the pages load (`useKnown`): it
  * makes no request of its own.
  */
 export function TabTitle() {
   const { pathname } = useLocation();
-  const { space = '', id = '' } = useParams({ strict: false });
+  const { space = '', id = '', item } = useParams({ strict: false });
   const page = pathname.split('/')[1];
-  const me = useQuery<MeInfo>({ queryKey: keys.me, enabled: false });
-  const thread = useQuery<ThreadView>({ queryKey: keys.thread(space, id), enabled: false });
-  const projects = useQuery<Project[]>({ queryKey: keys.projects, enabled: false });
+  const me = useKnown<MeInfo>(keys.me);
+  const thread = useKnown<ThreadView>(keys.thread(space, id));
+  const projects = useKnown<Project[]>(keys.projects);
+  const work = useKnown<ListedItem[]>(keys.work);
   const what =
     page === 'threads'
-      ? thread.data?.thread.title
+      ? thread?.thread.title
       : page === 'projects'
-        ? projects.data?.find((p) => p.id === id)?.name
-        : undefined;
-  const title = tabTitle(what || pageOf(pathname), me.data?.deployment.name, window.location.host);
+        ? projects?.find((p) => p.id === id)?.name
+        : page === 'work'
+          ? work?.find((i) => i.id === item)?.title
+          : undefined;
+  const title = tabTitle(what || pageOf(pathname), me?.deployment.name, window.location.host);
   useEffect(() => {
     document.title = title;
   }, [title]);
