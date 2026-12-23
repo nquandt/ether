@@ -174,9 +174,11 @@ async function main() {
       agent: rook.id,
     });
     marks.push({ space: 'team', kind: 'project', id: project.id });
-  } else if (project.repo !== repo) {
-    console.log(`Reusing project "${projectName}" (repo ${project.repo}).`);
+  } else if (project.repos?.[0]?.name !== repo) {
+    console.log(`Reusing project "${projectName}" (repo ${project.repos?.[0]?.name}).`);
   }
+  // The API gives a list of repositories; the demo has one.
+  project.repo = project.repos?.[0]?.name ?? repo;
   await api('PATCH', `/agents/${rook.id}`, { projects: [project.id] });
   await api('PATCH', `/agents/${wren.id}`, { projects: [project.id] });
 
@@ -478,7 +480,7 @@ async function main() {
     worker: 'Rook',
     agent: rook,
     state: 'running',
-    messages: [['me', 'Explain how the sign-in works, with the files.', min / 2]],
+    messages: [['me', 'Explain how the sign-in works, with the files.', min / 2 + 1000]],
     run: {
       state: 'running',
       started: min / 2,

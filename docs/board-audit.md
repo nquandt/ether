@@ -181,7 +181,7 @@ After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 y
 | QuickChatDock | Code block in the answer | present | Markdown code blocks. | S | no | V1 |
 | QuickChatDock | Decision box "Start a thread with Rook", "Keep as thread" | partial | "Keep as thread" is built; "Start a thread with <agent>" is in "Not in V1 yet". | M | yes: hand a chat to an agent | V1 |
 | QuickChatDock | Field "Ask a follow-up", model, note "Docked chats stay open" | present (not in screenshot) | Exact text; the model is the Assistant's. | S | no | V1 |
-| Thread | Breadcrumb header (project / Threads / title) | present | Matches at full width. With the panel or the split open it is one link, and in a narrow column it goes as a whole. | S | no | V1 |
+| Thread | Breadcrumb header (project / Threads / title) | present | Matches at full width. With the panel or the split open it goes as a whole, and the title has the room. | S | no | V1 |
 | Thread | Status in header (blue dot, "Rook is working · 13m") | present | Matches. | S | no | V1 |
 | Thread | Compact / Detailed switch | present | Has a third level, Verbose (decision of 2026-12-22); on a narrow header it becomes one button. | S | no | V1 |
 | Thread | Changes button with file count | present | Shown when the run changed files. | S | no | V1 |
@@ -216,7 +216,7 @@ After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 y
 | ThreadPhone | Changes line "Edited 6 files · 212 tests passed" | partial | A boxed "3 files changed" with no test count; setup fold inline (the board leaves it out on the phone). | S | yes: test count | V1 |
 | ThreadPhone | "You answered: ..." line | present (not in screenshot) | Same code as the desktop. | S | no | V1 |
 | ThreadPhone | Live line | present | Matches. | S | no | V1 |
-| ThreadPhone | Composer with mic and round stop while running | partial | A send arrow, and the hint that Enter steers. Stop is in the sheet; no mic. | S | no | V1 (mic after V1) |
+| ThreadPhone | Composer with mic and round stop while running | partial | Send arrow only. Stop and the model are in the sheet; no mic. | S | no | V1 (mic after V1) |
 | ThreadPhoneSession | Bottom sheet with grab handle over a dimmed thread | present | Matches. | S | no | V1 |
 | ThreadPhoneSession | Sheet title "Run 41" + "Working · 13 min" | partial | The state chip is there; no run number yet (its place is ready). | S | yes: a run number | V1 |
 | ThreadPhoneSession | Plan section | present | Matches. | S | no | V1 |
