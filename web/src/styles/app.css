@@ -1595,19 +1595,6 @@ body {
   padding: var(--sat) var(--sar) 0 var(--sal);
   background: var(--background);
 }
-/* Behind the status bar. iOS blurs the top of a home-screen app, with the
-   buttons under it, unless a fixed element at the top edge gives it a plain
-   color. That must be a real element of its own: iOS does not use the shell,
-   which covers the full screen, or a pseudo-element. No height in a browser. */
-.o.ph-app .ph-status {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: var(--sat);
-  background: var(--background);
-  z-index: 1;
-}
 .o.ph-app.no-tabs {
   padding-bottom: var(--sab);
 }
