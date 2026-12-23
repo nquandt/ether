@@ -65,6 +65,10 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 #[path = "kept.rs"]
 mod kept;
 
+/// The start of a sandbox, and a run that failed.
+#[path = "start.rs"]
+mod start;
+
 const T0: u64 = 1_800_000_000;
 const DEP: &str = "dep-1";
 const SPACE: &str = "default";
@@ -139,6 +143,9 @@ impl SandboxGroup for Spy {
     }
     async fn inspect(&self, sb: &SandboxRef) -> Result<Option<SandboxInfo>, GroupError> {
         self.fake.inspect(sb).await
+    }
+    async fn out_of_memory(&self, sb: &SandboxRef) -> bool {
+        self.fake.out_of_memory(sb).await
     }
     async fn stop(&self, sb: &SandboxRef) -> Result<(), GroupError> {
         self.fake.stop(sb).await?;
@@ -662,15 +669,21 @@ async fn done_on(node: &Node, run: &str, thread: &str) -> Run {
     get_run(node, run).await.unwrap()
 }
 
-/// The steps of a run that moved from `a` to `b` by reattach.
-fn reattached_steps(a: &str, b: &str) -> Vec<(u64, StepKind, String, String)> {
+/// The steps of a run that moved from `a` to `b` by reattach; `why`: the
+/// line that says so.
+fn reattached_steps(a: &str, b: &str, why: String) -> Vec<(u64, StepKind, String, String)> {
     vec![
         (1, StepKind::Setup, a.into(), format!("Set up on {a}")),
         (2, StepKind::Model, a.into(), "- [ ] Write the notes".into()),
         (3, StepKind::Tool, a.into(), "Wrote notes.md".into()),
-        (4, StepKind::Setup, b.into(), format!("Reattached on {b}")),
-        (5, StepKind::Model, b.into(), DONE.into()),
+        (4, StepKind::Note, b.into(), why),
+        (5, StepKind::Setup, b.into(), format!("Reattached on {b}")),
+        (6, StepKind::Model, b.into(), DONE.into()),
     ]
+}
+
+fn went_offline(a: &str, b: &str) -> String {
+    format!("{a} went offline. {b} continues this run from step 3.")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -723,7 +736,10 @@ async fn a_gateway_restart_reattaches_the_same_sandbox_at_the_next_epoch() {
     assert_eq!(done.runner_ack, 8);
     // No frame twice, none lost: each step and message once, in order.
     let bn = b.app().node_name.clone();
-    assert_eq!(steps(&b, &p.run).await, reattached_steps("node-a", &bn));
+    assert_eq!(
+        steps(&b, &p.run).await,
+        reattached_steps("node-a", &bn, went_offline("node-a", &bn))
+    );
     assert_eq!(agent_messages(&b, &p.thread).await, [PLAN, DONE]);
     assert_eq!(session(&b, &p.run).await.as_deref(), Some(S3));
     // B never created a sandbox: one create, and B removed it at the end.
@@ -848,7 +864,14 @@ async fn a_drain_sends_moved_and_the_next_gateway_adopts_at_once() {
     assert_eq!(done.state, RunState::Done, "{done:#?}");
     assert_eq!(done.runner_sandbox, spec.name);
     let bn = b.app().node_name.clone();
-    assert_eq!(steps(&b, &p.run).await, reattached_steps("node-a", &bn));
+    assert_eq!(
+        steps(&b, &p.run).await,
+        reattached_steps(
+            "node-a",
+            &bn,
+            format!("node-a gave this run to {bn}. It continues from step 3.")
+        )
+    );
     assert_eq!(agent_messages(&b, &p.thread).await, [PLAN, DONE]);
     assert_eq!(w.group.fake.creates(), 1);
     tokio::time::timeout(GUARD, stopped_rx)
@@ -1038,8 +1061,8 @@ async fn a_gateway_that_dies_with_its_sandbox_restages_from_the_checkpoint() {
     assert_eq!(done.state, RunState::Done, "{done:#?}");
     assert_eq!(done.runner_sandbox, spec2.name);
     let bn = b.app().node_name.clone();
-    let mut want = reattached_steps("node-a", &bn);
-    want[3].3 = format!("Set up on {bn}");
+    let mut want = reattached_steps("node-a", &bn, went_offline("node-a", &bn));
+    want[4].3 = format!("Set up on {bn}");
     assert_eq!(steps(&b, &p.run).await, want);
     assert_eq!(w.group.fake.creates(), 2);
     b.stop().await;

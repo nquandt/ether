@@ -4317,6 +4317,10 @@
           "name": {
             "type": "string"
           },
+          "sandbox_limits": {
+            "$ref": "#/components/schemas/SandboxLimits",
+            "description": "The most that a project may set for its sandboxes."
+          },
           "team_space": {
             "type": "string",
             "description": "The team space where new projects go."
@@ -4363,6 +4367,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "sandbox_limits": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SandboxLimits",
+                "description": "The most that a project may set for its sandboxes. Runs that start\nlater keep to it, also in projects with a higher value."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "version": {
@@ -4558,6 +4573,82 @@
         "enum": [
           "issue",
           "pull_request"
+        ]
+      },
+      "FailedTry": {
+        "type": "object",
+        "description": "One try of a run that failed. The first makes Ether try again by itself.",
+        "required": [
+          "node",
+          "error",
+          "step",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "error": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string",
+            "description": "The node that ran it."
+          },
+          "step": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The last step that was saved before it failed.",
+            "minimum": 0
+          }
+        }
+      },
+      "Failure": {
+        "type": "object",
+        "description": "Why the run failed.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "during": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The command that ran when it failed."
+          },
+          "had_gb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The memory or disk that the sandbox had, in GB, if that ran out.",
+            "minimum": 0
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FailureKind"
+          },
+          "more_gb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "A retry can have this much. None: the deployment allows no more, or\nmore does not help.",
+            "minimum": 0
+          }
+        }
+      },
+      "FailureKind": {
+        "type": "string",
+        "enum": [
+          "memory",
+          "disk",
+          "empty_repo",
+          "other"
         ]
       },
       "FileChange": {
@@ -5579,6 +5670,28 @@
           "just_me",
           "team"
         ]
+      },
+      "MoreRoom": {
+        "type": "object",
+        "description": "More memory or disk than the project has, for the runs of one thread: a\nperson asked for it after a run failed (see [`crate::failure`]).",
+        "properties": {
+          "disk_gb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "memory_gb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        }
       },
       "MoveState": {
         "type": "object",
@@ -6982,6 +7095,10 @@
             },
             "description": "The project's repositories, at most [`MAX_REPOS`]. All are equal: a\nsandbox clones each of them, in its own folder."
           },
+          "sandbox": {
+            "$ref": "#/components/schemas/ProjectSandbox",
+            "description": "The setup command and the size of its sandboxes."
+          },
           "space": {
             "type": "string"
           },
@@ -7099,6 +7216,17 @@
             },
             "description": "The whole list of repositories. The owner or the person who made the\nproject. New runs only: a run that works keeps its list."
           },
+          "sandbox": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProjectSandbox",
+                "description": "The setup command and the size of the project's sandboxes, all of it.\nInside the deployment's `sandbox_limits`. The owner or the person who\nmade the project."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "trusted_authors": {
             "type": [
               "array",
@@ -7149,6 +7277,53 @@
           "name": {
             "type": "string",
             "description": "`owner/name` on GitHub; `project/repo` or `organization/project/repo`\non Azure DevOps."
+          }
+        }
+      },
+      "ProjectSandbox": {
+        "type": "object",
+        "description": "The sandbox settings of a project. A value that is not there: Ether's own.",
+        "properties": {
+          "cpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "disk_gb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Only an Azure sandbox group has a disk limit.",
+            "minimum": 0
+          },
+          "memory_gb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "setup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A shell command that each new sandbox runs after the clone and the\ninstall of the tools, before the agent begins. It runs in the\nrepository's folder (with several, in the folder above them), with\nthe rights of the run."
+          },
+          "setup_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Its time limit; 10 minutes with none.",
+            "minimum": 0
           }
         }
       },
@@ -7283,6 +7458,17 @@
               "null"
             ]
           },
+          "failure": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Failure",
+                "description": "Why it failed."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "fix_runs": {
             "type": "integer",
             "format": "int32",
@@ -7322,6 +7508,17 @@
           },
           "model": {
             "type": "string"
+          },
+          "more_room": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MoreRoom",
+                "description": "More memory or disk than the project sets, for this thread."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "needs": {
             "$ref": "#/components/schemas/Needs",
@@ -7391,6 +7588,17 @@
             "type": "integer",
             "format": "int64"
           },
+          "start": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Start",
+                "description": "What its newest sandbox did before the agent began."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "started": {
             "type": "integer",
             "format": "int64",
@@ -7416,6 +7624,13 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "tries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FailedTry"
+            },
+            "description": "The tries that failed, since a person started or retried it."
           },
           "ui_request": {
             "type": [
@@ -7475,6 +7690,15 @@
               }
             ]
           },
+          "commits": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The commits of the run branch on the host; none before the first push\n(or if an older version pushed it).",
+            "minimum": 0
+          },
           "fixed_sha": {
             "type": [
               "string",
@@ -7511,6 +7735,10 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "unpushed": {
+            "type": "boolean",
+            "description": "The work folder has changes that the branch on the host does not have."
           }
         }
       },
@@ -7563,6 +7791,38 @@
           "host",
           "aca"
         ]
+      },
+      "SandboxLimits": {
+        "type": "object",
+        "description": "The most that a project may set. Of the deployment.",
+        "required": [
+          "cpus",
+          "memory_gb",
+          "disk_gb",
+          "setup_minutes"
+        ],
+        "properties": {
+          "cpus": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "disk_gb": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "memory_gb": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "setup_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
       },
       "Schedule": {
         "type": "object",
@@ -7770,6 +8030,99 @@
             "type": "string"
           }
         }
+      },
+      "Start": {
+        "type": "object",
+        "description": "The start of the run's newest sandbox.",
+        "required": [
+          "at",
+          "steps"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The number of the run's step that says where it was set up: the\nthread shows the start there.",
+            "minimum": 0
+          },
+          "ready": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the agent could begin (ms); none while the sandbox starts.",
+            "minimum": 0
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StartStep"
+            }
+          }
+        }
+      },
+      "StartState": {
+        "type": "string",
+        "enum": [
+          "running",
+          "done",
+          "failed",
+          "stopped"
+        ]
+      },
+      "StartStep": {
+        "type": "object",
+        "required": [
+          "what",
+          "state",
+          "title",
+          "started"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its output, or why it failed."
+          },
+          "ended": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "started": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it began and ended (ms).",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/StartState"
+          },
+          "title": {
+            "type": "string"
+          },
+          "what": {
+            "$ref": "#/components/schemas/StartWhat"
+          }
+        }
+      },
+      "StartWhat": {
+        "type": "string",
+        "enum": [
+          "create",
+          "wake",
+          "connect",
+          "clone",
+          "tools",
+          "command",
+          "other"
+        ]
       },
       "Step": {
         "type": "object",

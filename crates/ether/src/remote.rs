@@ -57,8 +57,8 @@ use serde_json::{Value, json};
 use crate::harness::SandboxKind;
 use crate::runner_conn::{self, Expect, Incoming, Pins, RunnerConn};
 use crate::runner_protocol::{
-    Checkpoint, CheckpointRepo, Down, Hello, REPOS, SavedDiff, SavedSession, ShippedRepo, Stage,
-    Tool, Up,
+    Checkpoint, CheckpointRepo, Down, Hello, REPOS, SETUP_COMMAND, SavedDiff, SavedSession,
+    SetupState, ShippedRepo, Stage, Tool, Up,
 };
 use crate::sandbox::egress::{EgressPolicy, Route, Secret};
 use crate::sandbox::{self, GroupError, SandboxGroup, SandboxRef, SandboxSpec, SandboxState, Size};
@@ -116,6 +116,7 @@ pub struct RemoteSpec {
     /// Whose step files the runner may store and read.
     pub files: Option<crate::step_files::Scope>,
     pub stage: Stage,
+    pub size: Size,
     /// The repositories whose saved change is finished work: key and folder.
     pub finished: Vec<(String, String)>,
     /// The egress layer of the sandbox, if its calls to ruled hosts go
@@ -539,6 +540,8 @@ pub struct Remote {
     seen: bool,
     /// The stage has a list of repositories: the runner must take one.
     list: bool,
+    /// The stage has a setup command, which a runner before 0.1.21 ignores.
+    setup: bool,
     /// The repositories whose saved change is finished work, by key and
     /// folder (see [`crate::step_files::carried`]).
     finished: Vec<(String, String)>,
@@ -552,6 +555,7 @@ impl Remote {
         let runner_token = spec.runner_token.clone();
         // A reattached runner took its stage from an earlier owner.
         let list = spec.adopt.is_none() && spec.stage.repos.is_some();
+        let setup = spec.adopt.is_none() && spec.stage.setup.is_some() && !spec.stage.ship_only;
         let name = match &spec.adopt {
             Some(a) => a.sandbox.clone(),
             None => sandbox::sandbox_name(&spec.deployment, &spec.run, spec.epoch),
@@ -607,6 +611,7 @@ impl Remote {
                 gave_up: false,
                 seen: true,
                 list,
+                setup,
                 finished: spec.finished,
             });
         }
@@ -661,7 +666,7 @@ impl Remote {
                 l.insert(sandbox::LABEL_IDENTITY.into(), spec.identity.clone());
                 l
             },
-            size: Size::default(),
+            size: spec.size,
             egress,
             env,
             command: spec.command,
@@ -714,6 +719,7 @@ impl Remote {
             gave_up: false,
             seen: false,
             list,
+            setup,
             finished: spec.finished,
         })
     }
@@ -789,6 +795,7 @@ impl Remote {
             gave_up: false,
             seen: true,
             list: spec.stage.repos.is_some(),
+            setup: false,
             finished: spec.finished.clone(),
         };
         tokio::time::timeout_at(start + REUSE_CONNECT, async {
@@ -973,6 +980,20 @@ impl Remote {
         if !std::mem::replace(&mut self.seen, true)
             && let Some(since) = down
         {
+            self.queue.push_back(json!({"type": "runner_connected"}));
+            let hello = self.conn.hello();
+            let runs = |h: &Hello| h.ops.iter().any(|o| o == SETUP_COMMAND);
+            if let Some(h) = hello.filter(|h| self.setup && !runs(h)) {
+                self.queue.push_back(json!({
+                    "type": "runner_setup", "state": SetupState::Failed, "what": "command",
+                    "title": "The setup command did not run",
+                    "detail": format!(
+                        "The runner of this sandbox (ether-runner {}) is too old for a setup \
+                         command. Update the sandbox image.",
+                        h.runner.version
+                    ),
+                }));
+            }
             let dials = self.conn.hello().and_then(|h| h.dials);
             crate::log_line(&format!(
                 "[{}] the runner connected {} ms after the create{}",
@@ -1002,7 +1023,10 @@ impl Remote {
                 _ = tokio::time::sleep_until(look) => {
                     self.next_look = None;
                     if self.sandbox_gone().await {
-                        self.error = Some("the runner's sandbox stopped".into());
+                        self.error = Some(match self.group.out_of_memory(&self.sb).await {
+                            true => "the sandbox ran out of memory and stopped".into(),
+                            false => "the runner's sandbox stopped".into(),
+                        });
                         return None;
                     }
                     if since.elapsed() >= RECONNECT_GRACE {
@@ -1089,8 +1113,10 @@ impl Remote {
                 state,
                 title,
                 detail,
+                what,
                 ..
-            } => json!({"type": "runner_setup", "state": state, "title": title, "detail": detail}),
+            } => json!({"type": "runner_setup", "state": state, "title": title, "detail": detail,
+                "what": what}),
             Up::Settled { aborted, .. } => json!({"type": "agent_settled", "aborted": aborted}),
             Up::Error { reason, .. } => {
                 self.error = Some(reason);
@@ -1234,6 +1260,7 @@ impl Remote {
                     pushed: *pushed,
                     error: error.clone(),
                     kept_out: kept_out.clone(),
+                    commits: None,
                 }]),
             }),
             _ => None,
@@ -1305,6 +1332,7 @@ mod tests {
             acks: Arc::new(Acks::default()),
             files: None,
             stage: Stage::default(),
+            size: Size::default(),
             egress: None,
             finished: Vec::new(),
         }
