@@ -18,6 +18,7 @@ import { Picker } from '../../ui/Picker';
 import { RepoList } from '../../ui/RepoList';
 import { Card, PageHead, SettingsFrame, useSaved } from '../../ui/SettingsFrame';
 import { ProjectAudit } from './Audit';
+import { ProjectSandboxPage } from './Sandbox';
 
 /** The Settings tab of a project, as Settings: one topic on each page. */
 export function ProjectSettings({ p, asked }: { p: Project; asked: string | undefined }) {
@@ -49,6 +50,7 @@ export function ProjectSettings({ p, asked }: { p: Project; asked: string | unde
 const VIEWS: Record<ProjectPageId, (x: { p: Project }) => ReactNode> = {
   general: General,
   work: HowWorkIsDone,
+  sandbox: Sandbox,
   members: Members,
   automation: Automation,
   outside: Outside,
@@ -125,6 +127,10 @@ function General({ p }: { p: Project }) {
       {admin && <ArchiveCard p={p} />}
     </>
   );
+}
+
+function Sandbox({ p }: { p: Project }) {
+  return <ProjectSandboxPage p={p} admin={useAdmin(p)} />;
 }
 
 function HowWorkIsDone({ p }: { p: Project }) {

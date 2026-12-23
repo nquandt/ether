@@ -13,12 +13,16 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::app::*;
+use crate::failure::{FailedTry, Failure};
 use crate::gateway;
 use crate::harness::{Pi, SandboxKind, Spec};
-use crate::model::{Cmd, DEPLOYMENT, Query};
+use crate::model::{Cmd, DEPLOYMENT, Query, merge};
 use crate::remote::Remote;
-use crate::runner_protocol::CheckpointRepo;
+use crate::runner_protocol::{CheckpointRepo, StageSetup};
+use crate::sandbox::Size;
+use crate::sandbox_settings::{MoreRoom, SandboxLimits};
 use crate::spaces::{Res, SpaceError};
+use crate::start_steps::{Start, StartState, StartWhat};
 use crate::throttle::Why as Limit;
 use crate::types::*;
 
@@ -410,6 +414,10 @@ async fn start_run_as(
         }),
         kept: prev.as_ref().and_then(|p| p.kept.clone()),
         ship_only: why == Why::OpenPr,
+        start: None,
+        failure: None,
+        tries: Vec::new(),
+        more_room: prev.as_ref().and_then(|p| p.more_room),
     };
     if key.is_some() {
         app.spaces.insert(space, &run).await?;
@@ -655,7 +663,8 @@ pub async fn request_stop(app: &App, space: &str, run: &str) -> Res<()> {
 }
 
 /// `person` starts a failed run again: with the same checks as a new run.
-pub async fn retry(app: &App, person: &Person, space: &str, run: &str) -> Res<()> {
+/// `more`: in a sandbox with more of what ran out.
+pub async fn retry(app: &App, person: &Person, space: &str, run: &str, more: bool) -> Res<()> {
     let r = app
         .spaces
         .get::<Run>(space, run)
@@ -695,14 +704,25 @@ pub async fn retry(app: &App, person: &Person, space: &str, run: &str) -> Res<()
         None,
     )
     .await?;
-    app.spaces
-        .patch::<Run>(
-            space,
-            run,
-            json!({"state": RunState::Queued, "holder": "", "lease_until": 0, "error": null,
-                   "stop_requested": false, "activity": waiting_text(app)}),
-        )
-        .await?;
+    let mut patch = json!({"state": RunState::Queued, "holder": "", "lease_until": 0, "error": null,
+        "stop_requested": false, "activity": waiting_text(app), "failure": null, "tries": []});
+    if more {
+        let limits = app
+            .deployment()
+            .await?
+            .map(|d| d.sandbox_limits)
+            .unwrap_or_default();
+        let room = r.failure.as_ref().and_then(|f| f.room(&limits));
+        let room = room.ok_or_else(|| {
+            refused("this deployment allows no larger sandbox: retry the run as it was")
+        })?;
+        let had = r.more_room.unwrap_or_default();
+        patch["more_room"] = json!(MoreRoom {
+            memory_gb: room.memory_gb.or(had.memory_gb),
+            disk_gb: room.disk_gb.or(had.disk_gb),
+        });
+    }
+    app.spaces.patch::<Run>(space, run, patch).await?;
     app.spaces
         .patch::<Thread>(space, &r.thread, json!({"state": ThreadState::Running}))
         .await
@@ -1747,6 +1767,8 @@ struct Pushed<'a> {
     git: &'a RepoGit,
     head: String,
     pushed: bool,
+    /// The commits of the branch, if the runner counts them.
+    commits: Option<u32>,
 }
 
 async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -1829,6 +1851,12 @@ struct Job {
     no_retry: bool,
     /// The gateway's count of the run's model calls.
     meter: Option<Arc<crate::usage::Meter>>,
+    /// The size of the run's sandbox, and the setup command that it runs.
+    size: Size,
+    setup: Option<StageSetup>,
+    limits: SandboxLimits,
+    /// The shell command that the agent runs now, for the text of a failure.
+    during: Option<String>,
 }
 
 enum End {
@@ -1879,6 +1907,10 @@ impl Job {
             waits: None,
             no_retry: false,
             meter: None,
+            size: Size::default(),
+            setup: None,
+            limits: SandboxLimits::default(),
+            during: None,
         }
     }
 
@@ -2021,6 +2053,7 @@ impl Job {
         let adopt = self.adopt.is_some();
         let waiting =
             !adopt && self.run.state == RunState::NeedsInput && self.run.ui_request.is_some();
+        let moved = moved_text(&self.run, &app.node_name, app.company());
         let mut patch = json!({"holder_name": app.node_name, "parked": false, "waiting": null});
         // A parked run may come back for its Stop: keep the request.
         if !waiting && !adopt {
@@ -2028,7 +2061,8 @@ impl Job {
             patch["state"] = json!(RunState::Running);
             patch["activity"] = json!("Setting up");
         }
-        self.commit(None, patch, None).await?;
+        let step = moved.map(|t| (StepKind::Note, t, None));
+        self.commit(step, patch, None).await?;
         if !waiting {
             self.thread_patch(json!({"state": ThreadState::Running}))
                 .await;
@@ -2167,12 +2201,12 @@ impl Job {
             .await
             .map_err(|e| e.to_string())?
             .ok_or("the run's model is gone")?;
-        let team = app
-            .deployment()
-            .await
-            .map_err(|e| e.to_string())?
-            .map(|d| d.team_space)
+        let deployment = app.deployment().await.map_err(|e| e.to_string())?;
+        self.limits = deployment
+            .as_ref()
+            .map(|d| d.sandbox_limits)
             .unwrap_or_default();
+        let team = deployment.map(|d| d.team_space).unwrap_or_default();
         if let ActsAs::Agent { agent } = &self.run.acts_as {
             self.agent = app
                 .spaces
@@ -2186,6 +2220,11 @@ impl Job {
         // recall tools work on both: through the runner, each call goes to
         // the gateway's tool route on the runner connection.
         let recall_person = self.recall_person().await;
+        let project = match &self.run.project {
+            Some(p) => app.spaces.get::<Project>(&team, p).await.ok().flatten(),
+            None => None,
+        };
+        self.sandbox_settings(project.as_ref());
         let remote = self.remote_kind();
         if remote.is_none() && self.run.repos.len() > 1 {
             return Err(
@@ -2205,10 +2244,6 @@ impl Job {
         // in the deployment's records, before any call on its behalf. A
         // reattach keeps the sandbox, and its binding.
         let mut adopt = self.adopt.clone().filter(|_| remote.is_some());
-        let project = match &self.run.project {
-            Some(p) => app.spaces.get::<Project>(&team, p).await.ok().flatten(),
-            None => None,
-        };
         self.when_done = project.as_ref().map(|p| p.when_done).unwrap_or_default();
         let sandbox_egress = match &remote {
             Some((_, kind, _)) => self.sandbox_egress(*kind).await?,
@@ -2314,13 +2349,24 @@ impl Job {
         let (gits, no_git) = self.gits(&sandbox).await?;
         if remote.is_none()
             && let Some(g) = gits.first()
-            && let Some(merged) = self.clone_here(g, &ws).await?
         {
+            use {StartState::*, StartWhat::Clone};
+            // Before the "Set up" step, whose number the start has.
+            self.begin_start();
+            let what = format!("Cloning {}", g.repo.name);
+            let patch = self.start_step(Clone, Running, &what, None);
+            self.commit(None, patch, None).await?;
+            let merged = self.clone_here(g, &ws).await?;
+            let what = format!("Cloned {}", g.repo.name);
+            let patch = self.start_step(Clone, Done, &what, None);
+            self.commit(None, patch, None).await?;
             // Besides the answer of the person, if there is one.
-            self.note = Some(match self.note.take() {
-                Some(n) => format!("{n}\n\n{merged}"),
-                None => merged,
-            });
+            if let Some(merged) = merged {
+                self.note = Some(match self.note.take() {
+                    Some(n) => format!("{n}\n\n{merged}"),
+                    None => merged,
+                });
+            }
         }
         let branch = gits.first().and_then(|g| g.repo.branch.clone());
         for g in &gits {
@@ -2357,6 +2403,26 @@ impl Job {
             if adopt.is_some() {
                 setup["activity"] = json!("Working");
             }
+        }
+        if reuse.is_some() {
+            self.begin_start();
+            let title = "Waking the thread's sandbox";
+            merge(
+                &mut setup,
+                &self.start_step(StartWhat::Wake, StartState::Running, title, None),
+            );
+        } else if adopt.is_some() {
+            // It is there already, and its runner tells the rest.
+            merge(&mut setup, &self.start_there());
+        } else {
+            if remote.is_some() || gits.is_empty() {
+                self.begin_start();
+            }
+            let title = "Creating the sandbox";
+            merge(
+                &mut setup,
+                &self.start_step(StartWhat::Create, StartState::Running, title, None),
+            );
         }
         let branch_note = branch.map(|b| format!("Branch {b}"));
         let mut held = None;
@@ -2605,6 +2671,7 @@ impl Job {
                     adopt: adopt.clone(),
                     acks: self.acks.clone().unwrap_or_default(),
                     files: Some(scope),
+                    size: self.size,
                     stage: crate::runner_protocol::Stage {
                         work: work.into(),
                         instructions,
@@ -2629,6 +2696,7 @@ impl Job {
                         files: Some(files),
                         repos: (!stage_repos.is_empty()).then_some(stage_repos),
                         ship_only: self.run.ship_only,
+                        setup: self.setup.clone(),
                     },
                     finished,
                 };
@@ -2639,7 +2707,13 @@ impl Job {
                     }
                 } else {
                     match Remote::start(spec).await {
-                        Ok(r) => Harness::Remote(Box::new(r)),
+                        Ok(r) => {
+                            if adopt.is_none() {
+                                let patch = self.created();
+                                self.commit(None, patch, None).await?;
+                            }
+                            Harness::Remote(Box::new(r))
+                        }
                         Err(e) => {
                             gateway::finish(&self.token).await;
                             return Err(e);
@@ -2663,6 +2737,7 @@ impl Job {
                     repo: !self.run.repos.is_empty(),
                     session,
                     msb_home: self.r.msb_home.clone(),
+                    size: self.size,
                 };
                 let pi = match Pi::start(&spec).await {
                     Ok(p) => p,
@@ -2703,6 +2778,21 @@ impl Job {
                 Some(n) => format!("{told}\n{n}"),
                 None => told,
             });
+        }
+        if let (Harness::Local(_), false) = (&pi, self.run.ship_only) {
+            // Pi is there at once: it has no connection to wait for.
+            let title = "Created the sandbox";
+            self.start_step(StartWhat::Create, StartState::Done, title, None);
+            let patch = self.start_ready().unwrap_or_else(|| json!({}));
+            self.commit(None, patch, None).await?;
+            if self.setup.is_some() {
+                let step = (
+                    StepKind::Error,
+                    "The setup command did not run".to_string(),
+                    Some("The sandbox of this machine has no ether-runner, which runs it.".into()),
+                );
+                self.commit(Some(step), json!({}), None).await?;
+            }
         }
         let res = if self.run.ship_only {
             self.commit(None, json!({"activity": "Opening the PR"}), None)
@@ -2873,6 +2963,13 @@ impl Job {
         );
         git(ws, &clone_args(&header, &url, &g.repo.folder)).await?;
         let dir = ws.join(&g.repo.folder);
+        if git(&dir, &["for-each-ref", "--count=1"])
+            .await?
+            .trim()
+            .is_empty()
+        {
+            return Err(crate::failure::empty_repo(&g.repo.name));
+        }
         git(&dir, &["checkout", "-q", &base]).await?;
         git(&dir, &["checkout", "-q", "-B", &branch]).await?;
         // A pushed branch: start from it.
@@ -2938,7 +3035,8 @@ impl Job {
                 .then(|| diff_entry(r, &c.diff_base, &json!(c.diff_start), &json!(c.start)));
             let changes = changes_of(&c.numstat);
             if !changes.files.is_empty() || r.changes.is_some() {
-                set.push(json!({"host": r.host, "name": r.name, "changes": changes}));
+                set.push(json!({"host": r.host, "name": r.name, "changes": changes,
+                    "unpushed": !c.diff_start.trim().is_empty()}));
             }
             let at = self.diff.iter().position(|e| diff_key(e) == key);
             match (at, new) {
@@ -3005,6 +3103,8 @@ impl Job {
             "command": command,
             "listener": listener,
             "egress": egress.map(print_egress),
+            "size": self.size,
+            "setup": self.setup,
         }))
     }
 
@@ -3043,14 +3143,11 @@ impl Job {
                     note,
                 );
                 let ready = crate::kept::edit(&rec, json!({"ready": true}));
+                let title = "Woke the thread's sandbox";
+                let mut woke = self.start_step(StartWhat::Wake, StartState::Done, title, None);
+                woke["activity"] = json!("Working");
                 match self
-                    .commit_and(
-                        Some(step),
-                        json!({"activity": "Working"}),
-                        None,
-                        Vec::new(),
-                        vec![ready],
-                    )
+                    .commit_and(Some(step), woke, None, Vec::new(), vec![ready])
                     .await
                 {
                     Ok(out) => {
@@ -3261,13 +3358,15 @@ impl Job {
         if self.r.sandbox == SandboxKind::Aca && self.r.aca_runs.is_none() {
             return None;
         }
-        // Several repositories need the runner, also where one does not.
+        // Several repositories and a setup command need the runner, also
+        // where nothing else does.
+        let runner = self.run.repos.len() > 1 || self.setup.is_some();
         let image = matches!(
             self.r.sandbox,
             SandboxKind::Docker | SandboxKind::Microsandbox
         );
         let command = runner_command(self.r.sandbox, &self.r.app.data_dir)
-            .or_else(|| (image && self.run.repos.len() > 1).then(|| vec!["ether-runner".into()]))?;
+            .or_else(|| (image && runner).then(|| vec!["ether-runner".into()]))?;
         Some((group, self.r.sandbox, command))
     }
 
@@ -3369,9 +3468,14 @@ impl Job {
     ) -> Result<End, String> {
         let prompt = self.prompt(resumed, has_session).await?;
         let seen = self.run.seen_message;
+        // The runner takes the turn once its sandbox is ready.
+        let activity = match self.starting() {
+            true => "Starting the sandbox",
+            false => "Thinking",
+        };
         self.commit(
             None,
-            json!({"seen_message": seen, "activity": "Thinking"}),
+            json!({"seen_message": seen, "activity": activity}),
             None,
         )
         .await?;
@@ -3398,7 +3502,19 @@ impl Job {
                         tokio::time::sleep(Duration::from_millis(200)).await;
                         return Err(self.run.model_error.clone().unwrap_or_else(|| pi.exit_reason()));
                     };
-                    match ev["type"].as_str().unwrap_or_default() {
+                    let what = ev["type"].as_str().unwrap_or_default();
+                    if !matches!(what, "runner_setup" | "runner_connected")
+                        && let Some(mut patch) = self.start_ready()
+                    {
+                        // A runner of an older version does not say it.
+                        patch["activity"] = json!("Thinking");
+                        self.commit(None, patch, None).await?;
+                    }
+                    match what {
+                        "runner_connected" => {
+                            let patch = self.start_step(StartWhat::Connect, StartState::Done, "Connected", None);
+                            self.commit(None, patch, None).await?;
+                        }
                         "response" if ev["success"] == false => {
                             return Err(format!("Pi refused {}: {}", ev["command"], ev["error"]));
                         }
@@ -3427,6 +3543,7 @@ impl Job {
                         "tool_execution_start" => {
                             let id = ev["toolCallId"].as_str().unwrap_or_default().to_string();
                             tool_args.insert(id, ev["args"].clone());
+                            self.during = ev["args"]["command"].as_str().map(short_command);
                             let title = tool_title(&ev["toolName"], &ev["args"], false);
                             self.commit(None, json!({"activity": title}), None).await?;
                         }
@@ -3436,6 +3553,7 @@ impl Job {
                                 && ev["args"].is_null() {
                                     ev["args"] = a;
                                 }
+                            self.during = None;
                             self.on_tool(&ev, pi, ws).await?;
                         }
                         "extension_ui_request" => {
@@ -3463,9 +3581,26 @@ impl Job {
                 .as_str()
                 .map(|s| s.chars().take(n).collect::<String>())
         };
+        if ev["what"] == crate::start_steps::READY {
+            let mut patch = self.start_ready().unwrap_or_else(|| json!({}));
+            patch["activity"] = json!("Thinking");
+            return self.commit(None, patch, None).await;
+        }
         let title = cut("title", 200).unwrap_or_default();
-        if ev["state"] == "running" {
-            return self.commit(None, json!({"activity": title}), None).await;
+        let what = crate::start_steps::what_of(ev["what"].as_str());
+        let state = match ev["state"].as_str() {
+            Some("running") => StartState::Running,
+            Some("failed") => StartState::Failed,
+            _ => StartState::Done,
+        };
+        let mut patch = self.start_step(what, state, &title, cut("detail", 4000));
+        if state == StartState::Running {
+            patch["activity"] = json!(title);
+            return self.commit(None, patch, None).await;
+        }
+        // The "Set up" step says it, or the end of the run does.
+        if what == StartWhat::Clone {
+            return self.commit(None, patch, None).await;
         }
         // A failed setup does not end the run; the thread shows it as an error.
         let kind = if ev["state"] == "failed" {
@@ -3473,12 +3608,14 @@ impl Job {
         } else {
             StepKind::Setup
         };
-        self.commit(
-            Some((kind, title, cut("detail", 4000))),
-            json!({"activity": "Thinking"}),
-            None,
-        )
-        .await
+        if what == StartWhat::Command {
+            self.command = self.setup.as_ref().map(|s| s.command.clone());
+        }
+        if !self.starting() {
+            patch["activity"] = json!("Thinking");
+        }
+        self.commit(Some((kind, title, cut("detail", 4000))), patch, None)
+            .await
     }
 
     /// Each second: a stop, an answer, a steer message, the kill switch.
@@ -3929,10 +4066,14 @@ impl Job {
             )
             .await?;
         }
+        let base = std::fs::read_to_string(self.work.join("base")).map_err(|e| e.to_string())?;
+        let range = format!("{}..HEAD", base.trim());
+        let commits = git(ws, &["rev-list", "--count", &range]).await?;
         let one = Pushed {
             git: g,
             head,
             pushed,
+            commits: commits.trim().parse().ok(),
         };
         self.shipped(vec![one], &[]).await
     }
@@ -4132,6 +4273,7 @@ impl Job {
                     git,
                     head,
                     pushed: s.pushed,
+                    commits: s.commits,
                 }),
                 None => {
                     stay.push(repo.key());
@@ -4206,7 +4348,13 @@ impl Job {
         // know of the others. A stop before that commit loses nothing: the
         // next try finds the branches pushed and comes here again.
         let mut open = Vec::new();
-        for Pushed { git, head, pushed } in done {
+        for Pushed {
+            git,
+            head,
+            pushed,
+            commits,
+        } in done
+        {
             let (host, repo) = (git.repo.host, git.repo.name.clone());
             let branch = git.repo.branch.clone().unwrap_or_default();
             let of = |what: String, to: &str| match several {
@@ -4275,7 +4423,11 @@ impl Job {
                     of(format!("Pushed {branch}"), "to"),
                     Some(head.clone()),
                 );
-                let patch = one_repo(host, &repo, json!({"kept": false}));
+                let mut now = json!({"kept": false, "unpushed": false});
+                if let Some(n) = commits {
+                    now["commits"] = json!(n);
+                }
+                let patch = one_repo(host, &repo, now);
                 self.commit_with(Some(step), patch, None, effects).await?;
             }
             // With several repositories, only the ones that got something.
@@ -4356,33 +4508,55 @@ impl Job {
                     .await;
             }
             Ok(End::Stopped) => {
+                let mut patch = self.end_start(StartState::Stopped);
+                patch["state"] = json!(RunState::Stopped);
+                patch["activity"] = Value::Null;
                 let _ = self
-                    .commit(
-                        Some((StepKind::Note, "Stopped".into(), None)),
-                        json!({"state": RunState::Stopped, "activity": null}),
-                        None,
-                    )
+                    .commit(Some((StepKind::Note, "Stopped".into(), None)), patch, None)
                     .await;
                 self.thread_patch(json!({"state": ThreadState::Idle, "updated": now_ms()}))
                     .await;
             }
             Err(e) => {
                 eprintln!("run {}: {e}", self.run.id);
-                if self.run.retries == 0 && !self.no_retry {
+                // The same words, whoever found it; and no try can end it.
+                let empty = crate::failure::is_empty_repo(&e);
+                let e = match self.run.repos.as_slice() {
+                    [r] if empty => crate::failure::empty_repo(&r.name),
+                    _ => e,
+                };
+                let failure = self.failure(&e);
+                let mut patch = self.end_start(StartState::Failed);
+                patch["tries"] = self.tried(&e);
+                if self.run.retries == 0 && !self.no_retry && !empty {
+                    merge(
+                        &mut patch,
+                        &json!({"state": RunState::Queued, "retries": 1, "holder": "",
+                        "lease_until": 0, "activity": "Retrying"}),
+                    );
                     // Rule: retry a failed step one time by itself.
                     let _ = self
                         .commit(
-                            Some((StepKind::Error, "Failed, retrying once".into(), Some(e.clone()))),
-                            json!({"state": RunState::Queued, "retries": 1, "holder": "", "lease_until": 0, "activity": "Retrying"}),
+                            Some((
+                                StepKind::Error,
+                                "Failed, retrying once".into(),
+                                Some(e.clone()),
+                            )),
+                            patch,
                             None,
                         )
                         .await;
                     return;
                 }
+                merge(
+                    &mut patch,
+                    &json!({"state": RunState::Failed, "error": e, "activity": null,
+                        "failure": failure}),
+                );
                 let _ = self
                     .commit(
                         Some((StepKind::Error, "Failed".into(), Some(e.clone()))),
-                        json!({"state": RunState::Failed, "error": e, "activity": null}),
+                        patch,
                         None,
                     )
                     .await;
@@ -4426,7 +4600,7 @@ impl Job {
                         thread.map(|t| t.title).unwrap_or_default()
                     ),
                     body: format!("{e}\n\n{safe}"),
-                    options: vec!["Retry".into()],
+                    options: failure.options(),
                     answer: None,
                     resolved: None,
                     snoozed_until: None,
@@ -4435,6 +4609,159 @@ impl Job {
                 let _ = app.inbox(item).await;
             }
         }
+    }
+}
+
+/// The start of the run's sandbox, and why the run failed.
+impl Job {
+    /// What the project sets for this run's sandbox.
+    fn sandbox_settings(&mut self, project: Option<&Project>) {
+        let own = project.map(|p| p.sandbox.clone()).unwrap_or_default();
+        self.size = own.size(self.run.more_room.as_ref(), &self.limits);
+        self.setup = own.setup.clone().map(|command| StageSetup {
+            command,
+            limit_ms: own.setup_limit_ms(&self.limits),
+        });
+    }
+
+    /// A new sandbox: its start begins with nothing. With no turn to come,
+    /// the run has none.
+    fn begin_start(&mut self) {
+        self.run.start = (!self.run.ship_only).then(|| Start::new(self.run.step + 1));
+    }
+
+    /// Whether the agent waits for the sandbox.
+    fn starting(&self) -> bool {
+        self.run.start.as_ref().is_some_and(|s| s.ready.is_none())
+    }
+
+    /// The patch with the run's start.
+    fn start_patch(&self) -> Value {
+        match &self.run.start {
+            Some(s) => json!({"start": s}),
+            None => json!({}),
+        }
+    }
+
+    fn start_step(
+        &mut self,
+        what: StartWhat,
+        state: StartState,
+        title: &str,
+        detail: Option<String>,
+    ) -> Value {
+        if let Some(s) = &mut self.run.start {
+            s.set(what, state, title, detail, now_ms());
+        }
+        self.start_patch()
+    }
+
+    /// The sandbox is made; its runner dials now.
+    fn created(&mut self) -> Value {
+        self.start_step(
+            StartWhat::Create,
+            StartState::Done,
+            "Created the sandbox",
+            None,
+        );
+        self.start_step(
+            StartWhat::Connect,
+            StartState::Running,
+            "Waiting for the sandbox to connect",
+            None,
+        )
+    }
+
+    /// A reattached run whose sandbox was still starting.
+    fn start_there(&mut self) -> Value {
+        let now = now_ms();
+        let Some(s) = self.run.start.as_mut().filter(|s| s.ready.is_none()) else {
+            return json!({});
+        };
+        let first = |s: &&mut crate::start_steps::StartStep| {
+            matches!(
+                s.what,
+                StartWhat::Create | StartWhat::Connect | StartWhat::Wake
+            ) && s.state == StartState::Running
+        };
+        for x in s.steps.iter_mut().filter(first) {
+            x.state = StartState::Done;
+            x.ended = Some(now.max(x.started));
+        }
+        self.start_patch()
+    }
+
+    /// The agent begins: the patch, if it had not begun.
+    fn start_ready(&mut self) -> Option<Value> {
+        let s = self.run.start.as_mut()?;
+        s.ready(now_ms()).then(|| self.start_patch())
+    }
+
+    fn end_start(&mut self, state: StartState) -> Value {
+        match self.run.start.as_mut() {
+            Some(s) if s.ready.is_none() => s.end(state, now_ms()),
+            _ => return json!({}),
+        }
+        self.start_patch()
+    }
+
+    fn failure(&mut self, error: &str) -> Failure {
+        Failure::of(
+            error,
+            self.during.take(),
+            self.r.sandbox,
+            &self.size,
+            &self.limits,
+        )
+    }
+
+    /// The tries of the run, with this one.
+    fn tried(&self, error: &str) -> Value {
+        let mut l = self.run.tries.clone();
+        l.push(FailedTry {
+            node: self.app().node_name.clone(),
+            error: error.into(),
+            step: self.run.step,
+            at: now_ms(),
+        });
+        json!(l)
+    }
+}
+
+/// The line in the thread when another node goes on with a run: its node
+/// went away, or gave it over. None for each other start.
+fn moved_text(run: &Run, node: &str, company: bool) -> Option<String> {
+    if run.state != RunState::Running
+        || run.parked
+        || run.holder_name.is_empty()
+        || run.holder_name == node
+    {
+        return None;
+    }
+    let gave = run.lease_until == 0;
+    let from = match run.step {
+        0 => "from the start".to_string(),
+        n => format!("from step {n}"),
+    };
+    Some(match (company, gave) {
+        (true, _) => format!("Ether moved this run to another gateway. It continues {from}."),
+        (false, true) => format!(
+            "{} gave this run to {node}. It continues {from}.",
+            run.holder_name
+        ),
+        (false, false) => format!(
+            "{} went offline. {node} continues this run {from}.",
+            run.holder_name
+        ),
+    })
+}
+
+/// A command in a sentence: its first line, not too long.
+fn short_command(c: &str) -> String {
+    let line = c.trim().lines().next().unwrap_or_default();
+    match line.chars().count() > 80 {
+        true => line.chars().take(79).chain(['…']).collect(),
+        false => line.into(),
     }
 }
 

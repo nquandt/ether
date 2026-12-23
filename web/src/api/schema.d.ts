@@ -1904,6 +1904,8 @@ export interface components {
             logo?: components["schemas"]["LogoColors"] | null;
             mode?: components["schemas"]["Mode"] | null;
             name: string;
+            /** @description The most that a project may set for its sandboxes. */
+            sandbox_limits?: components["schemas"]["SandboxLimits"];
             /** @description The team space where new projects go. */
             team_space: string;
             /**
@@ -1919,6 +1921,7 @@ export interface components {
             logo?: components["schemas"]["LogoColors"] | null;
             mode?: components["schemas"]["Mode"] | null;
             name?: string | null;
+            sandbox_limits?: components["schemas"]["SandboxLimits"] | null;
             /**
              * Format: int64
              * @description The `version` of the object when the form opened. If it changed
@@ -2007,6 +2010,38 @@ export interface components {
          * @enum {string}
          */
         EventKind: "issue" | "pull_request";
+        /** @description One try of a run that failed. The first makes Ether try again by itself. */
+        FailedTry: {
+            /** Format: int64 */
+            at: number;
+            error: string;
+            /** @description The node that ran it. */
+            node: string;
+            /**
+             * Format: int64
+             * @description The last step that was saved before it failed.
+             */
+            step: number;
+        };
+        /** @description Why the run failed. */
+        Failure: {
+            /** @description The command that ran when it failed. */
+            during?: string | null;
+            /**
+             * Format: int32
+             * @description The memory or disk that the sandbox had, in GB, if that ran out.
+             */
+            had_gb?: number | null;
+            kind: components["schemas"]["FailureKind"];
+            /**
+             * Format: int32
+             * @description A retry can have this much. None: the deployment allows no more, or
+             *     more does not help.
+             */
+            more_gb?: number | null;
+        };
+        /** @enum {string} */
+        FailureKind: "memory" | "disk" | "empty_repo" | "other";
         FileChange: {
             /** Format: int64 */
             additions: number;
@@ -2452,6 +2487,16 @@ export interface components {
         };
         /** @enum {string} */
         Mode: "just_me" | "team";
+        /**
+         * @description More memory or disk than the project has, for the runs of one thread: a
+         *     person asked for it after a run failed (see [`crate::failure`]).
+         */
+        MoreRoom: {
+            /** Format: int32 */
+            disk_gb?: number | null;
+            /** Format: int32 */
+            memory_gb?: number | null;
+        };
         /** @description The state of a move of the store, for polling. */
         MoveState: {
             /**
@@ -2994,6 +3039,8 @@ export interface components {
              *     sandbox clones each of them, in its own folder.
              */
             repos: components["schemas"]["ProjectRepo"][];
+            /** @description The setup command and the size of its sandboxes. */
+            sandbox?: components["schemas"]["ProjectSandbox"];
             space: string;
             /**
              * @description Accounts on the Git host that may start and steer agents, besides the
@@ -3049,6 +3096,7 @@ export interface components {
              *     project. New runs only: a run that works keeps its list.
              */
             repos?: components["schemas"]["NewRepo"][] | null;
+            sandbox?: components["schemas"]["ProjectSandbox"] | null;
             /**
              * @description More accounts on the Git host whose issues, PRs, comments and reviews
              *     may start and steer agents: GitHub logins, or Azure DevOps sign-in
@@ -3073,6 +3121,30 @@ export interface components {
              *     on Azure DevOps.
              */
             name: string;
+        };
+        /** @description The sandbox settings of a project. A value that is not there: Ether's own. */
+        ProjectSandbox: {
+            /** Format: int32 */
+            cpus?: number | null;
+            /**
+             * Format: int32
+             * @description Only an Azure sandbox group has a disk limit.
+             */
+            disk_gb?: number | null;
+            /** Format: int32 */
+            memory_gb?: number | null;
+            /**
+             * @description A shell command that each new sandbox runs after the clone and the
+             *     install of the tools, before the agent begins. It runs in the
+             *     repository's folder (with several, in the folder above them), with
+             *     the rights of the run.
+             */
+            setup?: string | null;
+            /**
+             * Format: int32
+             * @description Its time limit; 10 minutes with none.
+             */
+            setup_minutes?: number | null;
         };
         Question: {
             options: string[];
@@ -3143,6 +3215,7 @@ export interface components {
             backend: string;
             end_choice?: components["schemas"]["EndChoice"] | null;
             error?: string | null;
+            failure?: components["schemas"]["Failure"] | null;
             /**
              * Format: int32
              * @description How many fix runs the PR loop made in a row, for all the PRs.
@@ -3158,6 +3231,7 @@ export interface components {
             /** Format: int64 */
             lease_until: number;
             model: string;
+            more_room?: components["schemas"]["MoreRoom"] | null;
             /** @description What the run needs of the node that takes it (from its project). */
             needs?: components["schemas"]["Needs"];
             /**
@@ -3197,6 +3271,7 @@ export interface components {
             space: string;
             /** Format: int64 */
             spent_cents: number;
+            start?: components["schemas"]["Start"] | null;
             /** Format: int64 */
             started: number;
             state: components["schemas"]["RunState"];
@@ -3210,6 +3285,8 @@ export interface components {
             thread: string;
             /** Format: int64 */
             tokens: number;
+            /** @description The tries that failed, since a person started or retried it. */
+            tries?: components["schemas"]["FailedTry"][];
             /** @description The Pi dialog that waits for the answer. */
             ui_request?: string | null;
             /** Format: int64 */
@@ -3232,6 +3309,12 @@ export interface components {
             branch?: string | null;
             changes?: components["schemas"]["Changes"] | null;
             /**
+             * Format: int32
+             * @description The commits of the run branch on the host; none before the first push
+             *     (or if an older version pushed it).
+             */
+            commits?: number | null;
+            /**
              * @description For the PR loop: the head commit whose failed checks were sent back,
              *     and the last review comment sent back.
              */
@@ -3252,6 +3335,8 @@ export interface components {
             pr?: components["schemas"]["PrRef"] | null;
             /** Format: int64 */
             seen_comment?: number;
+            /** @description The work folder has changes that the branch on the host does not have. */
+            unpushed?: boolean;
         };
         /** @enum {string} */
         RunState: "queued" | "running" | "needs_input" | "paused" | "done" | "failed" | "stopped";
@@ -3275,6 +3360,17 @@ export interface components {
          * @enum {string}
          */
         SandboxKind: "microsandbox" | "docker" | "host" | "aca";
+        /** @description The most that a project may set. Of the deployment. */
+        SandboxLimits: {
+            /** Format: int32 */
+            cpus: number;
+            /** Format: int32 */
+            disk_gb: number;
+            /** Format: int32 */
+            memory_gb: number;
+            /** Format: int32 */
+            setup_minutes: number;
+        };
         /** @description A schedule of a project: a new thread with `task` every `every_ms`. */
         Schedule: {
             /** Format: int64 */
@@ -3359,6 +3455,39 @@ export interface components {
             repo: string;
             url: string;
         };
+        /** @description The start of the run's newest sandbox. */
+        Start: {
+            /**
+             * Format: int64
+             * @description The number of the run's step that says where it was set up: the
+             *     thread shows the start there.
+             */
+            at: number;
+            /**
+             * Format: int64
+             * @description When the agent could begin (ms); none while the sandbox starts.
+             */
+            ready?: number | null;
+            steps: components["schemas"]["StartStep"][];
+        };
+        /** @enum {string} */
+        StartState: "running" | "done" | "failed" | "stopped";
+        StartStep: {
+            /** @description Its output, or why it failed. */
+            detail?: string | null;
+            /** Format: int64 */
+            ended?: number | null;
+            /**
+             * Format: int64
+             * @description When it began and ended (ms).
+             */
+            started: number;
+            state: components["schemas"]["StartState"];
+            title: string;
+            what: components["schemas"]["StartWhat"];
+        };
+        /** @enum {string} */
+        StartWhat: "create" | "wake" | "connect" | "clone" | "tools" | "command" | "other";
         Step: {
             /**
              * @description The whole shell command of the step (the title has its start), cut at

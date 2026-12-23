@@ -3,6 +3,10 @@
  * with the raw answer of the model service, as "400: {json}"; the message in
  * that JSON is what a person can read.
  */
+import type { Run } from '../api/client';
+import { workText } from './branch';
+import { runPrs } from './repos';
+
 export function readableError(text: string): string {
   const t = text.trim();
   const m = /^(?:[\w ]*?(\d{3})\b[^{]*)?(\{[\s\S]*\})\s*$/.exec(t);
@@ -27,9 +31,57 @@ export function sentence(text: string): string {
   return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 
-/** The line that says what is safe after a run stopped at a step. `prs`: "PR #7", "2 PRs" or ''. */
-export function safeLine(step: number, branch: string | null | undefined, prs: string): string {
-  const steps = step <= 1 ? 'Nothing ran yet.' : step === 2 ? 'Step 1 is saved.' : `Steps 1 to ${step - 1} are saved.`;
-  const work = prs ? ` The ${prs} ${/^\d/.test(prs) ? 'are' : 'is'} safe.` : branch ? ` The work so far is on ${branch}. No PR yet.` : ' No PR yet.';
-  return `Safe: ${steps.charAt(0).toLowerCase()}${steps.slice(1)}${work}`;
+type FailedRun = Pick<Run, 'step' | 'error' | 'failure' | 'tries' | 'retries' | 'start' | 'repos'>;
+
+export type FailureText = {
+  title: string;
+  /** Why, in sentences. A part in backticks is code. */
+  why: string;
+  /** What is safe; '' when there is nothing to say. */
+  safe: string;
+  /** The first button and its answer: more room, or the same again. */
+  retry: { label: string; answer: string };
+  /** The same again, when the first button asks for more. */
+  asIs: { label: string; answer: string } | null;
+};
+
+/** The first cause: what ran out, else the error in words. */
+function cause(run: FailedRun): string {
+  const f = run.failure;
+  if (f?.kind === 'memory' || f?.kind === 'disk') {
+    const during = f.during ? ` during \`${f.during.replaceAll('`', '')}\`` : '';
+    const had = f.had_gb ? ` (${f.had_gb} GB limit)` : '';
+    return `The sandbox ran out of ${f.kind}${during}${had}.`;
+  }
+  return sentence(readableError(run.error || 'The run failed.'));
+}
+
+/** What the second try did. `node`: say on which node, when it was another one. */
+function secondTry(run: FailedRun, node: boolean): string {
+  const [first, last] = [run.tries?.at(-2), run.tries?.at(-1)];
+  // A run from before the tries were kept.
+  if (!last) return (run.retries ?? 0) > 0 ? ' Ether tried once more, and it failed again.' : '';
+  if (!first) return '';
+  const on = node && first.node !== last.node ? ` on ${last.node}` : '';
+  if (first.error === last.error) return ` Ether tried once more${on}, and it failed in the same way.`;
+  return ` This was the second try${on}. The first one failed too: ${sentence(readableError(first.error))}`;
+}
+
+/** The box of a failed run. In a company nobody knows the nodes. */
+export function failureText(run: FailedRun, company: boolean): FailureText {
+  const step = Math.max(run.step, 1);
+  const empty = run.failure?.kind === 'empty_repo';
+  const began = run.start == null || run.start.ready != null;
+  const more = run.failure?.more_gb;
+  const saved = step <= 1 ? '' : step === 2 ? 'Step 1 is saved.' : `Steps 1 to ${step - 1} are saved.`;
+  const safe = [began ? saved : '', workText(run, runPrs(run))].filter(Boolean).join(' ');
+  return {
+    title: empty ? 'The run did not start' : began ? `The run stopped at step ${step}` : 'The sandbox did not start',
+    why: cause(run) + (empty ? '' : secondTry(run, !company)),
+    safe: empty ? '' : safe,
+    retry: more
+      ? { label: began ? `Retry step ${step} with ${more} GB` : `Retry with ${more} GB`, answer: `Retry with ${more} GB` }
+      : { label: empty || !began ? 'Retry' : 'Retry from the last step', answer: 'Retry' },
+    asIs: more ? { label: 'Retry as it was', answer: 'Retry' } : null,
+  };
 }

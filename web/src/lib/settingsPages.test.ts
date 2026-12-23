@@ -5,11 +5,11 @@ const ids = (owner: boolean, company: boolean | undefined) => etherPages(owner, 
 
 describe('the shared pages of a person', () => {
   it('shows an owner of a personal Ether the nodes, and no system page', () => {
-    expect(ids(true, false)).toEqual(['general', 'people', 'shared-models', 'shared-git', 'nodes', 'updates', 'audit']);
+    expect(ids(true, false)).toEqual(['general', 'people', 'shared-models', 'shared-git', 'sandboxes', 'nodes', 'updates', 'audit']);
   });
 
   it('shows an owner of a company the system page, and no nodes', () => {
-    expect(ids(true, true)).toEqual(['general', 'people', 'shared-models', 'shared-git', 'system', 'updates', 'audit']);
+    expect(ids(true, true)).toEqual(['general', 'people', 'shared-models', 'shared-git', 'sandboxes', 'system', 'updates', 'audit']);
   });
 
   it('shows a member no page that only an owner has', () => {

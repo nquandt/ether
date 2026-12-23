@@ -688,6 +688,16 @@ Ether pushed the branch and opened a PR at the end of each message with a diff, 
 - **The plan is in the side panel,** not in the feed (the boards have it in the feed). On a phone it is in the sheet, with the strip of the ThreadPhone board.
 - **Outputs are in the side panel too.** A pull request is one kind of output; files and artifacts ([#156](https://github.com/nquandt/ether/issues/156)) come later in the same list. The PR card at the end of the feed stays.
 
+### The start of a sandbox and its settings (2026-12-23)
+
+- **The start is one block in the feed**, live while the sandbox starts and one line after. It is not a level of detail: a person who waits wants to see for what.
+- **The setup command is a setting of the project, not a file of the repository.** The admin of the project sets it, so a pull request cannot change what the next sandbox runs. It has the rights of the run and no more.
+- **A setup command that fails does not end the run**, as with the tools: the agent often can go on or repair it. The thread shows the output.
+- **The deployment has the limits, the project its values.** Only an owner sets the limits (4 CPUs, 8 GB of memory, 50 GB of disk, 30 minutes for the setup command to begin with). A lower limit also counts for a project that has a higher value.
+- **A disk size is for Azure only.** Docker has a disk limit only with some storage drivers, and microsandbox has none here. The settings page says so.
+- **"Retry with N GB" is for the thread, not for the project.** One heavy task does not make each sandbox of the project larger. The size is double what the sandbox had, up to the limit.
+- **An empty repository is an error in plain words.** To start from an empty tree, the run would push the first commit of the base branch, which the Git route does not permit. A person makes the first commit.
+
 ## UI v1 (locked 2026-12-19)
 
 See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/first-run-failures-2026-12-19](../design/first-run-failures-2026-12-19/README.md).

@@ -2011,6 +2011,68 @@ async fn a_run_with_no_repository_that_clones_fails_clearly() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_empty_repository_is_said_in_plain_words_with_no_retry() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    let bare = w.bare_of("blank");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare"]);
+    w.set_repos(&[], &["blank"]).await;
+    let path = w.thread("Write the notes").await;
+    let v =
+        w.c.wait("the failed run", &path, |v| v["run"]["state"] == "failed")
+            .await;
+    let run = &v["run"];
+    assert_eq!(run["error"], ether::failure::empty_repo("team/blank"));
+    assert_eq!(run["failure"]["kind"], "empty_repo");
+    assert_eq!(run["retries"], 0, "a second try changes nothing");
+    w.node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setup_command_runs_after_the_clone_and_the_commits_are_counted() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    let project = format!("/projects/{}", w.project);
+    let set = json!({"sandbox": {"setup": "cat README.md && echo is-set-up"}});
+    w.c.ok("PATCH", &project, set).await;
+    let path = w.thread("Write the notes").await;
+    let v =
+        w.c.wait("a PR", &path, |v| {
+            v["run"]["state"] == "done" && !v["thread"]["prs"].as_array().unwrap().is_empty()
+        })
+        .await;
+    in_one_go(&v);
+    let start = &v["run"]["start"];
+    let what: Vec<&str> = start["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            assert_eq!(s["state"], "done", "{s}");
+            s["what"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(what, ["create", "connect", "clone", "tools", "command"]);
+    let said = start["steps"][4]["detail"].as_str().unwrap();
+    assert!(
+        said.contains("# App") && said.contains("is-set-up"),
+        "{said}"
+    );
+    assert!(start["ready"].is_u64());
+    let repo = &v["run"]["repos"][0];
+    assert_eq!(
+        (&repo["commits"], &repo["unpushed"]),
+        (&json!(1), &json!(false))
+    );
+    w.node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_refused_push_loses_nothing_and_a_replay_makes_no_second_pr() {
     if !enabled() {
         return;

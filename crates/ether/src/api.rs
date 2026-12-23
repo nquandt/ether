@@ -670,6 +670,7 @@ async fn new_person(
             agents_assigned: true,
             ado_short: Default::default(),
             logo: None,
+            sandbox_limits: Default::default(),
         };
         app.spaces.put(DEPLOYMENT, &d).await?;
     }
@@ -885,6 +886,9 @@ pub struct DeploymentPatch {
     /// The colors of the logo, each as `#rrggbb`. Two empty texts put
     /// Ether's own colors back.
     pub logo: Option<LogoColors>,
+    /// The most that a project may set for its sandboxes. Runs that start
+    /// later keep to it, also in projects with a higher value.
+    pub sandbox_limits: Option<crate::sandbox_settings::SandboxLimits>,
     /// The `version` of the object when the form opened. If it changed
     /// since, nothing is saved: 409 `changed` with the current object. Leave
     /// it out to save anyway (the last write wins).
@@ -927,6 +931,10 @@ async fn patch_deployment(
                 mark: color(&l.mark)?,
             })
         };
+    }
+    if let Some(l) = b.sandbox_limits {
+        l.check().map_err(bad)?;
+        d.sandbox_limits = l;
     }
     Ok(Json(
         save_edit(&app, DEPLOYMENT, &before, &d, b.version).await?,
@@ -3418,6 +3426,7 @@ async fn add_project(State(app): S, Me(p): Me, Json(b): Json<NewProject>) -> R<P
         prefer_node: None,
         trusted_authors: Vec::new(),
         when_done: WhenDone::default(),
+        sandbox: Default::default(),
     };
     app.spaces.put(&t, &project).await?;
     // The owner assigns the agent at once; for anyone else, an owner adds
@@ -3462,6 +3471,10 @@ pub struct ProjectPatch {
     /// What happens with the changes at the end of a message: `open_pr`
     /// pushes and opens the PR, `keep` keeps them until a person asks.
     pub when_done: Option<WhenDone>,
+    /// The setup command and the size of the project's sandboxes, all of it.
+    /// Inside the deployment's `sandbox_limits`. The owner or the person who
+    /// made the project.
+    pub sandbox: Option<crate::sandbox_settings::ProjectSandbox>,
 }
 
 /// The names as Ether keeps them: no `@`, no empty or double ones.
@@ -3575,6 +3588,19 @@ async fn patch_project(
             ));
         }
         pr.trusted_authors = author_names(list)?;
+    }
+    if let Some(s) = b.sandbox {
+        if !admin_of(&p, &pr) {
+            return Err(forbidden(
+                "only the owner or the person who made the project sets its sandbox",
+            ));
+        }
+        let limits = app
+            .deployment()
+            .await?
+            .map(|d| d.sandbox_limits)
+            .unwrap_or_default();
+        pr.sandbox = s.checked(&limits).map_err(bad)?;
     }
     if let Some(n) = b.needs {
         pr.needs = n;
@@ -5199,8 +5225,11 @@ async fn answer_inbox(
                     }
                     crate::runner::answer(&app, &space, run, a).await?;
                 }
-                InboxKind::Failed if a == "Retry" => {
-                    crate::runner::retry(&app, &p, &space, run).await?;
+                InboxKind::Failed
+                    if a == crate::failure::RETRY || a.starts_with(crate::failure::RETRY_WITH) =>
+                {
+                    let more = a != crate::failure::RETRY;
+                    crate::runner::retry(&app, &p, &space, run, more).await?;
                 }
                 _ => {}
             }
