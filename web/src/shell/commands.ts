@@ -18,6 +18,9 @@ const send = (name: string) => window.dispatchEvent(new Event(name));
 export const openPalette = () => send(PALETTE_EVENT);
 /** Opens the New project dialog (the sidebar +, the phone menu, the palette). */
 export const openNewProject = () => send(NEW_PROJECT_EVENT);
+/** The list of places on a phone: every place, the person's own space, the projects. */
+export const PLACES_EVENT = 'ether:places';
+export const openPlaces = () => send(PLACES_EVENT);
 /** Opens and closes the Keyboard shortcuts sheet. */
 export const toggleShortcuts = () => send(SHORTCUTS_EVENT);
 /** Opens and closes Quick chat (the floating button, Ctrl+J). */

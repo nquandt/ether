@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { inSpace, openAt, projectOf, readPlaces, visited, writePlaces, type Places } from './places';
+import { inSpace, openAt, phoneTab, projectOf, readPlaces, switchTo, visited, writePlaces, type Places } from './places';
 
 const threads = [
   { space: 's1', id: 't1', project: 'p1' },
@@ -65,5 +65,36 @@ describe('places', () => {
     expect(readPlaces(store, 'ana')).toEqual(none);
     m.set('ether-places:ana', 'x');
     expect(readPlaces(store, 'ana')).toEqual(none);
+  });
+});
+
+describe('another place on a phone', () => {
+  const p2 = { kind: 'project', id: 'p2' } as const;
+
+  it('keeps the tab', () => {
+    expect(switchTo('/', p2)).toEqual({ project: 'p2', tab: 'threads' });
+    expect(switchTo('/threads', p2)).toEqual({ project: 'p2', tab: 'threads' });
+    expect(switchTo('/space', p2)).toEqual({ project: 'p2', tab: 'threads' });
+    expect(switchTo('/work', p2)).toEqual({ project: 'p2', tab: 'work' });
+    expect(switchTo('/projects/p1/agents', p2)).toEqual({ project: 'p2', tab: 'agents' });
+  });
+
+  it('opens the project where the person left it, from a page with no such tab', () => {
+    expect(switchTo('/settings', p2)).toEqual({ last: 'p2' });
+    expect(switchTo('/inbox', p2)).toEqual({ last: 'p2' });
+  });
+
+  it('goes to every place and to the own space', () => {
+    expect(switchTo('/projects/p1/work', { kind: 'all' })).toBe('/work');
+    expect(switchTo('/projects/p1/threads', { kind: 'all' })).toBe('/threads');
+    expect(switchTo('/settings', { kind: 'all' })).toBe('/threads');
+    expect(switchTo('/projects/p1/work', { kind: 'space' })).toBe('/space');
+  });
+
+  it('marks the tab of the tab bar', () => {
+    expect(['/', '/threads', '/space', '/projects/p1/threads'].map(phoneTab)).toEqual(Array(4).fill('threads'));
+    expect(['/work', '/projects/p1/work', '/projects/p1/overview'].map(phoneTab)).toEqual(Array(3).fill('work'));
+    expect(phoneTab('/inbox')).toBe('inbox');
+    expect(phoneTab('/settings')).toBeNull();
   });
 });

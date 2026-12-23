@@ -98,6 +98,7 @@ export function ProjectPage() {
     return (
       <>
         <PhoneTop
+          place={p.name}
           end={
             tab === 'work' &&
             p.archived == null && (
@@ -107,9 +108,6 @@ export function ProjectPage() {
             )
           }
         />
-        <h1 className="c-title" style={{ padding: '4px 16px 2px' }}>
-          {p.name}
-        </h1>
         {p.archived != null && (
           <p className="muted" style={{ padding: '0 16px 4px', fontSize: 14 }}>
             Archived · read-only

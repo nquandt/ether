@@ -27,10 +27,7 @@ export function SpacePage() {
   if (phone) {
     return (
       <>
-        <PhoneTop />
-        <h1 className="c-title" style={{ padding: '4px 16px 2px' }}>
-          {name}
-        </h1>
+        <PhoneTop place={name} />
         {body}
       </>
     );

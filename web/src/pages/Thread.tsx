@@ -142,13 +142,14 @@ function OneThread({ space, id }: { space: string; id: string }) {
     <div style={{ display: 'flex', flex: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
       <div className="f-col">
         {phone ? (
-          <div className="c-nav">
+          <div className="c-nav th-nav">
             <BackLink project={v.project?.id} />
             <div className="mid">
               <b role="heading" aria-level={1}>{v.thread.title}</b>
-              <span>{stateText(v)}</span>
+              <span>
+                {v.project?.name ?? spaceName(me.person.name)} · {stateText(v)}
+              </span>
             </div>
-            <span className="grow" />
             <ArchiveThread v={v} />
             <button className="f-ib" onClick={togglePanel} aria-label="About this thread">
               <DetailsIc />

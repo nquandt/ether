@@ -69,10 +69,7 @@ export function AgentsPage() {
   if (phone) {
     return (
       <>
-        <PhoneTop>{addBtn}</PhoneTop>
-        <h1 className="c-title" style={{ padding: '4px 16px 10px' }}>
-          Agents
-        </h1>
+        <PhoneTop title="Agents">{addBtn}</PhoneTop>
         {rows}
         {detail && (
           <div className="side-pane">

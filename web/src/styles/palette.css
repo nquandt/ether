@@ -88,7 +88,7 @@
   border-radius: 0;
   box-shadow: none;
   background: var(--background);
-  padding: var(--sat) var(--sar) var(--sab) var(--sal);
+  padding: var(--top) var(--sar) var(--sab) var(--sal);
 }
 .o .pal-top {
   display: flex;

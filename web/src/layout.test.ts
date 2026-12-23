@@ -29,7 +29,7 @@ describe('phone layout', () => {
   it('keeps the content out of the safe areas', () => {
     expect(app).toContain('--sat: env(safe-area-inset-top, 0px)');
     expect(app).toContain('--sab: env(safe-area-inset-bottom, 0px)');
-    expect(app).toMatch(/\.o\.ph-app \{[^}]*padding: var\(--sat\) var\(--sar\) 0 var\(--sal\)/);
+    expect(app).toMatch(/\.o\.ph-app \{[^}]*padding: var\(--top\) var\(--sar\) 0 var\(--sal\)/);
     expect(app).toMatch(/\.o\.ph-app \.c-tabbar \{[^}]*padding-bottom: var\(--tabs-pad\)/);
     expect(app).toContain('--tabs-pad: max(0px, var(--sab) - 14px)');
     expect(app).toMatch(/\.o\.ph-app\.no-tabs \{[^}]*padding-bottom: var\(--sab\)/);
@@ -58,9 +58,18 @@ describe('shell height', () => {
     // showed under the tab bar. In a Safari tab 100vh goes under the toolbar.
     const code = app.replace(/\/\*[\s\S]*?\*\//g, '');
     const ios =
-      /@supports \(-webkit-touch-callout: none\) \{\s*@media \(display-mode: standalone\), \(display-mode: fullscreen\) \{\s*html,\s*body,\s*#root \{\s*height: 100vh;\s*\}\s*\}\s*\}/;
+      /@supports \(-webkit-touch-callout: none\) \{\s*@media \(display-mode: standalone\), \(display-mode: fullscreen\) \{\s*html,\s*body,\s*#root \{\s*height: 100vh;\s*\}\s*\}/;
     expect(code).toMatch(ios);
     expect(code.replace(ios, '')).not.toMatch(/\d+[dsl]?vh/);
+  });
+
+  it('starts the top row below the blur of iOS 27 in a home-screen app, and only there', () => {
+    expect(app).toContain('--top: calc(var(--sat) + var(--top-gap))');
+    expect(app).toContain('--top-gap: 0px');
+    expect(app).toMatch(/\(display-mode: standalone\) and \(orientation: portrait\)[^{]*\{\s*:root \{\s*--top-gap: 28px;/);
+    // The title and its place are 44 px high. The blur has no visible effect in its last 3 px of 35.
+    const row = Number(/height: (\d+)px/.exec(rules(app, '.o.ph-app .ph-top'))?.[1]);
+    expect(28 + (row - 44) / 2).toBeGreaterThanOrEqual(32);
   });
 
   it('fills #root with the desktop shell', () => {

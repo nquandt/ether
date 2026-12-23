@@ -134,11 +134,8 @@ export function SearchPage() {
   if (phone) {
     return (
       <>
-        <PhoneTop />
+        <PhoneTop title="Search" />
         <div className="scroll" style={{ padding: '0 16px 16px', display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <h1 className="c-title" style={{ padding: '4px 0 0' }}>
-            Search
-          </h1>
           {form}
           {list}
         </div>
@@ -193,11 +190,8 @@ export function ArchivedPage() {
   if (phone) {
     return (
       <>
-        <PhoneTop />
+        <PhoneTop title="Archived" />
         <div className="scroll" style={{ padding: '0 16px 16px' }}>
-          <h1 className="c-title" style={{ padding: '4px 0 12px' }}>
-            Archived
-          </h1>
           {body}
         </div>
       </>

@@ -11,6 +11,9 @@
      tab bars of iOS do: the full inset left a wide empty band under the labels. */
   --tabs-pad: max(0px, var(--sab) - 14px);
   --tabs-h: calc(64px + var(--tabs-pad));
+  /* Where the phone's content starts. */
+  --top: calc(var(--sat) + var(--top-gap));
+  --top-gap: 0px;
 }
 
 /* The page itself never scrolls or bounces: each view has its own scroll area. */
@@ -35,6 +38,15 @@ body,
     body,
     #root {
       height: 100vh;
+    }
+  }
+  /* iOS 27 blurs a home-screen app to 35 px below the status bar (upright
+     only), and a page cannot stop that (WebKit bug 324438; less in 27.3). So
+     nothing sharp goes there: with the padding of the top row, its text and
+     buttons start below the blur. */
+  @media (display-mode: standalone) and (orientation: portrait), (display-mode: fullscreen) and (orientation: portrait) {
+    :root {
+      --top-gap: 28px;
     }
   }
 }
@@ -1592,7 +1604,7 @@ body {
   flex-direction: column;
   position: fixed;
   inset: 0;
-  padding: var(--sat) var(--sar) 0 var(--sal);
+  padding: var(--top) var(--sar) 0 var(--sal);
   background: var(--background);
 }
 .o.ph-app.no-tabs {
@@ -1608,7 +1620,82 @@ body {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 0 10px;
+  padding: 0 10px 0 16px;
+}
+/* The title and its place, beside the buttons: one row, not two. */
+.o.ph-app .ph-title {
+  flex: 1;
+  min-width: 0;
+  padding: 0 6px 0 10px;
+}
+.o.ph-app .ph-title h1 {
+  font-size: 22px;
+  line-height: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.o.ph-app .ph-title p,
+.o.ph-app .ph-title > .ph-place {
+  font-size: 14px;
+  line-height: 18px;
+  color: var(--muted-foreground);
+}
+.o.ph-app .ph-title p {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.o.ph-app .ph-place {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  position: relative;
+}
+/* A finger needs more than one line of text. */
+.o.ph-app .ph-place::after {
+  content: '';
+  position: absolute;
+  inset: -9px -12px;
+}
+.o.ph-app .ph-title > .ph-place::after {
+  inset: -26px -12px -8px;
+}
+.o.ph-app .ph-place > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.o.ph-app .ph-place > svg {
+  flex: none;
+}
+/* A thread: the title takes the room that the buttons leave. */
+.o.ph-app .th-nav {
+  height: 52px;
+}
+.o.ph-app .th-nav .mid {
+  position: static;
+  flex: 1;
+  min-width: 0;
+  align-items: flex-start;
+  padding: 0 4px;
+}
+.o.ph-app .th-nav .mid span {
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .o.ph-app .ph-main {
   flex: 1;
@@ -1753,9 +1840,20 @@ body {
   overscroll-behavior: contain;
   position: fixed;
   padding-bottom: calc(20px + var(--sab));
+  z-index: 21;
 }
+/* Above the page and its floating button. */
 .o.ph-app .m-scrim {
   position: fixed;
+  z-index: 20;
+}
+.o.ph-app .m-sheet .c-row .w {
+  align-self: center;
+  padding: 0;
+}
+/* The option at hand has its own mark. */
+.o .menu.sheet .pick-list:focus-visible {
+  outline: none;
 }
 
 /* Thin scroll bars in the theme's colors, for every scroll area. Chrome, Edge
@@ -2481,7 +2579,7 @@ body {
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  padding: var(--sat) var(--sar) var(--sab) var(--sal);
+  padding: var(--top) var(--sar) var(--sab) var(--sal);
   z-index: 40;
 }
 /* Work of every project: the project's name in a column of its own. */
@@ -2490,16 +2588,6 @@ body {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-.o.ph-app .ph-projs {
-  display: flex;
-  flex: none;
-  gap: 8px;
-  padding: 8px 16px;
-  overflow-x: auto;
-}
-.o.ph-app .ph-projs > a {
-  flex: none;
 }
 
 /* Settings and a project's Settings tab: the menu of the pages, and one page

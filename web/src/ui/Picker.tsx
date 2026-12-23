@@ -98,7 +98,8 @@ export function Picker<V extends string>({
   );
 }
 
-function PickerMenu<V extends string>({
+/** The menu alone, for a trigger of another shape. */
+export function PickerMenu<V extends string>({
   anchor,
   value,
   options,
