@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Agent, AzureMode, BackendKind, Project } from '../api/client';
 import { api, call } from '../api/client';
@@ -397,8 +398,9 @@ export function CopilotSignInButton({ note = 'Your Copilot plan, for your own th
  * DevOps, Microsoft Entra (POST /git): project runs act as their agent's
  * Agent ID, personal runs as the person. `personal`: a token for
  * the person's own threads only. Else an owner connects a shared one.
+ * `first`: the setup list offers the GitHub App, and a link to the page of a token.
  */
-export function GitForm({ onDone, personal: mine }: { onDone?: () => void; personal?: boolean }) {
+export function GitForm({ onDone, personal: mine, first }: { onDone?: () => void; personal?: boolean; first?: boolean }) {
   const { me } = useCtx();
   const owner = me.person.owner && !mine;
   const [host, setHostOnly] = useState<GitHostName>('github');
@@ -457,7 +459,13 @@ export function GitForm({ onDone, personal: mine }: { onDone?: () => void; perso
           label="Git host"
         />
       </div>
-      {owner && (
+      {first && app && (
+        <p className="muted" style={{ fontSize: 13, lineHeight: '19px' }}>
+          <b>Recommended.</b> The app asks only for the repos you pick, and its tokens expire and refresh. You can change the repos at
+          any time in GitHub.
+        </p>
+      )}
+      {owner && !(first && host === 'github') && (
         <div>
           <Seg value={auth} options={gitAuthOptions(host)} onChange={setAuth} label="How Ether signs in" />
         </div>
@@ -520,9 +528,7 @@ export function GitForm({ onDone, personal: mine }: { onDone?: () => void; perso
           </Field>
           <div className="note-box">
             <b>What the token needs</b>
-            {host === 'github'
-              ? 'Fine-grained token · only the repos Ether may use · Contents, Pull requests, Checks: read and write'
-              : 'Code: read and write · Pull requests: read and write · Build: read'}
+            {tokenNeeds(host)}
           </div>
           <p className="muted" style={{ fontSize: 13, lineHeight: '19px' }}>
             Ether uses the token as you, checks it first, keeps it as a secret and never puts it in a sandbox. A token stays valid until
@@ -534,11 +540,23 @@ export function GitForm({ onDone, personal: mine }: { onDone?: () => void; perso
       <ErrorLine error={add.error} />
       <div className="acts">
         <button className="f-btn pri" disabled={!ok || add.blocked}>
-          {add.isPending ? 'Checking…' : 'Check and save'}
+          {add.isPending ? 'Checking…' : first && app ? 'Connect with the GitHub App' : 'Check and save'}
         </button>
+        {first && app && (
+          <Link to="/setup/token" className="f-btn">
+            Use a token instead
+          </Link>
+        )}
       </div>
     </form>
   );
+}
+
+/** What a personal access token for a Git host needs. */
+export function tokenNeeds(host: GitHostName): string {
+  return host === 'github'
+    ? 'Fine-grained token · only the repos Ether may use · Contents, Pull requests, Checks: read and write'
+    : 'Code: read and write · Pull requests: read and write · Build: read';
 }
 
 function shortName(repo: string): string {

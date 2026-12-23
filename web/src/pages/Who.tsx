@@ -1,16 +1,17 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import type { MeInfo, Mode } from '../api/client';
 import { api, call } from '../api/client';
 import { useAct, useNodes, useStorage, useVersion } from '../api/hooks';
 import { ErrorLine } from '../ui/bits';
 import { BranchIc, CubeIc, FolderIc, UserIc, UsersIc } from '../ui/icons';
-import { Bare, } from './SignIn';
-import { initials, plural } from '../lib/format';
+import { Bare } from './SignIn';
+import { initials, plural, useIsPhone } from '../lib/format';
 import { storeLine } from '../lib/storage';
 
 /** First run, step 1: "Just me" or "My team" (row 9, FirstRunWho). */
 export function Who({ me }: { me: MeInfo }) {
   const [mode, setMode] = useState<Mode>('just_me');
+  const phone = useIsPhone();
   const version = useVersion();
   const nodes = useNodes();
   const save = useAct((m: Mode) => call(api.PATCH('/deployment', { body: { mode: m } })));
@@ -59,49 +60,43 @@ export function Who({ me }: { me: MeInfo }) {
   }
 
   const card = (m: Mode, icon: React.ReactNode, title: string, a: string, b: string) => (
-    <label
-      style={{
-        flex: 1,
-        borderRadius: 14,
-        border: mode === m ? '2px solid var(--primary)' : '1px solid var(--input)',
-        padding: mode === m ? 19 : 20,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 6,
-        cursor: 'pointer',
-      }}
-    >
-      <span style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <span
-          style={{
-            width: 36,
-            height: 36,
-            borderRadius: 10,
-            background: 'var(--segment-on)',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          {icon}
-        </span>
-        <span style={{ flex: 1, fontSize: 16, fontWeight: 600 }}>{title}</span>
-        <input
-          type="radio"
-          name="who"
-          checked={mode === m}
-          onChange={() => setMode(m)}
-          style={{ width: 18, height: 18, accentColor: 'var(--primary)', flex: 'none' }}
-        />
+    <label className={'who-card' + (mode === m ? ' on' : '')}>
+      <span className="hd">
+        <span className="ic">{icon}</span>
+        <span className="t">{title}</span>
+        <input type="radio" name="who" checked={mode === m} onChange={() => setMode(m)} />
       </span>
-      <span className="muted" style={{ fontSize: 14, lineHeight: '20px' }}>
-        {a}
-      </span>
-      <span className="muted" style={{ fontSize: 14, lineHeight: '20px' }}>
-        {b}
-      </span>
+      <span className="muted">{a}</span>
+      <span className="muted">{b}</span>
     </label>
   );
+  const next = (
+    <button className="f-btn pri lg" disabled={save.blocked} onClick={() => save.mutate(mode)}>
+      Continue
+    </button>
+  );
+
+  if (phone) {
+    return (
+      <Bare dock={next}>
+        <p className="faint" style={{ fontSize: 13 }}>
+          Step 1 of 2
+        </p>
+        <h1 style={{ fontSize: 26, lineHeight: '32px', fontWeight: 700, letterSpacing: '-0.02em' }}>Who is this Ether for?</h1>
+        <p className="muted" style={{ fontSize: 15, lineHeight: '22px', paddingBottom: 8 }}>
+          This sets who acts in new projects. You can change it later.
+        </p>
+        <div className="who-cards">
+          {card('just_me', <UserIc />, 'Just me', 'Projects act as you.', 'No agents needed.')}
+          {card('team', <UsersIc />, 'My team', 'Projects act as an agent.', 'More than one member needs an agent.')}
+        </div>
+        <p className="muted" style={{ fontSize: 13, lineHeight: '19px', paddingTop: 8 }}>
+          Signed in as {me.person.name}, the owner of this Ether.
+        </p>
+        <ErrorLine error={save.error} />
+      </Bare>
+    );
+  }
 
   return (
     <Bare side={side}>
@@ -112,7 +107,7 @@ export function Who({ me }: { me: MeInfo }) {
       <p className="muted" style={{ fontSize: 15, lineHeight: '22px', paddingBottom: 14 }}>
         This sets who acts in new projects. You can change it later in Settings, and per project.
       </p>
-      <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+      <div className="who-cards">
         {card(
           'just_me',
           <UserIc />,
@@ -129,9 +124,7 @@ export function Who({ me }: { me: MeInfo }) {
         )}
       </div>
       <div className="acts" style={{ paddingTop: 22, gap: 12 }}>
-        <button className="f-btn pri lg" disabled={save.blocked} onClick={() => save.mutate(mode)}>
-          Continue
-        </button>
+        {next}
         <span className="faint" style={{ fontSize: 13 }}>
           Next: connect a model and a Git host
         </span>
@@ -169,8 +162,18 @@ function StoreRow() {
     <>
       <span className="faint">Store</span>
       <span className="muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-        {info.data ? storeLine(info.data) : info.isError ? 'Unknown' : '…'}
+        {info.data ? <Path text={storeLine(info.data)} /> : info.isError ? 'Unknown' : '…'}
       </span>
     </>
   );
+}
+
+/** A path that breaks after a slash, not in a word. */
+function Path({ text }: { text: string }) {
+  return text.split(/(?<=[\\/])/).map((x, i) => (
+    <Fragment key={i}>
+      {x}
+      <wbr />
+    </Fragment>
+  ));
 }

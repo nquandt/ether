@@ -6,6 +6,9 @@ describe('the System section', () => {
     expect(serviceLine({ name: 'a', kind: 'web', version: '1.2.0', online: true })).toBe('Web app · 1.2.0 · on');
     expect(serviceLine({ name: 'b', kind: 'gateway', version: '1.2.0', online: false })).toBe('Gateway · 1.2.0 · does not answer');
     expect(serviceLine({ name: 'c', kind: null, version: null, online: true })).toBe('Service · on');
+    expect(serviceLine({ name: 'd', kind: 'gateway', version: '1.2.0', online: true, cert_expires: 86_400_000 * 60 }, 0)).toBe(
+      'Gateway · 1.2.0 · on · certificate ends in 60 days',
+    );
   });
   it('counts the sandboxes', () => {
     expect(sandboxLine({ running: 2, suspended: 1, limit: 4 })).toBe('2 running · 1 suspended · 4 runs at the same time at most');

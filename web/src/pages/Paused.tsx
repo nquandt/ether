@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useCompany, useNodes, useThreads } from '../api/hooks';
+import { keys, useCompany, useNodes, useThreads } from '../api/hooks';
 import { agoWords } from '../lib/format';
 import { NodeIc, Retry } from '../ui/icons';
 import { Bare } from './SignIn';
@@ -11,22 +11,11 @@ export function PausedView() {
   const threads = useThreads();
   const company = useCompany();
   const last = company ? undefined : nodes.data?.nodes.find((n) => n.this_node);
-  const lastSeen = qc.getQueryState(['me'])?.dataUpdatedAt;
+  const lastSeen = qc.getQueryState(keys.me)?.dataUpdatedAt;
   const active = (threads.data ?? []).filter((t) => t.state === 'running' || t.state === 'needs_you').length;
   return (
     <div style={{ width: '100%', maxWidth: 640, padding: '80px 24px 40px', display: 'flex', flexDirection: 'column' }}>
-      <span
-        style={{
-          width: 44,
-          height: 44,
-          borderRadius: 10,
-          background: 'var(--segment-on)',
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          color: 'var(--muted-foreground)',
-        }}
-      >
+      <span className="pz-ic">
         <NodeIc />
       </span>
       <h1 style={{ fontSize: 28, lineHeight: '34px', fontWeight: 700, letterSpacing: '-0.02em', padding: '16px 0 8px' }}>
@@ -37,7 +26,7 @@ export function PausedView() {
           ? 'Ether does not answer, so nothing new is saved. Work continues where it stopped when Ether is back. If this takes long, tell the people who run it.'
           : 'No node is on, so nothing runs and nothing new is saved. Turn on any node of the mesh and Ether continues where it stopped.'}
       </p>
-      <div className="f-kv" style={{ gridTemplateColumns: '116px minmax(0,1fr)' }}>
+      <div className="f-kv pz">
         {last && (
           <>
             <span>Last node seen</span>

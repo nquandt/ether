@@ -2113,6 +2113,23 @@ body {
   line-height: 28px;
 }
 
+/* The segments of the Inbox, and the line of its run under an item. */
+.o .ib-parts {
+  padding: 2px 24px 10px;
+}
+.o.ph-app .ib-parts {
+  padding: 4px 20px 8px;
+}
+.o .ib-none {
+  padding: 10px 24px;
+  font-size: 14px;
+}
+.o .ib-foot {
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--faint);
+}
+
 /* "All threads" under Recent, as on the Start board. */
 .o .f-more {
   display: block;
@@ -2781,4 +2798,148 @@ body {
   margin-top: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--border);
+}
+
+/* The store does not save, and more than one device that waits: one line on
+   the desktop; on the phone the actions go under the text. */
+.o .banner.store-line .grow,
+.o .banner.pair-many .grow {
+  flex: 1;
+  min-width: 0;
+}
+.o.ph-app .banner.store-line,
+.o.ph-app .banner.pair-many {
+  flex-wrap: wrap;
+}
+.o.ph-app .banner.store-line .grow {
+  flex-basis: calc(100% - 20px);
+}
+.o.ph-app .banner.pair-many .grow {
+  flex-basis: 100%;
+}
+/* No connection on the phone, as on the OfflinePhone board. */
+.o.ph-app .ph-off {
+  flex: none;
+  padding: 0 16px;
+}
+.o.ph-app .ph-off .ln {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 12px;
+  background: var(--warn-bg);
+  font-size: 14px;
+}
+.o.ph-app .ph-off .grow {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.o.ph-app .ph-off p {
+  padding: 6px 14px 2px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--muted-foreground);
+}
+/* The paused page: its values are sentences, so they wrap. */
+.o .pz-ic {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  background: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted-foreground);
+}
+.o .f-kv.pz span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* First run: the two cards, stacked on the phone with the action docked. */
+.o .who-cards {
+  display: flex;
+  gap: 14px;
+}
+.o.ph-app .who-cards {
+  flex-direction: column;
+  gap: 12px;
+}
+.o .who-card {
+  flex: 1;
+  border-radius: 14px;
+  border: 1px solid var(--input);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 20px;
+}
+.o.ph-app .who-card {
+  padding: 16px;
+}
+.o .who-card.on {
+  border-color: var(--primary);
+  box-shadow: inset 0 0 0 1px var(--primary);
+}
+.o .who-card .hd {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.o .who-card .ic {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.o .who-card .t {
+  flex: 1;
+  font-size: 16px;
+  font-weight: 600;
+}
+.o .who-card input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--primary);
+  flex: none;
+}
+.o.ph-app .ph-dock {
+  flex: none;
+  padding: 10px 16px 12px;
+  background: var(--background);
+}
+.o.ph-app .ph-dock .f-btn {
+  width: 100%;
+  height: 48px;
+  justify-content: center;
+  font-size: 16px;
+}
+.o .token-page p {
+  font-size: 14px;
+  line-height: 21px;
+}
+.o .token-back .c-back {
+  padding: 0;
+}
+/* The kinds of a model stay in one line; the row scrolls when it is too narrow. */
+.o .setup-form .f-seg,
+.o.ph-app .form .f-seg {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.o .setup-form .f-seg button,
+.o.ph-app .form .f-seg button {
+  flex: none;
+  white-space: nowrap;
 }

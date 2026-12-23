@@ -1,13 +1,14 @@
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { api, call } from '../api/client';
-import { needsYou, useAct, useAgents, useBackends, useCompany, useGit, useInbox, useProjects, useSetup, useStorage, useThreads } from '../api/hooks';
+import { needsYou, useAct, useAgents, useBackends, useCompany, useGit, useInbox, useProjects, useStorage, useThreads } from '../api/hooks';
 import { storagePage, type SettingsPageId } from '../lib/settingsPages';
 import { plural, useIsPhone } from '../lib/format';
 import { gitAuthLabel } from '../lib/settings';
 import { showNudge } from '../lib/storage';
 import { splitArchived } from '../lib/search';
 import { spaceName, useCtx } from '../shell/me';
+import { useSetupList } from '../shell/setup';
 import { PhoneTop } from '../shell/Shell';
 import { Dot, Empty, ErrorLine, QueryState } from '../ui/bits';
 import { StartComposer } from '../ui/Composer';
@@ -63,14 +64,13 @@ export function ThreadsPage() {
 
 /** The start page: the composer and what needs you. On a phone also the threads, which the sidebar has elsewhere. */
 export function Home() {
-  const { me, offline } = useCtx();
+  const { offline } = useCtx();
   const phone = useIsPhone();
-  const setup = useSetup();
+  const checklist = useSetupList();
   const threads = useThreads();
   const projects = useProjects();
   const inbox = useInbox();
   const waiting = needsYou(inbox.data);
-  const checklist = me.person.owner && setup.data && !setup.data.checklist_done;
 
   if (offline && !threads.data) return <PausedView />;
 
@@ -102,14 +102,21 @@ export function Home() {
   // StartPhone board: the title, the lists, and a one-line composer docked
   // at the bottom, above the tab bar.
   if (phone) {
-    const setupFirst = checklist && setup.data;
+    if (checklist) {
+      return (
+        <>
+          <PhoneTop title={checklist.has_model && checklist.has_git && checklist.has_project ? 'Setup' : 'Finish setting up'} />
+          <div className="scroll" style={{ padding: '0 16px 16px' }}>
+            <Checklist done={checklist} phone />
+          </div>
+        </>
+      );
+    }
     return (
       <>
         <PhoneTop title="Threads" place="All projects" />
-        <div className="scroll" style={{ padding: '8px 16px 16px' }}>
-          {setupFirst ? <Checklist done={setup.data!} /> : lists}
-        </div>
-        {!setupFirst && <StartComposer docked />}
+        <div className="scroll" style={{ padding: '8px 16px 16px' }}>{lists}</div>
+        <StartComposer docked />
       </>
     );
   }
@@ -120,8 +127,8 @@ export function Home() {
       {!checklist && <span style={{ flex: '0 0 16%' }} />}
       <div className="page" style={{ padding: '56px 24px 40px', gap: 16 }}>
         {/* Row 9: the setup list stays here alone until it is done or hidden. */}
-        {checklist && setup.data ? (
-          <Checklist done={setup.data} />
+        {checklist ? (
+          <Checklist done={checklist} />
         ) : (
           <>
             <h1 style={{ fontSize: 26, lineHeight: '32px', fontWeight: 700, letterSpacing: '-0.02em', textAlign: 'center' }}>
@@ -138,8 +145,8 @@ export function Home() {
 
 type Done = { has_model: boolean; has_git: boolean; has_project: boolean; mode?: string | null };
 
-/** The first-run checklist on Threads home, until the owner marks it done. */
-function Checklist({ done }: { done: Done }) {
+/** The first-run checklist on Threads home, until the owner marks it done. On a phone the top bar has its title. */
+function Checklist({ done, phone }: { done: Done; phone?: boolean }) {
   const { me } = useCtx();
   const team = me.deployment.mode === 'team';
   const agents = useAgents();
@@ -159,7 +166,7 @@ function Checklist({ done }: { done: Done }) {
   // The model step: a personal login first (row 9). In a team only a shared
   // model completes it, since agents cannot use a personal login.
   const model = (backends.data ?? []).find((b) => (team ? !b.person : true) && (!b.person || b.person === me.person.id));
-  const steps: { id: string; title: string; sub: string; ok: boolean; doneSub?: string; change?: SettingsPageId; form: ReactNode }[] = [
+  const steps: { id: string; title: string; sub: string; ok: boolean; doneSub?: string; change?: SettingsPageId; wait?: string; form: ReactNode }[] = [
     {
       id: 'model',
       title: 'Connect a model',
@@ -190,7 +197,7 @@ function Checklist({ done }: { done: Done }) {
         ? [conn.login, conn.host === 'github' ? 'GitHub' : 'Azure DevOps', gitAuthLabel(conn.auth)].join(' · ')
         : undefined,
       change: conn?.person ? 'my-accounts' : 'shared-git',
-      form: <GitForm onDone={() => setOpen(null)} />,
+      form: <GitForm first onDone={() => setOpen(null)} />,
     },
   ];
   if (team) {
@@ -207,25 +214,26 @@ function Checklist({ done }: { done: Done }) {
     title: 'Make your first project',
     sub: team ? 'A repo the team works on. It acts as an agent.' : 'Pick a repo. It acts as you.',
     ok: done.has_project,
+    wait: done.has_git ? undefined : 'Connect a Git host first.',
     doneSub: projects.data?.length ? projects.data.map((p) => p.name).join(', ') : undefined,
     form: <ProjectForm onDone={() => setOpen(null)} />,
   });
   const left = steps.filter((s) => !s.ok).length;
-  const next = steps.find((s) => !s.ok)?.id;
+  const next = steps.find((s) => !s.ok && !s.wait)?.id;
 
   // Row 9, FirstRunSetup: plain rows with a mark each (done, now, later),
   // the open step's form under it, and what can wait.
   return (
     <div className="setup" style={{ display: 'flex', flexDirection: 'column', marginBottom: 24 }}>
-      <h1 className="setup-h">{left === 0 ? 'Ether is set up' : 'Finish setting up'}</h1>
+      {!phone && <h1 className="setup-h">{left === 0 ? 'Ether is set up' : 'Finish setting up'}</h1>}
       <p className="muted" style={{ fontSize: 15, lineHeight: '22px', padding: '4px 0 8px' }}>
         {left === 0
           ? 'Every step is done. Hide this list to start.'
-          : `${plural(steps.length, 'step')} to your first thread. Ether keeps this list here until it is done.`}
+          : `${plural(steps.length, 'step')} to your first thread.${phone ? '' : ' Ether keeps this list here until it is done.'}`}
       </p>
       {steps.map((s) => {
         const now = s.id === next;
-        const shown = !s.ok && (open === s.id || (open === null && now));
+        const shown = !s.ok && !s.wait && (open === s.id || (open === null && now));
         return (
           <div key={s.id} className="setup-step">
             <div className="setup-row">
@@ -234,7 +242,7 @@ function Checklist({ done }: { done: Done }) {
                 <span className="t" style={{ color: s.ok ? 'var(--muted-foreground)' : undefined }}>
                   {s.title}
                 </span>
-                <span className="d">{s.ok ? (s.doneSub ?? 'Done') : s.sub}</span>
+                <span className="d">{s.ok ? (s.doneSub ?? 'Done') : s.wait ? `${s.sub} ${s.wait}` : s.sub}</span>
               </span>
               {s.ok ? (
                 s.change && (
@@ -244,7 +252,7 @@ function Checklist({ done }: { done: Done }) {
                 )
               ) : (
                 !shown && (
-                  <button className="f-btn" onClick={() => setOpen(s.id)}>
+                  <button className="f-btn" disabled={!!s.wait} title={s.wait} onClick={() => setOpen(s.id)}>
                     Start
                   </button>
                 )

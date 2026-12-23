@@ -2,9 +2,10 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
-import { isActive, needsYou, useAgents, useCompany, useInbox, useProjects, useThreads } from '../api/hooks';
-import { initials, letter, useTheme } from '../lib/format';
-import { banner, copyTime, useReach, useUpdating } from '../lib/reach';
+import { isActive, keys, needsYou, useAgents, useCompany, useInbox, useProjects, useThreads } from '../api/hooks';
+import { agoWords, initials, letter, useTheme } from '../lib/format';
+import { banner, copyTime, phoneStrip, retryIn, storeBanner, useReach, useUpdating } from '../lib/reach';
+import { storagePage } from '../lib/settingsPages';
 import { PairBanners } from '../ui/pairing';
 import { LogoTile } from '../ui/Logo';
 import { AgentIc, AskIc, ChevDown, ChevRight, Gear, InboxIc, NewChatIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
@@ -18,6 +19,7 @@ import { fabPlace } from '../lib/quick';
 import { newChat, openNewProject, openPalette, openPlaces, openQuick, PLACES_EVENT } from './commands';
 import { spaceName, useCtx } from './me';
 import { useProjectLink, useVisits } from './places';
+import { useSetupList } from './setup';
 import { QuickChat } from './Quick';
 import { PickerMenu } from '../ui/Picker';
 import { OWN_SPACE } from '../ui/PlacePicker';
@@ -181,7 +183,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
         </div>
       </aside>
       <main className="f-panel" style={{ flexDirection: 'column' }}>
-        {offline && <OfflineBanner />}
+        {offline ? <OfflineBanner /> : <StoreBanner />}
         <PairBanners />
         <div style={{ flex: 1, minHeight: 0, display: 'flex', position: 'relative' }}>{children}</div>
       </main>
@@ -280,6 +282,74 @@ function OfflineBanner() {
   );
 }
 
+/**
+ * The store does not save: everyone sees since when; an owner gets the way to
+ * the page that says why.
+ */
+function StoreBanner() {
+  const { me } = useCtx();
+  const company = useCompany();
+  const b = storeBanner(me.store_unsaved_ms);
+  if (!b) return null;
+  return (
+    <div className="banner warn store-line" role="status">
+      <Dot tone="warn" />
+      <span className="grow">
+        <b>{b.lead}</b> <span className="muted">{b.text}</span>
+      </span>
+      {me.person.owner && (
+        <Link to="/settings/$page" params={{ page: storagePage(company) }} className="f-btn">
+          Check the store
+        </Link>
+      )}
+    </div>
+  );
+}
+
+/** The time now, again each second. */
+function useSecond(): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  return now;
+}
+
+/**
+ * No connection on the phone, as on the OfflinePhone board: one line with
+ * the next try and "Now", and a note with the last update.
+ */
+function PhoneOffline() {
+  const reach = useReach();
+  const updating = useUpdating();
+  const qc = useQueryClient();
+  const now = useSecond();
+  const threads = useThreads().data;
+  const path = useLocation().pathname;
+  if (updating || (reach !== 'no-node' && reach !== 'no-connection')) return <OfflineBanner />;
+  const all = qc.getQueryCache().getAll();
+  const me = qc.getQueryState(keys.me);
+  const trying = me?.fetchStatus === 'fetching';
+  const left = trying ? 0 : retryIn(Math.max(me?.dataUpdatedAt ?? 0, me?.errorUpdatedAt ?? 0), now);
+  const open = threads?.find((t) => path === `/threads/${t.space}/${t.id}`);
+  const s = phoneStrip(reach, left, agoWords(copyTime(all.map((q) => q.state.dataUpdatedAt)), now), open?.state === 'running' ? open.worker : undefined);
+  return (
+    <div className="ph-off">
+      <div className="ln">
+        <Dot tone="warn" />
+        <span className="grow" role="timer">
+          {s.text}
+        </span>
+        <button type="button" className="c-tb" disabled={trying} onClick={() => void qc.refetchQueries({ queryKey: keys.me })}>
+          Now
+        </button>
+      </div>
+      <p>{s.note}</p>
+    </div>
+  );
+}
+
 export function PhoneShell({
   children,
   menu,
@@ -294,16 +364,18 @@ export function PhoneShell({
   const counts = useCounts();
   const signOut = useSignOut();
   useVisits();
-  const tabs = !path.startsWith('/threads/');
+  // The setup is one page: no other place to go to until it is done or hidden.
+  const settingUp = !!useSetupList() && ['/', '/threads', '/setup/token'].includes(path);
+  const tabs = !path.startsWith('/threads/') && !settingUp;
   const theme = useTheme();
   const tab = phoneTab(path);
   const shell = useRef<HTMLDivElement>(null);
   return (
     <div ref={shell} className={`o ph-app ${theme}` + (tabs ? '' : ' no-tabs')}>
-      {offline && <OfflineBanner />}
+      {offline ? <PhoneOffline /> : <StoreBanner />}
       <PairBanners />
       <main className="ph-main">{children}</main>
-      <QuickChat phone />
+      {!settingUp && <QuickChat phone />}
       {tabs && (
         <nav className="c-tabbar" aria-label="Places">
           <Link to="/" className={'c-tab' + (tab === 'threads' ? ' on' : '')}>
