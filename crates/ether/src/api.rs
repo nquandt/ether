@@ -2464,6 +2464,13 @@ pub struct NewBackend {
     pub provider: Option<String>,
     /// The API key. It is stored as a secret and never returned.
     pub secret: Option<String>,
+    /// For `azure_openai`: the connection. `base_url` must be an address of
+    /// that service.
+    pub azure: Option<AzureMode>,
+    /// For `azure_openai`: the model behind each of `models`, one of
+    /// `GET /azure-models`. Leave out a model whose name is in that list.
+    #[serde(default)]
+    pub catalog: std::collections::BTreeMap<String, String>,
     /// The person's own model, for their own chats only: with their own
     /// Anthropic or OpenAI API key. Every person may add one.
     #[serde(default)]
@@ -2504,6 +2511,53 @@ fn may_change_backend(be: &Backend, p: &Person) -> Result<(), Fail> {
     }
 }
 
+/// The endpoint and the catalog names of a new `azure_openai` backend. It
+/// asks each model for a few words: a wrong name or a missing role is an
+/// error here, not in the first run.
+async fn check_azure(
+    app: &App,
+    b: &NewBackend,
+) -> Result<(String, std::collections::BTreeMap<String, String>), Fail> {
+    let Some(mode) = b.azure else {
+        return Err(bad(
+            "choose the connection: direct to Foundry, or through an Azure AI Gateway",
+        ));
+    };
+    if b.secret.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+        return Err(bad(
+            "this model uses the managed identity of Ether and takes no API key",
+        ));
+    }
+    let base = crate::azure_models::endpoint(mode, b.base_url.as_deref().unwrap_or_default())
+        .map_err(bad)?;
+    let mut models: Vec<&str> = b.models.iter().map(String::as_str).collect();
+    if models.is_empty() {
+        models.push(&b.default_model);
+    }
+    if !models.contains(&b.default_model.as_str()) || models.iter().any(|m| m.trim().is_empty()) {
+        return Err(bad("enter the deployment name or the alias"));
+    }
+    let known = crate::pi_models::azure();
+    let mut catalog = std::collections::BTreeMap::new();
+    for m in &models {
+        let name = b.catalog.get(*m).map_or(*m, String::as_str);
+        if !known.contains(&name) {
+            return Err(bad(format!("choose which Azure OpenAI model {m} is")));
+        }
+        catalog.insert(m.to_string(), name.to_string());
+    }
+    for m in &models {
+        app.azure_models.check(mode, &base, m).await.map_err(bad)?;
+    }
+    Ok((base, catalog))
+}
+
+/// The Azure OpenAI models that Ether knows the settings of.
+#[utoipa::path(get, path = "/azure-models", tag = "models", responses((status = 200, body = Vec<String>)))]
+async fn azure_models(_me: Me) -> Json<Vec<&'static str>> {
+    Json(crate::pi_models::azure())
+}
+
 /// Adds a model backend. A `pi_login` backend needs a ready Pi login on this
 /// node (see `GET /pi-logins`).
 #[utoipa::path(post, path = "/backends", tag = "models", request_body = NewBackend,
@@ -2526,6 +2580,10 @@ async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<B
     if !personal && !p.owner {
         return Err(forbidden("only an owner can add a shared model"));
     }
+    let azure = match b.kind {
+        BackendKind::AzureOpenai => Some(check_azure(&app, &b).await?),
+        _ => None,
+    };
     let secret = b.secret.filter(|s| !s.trim().is_empty());
     if needs_key && secret.is_none() {
         return Err(bad("enter the API key"));
@@ -2547,12 +2605,20 @@ async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<B
     if let Some(s) = &secret {
         app.set_secret(&id, s.trim()).await?;
     }
+    let azure_mode = azure.as_ref().and(b.azure);
+    let (base_url, catalog) = match azure {
+        Some((base, catalog)) => (Some(base), catalog),
+        None if personal => (None, Default::default()),
+        None => (b.base_url, Default::default()),
+    };
     let backend = Backend {
         version: 0,
         id,
         name: b.name,
         kind: b.kind,
-        base_url: if personal { None } else { b.base_url },
+        base_url,
+        azure: azure_mode,
+        catalog,
         models: if b.models.is_empty() {
             vec![b.default_model.clone()]
         } else {
@@ -5428,6 +5494,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(copilot_sign_in, copilot_status, copilot_cancel))
         .routes(routes!(copilot_sign_out))
         .routes(routes!(pi_logins))
+        .routes(routes!(azure_models))
         .routes(routes!(git_conns, add_git))
         .routes(routes!(delete_git))
         .routes(routes!(git_repos))

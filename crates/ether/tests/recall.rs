@@ -452,6 +452,7 @@ async fn the_assistant_recalls_through_its_run_token() {
         provider: None,
         backend: "be-test".into(),
         person: None,
+        azure: None,
         recall: recall.map(String::from),
     };
     gateway::open("tok-ana", route(Some(&t.ana_id)));

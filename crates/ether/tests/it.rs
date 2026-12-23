@@ -8,6 +8,8 @@
 //!
 //! One file: `cargo test -p ether --test it runpath::`.
 
+#[path = "support/fake_azure.rs"]
+mod fake_azure;
 #[path = "support/fake_entra.rs"]
 mod fake_entra;
 
@@ -16,6 +18,7 @@ mod access;
 mod ado_enterprise;
 mod ado_feeds;
 mod api;
+mod azure_models;
 mod checkpoint_key;
 mod cli;
 mod cluster;

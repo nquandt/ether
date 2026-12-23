@@ -7,6 +7,7 @@ pub mod agent_id;
 pub mod api;
 pub mod app;
 pub mod authors;
+pub mod azure_models;
 pub mod checkpoint_key;
 pub mod client;
 pub mod config;

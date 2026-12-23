@@ -68,7 +68,7 @@ We read the shapes of real agent sessions of one project in another tool, to des
   - **A setup command per project** (for example `dotnet restore`), after the install of the tools, on the same time limit, output and failure handling ([runner/src/setup.ts](../runner/src/setup.ts)).
   - Note: `Project.needs.image` only selects the nodes that have that image. It does not choose the image of the sandbox: every project runs in the one base image ([decisions.md](decisions.md#egress-layer-2026-12-21)).
 - **Inference identity, V2 or V3** ([decisions.md](decisions.md#whose-quota-a-model-call-uses-owner-2026-12-21)). Not started; it waits for a team that needs it:
-  - **An adapter per company gateway** (Azure AI Gateway, Foundry). Ether knows which run, and so which agent or person, a sandbox serves. The adapter gives the call that identity, so the gateway can apply the right quota.
+  - **An adapter per company gateway.** Foundry and Azure AI Gateway work with the one identity of the node ([decisions.md](decisions.md#azure-openai-with-the-nodes-identity-2026-12-23)); this is the step after it. Ether knows which run, and so which agent or person, a sandbox serves. The adapter gives the call that identity, so the gateway can apply the right quota.
   - **A rule for who pays, set by the owner:** the person, the agent, or a choice per project or per kind of request.
   - **Agent connections without a stored key:** an Entra token of the agent's identity, or another OAuth exchange.
   - **More personal logins in the web client** for deployments on servers (today: GitHub Copilot; a Pi login needs `pi auth login` on the node). Check each provider's terms first.

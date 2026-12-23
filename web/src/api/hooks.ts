@@ -18,6 +18,7 @@ export const keys = {
   agents: ['agents'] as const,
   agentRuns: (id: string) => ['agent-runs', id] as const,
   backends: ['backends'] as const,
+  azureModels: ['azure-models'] as const,
   git: ['git'] as const,
   repos: (id: string) => ['repos', id] as const,
   piLogins: ['pi-logins'] as const,
@@ -60,6 +61,9 @@ export const useProjects = () => useQuery({ queryKey: keys.projects, queryFn: ()
 export const useAgents = () => useQuery({ queryKey: keys.agents, queryFn: () => call(api.GET('/agents')) });
 export const useBackends = () => useQuery({ queryKey: keys.backends, queryFn: () => call(api.GET('/backends')) });
 export const useGit = () => useQuery({ queryKey: keys.git, queryFn: () => call(api.GET('/git')) });
+/** The Azure OpenAI models that Ether knows the settings of. */
+export const useAzureModels = (enabled: boolean) =>
+  useQuery({ queryKey: keys.azureModels, queryFn: () => call(api.GET('/azure-models')), enabled });
 export const usePiLogins = () => useQuery({ queryKey: keys.piLogins, queryFn: () => call(api.GET('/pi-logins')) });
 export const useWork = () => useQuery({ queryKey: keys.work, queryFn: () => call(api.GET('/work')) });
 /**

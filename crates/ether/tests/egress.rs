@@ -237,6 +237,7 @@ fn open_run_as(node: &Node, token: &str, run: &str, up: &Upstream, cred: GitCred
             provider: None,
             backend: "be-test".into(),
             person: None,
+            azure: None,
             recall: None,
         },
         GatewayLimits::default(),

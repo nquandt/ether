@@ -276,6 +276,7 @@ fn open_run(node: &Node, sandbox: &str) -> String {
             provider: None,
             backend: "be-test".into(),
             person: None,
+            azure: None,
             recall: None,
         },
         GatewayLimits::default(),

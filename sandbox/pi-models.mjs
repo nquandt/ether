@@ -9,11 +9,17 @@ import { pathToFileURL } from "node:url";
 const root = resolve(process.argv[2]);
 const { getBuiltinModels } = await import(pathToFileURL(join(root, "dist/providers/all.js")).href);
 const lines = [];
-for (const provider of ["anthropic", "github-copilot", "openai"]) {
+for (const provider of ["anthropic", "azure", "github-copilot", "openai"]) {
   for (const m of getBuiltinModels(provider)) {
     // Not `allowedFallbackModels`: another model would answer, at another
     // price, than the one the person chose.
     const { allowedFallbackModels: _, ...compat } = m.compat ?? {};
+    // Ether calls Azure OpenAI with Pi's `openai-responses`, at the v1 API. It
+    // sends what Pi's own Azure API sends when strict mode is not off.
+    if (m.api === "azure-openai-responses") {
+      m.api = "openai-responses";
+      compat.supportsStrictMode ??= true;
+    }
     const { api, reasoning, thinkingLevelMap, input, inputLimits, cost, contextWindow, maxTokens } = m;
     const spec = { api, reasoning, thinkingLevelMap, input, inputLimits, cost, contextWindow, maxTokens, compat };
     lines.push([`${provider}/${m.id}`, JSON.stringify(spec)]);

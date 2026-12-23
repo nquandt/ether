@@ -141,6 +141,7 @@ async fn a_run_over_the_runner_connection() {
             provider: None,
             backend: "be-test".into(),
             person: None,
+            azure: None,
             recall: None,
         },
         GatewayLimits {

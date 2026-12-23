@@ -2419,8 +2419,13 @@ impl Job {
             gateway::route_for(&backend, &self.run.acts_as, &self.run.model, secret)?;
         route.recall = recall_person;
         let recall = route.recall.is_some();
-        let model_entry =
-            crate::pi_models::entry(route.kind, route.provider.as_deref(), api, &self.run.model);
+        let model_entry = crate::pi_models::entry(
+            route.kind,
+            route.provider.as_deref(),
+            api,
+            &self.run.model,
+            backend.catalog_name(&self.run.model),
+        );
         let quick = self.quick_rules().await;
         // The calls of the run so far (a resumed run keeps its count): the
         // seq of its last audit record.

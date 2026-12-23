@@ -43,7 +43,7 @@ use tokio::task::JoinHandle;
 use crate::app::App;
 pub use crate::config::GatewayLimits;
 use crate::git_route::{GitRoute, GitState};
-use crate::types::{ActsAs, Backend, BackendKind, EgressCall, GatewayCall, GitCall};
+use crate::types::{ActsAs, AzureMode, Backend, BackendKind, EgressCall, GatewayCall, GitCall};
 
 /// The service of the gateway listener (the sandbox listener):
 /// `/gw/<run token>/...`, `/git/<run token>/...` and the runner's WebSocket
@@ -148,6 +148,9 @@ pub struct Route {
     pub backend: String,
     /// For a personal login: the person who owns it.
     pub person: Option<String>,
+    /// For `azure_openai`: the connection, which decides the token, and the
+    /// models that the run may ask for.
+    pub azure: Option<(AzureMode, Vec<String>)>,
     /// For the Assistant in a person's own space: the person whose history
     /// the run may search (`ether/recall`, `ether/thread`). None for every
     /// other run.
@@ -489,10 +492,12 @@ pub fn source_ok(bound: Option<IpAddr>, peer: Option<IpAddr>) -> bool {
 pub fn allowed_paths(kind: BackendKind, provider: Option<&str>) -> &'static [&'static str] {
     const MESSAGES: &[&str] = &["v1/messages"];
     const CHAT: &[&str] = &["chat/completions"];
+    const RESPONSES: &[&str] = &[crate::azure_models::RESPONSES];
     const COPILOT: &[&str] = &["chat/completions", "responses", "v1/messages"];
     match kind {
         BackendKind::Anthropic => MESSAGES,
         BackendKind::Openai | BackendKind::OpenaiCompatible | BackendKind::Echo => CHAT,
+        BackendKind::AzureOpenai => RESPONSES,
         BackendKind::GithubCopilot => COPILOT,
         BackendKind::PiLogin => match provider.unwrap_or_default() {
             "anthropic" => MESSAGES,
@@ -573,6 +578,7 @@ pub fn shape(
             "openai-completions",
             base_url.unwrap_or_default().trim_end_matches('/').into(),
         ),
+        BackendKind::AzureOpenai => ("openai-responses", base_url.unwrap_or_default().into()),
         BackendKind::Echo => ("openai-completions", String::new()),
         // The API base comes from the Copilot token at each call.
         BackendKind::GithubCopilot => ("openai-completions", String::new()),
@@ -609,6 +615,12 @@ pub fn route_for(
         backend.base_url.as_deref(),
         backend.provider.as_deref(),
     );
+    if backend.kind == BackendKind::AzureOpenai {
+        let mode = backend
+            .azure
+            .ok_or_else(|| format!("{} does not say how it connects to Azure", backend.name))?;
+        crate::azure_models::endpoint(mode, &upstream)?;
+    }
     let mut secret = secret;
     if backend.kind == BackendKind::GithubCopilot {
         api = crate::copilot::api_of(model);
@@ -623,6 +635,7 @@ pub fn route_for(
             provider: backend.provider.clone(),
             backend: backend.id.clone(),
             person: backend.person.clone(),
+            azure: backend.azure.map(|m| (m, backend.models.clone())),
             recall: None,
         },
     ))
@@ -898,6 +911,22 @@ async fn model(
     let route = &a.route;
     if route.kind == BackendKind::Echo {
         return echo(&body);
+    }
+    if route.kind == BackendKind::AzureOpenai {
+        let Some((mode, models)) = &route.azure else {
+            return (StatusCode::BAD_GATEWAY, "no Azure connection").into_response();
+        };
+        if let Err(e) = crate::azure_models::allowed(models, &body) {
+            return (StatusCode::FORBIDDEN, e).into_response();
+        }
+        // None of the sandbox's headers: the node sets all of them.
+        return match app.azure_models.send(*mode, &route.upstream, body).await {
+            Ok(r) => passed_on(r),
+            Err(e) => {
+                eprintln!("gateway: {e}");
+                (StatusCode::BAD_GATEWAY, e).into_response()
+            }
+        };
     }
     let mut upstream = route.upstream.clone();
     let mut copilot = None;
@@ -1455,6 +1484,15 @@ mod tests {
             let e = ok(k, None, p, None).expect_err(p);
             assert!(e.contains("does not forward"), "{p}: {e}");
         }
+        // Azure: only the Responses API.
+        assert_eq!(
+            ok(AzureOpenai, None, "responses", None),
+            Ok(Target::Model("responses"))
+        );
+        for path in ["chat/completions", "responses/x", "openai/v1/responses"] {
+            assert!(ok(AzureOpenai, None, path, None).is_err(), "{path}");
+        }
+        assert!(ok(AzureOpenai, None, "responses", Some("api-version=x")).is_err());
         // The Ether tools keep their own handling.
         assert_eq!(
             ok(Anthropic, None, "ether/recall", None),
@@ -1528,6 +1566,7 @@ mod tests {
                 provider: None,
                 backend: "be".into(),
                 person: None,
+                azure: None,
                 recall: None,
             },
             GatewayLimits {
@@ -1566,6 +1605,7 @@ mod tests {
                 provider: None,
                 backend: "be".into(),
                 person: None,
+                azure: None,
                 recall: None,
             },
             GatewayLimits::default(),
@@ -1597,6 +1637,7 @@ mod tests {
                 provider: None,
                 backend: "be".into(),
                 person: None,
+                azure: None,
                 recall: None,
             },
             GatewayLimits::default(),

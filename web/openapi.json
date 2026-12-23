@@ -6,7 +6,7 @@
     "license": {
       "name": ""
     },
-    "version": "0.1.12"
+    "version": "0.1.13"
   },
   "servers": [
     {
@@ -185,6 +185,29 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/azure-models": {
+      "get": {
+        "tags": [
+          "models"
+        ],
+        "summary": "The Azure OpenAI models that Ether knows the settings of.",
+        "operationId": "azure_models",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
                 }
               }
             }
@@ -3576,6 +3599,14 @@
           "federated"
         ]
       },
+      "AzureMode": {
+        "type": "string",
+        "description": "How an `azure_openai` backend reaches its models. The connection decides\nthe resource of the token and the hosts that the endpoint may have (see\n[`crate::azure_models`]).",
+        "enum": [
+          "foundry",
+          "ai_gateway"
+        ]
+      },
       "Backend": {
         "type": "object",
         "description": "A model backend of the inference layer.",
@@ -3596,11 +3627,32 @@
             ],
             "description": "For `github_copilot`: the GitHub login that signed in."
           },
+          "azure": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AzureMode",
+                "description": "For `azure_openai`: the connection."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "base_url": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "catalog": {
+            "type": "object",
+            "description": "For `azure_openai`: the model behind each of `models`, by its name in\nPi's catalog. A deployment name or an alias can be any name, and Pi\nmust know the model's thinking, tool and price settings.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "created": {
             "type": "integer",
@@ -3656,6 +3708,7 @@
           "anthropic",
           "openai",
           "openai_compatible",
+          "azure_openai",
           "pi_login",
           "github_copilot",
           "echo"
@@ -5383,11 +5436,32 @@
           "default_model"
         ],
         "properties": {
+          "azure": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AzureMode",
+                "description": "For `azure_openai`: the connection. `base_url` must be an address of\nthat service."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "base_url": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "catalog": {
+            "type": "object",
+            "description": "For `azure_openai`: the model behind each of `models`, one of\n`GET /azure-models`. Leave out a model whose name is in that list.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "default_model": {
             "type": "string"
