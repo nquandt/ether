@@ -14,7 +14,7 @@ use ether::app::App;
 use ether::model::DEPLOYMENT;
 use ether::problems::{Ear, reconcile};
 use ether::runner::{Host, git_conn};
-use ether::types::{ActsAs, Agent, GitHost, Person};
+use ether::types::{ActsAs, Agent, GitHost, InboxItem, Person};
 use ether::{GitHosts, NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -369,6 +369,19 @@ async fn a_stopped_agent_is_a_problem_until_it_resumes() {
     assert_eq!(w.ana.problems().await, want);
     assert_eq!(w.cleo.problems().await, want);
     assert!(w.ben.problems().await.is_empty());
+
+    // A node that stopped between the record of the problem and its items
+    // leaves a record with no item: the next look makes the item.
+    let item = w.ana.items().await.remove(0);
+    let (space, id) = (item["space"].as_str(), item["id"].as_str());
+    let spaces = &w.app().spaces;
+    spaces
+        .delete::<InboxItem>(space.unwrap(), id.unwrap())
+        .await
+        .unwrap();
+    w.look().await;
+    assert_eq!(w.ana.problems().await, want);
+
     w.cleo.ok("PATCH", &path, json!({"stopped": false})).await;
     w.look().await;
     assert!(w.ana.problems().await.is_empty());

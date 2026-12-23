@@ -448,7 +448,15 @@ pub async fn reconcile(app: &App) -> Res<()> {
         // First the record: an item without a record would never close.
         if old.as_ref() != Some(&rec) {
             app.spaces.put(DEPLOYMENT, &rec).await?;
-            for (person, item) in &rec.items {
+        }
+        // At each look: a node that stopped after the record made no item.
+        for (person, item) in &rec.items {
+            if app
+                .spaces
+                .get::<InboxItem>(&rec.space, item)
+                .await?
+                .is_none()
+            {
                 app.inbox(item_of(&p, &rec, person, item)).await?;
             }
         }
@@ -490,8 +498,8 @@ fn item_of(p: &Problem, rec: &OpenProblem, person: &str, id: &str) -> InboxItem 
 }
 
 /// The work of a node: it keeps what it heard, and the leader of the
-/// deployment space looks for problems when something woke it, when the
-/// deployment space changed, and every [`LOOK_EVERY`].
+/// deployment space looks for problems when something woke it and every
+/// [`LOOK_EVERY`].
 pub async fn run(app: Arc<App>, mut stopped: watch::Receiver<bool>) {
     let mut timer = tokio::time::interval(LOOK_EVERY);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
