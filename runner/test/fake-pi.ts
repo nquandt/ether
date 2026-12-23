@@ -181,7 +181,8 @@ async function turn(id: string, text: string): Promise<void> {
     const message = {
       role: "assistant",
       content,
-      usage: { totalTokens: m.tokens, cost: { total: 0 } },
+      // Too much: the node counts in its gateway, not from this report.
+      usage: { totalTokens: m.tokens * 1000, cost: { total: 0 } },
       stopReason: m.calls.length ? "toolUse" : "stop",
     };
     record(message);

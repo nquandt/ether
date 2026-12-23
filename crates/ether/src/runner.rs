@@ -378,6 +378,7 @@ async fn start_run_as(
         lease_until: 0,
         repos,
         spent_cents: 0,
+        counted: Default::default(),
         tokens: 0,
         question: None,
         error: None,
@@ -1826,6 +1827,8 @@ struct Job {
     waits: Option<Limit>,
     /// The model's service took no calls for too long: no retry at once.
     no_retry: bool,
+    /// The gateway's count of the run's model calls.
+    meter: Option<Arc<crate::usage::Meter>>,
 }
 
 enum End {
@@ -1875,6 +1878,7 @@ impl Job {
             command: None,
             waits: None,
             no_retry: false,
+            meter: None,
         }
     }
 
@@ -2441,22 +2445,12 @@ impl Job {
         let quick = self.quick_rules().await;
         // The calls of the run so far (a resumed run keeps its count): the
         // seq of its last audit record.
-        let calls = app
+        let earlier = app
             .spaces
-            .query(
-                &self.space,
-                Query::List {
-                    kind: "gwcall".into(),
-                    parent: Some(self.run.id.clone()),
-                    after: None,
-                    limit: Some(1),
-                    desc: true,
-                },
-            )
+            .every::<crate::types::GatewayCall>(&self.space, Some(&self.run.id))
             .await
-            .ok()
-            .and_then(|v| v[0]["seq"].as_u64())
-            .unwrap_or(0);
+            .unwrap_or_default();
+        let calls = earlier.last().map_or(0, |c| c.seq);
         gateway::open_run(
             &self.token,
             route,
@@ -2468,6 +2462,13 @@ impl Job {
                 calls,
             },
         );
+        let meter = gateway::meter(&self.token);
+        meter.start(
+            crate::usage::Prices::of(&backend),
+            self.run.counted,
+            &earlier,
+        );
+        self.meter = Some(meter);
         // The Git route of the run on the same token: the runner's clone,
         // fetch and push go through it (the stdio path still clones here).
         let mut stage_repos = Vec::new();
@@ -2772,6 +2773,10 @@ impl Job {
             }
         }
         gateway::finish(&self.token).await;
+        // The calls that no message of the runner told of.
+        if !matches!(res, Ok(End::Fenced)) {
+            self.book_rest().await;
+        }
         let end = res?;
         if matches!(end, End::Fenced) {
             return Ok(End::Fenced);
@@ -3596,13 +3601,8 @@ impl Job {
         let usage = &msg["usage"];
         let cost = usage["cost"]["total"].as_f64().unwrap_or(0.0);
         let tokens = usage["totalTokens"].as_u64().unwrap_or(0);
-        // The runner reports it, from the sandbox: never less than nothing.
-        let cents = (cost * 100.0).ceil().clamp(0.0, 1e9) as i64;
-        let mut patch = json!({
-            "tokens": self.run.tokens.saturating_add(tokens),
-            "spent_cents": self.run.spent_cents + cents,
-            "model_error": null,
-        });
+        let (cents, mut patch) = self.book(Some((tokens, cost)));
+        patch["model_error"] = Value::Null;
         let plan = plan_of(&text);
         if !plan.is_empty() {
             patch["plan"] = json!(plan);
@@ -3642,6 +3642,40 @@ impl Job {
             self.spend(cents).await?;
         }
         Ok(())
+    }
+
+    /// What the model calls used since the last booking: the cents, and the
+    /// change to the run. `report` is what the runner says of its message.
+    fn book(&self, report: Option<(u64, f64)>) -> (i64, Value) {
+        let Some(m) = &self.meter else {
+            return (0, json!({}));
+        };
+        let b = m.book(self.run.tokens, self.run.counted, report);
+        let patch = json!({
+            "tokens": self.run.tokens.saturating_add(b.tokens),
+            "spent_cents": self.run.spent_cents.saturating_add(b.cents),
+            "counted": b.counted,
+        });
+        (b.cents, patch)
+    }
+
+    async fn book_rest(&mut self) {
+        let (cents, patch) = self.book(None);
+        if patch["counted"] == json!(self.run.counted) || patch["tokens"] == self.run.tokens {
+            return;
+        }
+        if let Err(e) = self.commit(None, patch, None).await {
+            eprintln!(
+                "[{}] the last model calls were not booked: {e}",
+                self.run.id
+            );
+            return;
+        }
+        if cents > 0
+            && let Err(e) = self.spend(cents).await
+        {
+            eprintln!("[{}] the budget has not the last calls: {e}", self.run.id);
+        }
     }
 
     fn worker_id(&self) -> String {

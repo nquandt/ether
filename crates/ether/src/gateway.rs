@@ -46,6 +46,7 @@ pub use crate::config::GatewayLimits;
 use crate::git_route::{GitRoute, GitState};
 use crate::throttle::{self, Limited, Refusal, Why};
 use crate::types::{ActsAs, AzureMode, Backend, BackendKind, EgressCall, GatewayCall, GitCall};
+use crate::usage::Meter;
 
 /// The service of the gateway listener (the sandbox listener):
 /// `/gw/<run token>/...`, `/git/<run token>/...` and the runner's WebSocket
@@ -192,6 +193,8 @@ struct Entry {
     refused: Refused,
     /// What the calls of the run wait for now.
     wait: Arc<Wait>,
+    /// What the calls of the run used.
+    meter: Arc<Meter>,
     /// Closes with the token: a model call in flight ends then.
     live: watch::Sender<()>,
 }
@@ -330,9 +333,20 @@ fn insert(
             egress_seq: 0,
             refused: Default::default(),
             wait: Default::default(),
+            meter: Default::default(),
             live: watch::Sender::new(()),
         },
     );
+}
+
+/// The count of what the calls of a token use. It outlives the token, so
+/// the run can book the last call. A token that is not live has a new one.
+pub fn meter(token: &str) -> Arc<Meter> {
+    let routes = ROUTES.lock().expect("lock");
+    routes
+        .get(token)
+        .map(|e| e.meter.clone())
+        .unwrap_or_default()
 }
 
 /// Binds a live run token to its sandbox's egress key: the egress layer
@@ -800,6 +814,7 @@ struct Admitted {
     audit: Option<(mpsc::UnboundedSender<Record>, String)>,
     refused: Refused,
     wait: Arc<Wait>,
+    meter: Arc<Meter>,
     live: watch::Receiver<()>,
 }
 
@@ -865,6 +880,7 @@ fn admit(token: &str, caller: Caller) -> Result<Admitted, Response> {
         audit: e.audit.clone().zip(e.run.clone()),
         refused: e.refused.clone(),
         wait: e.wait.clone(),
+        meter: e.meter.clone(),
         live: e.live.subscribe(),
     })
 }
@@ -903,6 +919,7 @@ pub async fn serve(
     };
     let mut request_bytes = 0u64;
     let mut waited = Duration::ZERO;
+    let mut asked = None;
     let resp = call(
         app,
         &a,
@@ -911,12 +928,13 @@ pub async fn serve(
         req,
         &mut request_bytes,
         &mut waited,
+        &mut asked,
         gone,
     )
     .await;
-    if let Some((tx, run)) = &a.audit {
+    let record = a.audit.as_ref().map(|(tx, run)| {
         let now = crate::app::now_ms();
-        let _ = tx.send(Record::Gw(GatewayCall {
+        let rec = GatewayCall {
             id: format!("{run}-gw-{:06}", a.seq),
             run: run.clone(),
             seq: a.seq,
@@ -926,10 +944,23 @@ pub async fn serve(
             status: resp.status().as_u16(),
             ms: started.elapsed().as_millis() as u64,
             waited_ms: waited.as_millis() as u64,
+            model: asked.clone().filter(|m| !m.is_empty()),
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            cost_micros: None,
             created: now,
-        }));
+        };
+        let _ = tx.send(Record::Gw(rec.clone()));
+        (tx.downgrade(), rec)
+    });
+    match asked {
+        Some(model) if resp.status().is_success() => {
+            crate::usage::counted(resp, &model, &a.meter, a.live.clone(), record)
+        }
+        _ => resp,
     }
-    resp
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -941,6 +972,7 @@ async fn call(
     req: Request,
     request_bytes: &mut u64,
     waited: &mut Duration,
+    asked: &mut Option<String>,
     gone: impl Future<Output = ()>,
 ) -> Response {
     let route = &a.route;
@@ -979,12 +1011,14 @@ async fn call(
         Target::Tool(op) => return ether_tool(app, route, op, &body).await,
         Target::Model(p) => p,
     };
+    let name = asked.insert(crate::usage::model_of(&body)).clone();
+    let body = crate::usage::asked(route.kind, rest, body);
     // Nobody waits for the answer once the run is over. The end of the run
     // waits for this call (its audit record), so the call must not wait for
     // the model.
     let mut live = a.live.clone();
     tokio::select! {
-        r = model(app, a, rest, headers, body, waited) => r,
+        r = model(app, a, rest, &name, headers, body, waited) => r,
         _ = gone => (StatusCode::SERVICE_UNAVAILABLE, "the runner is gone").into_response(),
         _ = live.changed() => (StatusCode::SERVICE_UNAVAILABLE, "the run ended").into_response(),
     }
@@ -997,6 +1031,7 @@ async fn model(
     app: &App,
     a: &Admitted,
     rest: &str,
+    name: &str,
     headers: HeaderMap,
     body: Bytes,
     waited: &mut Duration,
@@ -1004,12 +1039,6 @@ async fn model(
     if a.route.kind == BackendKind::Echo {
         return echo(&body);
     }
-    #[derive(serde::Deserialize)]
-    struct Asks {
-        model: Option<String>,
-    }
-    let asks = serde_json::from_slice::<Asks>(&body).ok();
-    let name = asks.and_then(|m| m.model).unwrap_or_default();
     let key = format!("{} {name}", a.route.backend);
     let most = Duration::from_secs(a.limits.max_wait_secs);
     let mut last: Option<Limited> = None;
@@ -1026,7 +1055,7 @@ async fn model(
                 Err(_) => {
                     drop(_time);
                     let why = last.as_ref().map(|l| l.why).or(why);
-                    return give_up(a, &name, *waited, why.unwrap_or(Why::Rate), last);
+                    return give_up(a, name, *waited, why.unwrap_or(Why::Rate), last);
                 }
             }
         };
@@ -1068,7 +1097,7 @@ async fn model(
             return passed_on(Vec::new(), resp);
         };
         if most.is_zero() {
-            return give_up(a, &name, *waited, limited.why, Some(limited));
+            return give_up(a, name, *waited, limited.why, Some(limited));
         }
         let pause = pass.refused(limited.why, limited.after);
         let most = match limited.why {
@@ -1076,7 +1105,7 @@ async fn model(
             Why::Busy => most.min(throttle::LONGEST_BUSY),
         };
         if *waited + limited.after.unwrap_or(pause) > most {
-            return give_up(a, &name, *waited, limited.why, Some(limited));
+            return give_up(a, name, *waited, limited.why, Some(limited));
         }
         eprintln!(
             "gateway: the service of the model {name} takes no calls now ({:?}); the next one goes in {:.1} s",

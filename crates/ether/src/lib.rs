@@ -61,6 +61,7 @@ pub mod throttle;
 pub mod triggers;
 pub mod types;
 pub mod update;
+pub mod usage;
 pub mod web;
 
 pub use config::{CopilotHosts, GitHosts, NetworkKind, NodeConfig, default_data_dir, secure_dir};

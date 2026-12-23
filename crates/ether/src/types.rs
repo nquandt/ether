@@ -1144,6 +1144,11 @@ pub struct Run {
     pub repos: Vec<RunRepo>,
     pub spent_cents: i64,
     pub tokens: u64,
+    /// How much of the gateway's own count of its model calls is in `tokens`
+    /// and `spent_cents` (see [`crate::usage`]). Internal: not in the API.
+    #[serde(default)]
+    #[schema(ignore)]
+    pub counted: crate::usage::Counted,
     /// What the run waits for, in `needs_input`.
     pub question: Option<Question>,
     pub error: Option<String>,
@@ -1566,9 +1571,43 @@ pub struct GatewayCall {
     /// The part of `ms` in which the call waited for the model's rate limit.
     #[serde(default)]
     pub waited_ms: u64,
+    /// The model that the call asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The usage as the provider's answer told it, once the answer ended
+    /// (see [`crate::usage`]). None: it told none, the call failed, or the
+    /// record is of an older version. New input, without the cached part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    /// Input from the provider's cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    /// Input that the provider put in its cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
+    /// The cost at list prices, in millionths of a US dollar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micros: Option<u64>,
     pub created: u64,
 }
 obj!(GatewayCall, "gwcall", parent: run, sort: seq);
+
+impl GatewayCall {
+    /// All tokens of the call, as far as the provider told them.
+    pub fn tokens(&self) -> u64 {
+        [
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_tokens,
+            self.cache_write_tokens,
+        ]
+        .into_iter()
+        .flatten()
+        .fold(0, u64::saturating_add)
+    }
+}
 
 /// The audit record of one call on the Git route (see
 /// [`crate::git_route`]). Never a header or a body: the service, the ref
