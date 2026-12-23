@@ -2,9 +2,9 @@
 
 The Inbox has what waits for you. The number in the menu is the number of items that need you.
 
-- **Needs you**: questions of agents and pull requests that are ready for review.
-- **Problems**: things that stopped or that block work.
-- **All**: both, and the updates below them, such as "CI fixed on PR #12 · 2 tries".
+- **Needs you**: all that waits for you: questions of agents, pull requests that are ready for review, and problems.
+- **Problems**: only the things that stopped or that block work.
+- **All**: the same items as **Needs you**, and the updates below them, such as "CI fixed on PR #12 · 2 tries".
 
 ## Answer a question
 
@@ -24,11 +24,11 @@ Each problem says what happened, what is safe, and what to do.
 
 A problem closes by itself when its cause is gone. If you dismiss it, it stays away until the same problem ends and starts again.
 
-A red dot means that something stopped. An amber dot means that something waits for you. A blue dot is information.
+A red dot means that something stopped. An amber dot means that something waits for you.
 
 ## Later
 
-**Snooze** hides an item for an hour or until tomorrow.
+**Snooze** hides an item for an hour or until tomorrow at 9:00.
 
 ## Banners
 

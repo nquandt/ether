@@ -420,7 +420,7 @@ After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 y
 | Problems | Blue: waiting for a sandbox (+ "Pair a node") | missing | Not shown. | M | yes: queue position | after V1 |
 | Problems | Blue: moved to another node | missing | Resume exists; no item. | M | yes: a handover event | after V1 |
 | Problems | Blue: fallback model used + "Open spend" | missing | No fallback backend, no Spend page. | L | yes: fallback routing | after V1 |
-| Problems | Tone rules (red stopped, amber blocked, blue info) | present | Red: stopped. Amber: blocked. Blue is for the updates; the three blue kinds of the board are after V1. | S | no | V1 |
+| Problems | Tone rules (red stopped, amber blocked, blue info) | present | Red: stopped. Amber: blocked. The three blue kinds of the board are after V1; the updates have no dot. | S | no | V1 |
 | OfflinePhone | Thread nav: back, title, worker | present | State from the copy. | S | no | V1 |
 | OfflinePhone | Strip "No connection. Trying again in 8 s." + "Now" | present | One line with a countdown and "Now", and a note below it. | S | no | V1 |
 | OfflinePhone | Last agent message from the copy | present | Matches. | S | no | V1 |
