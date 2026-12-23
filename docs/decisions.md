@@ -288,13 +288,31 @@ Core means always loaded; the rest are found with `ether_tools_search`. The tabl
 - **Removal** marks a tool `retired`: it leaves new tool lists at once, old runs get a clear error, and the log keeps its name.
 - **Tools from products later.** A plugin (V2) or a product-owned agent registers its own rows at deploy: scoped to its own routes, capped in number, under the same check, log and search. A plugin tool can never wrap a route that the plugin does not own.
 
+### As built (2026-12-23)
+
+The first tools are built (issue #154, [tools/](../crates/ether/src/tools/)). Where the build differs from the text above, or adds to it:
+
+- **A small write of the Assistant needs no card only in a project that nobody else can read.** Text goes from a personal space to other people only through a card that shows it, so a work item or a comment in a shared project gets a card. The rule reads the members and the owners of the deployment at each call.
+- **The key of a write is the run, the tool and the SHA-256 of its input**, not the call ID of the harness: a resumed run gives the same call a new ID. So the same write twice in one run is done once.
+- **A repeated write whose card was answered says what the person decided.** The run does not start again by itself after an approval. The thread gets a line, and the next message has it.
+- **A card is an object of its own (`toolcard`) in the person's space, not an Inbox item.** The web app shows it in the Inbox. An older node in the same deployment does not know the kind and leaves it alone.
+- **Approve runs the saved input with the rights that the person has at that moment**, not those of the run. If the agent of the project changed since the card, the approval is refused.
+- **A tool result is 60 kB at most.**
+- **The hand-over goes to the agent of the project.** A choice between several agents waits for the agent field of a new thread.
+- **A thread from a hand-over has no link to the chat it came from**: its readers cannot open that chat, and its title can say too much.
+- **A run of a project that acts as its owner has the scope of a project agent**, not of the Assistant.
+- **Quick chat has the read tools and `ether_action_propose`** (at most 3 buttons). A button is a card that nobody waits for: it is not in the Inbox, and it goes with the chat.
+- **`ask_person`, `keep_changes` and `open_pr` are in the list of the registry but keep their own path** (a durable `tool_call`), because their behavior depends on it. Their calls are steps of the thread, not records of the tool log.
+- **The log keeps no input.** For a write it also keeps the answer, to give it again. The log of a quick chat goes with the chat.
+- **Not built yet:** `ether_output`, notes and decisions, the MCP endpoint, Undo, retired versions, and tools for agents (add, change).
+
 ### Outside MCP servers later
 
 A person's or a project's own connectors (an issue tracker, a docs tool, a design tool) plug into the same gateway: the gateway calls them, and their tools appear in `ether_tools_search` with a source tag, under the same scope, confirmation rules and log. Their secrets stay on the node, as model keys do; nothing of them goes into the sandbox. Each connector is set per person (for the Assistant) or per project (for its agents), never across.
 
 ## Quick chat moves to V1 (2026-12-20)
 
-Quick chat moves to V1 (2026-12-20): the boards have it and the owner asked for the full V1 UI; agent-proposed action buttons and the hand-over to a team agent come with the agent tools.
+Quick chat moves to V1 (2026-12-20): the boards have it and the owner asked for the full V1 UI; agent-proposed action buttons and the hand-over to a team agent came with the agent tools ([as built](#as-built-2026-12-23)).
 
 - A quick chat is a thread of the person's own space with a `quick` flag, the page in words and an expiry 24 h after its last message. No second message store. "Keep as thread" clears the flag and the expiry.
 - It reads only: the Assistant gets read-only rules and the page in its prompt.

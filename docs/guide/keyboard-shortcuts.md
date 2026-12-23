@@ -44,6 +44,8 @@ Press Ctrl+K, or select the search icon at the top of the sidebar.
 
 Quick chat is a short chat with the Assistant about the page you are on. Open it with the round (+) button at the bottom right, or with Ctrl+J. On a thread, the button is hidden so that it never covers the composer; use Ctrl+J there. On a phone, the button sits above the tab bar; on Threads home, where the composer is at the bottom, the Quick chat icon is in the top bar instead.
 
+What you can do with an answer is in [The Assistant](assistant.md#quick-chat).
+
 ## New chat
 
 **New chat** is at the top of the sidebar. It opens the start page with the cursor in the composer, ready for your first message. N does the same.
