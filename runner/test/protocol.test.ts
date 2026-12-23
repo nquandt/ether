@@ -51,6 +51,7 @@ const stage: Stage = {
     kept: true,
   },
   ship_only: true,
+  setup: { command: "dotnet restore", limit_ms: 600_000 },
   diff: { base: "a".repeat(40), start: "b".repeat(40), patch: "" },
   files: { manifest: null, change: true, secrets: true, max_file: 1, max_total: 1, max_secret: 1, max_count: 1, max_pack: 1 },
   repos: [
@@ -76,7 +77,7 @@ const shipped = {
   pushed: true,
   error: null,
   kept_out: [".env"],
-  repos: [{ folder: "app", head: null, pushed: false, error: "x", kept_out: [".env"] }],
+  repos: [{ folder: "app", head: null, pushed: false, error: "x", kept_out: [".env"], commits: 2 }],
 } as const satisfies Up;
 
 const UP: Up[] = [
@@ -98,8 +99,8 @@ const UP: Up[] = [
   { type: "tool_start", seq: 3, id: "c1", name: "write", args: { path: "x" } },
   { type: "tool_end", seq: 4, id: "c1", name: "write", args: { path: "x" }, result: "ok", is_error: false },
   { type: "settled", seq: 5, aborted: false },
-  { type: "setup", seq: 11, state: "running", title: "Installing go 1.24.5", detail: null },
-  { type: "setup", seq: 12, state: "failed", title: "Could not install go 1.24.5 (3 s)", detail: "Blocked: dl.google.com" },
+  { type: "setup", seq: 11, state: "running", title: "Installing go 1.24.5", detail: null, what: "tools" },
+  { type: "setup", seq: 12, state: "failed", title: "Could not install go 1.24.5 (3 s)", detail: "Blocked: dl.google.com", what: "tools" },
   { type: "error", seq: 6, reason: "boom" },
   { type: "parked", seq: 7, ckpt: 6 },
   shipped,

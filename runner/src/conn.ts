@@ -152,6 +152,11 @@ export class Conn {
     return this.nodeOps.includes(op);
   }
 
+  /** Whether the node of this connection says that it can do `ability`. */
+  can(ability: string): boolean {
+    return this.nodeOps.includes(ability);
+  }
+
   start(): void {
     this.startRace();
     this.dial();
