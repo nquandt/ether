@@ -19,7 +19,7 @@ import { fabPlace } from '../lib/quick';
 import { newChat, openNewProject, openPalette, openPlaces, openQuick, PLACES_EVENT } from './commands';
 import { spaceName, useCtx } from './me';
 import { useProjectLink, useVisits } from './places';
-import { useSetupList } from './setup';
+import { useSettingUp } from './setup';
 import { QuickChat } from './Quick';
 import { PickerMenu } from '../ui/Picker';
 import { OWN_SPACE } from '../ui/PlacePicker';
@@ -67,6 +67,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
   const projectLink = useProjectLink();
   const where = useWhere();
   const recent = recentThreads(threads.data ?? []);
+  const settingUp = useSettingUp(path);
   const theme = useTheme();
 
   return (
@@ -187,7 +188,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
         <PairBanners />
         <div style={{ flex: 1, minHeight: 0, display: 'flex', position: 'relative' }}>{children}</div>
       </main>
-      <QuickChat phone={false} />
+      {!settingUp && <QuickChat phone={false} />}
     </div>
   );
 }
@@ -365,7 +366,7 @@ export function PhoneShell({
   const signOut = useSignOut();
   useVisits();
   // The setup is one page: no other place to go to until it is done or hidden.
-  const settingUp = !!useSetupList() && ['/', '/threads', '/setup/token'].includes(path);
+  const settingUp = useSettingUp(path);
   const tabs = !path.startsWith('/threads/') && !settingUp;
   const theme = useTheme();
   const tab = phoneTab(path);
@@ -458,7 +459,9 @@ export function PhoneTop({ title, place, sub, children, end }: { title?: string;
   const { me, openMenu } = useCtx();
   // Quick chat is the floating (+) button; where that is hidden (a composer
   // at the bottom), it is here.
-  const quickHere = fabPlace(useLocation().pathname, true) === 'hidden';
+  const path = useLocation().pathname;
+  const settingUp = useSettingUp(path);
+  const quickHere = !settingUp && fabPlace(path, true) === 'hidden';
   const button = place !== undefined && (
     <button type="button" className="ph-place" onClick={openPlaces} aria-haspopup="listbox" aria-label={`${place}. Go to another project`}>
       <span>{place}</span>

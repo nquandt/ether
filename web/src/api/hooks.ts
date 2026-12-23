@@ -1,4 +1,5 @@
-import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useSyncExternalStore } from 'react';
+import { notifyManager, type QueryKey, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, call } from './client';
 import { guarded, RETRY_MS, useReach, useUpdating } from '../lib/reach';
 import { mergeRepos } from '../lib/repos';
@@ -52,6 +53,17 @@ export function useMe() {
     // and the phone says when it tries again.
     networkMode: 'always',
   });
+}
+
+/**
+ * What the app has of `queryKey` now; it makes no request. It is no observer
+ * of the query: one without a queryFn takes the queryFn of the others away,
+ * and then a call that failed is not tried again.
+ */
+export function useKnown<T>(queryKey: QueryKey): T | undefined {
+  const cache = useQueryClient().getQueryCache();
+  const follow = useCallback((changed: () => void) => cache.subscribe(notifyManager.batchCalls(changed)), [cache]);
+  return useSyncExternalStore(follow, () => cache.find({ queryKey })?.state.data as T | undefined);
 }
 
 export const useSetup = () => useQuery({ queryKey: keys.setup, queryFn: () => call(api.GET('/setup')) });
