@@ -54,6 +54,7 @@ pub mod storage;
 pub mod store_key;
 pub mod supervised;
 pub mod system;
+pub mod throttle;
 pub mod triggers;
 pub mod types;
 pub mod update;

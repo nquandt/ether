@@ -3,8 +3,8 @@
 //! (support/fake_azure.rs). The scheduled run of a project with the real Pi
 //! is in githost.rs.
 
-use ether::gateway::{self, Route};
-use ether::types::{ActsAs, Backend};
+use ether::gateway::{self, GatewayLimits, Route, RunAudit};
+use ether::types::{ActsAs, Backend, GatewayCall};
 use ether::{NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -12,7 +12,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::fake_azure::{Azure, FOUNDRY, GATEWAY, LIFE};
+use crate::fake_azure::{Azure, FOUNDRY, GATEWAY, LIFE, Trouble};
 
 const T0: u64 = 1_800_000_000;
 const COGNITIVE: &str = "https://cognitiveservices.azure.com";
@@ -374,5 +374,91 @@ async fn a_run_reaches_azure_with_the_token_of_the_node() {
     let b: Backend = serde_json::from_value(b).unwrap();
     let agent = ActsAs::Agent { agent: "a".into() };
     assert!(gateway::route_for(&b, &agent, &b.default_model, None).is_err());
+    node.stop().await;
+}
+
+/// Runs of one model share its limit, whatever the service says and how: the
+/// calls wait on the node and go again, and the sandbox sees only the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_over_the_rate_limit_waits_and_goes_again() {
+    let tmp = TempDir::new().unwrap();
+    let (node, mut ana) = start(&tmp).await;
+    let az = Azure::start(&node).await;
+    let audit = |run: &str| RunAudit {
+        app: node.app().clone(),
+        space: "default".into(),
+        run: run.into(),
+        calls: 0,
+    };
+    let http = reqwest::Client::new();
+    let post = |token: &str| {
+        http.post(format!("http://{}/gw/{token}/responses", node.gateway()))
+            .json(&json!({"model": "gpt-6-luna", "input": "hi", "stream": true, "store": false}))
+            .send()
+    };
+    let limits = GatewayLimits::default();
+    let backend = ana.ok("POST", "/backends", direct("gpt-6-luna")).await;
+    let before = az.calls().len();
+    for t in ["limit-a", "limit-b", "limit-c"] {
+        gateway::open_run(t, route(backend.clone()), limits, audit(t));
+    }
+    az.state.lock().unwrap().trouble = [
+        Trouble::Status(429, Some(5)),
+        Trouble::InStream,
+        Trouble::Status(429, Some(5)),
+        Trouble::Status(529, Some(5)),
+    ]
+    .into();
+    let (a, b, c) = tokio::join!(post("limit-a"), post("limit-b"), post("limit-c"));
+    for r in [a, b, c] {
+        let r = r.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let text = r.text().await.unwrap();
+        // The whole stream, from its first event, one time.
+        assert_eq!(text.matches("event: response.created").count(), 1, "{text}");
+        assert!(text.contains("Hello from Azure."), "{text}");
+        assert!(!text.contains("rate limit"), "{text}");
+    }
+    assert_eq!(az.calls().len(), before + 7);
+    // One audit record for each call of a sandbox, with the time it waited.
+    let mut waited = 0;
+    for t in ["limit-a", "limit-b", "limit-c"] {
+        assert_eq!(gateway::waits(t), None);
+        assert!(!gateway::gave_up(t));
+        gateway::finish(t).await;
+        let recs = node.app().spaces.list::<GatewayCall>("default", Some(t));
+        let recs = recs.await.unwrap();
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].status, 200);
+        waited += recs[0].waited_ms;
+    }
+    assert!(waited >= 5, "{waited}");
+
+    // Longer than a call may wait: the error says what to do.
+    let t = "limit-d";
+    gateway::open_run(t, route(backend.clone()), limits, audit(t));
+    let long = Trouble::Status(429, Some(3 * 3_600_000));
+    az.state.lock().unwrap().trouble = [long].into();
+    let calls = az.calls().len();
+    let r = post(t).await.unwrap();
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    let e = r.text().await.unwrap();
+    for part in ["gpt-6-luna is over its rate limit", "3 hours", "more quota"] {
+        assert!(e.contains(part), "{part}: {e}");
+    }
+    assert_eq!(az.calls().len(), calls + 1);
+    assert!(gateway::gave_up(t));
+
+    // The end of a run ends the wait of its call.
+    let t = "limit-e";
+    gateway::open_run(t, route(backend.clone()), limits, audit(t));
+    let (r, ()) = tokio::join!(post(t), async {
+        while gateway::waits(t).is_none() {
+            tokio::task::yield_now().await;
+        }
+        gateway::finish(t).await;
+    });
+    assert_eq!(r.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(az.calls().len(), calls + 1);
     node.stop().await;
 }

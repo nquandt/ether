@@ -1077,7 +1077,7 @@ async fn model_call(
         Ok(r) => r,
         Err(_) => return fail(403, "the model gateway does not take this path".into()),
     };
-    let resp = gateway::serve(app, Caller::Conn(slot.id), req).await;
+    let resp = gateway::serve(app, Caller::Conn(slot.id), req, tx.closed()).await;
     answer(tx, call, resp).await;
 }
 

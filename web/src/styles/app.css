@@ -976,6 +976,12 @@ body {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.o .st-o pre.cmd {
+  font-weight: 600;
+}
+.o .st-o pre.cmd + pre {
+  border-top: 1px solid var(--border);
+}
 .o .st-o button {
   width: 100%;
   min-height: 28px;

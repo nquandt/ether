@@ -145,6 +145,7 @@ async fn a_run_over_the_runner_connection() {
             recall: None,
         },
         GatewayLimits {
+            max_wait_secs: 0,
             max_calls: 50,
             max_request_bytes: 1 << 20,
         },

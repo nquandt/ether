@@ -738,6 +738,73 @@ async fn a_gateway_restart_reattaches_the_same_sandbox_at_the_next_epoch() {
     b.stop().await;
 }
 
+/// The harness waits to try a failed model call again when the run moves: the
+/// end that the new owner hears is that of a failed run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_model_call_stays_failed_on_the_next_gateway() {
+    let (w, mut creates) = World::new(shared_group(SandboxKind::Host));
+    let a = w.start("node-a", Roles::BOTH).await;
+    let p = post_run(&a, "run-failed-call").await;
+    let (spec, mut ws_a, _) = first_half(&a, &mut creates, &p.run).await;
+    let mut broken = message(6, "", "error");
+    if let Up::Message { error, .. } = &mut broken {
+        *error = Some("the stream broke".into());
+    }
+    send(&mut ws_a, &broken).await;
+    let (na, rid) = (&a, p.run.as_str());
+    until("the failed call committed on node A", move || async move {
+        get_run(na, rid).await.is_some_and(|r| r.runner_ack == 6)
+    })
+    .await;
+    let b = w.start("node-b", Roles::BOTH).await;
+    let nb = &b;
+    until("node B's group probe", move || async move {
+        nb.app()
+            .group_shared
+            .load(std::sync::atomic::Ordering::SeqCst)
+    })
+    .await;
+    shipped(&a, DEPLOYMENT).await;
+    shipped(&a, SPACE).await;
+    a.abort().await;
+    drop(ws_a);
+    let skew = RUN_LEASE_MS + 60_000;
+    b.app().set_clock(move || ether::app::now_ms() + skew);
+    until("node B holds the run", move || async move {
+        get_run(nb, rid)
+            .await
+            .is_some_and(|r| r.lease_epoch == 2 && r.holder == nb.app().node_id)
+    })
+    .await;
+    key_ready(&b).await;
+    let mut ws_b = dial(b.gateway(), &token_of(&spec))
+        .await
+        .expect("node B takes the same token");
+    hello(&mut ws_b, rid, 1).await;
+    let mut log = Vec::new();
+    until_frame(&mut ws_b, "welcome", &mut log).await;
+    send(
+        &mut ws_b,
+        &Up::Settled {
+            seq: 7,
+            aborted: false,
+        },
+    )
+    .await;
+    until("the end of the turn", move || async move {
+        get_run(nb, rid)
+            .await
+            .is_some_and(|r| r.retries == 1 || r.state == RunState::Done)
+    })
+    .await;
+    let all = steps(&b, rid).await;
+    assert!(
+        all.iter().any(|s| s.3 == "Failed, retrying once"),
+        "{all:?}"
+    );
+    b.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_drain_sends_moved_and_the_next_gateway_adopts_at_once() {
     let (w, mut creates) = World::new(shared_group(SandboxKind::Host));

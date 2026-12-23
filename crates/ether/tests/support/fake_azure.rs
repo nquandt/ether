@@ -38,8 +38,19 @@ pub struct Call {
     pub body: Value,
 }
 
+/// An answer that is not the model's: what a service does in trouble.
+#[derive(Clone, Debug)]
+pub enum Trouble {
+    /// A status, with `retry-after-ms` if there is one.
+    Status(u16, Option<u64>),
+    /// 200, and then a failure as the second event of the stream.
+    InStream,
+}
+
 #[derive(Default)]
 pub struct State_ {
+    /// The answers to the next calls with a stream, before any good one.
+    pub trouble: std::collections::VecDeque<Trouble>,
     pub now: u64,
     /// The time that passes after each model call, in seconds.
     pub per_call: u64,
@@ -54,7 +65,7 @@ pub struct State_ {
 
 pub struct Azure {
     pub state: Mutex<State_>,
-    /// A streamed answer to "hold" waits for this after its first event.
+    /// A streamed answer to "hold" waits for this after its first item.
     pub go_on: Notify,
 }
 
@@ -175,6 +186,29 @@ async fn model(State(f): State<F>, uri: Uri, headers: HeaderMap, body: Bytes) ->
     }
     if let Some(e) = bad_request(&body) {
         return refuse(400, &e);
+    }
+    let trouble = match body["stream"] == true {
+        true => f.state.lock().unwrap().trouble.pop_front(),
+        false => None,
+    };
+    const LIMIT: &str = "Your requests have exceeded the token rate limit.";
+    match trouble {
+        Some(Trouble::Status(status, wait)) => {
+            let mut r = refuse(status, LIMIT);
+            if let Some(ms) = wait {
+                r.headers_mut().insert("retry-after-ms", ms.into());
+            }
+            return r;
+        }
+        Some(Trouble::InStream) => {
+            let made = json!({"type": "response.created", "response": {"id": "resp_1"}});
+            let failed = json!({"type": "response.failed", "response": {"id": "resp_1",
+                "status": "failed", "error": {"code": "rate_limit_exceeded",
+                "message": format!("{LIMIT} Please try again in 5ms.")}}});
+            let text = format!("data: {made}\n\ndata: {failed}\n\n");
+            return ([("content-type", "text/event-stream")], text).into_response();
+        }
+        None => {}
     }
     if body["stream"] != true {
         return axum::Json(
@@ -307,7 +341,7 @@ fn stream(f: F, body: &Value) -> Response {
         for (i, e) in events.iter().enumerate() {
             let name = e["type"].as_str().unwrap();
             let _ = tx.send(Ok(format!("event: {name}\ndata: {e}\n\n")));
-            if hold && i == 0 {
+            if hold && i == 1 {
                 f.go_on.notified().await;
             }
         }

@@ -1864,6 +1864,11 @@ export interface components {
              *     (403 a path that is not allowed, 413 too big, 429 over the limit).
              */
             status: number;
+            /**
+             * Format: int64
+             * @description The part of `ms` in which the call waited for the model's rate limit.
+             */
+            waited_ms?: number;
         };
         GatewayCalls: {
             /** @description The last calls (at most 500), newest first. */
@@ -3036,6 +3041,12 @@ export interface components {
             url: string;
         };
         Step: {
+            /**
+             * @description The whole shell command of the step (the title has its start), cut at
+             *     4,000 characters. None for other steps, and for those of an older
+             *     version.
+             */
+            command?: string | null;
             /** Format: int64 */
             created: number;
             detail?: string | null;

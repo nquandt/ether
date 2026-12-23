@@ -1109,6 +1109,11 @@ pub struct Run {
     #[serde(default)]
     #[schema(ignore)]
     pub runner_sandbox: String,
+    /// The last model call failed, and the harness tries it again. Kept, so
+    /// that a new owner does not take the end of the run for a success.
+    #[serde(default)]
+    #[schema(ignore)]
+    pub model_error: Option<String>,
     /// The highest runner sequence that the run's commits hold: the node
     /// acks the runner only up to it, and a new owner starts from it.
     #[serde(default)]
@@ -1445,6 +1450,11 @@ pub struct Step {
     pub kind: StepKind,
     pub title: String,
     pub detail: Option<String>,
+    /// The whole shell command of the step (the title has its start), cut at
+    /// 4,000 characters. None for other steps, and for those of an older
+    /// version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
     pub node: String,
     pub created: u64,
 }
@@ -1470,6 +1480,9 @@ pub struct GatewayCall {
     pub status: u16,
     /// From the call to the answer's headers (a stream goes on after it).
     pub ms: u64,
+    /// The part of `ms` in which the call waited for the model's rate limit.
+    #[serde(default)]
+    pub waited_ms: u64,
     pub created: u64,
 }
 obj!(GatewayCall, "gwcall", parent: run, sort: seq);

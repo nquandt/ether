@@ -67,6 +67,8 @@ fn pi_enabled() -> bool {
 
 // ---- The API client ----
 
+use crate::fake_azure::Trouble;
+
 struct Client {
     http: reqwest::Client,
     base: String,
@@ -1317,8 +1319,12 @@ async fn kept_changes_on_the_stdio_path() {
 /// Azure AI Gateway, with the real Pi. Nobody is signed in. Each model call
 /// takes an hour of the tokens' clock, so each call needs a new token. The
 /// model thinks, calls a tool, and answers with the result.
-async fn azure_schedule(backend: Value, audience: &str) {
+///
+/// With `trouble`, the service has it at the run's first calls, and the run
+/// must come to `end` with no new start.
+async fn azure_schedule(backend: Value, audience: &str, trouble: Vec<Trouble>, end: &str) {
     use crate::fake_azure::Azure;
+    let troubles = trouble.len();
     let tmp = TempDir::new().unwrap();
     let bare = tmp.path().join("git").join("team").join("app.git");
     bare_repo(tmp.path(), &bare);
@@ -1349,7 +1355,11 @@ async fn azure_schedule(backend: Value, audience: &str) {
     let rook = c.ok("POST", "/agents", rook).await;
     let p = json!({"name": "App", "host": "github", "repo": "team/app", "agent": rook["id"]});
     let p = c.ok("POST", "/projects", p).await;
-    az.state.lock().unwrap().per_call = crate::fake_azure::LIFE;
+    {
+        let mut s = az.state.lock().unwrap();
+        s.per_call = crate::fake_azure::LIFE;
+        s.trouble = trouble.into();
+    }
     let every = json!({"name": "Notes", "task": "Write the notes", "every_minutes": 1440,
         "first": 1, "missed": {"kind": "run_once"}});
     let at = format!("/projects/{}/schedules", p["id"].as_str().unwrap());
@@ -1359,23 +1369,34 @@ async fn azure_schedule(backend: Value, audience: &str) {
     assert_eq!(c.send("GET", "/me", None).await.0, StatusCode::UNAUTHORIZED);
 
     let space = p["space"].as_str().unwrap();
-    let end = Instant::now() + GUARD;
+    let guard = Instant::now() + GUARD;
     let run = loop {
         let runs = node.app().spaces.list::<ether::types::Run>(space, None);
         let run = runs.await.unwrap().into_iter().next();
         let run = run.map(|r| serde_json::to_value(r).unwrap());
-        if let Some(r) = run.as_ref().filter(|r| r["state"] == "done") {
+        if let Some(r) = run.as_ref().filter(|r| r["state"] == end) {
             break r.clone();
         }
         let failed = run.as_ref().is_some_and(|r| r["state"] == "failed");
         assert!(
-            !failed && Instant::now() < end,
+            !failed && Instant::now() < guard,
             "{run:#?} {:#?}",
             az.calls()
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert_eq!(run["model"], backend["default_model"]);
+    assert_eq!(run["retries"], 0, "{run:#}");
+    if end == "failed" {
+        // One check of the model and one call: nobody asks again.
+        assert_eq!(az.calls().len(), 1 + troubles, "{:#?}", az.calls());
+        let e = run["error"].as_str().unwrap();
+        for part in ["over its rate limit", "2 hours", "token rate limit"] {
+            assert!(e.contains(part), "{part}: {e}");
+        }
+        node.stop().await;
+        return;
+    }
 
     // The tool ran, and its file is on the run's branch.
     let branch = git(&bare, &["branch", "--format=%(refname:short)"]);
@@ -1390,9 +1411,12 @@ async fn azure_schedule(backend: Value, audience: &str) {
     // first call), then the run's two. The second needs a new token, and has
     // the result of the tool and the thinking.
     let calls = az.calls();
-    assert_eq!(calls.len(), 3, "{calls:#?}");
-    assert_eq!(az.asked(), [audience, audience]);
-    let (first, last) = (&calls[1], &calls[2]);
+    assert_eq!(calls.len(), 3 + troubles, "{calls:#?}");
+    assert!(az.asked().iter().all(|a| a == audience));
+    if troubles == 0 {
+        assert_eq!(az.asked().len(), 2);
+    }
+    let (first, last) = (&calls[1 + troubles], &calls[2 + troubles]);
     assert_ne!(
         first.headers["authorization"],
         last.headers["authorization"]
@@ -1425,17 +1449,64 @@ async fn a_schedule_runs_on_azure_through_a_gateway_with_nobody_signed_in() {
             "base_url": crate::fake_azure::GATEWAY, "models": ["support/assistant"],
             "default_model": "support/assistant",
             "catalog": {"support/assistant": "gpt-6-luna"}});
-        azure_schedule(b, "https://ai.gateway.azure.com").await;
+        azure_schedule(b, "https://ai.gateway.azure.com", vec![], "done").await;
     }
+}
+
+fn foundry() -> Value {
+    json!({"name": "Luna", "kind": "azure_openai", "azure": "foundry",
+        "base_url": crate::fake_azure::FOUNDRY, "models": ["gpt-6-luna"],
+        "default_model": "gpt-6-luna"})
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_schedule_runs_on_foundry_with_nobody_signed_in() {
     if pi_enabled() {
-        let b = json!({"name": "Luna", "kind": "azure_openai", "azure": "foundry",
-            "base_url": crate::fake_azure::FOUNDRY, "models": ["gpt-6-luna"],
-            "default_model": "gpt-6-luna"});
-        azure_schedule(b, "https://cognitiveservices.azure.com").await;
+        azure_schedule(
+            foundry(),
+            "https://cognitiveservices.azure.com",
+            vec![],
+            "done",
+        )
+        .await;
+    }
+}
+
+/// The service is over its rate limit (as a status, and inside a stream),
+/// has no capacity, and fails one time: the run waits and gets done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_waits_for_the_rate_limit_of_foundry() {
+    if pi_enabled() {
+        let trouble = vec![
+            Trouble::Status(429, Some(5)),
+            Trouble::InStream,
+            Trouble::Status(503, Some(5)),
+            // Pi tries this one again by itself.
+            Trouble::Status(500, None),
+        ];
+        azure_schedule(
+            foundry(),
+            "https://cognitiveservices.azure.com",
+            trouble,
+            "done",
+        )
+        .await;
+    }
+}
+
+/// The service says to wait for two hours, more than a call may wait: the
+/// run fails one time, with the reason.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_fails_when_the_rate_limit_lasts_too_long() {
+    if pi_enabled() {
+        let trouble = vec![Trouble::Status(429, Some(7_200_000))];
+        azure_schedule(
+            foundry(),
+            "https://cognitiveservices.azure.com",
+            trouble,
+            "failed",
+        )
+        .await;
     }
 }
 

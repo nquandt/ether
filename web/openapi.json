@@ -6,7 +6,7 @@
     "license": {
       "name": ""
     },
-    "version": "0.1.13"
+    "version": "0.1.14"
   },
   "servers": [
     {
@@ -4456,6 +4456,12 @@
             "format": "int32",
             "description": "The HTTP status of the answer: the upstream's, or the gateway's own\n(403 a path that is not allowed, 413 too big, 429 over the limit).",
             "minimum": 0
+          },
+          "waited_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The part of `ms` in which the call waited for the model's rate limit.",
+            "minimum": 0
           }
         }
       },
@@ -7465,6 +7471,13 @@
           "created"
         ],
         "properties": {
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The whole shell command of the step (the title has its start), cut at\n4,000 characters. None for other steps, and for those of an older\nversion."
+          },
           "created": {
             "type": "integer",
             "format": "int64",

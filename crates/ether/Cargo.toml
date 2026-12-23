@@ -45,6 +45,7 @@ ether-store = { version = "0.1.0", path = "../ether-store" }
 ether-trust = { version = "0.1.0", path = "../ether-trust" }
 futures-util = "0.3.34"
 getrandom = "0.3"
+httpdate = "1"
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 percent-encoding = "2"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }

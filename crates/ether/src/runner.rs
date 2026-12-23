@@ -19,6 +19,7 @@ use crate::model::{Cmd, DEPLOYMENT, Query};
 use crate::remote::Remote;
 use crate::runner_protocol::CheckpointRepo;
 use crate::spaces::{Res, SpaceError};
+use crate::throttle::Why as Limit;
 use crate::types::*;
 
 /// The runs that run on the node of `app` now.
@@ -400,6 +401,7 @@ async fn start_run_as(
         waiting: None,
         parked: false,
         runner_sandbox: String::new(),
+        model_error: None,
         runner_ack: 0,
         end_choice: (why != Why::Message).then_some(EndChoice {
             what: WhenDone::OpenPr,
@@ -1818,6 +1820,12 @@ struct Job {
     diff: Vec<Value>,
     /// The project's default for the changes at the end of a message.
     when_done: WhenDone,
+    /// The shell command of the next step to commit.
+    command: Option<String>,
+    /// What the run waits for, as its activity shows it.
+    waits: Option<Limit>,
+    /// The model's service took no calls for too long: no retry at once.
+    no_retry: bool,
 }
 
 enum End {
@@ -1864,6 +1872,9 @@ impl Job {
             no_reuse: false,
             diff: Vec::new(),
             when_done: WhenDone::default(),
+            command: None,
+            waits: None,
+            no_retry: false,
         }
     }
 
@@ -1917,6 +1928,7 @@ impl Job {
                     kind,
                     title,
                     detail,
+                    command: self.command.take(),
                     node: self.app().node_name.clone(),
                     created: now,
                 };
@@ -3379,7 +3391,7 @@ impl Job {
                     let Some(ev) = ev else {
                         // Let the stderr reader take in the last lines.
                         tokio::time::sleep(Duration::from_millis(200)).await;
-                        return Err(pi.exit_reason());
+                        return Err(self.run.model_error.clone().unwrap_or_else(|| pi.exit_reason()));
                     };
                     match ev["type"].as_str().unwrap_or_default() {
                         "response" if ev["success"] == false => {
@@ -3393,6 +3405,18 @@ impl Job {
                         }
                         "message_end" if ev["message"]["role"] == "assistant" => {
                             text_now.clear();
+                            let msg = &ev["message"];
+                            if msg["stopReason"] == "error" {
+                                let e = msg["errorMessage"].as_str().unwrap_or("the model call failed");
+                                if gateway::gave_up(&self.token) {
+                                    self.no_retry = true;
+                                    return Err(e.into());
+                                }
+                                // The harness may try it again by itself.
+                                let patch = json!({"activity": "Trying the model again", "model_error": e});
+                                self.commit(None, patch, None).await?;
+                                continue;
+                            }
                             self.on_assistant(&ev["message"], pi).await?;
                         }
                         "tool_execution_start" => {
@@ -3413,6 +3437,9 @@ impl Job {
                             self.on_ui(&ev).await?;
                         }
                         "agent_settled" => {
+                            if let Some(e) = self.run.model_error.clone().filter(|_| ev["aborted"] != true) {
+                                return Err(e);
+                            }
                             return Ok(if ev["aborted"] == true { End::Stopped } else { End::Done });
                         }
                         _ => {}
@@ -3475,6 +3502,17 @@ impl Job {
                 let _ = pi.send(json!({"type": "abort"})).await;
                 return Ok(Some(End::Stopped));
             }
+        }
+        let waits = gateway::waits(&self.token);
+        if waits != self.waits {
+            self.waits = waits;
+            let activity = match waits {
+                Some(Limit::Rate) => "Waiting for the model's rate limit",
+                Some(Limit::Busy) => "Waiting for the model: it has no capacity",
+                None => "Thinking",
+            };
+            self.commit(None, json!({"activity": activity}), None)
+                .await?;
         }
         if let (Some(answer), Some(req)) = (cur.answer.clone(), cur.ui_request.clone()) {
             pi.send(json!({"type": "extension_ui_response", "id": req, "value": answer}))
@@ -3563,17 +3601,11 @@ impl Job {
         let mut patch = json!({
             "tokens": self.run.tokens.saturating_add(tokens),
             "spent_cents": self.run.spent_cents + cents,
+            "model_error": null,
         });
         let plan = plan_of(&text);
         if !plan.is_empty() {
             patch["plan"] = json!(plan);
-        }
-        if msg["stopReason"] == "error" {
-            let e = msg["errorMessage"]
-                .as_str()
-                .unwrap_or("the model call failed")
-                .to_string();
-            return Err(e);
         }
         let title = if text.trim().is_empty() {
             "Model call".to_string()
@@ -3707,6 +3739,10 @@ impl Job {
         } else {
             StepKind::Tool
         };
+        self.command = (name == "bash")
+            .then(|| ev["args"]["command"].as_str())
+            .flatten()
+            .map(|c| c.chars().take(4000).collect());
         self.commit(Some((kind, title, Some(detail))), patch, pi.state())
             .await
     }
@@ -4298,7 +4334,7 @@ impl Job {
             }
             Err(e) => {
                 eprintln!("run {}: {e}", self.run.id);
-                if self.run.retries == 0 {
+                if self.run.retries == 0 && !self.no_retry {
                     // Rule: retry a failed step one time by itself.
                     let _ = self
                         .commit(
@@ -4488,7 +4524,8 @@ fn repos_text(repos: &[RunRepo]) -> String {
     }
     s.push_str(
         "Before you work in a repository, read its AGENTS.md or CLAUDE.md, if it has one. \
-         Run the commands for a repository in its folder.\n",
+         Run the commands for a repository in its folder, Git too: /work itself is not a \
+         Git repository.\n",
     );
     s
 }

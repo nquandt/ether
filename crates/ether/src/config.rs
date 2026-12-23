@@ -279,6 +279,11 @@ pub struct GatewayLimits {
     /// the most that the Anthropic API takes.
     #[serde(default = "default_max_request_bytes")]
     pub max_request_bytes: u64,
+    /// The longest time, in seconds, that one call waits for a model service
+    /// that is over its rate limit (see [`crate::throttle`]). Then the run
+    /// fails. Default 30 minutes; 0: do not wait.
+    #[serde(default = "default_max_wait_secs")]
+    pub max_wait_secs: u64,
 }
 
 impl Default for GatewayLimits {
@@ -286,6 +291,7 @@ impl Default for GatewayLimits {
         GatewayLimits {
             max_calls: default_max_calls(),
             max_request_bytes: default_max_request_bytes(),
+            max_wait_secs: default_max_wait_secs(),
         }
     }
 }
@@ -345,6 +351,10 @@ fn default_true() -> bool {
 }
 fn is_true(b: &bool) -> bool {
     *b
+}
+
+fn default_max_wait_secs() -> u64 {
+    30 * 60
 }
 
 fn default_max_calls() -> u64 {

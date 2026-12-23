@@ -108,6 +108,9 @@ export class Pi {
     const sessions = join(agentDir, "sessions");
     mkdirSync(sessions, { recursive: true });
     writeFileSync(join(agentDir, "models.json"), JSON.stringify(modelsJson(this.o.forward, stage.api, stage.model, stage.model_entry), null, 2));
+    // The gateway holds a call while the model's service is over its rate
+    // limit, longer than Pi's own limit of 5 minutes for an answer.
+    writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ httpIdleTimeoutMs: 0 }));
     writeFileSync(join(agentDir, "ether-tools.json"), JSON.stringify({ url: this.o.forward, tools: stage.tools }, null, 2));
     writeFileSync(join(agentDir, "ether-tools.ts"), readFileSync(EXTENSION, "utf8"));
     writeFileSync(join(agentDir, "ETHER.md"), stage.instructions);
