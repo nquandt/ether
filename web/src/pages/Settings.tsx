@@ -816,7 +816,7 @@ function PersonRow({ x }: { x: Person }) {
         <Confirm
           open={confirm.is('del')}
           title={`Remove ${x.name}?`}
-          effect="They are signed out everywhere now and cannot sign in again until an owner lets them back in. Their schedules and triggers start nothing. What they made stays."
+          effect="They are signed out everywhere now and cannot sign in again until an owner lets them back in. What they made stays. Schedules and triggers of a project with an agent go on; those of their personal projects stop."
           action="Remove"
           busy={remove.blocked}
           onConfirm={() => remove.mutate(undefined, { onSettled: confirm.close })}

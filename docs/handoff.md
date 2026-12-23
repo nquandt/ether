@@ -209,7 +209,7 @@ Set the parameters that the script prints (`entraClientId`, `entraTenantId`, `en
 
 With Entra sign-in, people see no nodes and there is no join ticket. The owners see the web app, the gateway, the sandboxes and the store in Settings, **System**.
 
-People stay signed in: Ether reads the groups again once a day, with no question to the person. A person who leaves both groups loses access at that check, at the latest after a day of use, and their schedules and triggers stop at the next start. To remove somebody at once, use Settings, **People**, **Remove**.
+People stay signed in: Ether reads the groups again once a day, with no question to the person. A person who leaves both groups loses access at that check, at the latest after a day of use. The schedules and triggers of a project with an agent run as the agent and go on. To remove somebody at once, use Settings, **People**, **Remove**.
 
 If the sign-in fails, read the code that starts with `AADSTS` on the page of Microsoft, and see [Sign-in with Microsoft Entra ID](deploy-azure.md#sign-in-with-microsoft-entra-id).
 
@@ -269,15 +269,14 @@ Use a repository for tests that has at least one commit on its default branch.
 
 ### Check the renewal of the sign-in
 
-Do this before you let other people in. Version 0.1.11 reads the groups with a renewed sign-in token, and nobody has seen that with the real Microsoft Entra ID yet ([Known limits](#known-limits)). A start of a schedule does the same renewal as the daily check, so you do not have to wait a day.
+Do this before you let other people in: use the first day with the owners only. Ether reads the groups once a day with a renewed sign-in token, and nobody has seen that with the real Microsoft Entra ID yet ([Known limits](#known-limits)).
 
-1. As an owner, sign in with Microsoft. In the project, add a schedule with a short interval and a small task, and wait for its first start.
-2. See that the schedule made a new thread and that you are still signed in.
+1. As an owner, sign in with Microsoft.
+2. More than 24 hours later, open Ether in the same browser. You must still be signed in, and still be an owner.
 3. In Settings, **My Microsoft account**, see that the account is still connected.
-4. In the logs of both apps, search for `could not be read again`, `is in more groups` and `has no access any more`. There must be none.
-5. Delete the schedule.
+4. In the logs of both apps, search for `could not be read again` and `is in more groups`. There must be none.
 
-If one of these is wrong, do not let people in yet, and [report it](#report-a-problem) with the log line. If Ether signed you out, sign in again: you get your access back, and nothing is lost.
+If one of these is wrong, do not let people in yet, and [report it](#report-a-problem) with the log line. If Ether signed you out, sign in again: you get your access back. The schedules and triggers of a project with an agent do not use this renewal, so they go on.
 
 **Check:** all the steps are right. Then your deployment is ready for people. Send them [Start in your team's Ether](guide/start-in-a-team.md).
 
@@ -285,7 +284,7 @@ If one of these is wrong, do not let people in yet, and [report it](#report-a-pr
 
 **Seen live on Azure (2026-12-22):** a new deployment from an empty resource group with this guide and version 0.1.8 (isolation check: 0 fail), its update to 0.1.9, the two private apps, runs on GitHub and on Azure DevOps with their pull requests, two agents with their own identities on Azure DevOps, a personal run on Azure DevOps as the person, a project whose agent was changed, a project with two repositories, builds in Rust, .NET, Go and Node, NuGet and npm packages from a private Azure Artifacts feed as the agent user, a second message in a running and in a suspended sandbox, saved files after a sandbox was gone, a restart of both apps and the delete of a sandbox in the middle of a run, a gateway that stops with no warning, the encryption of a store that had data, and the isolation of a sandbox.
 
-**Not seen live, only tested in CI:** the renewal of the sign-in without Microsoft Graph, new in 0.1.11 (if Entra leaves the groups out of a renewed token, Ether signs people out at the daily check and their schedules stop: [check it first](#check-the-renewal-of-the-sign-in)), an organization on `*.visualstudio.com`, a project with repositories of several GitHub organizations, and a restore of a backup on Azure.
+**Not seen live, only tested in CI:** the renewal of the sign-in without Microsoft Graph, new in 0.1.11 (if Entra leaves the groups out of a renewed token, Ether signs people out at the daily check, and they must sign in each day; the schedules of a project with an agent go on: [check it first](#check-the-renewal-of-the-sign-in)), an organization on `*.visualstudio.com`, a project with repositories of several GitHub organizations, and a restore of a backup on Azure.
 
 **Good to know:**
 
@@ -336,7 +335,7 @@ Do not go back to an older image: it cannot always read what a newer one wrote. 
 
 **A model key or the GitHub App key.** Make the new key at the provider, enter it in Settings, then remove the old one at the provider.
 
-**A person leaves.** Remove them from the two groups. If it must take effect now, also remove them in Settings, **People**.
+**A person leaves.** Remove them from the two groups. If it must take effect now, also remove them in Settings, **People**. The schedules and triggers that they added in a project with an agent go on: delete those that nobody needs.
 
 **Remove a deployment.** Delete the resource group, the app registration, the agent identities, the two groups, the GitHub App and the seat. The vault can be recovered for 90 days, so its name stays taken: a new deployment with the same prefix in a resource group of the same name fails until then. Choose another prefix.
 

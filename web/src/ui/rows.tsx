@@ -24,6 +24,8 @@ export function threadLine(t: Thread, where: string, meId: string): { tone?: 'in
       return { tone: 'danger', text: `Failed · ${worker} · ${where}` };
     default:
       if (t.prs?.length) return { text: `${worker} opened ${prsText(t.prs)} · ${where}` };
+      // Its project started it: a schedule or a trigger.
+      if (!t.created_by) return { text: `${worker} · ${where}` };
       return { text: `${t.created_by === meId ? 'You' : 'Someone'} and ${worker} · ${where}` };
   }
 }

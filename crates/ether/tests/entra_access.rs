@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ether::api::{MayStart, may_start};
 use ether::entra_sign_in::GRACE_MS;
 use ether::triggers::{GitHosts, tick_with};
-use ether::types::{Message, Thread, ThreadState};
+use ether::types::{ActsAs, Message, Run, Thread, ThreadState};
 use ether::{NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
@@ -19,7 +19,8 @@ use tempfile::TempDir;
 use crate::fake_entra::{self, ADMIN, Browser, F, USERS, next_person};
 
 const T0: u64 = 1_800_000_000;
-const DAY: u64 = 24 * 3600 * 1000;
+const HOUR: u64 = 3600 * 1000;
+const DAY: u64 = 24 * HOUR;
 const DOWN: (u16, &str, &str) = (503, "temporarily_unavailable", "AADSTS90033: try later");
 const EXPIRED: (u16, &str, &str) = (400, "invalid_grant", "AADSTS700082: it has expired");
 const DISABLED: (u16, &str, &str) = (400, "invalid_grant", "AADSTS50057: it is disabled");
@@ -215,12 +216,9 @@ async fn a_schedule_checks_its_person_with_no_session() {
     w.no_mistakes();
 }
 
-/// The first answer of the kind that a schedule or a trigger gets when its
-/// person must sign in again: a thread that says so, and no run.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_schedule_that_cannot_check_its_person_says_who_must_sign_in() {
-    let w = World::new().await;
-    let (mut ana, _) = w.sign_in("ana", ADMIN).await;
+/// A project with an agent and an hourly schedule that ana added. Gives the
+/// project's ID and the first time of the schedule.
+async fn scheduled(ana: &mut Browser) -> (String, u64) {
     let echo = json!({"name": "Echo", "kind": "echo", "models": ["echo"], "default_model": "echo"});
     let (s, v) = ana.api("POST", "/backends", Some(echo)).await;
     assert_eq!(s, 200, "{v}");
@@ -230,39 +228,76 @@ async fn a_schedule_that_cannot_check_its_person_says_who_must_sign_in() {
     let p = json!({"name": "App", "host": "github", "repo": "acme/app", "agent": a["id"]});
     let (s, p) = ana.api("POST", "/projects", Some(p)).await;
     assert_eq!(s, 200, "{p}");
-    let path = format!("/projects/{}/schedules", p["id"].as_str().unwrap());
+    let id = p["id"].as_str().unwrap().to_string();
     let first = ether::app::now_ms() + DAY;
     let hourly = json!({"name": "Report", "task": "Write it", "every_minutes": 60, "first": first});
+    let path = format!("/projects/{id}/schedules");
     let (s, v) = ana.api("POST", &path, Some(hourly)).await;
     assert_eq!(s, 200, "{v}");
+    (id, first)
+}
 
-    let app = w.node.app().clone();
-    let tick = |at: u64| {
-        let app = app.clone();
-        async move {
-            let t = tick_with(&app, at, &GitHosts).await.unwrap();
-            assert_eq!(t.threads.len(), 1, "{t:?}");
-            let id = &t.threads[0];
-            let thread = app.spaces.get::<Thread>("default", id).await.unwrap();
-            let said = app
-                .spaces
-                .list::<Message>("default", Some(id))
-                .await
-                .unwrap();
-            let said: Vec<String> = said.into_iter().map(|m| m.body).collect();
-            (thread.unwrap(), said.join("\n"))
-        }
-    };
-    w.pass(DAY);
-    let (t, said) = tick(first).await;
+/// The one thread that the schedule starts at `at`, and what it says.
+async fn fired(w: &World, at: u64) -> (Thread, String) {
+    let app = w.node.app();
+    let t = tick_with(app, at, &GitHosts).await.unwrap();
+    assert_eq!(t.threads.len(), 1, "{t:?}");
+    let id = &t.threads[0];
+    let thread = app.spaces.get::<Thread>("default", id).await.unwrap();
+    let said = app.spaces.list::<Message>("default", Some(id)).await;
+    let said: Vec<String> = said.unwrap().into_iter().map(|m| m.body).collect();
+    (thread.unwrap(), said.join("\n"))
+}
+
+/// A project that acts as an agent starts its schedules as the agent. The
+/// person who added one may be signed out for long, or have no access: it
+/// goes on, and Ether does not ask Entra about them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_of_an_agents_project_depends_on_no_person() {
+    let w = World::new().await;
+    let (mut ana, ana_id) = w.sign_in("ana", ADMIN).await;
+    let (_, first) = scheduled(&mut ana).await;
+
+    // Nobody signed in for a year, and Entra wants them to.
+    w.entra_says(Some(EXPIRED));
+    w.pass(365 * DAY);
+    let (t, said) = fired(&w, first).await;
+    let run = t.run.clone().unwrap_or_else(|| panic!("{said}"));
+    let app = w.node.app();
+    let run = app.spaces.get::<Run>("default", &run).await.unwrap();
+    assert!(matches!(run.unwrap().acts_as, ActsAs::Agent { .. }));
+    // The thread belongs to the project, not to a person.
+    assert_eq!(t.person(), None);
+
+    // The person left the company.
+    w.entra_says(Some(DISABLED));
+    assert_eq!(w.may(&ana_id).await, MayStart::No);
+    let (t, said) = fired(&w, first + HOUR).await;
     assert!(t.run.is_some(), "{said}");
+    assert_eq!(w.renewed(), 0);
+    w.no_mistakes();
+}
+
+/// A personal project acts as its person. When they must sign in again, its
+/// schedule makes a thread that says so, and no run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_of_a_personal_project_says_who_must_sign_in() {
+    let w = World::new().await;
+    let (mut ana, ana_id) = w.sign_in("ana", ADMIN).await;
+    let (id, first) = scheduled(&mut ana).await;
+    let mine = json!({"acts_as_owner": true});
+    let (s, v) = ana
+        .api("PATCH", &format!("/projects/{id}"), Some(mine))
+        .await;
+    assert_eq!(s, 200, "{v}");
 
     // Entra wants a new sign-in, and the last good check is old.
     w.entra_says(Some(EXPIRED));
-    w.pass(GRACE_MS + 1);
-    let (t, said) = tick(first + 3_600_000).await;
+    w.pass(GRACE_MS + DAY);
+    let (t, said) = fired(&w, first).await;
     assert!(t.run.is_none());
     assert_eq!(t.state, ThreadState::Failed);
+    assert_eq!(t.person(), Some(ana_id));
     assert!(said.contains("ana signs in to Ether again"), "{said}");
     w.no_mistakes();
 }

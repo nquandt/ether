@@ -203,7 +203,15 @@ async fn fire_event(
         text,
         source: Some(ev.source(r)),
     };
-    let fired = fire(app, &p.space, p, &t.created_by, thread_id(t, &ev.id), what).await?;
+    let fired = fire(
+        app,
+        &p.space,
+        p,
+        person_of(p, &t.created_by),
+        thread_id(t, &ev.id),
+        what,
+    )
+    .await?;
     if ev.kind == EventKind::PullRequest {
         // A PR event: read the PRs again now.
         app.wake_prs.notify_one();
@@ -300,7 +308,7 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
                 app,
                 &team,
                 p,
-                &s.created_by,
+                person_of(p, &s.created_by),
                 id,
                 Fired {
                     title: title_of(&s.name),
@@ -535,13 +543,24 @@ pub(crate) struct Fired {
     pub source: Option<SourceRef>,
 }
 
+/// Who a schedule or a trigger starts work for. A project that acts as an
+/// agent starts it itself, as the agent: it does not depend on the person who
+/// added the schedule, who can sign out, lose access or leave.
+fn person_of<'a>(p: &Project, added_by: &'a str) -> Option<&'a str> {
+    match p.acts_as {
+        ActsAs::Agent { .. } => None,
+        ActsAs::Owner { .. } => Some(added_by),
+    }
+}
+
 /// Makes the thread `id` in the project with the text as its first message
-/// and queues a run as `person`. None if the thread exists (fired before).
+/// and queues a run: for `person`, whose access is checked first, or with
+/// none for the project's agent. None if the thread exists (fired before).
 pub(crate) async fn fire(
     app: &App,
     team: &str,
     p: &Project,
-    person: &str,
+    person: Option<&str>,
     id: String,
     what: Fired,
 ) -> Res<Option<String>> {
@@ -550,15 +569,21 @@ pub(crate) async fn fire(
         text,
         source,
     } = what;
-    let Some(starter) = app.spaces.get::<Person>(DEPLOYMENT, person).await? else {
-        // The person who added it is gone: nothing can start as them.
-        eprintln!("{title}: the person who added it is gone");
-        return Ok(None);
+    let starter = match person {
+        None => None,
+        Some(id) => match app.spaces.get::<Person>(DEPLOYMENT, id).await? {
+            Some(s) => Some(s),
+            None => {
+                // The person who added it is gone: nothing can start as them.
+                eprintln!("{title}: the person who added it is gone");
+                return Ok(None);
+            }
+        },
     };
-    let may = if starter.inactive || starter.removed {
-        MayStart::No
-    } else {
-        crate::api::may_start(app, &starter.id).await
+    let may = match &starter {
+        None => MayStart::Yes,
+        Some(s) if s.inactive || s.removed => MayStart::No,
+        Some(s) => crate::api::may_start(app, &s.id).await,
     };
     if matches!(may, MayStart::No) {
         eprintln!("{title}: the person who added it has no access any more");
@@ -572,7 +597,7 @@ pub(crate) async fn fire(
         project: Some(p.id.clone()),
         repos: Vec::new(),
         title,
-        created_by: starter.id.clone(),
+        created_by: person.unwrap_or_default().into(),
         worker: String::new(),
         state: ThreadState::Idle,
         run: None,
@@ -600,13 +625,12 @@ pub(crate) async fn fire(
     }
     app.system_message_once(team, &id, &key_id("msg", &[&id, "fired"]), &text)
         .await?;
-    let started = if matches!(may, MayStart::SignIn) {
-        Err(refused(format!(
+    let started = match &starter {
+        Some(s) if matches!(may, MayStart::SignIn) => Err(refused(format!(
             "Ether could not check the Microsoft account of {} for more than three days. {} signs in to Ether again, then the next one starts",
-            starter.name, starter.name
-        )))
-    } else {
-        start_run_once(app, &starter, team, &id, key_id("run", &[&id, "fired"])).await
+            s.name, s.name
+        ))),
+        s => start_run_once(app, s.as_ref(), team, &id, key_id("run", &[&id, "fired"])).await,
     };
     if let Err(e) = started {
         let SpaceError::Refused(why) = e else {

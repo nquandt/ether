@@ -514,9 +514,10 @@ Decided by the owner, for a deployment run by a company (the Azure template).
 Decided by the owner after the first hand-off. `GroupMember.Read.All` and `User.ReadBasic.All` open every group and user of a tenant, and a company does not approve that for one tool.
 
 - **The sign-in needs no Graph permission and no admin consent.** The groups come from the ID token, which lists only the two groups assigned to the app (`ApplicationGroup`).
-- **Ether reads the groups again with the person's kept refresh token**: at the daily session renewal and before each start of a schedule or a trigger. The refresh gives a new ID token. People do not sign in for it.
+- **Ether reads the groups again with the person's kept refresh token**: at the daily session renewal and before each start of a schedule or a trigger of a personal project. The refresh gives a new ID token. People do not sign in for it.
 - **A removal may take up to a day of use.** An owner can remove a person at once in Settings. Faster removal by itself is open: [#216](https://github.com/nquandt/ether/issues/216).
-- **An outage signs nobody out at once.** The last good answer counts for three days. After that, a session ends, and a schedule shows a failed thread that says who must sign in.
+- **A project with an agent starts its schedules and triggers as the agent** (owner decision 2026-12-22). They do not depend on the person who added them: no check of that person, no sign-in, and they go on when the person leaves. The thread belongs to the project and names no person; its Inbox items go to every member, and the agent goes on with the fixes of its pull request. The price: a removed person's schedule goes on until a member or an owner deletes it. A personal project acts as its person, so its schedules still need that person's access.
+- **An outage signs nobody out at once.** The last good answer counts for three days. After that, a session ends, and a schedule of a personal project shows a failed thread that says who must sign in.
 - **No app roles.** Assigned groups in the token give the same result, and the groups stay the one place that says who is in.
 - **Graph stays as an option**, off by default, for nested groups.
 - **Agent ID stays a requirement** for the agents on Azure DevOps. Its permission is limited to the agent users of one blueprint, so a company can approve it.

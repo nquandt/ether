@@ -81,16 +81,21 @@ const OWN_MODEL: &str = "a personal chat uses a model of your own, not the share
 /// owner removed.
 const INACTIVE: &str = "this person has no access to this Ether any more";
 
-/// Who a run acts as, its backend and its worker name.
+/// Why a run with no person starts only in a project that acts as an agent.
+const NO_PERSON: &str = "only a project that acts as an agent starts work with no person";
+
+/// Who a run acts as, its backend and its worker name. With no `starter` the
+/// project itself starts it (a schedule, a trigger, a fix of its PR): only a
+/// project that acts as an agent can.
 async fn actor(
     app: &App,
-    starter: &Person,
+    starter: Option<&Person>,
     space: &str,
     thread: &Thread,
     backend: Option<String>,
     model: Option<String>,
 ) -> Res<(ActsAs, Backend, String, String)> {
-    if starter.inactive || starter.removed {
+    if starter.is_some_and(|s| s.inactive || s.removed) {
         return Err(refused(INACTIVE));
     }
     let deployment = app.deployment().await?;
@@ -101,6 +106,7 @@ async fn actor(
         None => None,
     };
     if let Some(p) = &project
+        && let Some(starter) = starter
         && !p.readable_by(starter)
     {
         return Err(refused(format!(
@@ -179,6 +185,7 @@ async fn actor(
             Ok((ActsAs::Agent { agent: a.id }, be, model, a.name))
         }
         Some(ActsAs::Owner { person }) => {
+            let starter = starter.ok_or_else(|| refused(NO_PERSON))?;
             if person != starter.id {
                 return Err(refused(
                     "this project acts as its owner, so only its owner can start runs",
@@ -189,6 +196,7 @@ async fn actor(
             Ok((ActsAs::Owner { person }, be, model, "Assistant".into()))
         }
         None => {
+            let starter = starter.ok_or_else(|| refused(NO_PERSON))?;
             if space != starter.space {
                 return Err(refused("a personal space is for its person only"));
             }
@@ -216,14 +224,25 @@ pub async fn start_run(
     model: Option<String>,
 ) -> Res<Run> {
     let why = Why::Message;
-    start_run_as(app, starter, space, thread_id, backend, model, None, why).await
+    start_run_as(
+        app,
+        Some(starter),
+        space,
+        thread_id,
+        backend,
+        model,
+        None,
+        why,
+    )
+    .await
 }
 
 /// Queues a run with the ID `key` (see [`key_id`]), once: a step that runs
-/// again finds the run of its first run, and starts no second one.
+/// again finds the run of its first run, and starts no second one. With no
+/// `starter`, the project starts it as its agent.
 pub async fn start_run_once(
     app: &App,
-    starter: &Person,
+    starter: Option<&Person>,
     space: &str,
     thread_id: &str,
     key: String,
@@ -257,7 +276,7 @@ pub async fn open_pr(app: &App, starter: &Person, space: &str, thread_id: &str) 
     // Two people who press at the same time get the same run.
     let key = Some(key_id("run", &[&last.id, "open-pr"]));
     let why = Why::OpenPr;
-    let run = start_run_as(app, starter, space, thread_id, None, None, key, why).await?;
+    let run = start_run_as(app, Some(starter), space, thread_id, None, None, key, why).await?;
     // The thread shows who asked, and the agent reads it before its next turn.
     app.system_message_once(
         space,
@@ -288,7 +307,7 @@ enum Why {
 #[allow(clippy::too_many_arguments)]
 async fn start_run_as(
     app: &App,
-    starter: &Person,
+    starter: Option<&Person>,
     space: &str,
     thread_id: &str,
     backend: Option<String>,
@@ -664,7 +683,15 @@ pub async fn retry(app: &App, person: &Person, space: &str, run: &str) -> Res<()
     if thread.run.as_deref() != Some(run) {
         return Err(refused("the thread has a newer run: send a message there"));
     }
-    actor(app, person, space, &thread, Some(r.backend.clone()), None).await?;
+    actor(
+        app,
+        Some(person),
+        space,
+        &thread,
+        Some(r.backend.clone()),
+        None,
+    )
+    .await?;
     app.spaces
         .patch::<Run>(
             space,
@@ -1308,12 +1335,18 @@ impl Runner {
         patches: Value,
     ) -> Result<(), String> {
         let app = &self.app;
-        let starter = app
-            .spaces
-            .get::<Person>(DEPLOYMENT, &t.created_by)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or("the thread's person is gone")?;
+        // An agent goes on with its PR also when the person who started the
+        // thread has left.
+        let starter = match &run.acts_as {
+            ActsAs::Agent { .. } => None,
+            ActsAs::Owner { .. } => Some(
+                app.spaces
+                    .get::<Person>(DEPLOYMENT, &t.created_by)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .ok_or("the thread's person is gone")?,
+            ),
+        };
         // The message and the fix run have IDs made from what they answer
         // (the failed commit or the newest comment): if this stops half
         // way, the next check makes only what is missing.
@@ -1323,7 +1356,7 @@ impl Runner {
             .map_err(|e| e.to_string())?;
         let new = start_run_as(
             app,
-            &starter,
+            starter.as_ref(),
             space,
             &t.id,
             None,
@@ -3720,7 +3753,7 @@ impl Job {
             thread: Some(self.run.thread.clone()),
             run: Some(self.run.id.clone()),
             agent: agent_of(&self.run),
-            person: thread.as_ref().map(|t| t.created_by.clone()),
+            person: thread.as_ref().and_then(Thread::person),
             title: text,
             body: format!(
                 "{} · {}",
@@ -4153,7 +4186,7 @@ impl Job {
                         worker: self.run.worker.clone(),
                         project: self.run.project.clone(),
                         agent: agent_of(&self.run),
-                        person: thread.as_ref().map(|t| t.created_by.clone()),
+                        person: thread.as_ref().and_then(Thread::person),
                         team: team.clone(),
                         work_item: thread.as_ref().and_then(|t| t.work_item.clone()),
                         source: thread.as_ref().and_then(|t| t.source.clone()),
@@ -4311,7 +4344,7 @@ impl Job {
                     thread: Some(self.run.thread.clone()),
                     run: Some(self.run.id.clone()),
                     agent: agent_of(&self.run),
-                    person: thread.as_ref().map(|t| t.created_by.clone()),
+                    person: thread.as_ref().and_then(Thread::person),
                     title: format!(
                         "{} stopped: {}",
                         self.run.worker,

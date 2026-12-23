@@ -17,7 +17,8 @@
 //! `hasgroups`), and that sign-in is refused with a reason.
 //!
 //! Each sign-in reads the groups again, and so does each session renewal (at
-//! most once a day per session) and each start of a schedule or a trigger:
+//! most once a day per session) and each start of a schedule or a trigger of
+//! a personal project (a project with an agent starts them as the agent):
 //! Ether redeems the person's kept refresh token for a new ID token
 //! ([`crate::identity::renewed_claims`]). An owner who left the admin group
 //! becomes a member, and someone in neither group is signed out and nothing

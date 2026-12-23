@@ -617,6 +617,13 @@ pub struct ProjectGit {
     pub protected: Vec<String>,
 }
 
+impl Thread {
+    /// The person who started it; none when its project did.
+    pub fn person(&self) -> Option<String> {
+        Some(self.created_by.clone()).filter(|p| !p.is_empty())
+    }
+}
+
 impl Project {
     /// The person who made the project: its first member.
     pub fn admin(&self) -> Option<&str> {
@@ -728,6 +735,8 @@ pub struct Thread {
     /// For a personal thread: the repositories to work on.
     pub repos: Vec<ThreadRepo>,
     pub title: String,
+    /// The person who started it. Empty when the project did: a schedule or a
+    /// trigger of a project that acts as an agent.
     pub created_by: String,
     /// The name of who works in it: an agent, or "Assistant".
     pub worker: String,
@@ -1607,7 +1616,9 @@ pub struct Schedule {
     /// The next time it is due, in ms.
     pub next: u64,
     pub missed: MissedRun,
-    /// The person who added it; its runs start as this person.
+    /// The person who added it. In a project that acts as an agent this is
+    /// only a note: its runs start as the agent. In a personal project they
+    /// start as this person.
     pub created_by: String,
     /// The scheduled time of the last run.
     pub last_run: Option<u64>,

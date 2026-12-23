@@ -7206,7 +7206,7 @@
           },
           "created_by": {
             "type": "string",
-            "description": "The person who added it; its runs start as this person."
+            "description": "The person who added it. In a project that acts as an agent this is\nonly a note: its runs start as the agent. In a personal project they\nstart as this person."
           },
           "every_ms": {
             "type": "integer",
@@ -7663,7 +7663,8 @@
             "minimum": 0
           },
           "created_by": {
-            "type": "string"
+            "type": "string",
+            "description": "The person who started it. Empty when the project did: a schedule or a\ntrigger of a project that acts as an agent."
           },
           "expires": {
             "type": [

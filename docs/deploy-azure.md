@@ -230,7 +230,8 @@ For an enterprise deployment (owner decision 2026-12-21, [decisions.md](decision
 - **The deployment is for a team**: new projects act as an agent, and the first owner is not asked who Ether is for. An owner can change it in Settings, This Ether.
 - A member of the **users group** is a member. The person is made at their first sign-in, with the name and email from the token; nobody invites them.
 - Anyone else is refused: "your Microsoft Entra account is in neither of this Ether's groups".
-- The groups are read again at **each sign-in**, at each **session renewal** (once a day of use) and before each start of a **schedule or a trigger**. The renewal is silent: nobody signs in for it. Leaving the admin group makes an owner a member; leaving both groups ends all sessions, and the person's schedules and triggers stop. So a removal from a group takes effect at the latest a day of use after it.
+- The groups are read again at **each sign-in**, at each **session renewal** (once a day of use) and before each start of a schedule of a personal project. The renewal is silent: nobody signs in for it. Leaving the admin group makes an owner a member; leaving both groups ends all sessions, and the schedules of the person's personal projects stop. So a removal from a group takes effect at the latest a day of use after it.
+- **The schedules and triggers of a project with an agent do not depend on a person.** They start as the agent, with its own identity, also when the person who added them has left or has not signed in for a long time. They stop when somebody deletes them, archives the project or stops the agent. After a person leaves, look at the schedules of their projects.
 - **An owner can remove a person at once** in Settings, People. The person is signed out everywhere and cannot sign in, whatever the groups say, until an owner chooses "Let back in".
 - Claim codes and invites are off: there is no claim link at start, `ether node claim` and `POST /api/v1/claim` refuse with the reason, and `GET /api/v1/setup` says the deployment is claimed (`claimed: true`, `entra: true`). Settings, How people sign in shows the provider read-only. A signed-in device cannot approve a new one, because the tenant's rules (more factors, a managed device) hold for each device only at Microsoft: open the app there and sign in. So `ether login` of the CLI is off too.
 
@@ -258,14 +259,14 @@ For an enterprise deployment (owner decision 2026-12-21, [decisions.md](decision
    | `entraUsersGroupId` | The users group's object ID |
    | `entraCredential` | `managed_identity` (default): the federated credential, no secret. `key_vault_secret`: a client secret in the deployment's Key Vault |
    | `entraSecretName` | With `key_vault_secret`: the secret's name (default `ether-entra-client-secret`) |
-   | `entraTokenKeySecretName` | The token key's name in the Key Vault. Set it always: without it people sign in again each day, and schedules stop three days after the last sign-in of the person who added them |
+   | `entraTokenKeySecretName` | The token key's name in the Key Vault. Set it always: without it people sign in again each day, and the schedules of a personal project stop three days after the last sign-in of its person |
    | `entraGraphGroups` | `false` (default). `true` only for [the option with Graph](#option-graph) |
 
 4. Add people to the groups. The first person in the admin group to sign in finds Ether ready, with no claim.
 
 **The client credential.** With `managed_identity` the node asks its managed identity for a token for `api://AzureADTokenExchange` and sends it as the client assertion (`client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer`) to the tenant's token endpoint: no secret exists anywhere. The fallback, `key_vault_secret`, reads a client secret from the deployment's Key Vault with the same identity (`entra-setup.sh --secret-vault <vault>` makes one and stores it there; it expires in a year, so renew it). Change `entraCredential` with the script's matching option.
 
-**No Microsoft Graph permission.** The groups come from the ID token. At a sign-in Microsoft also gives Ether a refresh token of the person; Ether seals it with the token key. To read the groups again, Ether redeems it for a new ID token, which has the groups of that moment, and checks this token as at a sign-in. The person sees nothing. This also works for a schedule while nobody is online.
+**No Microsoft Graph permission.** The groups come from the ID token. At a sign-in Microsoft also gives Ether a refresh token of the person; Ether seals it with the token key. To read the groups again, Ether redeems it for a new ID token, which has the groups of that moment, and checks this token as at a sign-in. The person sees nothing. This also works for a schedule of a personal project while nobody is online. A project with an agent does not need it.
 
 What to know about the groups:
 
@@ -276,13 +277,13 @@ What to know about the groups:
 
 What happens when Microsoft does not give the groups:
 
-| Microsoft says | Sessions | Schedules and triggers |
+| Microsoft says | Sessions | Schedules and triggers of a personal project |
 | --- | --- | --- |
 | The account is disabled, deleted or not let in | End at once | Stop |
 | Sign in again (the refresh token ended, a password was reset, a Conditional Access rule wants it) | The next renewal ends the session; the person signs in | Go on for three days after the last good check, then each start shows a failed thread that says who must sign in |
 | Nothing (an outage) | Go on for three days after the last good check | The same |
 
-**Conditional Access.** Ether redeems the refresh token from Azure, not from the person's device. A rule on the location or the device can refuse that. Then people sign in each day, and the schedules stop after three days. Exclude the sign-in app from such a rule, or accept this.
+**Conditional Access.** Ether redeems the refresh token from Azure, not from the person's device. A rule on the location or the device can refuse that. Then people sign in each day, and the schedules of personal projects stop after three days. Exclude the sign-in app from such a rule, or accept this.
 
 <a id="option-graph"></a>
 **Option: Graph.** Use this only if you must have nested groups, or if your tenant has no P1 and people are in more than 200 groups. Run the script with `--grant-graph`, and set `entraGraphGroups` to `true`. Then Ether asks Graph (`POST /v1.0/users/<object ID>/checkMemberGroups` with the two group IDs) at each renewal, and at a sign-in when the token lists no groups. It needs the **application** permissions `GroupMember.Read.All` and `User.ReadBasic.All` with admin consent, and these read every group and every user of the tenant. A group with hidden membership also needs `Member.Read.Hidden`. With `--groups-claim SecurityGroup` and no Graph, a person in more than 200 groups is refused with the reason.

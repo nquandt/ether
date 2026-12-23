@@ -216,7 +216,7 @@ pub async fn start(
             text,
             source: Some(ev.source(repo)),
         };
-        fire(app, &p.space, p, &person.id, id.clone(), what).await?;
+        fire(app, &p.space, p, Some(&person.id), id.clone(), what).await?;
         out.push(id);
     }
     Ok(out)

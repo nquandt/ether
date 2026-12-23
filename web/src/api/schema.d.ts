@@ -2915,7 +2915,11 @@ export interface components {
         Schedule: {
             /** Format: int64 */
             created: number;
-            /** @description The person who added it; its runs start as this person. */
+            /**
+             * @description The person who added it. In a project that acts as an agent this is
+             *     only a note: its runs start as the agent. In a personal project they
+             *     start as this person.
+             */
             created_by: string;
             /**
              * Format: int64
@@ -3079,6 +3083,10 @@ export interface components {
             context?: string | null;
             /** Format: int64 */
             created: number;
+            /**
+             * @description The person who started it. Empty when the project did: a schedule or a
+             *     trigger of a project that acts as an agent.
+             */
             created_by: string;
             /**
              * Format: int64
