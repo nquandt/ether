@@ -1,27 +1,25 @@
-import { Fragment, useState } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import type { ItemState, Project, Thread, WorkItem } from '../api/client';
+import type { ListedItem, ListedThread, Project } from '../api/client';
 import { api, call } from '../api/client';
 import { useAct, useAgents, usePeople, useProjects, useSchedules, useThreads, useTriggers, useWork } from '../api/hooks';
 import { ago, plural, useIsPhone } from '../lib/format';
 import { allRepos, reposText } from '../lib/repos';
-import { foldedOnPhone, phoneWorkLine, threadStateText, workGroups, workLine } from '../lib/work';
+import { capTodo, foldedOnPhone, itemTone, needsYou, phoneWorkLine, workGroups, workLine } from '../lib/work';
 import { PhoneTop } from '../shell/Shell';
 import { TABS, type Tab } from '../lib/places';
-import { Dot, Empty, ErrorLine, Field, Seg, useEscape } from '../ui/bits';
+import { GoOnce } from '../shell/places';
+import { useAssigned, WhoAv } from '../ui/assignee';
+import { Dot, Empty, ErrorLine, Field, Seg } from '../ui/bits';
 import { StartComposer } from '../ui/Composer';
-import { AskIc, Close, External, FilterIc, Plus } from '../ui/icons';
-import { Picker } from '../ui/Picker';
+import { AskIc, Close, FilterIc, Plus } from '../ui/icons';
 import { ThreadList, ThreadRow } from '../ui/rows';
 import { AgentRow } from './Agents';
 import { ProjectSettings } from './settings/Project';
+import { Peek, threadOf } from './WorkItem';
 
-const cols: { state: ItemState; label: string }[] = [
-  { state: 'todo', label: 'Todo' },
-  { state: 'doing', label: 'In progress' },
-  { state: 'review', label: 'In review' },
-  { state: 'done', label: 'Done' },
-];
+/** The columns of the board. "Needs you" shows only when it has an item, as in the list. */
+const COLS = ['needs', 'todo', 'doing', 'review', 'done'];
 
 function actsAsName(p: Project, agents: { id: string; name: string }[] | undefined, people: { id: string; name: string }[] | undefined) {
   if (p.acts_as.kind === 'agent') {
@@ -48,7 +46,7 @@ function useProjectData(p: Project) {
   const items = (work.data ?? []).filter((w) => w.project === p.id);
   const actsAs = p.acts_as.kind === 'agent' ? p.acts_as.agent : null;
   const crew = (agents.data ?? []).filter((a) => a.id === actsAs || a.projects.includes(p.id));
-  return { work, threads, agents, items, crew, threadOf: (i: WorkItem) => threadOf(i, threads.data) };
+  return { work, threads, agents, items, crew, threadOf: (i: ListedItem) => threadOf(i, threads.data) };
 }
 
 export function ProjectPage() {
@@ -268,10 +266,6 @@ function ProjectThreads({ p }: { p: Project }) {
   );
 }
 
-export function threadOf(i: WorkItem, threads: Thread[] | undefined): Thread | undefined {
-  return i.thread ? threads?.find((t) => t.id === i.thread) : undefined;
-}
-
 function openItem(navigate: ReturnType<typeof useNavigate>, project: string, item: string) {
   void navigate({ to: '/projects/$id/$tab', params: { id: project, tab: 'work' }, search: { view: 'list', item } });
 }
@@ -290,8 +284,8 @@ export function WorkRow({
   onOpen,
   flush,
 }: {
-  i: WorkItem;
-  t: Thread | undefined;
+  i: ListedItem;
+  t: ListedThread | undefined;
   /** The name of its project, on a page of more than one. */
   project?: string;
   needs?: boolean;
@@ -299,14 +293,13 @@ export function WorkRow({
   onOpen: () => void;
   flush?: boolean;
 }) {
-  const action =
-    t && t.state === 'needs_you' ? 'Answer' : t && t.state === 'failed' ? `Ask ${t.worker} to fix` : null;
-  const who = t?.worker;
+  const who = useAssigned()(i, t);
+  const action = t && (t.state === 'needs_you' ? 'Answer' : needsYou(i, t) ? `Ask ${t.worker} to fix` : null);
   return (
     <div className={'list-row w-row' + (on ? ' on' : '') + (flush ? ' flush' : '')}>
       {needs && (
         <span className="lead-dot">
-          <Dot tone={t?.state === 'needs_you' ? 'warn' : 'danger'} />
+          <Dot tone={itemTone(i, t)} />
         </span>
       )}
       <span className="id">{i.key}</span>
@@ -315,7 +308,7 @@ export function WorkRow({
       </button>
       <span className="d">
         {t?.state === 'running' && <Dot tone="info" />}
-        {workLine(i, t)}
+        <span className="cut">{workLine(i, t)}</span>
       </span>
       {action && t && (
         <Link
@@ -327,13 +320,7 @@ export function WorkRow({
           {action}
         </Link>
       )}
-      {who ? (
-        <span className="f-av ag" title={who}>
-          {who.slice(0, 1).toUpperCase()}
-        </span>
-      ) : (
-        <span className="f-av none" title="No one yet" />
-      )}
+      <WhoAv who={who} />
       {project && (
         <span className="w w-proj" title={project}>
           {project}
@@ -351,6 +338,7 @@ function WorkBoard({ p }: { p: Project }) {
   const { work, items: all, threadOf: tOf } = useProjectData(p);
   const [filter, setFilter] = useState<string | null>(null);
   const [showDone, setShowDone] = useState(false);
+  const [allTodo, setAllTodo] = useState(false);
   const adding = search.new === '1';
   const q = (filter ?? '').trim().toLowerCase();
   const items = q
@@ -362,18 +350,24 @@ function WorkBoard({ p }: { p: Project }) {
     void navigate({ to: '/projects/$id/$tab', params: { id: p.id, tab: 'work' }, search: { ...search, ...s }, replace: true });
   const setAdding = (on: boolean) => setSearch({ new: on ? '1' : undefined });
 
-  const card = (i: WorkItem) => {
+  const assigned = useAssigned();
+  const card = (i: ListedItem) => {
     const t = tOf(i);
+    const line = workLine(i, t, true);
+    const needs = needsYou(i, t);
     return (
       <button key={i.id} className={'f-card' + (sel?.id === i.id ? ' on' : '')} onClick={() => setSearch({ item: i.id })}>
         <span className="id">
-          {i.key}
-          {t?.state === 'running' && <Dot tone="info" />}
-          {t?.state === 'needs_you' && <Dot tone="warn" />}
-          {t?.state === 'failed' && <Dot tone="danger" />}
+          <span style={{ flex: 1 }}>{i.key}</span>
+          <WhoAv who={assigned(i, t)} />
         </span>
         <span className="tt">{i.title}</span>
-        {(t || (i.prs ?? []).length > 0) && <span className="mt">{workLine(i, t) || t?.worker}</span>}
+        {line && (
+          <span className="mt">
+            {(needs || t?.state === 'running') && <Dot tone={itemTone(i, t)} />}
+            {line}
+          </span>
+        )}
       </button>
     );
   };
@@ -382,9 +376,10 @@ function WorkBoard({ p }: { p: Project }) {
     return (
       <>
         {adding && <NewItem p={p} close={() => setAdding(false)} />}
-        <PhoneWorkList items={items} threadOf={tOf} onOpen={(id) => setSearch({ item: id })} />
+        <PhoneWorkList items={items} threadOf={tOf} />
         {work.data && all.length === 0 && !adding && <Empty title="No work items yet" />}
-        {sel && <Peek i={sel} t={tOf(sel)} close={() => setSearch({ item: undefined })} />}
+        {/* A link to an item in the list opens its page here. */}
+        {search.item && <GoOnce key={search.item} to={{ to: '/work/$item', params: { item: search.item } }} />}
       </>
     );
   }
@@ -432,16 +427,17 @@ function WorkBoard({ p }: { p: Project }) {
         {adding && <NewItem p={p} close={() => setAdding(false)} />}
         <div className="scroll">
           {view === 'board' ? (
-            <div className="board" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 220px))' }}>
-              {cols.map((c) => {
-                const here = items.filter((i) => i.state === c.state);
+            <div className="board w-board">
+              {COLS.map((k) => {
+                const g = workGroups(items, tOf).find((x) => x.key === k);
+                if (!g || (k === 'needs' && g.items.length === 0)) return null;
                 return (
-                  <div key={c.state} className="col">
+                  <div key={k} className="col">
                     <p className="ch">
-                      {c.label}
-                      <span>{here.length}</span>
+                      {g.label}
+                      <span>{g.items.length}</span>
                     </p>
-                    {here.map(card)}
+                    {g.items.map(card)}
                   </div>
                 );
               })}
@@ -451,6 +447,7 @@ function WorkBoard({ p }: { p: Project }) {
               {workGroups(items, tOf).map((g) => {
                 if (g.items.length === 0) return null;
                 const folded = g.key === 'done' && !showDone && !q;
+                const { shown, more } = capTodo(g, allTodo || !!q);
                 return (
                   <div key={g.key}>
                     <p className="f-h w-grp">
@@ -462,7 +459,7 @@ function WorkBoard({ p }: { p: Project }) {
                         Show done items
                       </button>
                     ) : (
-                      g.items.map((i) => (
+                      shown.map((i) => (
                         <WorkRow
                           key={i.id}
                           i={i}
@@ -472,6 +469,11 @@ function WorkBoard({ p }: { p: Project }) {
                           onOpen={() => setSearch({ item: i.id })}
                         />
                       ))
+                    )}
+                    {more > 0 && (
+                      <button className="f-more w-more" onClick={() => setAllTodo(true)}>
+                        {more} more
+                      </button>
                     )}
                   </div>
                 );
@@ -500,17 +502,16 @@ function WorkBoard({ p }: { p: Project }) {
  * The Work list on the phone, as on the ProjectPhone board: plain rows in
  * groups (Needs you, In review, In progress), with Todo and Done folded
  * into a link each. An amber or red dot leads an item that needs you; a
- * blue dot marks a run.
+ * blue dot marks a run. A row opens the page of the item.
  */
 export function PhoneWorkList({
   items,
   threadOf: tOf,
-  onOpen,
 }: {
-  items: WorkItem[];
-  threadOf: (i: WorkItem) => Thread | undefined;
-  onOpen: (id: string) => void;
+  items: ListedItem[];
+  threadOf: (i: ListedItem) => ListedThread | undefined;
 }) {
+  const assigned = useAssigned();
   const [open, setOpen] = useState<string[]>([]);
   return (
     <div className="scroll ph-work">
@@ -530,11 +531,11 @@ export function PhoneWorkList({
               const t = tOf(i);
               const needs = g.key === 'needs';
               return (
-                <button key={i.id} className="c-row" onClick={() => onOpen(i.id)}>
+                <Link key={i.id} className="c-row" to="/work/$item" params={{ item: i.id }}>
                   {needs && (
                     <span
                       className="c-dot"
-                      style={{ background: t?.state === 'needs_you' ? 'var(--warn)' : 'var(--danger)' }}
+                      style={{ background: `var(--${itemTone(i, t)})` }}
                     />
                   )}
                   <span className="tx">
@@ -543,10 +544,11 @@ export function PhoneWorkList({
                     </span>
                     <span className="d" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       {t?.state === 'running' && <span className="c-live" />}
-                      {phoneWorkLine(i, t)}
+                      <span className="cut">{phoneWorkLine(i, t, assigned(i, t)?.name)}</span>
                     </span>
                   </span>
-                </button>
+                  <span className="w">{ago(i.updated)}</span>
+                </Link>
               );
             })}
           </div>
@@ -591,79 +593,5 @@ function NewItem({ p, close }: { p: Project; close: () => void }) {
         </button>
       </div>
     </form>
-  );
-}
-
-export function Peek({ i, t, close }: { i: WorkItem; t: Thread | undefined; close: () => void }) {
-  const navigate = useNavigate();
-  useEscape(true, close);
-  const start = useAct(() => call(api.POST('/work/{id}/start', { params: { path: { id: i.id } } })));
-  const patch = useAct((state: ItemState) => call(api.PATCH('/work/{id}', { params: { path: { id: i.id } }, body: { state } })));
-  return (
-    <div className="peek">
-      <div className="pane-head">
-        <span className="mono faint" style={{ fontSize: 12, flex: 1 }}>
-          {i.key}
-        </span>
-        <button className="f-ib" onClick={close} aria-label="Close">
-          <Close />
-        </button>
-      </div>
-      <div className="scroll" style={{ padding: '18px 24px', display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <h2 style={{ fontSize: 20, lineHeight: '27px', fontWeight: 600 }}>{i.title}</h2>
-        <div className="f-kv">
-          <span>State</span>
-          <span style={{ overflow: 'visible' }}>
-            <Picker<ItemState>
-              label="State"
-              style={{ height: 30, width: 'auto', minWidth: 140 }}
-              value={i.state}
-              onChange={(s) => patch.mutate(s)}
-              options={cols.map((c) => ({ value: c.state, label: c.label }))}
-            />
-          </span>
-          {t && (
-            <>
-              <span>Thread</span>
-              <span>
-                <Link to="/threads/$space/$id" params={{ space: t.space, id: t.id }}>
-                  {t.worker} · {threadStateText(t.state)}
-                </Link>
-              </span>
-            </>
-          )}
-          {(i.prs ?? []).map((pr) => (
-            <Fragment key={pr.url}>
-              <span>Pull request</span>
-              <span>
-                <a href={pr.url} target="_blank" rel="noreferrer">
-                  {(i.prs ?? []).length > 1 && `${pr.repo} `}#{pr.number} · checks {pr.checks} <External />
-                </a>
-              </span>
-            </Fragment>
-          ))}
-          <span>Updated</span>
-          <span>{ago(i.updated)}</span>
-        </div>
-        {i.body && <p style={{ fontSize: 15, lineHeight: '23px', whiteSpace: 'pre-wrap' }}>{i.body}</p>}
-        {!i.thread && (
-          <div className="acts">
-            <button
-              className="f-btn pri"
-              disabled={start.blocked}
-              onClick={() =>
-                start.mutate(undefined, {
-                  onSuccess: (v) =>
-                    void navigate({ to: '/threads/$space/$id', params: { space: v.thread.space, id: v.thread.id } }),
-                })
-              }
-            >
-              Start
-            </button>
-          </div>
-        )}
-        <ErrorLine error={start.error ?? patch.error} />
-      </div>
-    </div>
   );
 }

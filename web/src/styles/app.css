@@ -2782,3 +2782,217 @@ body {
   padding-top: 8px;
   border-top: 1px solid var(--border);
 }
+
+/* Work items: a card with its avatar, and the page and the peek of one item
+   (WorkItem and WorkItemPhone boards). */
+.o .cut {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.o .board.w-board {
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(148px, 220px);
+  overflow-x: auto;
+}
+.o .f-card .mt {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+.o .f-card .mt .f-live,
+.o .f-card .mt .dot-i {
+  position: relative;
+  top: -1px;
+  flex: none;
+}
+.o .banner.need-line .to {
+  flex: none;
+  color: var(--muted-foreground);
+}
+.o .list-row.w-row .lead-dot {
+  top: 50%;
+  display: inline-flex;
+  transform: translateY(-50%);
+}
+.o .w-item {
+  padding: 18px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.o .page.w-item {
+  padding: 28px 24px 40px;
+}
+.o .w-item > * {
+  flex: none;
+}
+.o .w-title {
+  font-size: 20px;
+  line-height: 27px;
+  font-weight: 600;
+}
+.o .page .w-title {
+  font-size: 24px;
+  line-height: 31px;
+}
+.o .w-status {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  color: var(--muted-foreground);
+  margin-top: -4px;
+}
+.o .w-key {
+  font-size: 12px;
+}
+.o .w-dec {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 14px;
+  line-height: 21px;
+}
+.o .w-dec p {
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.o .w-dec b {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.o .w-dec.ok {
+  background: var(--ok-bg);
+  border-color: color-mix(in srgb, var(--ok) 34%, transparent);
+}
+.o .w-dec.warn {
+  background: var(--warn-bg);
+  border-color: color-mix(in srgb, var(--warn) 34%, transparent);
+}
+.o .w-dec.danger {
+  background: var(--danger-bg);
+  border-color: color-mix(in srgb, var(--danger) 34%, transparent);
+}
+.o .w-dec.ok b,
+.o .w-say.ok {
+  color: var(--ok);
+}
+.o .w-dec.warn b,
+.o .w-say.warn {
+  color: var(--warn);
+}
+.o .w-dec.danger b,
+.o .w-say.danger {
+  color: var(--danger);
+}
+.o .w-say {
+  font-size: 15px;
+  line-height: 21px;
+}
+.o .w-body {
+  font-size: 15px;
+  line-height: 23px;
+  white-space: pre-wrap;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+/* The rows are the direct children; a picker or an avatar has spans of its own. */
+.o .f-kv.w-facts > span {
+  min-height: 41px;
+}
+.o .f-kv.w-facts > span span {
+  padding: 0;
+  border-bottom: 0;
+  color: inherit;
+}
+.o .f-kv.w-facts > span .f-av {
+  font-size: 9px;
+  color: var(--muted-foreground);
+}
+.o .f-kv.w-facts > span .f-av.ag {
+  color: var(--violet);
+}
+.o .w-facts .w-pick {
+  height: 28px;
+  width: auto;
+  max-width: 100%;
+  margin: -4px 0 -4px -8px;
+  padding: 0 8px;
+  gap: 8px;
+  border-color: transparent;
+  background: none;
+}
+.o .w-facts .w-pick:hover:not(:disabled) {
+  background: var(--accent);
+}
+.o.ph-app .c-nav .w-key {
+  padding-right: 10px;
+}
+.o.ph-app .w-item {
+  padding: 8px 20px 24px;
+  flex: 1;
+  min-height: 0;
+}
+.o.ph-app .w-title {
+  font-size: 26px;
+  line-height: 32px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.o.ph-app .w-status {
+  font-size: 15px;
+}
+.o.ph-app .w-body {
+  font-size: 17px;
+  line-height: 25px;
+}
+.o.ph-app .w-dock {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--border);
+}
+.o.ph-app .w-dock p {
+  text-align: center;
+  font-size: 14px;
+  color: var(--muted-foreground);
+}
+.o .f-btn.wide {
+  height: 50px;
+  width: 100%;
+  justify-content: center;
+  font-size: 17px;
+  border-radius: 12px;
+}
+/* A page with no tab bar: the Quick chat button goes down with it. */
+.o.ph-app.no-tabs .q-fab.ph {
+  bottom: calc(var(--sab) + 16px);
+}
+
+/* Agents (Agent and AgentPhone boards). */
+.o .a-tiles {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 12px;
+}
+.o.ph-app .a-tiles {
+  grid-template-columns: 1fr 1fr;
+}
+/* The empty part of the bar shows on a light page too. */
+.o .m-bar.a-budget {
+  background: color-mix(in srgb, var(--foreground) 14%, transparent);
+  margin: 6px 0;
+}
+.o.ph-app .a-count {
+  padding: 0 20px 8px;
+  font-size: 14px;
+  color: var(--muted-foreground);
+}

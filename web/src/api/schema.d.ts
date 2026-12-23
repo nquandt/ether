@@ -1557,6 +1557,17 @@ export interface components {
              */
             version?: number | null;
         };
+        /** @description The run that an agent works on. */
+        AgentWork: {
+            project?: string | null;
+            /** Format: int64 */
+            run_number?: number | null;
+            space: string;
+            /** Format: int64 */
+            started: number;
+            state: components["schemas"]["RunState"];
+            thread: string;
+        };
         ApiError: {
             /**
              * @description `refused`, `unavailable`, `not_found`, `unauthorized`, `forbidden`,
@@ -1573,6 +1584,16 @@ export interface components {
         ApplyBody: {
             /** @description Default: the newest version that a node shows as available. */
             version?: string | null;
+        };
+        /** @description Who a work item goes to. */
+        Assignee: {
+            agent: string;
+            /** @enum {string} */
+            kind: "agent";
+        } | {
+            /** @enum {string} */
+            kind: "person";
+            person: string;
         };
         /** @enum {string} */
         AuthorKind: "person" | "agent" | "system";
@@ -1672,6 +1693,20 @@ export interface components {
         };
         /** @enum {string} */
         Channel: "stable" | "preview";
+        /** @description How many checks of a PR are in each state, when Ether last read them. */
+        CheckCounts: {
+            /** Format: int64 */
+            failed: number;
+            /** Format: int64 */
+            passed: number;
+            /**
+             * Format: int64
+             * @description Checks that wait or run.
+             */
+            running: number;
+            /** Format: int64 */
+            total: number;
+        };
         CheckReport: {
             /** @description What failed, in words. */
             error?: string | null;
@@ -2210,8 +2245,35 @@ export interface components {
             /** Format: int64 */
             ms: number;
         };
+        /** @description An agent as the lists show it. */
+        ListedAgent: components["schemas"]["Agent"] & {
+            /**
+             * Format: int64
+             * @description When its last run changed; only runs that the person may read count.
+             */
+            last_run?: number | null;
+            /**
+             * Format: int64
+             * @description How many of its PRs were merged this month.
+             */
+            merged_this_month: number;
+            working?: components["schemas"]["AgentWork"] | null;
+        };
+        /** @description A work item as the lists show it. */
+        ListedItem: components["schemas"]["WorkItem"] & components["schemas"]["Progress"] & {
+            /**
+             * Format: int64
+             * @description How many runs it had.
+             */
+            runs: number;
+            /**
+             * Format: int64
+             * @description What all its runs cost.
+             */
+            spent_cents: number;
+        };
         /** @description A thread as one person sees it in a list. */
-        ListedThread: components["schemas"]["Thread"] & {
+        ListedThread: components["schemas"]["Thread"] & components["schemas"]["Progress"] & {
             /**
              * @description The person archived it, and nothing happened in it since. Only this
              *     person's lists leave it out.
@@ -2472,6 +2534,11 @@ export interface components {
             task: string;
         };
         NewThread: {
+            /**
+             * @description For a project thread: the agent that works in it, one that has the
+             *     project in its list. None: the agent of the project.
+             */
+            agent?: string | null;
             /** @description A model backend for a personal thread; else the first one. */
             backend?: string | null;
             from?: string | null;
@@ -2498,6 +2565,7 @@ export interface components {
             task: string;
         };
         NewWorkItem: {
+            assignee?: components["schemas"]["Assignee"] | null;
             body?: string | null;
             project: string;
             /** @description Start a run for it at once. */
@@ -2772,11 +2840,17 @@ export interface components {
             branch: string;
             /** @description The branch is gone from the host: the next run makes a new branch. */
             branch_deleted?: boolean;
+            check_counts?: components["schemas"]["CheckCounts"] | null;
             checks: components["schemas"]["Checks"];
             failed_checks: string[];
             /** @description The head commit of the PR when Ether last read it. */
             head?: string | null;
             host?: components["schemas"]["GitHost"];
+            /**
+             * Format: int64
+             * @description When the PR was merged (ms).
+             */
+            merged_at?: number | null;
             /** Format: int64 */
             number: number;
             /**
@@ -2804,6 +2878,32 @@ export interface components {
             state: string;
             title: string;
             url: string;
+        };
+        /** @description How far the newest run of a thread is. */
+        Progress: {
+            /**
+             * Format: int64
+             * @description And how many of them are done.
+             */
+            plan_done?: number | null;
+            /**
+             * Format: int64
+             * @description While the run works and it has a plan: how many items the plan has.
+             */
+            plan_size?: number | null;
+            /** @description The question that the run waits on. */
+            question?: string | null;
+            /**
+             * Format: int64
+             * @description The number of the run in its project or space. None: a node of an
+             *     older version started the run.
+             */
+            run_number?: number | null;
+            /**
+             * Format: int64
+             * @description While the run works: its last step.
+             */
+            step?: number | null;
         };
         Project: {
             acts_as: components["schemas"]["ActsAs"];
@@ -2959,6 +3059,12 @@ export interface components {
             model: string;
             /** @description What the run needs of the node that takes it (from its project). */
             needs?: components["schemas"]["Needs"];
+            /**
+             * Format: int64
+             * @description Its number in the project or the personal space: 1, 2, 3. None: a
+             *     node of an older version started it (see [`crate::progress`]).
+             */
+            number?: number | null;
             /**
              * @description The run waited on a question past the idle window: its sandbox is
              *     gone and it holds no slot. The answer (or Stop) resumes it on any
@@ -3247,6 +3353,11 @@ export interface components {
         Theme: "system" | "light" | "dark";
         Thread: {
             /**
+             * @description The agent that the person chose for the thread. None: the agent of
+             *     its project.
+             */
+            agent?: string | null;
+            /**
              * @description For a quick chat: the page that the person asked from, in words
              *     ("Billing · Work board · 29 items").
              */
@@ -3414,9 +3525,12 @@ export interface components {
             start: string;
         };
         WorkItem: {
+            assignee?: components["schemas"]["Assignee"] | null;
             body: string;
             /** Format: int64 */
             created: number;
+            /** @description The person who added it. None: it is from before Ether kept this. */
+            created_by?: string | null;
             id: string;
             /** @description For example `BIL-212`. */
             key: string;
@@ -3437,9 +3551,12 @@ export interface components {
             version?: number;
         };
         WorkPatch: {
+            assignee?: components["schemas"]["Assignee"] | null;
             body?: string | null;
             state?: components["schemas"]["ItemState"] | null;
             title?: string | null;
+            /** @description `true`: the item goes to nobody. */
+            unassign?: boolean | null;
             /**
              * Format: int64
              * @description The `version` of the object when the form opened. If it changed
@@ -3471,7 +3588,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Agent"][];
+                    "application/json": components["schemas"]["ListedAgent"][];
                 };
             };
         };
@@ -6046,7 +6163,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkItem"][];
+                    "application/json": components["schemas"]["ListedItem"][];
                 };
             };
         };
