@@ -24,6 +24,7 @@ import { panelContent, PlanBar, ThreadPanel } from './ThreadPanel';
 import { pushedText } from '../lib/branch';
 import { failureText } from '../lib/failure';
 import { hostName } from '../lib/host';
+import { isStarting } from '../lib/start';
 import { parseDiff, prsText, runBranch, runChanges, runPrs } from '../lib/repos';
 import { StartBlock } from '../ui/start';
 import { ArchiveIc, ArrowUp, Back, ChevRight, Close, DetailsIc, External, FileIc, Retry, StopIc, UnarchiveIc } from '../ui/icons';
@@ -176,8 +177,8 @@ function OneThread({ space, id }: { space: string; id: string }) {
               {/* A person's space is its list of threads: one link. */}
               {v.project && (
                 <>
-                  <span className="sep wide">/</span>
-                  <Link className="wide" to="/projects/$id/$tab" params={{ id: v.project.id, tab: 'threads' }} search={{}}>
+                  <span className="sep">/</span>
+                  <Link to="/projects/$id/$tab" params={{ id: v.project.id, tab: 'threads' }} search={{}}>
                     Threads
                   </Link>
                 </>
@@ -483,7 +484,8 @@ function Conversation({
           {run.state === 'needs_input' && run.question && <QuestionBox v={v} run={run} />}
           {run.state === 'failed' && <FailedBox v={v} run={run} showDetails={() => setLevel('detailed')} />}
           {run.state === 'stopped' && <p className="sys-msg">Stopped. The work so far is saved on the branch.</p>}
-          {(run.state === 'running' || run.state === 'queued') && (
+          {/* While the sandbox starts, its block says what the run does. */}
+          {(run.state === 'running' || run.state === 'queued') && !(run.start && isStarting(run.start)) && (
             <div className="live-line">
               <span className="f-live" />
               <span>

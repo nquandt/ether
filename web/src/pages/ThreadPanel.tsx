@@ -80,7 +80,7 @@ export function ThreadPanel({
           {(files > 0 || stop) && (
             <div className="rs-f">
               {files > 0 && (
-                <button type="button" className="c-cta sec" onClick={openDiff}>
+                <button type="button" className="c-cta quiet" onClick={openDiff}>
                   {plural(files, 'change')}
                 </button>
               )}
@@ -173,7 +173,7 @@ function OutputRow({ o, openDiff }: { o: Output; openDiff: () => void }) {
           </span>
           <span className="tx">
             <span className="t">{plural(o.files, 'file')} changed</span>
-            <span className="d">
+            <span className="d s">
               <Delta {...o} />
             </span>
           </span>

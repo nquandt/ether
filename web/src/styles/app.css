@@ -1426,7 +1426,7 @@ body {
   display: flex;
   gap: 10px;
 }
-.o .c-cta.sec {
+.o .c-cta.quiet {
   box-shadow: var(--segment-shadow);
   background: var(--segment-on);
   color: var(--foreground);
@@ -1473,7 +1473,6 @@ body {
 .o .d-path {
   flex: none;
   padding: 10px 20px;
-  border-top: 1px solid var(--border);
   font-size: 12px;
   color: var(--faint);
   overflow-wrap: anywhere;
@@ -1876,12 +1875,14 @@ body {
   align-items: center;
   gap: 6px;
   max-width: 100%;
-  padding: 0;
+  margin: -4px 0;
+  padding: 4px 0;
   border: 0;
   background: none;
   font: inherit;
   color: inherit;
   text-align: left;
+  pointer-events: auto;
 }
 .o.ph-app .th-nav .th-st > :first-child {
   flex: none;
@@ -2182,8 +2183,11 @@ body {
   .o .th-head > .st {
     flex-shrink: 0;
   }
-  /* The way back is one link; the state is one or two words. */
-  .o .th-head .wide {
+  /* With the panel or the split open, the title and the state need the room of
+     the breadcrumb: it goes as a whole, not to a letter and a bar. The state
+     is one or two words. */
+  .o .th-head > .crumb,
+  .o .th-head > .st > .tx.wide {
     display: none;
   }
   .o .f-head > .st > .tx.narrow {
@@ -2204,13 +2208,6 @@ body {
     padding-left: 16px;
   }
   .o .f-head > .crumb {
-    display: none;
-  }
-}
-/* With the split open the title and the state need the room of the breadcrumb:
-   it goes as a whole, not to a letter and a bar. */
-@container (max-width: 760px) {
-  .o .th-head > .crumb {
     display: none;
   }
 }
