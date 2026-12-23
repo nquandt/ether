@@ -311,11 +311,30 @@ async fn checked_token(app: &App, token: &str) -> Result<Option<Session>, Fail> 
     }
     if now.saturating_sub(s.last_used) >= SESSION_RENEW_MS {
         // Entra: the groups are checked again before the session renews. A
-        // person in neither group, or whose groups cannot be read now, is
+        // person in neither group, or who must sign in again at Microsoft, is
         // signed out of this session; the next sign-in reads them again.
-        if let Some(entra) = &app.entra
-            && entra_recheck(app, entra, &s.person).await? != Groups::In
-        {
+        let groups = match &app.entra {
+            Some(entra) => entra_recheck(app, entra, &s.person, RECHECK_FRESH_MS).await?,
+            None => Groups::In,
+        };
+        if groups == Groups::LastKnown {
+            // Entra gives no answer now: the session goes on, does not renew,
+            // and asks again in a while.
+            let patch = json!({ "last_used": now - SESSION_RENEW_MS + RECHECK_RETRY_MS });
+            let later = crate::model::Cmd::Touch {
+                kind: "session".into(),
+                id: s.id.clone(),
+                parent: Some(s.person.clone()),
+                patch,
+            };
+            return match app.spaces.write(DEPLOYMENT, later).await {
+                Ok(_) => Ok(Some(s)),
+                // Signed out in the meantime.
+                Err(SpaceError::Refused(_)) => Ok(None),
+                Err(e) => Err(e.into()),
+            };
+        }
+        if groups != Groups::In {
             match app
                 .spaces
                 .write(
@@ -359,6 +378,14 @@ async fn new_session(
     label: String,
     jar: CookieJar,
 ) -> Result<CookieJar, Fail> {
+    if app
+        .spaces
+        .get::<Person>(DEPLOYMENT, person)
+        .await?
+        .is_some_and(|p| p.removed)
+    {
+        return Err(forbidden(REMOVED));
+    }
     let token = random_hex(32);
     let now = app.now();
     let s = Session {
@@ -601,6 +628,7 @@ async fn new_person(
     let person = Person {
         version: 0,
         inactive: false,
+        removed: false,
         space: format!("me-{}", &id[2..]),
         id,
         name: name.into(),
@@ -915,6 +943,74 @@ async fn invite(State(app): S, Me(p): Me) -> R<Invite> {
 #[utoipa::path(get, path = "/people", tag = "setup", responses((status = 200, body = Vec<Person>)))]
 async fn people(State(app): S, _me: Me) -> R<Vec<Person>> {
     Ok(Json(app.spaces.list::<Person>(DEPLOYMENT, None).await?))
+}
+
+/// Why a removed person cannot sign in.
+const REMOVED: &str = "an owner removed you from this Ether: ask an owner to let you back in";
+
+/// Removes a person at once (owners only): all their sessions end, Ether
+/// forgets their Microsoft account, and nothing new starts for them, also
+/// not their schedules and triggers. They cannot sign in, whatever their
+/// Entra groups say, until an owner lets them back in. What they made stays.
+#[utoipa::path(delete, path = "/people/{id}/access", tag = "setup",
+    params(("id" = String, Path, description = "The person's ID")),
+    responses((status = 200, body = Person), (status = 400, body = ApiError), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
+async fn remove_person(State(app): S, Me(me): Me, Path(id): Path<String>) -> R<Person> {
+    if !me.owner {
+        return Err(forbidden("only an owner can remove people"));
+    }
+    if me.id == id {
+        return Err(bad("you cannot remove yourself: another owner does it"));
+    }
+    let p = app
+        .spaces
+        .get::<Person>(DEPLOYMENT, &id)
+        .await?
+        .ok_or_else(|| not_found("person"))?;
+    end_access(&app, &p, json!({ "removed": true, "inactive": true })).await?;
+    Ok(Json(Person {
+        removed: true,
+        inactive: true,
+        ..p
+    }))
+}
+
+/// Lets a removed person back in (owners only): they can sign in again. With
+/// Entra sign-in their groups still decide.
+#[utoipa::path(put, path = "/people/{id}/access", tag = "setup",
+    params(("id" = String, Path, description = "The person's ID")),
+    responses((status = 200, body = Person), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
+async fn restore_person(State(app): S, Me(me): Me, Path(id): Path<String>) -> R<Person> {
+    if !me.owner {
+        return Err(forbidden("only an owner can let people back in"));
+    }
+    let p = app
+        .spaces
+        .get::<Person>(DEPLOYMENT, &id)
+        .await?
+        .ok_or_else(|| not_found("person"))?;
+    if !p.removed {
+        return Ok(Json(p));
+    }
+    // With Entra the person stays inactive until a sign-in finds them in a
+    // group.
+    let inactive = app.entra.is_some();
+    app.spaces
+        .write(
+            DEPLOYMENT,
+            crate::model::Cmd::Touch {
+                kind: "person".into(),
+                id: p.id.clone(),
+                parent: None,
+                patch: json!({ "removed": false, "inactive": inactive }),
+            },
+        )
+        .await?;
+    Ok(Json(Person {
+        removed: false,
+        inactive,
+        ..p
+    }))
 }
 
 // ---- Your devices ----
@@ -1903,7 +1999,7 @@ async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<Str
         &keys,
         &p.issuer,
         &p.client_id,
-        &login.nonce,
+        Some(&login.nonce),
         now_ms() / 1000,
     )?;
 
@@ -1984,8 +2080,12 @@ async fn finish_login(app: &App, jar: &CookieJar, q: OidcCallback) -> Result<Str
 /// Why a person in neither Entra group is refused.
 const NOT_IN_GROUPS: &str = "your Microsoft Entra account is in neither of this Ether's groups: ask an admin to add you to its users group";
 
-/// An Entra sign-in: the groups (from the token, or from Graph when the
-/// token has no list) make the person an owner or a member, or refuse them.
+/// Why a token with too many groups is refused.
+const TOO_MANY_GROUPS: &str = "your account is in more groups than the sign-in token can list: an admin sets the groups claim of Ether's app registration to the groups assigned to the application (deploy/azure/entra-setup.sh --groups-claim ApplicationGroup)";
+
+/// An Entra sign-in: the groups (from the token; from Graph when the token
+/// has no list and the deployment turned Graph on) make the person an owner
+/// or a member, or refuse them.
 /// A new account in a group gets a new person, with no invite.
 async fn entra_login(
     app: &App,
@@ -1999,6 +2099,13 @@ async fn entra_login(
     let fail = |e: SpaceError| Fail::from(e).2;
     let groups = match &claims.groups {
         Some(g) if !claims.groups_overage() => g.clone(),
+        _ if !entra.cfg.graph_groups => {
+            if claims.groups_overage() {
+                return Err(TOO_MANY_GROUPS.into());
+            }
+            // None of the groups that the app registration sends.
+            Vec::new()
+        }
         _ => {
             // No list in the token: more groups than fit (the overage
             // claim), or none of the groups that the app registration
@@ -2050,6 +2157,9 @@ async fn entra_login(
         .await
         .map_err(|e| e.2)?,
     };
+    if person.removed {
+        return Err(REMOVED.into());
+    }
     set_role(app, &person, role).await.map_err(fail)?;
     if link.as_ref().map(|l| l.object_id.as_deref()) != Some(claims.oid.as_deref()) {
         link_subject(
@@ -2062,9 +2172,11 @@ async fn entra_login(
         .await
         .map_err(fail)?;
     }
+    checked_now(app, &link_id, &person.id).await.map_err(fail)?;
     // The person's Microsoft account, for their delegated Azure DevOps
-    // calls: the refresh token, sealed, in the deployment space. A sign-in still
-    // works without it; Settings then says to connect again.
+    // calls and for the next checks of their groups: the refresh token,
+    // sealed, in the deployment space. A sign-in still works without it;
+    // Settings then says to connect again.
     if let Some(rt) = refresh_token
         && entra.keeps_refresh_tokens()
         && let Err(e) =
@@ -2108,25 +2220,97 @@ async fn set_role(
 enum Groups {
     /// In a group.
     In,
-    /// In neither group.
+    /// In neither group, or no longer let in by Entra or an owner.
     Out,
-    /// No Entra account, or no answer.
+    /// No answer now, and the last one is not older than
+    /// [`crate::entra_sign_in::GRACE_MS`]: it counts.
+    LastKnown,
+    /// No Entra account, the person must sign in again, or no answer for
+    /// too long.
     Unknown,
 }
 
-/// For a schedule or a trigger, which starts work with no session: false
-/// when the person is in neither Entra group any more. With no answer from
-/// Graph, the last known state counts.
-pub(crate) async fn still_in_groups(app: &App, person: &str) -> bool {
-    match &app.entra {
-        Some(e) => !matches!(entra_recheck(app, e, person).await, Ok(Groups::Out)),
-        None => true,
+/// A session renewal takes an answer of Entra that is at most this old: the
+/// other requests of the same page, or another device.
+const RECHECK_FRESH_MS: u64 = 10 * 60 * 1000;
+/// A session asks again after this time when Entra gave no answer.
+const RECHECK_RETRY_MS: u64 = 15 * 60 * 1000;
+/// For this time after no answer, other sessions do not ask.
+const RECHECK_OUTAGE_MS: u64 = 60 * 1000;
+
+/// Records that Entra said now which groups the person is in.
+async fn checked_now(app: &App, link: &str, person: &str) -> Result<(), SpaceError> {
+    app.spaces
+        .write(
+            DEPLOYMENT,
+            crate::model::Cmd::Touch {
+                kind: "oidclink".into(),
+                id: link.into(),
+                parent: Some(person.into()),
+                patch: json!({ "checked": app.now() }),
+            },
+        )
+        .await
+        .map(|_| ())
+}
+
+/// Whether a schedule or a trigger, which starts work with no session, may
+/// start work for a person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MayStart {
+    Yes,
+    /// The person is in neither Entra group any more.
+    No,
+    /// Ether could not check the person for too long: they sign in again.
+    SignIn,
+}
+
+/// Checks the person's Entra groups before a schedule or a trigger starts
+/// work for them.
+pub async fn may_start(app: &App, person: &str) -> MayStart {
+    let Some(e) = &app.entra else {
+        return MayStart::Yes;
+    };
+    match entra_recheck(app, e, person, 0).await {
+        Ok(Groups::In | Groups::LastKnown) => MayStart::Yes,
+        Ok(Groups::Out) => MayStart::No,
+        // The person signed in a short time ago, but must do it again.
+        Ok(Groups::Unknown) | Err(_) => match entra_link(app, e, person).await {
+            Ok(Some(l)) if in_grace(app, &l) => MayStart::Yes,
+            _ => MayStart::SignIn,
+        },
     }
+}
+
+/// The person's link to their Entra account.
+async fn entra_link(
+    app: &App,
+    entra: &crate::entra_sign_in::Entra,
+    person: &str,
+) -> Result<Option<OidcLink>, SpaceError> {
+    Ok(app
+        .spaces
+        .list::<OidcLink>(DEPLOYMENT, Some(person))
+        .await?
+        .into_iter()
+        .find(|l| l.issuer == entra.cfg.issuer))
+}
+
+/// The last answer of Entra about the person still counts. A link from
+/// before the record of it counts from when it was made.
+fn in_grace(app: &App, l: &OidcLink) -> bool {
+    app.now().saturating_sub(l.checked.max(l.created)) <= crate::entra_sign_in::GRACE_MS
 }
 
 /// The person left both Entra groups: nothing starts for them any more,
 /// all their sessions end, and Ether forgets their Microsoft account.
 async fn deactivate(app: &App, p: &Person) -> Result<(), Fail> {
+    end_access(app, p, json!({ "inactive": true, "owner": false })).await
+}
+
+/// Patches the person (first, so that nothing new starts), ends all their
+/// sessions and forgets their Microsoft account.
+async fn end_access(app: &App, p: &Person, patch: Value) -> Result<(), Fail> {
     use crate::model::Cmd;
     app.spaces
         .write(
@@ -2135,7 +2319,7 @@ async fn deactivate(app: &App, p: &Person) -> Result<(), Fail> {
                 kind: "person".into(),
                 id: p.id.clone(),
                 parent: None,
-                patch: json!({ "inactive": true, "owner": false }),
+                patch,
             },
         )
         .await?;
@@ -2154,33 +2338,75 @@ async fn deactivate(app: &App, p: &Person) -> Result<(), Fail> {
 }
 
 /// At a session renewal, and before a schedule or a trigger starts work: the
-/// person's Entra groups, read again from Graph. The role follows them.
+/// person's Entra groups, read again. The role follows them. An answer that
+/// is at most `fresh_ms` old is good enough.
+///
+/// The groups come from a new ID token, made with the person's kept refresh
+/// token. A deployment that turned Graph on asks Graph instead.
 async fn entra_recheck(
     app: &App,
     entra: &crate::entra_sign_in::Entra,
     person: &str,
+    fresh_ms: u64,
 ) -> Result<Groups, Fail> {
-    let links = app
-        .spaces
-        .list::<OidcLink>(DEPLOYMENT, Some(person))
-        .await?;
-    let Some(oid) = links
-        .iter()
-        .filter(|l| l.issuer == entra.cfg.issuer)
-        .find_map(|l| l.object_id.clone())
-    else {
+    use crate::entra_sign_in::{GraphError, role_of};
+    use crate::identity::NoClaims;
+    let mut no_answer = entra.recheck.lock().await;
+    let Some(link) = entra_link(app, entra, person).await? else {
         return Ok(Groups::Unknown);
     };
     let Some(p) = app.spaces.get::<Person>(DEPLOYMENT, person).await? else {
         return Ok(Groups::Unknown);
     };
-    let Ok(d) = crate::oidc::discover(&crate::oidc::http(), &entra.cfg.issuer).await else {
-        return Ok(Groups::Unknown);
+    if p.removed {
+        return Ok(Groups::Out);
+    }
+    if fresh_ms > 0 && !p.inactive && app.now().saturating_sub(link.checked) <= fresh_ms {
+        return Ok(Groups::In);
+    }
+    let kept = if in_grace(app, &link) {
+        Groups::LastKnown
+    } else {
+        Groups::Unknown
     };
-    let Ok(groups) = entra.member_groups(&d.token_endpoint, &oid).await else {
-        return Ok(Groups::Unknown);
+    if fresh_ms > 0 && app.now().saturating_sub(*no_answer) <= RECHECK_OUTAGE_MS {
+        return Ok(kept);
+    }
+    let mut last_known = |why: &str| {
+        eprintln!("entra: the groups of {person} could not be read again: {why}");
+        *no_answer = app.now();
+        kept
     };
-    match crate::entra_sign_in::role_of(&entra.cfg, &groups) {
+    let mut groups = None;
+    if entra.cfg.graph_groups
+        && let Some(oid) = &link.object_id
+    {
+        let endpoint = match entra.token_endpoint().await {
+            Ok(e) => e,
+            Err(e) => return Ok(last_known(&e)),
+        };
+        match entra.member_groups(&endpoint, oid).await {
+            Ok(g) => groups = Some(g),
+            // Not granted: the token has the answer, as without Graph.
+            Err(GraphError::NotGranted) => {}
+            Err(e) => return Ok(last_known(&e.words())),
+        }
+    }
+    let groups = match groups {
+        Some(g) => g,
+        None => match crate::identity::renewed_claims(app, entra, &p, &link.subject).await {
+            Ok(c) if c.groups_overage() => {
+                eprintln!("entra: the groups of {person}: {TOO_MANY_GROUPS}");
+                return Ok(kept);
+            }
+            Ok(c) => c.groups.unwrap_or_default(),
+            Err(NoClaims::Gone) => Vec::new(),
+            Err(NoClaims::SignIn) => return Ok(Groups::Unknown),
+            Err(NoClaims::Failed(e)) => return Ok(last_known(&e)),
+        },
+    };
+    checked_now(app, &link.id, &p.id).await?;
+    match role_of(&entra.cfg, &groups) {
         Some(role) => {
             set_role(app, &p, role).await?;
             Ok(Groups::In)
@@ -2223,6 +2449,7 @@ async fn link_subject(
         subject: subject.into(),
         created: now_ms(),
         object_id,
+        checked: 0,
     };
     app.spaces.put(DEPLOYMENT, &link).await
 }
@@ -5187,6 +5414,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(patch_deployment))
         .routes(routes!(invite))
         .routes(routes!(people))
+        .routes(routes!(remove_person, restore_person))
         .routes(routes!(devices))
         .routes(routes!(name_device, sign_out_device))
         .routes(routes!(sign_out_others))

@@ -581,6 +581,7 @@ mod tests {
                 identity_client_id: None,
             },
             graph: Some(dead.into()),
+            graph_groups: false,
             identity_endpoint: Some(format!("{dead}/msi")),
             agent_id_blueprint: None,
             token_key: Some(token_key),

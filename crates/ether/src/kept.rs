@@ -377,8 +377,13 @@ impl Keeper {
             if t.created_by != rec.person || t.project != rec.project {
                 return Ok(false);
             }
-            let Some(person) = app.spaces.get::<Person>(DEPLOYMENT, &rec.person).await? else {
-                return Ok(false);
+            // A thread that its project started has no person.
+            let person = match rec.person.as_str() {
+                "" => None,
+                id => match app.spaces.get::<Person>(DEPLOYMENT, id).await? {
+                    Some(p) => Some(p),
+                    None => return Ok(false),
+                },
             };
             let team = app
                 .deployment()
@@ -387,7 +392,9 @@ impl Keeper {
                 .unwrap_or_default();
             if let Some(p) = &rec.project {
                 match app.spaces.get::<Project>(&team, p).await? {
-                    Some(p) if p.archived.is_none() && p.readable_by(&person) => {}
+                    Some(p)
+                        if p.archived.is_none()
+                            && person.as_ref().is_none_or(|x| p.readable_by(x)) => {}
                     _ => return Ok(false),
                 }
             }

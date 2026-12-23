@@ -144,8 +144,11 @@ param entraCredential string = 'managed_identity'
 @description('With entraCredential=key_vault_secret: the name of the client secret in the Key Vault.')
 param entraSecretName string = 'ether-entra-client-secret'
 
-@description('OPTIONAL: the name of the Key Vault secret that seals each person\'s Microsoft refresh token (32 random bytes, base64; deploy/azure/entra-setup.sh --token-key-vault makes it). Empty: Ether keeps no refresh token, so personal runs cannot act as the person on Azure DevOps.')
+@description('OPTIONAL: the name of the Key Vault secret that seals each person\'s Microsoft refresh token (32 random bytes, base64; deploy/azure/entra-setup.sh --token-key-vault makes it). Set it for every Entra sign-in: with it Ether reads a person\'s groups again with no sign-in. Empty: people sign in again each day, schedules stop three days after a sign-in, and personal runs cannot act as the person on Azure DevOps.')
 param entraTokenKeySecretName string = ''
+
+@description('OPTIONAL: also ask Microsoft Graph for a person\'s groups (nested groups, or accounts in more groups than a token lists). It needs the wide application permissions GroupMember.Read.All and User.ReadBasic.All with admin consent (deploy/azure/entra-setup.sh --grant-graph). Default false: Ether never calls Graph for the sign-in.')
+param entraGraphGroups bool = false
 
 @description('OPTIONAL (preview): the client ID of this deployment\'s Microsoft Entra Agent ID blueprint (deploy/azure/agent-id-setup.sh prints it). Its federated credential trusts the deployment\'s identity (output nodeIdentityPrincipalId). Empty: no team agent acts on Azure DevOps.')
 param agentIdBlueprint string = ''
@@ -399,6 +402,7 @@ var entraEnv = empty(entraClientId) ? [] : concat([
   { name: 'ETHER_ENTRA_USERS_GROUP', value: entraUsersGroupId }
   { name: 'ETHER_ENTRA_CREDENTIAL', value: entraCredential }
 ], entraCredential == 'key_vault_secret' ? [{ name: 'ETHER_ENTRA_SECRET_NAME', value: entraSecretName }] : [],
+  entraGraphGroups ? [{ name: 'ETHER_ENTRA_GRAPH_GROUPS', value: 'true' }] : [],
   empty(entraTokenKeySecretName) ? [] : [{ name: 'ETHER_ENTRA_TOKEN_KEY_SECRET', value: entraTokenKeySecretName }],
   empty(agentIdBlueprint) ? [] : [{ name: 'ETHER_AGENT_ID_BLUEPRINT', value: agentIdBlueprint }])
 var webRoles = [{ name: 'ETHER_ROLES', value: twoApps ? 'control' : 'control,gateway' }]

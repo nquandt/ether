@@ -760,6 +760,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/people/{id}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Lets a removed person back in (owners only): they can sign in again. With
+         *     Entra sign-in their groups still decide.
+         */
+        put: operations["restore_person"];
+        post?: never;
+        /**
+         * Removes a person at once (owners only): all their sessions end, Ether
+         *     forgets their Microsoft account, and nothing new starts for them, also
+         *     not their schedules and triggers. They cannot sign in, whatever their
+         *     Entra groups say, until an owner lets them back in. What they made stays.
+         */
+        delete: operations["remove_person"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/pi-logins": {
         parameters: {
             query?: never;
@@ -2537,6 +2563,11 @@ export interface components {
             inactive?: boolean;
             name: string;
             owner: boolean;
+            /**
+             * @description An owner removed the person: they cannot sign in and nothing starts
+             *     for them, whatever their groups say, until an owner lets them back in.
+             */
+            removed?: boolean;
             /** @description The person's own space. */
             space: string;
             /**
@@ -2884,7 +2915,11 @@ export interface components {
         Schedule: {
             /** Format: int64 */
             created: number;
-            /** @description The person who added it; its runs start as this person. */
+            /**
+             * @description The person who added it. In a project that acts as an agent this is
+             *     only a note: its runs start as the agent. In a personal project they
+             *     start as this person.
+             */
             created_by: string;
             /**
              * Format: int64
@@ -3048,6 +3083,10 @@ export interface components {
             context?: string | null;
             /** Format: int64 */
             created: number;
+            /**
+             * @description The person who started it. Empty when the project did: a schedule or a
+             *     trigger of a project that acts as an agent.
+             */
             created_by: string;
             /**
              * Format: int64
@@ -4636,6 +4675,90 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Person"][];
+                };
+            };
+        };
+    };
+    restore_person: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The person's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Person"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    remove_person: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The person's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Person"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

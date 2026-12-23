@@ -28,6 +28,7 @@
 use ether_bucket::token::{REFRESH_BEFORE, Token};
 
 use crate::app::{App, refused};
+use crate::entra_sign_in::RedeemError;
 use crate::model::DEPLOYMENT;
 use crate::runner::Host;
 use crate::spaces::Res;
@@ -221,25 +222,107 @@ async fn person_token(
         .await
         .map_err(|e| refused(format!("{e} ({CONNECT_ACCOUNT})")))?;
     let endpoint = entra.token_endpoint().await.map_err(refused)?;
-    let (t, rotated): (Token, Option<String>) = match entra.redeem(&endpoint, &rt, scope).await {
+    let r = match entra.redeem(&endpoint, &rt, scope).await {
         Ok(v) => v,
         Err(e) => {
             // The refresh token is no good any more: forget it, so that
-            // Settings says to connect again.
-            let _ = forget(app, &p).await;
-            return Err(refused(e));
+            // Settings says to connect again. With no answer it stays.
+            if !matches!(e, RedeemError::Failed(_)) {
+                let _ = forget_refused(app, &p, &acct).await;
+            }
+            return Err(refused(e.words()));
         }
     };
-    if let Some(new) = rotated
-        && new != rt
+    if let Some(new) = &r.refresh_token
+        && *new != rt
     {
         // The cache is locked here: keep the account only (the new token
         // goes into the cache below).
-        keep(app, entra, &p, &new, acct.account.clone()).await?;
+        keep(app, entra, &p, new, acct.account.clone()).await?;
     }
+    let t: Token = r.token;
     let v = t.value.clone();
     cache.insert(key, t);
     Ok(v)
+}
+
+/// Why there are no new claims of a person.
+pub enum NoClaims {
+    /// Entra no longer lets the account in.
+    Gone,
+    /// No kept refresh token, or Entra refuses it: the person signs in again.
+    SignIn,
+    /// No answer now.
+    Failed(String),
+}
+
+/// The person's ID token claims as Entra gives them now, with no sign-in:
+/// from their kept refresh token. The token is checked as at a sign-in, and
+/// must be of the same `subject`.
+pub async fn renewed_claims(
+    app: &App,
+    entra: &crate::entra_sign_in::Entra,
+    p: &Person,
+    subject: &str,
+) -> Result<crate::oidc::IdClaims, NoClaims> {
+    let failed = |e: String| NoClaims::Failed(e);
+    // The lock of the delegated tokens: one redemption of a refresh token at
+    // a time, because each one may rotate it.
+    let _one = entra.delegated().lock().await;
+    let acct = app
+        .spaces
+        .get::<MsAccount>(DEPLOYMENT, &p.id)
+        .await
+        .map_err(|e| failed(e.to_string()))?
+        .ok_or(NoClaims::SignIn)?;
+    let rt = entra
+        .open(&p.id, &acct.sealed)
+        .await
+        .map_err(NoClaims::Failed)?;
+    let http = crate::oidc::http();
+    let d = crate::oidc::discover(&http, &entra.cfg.issuer)
+        .await
+        .map_err(NoClaims::Failed)?;
+    let r = match entra
+        .redeem(&d.token_endpoint, &rt, crate::entra_sign_in::RENEW_SCOPE)
+        .await
+    {
+        Ok(r) => r,
+        Err(RedeemError::Failed(e)) => return Err(NoClaims::Failed(e)),
+        Err(e) => {
+            let _ = forget_refused(app, p, &acct).await;
+            return Err(match e {
+                RedeemError::Gone(_) => NoClaims::Gone,
+                _ => NoClaims::SignIn,
+            });
+        }
+    };
+    if let Some(new) = &r.refresh_token
+        && *new != rt
+    {
+        keep(app, entra, p, new, acct.account.clone())
+            .await
+            .map_err(|e| failed(e.to_string()))?;
+    }
+    let id_token = r
+        .id_token
+        .ok_or_else(|| failed("Entra sent no new ID token".into()))?;
+    let keys = crate::oidc::jwks(&http, &d)
+        .await
+        .map_err(NoClaims::Failed)?;
+    let c = crate::oidc::verify(
+        &id_token,
+        &keys,
+        &entra.cfg.issuer,
+        &entra.cfg.client_id,
+        None,
+        crate::app::now_ms() / 1000,
+    )
+    .map_err(NoClaims::Failed)?;
+    if c.sub != subject {
+        return Err(failed("the new ID token is of another account".into()));
+    }
+    Ok(c)
 }
 
 /// Keeps `refresh_token` of `person`, sealed, and
@@ -282,6 +365,15 @@ async fn keep(
     };
     app.spaces.put(DEPLOYMENT, &a).await?;
     Ok(())
+}
+
+/// Forgets the account that Entra refused, unless a sign-in stored a new
+/// refresh token in the meantime.
+async fn forget_refused(app: &App, person: &Person, refused: &MsAccount) -> Res<()> {
+    match app.spaces.get::<MsAccount>(DEPLOYMENT, &person.id).await? {
+        Some(a) if a.sealed == refused.sealed => forget(app, person).await,
+        _ => Ok(()),
+    }
 }
 
 /// Forgets the Microsoft account of `person`.

@@ -32,6 +32,8 @@ use tokio::sync::mpsc;
 
 use crate::nodeloss::{Created, Half, Log, S3, Spy, next_create, runner, shipped, until};
 
+/// Long enough that the bytes of a sealed object never hold it by chance.
+const NAME: &str = "Ana of the backup";
 const T0: u64 = 1_800_000_000;
 const DEP: &str = "dep-1";
 const SPACE: &str = "default";
@@ -267,7 +269,7 @@ fn epoch(node: &Node, space: &str) -> u64 {
 async fn a_backup_starts_an_empty_deployment_on_a_new_node() {
     let w = World::new(true);
     let (a, mut creates) = w.first("node-a", "store").await;
-    let ana = Client::claim(&a, "Ana").await;
+    let ana = Client::claim(&a, NAME).await;
     let me = ana.ok("GET", "/me", None).await["person"].clone();
     let (person, space) = (me["id"].as_str().unwrap(), me["space"].as_str().unwrap());
 
@@ -326,7 +328,7 @@ async fn a_backup_starts_an_empty_deployment_on_a_new_node() {
     // or the files.
     let backup = content(&w.dir("backup"));
     assert!(backup.iter().any(|(n, _)| n.contains("~log~")));
-    let needles = [API_KEY, "Write the notes", "I wrote", "Ana", "acme/billing"];
+    let needles = [API_KEY, "Write the notes", "I wrote", NAME, "acme/billing"];
     for n in needles
         .into_iter()
         .chain([SECRET, PLAIN].map(|b| std::str::from_utf8(b).unwrap()))
@@ -380,7 +382,7 @@ async fn a_backup_starts_an_empty_deployment_on_a_new_node() {
     // person.
     let ana = ana.on(&b);
     assert_eq!(ana.ok("GET", "/me", None).await["person"]["id"], person);
-    let again = Client::claim(&b, "Ana").await;
+    let again = Client::claim(&b, NAME).await;
     let me = again.ok("GET", "/me", None).await["person"].clone();
     assert_eq!(me["id"], person);
     assert_eq!(me["owner"], true);

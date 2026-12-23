@@ -23,6 +23,7 @@ mod connections;
 mod copilot;
 mod egress;
 mod entra;
+mod entra_access;
 mod gateway;
 mod git_route;
 mod githost;
