@@ -5709,7 +5709,9 @@ where
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Ether node API", description = "The API of an Ether node. Every node serves it."),
-    servers((url = "/api/v1"))
+    servers((url = "/api/v1")),
+    // A schema that only a query uses is not found from the routes.
+    components(schemas(audit::AuditResult, audit::AuditFormat))
 )]
 struct ApiDoc;
 
