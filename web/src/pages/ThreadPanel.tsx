@@ -63,9 +63,8 @@ export function ThreadPanel({
         <div className="m-scrim" onClick={close} />
         <div className="m-sheet tp" role="dialog" aria-label="About this thread">
           <span className="m-grab" />
-          {/* The number of the run goes here. */}
           <div className="rs-h">
-            <b>{v.run ? 'Run' : 'Thread'}</b>
+            <b>{v.run ? (v.run.number != null ? `Run ${v.run.number}` : 'Run') : 'Thread'}</b>
             <span className="rs-st">{state}</span>
           </div>
           {shownPlan}

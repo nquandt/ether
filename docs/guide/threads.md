@@ -9,6 +9,10 @@
 - **Recent** in the sidebar has the eight threads that changed last. A dot shows that a thread works, asks you, or failed.
 - A project opens where you left it: the tab, or the thread that was open. Select the project again to go from the thread up to its tab. Each browser keeps this for itself.
 
+A row of a thread that works shows how far it is: **Run 43 · step 6 of ~9** (the plan has about nine steps), or **CI 3 of 5** (three of the five checks of the pull request are done). Each run has a number, and the numbers start again in each project.
+
+When you start a thread in a project, the pill with the agent shows who works on it. Select it to use another agent of the project. The thread keeps its agent.
+
 On a phone, **Threads** has the list and the composer on one page, **Work** has the links to your space and your projects at the top, and the arrow in a thread goes back to the page before it.
 
 ## Archive a thread

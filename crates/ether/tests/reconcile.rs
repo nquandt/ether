@@ -39,6 +39,8 @@ struct Gh {
     reviews: Vec<Value>,
     /// The permission of an account: `write`, or an error of the host.
     access: HashMap<&'static str, &'static str>,
+    /// The check runs: name, status, conclusion.
+    checks: Vec<(&'static str, &'static str, Option<&'static str>)>,
 }
 
 type GhS = Arc<Mutex<Gh>>;
@@ -86,8 +88,15 @@ fn fake_github(s: GhS) -> Router {
             p => Json(json!({"permission": p.unwrap_or("read")})).into_response(),
         }
     }
-    async fn checks() -> Json<Value> {
-        Json(json!({"total_count": 0, "check_runs": []}))
+    async fn checks(State(s): State<GhS>) -> Json<Value> {
+        let runs: Vec<Value> = s
+            .lock()
+            .unwrap()
+            .checks
+            .iter()
+            .map(|(name, status, end)| json!({"name": name, "status": status, "conclusion": end}))
+            .collect();
+        Json(json!({"total_count": runs.len(), "check_runs": runs}))
     }
     async fn branch(
         State(s): State<GhS>,
@@ -178,6 +187,7 @@ impl World {
             comments: Vec::new(),
             reviews: Vec::new(),
             access: HashMap::new(),
+            checks: Vec::new(),
         }));
         let api = serve(fake_github(gh.clone())).await;
         let owner = OwnerKey::generate();
@@ -692,5 +702,48 @@ async fn comments_on_two_prs_start_one_fix_run() {
     // Both PRs are on the thread.
     let of: Vec<String> = w.thread().await.prs.into_iter().map(|p| p.repo).collect();
     assert_eq!(of, ["team/app", "team/site"]);
+    w.node.stop().await;
+}
+
+#[tokio::test]
+async fn the_counts_of_the_checks_and_the_time_of_the_merge_are_on_the_pr() {
+    let mut w = World::start().await;
+    assert_eq!(w.check().await.check_counts, None, "a PR with no checks");
+    w.set(|g| {
+        g.checks = vec![
+            ("build", "completed", Some("success")),
+            ("docs", "completed", Some("skipped")),
+            ("lint", "completed", Some("failure")),
+            ("e2e", "in_progress", None),
+            ("smoke", "queued", None),
+        ];
+    });
+    let pr = w.check().await;
+    let counts = |v: Value| serde_json::to_value(v).unwrap();
+    assert_eq!(
+        counts(json!(pr.check_counts)),
+        json!({"passed": 2, "failed": 1, "running": 2, "total": 5})
+    );
+    assert_eq!(pr.failed_checks, ["lint"]);
+
+    // One more check ends: the state of the PR stays, the counts change. One
+    // still runs, so no fix run starts.
+    w.set(|g| g.checks[3] = ("e2e", "completed", Some("success")));
+    let pr = w.check().await;
+    assert_eq!(
+        counts(json!(pr.check_counts)),
+        json!({"passed": 3, "failed": 1, "running": 1, "total": 5})
+    );
+    // The thread list has them, so a row needs no other request.
+    let all = w.c.ok("GET", "/threads", Value::Null).await;
+    assert_eq!(all[0]["prs"][0]["check_counts"]["passed"], 3, "{all}");
+    assert_eq!(all[0]["prs"][0]["failed_checks"], json!(["lint"]));
+
+    assert_eq!(pr.merged_at, None);
+    w.set(|g| {
+        g.state = "closed";
+        g.merged = true;
+    });
+    assert_eq!(w.check().await.merged_at, Some(1_798_761_600_000));
     w.node.stop().await;
 }

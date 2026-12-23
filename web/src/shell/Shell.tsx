@@ -111,7 +111,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
           <span>Inbox</span>
           {counts.inbox > 0 && <span className="n">{counts.inbox}</span>}
         </Link>
-        <Link to="/work" title={tip('Work', 'go-work')} className={'f-nav' + on(path === '/work')}>
+        <Link to="/work" title={tip('Work', 'go-work')} className={'f-nav' + on(path === '/work' || path.startsWith('/work/'))}>
           <WorkIc />
           <span>Work</span>
         </Link>
@@ -294,7 +294,8 @@ export function PhoneShell({
   const counts = useCounts();
   const signOut = useSignOut();
   useVisits();
-  const tabs = !path.startsWith('/threads/');
+  // The page of one thread, item or agent has its own way back.
+  const tabs = !/^\/(threads|work|agents)\/./.test(path);
   const theme = useTheme();
   const tab = phoneTab(path);
   const shell = useRef<HTMLDivElement>(null);

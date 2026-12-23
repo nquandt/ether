@@ -15,6 +15,8 @@ export type GitConn = S['GitConn'];
 export type Repo = S['Repo'];
 export type Project = S['Project'];
 export type Agent = S['Agent'];
+/** An agent in the lists: with the work that this person may see. */
+export type ListedAgent = S['ListedAgent'];
 export type Thread = S['Thread'];
 /** A thread in this person's lists: `archived` is theirs alone. */
 export type ListedThread = S['ListedThread'];
@@ -28,6 +30,9 @@ export type SandboxLimits = S['SandboxLimits'];
 export type StartStep = S['StartStep'];
 export type PrRef = S['PrRef'];
 export type WorkItem = S['WorkItem'];
+/** A work item in the lists: with its assignee, its cost and how far its newest run is. */
+export type ListedItem = S['ListedItem'];
+export type Assignee = S['Assignee'];
 export type ItemState = S['ItemState'];
 export type InboxItem = S['InboxItem'];
 export type NodesView = S['NodesView'];

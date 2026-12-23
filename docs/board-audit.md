@@ -16,8 +16,8 @@ Columns: **Status** is present, partial or missing. **Size** is the web and serv
 | Board | Present | Partial | Missing |
 |---|---|---|---|
 | Main | 7 | 2 | 0 |
-| Start | 10 | 4 | 2 |
-| StartPhone | 6 | 1 | 2 |
+| Start | 13 | 2 | 1 |
+| StartPhone | 8 | 0 | 1 |
 | MenuPhone | 2 | 3 | 2 |
 | Inbox | 7 | 6 | 1 |
 | InboxPhone | 4 | 2 | 1 |
@@ -27,15 +27,15 @@ Columns: **Status** is present, partial or missing. **Size** is the web and serv
 | Thread | 13 | 3 | 1 |
 | ThreadDiff | 9 | 0 | 2 |
 | ThreadPhone | 5 | 3 | 0 |
-| ThreadPhoneSession | 8 | 2 | 0 |
-| WorkItem | 8 | 5 | 8 |
-| WorkItemPhone | 3 | 1 | 3 |
-| Project | 5 | 7 | 1 |
-| ProjectPhone | 5 | 3 | 0 |
+| ThreadPhoneSession | 9 | 1 | 0 |
+| WorkItem | 16 | 4 | 1 |
+| WorkItemPhone | 5 | 1 | 1 |
+| Project | 12 | 1 | 0 |
+| ProjectPhone | 8 | 0 | 0 |
 | ThreadFailed | 14 | 0 | 0 |
 | ThreadFailedPhone | 5 | 2 | 0 |
-| Agent | 4 | 6 | 8 |
-| AgentPhone | 1 | 5 | 2 |
+| Agent | 11 | 3 | 4 |
+| AgentPhone | 5 | 2 | 1 |
 | Nodes | 2 | 5 | 5 |
 | PairPhone | 0 | 2 | 5 |
 | SetupTerminal | 3 | 5 | 5 |
@@ -53,37 +53,37 @@ Columns: **Status** is present, partial or missing. **Size** is the web and serv
 
 Ranked by value to a person who uses Ether every day. V1 unless noted.
 
-1. **Work item decision box**: "Ready to merge · Merge in GitHub · Ask the agent for a change" in the peek, and the sticky bottom bar on the phone (WorkItem, WorkItemPhone). The PR state is there; the passed-check count needs a field. M.
-2. **Progress on running rows**: "step 6 of ~9", "CI 3 of 5" on Threads home, the Degraded board and the phone (Start, StartPhone, Degraded). Needs the run step and plan size, and the check counts, on the thread list. M.
-3. **Agent choice for a new thread**: the agent pill in the composer and "Ask Rook" on the agent page (Start, Agent, AgentPhone). Needs an agent field when a thread starts. M.
-4. **Fix the merged PR text**: a merged item reads "Approved · PR #n" on cards and rows (bug, `workLine` in `web/src/lib/work.ts` ignores `pr.state`). S.
+1. **Work item decision box**: "Ready to merge · Merge in GitHub · Ask the agent for a change" in the peek, and the sticky bottom bar on the phone (WorkItem, WorkItemPhone). The PR state is there; the passed-check count needs a field. M. Done after 0.1.21.
+2. **Progress on running rows**: "step 6 of ~9", "CI 3 of 5" on Threads home, the Degraded board and the phone (Start, StartPhone, Degraded). Needs the run step and plan size, and the check counts, on the thread list. M. Done after 0.1.21.
+3. **Agent choice for a new thread**: the agent pill in the composer and "Ask Rook" on the agent page (Start, Agent, AgentPhone). Needs an agent field when a thread starts. M. Done after 0.1.21.
+4. **Fix the merged PR text**: a merged item reads "Approved · PR #n" on cards and rows (bug, `workLine` in `web/src/lib/work.ts` ignores `pr.state`). S. Done after 0.1.21.
 5. **Store-degraded banner** with "Check the store" (Degraded; in "Not in V1 yet"). Needs a store health field that members can read. S.
 6. **Inbox problem kinds**: "GitHub connection expired · Connect again" and "Model sign-in expired · Sign in again", and actions on the budget item ("Raise the budget", open the agent) (Problems). M.
 7. **Inbox detail**: the footer with the wait limit and the run line, CI state and budget amounts on rows, the header with the agent and key, a "CI fixed · N tries" update (Inbox, InboxPhone). Wait limit and the CI-fixed event need server work. M.
-8. **Phone run sheet**: "acts as", spend of budget and a red "Stop run" in the sheet (ThreadPhoneSession). The plan strip, the plan, the linked work item and the changes are built. M. Done after 0.1.21, without the run number and the kind of the node.
+8. **Phone run sheet**: "acts as", spend of budget and a red "Stop run" in the sheet (ThreadPhoneSession). The plan strip, the plan, the linked work item and the changes are built. M. Done after 0.1.21, without the kind of the node.
 9. **Failure box details**: the commit count on the branch, the node of the retry, the node handoff line, and "Retry with more memory" (ThreadFailed, ThreadFailedPhone, Problems). M. Done after 0.1.21 in the thread.
-10. **Assignee, owner and spend on work items** (WorkItem, Project, ProjectPhone). Needs fields on work items. M.
+10. **Assignee, owner and spend on work items** (WorkItem, Project, ProjectPhone). Needs fields on work items. M. Done after 0.1.21.
 11. **Diff split polish**: "N files +a −d" title, the file path label, "not pushed yet", a header that fits at 1440 px (ThreadDiff). S. Done after 0.1.21.
 12. **Phone first-run polish**: stacked Who cards, a docked Continue, the owner footer, the token page with a back link, one title and no tab bar during setup (FirstRunWhoPhone, FirstRunSetupPhone, FirstRunTokenPhone). S.
-13. **Agent list and profile**: amber row at 80% of budget, run number and cost on recent runs, "PRs merged" (Agent, AgentPhone). S.
+13. **Agent list and profile**: amber row at 80% of budget, run number and cost on recent runs, "PRs merged" (Agent, AgentPhone). S. Done after 0.1.21.
 14. **Phone space switcher** on Threads and Work (StartPhone, ProjectPhone). M. Done in 0.1.21.
 15. **Offline strip**: a countdown, "Now", the "agent keeps working" note, one line tall (OfflinePhone). S.
 16. **Nodes**: mesh name, "This browser" box, "Pair a node" as the main button, readable Leads (Nodes). S.
 17. **Composer details**: model and effort chip, "Enter steers now", a red Stop (Thread). S. Done after 0.1.21, without the effort: a run has none in its data.
 18. **Quick chat hand-off**: the "Start a thread with <agent>" box and the actions an answer proposes (QuickChat, QuickChatDock; in "Not in V1 yet"). M.
-19. **Work item full page** and a phone page with "< Work" (WorkItem, WorkItemPhone). M.
+19. **Work item full page** and a phone page with "< Work" (WorkItem, WorkItemPhone). M. Done after 0.1.21.
 
 After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 yet", L), the activity timeline on work items (L), issue sync "Synced with GitHub" (L), Terminal and Preview tabs (L), comment on a line (L), read-only sandbox runs in a quick chat (L), voice input (M), node pairing by `ether pair` with QR and short code (L), standby and node events (L), the bench score (L), the agent Access block and Pause (M), blue Inbox info kinds (M), the guided `ether setup` terminal (L), phone swipe and select in the Inbox (M), the Spend page and the account switcher (M, L).
 
 ## Bugs seen
 
-- A merged PR reads "Approved · PR #n" on the board card, the list row and the phone row (`workLine` has no `pr.state`).
-- Work items whose thread needs you sit in the "In progress" column on the board, while the List view puts them in a "Needs you" group; a CI-failed item has no red dot on its card and no action button in the list.
+- A merged PR reads "Approved · PR #n" on the board card, the list row and the phone row (`workLine` has no `pr.state`). Fixed after 0.1.21.
+- Work items whose thread needs you sit in the "In progress" column on the board, while the List view puts them in a "Needs you" group; a CI-failed item has no red dot on its card and no action button in the list. Fixed after 0.1.21.
 - At 1440 px with the Changes split or the Details pane open, the thread header loses the breadcrumb, shows a stray "|" before the title, and shortens the status, the Compact/Detailed switch and the Changes label.
 - The diff file list prints "−0" for a file with no deletions.
-- In the Work list, the Needs-you lead dots sit a few pixels below the row text.
-- The phone work item opens as a peek under the project tabs with an X, not as a page.
-- Agents list: an agent over 80% of its budget shows a blue "Running" dot. The profile says "On · agent" and the spend text shows a raw month "(2026-12)". The empty budget bar track is invisible in the light theme; on the phone the third tile sits alone.
+- In the Work list, the Needs-you lead dots sit a few pixels below the row text. Fixed after 0.1.21.
+- The phone work item opens as a peek under the project tabs with an X, not as a page. Fixed after 0.1.21.
+- Agents list: an agent over 80% of its budget shows a blue "Running" dot. The profile says "On · agent" and the spend text shows a raw month "(2026-12)". The empty budget bar track is invisible in the light theme; on the phone the third tile sits alone. Fixed after 0.1.21.
 - Nodes: the Leads column shows raw space ids for some spaces and lists the internal team and deployment spaces.
 - Paused page: the "While paused" and "This browser" values are cut off; in the phone light theme the icon tile has no background.
 - Setup on the phone: the model tabs "Pi login" and "Try-out" wrap, a "Threads" title shows above "Finish setting up", and the tab bar shows.
@@ -117,18 +117,18 @@ After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 y
 | Start | Title "What should we work on?" | present | Slightly smaller (26 vs 28 px); the column is narrower than 720 px. | S | no | V1 |
 | Start | Composer placeholder | partial | "Describe the task, or ask a question" vs "Describe a task or ask a question"; no divider above the pill bar. | S | no | V1 |
 | Start | Composer "where" pill (project or space) | present | Matches. | S | no | V1 |
-| Start | Composer agent pill ("Rook") | missing | No agent picker; a project thread runs as the project's agent. | M | yes: choose the agent when a thread starts | V1 |
+| Start | Composer agent pill ("Rook") | present | The pill lists the agents that the project may use; a new thread keeps its agent. | M | no | V1 |
 | Start | Composer model label | partial | A picker pill, for personal threads only; the board shows quiet text. | S | no | V1 |
 | Start | Composer mic (voice input) | missing | No voice input (in "Not in V1 yet"). | M | no (browser speech) | after V1 |
-| Start | "N need you" banner | partial | Count and first item match; the "Inbox" label before the chevron is missing. | S | no | V1 |
-| Start | Running rows with progress ("step 6 of ~9", "CI 3 of 5") | partial | The row shows worker and place only, no step or CI progress. | M | yes: run step and plan size on the thread list | V1 |
+| Start | "N need you" banner | present | Matches, with "Inbox" before the chevron. | S | no | V1 |
+| Start | Running rows with progress ("step 6 of ~9", "CI 3 of 5") | present | "Run 32 · step 2 of ~4", "CI 3 of 5". Since 2026-12-23 the rows are on Threads, not on the start page. | M | no | V1 |
 | Start | Recent rows ("You and Assistant", "opened PR #41") | present | Matches. A thread that another person started reads "Someone and ..." without the name. | S | no | V1 |
 | Start | "All threads" link | present (not in screenshot) | Shown only with more than 12 done threads. | S | no | V1 |
 | StartPhone | Status bar, avatar, search icon | present | Matches. | S | no | V1 |
 | StartPhone | Large title "Threads" | present | Matches. | S | no | V1 |
 | StartPhone | Space switcher under the title | present | The line under the title opens the list of places (0.1.21). | M | no | V1 |
 | StartPhone | "N need you" banner | present | Matches. | S | no | V1 |
-| StartPhone | Running rows with progress | partial | As on desktop: no step or CI count. | M | yes: as above | V1 |
+| StartPhone | Running rows with progress | present | As on desktop. | M | no | V1 |
 | StartPhone | Recent rows | present | Matches. | S | no | V1 |
 | StartPhone | Docked composer: + button and "Start a task or ask" | present | + opens the where, repo and model pills. | S | no | V1 |
 | StartPhone | Composer mic | missing | A send button in its place; no voice input. | M | no | after V1 |
@@ -218,7 +218,7 @@ After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 y
 | ThreadPhone | Live line | present | Matches. | S | no | V1 |
 | ThreadPhone | Composer with mic and round stop while running | partial | Send arrow only. Stop and the model are in the sheet; no mic. | S | no | V1 (mic after V1) |
 | ThreadPhoneSession | Bottom sheet with grab handle over a dimmed thread | present | Matches. | S | no | V1 |
-| ThreadPhoneSession | Sheet title "Run 41" + "Working · 13 min" | partial | The state chip is there; no run number yet (its place is ready). | S | yes: a run number | V1 |
+| ThreadPhoneSession | Sheet title "Run 41" + "Working · 13 min" | present | | | | |
 | ThreadPhoneSession | Plan section | present | Matches. | S | no | V1 |
 | ThreadPhoneSession | Agent row "Rook · acts as ..." with link | present | "acts as" shows the agent user when the agent has one. | S | no | V1 |
 | ThreadPhoneSession | Work item row with link | present | Matches. | S | no | V1 |
@@ -231,49 +231,49 @@ After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 y
 | WorkItem | "Ask the project" and "New item" | present | Both exist ("Ask the project" opens the Threads tab composer). | S | no | V1 |
 | WorkItem | Board / List switch and Filter | present | Filter opens a text field. | S | no | V1 |
 | WorkItem | Sync line "Synced with GitHub 1 min ago · 29 items" | partial | Repo and item count; no issue sync. | L | yes: issue sync with the Git host | after V1 |
-| WorkItem | Board columns with counts | partial | Todo, In progress, In review, Done; the board has three columns. | S | no | V1 |
-| WorkItem | Card: key, title, status line | partial | Dot next to the key, not before the status line; a CI-failed card has no red dot; a merged item reads "Approved · PR #n". | S | no | V1 |
-| WorkItem | Card assignee avatar | missing | No avatar on cards. | M | yes: an assignee on work items | V1 |
-| WorkItem | Card "Queued for Rook" / "Run 43" | partial | "Rook is working", no queued text, no run number. | S | yes: run number | V1 |
+| WorkItem | Board columns with counts | partial | Needs you (when not empty), Todo, In progress, In review, Done; the board has three columns. | S | no | V1 |
+| WorkItem | Card: key, title, status line | present | The dot is before the status line, red when CI failed. A merged item reads "Merged · PR #n". | S | no | V1 |
+| WorkItem | Card assignee avatar | present | The agent, the person or an empty circle. | M | no | V1 |
+| WorkItem | Card "Queued for Rook" / "Run 43" | present | Matches. | S | no | V1 |
 | WorkItem | Selected card outline | present | Matches. | S | no | V1 |
 | WorkItem | Peek head "KEY · GitHub #212" | partial | Key only, no issue link. | M | yes: issue sync | after V1 |
-| WorkItem | "Open full page" | missing | No work item route. | M | no | V1 |
+| WorkItem | "Open full page" | present | Opens `/work/<id>`. | M | no | V1 |
 | WorkItem | Peek close | present | Esc also closes. | S | no | V1 |
 | WorkItem | Title | present | Matches. | S | no | V1 |
-| WorkItem | Status line "In review · Rook · PR #218" | missing | A State picker row instead. | S | no | V1 |
-| WorkItem | Decision box "Ready to merge · Merge in GitHub / Ask Rook for a change" | missing | The PR is one row "#n · checks failed" with a link. | M | yes for the passed-check count (only failed checks are kept) | V1 |
+| WorkItem | Status line "In review · Rook · PR #218" | present | Matches. The State picker stays in the rows. | S | no | V1 |
+| WorkItem | Decision box "Ready to merge · Merge in GitHub / Ask Rook for a change" | present | The button opens the PR on its host and has the name of the host. Ether never merges. | M | no | V1 |
 | WorkItem | Description | present (not in screenshot) | Shown when the item has a body. | S | no | V1 |
-| WorkItem | Assignee row | missing | No assignee. | M | yes: assignee | V1 |
-| WorkItem | Owner row | missing | No owner on work items. | S | yes: creator or owner | V1 |
-| WorkItem | Thread row (link) | present | "Wren · done"; the board shows the thread title. | S | no | V1 |
-| WorkItem | Spend "$3.10 of $10 · 2 runs" | missing | No spend on items. | M | yes: sum of the item's runs | V1 |
+| WorkItem | Assignee row | present | A picker with the agents and the people of the project. | M | no | V1 |
+| WorkItem | Owner row | present | The person who made the item. Items from before this field have no row. | S | no | V1 |
+| WorkItem | Thread row (link) | present | The title of the thread. | S | no | V1 |
+| WorkItem | Spend "$3.10 of $10 · 2 runs" | partial | "$3.10 · 2 runs". An item has no budget, so there is no "of $10". | M | yes: a budget on work items | after V1 |
 | WorkItem | Activity timeline + "Show all 9" | missing | No activity on items. | L | yes: an event log per item or PR | after V1 |
-| WorkItemPhone | Full page with "< Work" back and "..." menu | partial | A peek under the project tabs with a close X; no back link, no menu. | M | no | V1 |
+| WorkItemPhone | Full page with "< Work" back and "..." menu | partial | A page with "< Work". No menu: the page has no more actions. | M | no | V1 |
 | WorkItemPhone | Title | present | Matches. | S | no | V1 |
-| WorkItemPhone | Status line | missing | A State picker instead. | S | no | V1 |
+| WorkItemPhone | Status line | present | Matches. | S | no | V1 |
 | WorkItemPhone | Description | present (not in screenshot) | Shown when the item has a body. | S | no | V1 |
 | WorkItemPhone | Activity list + "Show all 9" | missing | As on the desktop. | L | yes: activity log | after V1 |
 | WorkItemPhone | Thread, Pull request and Updated rows | present | Not on the board, useful. | S | no | V1 |
-| WorkItemPhone | Bottom bar "Approved · 5 checks passed" + "Merge in GitHub" | missing | No sticky decision bar. | M | yes: checks count | V1 |
+| WorkItemPhone | Bottom bar "Approved · 5 checks passed" + "Merge in GitHub" | present | Matches. The bar also has "Ask <agent> for a change", "Ask <agent> to fix" and "Answer". | M | no | V1 |
 | Project | Header, tabs, Ask the project, New item | present | Matches. | S | no | V1 |
 | Project | Board / List switch with List on, Filter | present | Matches. | S | no | V1 |
 | Project | Sync and count line | partial | Repo and count; no "Synced with GitHub". | L | yes: issue sync | after V1 |
 | Project | Group headers (Needs you, In review, In progress, Todo, Done) | present | Order and counts match. | S | no | V1 |
-| Project | Lead dot (amber / red) on Needs-you rows | partial | The dots sit a few pixels below the text line. | S | no | V1 |
-| Project | Row status text | partial | "Rook asks you" instead of the question; "CI failed · PR #n" without the failed check names (they are in the data). | S | yes for the question text on the list | V1 |
-| Project | Row action "Answer" / "Ask Rook to fix" | partial | Shown for a question and a failed thread; missing on a CI-failed PR row. | S | no | V1 |
-| Project | Row avatar (agent letter, person initials, empty circle) | partial | The worker's letter or an empty circle; no person assignees. | M | yes: assignee | V1 |
+| Project | Lead dot (amber / red) on Needs-you rows | present | The dots are in line with the title. | S | no | V1 |
+| Project | Row status text | present | The question, and the names of the failed checks. | S | no | V1 |
+| Project | Row action "Answer" / "Ask Rook to fix" | present | Also on a row with failed CI. | S | no | V1 |
+| Project | Row avatar (agent letter, person initials, empty circle) | present | The assignee, else the agent that works. | M | no | V1 |
 | Project | Row time | present | Relative times. | S | no | V1 |
-| Project | Blue dot + "Run 43" on in-progress rows | partial | "Rook is working", no run number. | S | yes: run number | V1 |
-| Project | Todo cap "1 more" | missing | All Todo rows are listed. | S | no | V1 |
+| Project | Blue dot + "Run 43" on in-progress rows | present | With the step: "Run 32 · step 2 of ~4". | S | no | V1 |
+| Project | Todo cap "1 more" | present | After 8 items: "N more". | S | no | V1 |
 | Project | Done folded "Show done items" | present | In code. | S | no | V1 |
-| Project | Merged item text in Done | partial | A merged PR reads "Approved · PR #n". | S | no | V1 |
+| Project | Merged item text in Done | present | "Merged · PR #n". | S | no | V1 |
 | ProjectPhone | Top bar: avatar, search, plus | present | Plus is New item on the Work tab. | S | no | V1 |
 | ProjectPhone | Large title "Work" + project switcher | present | The title is the project name and opens the list of places (0.1.21). | M | no | V1 |
 | ProjectPhone | Group headers | present | Matches. | S | no | V1 |
 | ProjectPhone | Needs-you rows: dot, bold title, "KEY · Rook asks ..." | present | Shorter text ("asks you"). | S | no | V1 |
-| ProjectPhone | Review rows "KEY · Rook · approved" | partial | "KEY · Approved · PR #n", no worker name. | S | no | V1 |
-| ProjectPhone | In-progress rows "Rook · run 43", person names | partial | "Wren is working"; no run number; no person for human items. | S | yes: run number, assignee | V1 |
+| ProjectPhone | Review rows "KEY · Rook · approved" | present | With the PR number. | S | no | V1 |
+| ProjectPhone | In-progress rows "Rook · run 43", person names | present | Matches. | S | no | V1 |
 | ProjectPhone | Folded "Todo · 4" link | present | In code. | S | no | V1 |
 | ProjectPhone | Tab bar | present | Matches. | S | no | V1 |
 | ThreadFailed | Header: breadcrumb, red dot, "Failed at step N · time" | present | Matches. | S | no | V1 |
@@ -299,30 +299,30 @@ After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 y
 | ThreadFailedPhone | Composer "Tell Rook what to change" | present | Matches. | S | no | V1 |
 | Agent | Sidebar Agents row with "N running" | present | Matches. | S | no | V1 |
 | Agent | List header "Agents" + "New agent" | present | Owner only. | S | no | V1 |
-| Agent | List subline "4 · 2 running" | missing | No count line. | S | no | V1 |
-| Agent | List row: avatar, name, live dot + "project · run N", time | partial | "Running · $x of $y"; no project, run number or time. | S | no | V1 |
-| Agent | List row amber dot + "80% of budget" | missing | An agent at 82% shows a blue "Running" dot; amber is only on the profile bar. | S | no | V1 |
+| Agent | List subline "4 · 2 running" | present | Matches. | S | no | V1 |
+| Agent | List row: avatar, name, live dot + "project · run N", time | present | Only a run that the person may read shows its project and number. | S | no | V1 |
+| Agent | List row amber dot + "80% of budget" | present | From 80% of the budget. | S | no | V1 |
 | Agent | Personal Assistant row ("personal") | missing | The Assistant is not listed. | S | no | after V1 |
-| Agent | Header breadcrumb "Agents / Rook" | missing | No header bar on the detail column. | S | no | V1 |
-| Agent | "Ask Rook" button | missing | A new thread has no agent field. | M | yes: an agent on a new thread | V1 |
-| Agent | "Edit" button | present | Under the facts, not in the header. | S | no | V1 |
+| Agent | Header breadcrumb "Agents / Rook" | present | Matches. | S | no | V1 |
+| Agent | "Ask Rook" button | present | Opens the start page with the agent and its project. | M | no | V1 |
+| Agent | "Edit" button | present | In the header. | S | no | V1 |
 | Agent | "Pause" (apart from the kill switch) | missing | One button only, "Stop all its runs" / "Resume". | M | yes: a pause that holds runs at their step | after V1 |
 | Agent | "Kill switch" (danger) | present | Reads "Stop all its runs". | S | no | V1 |
-| Agent | Identity "Running · team agent of X · sponsor Y" | partial | "On · agent"; no live state, project role or sponsor. | S | sponsor: yes | V1 (sponsor after V1) |
-| Agent | Spend tile with bar and reset date | partial | Monthly with a raw "(2026-12)"; no reset date; the empty bar track is invisible in light. | S | no | V1 |
-| Agent | Tile "14 of 16 PRs merged this month" | partial | "N recent runs" and "N pull requests"; no merged count. | S | no | V1 |
+| Agent | Identity "Running · team agent of X · sponsor Y" | partial | "Running · team agent of X"; no sponsor. | S | sponsor: yes | V1 (sponsor after V1) |
+| Agent | Spend tile with bar and reset date | present | "of $20.00 in December", "Resets January 1". | S | no | V1 |
+| Agent | Tile "14 of 16 PRs merged this month" | partial | The number of PRs merged this month; not "of N", because PRs that are open can be from another month. | S | no | V1 |
 | Agent | Tile "bench score" | missing | No bench. | L | yes: the bench | after V1 |
-| Agent | Access block (acts as, reads, writes, merges, runs on) | missing | Only model, projects and instructions. | M | yes: repo scopes and identity per agent | after V1 ("Merges: never" text V1) |
+| Agent | Access block (acts as, reads, writes, merges, runs on) | missing | Only model, projects, instructions and "Merges: Never". | M | yes: repo scopes and identity per agent | after V1 ("Merges: never" text V1) |
 | Agent | Brain fold "harness · model · N skills" | partial | "Model: model · backend"; no harness or skills. | S | yes: skills | after V1 |
-| Agent | Recent runs: run N · title, state, cost | partial | "Recent threads"; no run number or cost (the run has a cost). | S | no | V1 |
+| Agent | Recent runs: run N · title, state, cost | present | Matches. | S | no | V1 |
 | AgentPhone | Back "< Agents" | present | Matches. | S | no | V1 |
 | AgentPhone | More (...) button | missing | Not in the nav. | S | no | V1 |
-| AgentPhone | Avatar, name, live dot + "Running · project" | partial | "On · agent", no live dot. | S | no | V1 |
-| AgentPhone | "Ask Rook" + "Pause" | missing | "Stop all its runs" only. | M | yes: as on desktop | V1 / after V1 |
-| AgentPhone | Two tiles | partial | Three tiles in two columns; the third sits alone. | S | no | V1 |
-| AgentPhone | Recent runs rows | partial | Thread rows; no run number or cost. | S | no | V1 |
+| AgentPhone | Avatar, name, live dot + "Running · project" | present | "Running · team agent of X". | S | no | V1 |
+| AgentPhone | "Ask Rook" + "Pause" | partial | "Ask Rook", Edit and "Stop all its runs"; no Pause. | M | yes: as on desktop | after V1 (Pause) |
+| AgentPhone | Two tiles | present | Matches. | S | no | V1 |
+| AgentPhone | Recent runs rows | present | Matches. | S | no | V1 |
 | AgentPhone | Setup rows Access and Brain with chevrons | partial | A fact list and Edit. | S | yes: access data | after V1 |
-| AgentPhone | No tab bar on the sub-page | partial | The tab bar stays. | S | no | V1 |
+| AgentPhone | No tab bar on the sub-page | present | Matches. | S | no | V1 |
 | Nodes | Header "Nodes · mesh name · N online" | partial | "N online", no name. | S | no | V1 |
 | Nodes | "Mesh settings" button | missing | Storage and updates are in Settings only. | S | no | V1 |
 | Nodes | "Pair a node" primary in the header | partial | A secondary button under the table. | S | no | V1 |

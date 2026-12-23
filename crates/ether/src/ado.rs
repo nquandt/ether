@@ -302,7 +302,8 @@ impl Ado {
             } else {
                 "closed".into()
             },
-            merged_at: (status == "completed").then(|| "merged".into()),
+            merged_at: (status == "completed")
+                .then(|| v["closedDate"].as_str().unwrap_or("merged").into()),
             head: PullHead {
                 sha: v["lastMergeSourceCommit"]["commitId"]
                     .as_str()
@@ -1041,6 +1042,19 @@ mod tests {
         // A status of the whole PR (no iteration) counts in every iteration.
         let s = status_summary(&[st(5, None, "lint", "failed")], Some(3));
         assert_eq!(s.failed, vec!["lint".to_string()]);
+    }
+
+    #[test]
+    fn a_pull_request_has_the_number_of_checks_in_each_state() {
+        let all = [
+            st(1, Some(1), "build", "succeeded"),
+            st(2, Some(1), "docs", "succeeded"),
+            st(3, Some(1), "lint", "failed"),
+            st(4, Some(1), "e2e", "pending"),
+        ];
+        let n = status_summary(&all, Some(1)).counts().unwrap();
+        assert_eq!((n.passed, n.failed, n.running, n.total), (2, 1, 1, 4));
+        assert_eq!(status_summary(&[], Some(1)).counts(), None);
     }
 
     fn ev(status: &str, source: Option<&str>, build: Option<u64>) -> Value {

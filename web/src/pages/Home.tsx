@@ -63,6 +63,7 @@ export function ThreadsPage() {
 
 /** The start page: the composer and what needs you. On a phone also the threads, which the sidebar has elsewhere. */
 export function Home() {
+  const { agent } = useSearch({ strict: false }) as { agent?: string };
   const { me, offline } = useCtx();
   const phone = useIsPhone();
   const setup = useSetup();
@@ -70,7 +71,8 @@ export function Home() {
   const projects = useProjects();
   const inbox = useInbox();
   const waiting = needsYou(inbox.data);
-  const checklist = me.person.owner && setup.data && !setup.data.checklist_done;
+  // "Ask <agent>" shows the composer, also while the setup is not done.
+  const checklist = !agent && me.person.owner && setup.data && !setup.data.checklist_done;
 
   if (offline && !threads.data) return <PausedView />;
 
@@ -85,6 +87,7 @@ export function Home() {
             {waiting[0]!.title}
             {waiting.length > 1 && ` and ${waiting.length - 1} more`}
           </span>
+          <span className="to">Inbox</span>
           <ChevRight />
         </Link>
       )}
@@ -109,7 +112,7 @@ export function Home() {
         <div className="scroll" style={{ padding: '8px 16px 16px' }}>
           {setupFirst ? <Checklist done={setup.data!} /> : lists}
         </div>
-        {!setupFirst && <StartComposer docked />}
+        {!setupFirst && <StartComposer key={agent} docked agent={agent} />}
       </>
     );
   }
@@ -127,7 +130,7 @@ export function Home() {
             <h1 style={{ fontSize: 26, lineHeight: '32px', fontWeight: 700, letterSpacing: '-0.02em', textAlign: 'center' }}>
               What should we work on?
             </h1>
-            <StartComposer />
+            <StartComposer key={agent} agent={agent} />
             <div style={{ paddingTop: 8 }}>{needs}</div>
           </>
         )}

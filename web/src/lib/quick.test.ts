@@ -34,6 +34,7 @@ describe('pageContext', () => {
     expect(pageContext('/threads/s1/t9', {}, data)).toBe('A thread');
     expect(pageContext('/inbox', {}, data)).toBe('Inbox · 2 waiting');
     expect(pageContext('/work', {}, data)).toBe('Work · 2 open items');
+    expect(pageContext('/work/gone', {}, data)).toBe('A work item');
     expect(pageContext('/space', {}, data)).toBe("Ana's space");
     expect(pageContext('/search', { q: ' flaky ' }, data)).toBe('Search · “flaky”');
     expect(pageContext('/search', {}, data)).toBe('Search');
@@ -111,5 +112,7 @@ describe('the floating Quick chat button', () => {
     expect(fabPlace('/projects/p1/work', false)).toBe('corner');
     expect(fabPlace('/inbox', true)).toBe('above-tabs');
     expect(fabPlace('/work', true)).toBe('above-tabs');
+    expect(fabPlace('/work/w1', true)).toBe('hidden');
+    expect(fabPlace('/work/w1', false)).toBe('corner');
   });
 });

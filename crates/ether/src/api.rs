@@ -26,6 +26,7 @@ use utoipa_axum::routes;
 
 use crate::app::*;
 use crate::model::{DEPLOYMENT, Obj, Query};
+use crate::progress::{self, ListedAgent, ListedItem, Progress};
 use crate::spaces::SpaceError;
 use crate::types::*;
 
@@ -3711,10 +3712,12 @@ async fn unarchive_project(State(app): S, Me(p): Me, Path(id): Path<String>) -> 
     Ok(Json(pr))
 }
 
-#[utoipa::path(get, path = "/agents", tag = "agents", responses((status = 200, body = Vec<Agent>)))]
-async fn agents(State(app): S, _me: Me) -> R<Vec<Agent>> {
+#[utoipa::path(get, path = "/agents", tag = "agents", responses((status = 200, body = Vec<ListedAgent>)))]
+async fn agents(State(app): S, Me(p): Me) -> R<Vec<ListedAgent>> {
     let t = team(&app).await?;
-    Ok(Json(app.spaces.list::<Agent>(&t, None).await?))
+    let ids = readable_ids(&app, &p).await?;
+    let all = app.spaces.list::<Agent>(&t, None).await?;
+    Ok(Json(progress::of_agents(&app, &t, all, &ids).await?))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -4189,6 +4192,8 @@ pub struct ListedThread {
     /// The person archived it, and nothing happened in it since. Only this
     /// person's lists leave it out.
     pub archived: bool,
+    #[serde(flatten)]
+    pub progress: Progress,
 }
 
 #[utoipa::path(get, path = "/threads", tag = "threads", params(ThreadFilter),
@@ -4233,10 +4238,16 @@ async fn threads(State(app): S, Me(p): Me, Q(f): Q<ThreadFilter>) -> R<Vec<Liste
             Err(SpaceError::Unavailable(_)) => Default::default(),
             Err(e) => return Err(e.into()),
         };
+    let mut runs = progress::of_threads(&app, &out).await?;
     let out = out
         .into_iter()
         .map(|thread| ListedThread {
             archived: marks.get(&thread.id).is_some_and(|a| a.holds(&thread)),
+            progress: thread
+                .run
+                .as_ref()
+                .and_then(|r| runs.remove(r))
+                .unwrap_or_default(),
             thread,
         })
         .collect();
@@ -4308,6 +4319,9 @@ pub struct NewThread {
     pub backend: Option<String>,
     pub model: Option<String>,
     pub from: Option<String>,
+    /// For a project thread: the agent that works in it, one that has the
+    /// project in its list. None: the agent of the project.
+    pub agent: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -4348,6 +4362,14 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
             (p.space.clone(), None)
         }
     };
+    if let Some(a) = &b.agent {
+        let Some(pr) = &project else {
+            return Err(bad(
+                "an agent works in a project only: choose a project, or leave out the agent",
+            ));
+        };
+        progress::agent_of(&app, &t, a, pr).await?;
+    }
     let title = crate::runner::title_of(text);
     let now = now_ms();
     let mut repos = Vec::new();
@@ -4382,6 +4404,7 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
         quick: false,
         expires: None,
         context: None,
+        agent: b.agent,
     };
     app.spaces.put(&space, &thread).await?;
     app.add_message(
@@ -4626,6 +4649,7 @@ async fn new_quick_chat(State(app): S, Me(p): Me, Json(b): Json<NewQuickChat>) -
         quick: true,
         expires: Some(crate::quick::expires_after(now)),
         context: crate::quick::clean_context(b.context.as_deref()),
+        agent: None,
     };
     app.spaces.put(&space, &thread).await?;
     app.add_message(
@@ -4908,8 +4932,8 @@ pub struct WorkFilter {
 
 /// The work items of the projects that the signed-in person may read.
 #[utoipa::path(get, path = "/work", tag = "work", params(WorkFilter),
-    responses((status = 200, body = Vec<WorkItem>)))]
-async fn work(State(app): S, Me(p): Me, Q(f): Q<WorkFilter>) -> R<Vec<WorkItem>> {
+    responses((status = 200, body = Vec<ListedItem>)))]
+async fn work(State(app): S, Me(p): Me, Q(f): Q<WorkFilter>) -> R<Vec<ListedItem>> {
     let t = team(&app).await?;
     let ids = readable_ids(&app, &p).await?;
     let mut items = app
@@ -4918,7 +4942,7 @@ async fn work(State(app): S, Me(p): Me, Q(f): Q<WorkFilter>) -> R<Vec<WorkItem>>
         .await?;
     items.retain(|i| ids.contains(&i.project));
     items.reverse();
-    Ok(Json(items))
+    Ok(Json(progress::of_items(&app, &t, items).await?))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -4929,6 +4953,8 @@ pub struct NewWorkItem {
     /// Start a run for it at once.
     #[serde(default)]
     pub start: bool,
+    /// An agent that may work in the project, or a person who may read it.
+    pub assignee: Option<Assignee>,
 }
 
 #[utoipa::path(post, path = "/work", tag = "work", request_body = NewWorkItem,
@@ -4936,6 +4962,9 @@ pub struct NewWorkItem {
 async fn add_work(State(app): S, Me(p): Me, Json(b): Json<NewWorkItem>) -> R<WorkItem> {
     let (t, mut pr) = readable_project(&app, &p, &b.project).await?;
     writable(&pr)?;
+    if let Some(a) = &b.assignee {
+        progress::check_assignee(&app, &t, &pr, a).await?;
+    }
     let n = pr.next_item;
     pr.next_item += 1;
     app.spaces.put(&t, &pr).await?;
@@ -4952,6 +4981,8 @@ async fn add_work(State(app): S, Me(p): Me, Json(b): Json<NewWorkItem>) -> R<Wor
         prs: Vec::new(),
         created: now,
         updated: now,
+        assignee: b.assignee,
+        created_by: Some(p.id.clone()),
     };
     app.spaces.put(&t, &item).await?;
     if b.start {
@@ -4971,6 +5002,25 @@ async fn start_item(
 ) -> Result<(WorkItem, String), Fail> {
     if item.thread.is_some() {
         return Err(bad("the work item has a thread"));
+    }
+    let project = app
+        .spaces
+        .get::<Project>(t, &item.project)
+        .await?
+        .ok_or_else(|| not_found("project"))?;
+    // The agent that has the item works on it. With no assignee, the item
+    // goes to the agent of the project.
+    let chosen = match &item.assignee {
+        Some(Assignee::Agent { agent }) => Some(agent.clone()),
+        _ => None,
+    };
+    if let Some(a) = &chosen {
+        progress::agent_of(app, t, a, &project).await?;
+    }
+    if let (None, ActsAs::Agent { agent }) = (&item.assignee, &project.acts_as) {
+        item.assignee = Some(Assignee::Agent {
+            agent: agent.clone(),
+        });
     }
     let now = now_ms();
     let text = if item.body.is_empty() {
@@ -4996,6 +5046,7 @@ async fn start_item(
         quick: false,
         expires: None,
         context: None,
+        agent: chosen,
     };
     app.spaces.put(t, &thread).await?;
     app.add_message(
@@ -5037,6 +5088,10 @@ pub struct WorkPatch {
     pub title: Option<String>,
     pub body: Option<String>,
     pub state: Option<ItemState>,
+    /// An agent that may work in the project, or a person who may read it.
+    pub assignee: Option<Assignee>,
+    /// `true`: the item goes to nobody.
+    pub unassign: Option<bool>,
     /// The `version` of the object when the form opened. If it changed
     /// since, nothing is saved: 409 `changed` with the current object. Leave
     /// it out to save anyway (the last write wins).
@@ -5068,6 +5123,14 @@ async fn patch_work(
     }
     if let Some(x) = b.state {
         item.state = x;
+    }
+    if let Some(a) = b.assignee {
+        let (_, project) = readable_project(&app, &p, &item.project).await?;
+        progress::check_assignee(&app, &t, &project, &a).await?;
+        item.assignee = Some(a);
+    }
+    if b.unassign == Some(true) {
+        item.assignee = None;
     }
     item.updated = now_ms();
     Ok(Json(save_edit(&app, &t, &before, &item, b.version).await?))
