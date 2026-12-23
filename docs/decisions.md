@@ -672,6 +672,16 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/
 - **One list of threads**: Threads, the Threads tab of a project and the own space show the same groups (Running, Recent). A page of one place has a composer that starts a thread there; Threads, the page of every place, has a filter and no composer.
 - **Work is a page** with the work items of all projects. Before, it went to the board of one project, which repeated the link of that project. On a phone it also has the links to the projects, which had no link there.
 
+### Work items, run numbers and the agent of a thread (2026-12-23)
+
+- **A run number counts in one place**: a project, or the own space of a person. It is stored with the run. The first number is the count of the runs that were there before, plus one. Runs from before have no number, and so do runs that a node of version 0.1.20 or older starts.
+- **A project thread may use any agent that has the project in its list.** A project that acts as its owner may use one too. The team agent stays the default. The agent is stored on the thread, so each later message goes to the same agent.
+- **The assignee is a person or an agent.** An agent as assignee is the agent that Start uses. When an item with no assignee starts, it gets the agent that works. A new assignee does not change the agent of a thread that exists.
+- **Ether never merges.** "Merge in GitHub" opens the pull request on its host.
+- **No budget for a work item**, so its spend has no limit next to it.
+- **The board and the list have the same "Needs you" group.** The column shows only when it has an item.
+- **An agent page shows a run only to a person who may read its project.** The spend and the count of merged pull requests are for all its projects.
+
 ### Archive a thread (2026-12-23)
 
 - **The archive is personal.** In a team, the sidebar lists the threads of every project that a person reads. If the archive were on the thread, one person would take it out of the lists of the others. So the mark (`archived_thread`) is in the person's own space. The archive of a project stays shared.

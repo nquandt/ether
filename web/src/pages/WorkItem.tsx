@@ -85,7 +85,7 @@ function ItemBody({ i, t, project, docked }: { i: ListedItem; t: ListedThread | 
         <span>{statusLine(i, who?.name)}</span>
       </p>
       {d && !docked && <DecisionBox d={d} t={t} />}
-      {d && docked && d.text && <p className={`w-say ${d.tone}`}>{d.kind === 'answer' ? d.text : `${d.lead} ${d.text}`}</p>}
+      {d && docked && d.text && d.lead !== 'CI failed' && <p className={`w-say ${d.tone}`}>{d.kind === 'answer' ? d.text : `${d.lead} ${d.text}`}</p>}
       {i.body && <p className="w-body">{i.body}</p>}
       {!i.thread && !archived && (
         <div className="acts">
