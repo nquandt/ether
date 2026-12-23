@@ -39,7 +39,7 @@ ether logout
 
 1. `ether login` asks the node for a sign-in request (`POST /api/v1/pair`, the same device pairing as a new browser) and prints a code (`K7F-29Q`) and a link (`<base>/pair/<id>`). The link uses the deployment's public base URL (`--base-url`), where your browser is signed in, also when the CLI reaches the node at its local address; with no base URL set, it uses the address the CLI reached the node at.
 2. In a browser where you are signed in to Ether, open the link, or answer the prompt "A new device wants to sign in as you · CLI on <host>". Approve only if the browser shows the same code.
-3. The CLI waits (`POST /api/v1/pair/status`, a long poll) and picks up the session. It is now a device of yours: "CLI on <host>" in Settings → You → Your devices. Sign it out there, or with `ether logout`.
+3. The CLI waits (`POST /api/v1/pair/status`, a long poll) and picks up the session. It is now a device of yours: "CLI on <host>" in Settings → My devices. Sign it out there, or with `ether logout`.
 
 Without a URL, `ether login` uses `--url`, then `ETHER_URL`, then the address in the config of the node on this computer (its `--base-url`, else its `--http` address) when you can read it, else `http://127.0.0.1:4747`.
 
@@ -192,7 +192,7 @@ Checked on 2026-12-21 with two Linux nodes in containers on two computers and an
 
    **Node names.** A node is signed with a name: `--name`, else the computer's name (`COMPUTERNAME`, else `HOSTNAME`). In a container `HOSTNAME` is the container ID, so give `--name` there (`up --name node-a`, `setup --name node-b`). `up --name` on a node that already has a membership signs it again with the new name when the owner key is in the data folder; else it prints the `ether owner sign` command for the owner's device.
 
-   A node with the store in a folder moves it first: `ether storage move <location>` (Settings, This Ether, Storage).
+   A node with the store in a folder moves it first: `ether storage move <location>` (Settings, Nodes and storage).
 
 2. **The second node (B)**, on another computer, with the same location and its own credential in the environment:
 
@@ -214,11 +214,11 @@ Checked on 2026-12-21 with two Linux nodes in containers on two computers and an
 
 4. **Start B** with it: `ether --data <data B> run --member <membership>`. B saves the membership; later starts need no `--member`.
 
-5. **B joins on its own.** Each node writes its certificate and address to the referee (`nodes/<node ID>.json`). B finds the leader there and calls it; the leader checks that the owner key signed B's certificate, takes the call and lists B under Nodes. No ticket is needed. B also gets the key for saved secret files (`.env` and such), which also encrypts the store when that is on, from a node that has it; there is nothing to copy ([step-files.md](design/step-files.md#the-key)). A removed node stays refused. `ether join` still works (on A, `ether --data <data A> ticket`; on B, `ether --data <data B> join <ticket>`), for example when the two nodes cannot read the same referee yet.
+5. **B joins on its own.** Each node writes its certificate and address to the referee (`nodes/<node ID>.json`). B finds the leader there and calls it; the leader checks that the owner key signed B's certificate, takes the call and lists B in Settings, Nodes and storage. No ticket is needed. B also gets the key for saved secret files (`.env` and such), which also encrypts the store when that is on, from a node that has it; there is nothing to copy ([step-files.md](design/step-files.md#the-key)). A removed node stays refused. `ether join` still works (on A, `ether --data <data A> ticket`; on B, `ether --data <data B> join <ticket>`), for example when the two nodes cannot read the same referee yet.
 
-6. **Check**: `ether --data <data> node status` on each node shows each space as `leader, epoch N` on one node and `follower of <node ID>` on the other, and the peer `online`. Settings, Nodes shows the same. Sign in on either node's address: the session, the data and the writes are the same.
+6. **Check**: `ether --data <data> node status` on each node shows each space as `leader, epoch N` on one node and `follower of <node ID>` on the other, and the peer `online`. Settings, Nodes and storage shows the same. Sign in on either node's address: the session, the data and the writes are the same.
 
-A follower sends each API request of shared data (people, projects, threads, work, the Inbox, a space) to the leader whole, in one mesh call, and streams the answer back: one round trip, however many reads and writes the request makes. The follower checks the session cookie itself and sends only the person's ID; the leader never takes a person from a header. What is about the node itself (its version, updates, storage, the Nodes page), the event stream and the sign-in steps stay on the follower. A leader of an earlier version (during a rolling upgrade) gets the calls of each read and write, as before. Each node keeps one connection to each peer and sends each call on a new stream of it. Before whole requests, each read or write of the store cost one round trip to the leader, and one page request made several of them (the session, the person, then the data; a thread view made more as the thread grew). Measured that way between two computers on one LAN through containers, with about 50 to 60 ms per round trip: `/me` took 0.3 s through the follower; a thread took 1.1 to 2.4 s to read and 2.2 to 4.8 s to write, more for a longer thread; the leader answered the same requests in under 0.04 s. Point a tunnel or a proxy at the node that usually leads when you can.
+A follower sends each API request of shared data (people, projects, threads, work, the Inbox, a space) to the leader whole, in one mesh call, and streams the answer back: one round trip, however many reads and writes the request makes. The follower checks the session cookie itself and sends only the person's ID; the leader never takes a person from a header. What is about the node itself (its version, updates, storage, the list of nodes), the event stream and the sign-in steps stay on the follower. A leader of an earlier version (during a rolling upgrade) gets the calls of each read and write, as before. Each node keeps one connection to each peer and sends each call on a new stream of it. Before whole requests, each read or write of the store cost one round trip to the leader, and one page request made several of them (the session, the person, then the data; a thread view made more as the thread grew). Measured that way between two computers on one LAN through containers, with about 50 to 60 ms per round trip: `/me` took 0.3 s through the follower; a thread took 1.1 to 2.4 s to read and 2.2 to 4.8 s to write, more for a longer thread; the leader answered the same requests in under 0.04 s. Point a tunnel or a proxy at the node that usually leads when you can.
 
 What happens when a node goes away:
 
@@ -279,7 +279,7 @@ The store holds model keys, Git tokens and private chats in the clear. Protect t
 
 5. Start it: `ether --data <new data> node run --member <membership>`. After a crash of the old node it leads after about 12 s, else at once.
 6. Sign in: `ether --data <new data> node claim` prints a sign-in code for the owner.
-7. Each person opens Settings, "Nodes that hold my personal space", and adds the new node. Until then their private threads stay closed.
+7. Each person opens Settings, My devices, "Nodes that hold my personal space", and adds the new node. Until then their private threads stay closed.
 8. Remove the old node: `ether owner --dir <owner folder> remove --node <old node ID>`, then `ether --data <new data> node remove <entry>`.
 
 A folder copy fits a folder only, and a Blob copy fits Blob only: the file names differ. To change the kind of store, restore first and then use `ether storage move`.
@@ -293,7 +293,7 @@ A SAS runs out and an account key is a secret on every node. With Entra the node
 - **Federated**: the deployment is its own OpenID Connect issuer at its base URL. Each node signs a short assertion (5 minutes) with its own issuer key, and Entra trades it for a storage token. Works on any computer; needs a base URL that Entra can reach over HTTPS.
 - **Managed**: the node runs on Azure (a VM, App Service, Container Apps) with a managed identity, and takes its token from the platform (IMDS, or `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`).
 
-The location says which: `azure+https://<account>.blob.core.windows.net/<container>[/<prefix>]?auth=federated&tenant=<tenant-id>&client=<client-id>`, or `?auth=managed` (add `&client=<client-id>` for a user-assigned identity). From the CLI, `ether storage test|move <location without ?auth>` with `ETHER_AZURE_AUTH=federated` (or `managed`), `ETHER_AZURE_TENANT_ID` and `ETHER_AZURE_CLIENT_ID` does the same. In the web app: Settings, Storage, Move to other storage, Azure Blob, Sign in with Microsoft Entra. Other nodes need nothing but the location.
+The location says which: `azure+https://<account>.blob.core.windows.net/<container>[/<prefix>]?auth=federated&tenant=<tenant-id>&client=<client-id>`, or `?auth=managed` (add `&client=<client-id>` for a user-assigned identity). From the CLI, `ether storage test|move <location without ?auth>` with `ETHER_AZURE_AUTH=federated` (or `managed`), `ETHER_AZURE_TENANT_ID` and `ETHER_AZURE_CLIENT_ID` does the same. In the web app: Settings, Nodes and storage, Move to other storage, Azure Blob, Sign in with Microsoft Entra. Other nodes need nothing but the location.
 
 ### Federated: set up once
 
@@ -323,7 +323,7 @@ ETHER_AZURE_AUTH=federated ETHER_AZURE_TENANT_ID=<tenant-id> ETHER_AZURE_CLIENT_
   ether storage test azure+https://<account>.blob.core.windows.net/<container>/<prefix>
 ```
 
-`ether storage show` and Settings, Storage print the issuer, subject and audience that the federated credential must name. A new role can take a few minutes to work.
+`ether storage show` and the storage part of Settings print the issuer, subject and audience that the federated credential must name. A new role can take a few minutes to work.
 
 The issuer documents are `<base-url>/.well-known/openid-configuration` and `<base-url>/.well-known/jwks.json`. They hold only public keys and are served with no session (cached 5 minutes). Behind Cloudflare Access or another sign-in proxy, add a bypass for exactly these two paths and nothing else (in Cloudflare Access: an application for each path with a Bypass policy for Everyone); else Entra cannot read them and the token request fails. Do not bypass the rest of the site.
 
@@ -348,7 +348,7 @@ A system-scope install of an older version runs one process (`ether run --servic
 - Windows (elevated terminal): `.\ether.exe install --scope system --print`, then `.\ether.exe install --scope system`. Keep `--account system` if the install used it.
 - Linux: `sudo ./ether install --scope system`. macOS: `sudo ./ether install --scope system`.
 
-The data folder, the node and the deployment stay. Then `ether doctor --scope system`, and on the Nodes page the node has the same ID. If your mirror signs with your own key, add it too: `ether install --update-key <public key>` (admin; see [updates.md](updates.md#permissions)).
+The data folder, the node and the deployment stay. Then `ether doctor --scope system`, and in Settings, Nodes and storage, the node has the same ID. If your mirror signs with your own key, add it too: `ether install --update-key <public key>` (admin; see [updates.md](updates.md#permissions)).
 
 ## Move a user-scope node to the system scope
 

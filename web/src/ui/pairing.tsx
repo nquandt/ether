@@ -55,15 +55,15 @@ export function PairRequestRow({ r, onLater }: { r: PairRequest; onLater?: () =>
 /**
  * The prompt on every signed-in device: an amber banner (it needs you) for
  * each new device that waits. "Not now" hides it on this device; it stays
- * in Settings, You, Your devices until it expires. The approval page of the
- * QR link shows it instead, and Settings shows it in Your devices: one
+ * in Settings, My devices until it expires. The approval page of the
+ * QR link shows it instead, and My devices shows it too: one
  * prompt on a page, not two.
  */
 export function PairBanners() {
   const loc = useLocation();
   const pairings = usePairings();
   const [later, setLater] = useState<string[]>([]);
-  if (pairIdOf(loc.pathname) || loc.pathname === '/settings') return null;
+  if (pairIdOf(loc.pathname) || loc.pathname === '/settings/my-devices') return null;
   const open = (pairings.data ?? []).filter((r) => !later.includes(r.id));
   return (
     <>

@@ -71,8 +71,8 @@ export const COMMANDS: readonly Command[] = [
 ];
 
 /**
- * The commands that this person does not have. A company's deployment has no
- * Nodes page, and only its owners see and check its services. While the kind
+ * The commands that this person does not have. A company's deployment shows no
+ * nodes, and only its owners see and check its services. While the kind
  * of deployment is not known, both count as hidden.
  */
 export function hiddenCommands(company: boolean | undefined, owner: boolean): readonly CommandId[] {

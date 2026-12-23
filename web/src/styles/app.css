@@ -2414,6 +2414,10 @@ body {
 }
 .o .q-launch {
   border: 0;
+  padding: 0;
+}
+.o .q-launch svg {
+  flex: none;
 }
 .o .q-field textarea {
   border: 0;
@@ -2479,4 +2483,197 @@ body {
 }
 .o.ph-app .ph-projs > a {
   flex: none;
+}
+
+/* Settings and a project's Settings tab: the menu of the pages, and one page
+   that says who it is for. */
+.o .set-frame {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+.o .set-nav {
+  width: 224px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+}
+.o .set-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 8px 6px;
+}
+.o .set-list + .set-group {
+  margin-top: 16px;
+}
+.o .set-group .f-av,
+.o .set-group .f-mark {
+  width: 26px;
+  height: 26px;
+  font-size: 10px;
+  flex: none;
+}
+.o .set-group > span:last-child {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.o .set-group b {
+  font-size: 14px;
+  line-height: 18px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.o .set-group b + span {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--faint);
+}
+.o .set-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.o .set-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.o .set-link:hover {
+  background: var(--accent);
+}
+.o .set-link.on {
+  background: var(--selection);
+  color: var(--foreground);
+}
+.o .set-note {
+  padding: 16px 10px 4px;
+}
+.o .set-scroll {
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+}
+.o .set-page {
+  height: max-content;
+  padding: 24px 24px 48px;
+  gap: 16px;
+}
+.o .set-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding-bottom: 4px;
+}
+.o .set-head h2 {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+}
+.o .set-head p {
+  font-size: 14px;
+  line-height: 20px;
+}
+.o .set-head p a,
+.o .set-card .s-note a {
+  text-decoration: underline;
+}
+.o .set-scope {
+  max-width: 100%;
+  padding: 3px 10px;
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.o .set-scope.you {
+  background: var(--info-bg);
+  color: var(--info);
+}
+.o .set-scope.ether {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+.o .set-scope.project {
+  background: var(--violet-bg);
+  color: var(--violet);
+}
+.o .set-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+/* A row's text starts under the card's title; its hover reaches past it. */
+.o .set-card .list-row {
+  margin: 0 -8px;
+  padding: 0 8px;
+  width: calc(100% + 16px);
+}
+/* The same height with and without Save: the cards below do not move. */
+.o .set-card .acts {
+  min-height: 32px;
+}
+.o .set-card .acts:empty {
+  display: none;
+}
+.o .set-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+}
+.o .set-card-head h3 {
+  flex: 1;
+  font-size: 15px;
+  font-weight: 600;
+}
+.o .set-back {
+  font-size: 15px;
+  color: var(--link);
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+}
+.o.ph-app .set-nav {
+  width: auto;
+  padding: 0 16px 24px;
+  border-right: 0;
+}
+.o.ph-app .set-link {
+  min-height: 48px;
+  font-size: 16px;
+  color: var(--foreground);
+  border-radius: 0;
+  border-bottom: 1px solid var(--border);
+}
+.o.ph-app .set-page {
+  padding: 4px 16px 32px;
+}
+
+/* The end of the sidebar: Settings, then the account. */
+.o .side-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
 }

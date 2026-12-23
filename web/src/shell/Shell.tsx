@@ -2,12 +2,12 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
-import { isActive, needsYou, useAgents, useCompany, useInbox, useNodes, useProjects, useThreads } from '../api/hooks';
+import { isActive, needsYou, useAgents, useCompany, useInbox, useProjects, useThreads } from '../api/hooks';
 import { initials, letter, useTheme } from '../lib/format';
 import { banner, copyTime, useReach, useUpdating } from '../lib/reach';
 import { PairBanners } from '../ui/pairing';
 import { LogoTile } from '../ui/Logo';
-import { AgentIc, AskIc, Gear, InboxIc, NewChatIc, NodeIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
+import { AgentIc, AskIc, ChevDown, Gear, InboxIc, NewChatIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
 import { splitArchived } from '../lib/search';
 import { inSpace, projectOf } from '../lib/places';
 import { recentThreads } from '../lib/work';
@@ -27,7 +27,6 @@ function useCounts() {
   const inbox = useInbox();
   const threads = useThreads();
   const agents = useAgents();
-  const nodes = useNodes();
   const names = new Set((agents.data ?? []).map((a) => a.name));
   const running = new Set(
     (threads.data ?? []).filter((t) => t.state === 'running' && names.has(t.worker)).map((t) => t.worker),
@@ -35,9 +34,6 @@ function useCounts() {
   return {
     inbox: needsYou(inbox.data).length,
     agentsRunning: running.size,
-    /** A company's deployment has no Nodes page. */
-    showNodes: useCompany() === false,
-    online: nodes.data ? nodes.data.nodes.filter((n) => n.online).length : undefined,
   };
 }
 
@@ -174,25 +170,11 @@ export function DesktopShell({ children }: { children: ReactNode }) {
           <span>Agents</span>
           {counts.agentsRunning > 0 && <span className="n">{counts.agentsRunning} running</span>}
         </Link>
-        {counts.showNodes && (
-          <Link to="/nodes" title={tip('Nodes', 'go-nodes')} className={'f-nav' + on(path === '/nodes')}>
-            <NodeIc />
-            <span>Nodes</span>
-            <span className="n">{offline ? '0 online' : counts.online != null ? `${counts.online} online` : ''}</span>
+        <div className="side-foot">
+          <Link to="/settings" title={tip('Settings', 'go-settings')} className={'f-nav' + on(path.startsWith('/settings'))}>
+            <Gear size={18} />
+            <span>Settings</span>
           </Link>
-        )}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 10,
-            padding: '8px 0 0',
-            marginTop: 8,
-            borderTop: '1px solid var(--border)',
-            fontSize: 14,
-            position: 'relative',
-          }}
-        >
           <AccountMenu />
         </div>
       </aside>
@@ -208,7 +190,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
 
 /**
  * The avatar and name at the bottom of the sidebar: one button that opens
- * the menu (Settings, Sign out). Escape or a click outside closes it.
+ * the menu (Sign out). Escape or a click outside closes it.
  */
 function AccountMenu() {
   const { me } = useCtx();
@@ -216,7 +198,7 @@ function AccountMenu() {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
-  const first = useRef<HTMLAnchorElement>(null);
+  const first = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -247,11 +229,11 @@ function AccountMenu() {
   };
 
   return (
-    <div ref={box} onKeyDown={onKey} style={{ position: 'relative', flex: 1, minWidth: 0 }}>
+    <div ref={box} onKeyDown={onKey} style={{ position: 'relative', minWidth: 0 }}>
       <button
         ref={button}
         className="s-me"
-        title={tip('Settings', 'go-settings')}
+        title="Account"
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
@@ -263,15 +245,12 @@ function AccountMenu() {
           {me.person.name}
         </span>
         <span className="faint" style={{ display: 'inline-flex' }}>
-          <Gear />
+          <ChevDown />
         </span>
       </button>
       {open && (
         <div className="menu" role="menu" aria-label="Account" style={{ left: 0, bottom: 44 }}>
-          <Link ref={first} role="menuitem" to="/settings" onClick={() => setOpen(false)}>
-            Settings
-          </Link>
-          <button role="menuitem" onClick={() => void signOut()}>
+          <button ref={first} role="menuitem" onClick={() => void signOut()}>
             Sign out
           </button>
         </div>
@@ -371,15 +350,6 @@ export function PhoneShell({
                 </span>
                 <span className="w">{counts.agentsRunning > 0 ? `${counts.agentsRunning} running` : ''}</span>
               </Link>
-              {counts.showNodes && (
-                <Link to="/nodes" className="c-row" style={{ minHeight: 54, padding: '0 4px' }}>
-                  <NodeIc />
-                  <span className="tx">
-                    <span className="t">Nodes</span>
-                  </span>
-                  <span className="w">{counts.online != null ? `${counts.online} online` : ''}</span>
-                </Link>
-              )}
               <Link to="/settings" className="c-row" style={{ minHeight: 54, padding: '0 4px' }}>
                 <Gear size={18} />
                 <span className="tx">

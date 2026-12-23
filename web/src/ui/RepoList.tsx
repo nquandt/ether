@@ -50,7 +50,7 @@ export function RepoList({ value, onChange }: { value: FormRepo[]; onChange: (v:
           {problem}
         </p>
       )}
-      {git.data && conns.length === 0 && <p className="muted">Connect your Git account to add a repository: Settings, Git.</p>}
+      {git.data && conns.length === 0 && <p className="muted">Connect your Git account to add a repository: Settings, My accounts or Shared Git.</p>}
       {conns.length > 0 && (
         <>
           <Field label={value.length === 0 ? 'Repositories' : 'Add a repository'}>

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { api, call } from '../api/client';
 import { needsYou, useAct, useAgents, useBackends, useCompany, useGit, useInbox, useProjects, useSetup, useStorage, useThreads } from '../api/hooks';
+import { storagePage, type SettingsPageId } from '../lib/settingsPages';
 import { plural, useIsPhone } from '../lib/format';
 import { gitAuthLabel } from '../lib/settings';
 import { showNudge } from '../lib/storage';
@@ -161,7 +162,7 @@ function Checklist({ done }: { done: Done }) {
   // The model step: a personal login first (row 9). In a team only a shared
   // model completes it, since agents cannot use a personal login.
   const model = (backends.data ?? []).find((b) => (team ? !b.person : true) && (!b.person || b.person === me.person.id));
-  const steps: { id: string; title: string; sub: string; ok: boolean; doneSub?: string; change?: boolean; form: ReactNode }[] = [
+  const steps: { id: string; title: string; sub: string; ok: boolean; doneSub?: string; change?: SettingsPageId; form: ReactNode }[] = [
     {
       id: 'model',
       title: 'Connect a model',
@@ -174,7 +175,7 @@ function Checklist({ done }: { done: Done }) {
           ? [kindName(model.kind), model.account ?? model.provider, 'for your own sessions only'].filter(Boolean).join(' · ')
           : [model.name, 'shared'].join(' · ')
         : undefined,
-      change: true,
+      change: model?.person ? 'my-models' : 'shared-models',
       form: (
         <div className="form">
           {!team && <CopilotSignInButton note="For your own sessions only." />}
@@ -191,7 +192,7 @@ function Checklist({ done }: { done: Done }) {
       doneSub: conn
         ? [conn.login, conn.host === 'github' ? 'GitHub' : 'Azure DevOps', gitAuthLabel(conn.auth)].join(' · ')
         : undefined,
-      change: true,
+      change: conn?.person ? 'my-accounts' : 'shared-git',
       form: <GitForm onDone={() => setOpen(null)} />,
     },
   ];
@@ -240,7 +241,7 @@ function Checklist({ done }: { done: Done }) {
               </span>
               {s.ok ? (
                 s.change && (
-                  <Link to="/settings" className="f-btn">
+                  <Link to="/settings/$page" params={{ page: s.change }} className="f-btn">
                     Change
                   </Link>
                 )
@@ -267,7 +268,7 @@ function Checklist({ done }: { done: Done }) {
             </span>
             <span className="d">{company ? "The data is only on the server's own disk." : 'Your data is only on this computer. More than one computer needs it.'}</span>
           </span>
-          <Link to="/settings" className="f-btn">
+          <Link to="/settings/$page" params={{ page: storagePage(company) }} className="f-btn">
             Add
           </Link>
           <button type="button" className="f-btn" disabled={dismiss.blocked} onClick={() => dismiss.mutate(undefined)}>
@@ -277,7 +278,7 @@ function Checklist({ done }: { done: Done }) {
       )}
       <ErrorLine error={dismiss.error} />
       {company === false && (
-        <Link to="/nodes" className="f-row" style={{ margin: 0, paddingLeft: 0, paddingRight: 0 }}>
+        <Link to="/settings/$page" params={{ page: 'nodes' }} className="f-row" style={{ margin: 0, paddingLeft: 0, paddingRight: 0 }}>
           <span className="tx">
             <span className="t">Pair another computer</span>
             <span className="d">More sandboxes, and work continues when one computer sleeps</span>

@@ -219,8 +219,8 @@ If the sign-in fails for another reason, read the code that starts with `AADSTS`
 
 As an owner, in the web app:
 
-1. **Settings, Models for this Ether:** add the model. The key stays outside the sandboxes.
-2. **Settings, Git for this Ether, GitHub:** make or connect the GitHub App, and install it on the organization. Start with selected repositories. One app for all agents is enough. In the settings of the app on GitHub, turn on **Enable Device Flow**: then each person can select **Sign in with GitHub** in Settings, You, and their own threads act as them, with no personal access token.
+1. **Settings, Shared models:** add the model. The key stays outside the sandboxes.
+2. **Settings, Shared Git, GitHub:** make or connect the GitHub App, and install it on the organization. Start with selected repositories. One app for all agents is enough. In the settings of the app on GitHub, turn on **Enable Device Flow**: then each person can select **Sign in with GitHub** in Settings, You, and their own threads act as them, with no personal access token.
 3. **Azure DevOps:** part 7.
 
 **Check:** Settings shows the connections as good, and New project lists the repositories.
@@ -251,7 +251,7 @@ In Ether: **Agents, New agent**. Give it a name, the model of part 6 and a budge
    ```
 
    This uses one Basic seat. Run it again for each more project. The agent user can then **read every repository** of the Azure DevOps project, and push only to the repositories that you name. A run reaches only the repositories of its Ether project.
-3. In Ether: Settings, Git, Azure DevOps, **Microsoft Entra**.
+3. In Ether: Settings, Shared Git, Azure DevOps, **Microsoft Entra**.
 4. For a private Azure Artifacts feed, also for a repository on GitHub: in the settings of the feed, add the agent user as **Feed and Upstream Reader (Collaborator)**. If the feed belongs to a project, add the agent user to the **Readers** of that project too; without it the feed answers 404. Each person who builds in a personal project needs the same.
 5. In Ether: Agents, the agent, **Agent ID**: enter the two printed values, and choose **Check**.
 
@@ -275,7 +275,7 @@ Do this before you let other people in: use the first day with the owners only. 
 
 1. As an owner, sign in with Microsoft.
 2. More than 24 hours later, open Ether in the same browser. You must still be signed in, and still be an owner.
-3. In Settings, **My Microsoft account**, see that the account is still connected.
+3. In Settings, My accounts, **My Microsoft account**, see that the account is still connected.
 4. In the logs of both apps, search for `could not be read again` and `is in more groups`. There must be none.
 
 If one of these is wrong, do not let people in yet, and [report it](#report-a-problem) with the log line. If Ether signed you out, sign in again: you get your access back. The schedules and triggers of a project with an agent do not use this renewal, so they go on.
@@ -341,7 +341,7 @@ Do not go back to an older image: it cannot always read what a newer one wrote. 
 
 **A model key or the GitHub App key.** Make the new key at the provider, enter it in Settings, then remove the old one at the provider.
 
-**A person leaves.** Remove them from the two groups. If it must take effect now, also remove them in Settings, **People**. The schedules and triggers that they added in a project with an agent go on: delete those that nobody needs.
+**A person leaves.** Remove them from the two groups. If it must take effect now, also remove them in Settings, **People and sign-in**. The schedules and triggers that they added in a project with an agent go on: delete those that nobody needs.
 
 **Remove a deployment.** Delete the resource group, the app registration, the agent identities, the two groups, the GitHub App and the seat. The vault can be recovered for 90 days, so its name stays taken: a new deployment with the same prefix in a resource group of the same name fails until then. Choose another prefix.
 

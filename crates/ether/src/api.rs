@@ -3854,7 +3854,7 @@ async fn check_agent(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Agen
     orgs.retain(|o| seen.insert(crate::ado::org_name(o).to_lowercase()));
     if orgs.is_empty() {
         return Err(bad(
-            "connect Azure DevOps first (Settings, Git), or set ETHER_ADO_ORG in Ether's settings on the server",
+            "connect Azure DevOps first (Settings, Shared Git), or set ETHER_ADO_ORG in Ether's settings on the server",
         ));
     }
     let agent = ActsAs::Agent { agent: id };
@@ -4316,7 +4316,7 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
                 return Err(Fail::new(
                     StatusCode::CONFLICT,
                     "no_space_node",
-                    "no node holds your personal space yet: in Settings, let a node hold it",
+                    "no node holds your personal space yet: in Settings, My devices, let a node hold it",
                 ));
             }
             (p.space.clone(), None)
@@ -5786,7 +5786,7 @@ pub fn service(app: Arc<App>) -> axum::Router {
         r = r.fallback(|| async {
             (
                 StatusCode::NOT_FOUND,
-                "The web client is not built on this node. Build it with `npm run build` in web/, or set --web.",
+                "The web client is not built on this node. Build it with `npm run build` in web/, and put `web/dist` next to the program.",
             )
         });
     }

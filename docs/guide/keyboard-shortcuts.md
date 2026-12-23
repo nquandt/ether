@@ -16,7 +16,7 @@ On a Mac, use **Cmd** where this page says **Ctrl**.
 | G then I | Go to Inbox |
 | G then W | Go to Work |
 | G then A | Go to Agents |
-| G then N | Go to Nodes (not in a company's Ether, which has no Nodes page) |
+| G then N | Go to the nodes, in Settings (not in a company's Ether, which shows no nodes) |
 | G then S | Go to Settings |
 | C | Put the cursor in the composer of the page |
 | ? | Show the keyboard shortcuts |

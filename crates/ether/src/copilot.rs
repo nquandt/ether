@@ -209,7 +209,7 @@ impl Copilot {
             .map_err(|e| format!("GitHub did not answer: {e}"))?;
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
-            return Err("the GitHub sign-in is no longer valid: sign in to GitHub Copilot again in Settings, Models".into());
+            return Err("the GitHub sign-in is no longer valid: sign in to GitHub Copilot again in Settings, My models".into());
         }
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();

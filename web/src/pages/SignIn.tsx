@@ -457,7 +457,7 @@ export function SignIn({ unclaimed, approving, way: initial, code }: { unclaimed
           </p>
           <p className="muted" style={lead}>
             On the node, <code className="cmd">ether claim</code> prints a sign-in code for the owner. An owner can also
-            invite you from Settings, People.
+            invite you from Settings, People and sign-in.
           </p>
           <ClaimForm code={code} />
         </>

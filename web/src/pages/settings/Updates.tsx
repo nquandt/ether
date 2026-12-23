@@ -1,13 +1,15 @@
-import { useId, useState } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, call } from '../api/client';
-import { useAct } from '../api/hooks';
-import { newestAvailable, nodeLine, policyText, type UpdatePolicy, type UpdateSettings } from '../lib/updates';
-import { isCompany } from '../lib/company';
-import { text } from '../lib/changed';
-import { useCtx } from '../shell/me';
-import { Changed, useEdit } from '../ui/changed';
-import { ErrorLine, Field, Group, QueryState, Seg } from '../ui/bits';
+import { api, call } from '../../api/client';
+import { useAct } from '../../api/hooks';
+import { newestAvailable, nodeLine, policyText, type UpdatePolicy, type UpdateSettings } from '../../lib/updates';
+import { isCompany } from '../../lib/company';
+import { text } from '../../lib/changed';
+import { useCtx } from '../../shell/me';
+import { Changed, useEdit } from '../../ui/changed';
+import { Card } from '../../ui/SettingsFrame';
+import { EtherHead } from './parts';
+import { ErrorLine, Field, Group, QueryState, Seg } from '../../ui/bits';
 
 const useUpdates = () => useQuery({ queryKey: ['updates'], queryFn: () => call(api.GET('/updates')), refetchInterval: 30_000 });
 const useUpdateSettings = () => useQuery({ queryKey: ['update-settings'], queryFn: () => call(api.GET('/deployment/updates')) });
@@ -16,10 +18,9 @@ const useUpdateSettings = () => useQuery({ queryKey: ['update-settings'], queryF
  * Updates of this Ether: the version of each node, "Check now", and for an
  * owner "Update now" and where updates come from and when they apply.
  */
-export function UpdatesSection() {
+export function UpdatesPage() {
   const { me } = useCtx();
   const owner = me.person.owner;
-  const id = useId();
   const nodes = useUpdates();
   const settings = useUpdateSettings();
   const [edit, setEdit] = useState(false);
@@ -27,62 +28,66 @@ export function UpdatesSection() {
   const apply = useAct((version: string) => call(api.POST('/updates/apply', { body: { version } })));
   const newest = newestAvailable(nodes.data ?? []);
   return (
-    <section aria-labelledby={id} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <h2 id={id} style={{ fontSize: 16, fontWeight: 600, flex: 1 }}>
-          Updates
-        </h2>
-        <button className="f-btn" disabled={check.blocked} onClick={() => check.mutate(undefined)}>
-          {check.isPending ? 'Checking…' : 'Check now'}
-        </button>
-      </div>
-      <QueryState q={nodes} what="the update state" />
-      {(nodes.data ?? []).map((n) => (
-        <div key={n.id} className="list-row" style={{ margin: 0, width: '100%' }}>
-          <span className="t">
-            {n.name} · {n.version}
-          </span>
-          <span className="d">
-            {nodeLine(n)}
-            {n.notes_url && n.available && (
-              <>
-                {' · '}
-                <a href={n.notes_url} target="_blank" rel="noreferrer">
-                  What is new
-                </a>
-              </>
-            )}
-          </span>
-          {n.restart_settings && <span className="d">{n.restart_settings}</span>}
-        </div>
-      ))}
-      {owner && newest && (
-        <div className="acts">
-          <button className="f-btn" disabled={apply.blocked} onClick={() => apply.mutate(newest)}>
-            Update now to {newest}
+    <>
+      <EtherHead title="Updates" />
+      <Card
+        title="Versions"
+        action={
+          <button className="f-btn" disabled={check.blocked} onClick={() => check.mutate(undefined)}>
+            {check.isPending ? 'Checking…' : 'Check now'}
           </button>
-        </div>
-      )}
-      {settings.data && !edit && (
-        <div className="f-kv">
-          <span>From</span>
-          <span>{settings.data.source.kind === 'mirror' ? settings.data.source.url : 'Ether releases on GitHub'}</span>
-          <span>When</span>
-          <span>{policyText(settings.data.policy)}</span>
-          <span>Channel</span>
-          <span>{settings.data.channel === 'preview' ? 'Preview' : 'Stable'}</span>
-        </div>
-      )}
-      {owner && settings.data && !edit && (
-        <div className="acts">
-          <button className="f-btn" onClick={() => setEdit(true)}>
-            Change
-          </button>
-        </div>
-      )}
-      {owner && settings.data && edit && <UpdateForm current={settings.data} onDone={() => setEdit(false)} />}
-      <ErrorLine error={check.error ?? apply.error} />
-    </section>
+        }
+      >
+        <QueryState q={nodes} what="the update state" />
+        {(nodes.data ?? []).map((n) => (
+          <div key={n.id} className="list-row">
+            <span className="t">
+              {n.name} · {n.version}
+            </span>
+            <span className="d">
+              {nodeLine(n)}
+              {n.notes_url && n.available && (
+                <>
+                  {' · '}
+                  <a href={n.notes_url} target="_blank" rel="noreferrer">
+                    What is new
+                  </a>
+                </>
+              )}
+            </span>
+            {n.restart_settings && <span className="d">{n.restart_settings}</span>}
+          </div>
+        ))}
+        {owner && newest && (
+          <div className="acts">
+            <button className="f-btn" disabled={apply.blocked} onClick={() => apply.mutate(newest)}>
+              Update now to {newest}
+            </button>
+          </div>
+        )}
+      </Card>
+      <Card title="Where updates come from">
+        {settings.data && !edit && (
+          <div className="f-kv">
+            <span>From</span>
+            <span>{settings.data.source.kind === 'mirror' ? settings.data.source.url : 'Ether releases on GitHub'}</span>
+            <span>When</span>
+            <span>{policyText(settings.data.policy)}</span>
+            <span>Channel</span>
+            <span>{settings.data.channel === 'preview' ? 'Preview' : 'Stable'}</span>
+          </div>
+        )}
+        {owner && settings.data && !edit && (
+          <div className="acts">
+            <button className="f-btn" onClick={() => setEdit(true)}>
+              Change
+            </button>
+          </div>
+        )}
+        {owner && settings.data && edit && <UpdateForm current={settings.data} onDone={() => setEdit(false)} />}
+        <ErrorLine error={check.error ?? apply.error} />
+      </Card>
+    </>
   );
 }
 
@@ -130,7 +135,11 @@ function UpdateForm({ current, onDone }: { current: UpdateSettings; onDone: () =
     { label: 'From', mine: source === 'mirror' ? url : 'Ether releases', of: sourceText },
     { label: 'When', mine: policyText(pol), of: (c: Record<string, unknown>) => policyText(c.policy as UpdatePolicy) },
     { label: 'Channel', mine: channel, of: text('channel') },
-    { label: 'Extra trusted keys', mine: keyList.join(', '), of: (c: Record<string, unknown>) => ((c.keys as string[] | undefined) ?? []).join(', ') },
+    {
+      label: 'Extra trusted keys',
+      mine: keyList.join(', '),
+      of: (c: Record<string, unknown>) => ((c.keys as string[] | undefined) ?? []).join(', '),
+    },
   ];
   const load = (c: Record<string, unknown>) => {
     const u = c as unknown as UpdateSettings;

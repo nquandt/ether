@@ -48,7 +48,7 @@ const STORE_AGAIN: Duration = Duration::from_secs(1);
 
 /// Why a person's run cannot use GitHub: the sign-in ended.
 pub const SIGN_IN_AGAIN: &str =
-    "your GitHub sign-in ended: sign in to GitHub again (Settings, My Git)";
+    "your GitHub sign-in ended: sign in to GitHub again (Settings, My accounts)";
 
 /// The tokens of a person, as the secret of their connection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,7 +91,7 @@ async fn app_client(app: &App, id: Option<&str>) -> Result<String, String> {
         .find(|c| {
             c.host == GitHost::Github && c.auth == GitAuth::App && id.is_none_or(|id| c.id == id)
         })
-        .ok_or("this Ether has no GitHub App: an owner connects it first (Settings, Git)")?;
+        .ok_or("this Ether has no GitHub App: an owner connects it first (Settings, Shared Git)")?;
     let pem = app
         .secret(&conn.id)
         .await

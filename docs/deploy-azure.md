@@ -218,8 +218,8 @@ It prints a one-time code and a link. (`ether node claim` talks to the node thro
 As on any node ([v1-progress.md](v1-progress.md#sign-in-on-a-new-device)):
 
 - **Approve from a signed-in device**: a new browser or the CLI (`ether login <app URL>`) shows a code; approve it from a device that is signed in.
-- **Enter a code**: `ether node claim` (through `az containerapp exec`) for the owner, or an invite from Settings, People.
-- **OIDC**: Settings, How people sign in, with any OpenID Connect provider (Microsoft Entra ID among them). Register `<app URL>/api/v1/oidc/callback` at the provider. With [Sign-in with Microsoft Entra ID](#sign-in-with-microsoft-entra-id) the deployment sets the provider instead.
+- **Enter a code**: `ether node claim` (through `az containerapp exec`) for the owner, or an invite from Settings, People and sign-in.
+- **OIDC**: Settings, People and sign-in, "How people sign in", with any OpenID Connect provider (Microsoft Entra ID among them). Register `<app URL>/api/v1/oidc/callback` at the provider. With [Sign-in with Microsoft Entra ID](#sign-in-with-microsoft-entra-id) the deployment sets the provider instead.
 
 ### Sign-in with Microsoft Entra ID
 
@@ -227,13 +227,13 @@ For an enterprise deployment (owner decision 2026-12-21, [decisions.md](decision
 
 - A member of the **admin group** is an Ether owner.
 - **The servers hold each person's own space.** Nobody chooses a node for it, and nobody approves a new device: Microsoft signs each device in.
-- **The deployment is for a team**: new projects act as an agent, and the first owner is not asked who Ether is for. An owner can change it in Settings, This Ether.
+- **The deployment is for a team**: new projects act as an agent, and the first owner is not asked who Ether is for. An owner can change it in Settings, General.
 - A member of the **users group** is a member. The person is made at their first sign-in, with the name and email from the token; nobody invites them.
 - Anyone else is refused: "your Microsoft Entra account is in neither of this Ether's groups".
 - The groups are read again at **each sign-in**, at each **session renewal** (once a day of use) and before each start of a schedule of a personal project. The renewal is silent: nobody signs in for it. Leaving the admin group makes an owner a member; leaving both groups ends all sessions, and the schedules of the person's personal projects stop. So a removal from a group takes effect at the latest a day of use after it.
 - **The schedules and triggers of a project with an agent do not depend on a person.** They start as the agent, with its own identity, also when the person who added them has left or has not signed in for a long time. They stop when somebody deletes them, archives the project or stops the agent. After a person leaves, look at the schedules of their projects.
-- **An owner can remove a person at once** in Settings, People. The person is signed out everywhere and cannot sign in, whatever the groups say, until an owner chooses "Let back in".
-- Claim codes and invites are off: there is no claim link at start, `ether node claim` and `POST /api/v1/claim` refuse with the reason, and `GET /api/v1/setup` says the deployment is claimed (`claimed: true`, `entra: true`). Settings, How people sign in shows the provider read-only. A signed-in device cannot approve a new one, because the tenant's rules (more factors, a managed device) hold for each device only at Microsoft: open the app there and sign in. So `ether login` of the CLI is off too.
+- **An owner can remove a person at once** in Settings, People and sign-in. The person is signed out everywhere and cannot sign in, whatever the groups say, until an owner chooses "Let back in".
+- Claim codes and invites are off: there is no claim link at start, `ether node claim` and `POST /api/v1/claim` refuse with the reason, and `GET /api/v1/setup` says the deployment is claimed (`claimed: true`, `entra: true`). Settings, People and sign-in shows the provider read-only. A signed-in device cannot approve a new one, because the tenant's rules (more factors, a managed device) hold for each device only at Microsoft: open the app there and sign in. So `ether login` of the CLI is off too.
 
 **What the template needs.** The template makes no Entra objects. [entra-setup.sh](../deploy/azure/entra-setup.sh) makes them with the Azure CLI, names from its arguments, and prints the IDs:
 
@@ -476,7 +476,7 @@ The scope `<gateway resource ID>/workspaces/default` also works, but it gives ev
 
 **2. For the gateway: check the alias.** Its page in the catalog must list the **Responses** API. An alias has only the APIs that all its backends have in common.
 
-**3. Connect it.** An owner opens **Settings → Models for this Ether → Add → Azure OpenAI**, selects the connection, and enters the endpoint and the deployment name or alias. If that name is not the name of the model, select the model behind it: Ether takes its thinking, tool and price settings. Ether asks the model for a few words before it saves. If Azure refuses, the message says which role or name to check. With two apps, update both to the same release first.
+**3. Connect it.** An owner opens **Settings → Shared models → Add → Azure OpenAI**, selects the connection, and enters the endpoint and the deployment name or alias. If that name is not the name of the model, select the model behind it: Ether takes its thinking, tool and price settings. Ether asks the model for a few words before it saves. If Azure refuses, the message says which role or name to check. With two apps, update both to the same release first.
 
 **4. Network.** The app that serves the gateway must reach the endpoint. With a private endpoint, the VNet must resolve its name.
 
@@ -578,7 +578,7 @@ The agent may install tools itself during a run (`mise use -g`, `apt-get`, `npm`
 | `acme/shared` | the feed `shared` of the organization `acme` |
 | `acme` | every feed of `acme` that the run's identity can read |
 
-**Who reads.** The run's own identity: the agent user of a project run, the person of a personal run (their Microsoft account), or the account of the Azure DevOps token in Settings, Git. The repository may be on GitHub: an agent with an Agent ID, or a person who signed in with Microsoft, needs no Azure DevOps connection in Ether. Do this once for each identity:
+**Who reads.** The run's own identity: the agent user of a project run, the person of a personal run (their Microsoft account), or the account of the Azure DevOps token in Settings, Shared Git. The repository may be on GitHub: an agent with an Agent ID, or a person who signed in with Microsoft, needs no Azure DevOps connection in Ether. Do this once for each identity:
 
 1. Add it to the Azure DevOps organization, as for repositories ([ado-grant.sh](../deploy/azure/ado-grant.sh)).
 2. Feed settings, Permissions: add it, or a group that it is in, as **Feed and Upstream Reader (Collaborator)**. **Feed Reader** is enough only if the feed has already saved every package version that the run needs: a Reader cannot make the feed save a version from an upstream source such as nuget.org or npmjs.com.
@@ -646,14 +646,14 @@ There is no fallback: a team agent with no Agent ID stops its run with "set up t
    ```
 
    It adds each agent user to the organization with **Basic** access (Stakeholder has no Code; Basic is a paid seat, one per agent user) and to the project's **Readers** group (the project, its builds and branch policies, so Ether reads build validation as checks), then on each repository allows **Contribute**, **Create branch** and **Contribute to pull requests**. Running it again changes nothing that is in place.
-5. In Ether, as an owner: Settings, Git, Azure DevOps, **Microsoft Entra** (the organization URL is optional when `ETHER_ADO_ORG` is set). Ether checks it with the owner's own Microsoft account token at once.
+5. In Ether, as an owner: Settings, Shared Git, Azure DevOps, **Microsoft Entra** (the organization URL is optional when `ETHER_ADO_ORG` is set). Ether checks it with the owner's own Microsoft account token at once.
 6. Agents, each team agent, **Agent ID**: the identity client ID and the agent user printed in step 2. Then **Check**: Ether gets the agent user's token the same way as a run does, and says who Azure DevOps knows the agent as and how many repositories it can read. A wrong ID, a missing consent or a missing grant shows here, not in the first run.
-7. People who start personal runs: Settings, You, **My Microsoft account** shows whether their account is connected; "Sign in again with Microsoft" connects it.
+7. People who start personal runs: Settings, My accounts, **My Microsoft account** shows whether their account is connected; "Sign in again with Microsoft" connects it.
 8. New project: pick an Azure DevOps repository and the team agent.
 
 On the Git route an Azure DevOps repository is `dev.azure.com/<org>/<project>/<repo>` (the organization URL without the scheme, then the project and the repository, percent-encoded as in the URL). The push policy is the same as on GitHub: only the run branch; never the default branch or a branch with an enabled, blocking branch policy (a prefix policy covers each branch under it); the size caps. A PAT connection works the same way on any install, as the token's owner.
 
-**Several organizations.** Connect each one in Settings, Git. Ether chooses the connection by the organization of the repository. With more than one, a repository name has the organization first: `organization/project/repo`. The names from before stay in the first organization. An organization of another Entra tenant needs a PAT: Microsoft Entra and Agent ID work only in the tenant of the deployment ([limits](design/several-repositories.md#several-connections)).
+**Several organizations.** Connect each one in Settings, Shared Git. Ether chooses the connection by the organization of the repository. With more than one, a repository name has the organization first: `organization/project/repo`. The names from before stay in the first organization. An organization of another Entra tenant needs a PAT: Microsoft Entra and Agent ID work only in the tenant of the deployment ([limits](design/several-repositories.md#several-connections)).
 
 ### The management app
 
@@ -811,14 +811,14 @@ Stopping and starting both apps was run on a real deployment. The other commands
    With the gateway app, make a second pair. Do not run `ether owner init`: it makes another deployment, and the store would not fit it.
 6. **Set the node's secrets** ([section 4](#4-set-the-nodes-secrets)) and restart the revision. The log says `space default: leader, epoch N`.
 7. **Sign in.** With Microsoft Entra ID, run `entra-setup.sh` for the new deployment first: the federated credential names the old managed identity, and the redirect URL may be new. For agents with an Agent ID, run `agent-id-setup.sh` again for the same reason. Without Entra, old sessions still work on the same address; else `ether node claim` prints a sign-in code for the owner.
-8. **Personal spaces, without Entra only.** Each person opens Settings, "Nodes that hold my personal space", and adds the new node. Until then their private threads stay closed. With Entra there is no step.
+8. **Personal spaces, without Entra only.** Each person opens Settings, My devices, "Nodes that hold my personal space", and adds the new node. Until then their private threads stay closed. With Entra there is no step.
 9. **Check**: a project, an old thread, a model connection, and a new message.
 10. **Remove the old nodes.** `ether owner --dir <owner folder> remove --node <old node ID>` prints an entry; give it to a node with `ether node remove <entry>`. Then an old node key is of no use any more.
 
 ### What a restored deployment does
 
 - **Leases and epochs.** The new node takes each space at the next epoch. After a clean stop it leads at once. After a crash it waits until the old lease ran out on its own clock, about 12 s.
-- **Old node records.** The old nodes show as offline under Nodes (with Entra: as "does not answer" in Settings, System) and get no runs. Step 10 removes them.
+- **Old node records.** The old nodes show as offline in Settings, Nodes and storage (with Entra: as "does not answer" in Settings, System) and get no runs. Step 10 removes them.
 - **Runs that were under way** go on from their last saved step, once their run lease ended (30 s). Stop what you do not want.
 - **Kept sandboxes** are not in a backup. A thread whose sandbox is gone gets a new one from its saved step.
 - **The store opens only with the key of the backup.** With another key (such as the new one that the template made, when step 3 was left out) the node leads nothing, changes nothing and says "the store is encrypted". Put the right key into the vault and restart. A lost key cannot be replaced.
@@ -830,7 +830,7 @@ Stopping and starting both apps was run on a real deployment. The other commands
 - **The old deployment still runs.** Both have the same deployment ID and trust root, and each has its own store, so no lease keeps them apart. Data does not mix, but both act: schedules run twice, both answer the same PR, and on one sandbox group each can delete the sandboxes of the other. In the first seconds the new node can also send requests to the old one. Ether does not prevent this. Stop the old deployment first. This holds for a restore drill too: do it with no way to the Git host and with another sandbox group.
 - **An older backup** goes into an empty container only. The state is the one of that day. Work after it is lost in Ether; commits and PRs stay on the Git host. The epochs go back too, and that is safe in an empty container.
 - **A copy over a container that has data.** Do not do it. The old epochs and numbers come again and name objects that are still there. The store sees that and never takes the other object as its own, but spaces and files of two times would be mixed. A node that still runs would write over the copy.
-- **A backup of a place that the store has moved away from** (Settings, Storage). Its leases say `moved`, and no node leads there. Back up the place that `ETHER_REFEREE` names now.
+- **A backup of a place that the store has moved away from** (Settings, Nodes and storage; with Entra: Settings, System). Its leases say `moved`, and no node leads there. Back up the place that `ETHER_REFEREE` names now.
 
 ### What is proved
 

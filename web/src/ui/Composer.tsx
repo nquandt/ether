@@ -265,7 +265,7 @@ export function StartComposer({
 export function NoOwnModel() {
   return (
     <p className="s-note">
-      Your own chats use a model of your own, not the agents' shared models. <Link to="/settings">Add one in Settings</Link>.
+      Your own chats use a model of your own, not the agents' shared models. <Link to="/settings/$page" params={{ page: 'my-models' }}>Add one in Settings</Link>.
     </p>
   );
 }

@@ -43,13 +43,13 @@ Use one thread for one task. For a new task start a new thread: the agent then r
 
 ## Schedules and triggers
 
-A project can start work by itself: on a schedule, or for a new issue or pull request. Add them on the project's page.
+A project can start work by itself: on a schedule, or for a new issue or pull request. Add them in the project: **Settings**, **Schedules and triggers**.
 
 In a project with an agent they belong to the project and run as the agent. They go on when the person who added them is away or leaves the team. Delete one that nobody needs any more: every member of the project can do that. Their questions and failed runs go to the Inbox of every member.
 
 ## Your own chats
 
-**Threads** in your own space are private: nobody else can open them. They use a model of your own, not the agents' shared models. Add one in **Settings**: your GitHub Copilot plan or an API key. Without one you can still do everything in projects. To work on GitHub repositories there, select **Sign in with GitHub** in **Settings**, **My Git**: your threads then read and open pull requests as you.
+**Threads** in your own space are private: nobody else can open them. They use a model of your own, not the agents' shared models. Add one in **Settings**, **My models**: your GitHub Copilot plan or an API key. Without one you can still do everything in projects. To work on GitHub repositories there, select **Sign in with GitHub** in **Settings**, **My accounts**: your threads then read and open pull requests as you.
 
 ## What the agent can see and do
 

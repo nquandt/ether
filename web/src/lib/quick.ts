@@ -3,6 +3,7 @@
 // and the work items an answer names.
 
 import { plural } from './format';
+import { projectSettingsTitle, settingsTitle } from './settingsPages';
 
 /** What the shell knows about the data of the page; each part is optional. */
 export type PageData = {
@@ -33,7 +34,7 @@ const TABS: Record<string, string> = {
 export function pageContext(path: string, search: Record<string, unknown>, d: PageData): string {
   const str = (k: string) => (typeof search[k] === 'string' ? (search[k] as string) : undefined);
   const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
-  const [first, second, third] = parts;
+  const [first, second, third, fourth] = parts;
   switch (first) {
     case undefined:
       return 'New chat';
@@ -53,7 +54,10 @@ export function pageContext(path: string, search: Record<string, unknown>, d: Pa
     case 'projects': {
       const name = d.projects?.find((p) => p.id === second)?.name ?? 'A project';
       const tab = third ?? 'work';
-      if (tab !== 'work') return `${name} · ${TABS[tab] ?? tab}`;
+      if (tab !== 'work') {
+        const page = tab === 'settings' ? projectSettingsTitle(fourth) : undefined;
+        return [name, TABS[tab] ?? tab, page].filter(Boolean).join(' · ');
+      }
       const view = str('view') === 'list' ? 'Work list' : 'Work board';
       const items = d.work?.filter((w) => w.project === second);
       const sel = items?.find((w) => w.id === str('item'));
@@ -71,10 +75,11 @@ export function pageContext(path: string, search: Record<string, unknown>, d: Pa
       const a = d.agents?.find((x) => x.id === second);
       return a ? `Agents · ${a.name}` : 'An agent';
     }
-    case 'nodes':
-      return d.online != null ? `Nodes · ${d.online} online` : 'Nodes';
-    case 'settings':
-      return 'Settings';
+    case 'settings': {
+      const page = settingsTitle(second);
+      if (!page) return 'Settings';
+      return second === 'nodes' && d.online != null ? `Settings · ${page} · ${d.online} online` : `Settings · ${page}`;
+    }
     default:
       return 'Ether';
   }

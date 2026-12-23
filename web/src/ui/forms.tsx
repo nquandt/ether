@@ -574,7 +574,7 @@ export function ProjectForm({ onDone }: { onDone?: (p: Project) => void }) {
     );
   });
 
-  if (conns.length === 0) return <p className="muted">Connect your Git account first: Settings, Git.</p>;
+  if (conns.length === 0) return <p className="muted">Connect your Git account first: Settings, My accounts or Shared Git.</p>;
 
   return (
     <form

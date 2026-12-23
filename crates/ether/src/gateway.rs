@@ -1159,7 +1159,7 @@ async fn ask(
             Ok(None) => {
                 return Err((
                     StatusCode::UNAUTHORIZED,
-                    "the GitHub Copilot login is gone: sign in again in Settings, Models",
+                    "the GitHub Copilot login is gone: sign in again in Settings, My models",
                 )
                     .into_response());
             }

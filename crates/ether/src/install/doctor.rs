@@ -319,7 +319,7 @@ pub fn report(f: &Facts) -> String {
             "store",
             if f.store_only_here {
                 format!(
-                    "{store}: data only on this computer. Add cloud storage: Settings, This Ether, Storage (or ether storage move <location>)"
+                    "{store}: data only on this computer. Add cloud storage: Settings, Nodes and storage (or ether storage move <location>)"
                 )
             } else {
                 store.clone()
