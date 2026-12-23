@@ -265,13 +265,27 @@ Use a repository for tests that has at least one commit on its default branch.
 4. Send a second message in the same thread. It starts at once.
 5. Run the [isolation check](deploy-azure.md#check-the-isolation-of-a-sandbox) once. It must say `0 fail`.
 
-**Check:** the pull request is by the GitHub App or by the agent user, not by a person. Then your deployment is ready for people. Send them [Start in your team's Ether](guide/start-in-a-team.md).
+**Check:** the pull request is by the GitHub App or by the agent user, not by a person.
+
+### Check the renewal of the sign-in
+
+Do this before you let other people in. Version 0.1.11 reads the groups with a renewed sign-in token, and nobody has seen that with the real Microsoft Entra ID yet ([Known limits](#known-limits)). A start of a schedule does the same renewal as the daily check, so you do not have to wait a day.
+
+1. As an owner, sign in with Microsoft. In the project, add a schedule with a short interval and a small task, and wait for its first start.
+2. See that the schedule made a new thread and that you are still signed in.
+3. In Settings, **My Microsoft account**, see that the account is still connected.
+4. In the logs of both apps, search for `could not be read again`, `is in more groups` and `has no access any more`. There must be none.
+5. Delete the schedule.
+
+If one of these is wrong, do not let people in yet, and [report it](#report-a-problem) with the log line. If Ether signed you out, sign in again: you get your access back, and nothing is lost.
+
+**Check:** all the steps are right. Then your deployment is ready for people. Send them [Start in your team's Ether](guide/start-in-a-team.md).
 
 ## Known limits
 
 **Seen live on Azure (2026-12-22):** a new deployment from an empty resource group with this guide and version 0.1.8 (isolation check: 0 fail), its update to 0.1.9, the two private apps, runs on GitHub and on Azure DevOps with their pull requests, two agents with their own identities on Azure DevOps, a personal run on Azure DevOps as the person, a project whose agent was changed, a project with two repositories, builds in Rust, .NET, Go and Node, NuGet and npm packages from a private Azure Artifacts feed as the agent user, a second message in a running and in a suspended sandbox, saved files after a sandbox was gone, a restart of both apps and the delete of a sandbox in the middle of a run, a gateway that stops with no warning, the encryption of a store that had data, and the isolation of a sandbox.
 
-**Not seen live, only tested in CI:** an organization on `*.visualstudio.com`, a project with repositories of several GitHub organizations, and a restore of a backup on Azure.
+**Not seen live, only tested in CI:** the renewal of the sign-in without Microsoft Graph, new in 0.1.11 (if Entra leaves the groups out of a renewed token, Ether signs people out at the daily check and their schedules stop: [check it first](#check-the-renewal-of-the-sign-in)), an organization on `*.visualstudio.com`, a project with repositories of several GitHub organizations, and a restore of a backup on Azure.
 
 **Good to know:**
 
@@ -302,7 +316,7 @@ Use a repository for tests that has at least one commit on its default branch.
 3. Set the two new digests, and deploy as in part 3. A deployment removes each app secret and setting that you added by hand and that is not in the template. If you put your own sign-in (Easy Auth) in front of the web app, set its client secret again, and restart the app.
 4. See both apps with the new version in Settings, **System**.
 
-**From 0.1.10 or older:** Ether no longer asks Microsoft Graph. Run `entra-setup.sh` of part 5 again with `--use-existing` and `--token-key-vault`, set `entraTokenKeySecretName` if it is empty, and deploy. If you granted `GroupMember.Read.All` and `User.ReadBasic.All`, remove them from the app registration.
+**From 0.1.10 or older:** Ether no longer asks Microsoft Graph. Run `entra-setup.sh` of part 5 again with `--use-existing` and `--token-key-vault`, set `entraTokenKeySecretName` if it is empty, and deploy. If you granted `GroupMember.Read.All` and `User.ReadBasic.All`, remove them from the app registration. Then [check the renewal of the sign-in](#check-the-renewal-of-the-sign-in).
 
 Do not go back to an older image: it cannot always read what a newer one wrote. Go forward, or restore the backup.
 
