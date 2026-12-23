@@ -13,9 +13,11 @@ import {
   useProjects,
   useQuickChats,
   useThread,
+  useThreadCards,
   useThreads,
   useWork,
 } from '../api/hooks';
+import { actionCards, chatProject } from '../lib/cards';
 import { isCompany } from '../lib/company';
 import { letter } from '../lib/format';
 import { outbox } from '../lib/outbox';
@@ -27,6 +29,7 @@ import { ErrorLine } from '../ui/bits';
 import { NoOwnModel, TextBox } from '../ui/Composer';
 import { ArrowUp, AskIc, Check, Close, DockIc, External, FloatIc, MinIc, Plus, SelectionIc } from '../ui/icons';
 import { Markdown } from '../ui/Markdown';
+import { OwnLine, ToolCardBox } from '../ui/ToolCards';
 import { ASK_EVENT, QUICK_EVENT } from './commands';
 import { spaceName, useCtx } from './me';
 
@@ -370,7 +373,7 @@ function OpenChat({ head, onKept, ...bar }: Bar & { head: Head; onKept: () => vo
   return (
     <>
       <Top who="Assistant" title={title} bar={bar} />
-      {v ? <ChatBody v={v} /> : <div className="q-body"><ErrorLine error={q.error} /></div>}
+      {v ? <ChatBody v={v} onKeep={onKeep} keeping={keep.blocked} /> : <div className="q-body"><ErrorLine error={q.error} /></div>}
       <div className="q-foot">
         <Field
           placeholder={bar.docked ? 'Ask a follow-up' : 'Ask about this page'}
@@ -394,7 +397,7 @@ function OpenChat({ head, onKept, ...bar }: Bar & { head: Head; onKept: () => vo
 type Entry = { at: number; key: string; node: ReactNode };
 
 /** The conversation of a quick chat, in the order things happened. */
-function ChatBody({ v }: { v: ThreadView }) {
+function ChatBody({ v, onKeep, keeping }: { v: ThreadView; onKeep: () => void; keeping: boolean }) {
   const { me } = useCtx();
   const work = useWork();
   const navigate = useNavigate();
@@ -403,7 +406,7 @@ function ChatBody({ v }: { v: ThreadView }) {
   const entries: Entry[] = [];
   for (const m of v.messages) {
     let node: ReactNode;
-    if (m.author === 'system') node = <p className="sys-msg" style={{ margin: 0 }}>{m.body}</p>;
+    if (m.author === 'system') node = <p className="sys-msg" style={{ margin: 0 }}><OwnLine text={m.body.split('\n\n')[0] ?? ''} /></p>;
     else if (m.author === 'agent') {
       const refs = refsOf(m.body, work.data);
       node = (
@@ -454,8 +457,77 @@ function ChatBody({ v }: { v: ThreadView }) {
           </div>
         ))}
         {run && <RunLine v={v} run={run} />}
+        <Actions v={v} onKeep={onKeep} keeping={keeping} />
       </div>
     </div>
+  );
+}
+
+/**
+ * What the person can do with the answer (QuickChatDock board): at most 3
+ * actions that it proposes, and the hand-over of the chat to the agent of
+ * the project. A click opens the card with the exact text; only Approve
+ * does it.
+ */
+function Actions({ v, onKeep, keeping }: { v: ThreadView; onKeep: () => void; keeping: boolean }) {
+  const path = useLocation().pathname;
+  const cards = useThreadCards(v.thread.id);
+  const projects = useProjects();
+  const agents = useAgents();
+  const [open, setOpen] = useState<string | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const hand = useAct((project: string) =>
+    call(api.POST('/quick/{id}/handover', { params: { path: { id: v.thread.id } }, body: { project } })),
+  );
+  const card = cards.data?.find((c) => c.id === open);
+  useEffect(() => {
+    if (card) box.current?.scrollIntoView({ block: 'nearest' });
+  }, [card?.id, card?.state]);
+  // The answer first: nothing to act on while it is written.
+  const answered = v.messages.some((m) => m.author === 'agent');
+  if (!answered || v.run?.state === 'running' || v.run?.state === 'queued' || v.run?.state === 'needs_input') return null;
+  if (card)
+    return (
+      <div ref={box}>
+        <ToolCardBox key={card.id} c={card} small onClose={() => setOpen(null)} />
+      </div>
+    );
+  const actions = actionCards(cards.data);
+  const project = chatProject(v.thread.context, path, projects.data);
+  const agent = project && agents.data?.find((a) => a.projects.includes(project.id) && !a.stopped);
+  return (
+    <>
+      {actions.length > 0 && (
+        <div className="q-acts" role="group" aria-label="What the answer proposes">
+          {actions.map((c) => (
+            <button key={c.id} type="button" className="q-act" title={c.title} onClick={() => setOpen(c.id)}>
+              {c.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {project && agent && (
+        <div className="f-box q-hand">
+          <span className="muted">
+            A fix changes code. Quick chats only read. {agent.name} can take this chat and the findings into a new thread.
+          </span>
+          <div className="q-acts">
+            <button
+              type="button"
+              className="q-act pri"
+              disabled={hand.blocked}
+              onClick={() => hand.mutate(project.id, { onSuccess: (c) => setOpen(c.id) })}
+            >
+              Start a thread with {agent.name}
+            </button>
+            <button type="button" className="q-act" disabled={keeping} onClick={onKeep}>
+              Keep as thread
+            </button>
+          </div>
+          <ErrorLine error={hand.error} />
+        </div>
+      )}
+    </>
   );
 }
 

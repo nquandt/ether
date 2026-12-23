@@ -1,14 +1,15 @@
 import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
-import type { InboxItem } from '../api/client';
+import type { InboxItem, ToolCard } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, useInbox, useProjects, useThreads } from '../api/hooks';
+import { useAct, useCards, useInbox, useProjects, useThreads } from '../api/hooks';
 import { ago, agoWords, capital, useIsPhone } from '../lib/format';
 import { itemLine, needLine, openItems, updates, updatesSummary, UPDATES_SHOWN, type Update } from '../lib/inbox';
 import { spaceName, useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
 import { Dot, ErrorLine, QueryState, type Tone } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
+import { CardPane, CardRow } from '../ui/ToolCards';
 import { Alarm, Back, ChevRight, Close } from '../ui/icons';
 
 // The calm rules of the boards: amber needs you, red failed.
@@ -42,6 +43,7 @@ const kindName: Record<InboxItem['kind'], string> = {
 export function InboxPage() {
   const phone = useIsPhone();
   const inbox = useInbox();
+  const cards = useCards();
   const threads = useThreads();
   const projects = useProjects();
   const { me } = useCtx();
@@ -49,6 +51,9 @@ export function InboxPage() {
   const [allUpdates, setAllUpdates] = useState(false);
   const now = Date.now();
   const open = openItems(inbox.data, now);
+  const waiting = cards.data ?? [];
+  // The card that the person just answered stays open, to show its result.
+  const [answered, setAnswered] = useState<ToolCard | null>(null);
   const projectName = (id: string | null | undefined) =>
     id ? (projects.data?.find((p) => p.id === id)?.name ?? 'Project') : spaceName(me.person.name);
   const where = (i: InboxItem) => projectName(i.project);
@@ -56,12 +61,19 @@ export function InboxPage() {
   const line = (i: InboxItem) => itemLine(i, who(i), where(i), kindName[i.kind]);
   const ups = updates(inbox.data, threads.data, projectName, now);
   const current = (inbox.data ?? []).find((i) => i.id === sel) ?? (phone ? undefined : open[0]);
+  const card =
+    waiting.find((c) => c.id === sel) ??
+    (answered && answered.id === sel ? answered : sel == null && !phone ? waiting[0] : undefined);
+  const onAnswered = (c: ToolCard) => {
+    setAnswered(c);
+    setSel(c.id);
+  };
   const loading = (
     <div style={{ padding: phone ? '8px 20px' : '8px 24px' }}>
       <QueryState q={inbox} what="the inbox" />
     </div>
   );
-  const sub = inbox.data ? needLine(open.length) : '';
+  const sub = inbox.data ? needLine(open.length + waiting.length) : '';
 
   if (phone) {
     const sum = updatesSummary(ups);
@@ -70,6 +82,9 @@ export function InboxPage() {
         <PhoneTop title="Inbox" sub={sub} />
         <div className="scroll">
           {loading}
+          {waiting.map((c) => (
+            <CardRow key={c.id} c={c} phone onOpen={() => setSel(c.id)} />
+          ))}
           {open.map((i) => (
             <PhoneItem key={i.id} i={i} line={line(i)} onOpen={() => setSel(i.id)} />
           ))}
@@ -92,7 +107,7 @@ export function InboxPage() {
             </>
           )}
         </div>
-        {current && (
+        {(card || current) && (
           <div className="side-pane">
             <div className="c-nav">
               <button className="c-back" style={{ border: 0, background: 'none' }} onClick={() => setSel(null)}>
@@ -100,7 +115,11 @@ export function InboxPage() {
                 Inbox
               </button>
             </div>
-            <ItemView key={current.id} i={current} where={where(current)} onDone={() => setSel(null)} />
+            {card ? (
+              <CardPane key={card.id} card={card} phone onDone={onAnswered} />
+            ) : (
+              current && <ItemView key={current.id} i={current} where={where(current)} onDone={() => setSel(null)} />
+            )}
           </div>
         )}
       </>
@@ -114,8 +133,11 @@ export function InboxPage() {
         <h1 className="f-ptitle">Inbox</h1>
         <p className="f-psub">{sub}</p>
         {loading}
+        {waiting.map((c) => (
+          <CardRow key={c.id} c={c} on={card?.id === c.id} onOpen={() => setSel(c.id)} />
+        ))}
         {open.map((i) => (
-          <button key={i.id} className={'f-row' + (current?.id === i.id ? ' on' : '')} onClick={() => setSel(i.id)}>
+          <button key={i.id} className={'f-row' + (!card && current?.id === i.id ? ' on' : '')} onClick={() => setSel(i.id)}>
             <span className="dot" style={{ background: `var(--${tone[i.kind]})` }} />
             <span className="tx">
               <span className="t b">{i.title}</span>
@@ -128,7 +150,7 @@ export function InboxPage() {
           <>
             <p className="f-h">Updates</p>
             {shown.map((u) => (
-              <UpdateRow key={u.key} u={u} on={current?.id === ('item' in u ? u.item : '')} onOpen={setSel} />
+              <UpdateRow key={u.key} u={u} on={!card && current?.id === ('item' in u ? u.item : '')} onOpen={setSel} />
             ))}
             {!allUpdates && ups.length > UPDATES_SHOWN && (
               <button className="f-more ib-more" onClick={() => setAllUpdates(true)}>
@@ -139,7 +161,9 @@ export function InboxPage() {
         )}
       </section>
       <div className="f-col">
-        {current ? (
+        {card ? (
+          <CardPane key={card.id} card={card} phone={false} onDone={onAnswered} />
+        ) : current ? (
           <ItemView key={current.id} i={current} where={where(current)} onDone={() => setSel(null)} />
         ) : (
           <div className="f-head" />

@@ -2,11 +2,12 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProper
 import { Link, useCanGoBack, useParams, useRouter } from '@tanstack/react-router';
 import type { InboxItem, Message, PrRef, Run, ThreadView } from '../api/client';
 import { api, call, errorText } from '../api/client';
-import { isActive, useAct, useArchive, useDiff, useInbox, useThread } from '../api/hooks';
+import { isActive, useAct, useArchive, useDiff, useInbox, useThread, useThreadCards } from '../api/hooks';
 import { follows } from '../lib/follow';
 import { liveText } from '../lib/runline';
 import { keptText } from '../lib/kept';
 import { clock, plural, since, useIsPhone } from '../lib/format';
+import { openCards, ownLinks } from '../lib/cards';
 import { feedOf, LEVELS, nextLevel, type Level } from '../lib/feed';
 import { checksText, checksTone, outputsOf, outputsText, reviewText } from '../lib/outputs';
 import { planProgress, splitPlan } from '../lib/plan';
@@ -16,6 +17,7 @@ import { useReach } from '../lib/reach';
 import { spaceName, useCtx } from '../shell/me';
 import { useProjectLink } from '../shell/places';
 import { COMPOSE_EVENT } from '../shell/commands';
+import { OwnLine, ToolCardBox } from '../ui/ToolCards';
 import { Dot, ErrorLine, PlanList, QueryState, Seg, useEscape } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
 import { Markdown } from '../ui/Markdown';
@@ -467,9 +469,17 @@ function Conversation({
           )}
         </>
       )}
+      <CardList v={v} />
       <QueuedList v={v} />
     </div>
   );
+}
+
+/** The writes of the Assistant in this thread that wait for the person. */
+function CardList({ v }: { v: ThreadView }) {
+  const { me } = useCtx();
+  const cards = useThreadCards(v.thread.id, v.thread.space === me.person.space);
+  return openCards(cards.data).map((c) => <ToolCardBox key={c.id} c={c} />);
 }
 
 /** `named`: say who writes and when; the next message of the same writer leaves it out. */
@@ -528,10 +538,12 @@ function SystemMessage({ body }: { body: string }) {
   const rest = at < 0 ? '' : body.slice(at + 2).trim();
   return (
     <div className="sys-msg">
-      <p>{head}</p>
+      <p>
+        <OwnLine text={head} />
+      </p>
       {rest && (
         <details className="sys-more">
-          <summary>Show what Ether sent</summary>
+          <summary>{ownLinks(head).some((p) => p.href) ? 'Show the text' : 'Show what Ether sent'}</summary>
           <div className="md-msg">
             <Markdown text={rest} />
           </div>

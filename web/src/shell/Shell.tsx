@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
-import { isActive, needsYou, useAgents, useCompany, useInbox, useProjects, useThreads } from '../api/hooks';
+import { isActive, needsYou, useAgents, useCards, useCompany, useInbox, useProjects, useThreads } from '../api/hooks';
 import { initials, letter, useTheme } from '../lib/format';
 import { banner, copyTime, useReach, useUpdating } from '../lib/reach';
 import { PairBanners } from '../ui/pairing';
@@ -27,6 +27,7 @@ const tip = (title: string, id: CommandId) => withKeys(title, id, isMac(navigato
 
 function useCounts() {
   const inbox = useInbox();
+  const cards = useCards();
   const threads = useThreads();
   const agents = useAgents();
   const names = new Set((agents.data ?? []).map((a) => a.name));
@@ -34,7 +35,7 @@ function useCounts() {
     (threads.data ?? []).filter((t) => t.state === 'running' && names.has(t.worker)).map((t) => t.worker),
   );
   return {
-    inbox: needsYou(inbox.data).length,
+    inbox: needsYou(inbox.data).length + (cards.data?.length ?? 0),
     agentsRunning: running.size,
   };
 }

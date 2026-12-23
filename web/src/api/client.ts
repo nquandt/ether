@@ -26,6 +26,8 @@ export type PrRef = S['PrRef'];
 export type WorkItem = S['WorkItem'];
 export type ItemState = S['ItemState'];
 export type InboxItem = S['InboxItem'];
+/** A write of the Assistant that waits for the person. */
+export type ToolCard = S['ToolCard'];
 export type NodesView = S['NodesView'];
 export type NodeInfo = S['NodeInfo'];
 export type PiLogin = S['PiLogin'];

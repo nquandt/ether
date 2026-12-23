@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { api, call } from '../api/client';
-import { needsYou, useAct, useAgents, useBackends, useCompany, useGit, useInbox, useProjects, useSetup, useStorage, useThreads } from '../api/hooks';
+import { needsYou, useAct, useAgents, useBackends, useCards, useCompany, useGit, useInbox, useProjects, useSetup, useStorage, useThreads } from '../api/hooks';
 import { storagePage, type SettingsPageId } from '../lib/settingsPages';
 import { plural, useIsPhone } from '../lib/format';
 import { gitAuthLabel } from '../lib/settings';
@@ -69,7 +69,8 @@ export function Home() {
   const threads = useThreads();
   const projects = useProjects();
   const inbox = useInbox();
-  const waiting = needsYou(inbox.data);
+  const cards = useCards();
+  const waiting = [...(cards.data ?? []), ...needsYou(inbox.data)];
   const checklist = me.person.owner && setup.data && !setup.data.checklist_done;
 
   if (offline && !threads.data) return <PausedView />;

@@ -2782,3 +2782,60 @@ body {
   padding-top: 8px;
   border-top: 1px solid var(--border);
 }
+
+/* Cards: a write of the Assistant that waits for the person, with the exact
+   text (ui/ToolCards.tsx). */
+.o .tc-lines {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 21px;
+}
+.o .tc-lines dt {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--muted-foreground);
+}
+.o .tc-lines dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  /* A long text scrolls here: Approve stays near it, and nothing is cut. */
+  max-height: 320px;
+  overflow-y: auto;
+}
+.o .tc-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.o .tc p {
+  margin: 0;
+}
+.o .tc.sm {
+  padding: 12px 14px;
+}
+.o .tc.sm .bt {
+  font-size: 14px;
+}
+.o .tc.sm .tc-lines {
+  font-size: 13px;
+  line-height: 19px;
+}
+.o .tc.sm .tc-lines dd {
+  max-height: 200px;
+}
+.o .own-link {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.o .f-box.q-hand {
+  padding: 12px 14px;
+  gap: 8px;
+  background: var(--field);
+  border-color: var(--border);
+  font-size: 13px;
+}
