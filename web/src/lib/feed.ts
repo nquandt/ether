@@ -9,9 +9,12 @@
  * - detailed: each group open, a step a row; its output opens on a click.
  * - verbose: every output open too, and a row for each model call.
  */
-import type { Message, Run, Step } from '../api/client';
+import type { Message, Run, Start, Step } from '../api/client';
 import { answeredQuestions } from './answers';
 import { plural } from './format';
+import { lasted } from './start';
+
+export { lasted };
 
 export type Level = 'compact' | 'detailed' | 'verbose';
 
@@ -72,7 +75,9 @@ export type FeedItem =
       /** The message before it in the feed is by someone else: say who writes. */
       named: boolean;
     }
-  /** A question or an answer that no message of the thread holds. */
+  /** The start of the run's newest sandbox; `where`: what its step says ("Set up on mini-1"). */
+  | { type: 'start'; key: string; start: Start; where: string | null }
+  /** A question or an answer that no message of the thread holds, or a line of Ether. */
   | { type: 'line'; key: string; text: string };
 
 const VERBS: [RegExp, Kind, string][] = [
@@ -144,15 +149,6 @@ function rowOf(s: Step, before: number | null): Row {
   return { ...base, kind, tool: word, text: s.title, code: false, failed, hint: null };
 }
 
-/** A short length of time: "4s", "2m 5s", "1h 3m". */
-export function lasted(ms: number): string {
-  const s = Math.max(1, Math.round(ms / 1000));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return s % 60 ? `${m}m ${s % 60}s` : `${m}m`;
-  return m % 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 60)}h`;
-}
-
 /** The time that the model calls of these rows took: "thought 48s", or null. */
 function thought(rows: Row[]): string | null {
   const calls = rows.filter((r) => r.kind === 'thought');
@@ -191,7 +187,16 @@ export function setupLabel(rows: Row[], started: number): string {
     .join(' · ');
 }
 
-type FeedRun = Pick<Run, 'state' | 'started' | 'error'>;
+type FeedRun = Pick<Run, 'state' | 'started' | 'error' | 'start' | 'tries'>;
+
+/** Another node goes on with the run: a line of its own (moved_text in runner.rs). */
+const MOVED = /continues this run|gave this run to|moved this run to/;
+
+/** The end of a try, as the server names its step. */
+const ENDED = /^Failed(, retrying once)?$/;
+
+/** A title with no time at its end: the start of the sandbox has its own. */
+const noTime = (title: string) => title.replace(/ \(\d[^()]*(?:s|ms)\)$/, '');
 
 /**
  * The feed of a thread. The steps keep their own order (they are numbered);
@@ -225,6 +230,21 @@ export function feedOf(messages: Message[], steps: Step[], run: FeedRun | null |
     out.push({ type: 'line', key: s.id, text: s.title });
   };
 
+  const start = run?.start;
+  let placed = !start;
+  const startHere = () => {
+    if (!start || placed) return;
+    placed = true;
+    settingUp = false;
+    group = null;
+    writer = null;
+    const where = steps.find((s) => s.seq === start.at && s.kind === 'setup')?.title ?? null;
+    out.push({ type: 'start', key: `start-${start.at}`, start, where });
+  };
+  const startSays = new Set((start?.steps ?? []).filter((x) => x.state === 'failed').map((x) => x.title));
+  // The box of the failed run says why each try ended.
+  const boxed = new Set(run?.state === 'failed' ? [run.error, ...(run.tries ?? []).map((t) => t.error)] : []);
+
   let before = run?.started ?? null;
   let settingUp = true;
   steps.forEach((s, i) => {
@@ -233,6 +253,14 @@ export function feedOf(messages: Message[], steps: Step[], run: FeedRun | null |
     messagesUntil(s.created - 1);
     const since = before;
     before = s.created;
+    if (start && s.seq >= start.at) {
+      startHere();
+      if (s.kind === 'setup' || (s.kind === 'error' && startSays.has(noTime(s.title)))) return;
+    }
+    if (s.kind === 'note' && MOVED.test(s.title)) {
+      line(s);
+      return;
+    }
     if (settingUp && s.kind !== 'setup' && !(s.kind === 'error' && !toolOf(s.title)) && s.kind !== 'note') {
       settingUp = false;
       group = null;
@@ -247,7 +275,7 @@ export function feedOf(messages: Message[], steps: Step[], run: FeedRun | null |
         break;
       // The box of the failed run says it.
       case 'error':
-        if (run?.state === 'failed' && i === steps.length - 1 && s.detail === run.error) return;
+        if (ENDED.test(s.title) && boxed.has(s.detail)) return;
         break;
       case 'question': {
         const at = s.title.indexOf('asks: ');
@@ -270,6 +298,7 @@ export function feedOf(messages: Message[], steps: Step[], run: FeedRun | null |
     }
   });
   messagesUntil(Infinity);
+  startHere();
   for (const g of out) {
     if (g.type === 'steps') g.label = stepsLabel(g.rows);
     if (g.type === 'setup') g.label = setupLabel(g.rows, run?.started ?? g.rows[0]?.at ?? 0);
