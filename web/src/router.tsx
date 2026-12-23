@@ -1,6 +1,6 @@
 import { createRootRoute, createRoute, createRouter, Navigate } from '@tanstack/react-router';
 import { Root } from './shell/Root';
-import { Home } from './pages/Home';
+import { Home, ThreadsPage } from './pages/Home';
 import { Claim } from './pages/SignIn';
 import { ThreadPage } from './pages/Thread';
 import { InboxPage } from './pages/Inbox';
@@ -9,6 +9,7 @@ import { SpacePage } from './pages/Space';
 import { AgentsPage } from './pages/Agents';
 import { NodesPage } from './pages/Nodes';
 import { useSetup } from './api/hooks';
+import { GoOnce, useProjectLink } from './shell/places';
 import { SettingsPage } from './pages/Settings';
 import { PairApprovePage } from './ui/pairing';
 import { ArchivedPage, SearchPage } from './pages/Search';
@@ -38,6 +39,8 @@ export const signInRoute = createRoute({
 /** The approval page that the QR code of a new device opens. */
 const pair = createRoute({ getParentRoute: () => rootRoute, path: '/pair/$id', component: PairApprovePage });
 
+const threads = createRoute({ getParentRoute: () => rootRoute, path: '/threads', component: ThreadsPage });
+
 export const threadRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/threads/$space/$id',
@@ -65,7 +68,8 @@ const projectIndex = createRoute({
   path: '/projects/$id',
   component: function ProjectIndex() {
     const { id } = projectIndex.useParams();
-    return <Navigate to="/projects/$id/$tab" params={{ id, tab: 'work' }} search={{}} replace />;
+    const link = useProjectLink();
+    return <GoOnce key={id} to={link(id)} />;
   },
 });
 
@@ -98,6 +102,7 @@ const routeTree = rootRoute.addChildren([
   claimRoute,
   signInRoute,
   pair,
+  threads,
   threadRoute,
   inbox,
   work,

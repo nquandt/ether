@@ -9,10 +9,15 @@ import { PairBanners } from '../ui/pairing';
 import { LogoMark } from '../ui/Logo';
 import { AgentIc, AskIc, Gear, InboxIc, NewChatIc, NodeIc, Plus, Search, ThreadsIc, WorkIc } from '../ui/icons';
 import { splitArchived } from '../lib/search';
+import { projectOf } from '../lib/places';
+import { recentThreads } from '../lib/work';
+import { Dot } from '../ui/bits';
+import { threadLine, useWhere } from '../ui/rows';
 import { isMac, withKeys, type CommandId } from '../lib/shortcuts';
 import { fabPlace } from '../lib/quick';
 import { newChat, openNewProject, openPalette, openQuick } from './commands';
 import { spaceName, useCtx } from './me';
+import { useProjectLink, useVisits } from './places';
 import { QuickChat } from './Quick';
 
 /** A tooltip with the shortcut of its command: "Inbox (G then I)". */
@@ -56,8 +61,12 @@ export function DesktopShell({ children }: { children: ReactNode }) {
   const counts = useCounts();
 
   const on = (test: boolean) => (test ? ' on' : '');
-  const inProject = (id: string) => path.startsWith(`/projects/${id}`);
-  const workTab = /^\/projects\/[^/]+\/work/.test(path) || path === '/work';
+  useVisits();
+  const threads = useThreads();
+  const project = projectOf(path, threads.data);
+  const projectLink = useProjectLink();
+  const where = useWhere();
+  const recent = recentThreads(threads.data ?? []);
   const theme = useTheme();
 
   return (
@@ -85,7 +94,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
           </button>
         </div>
         <a
-          className="f-nav"
+          className={'f-nav' + on(path === '/')}
           href="/"
           title={tip('New chat', 'new-chat')}
           onClick={(e) => {
@@ -97,7 +106,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
           <span>New chat</span>
           <span className="n">N</span>
         </a>
-        <Link to="/" title={tip('Threads', 'go-threads')} className={'f-nav' + on(path === '/' || path.startsWith('/threads'))}>
+        <Link to="/threads" title={tip('Threads', 'go-threads')} className={'f-nav' + on(path === '/threads')} activeOptions={{ exact: true }}>
           <ThreadsIc />
           <span>Threads</span>
         </Link>
@@ -106,41 +115,60 @@ export function DesktopShell({ children }: { children: ReactNode }) {
           <span>Inbox</span>
           {counts.inbox > 0 && <span className="n">{counts.inbox}</span>}
         </Link>
-        <Link to="/work" title={tip('Work', 'go-work')} className={'f-nav' + on(workTab)}>
+        <Link to="/work" title={tip('Work', 'go-work')} className={'f-nav' + on(path === '/work')}>
           <WorkIc />
           <span>Work</span>
         </Link>
-        <p className="f-label">
-          Projects
-          {!offline && (
-            <button type="button" className="f-add" aria-label="New project" title="New project" onClick={openNewProject}>
-              <Plus size={14} />
-            </button>
+        <div className="f-mid">
+          <p className="f-label">
+            Projects
+            {!offline && (
+              <button type="button" className="f-add" aria-label="New project" title="New project" onClick={openNewProject}>
+                <Plus size={14} />
+              </button>
+            )}
+          </p>
+          <Link to="/space" className={'f-proj' + on(path === '/space')}>
+            <span className="l">{letter(me.person.name)}</span>
+            <span className="n">{spaceName(me.person.name)}</span>
+          </Link>
+          {split.active.map((p) => (
+            <Link
+              key={p.id}
+              {...projectLink(p.id)}
+              className={'f-proj' + on(project === p.id)}
+              title={p.name}
+            >
+              <span className="l">{letter(p.name)}</span>
+              <span className="n">{p.name}</span>
+            </Link>
+          ))}
+          {split.archived.length > 0 && (
+            <Link to="/archived" className={'f-proj' + on(path === '/archived')} title="Archived projects">
+              <span className="n faint">Archived · {split.archived.length}</span>
+            </Link>
           )}
-        </p>
-        <Link to="/space" className={'f-proj' + on(path === '/space')}>
-          <span className="l">{letter(me.person.name)}</span>
-          <span className="n">{spaceName(me.person.name)}</span>
-        </Link>
-        {split.active.map((p) => (
-          <Link
-            key={p.id}
-            to="/projects/$id/$tab"
-            params={{ id: p.id, tab: 'work' }}
-            search={{}}
-            className={'f-proj' + on(inProject(p.id))}
-            title={p.name}
-          >
-            <span className="l">{letter(p.name)}</span>
-            <span className="n">{p.name}</span>
-          </Link>
-        ))}
-        {split.archived.length > 0 && (
-          <Link to="/archived" className={'f-proj' + on(path === '/archived')} title="Archived projects">
-            <span className="n faint">Archived · {split.archived.length}</span>
-          </Link>
-        )}
-        <span style={{ flex: 1 }} />
+          {recent.length > 0 && (
+            <>
+              <p className="f-label">Recent</p>
+              {recent.map((t) => {
+                const { tone } = threadLine(t, '', me.person.id);
+                return (
+                  <Link
+                    key={t.id}
+                    to="/threads/$space/$id"
+                    params={{ space: t.space, id: t.id }}
+                    className={'f-proj' + on(path === `/threads/${t.space}/${t.id}`)}
+                    title={`${t.title} · ${where(t, projects.data)}`}
+                  >
+                    <span className="n">{t.title}</span>
+                    {tone && <Dot tone={tone} />}
+                  </Link>
+                );
+              })}
+            </>
+          )}
+        </div>
         <Link to="/agents" title={tip('Agents', 'go-agents')} className={'f-nav' + on(path.startsWith('/agents'))}>
           <AgentIc />
           <span>Agents</span>
@@ -284,9 +312,10 @@ export function PhoneShell({
   const path = useLocation().pathname;
   const counts = useCounts();
   const signOut = useSignOut();
+  useVisits();
   const tabs = !path.startsWith('/threads/');
   const theme = useTheme();
-  const tab = path === '/inbox' ? 'inbox' : path.startsWith('/projects') || path === '/work' ? 'work' : path === '/' || path === '/space' ? 'threads' : '';
+  const tab = path === '/inbox' ? 'inbox' : path.startsWith('/projects') || path === '/work' ? 'work' : path === '/' || path === '/threads' || path === '/space' ? 'threads' : '';
   return (
     <div className={`o ph-app ${theme}` + (tabs ? '' : ' no-tabs')}>
       {offline && <OfflineBanner />}

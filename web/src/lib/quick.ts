@@ -36,8 +36,9 @@ export function pageContext(path: string, search: Record<string, unknown>, d: Pa
   const [first, second, third] = parts;
   switch (first) {
     case undefined:
-      return d.threads ? `Threads · ${plural(d.threads.length, 'thread')}` : 'Threads';
+      return 'New chat';
     case 'threads': {
+      if (!third) return d.threads ? `Threads · ${plural(d.threads.length, 'thread')}` : 'Threads';
       const t = d.threads?.find((x) => x.id === third);
       return t ? `Thread · ${t.title}` : 'A thread';
     }
@@ -152,6 +153,6 @@ export function refsOf<I extends { key: string }>(text: string, items: I[] | und
  */
 export function fabPlace(path: string, phone: boolean): 'hidden' | 'corner' | 'above-tabs' {
   if (path.startsWith('/threads/')) return 'hidden';
-  if (phone) return path === '/' ? 'hidden' : 'above-tabs';
+  if (phone) return path === '/' || path === '/threads' ? 'hidden' : 'above-tabs';
   return 'corner';
 }

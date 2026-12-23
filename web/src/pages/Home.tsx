@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { api, call } from '../api/client';
 import { isActive, needsYou, useAct, useAgents, useBackends, useCompany, useGit, useInbox, useProjects, useSetup, useStorage, useThreads } from '../api/hooks';
@@ -7,17 +7,57 @@ import { gitAuthLabel } from '../lib/settings';
 import { showNudge } from '../lib/storage';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
-import { Dot, ErrorLine, QueryState } from '../ui/bits';
+import { Dot, Empty, ErrorLine, QueryState } from '../ui/bits';
 import { StartComposer } from '../ui/Composer';
 import { AgentForm, CopilotSignInButton, GitForm, kindName, ModelForm, ProjectForm } from '../ui/forms';
 import { Check, ChevRight } from '../ui/icons';
 import { ThreadRow } from '../ui/rows';
 import { PausedView } from './Paused';
 
-/** How many done threads Threads home lists before "All threads". */
+/** How many done threads the list of a phone shows before "All threads". */
 const RECENT = 12;
 
-/** Threads home: the start composer, then what needs you and what runs. */
+/** Threads in the sidebar: every thread that the person sees. A phone has one page for it and the composer. */
+export function ThreadsPage() {
+  const phone = useIsPhone();
+  const threads = useThreads();
+  const projects = useProjects();
+  const { offline } = useCtx();
+  if (phone) return <Home />;
+  if (offline && !threads.data) return <PausedView />;
+  const list = threads.data ?? [];
+  const groups = [
+    { label: 'Running', rows: list.filter(isActive) },
+    { label: 'Recent', rows: list.filter((t) => !isActive(t)) },
+  ].filter((g) => g.rows.length > 0);
+  return (
+    <div className="f-col">
+      <div className="f-head">
+        <b role="heading" aria-level={1}>
+          Threads
+        </b>
+      </div>
+      <div className="scroll" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+        <div className="page" style={{ padding: '12px 24px 40px', gap: 0 }}>
+          <QueryState q={threads} what="your threads" />
+          {groups.map((g) => (
+            <Fragment key={g.label}>
+              <p className="f-h" style={{ padding: '14px 16px 6px' }}>
+                {g.label}
+              </p>
+              {g.rows.map((t) => (
+                <ThreadRow key={t.id} t={t} projects={projects.data} />
+              ))}
+            </Fragment>
+          ))}
+          {threads.data && list.length === 0 && <Empty title="No threads yet">Start one with New chat.</Empty>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The start page: the composer and what needs you. On a phone also the threads, which the sidebar has elsewhere. */
 export function Home() {
   const { me, offline } = useCtx();
   const phone = useIsPhone();
@@ -35,11 +75,8 @@ export function Home() {
 
   if (offline && !threads.data) return <PausedView />;
 
-  const lists = (
+  const needs = (
     <>
-      <div style={{ padding: phone ? '0' : '0 16px' }}>
-        <QueryState q={threads} what="your threads" />
-      </div>
       {waiting.length > 0 && (
         // The Inbox in one line, as on the Start boards: the count, then the first question.
         <Link to="/inbox" className="banner warn need-line" style={{ margin: phone ? '0 0 8px' : '0 0 12px' }}>
@@ -52,23 +89,30 @@ export function Home() {
           <ChevRight />
         </Link>
       )}
+    </>
+  );
+  // Only a phone shows them here.
+  const lists = (
+    <>
+      <QueryState q={threads} what="your threads" />
+      {needs}
       {running.length > 0 && (
         <>
-          <p className={phone ? 'c-h' : 'f-h'} style={{ padding: phone ? '8px 0 4px' : '8px 16px 6px' }}>
+          <p className="c-h" style={{ padding: '8px 0 4px' }}>
             Running
           </p>
           {running.map((t) => (
-            <ThreadRow key={t.id} t={t} projects={projects.data} phone={phone} />
+            <ThreadRow key={t.id} t={t} projects={projects.data} phone />
           ))}
         </>
       )}
       {recent.length > 0 && (
         <>
-          <p className={phone ? 'c-h' : 'f-h'} style={{ padding: phone ? '14px 0 4px' : '18px 16px 6px' }}>
+          <p className="c-h" style={{ padding: '14px 0 4px' }}>
             Recent
           </p>
           {recent.map((t) => (
-            <ThreadRow key={t.id} t={t} projects={projects.data} phone={phone} />
+            <ThreadRow key={t.id} t={t} projects={projects.data} phone />
           ))}
           {done.length > RECENT && (
             <button type="button" className="f-more" onClick={() => setAll(!all)}>
@@ -100,6 +144,8 @@ export function Home() {
 
   return (
     <div className="f-col scroll" style={{ alignItems: 'center' }}>
+      {/* The composer sits about a fifth down the page, near where the eyes rest. */}
+      {!checklist && <span style={{ flex: '0 0 16%' }} />}
       <div className="page" style={{ padding: '56px 24px 40px', gap: 16 }}>
         {/* Row 9: the setup list stays here alone until it is done or hidden. */}
         {checklist && setup.data ? (
@@ -110,7 +156,7 @@ export function Home() {
               What should we work on?
             </h1>
             <StartComposer />
-            <div style={{ paddingTop: 8 }}>{lists}</div>
+            <div style={{ paddingTop: 8 }}>{needs}</div>
           </>
         )}
       </div>

@@ -1,5 +1,15 @@
 # Threads
 
+## Find your way
+
+- **New chat** opens the start page: a composer, and what needs you.
+- **Threads** lists every thread that you can see.
+- **Recent** in the sidebar has the eight threads that changed last. A dot shows that a thread works, asks you, or failed.
+- A project opens where you left it: the tab, or the thread that was open. Select the project again to go from the thread up to its tab. Each browser keeps this for itself.
+- **Work** opens the work items of the project that you had open last.
+
+On a phone, **Threads** has the list and the composer on one page, and the arrow in a thread goes back to the page before it.
+
 A thread is one conversation about one task. You write what you want, an agent or the Assistant works on it, and the thread keeps the messages, the steps and the results together.
 
 This page covers how to read a thread. How to start, steer and stop one is still to write.

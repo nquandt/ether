@@ -13,7 +13,9 @@ test('two deployments with the default name differ by their host', () => {
 });
 
 test('the page of a path', () => {
-  expect(pageOf('/')).toBe('Threads');
+  expect(pageOf('/')).toBe('New chat');
+  expect(pageOf('/threads')).toBe('Threads');
+  expect(pageOf('/threads/s/t')).toBe('Thread');
   expect(pageOf('/projects/p1/board')).toBe('Project');
   expect(pageOf('/sign-in')).toBe('Sign in');
   expect(pageOf('/nothing')).toBeUndefined();

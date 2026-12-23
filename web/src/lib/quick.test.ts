@@ -28,7 +28,7 @@ describe('pageContext', () => {
   });
 
   it('names the other pages with what they show', () => {
-    expect(pageContext('/', {}, data)).toBe('Threads · 1 thread');
+    expect(pageContext('/threads', {}, data)).toBe('Threads · 1 thread');
     expect(pageContext('/threads/s1/t1', {}, data)).toBe('Thread · Retry failed payouts');
     expect(pageContext('/threads/s1/t9', {}, data)).toBe('A thread');
     expect(pageContext('/inbox', {}, data)).toBe('Inbox · 2 waiting');
@@ -44,7 +44,7 @@ describe('pageContext', () => {
   });
 
   it('leaves out counts that are not loaded yet', () => {
-    expect(pageContext('/', {}, {})).toBe('Threads');
+    expect(pageContext('/', {}, {})).toBe('New chat');
     expect(pageContext('/inbox', {}, {})).toBe('Inbox');
     expect(pageContext('/nodes', {}, {})).toBe('Nodes');
   });
@@ -101,6 +101,7 @@ describe('the floating Quick chat button', () => {
     expect(fabPlace('/threads/sp-1/t1', true)).toBe('hidden');
     // Threads home on a phone has its one-line composer at the bottom.
     expect(fabPlace('/', true)).toBe('hidden');
+    expect(fabPlace('/threads', true)).toBe('hidden');
   });
 
   it('sits at the bottom right on a desktop, above the tab bar on a phone', () => {

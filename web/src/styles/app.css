@@ -93,6 +93,23 @@ body {
 .o .f-proj:hover {
   color: var(--foreground);
 }
+/* The projects and the recent threads scroll; the places above and the
+   account below stay. */
+.o .f-mid {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.o .f-mid > * {
+  flex: none;
+}
+.o .f-mid .f-proj .n {
+  flex: 1;
+}
 /* A long project name ends in an ellipsis on one line. */
 .o .f-proj .n {
   min-width: 0;

@@ -1,5 +1,5 @@
 import { Fragment, useState } from 'react';
-import { Link, Navigate, useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import type { EventKind, ItemState, LateEvent, MissedRun, OutsideItem, Project, Thread, WorkItem } from '../api/client';
 import { api, call } from '../api/client';
 import {
@@ -21,7 +21,9 @@ import { allRepos, listProblem, listText, reposText, type FormRepo } from '../li
 import { foldedOnPhone, phoneWorkLine, threadStateText, workGroups, workLine } from '../lib/work';
 import { everyText, lateText, missedText, nextText } from '../lib/schedule';
 import { useCtx } from '../shell/me';
+import { GoOnce, usePlaces } from '../shell/places';
 import { PhoneTop } from '../shell/Shell';
+import { TABS, type Tab } from '../lib/places';
 import { Confirm, Dot, Empty, ErrorLine, Field, Group, Seg, useEscape } from '../ui/bits';
 import { Changed, useEdit } from '../ui/changed';
 import { StartComposer } from '../ui/Composer';
@@ -32,12 +34,14 @@ import { RepoList } from '../ui/RepoList';
 import { ThreadRow } from '../ui/rows';
 import { AgentRow } from './Agents';
 
-/** Work in the sidebar: the work of the first project. */
+/** Work in the sidebar: the work of the project that was open last, else of the first. */
 export function WorkHome() {
   const projects = useProjects();
   const phone = useIsPhone();
-  const first = projects.data?.find((p) => p.archived == null);
-  if (first) return <Navigate to="/projects/$id/$tab" params={{ id: first.id, tab: 'work' }} search={{}} replace />;
+  const { last } = usePlaces();
+  const active = projects.data?.filter((p) => p.archived == null) ?? [];
+  const first = active.find((p) => p.id === last) ?? active[0];
+  if (first) return <GoOnce to={{ to: '/projects/$id/$tab', params: { id: first.id, tab: 'work' }, search: {} }} />;
   if (!projects.data) return <div className="f-col" />;
   return (
     <div className="f-col scroll" style={{ alignItems: 'center' }}>
@@ -67,8 +71,7 @@ function actsAsName(p: Project, agents: { id: string; name: string }[] | undefin
   return people?.find((x) => x.id === id)?.name ?? 'its owner';
 }
 
-const TABS = ['overview', 'threads', 'work', 'agents', 'settings'] as const;
-const TAB_LABEL: Record<(typeof TABS)[number], string> = {
+const TAB_LABEL: Record<Tab, string> = {
   overview: 'Overview',
   threads: 'Threads',
   work: 'Work',
