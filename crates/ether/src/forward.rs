@@ -219,7 +219,7 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
             Ok(Ok(answer)) => break answer,
             // Refused before the request ran (a certificate, a bad message):
             // serve it here, with the calls of each read and write.
-            Ok(Err(MeshError::Refused(_))) => {
+            Ok(Err(MeshError::Refused(_) | MeshError::UnknownPeer)) => {
                 return next.run(Request::from_parts(parts, Body::from(body))).await;
             }
             Ok(Err(e)) => {
