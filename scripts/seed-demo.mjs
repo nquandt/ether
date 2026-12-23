@@ -266,7 +266,7 @@ async function main() {
         step: (r.steps || []).length,
         plan: r.plan || [],
         holder: '',
-        holder_name: '',
+        holder_name: r.node || '',
         lease_epoch: 0,
         lease_until: 0,
         repo: space === 'team' ? project.repo : o.repo || null,
@@ -279,6 +279,26 @@ async function main() {
         question: r.question || null,
         error: r.error || null,
         activity: r.activity || null,
+        // The branch of its repository on the host, the start of its sandbox
+        // and why it failed.
+        ...(r.on_host
+          ? {
+              repos: [
+                {
+                  host: 'github',
+                  name: project.repo,
+                  folder: project.repo.split('/')[1],
+                  base: 'main',
+                  branch: r.branch,
+                  changes: r.changes || null,
+                  ...r.on_host,
+                },
+              ],
+            }
+          : {}),
+        start: r.start || null,
+        failure: r.failure || null,
+        tries: r.tries || [],
         started: at(r.started || last + 10 * min),
         updated: at(last),
         fix_runs: r.fix_runs || 0,
@@ -314,6 +334,23 @@ async function main() {
   const setupSteps = (ago) => [
     ['setup', 'Cloned the repository', `${project.repo} at main`, ago],
     ['setup', 'Started the sandbox', 'host sandbox, 2 CPU', ago - 1000],
+  ];
+  // What a sandbox did before the agent began: [what, title, seconds, state,
+  // output]. Without `ready`, it still starts.
+  const start = (seq, ago, steps, ready = true) => {
+    let t = at(ago);
+    const list = steps.map(([what, title, seconds, state = 'done', detail = null]) => {
+      const started = t;
+      t += seconds * 1000;
+      return { what, title, state, started, ended: state === 'running' ? null : t, detail };
+    });
+    return { at: seq, steps: list, ready: ready ? t : null };
+  };
+  const setUp = [
+    ['create', 'Created the sandbox', 3],
+    ['connect', 'Connected', 1],
+    ['clone', `Cloned ${project.repo}`, 6],
+    ['tools', 'Installed node 24', 22],
   ];
   const changes = {
     files: [
@@ -417,13 +454,39 @@ async function main() {
         { text: 'Open a PR', state: 'todo' },
       ],
       steps: [
-        ...setupSteps(39 * min),
+        ['setup', 'Set up on ci-west-2', null, 39 * min],
         ['model', 'Planned the change', null, 35 * min],
         ['tool', 'Wrote web/src/lib/theme.ts', null, 20 * min],
+        ['note', 'ci-west-2 went offline. mini-1 continues this run from step 3.', null, 15 * min],
         ['tool', 'Ran npm test', '3 passed', 12 * min],
       ],
+      node: 'mini-1',
+      start: start(1, 39 * min, [
+        ...setUp,
+        ['command', 'The setup command failed (exit code 1): npm run build:icons', 9, 'failed', 'npm error Missing script: "build:icons"'],
+      ]),
+      branch: 'rook/theme-picker',
+      on_host: { commits: null, unpushed: true },
       changes,
       diff,
+    },
+  });
+
+  // A sandbox that starts.
+  thread('team', 'starting', {
+    title: 'Explain how the sign-in works',
+    worker: 'Rook',
+    agent: rook,
+    state: 'running',
+    messages: [['me', 'Explain how the sign-in works, with the files.', min / 2]],
+    run: {
+      state: 'running',
+      started: min / 2,
+      spent: 0,
+      tokens: 0,
+      node: 'mini-1',
+      steps: [['setup', 'Set up on mini-1', null, min / 2]],
+      start: start(1, min / 2, [...setUp.slice(0, 3), ['tools', 'Installing node 24', 0, 'running']], false),
     },
   });
 
@@ -439,19 +502,30 @@ async function main() {
     messages: [
       ['me', 'Upgrade the HTTP client to the next major version and fix what breaks.', 5 * hour],
       ['agent', 'Updated the version and fixed 6 call sites. The build fails in the TLS feature: the new version renamed it.', 4 * hour + 30 * min],
-      ['system', 'The run failed: the sandbox ran out of disk while building.', 4 * hour + 20 * min],
     ],
     run: {
       state: 'failed',
       started: 5 * hour - min,
-      error: 'No space left on device (os error 28) while building in the sandbox. 2.1 GB of 2.0 GB used.',
+      error: 'the sandbox ran out of memory and stopped',
       spent: 61,
       steps: [
-        ...setupSteps(5 * hour - min),
+        ['setup', 'Set up on ci-west-2', null, 5 * hour - min],
         ['tool', 'Ran cargo update -p http-client', null, 4 * hour + 50 * min],
         ['tool', 'Ran cargo build', 'error: feature `rustls` not found', 4 * hour + 35 * min],
-        ['error', 'Run failed', 'No space left on device (os error 28)', 4 * hour + 20 * min],
+        ['error', 'Failed, retrying once', 'the sandbox ran out of memory and stopped', 4 * hour + 28 * min],
+        ['setup', 'Set up on mini-1', null, 4 * hour + 27 * min],
+        ['tool', 'Edited src/client.rs', null, 4 * hour + 24 * min],
+        ['error', 'Failed', 'the sandbox ran out of memory and stopped', 4 * hour + 20 * min],
       ],
+      node: 'mini-1',
+      start: start(5, 4 * hour + 27 * min, setUp),
+      failure: { kind: 'memory', during: 'cargo build', had_gb: 4, more_gb: 8 },
+      tries: [
+        { node: 'ci-west-2', error: 'the sandbox ran out of memory and stopped', step: 3, at: at(4 * hour + 28 * min) },
+        { node: 'mini-1', error: 'the sandbox ran out of memory and stopped', step: 7, at: at(4 * hour + 20 * min) },
+      ],
+      branch: 'wren/http-client',
+      on_host: { commits: 2, unpushed: false },
     },
   });
 
@@ -644,8 +718,8 @@ async function main() {
     run: sid('run-failed'),
     agent: wren.id,
     title: 'Wren stopped: Upgrade the HTTP client',
-    body: 'No space left on device (os error 28) while building in the sandbox.',
-    options: ['Retry', 'Dismiss'],
+    body: 'The sandbox ran out of memory during `cargo build` (4 GB limit).',
+    options: ['Retry with 8 GB', 'Retry', 'Dismiss'],
     created: at(4 * hour + 20 * min),
   });
   inbox('budget', {

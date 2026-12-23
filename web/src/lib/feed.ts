@@ -196,7 +196,7 @@ const MOVED = /continues this run|gave this run to|moved this run to/;
 const ENDED = /^Failed(, retrying once)?$/;
 
 /** A title with no time at its end: the start of the sandbox has its own. */
-const noTime = (title: string) => title.replace(/ \(\d[^()]*(?:s|ms)\)$/, '');
+const noTime = (title: string) => title.replace(/ \(\d[^)]* m?s\)$/, '');
 
 /**
  * The feed of a thread. The steps keep their own order (they are numbered);
