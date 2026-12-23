@@ -146,7 +146,7 @@ Parameters that matter:
 | `deploySandboxGroup` | Optional: a sandbox group for runs (below). With `internalEnvironment=true` it adds the gateway app too. |
 | `sandboxImage` | The run image for the group: the sandbox image pinned by digest (`ghcr.io/<owner>/ether-sandbox@sha256:<digest>`), or `disk:<id>` of a group disk image. Empty: no runs (`ETHER_SLOTS=0`). |
 | `sandboxSlots` | Runs at once on the group (4), when runs are on. |
-| `auditDays` | How many days the audit records stay (90; 0: they stay for ever). |
+| `auditDays` | How many days the audit records stay (0, the default: they stay for ever). Ether deletes older ones, and they do not come back. |
 | `egressFeeds` | The public package hosts that run sandboxes may read: presets and host names. All presets by default; `''` for none ([Package feeds](#package-feeds)). |
 | `egressGithub` | The public GitHub repositories that run sandboxes may read, besides the run's own: `on` (the default), `off`, or owners and repositories, comma-separated ([Public GitHub](#public-github)). |
 | `egressAdoFeeds` | The private Azure Artifacts feeds that runs may read as their own Azure DevOps identity: `<org>/<project>/<feed>`, `<org>/<feed>` or `<org>`. Default `''`: none ([Private feeds](#private-feeds)). |
@@ -316,7 +316,7 @@ The template builds none of the proxies. With runs on the group the environment 
   | `ETHER_GATEWAY_HTTP` | loopback; the template sets `0.0.0.0:4748` on the gateway app |
   | `ETHER_ROLES` | `control,gateway` (both). `control`: the web app and the API, no runs. `gateway`: owns the runs (`/runner`, `/gw`, `/git`), and its web port answers only `/api/v1/version` and the issuer's discovery. The template sets `control` on the web app and `gateway` on the gateway app |
   | `ETHER_SLOTS` | `0`; the template sets `sandboxSlots` when runs are on (below) |
-  | `ETHER_AUDIT_DAYS` | `90`; the template sets `auditDays` |
+  | `ETHER_AUDIT_DAYS` | `0`; the template sets `auditDays` |
   | `ETHER_KEYVAULT_URL` | none: the node key stays on the container's disk |
   | `ETHER_AZURE_CLIENT_ID` | the system identity |
   | `ETHER_MEMBERSHIP` | none: the membership from Key Vault or the data folder |

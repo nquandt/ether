@@ -42,4 +42,4 @@ An entry has no message text, no answer of a model and no key. Personal chats ar
 
 The person who made a project finds the audit of that project in the project's **Settings**.
 
-Ether keeps the entries for 90 days. The person who runs the servers can change this with the setting `audit_days`. Download what you need for longer.
+Ether keeps the entries for ever, unless the person who runs the servers set a limit in days (`audit_days`). The Audit page shows the limit. If there is one, download what you need for longer.

@@ -640,7 +640,7 @@ Issue [#153](https://github.com/nquandt/ether/issues/153). One list of the recor
 - **Who reads it.** An owner reads the records of all projects. The person who made a project reads those of that project, on the project's Settings tab. Other members read none.
 - **Personal chats are not in it,** also not for an owner. The page says so.
 - **What an entry has:** time, person, agent, project, thread, target, result, size, tokens and cost. No prompt, answer, header or secret, no title of a thread, and no query of a URL.
-- **90 days.** Before this, the records stayed for ever and grew with each call. The leader of each space deletes older ones once an hour. `audit_days` in the node config (`ETHER_AUDIT_DAYS` in a container) changes it (0: keep them); give all nodes the same value. The records of a run that still works stay.
+- **Ether keeps all records, unless the deployment sets a limit.** A record that is deleted does not come back, so an update never starts to delete by itself. With `audit_days` in the node config (`ETHER_AUDIT_DAYS` in a container, `auditDays` in the Azure template) the leader of each space deletes older ones once an hour; give all nodes the same value. The records grow with each call, so a busy team sets one, for example 365. The records of a run that still works stay.
 - **A new record kind** (tool calls) is one row in `audit.rs`.
 
 ## The gateway counts tokens (2026-12-23)

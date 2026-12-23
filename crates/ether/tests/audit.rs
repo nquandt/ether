@@ -115,7 +115,7 @@ async fn owners_and_project_admins_read_filter_and_export_the_audit() {
     let mut next = String::new();
     loop {
         let v = ana.ok("GET", &format!("/audit?limit=4{next}"), None).await;
-        assert_eq!(v["keep_days"], 90);
+        assert_eq!(v["keep_days"], 0);
         all.extend(ids(&v).iter().map(|s| s.to_string()));
         match v["next"].as_str() {
             Some(c) => next = format!("&cursor={c}"),

@@ -92,7 +92,7 @@ pub fn data_dir(env: &impl Env) -> Option<PathBuf> {
 /// | `ETHER_SANDBOX_WARM_MS` | `900000`: a sandbox stays up for 15 min after each turn (0: not) |
 /// | `ETHER_SANDBOX_KEEP_MS` | `172800000`: then it stays suspended for 48 h (0: not) |
 /// | `ETHER_SANDBOX_KEPT_MAX` | the most suspended sandboxes per node: 20 on the ACA group |
-/// | `ETHER_AUDIT_DAYS` | `90`: the audit records stay for 90 days (0: for ever) |
+/// | `ETHER_AUDIT_DAYS` | `0`: the audit records stay for ever; `365`: for 365 days |
 /// | `ETHER_WEB` | `web/dist` next to the program |
 /// | `ETHER_ACA_GROUP` | none: the ACA sandbox group's ARM resource ID (the node setting `aca`) |
 /// | `ETHER_ACA_REGION` | none: the group's region; this or `ETHER_ACA_ENDPOINT` with a group |
