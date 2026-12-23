@@ -138,6 +138,48 @@ export interface paths {
         patch: operations["patch_backend"];
         trace?: never;
     };
+    "/cards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The writes of your Assistant that need your approval: each with the exact
+         *     input in words.
+         */
+        get: operations["list_cards"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cards/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approves or declines a card. Only its person can, with their own sign-in.
+         *     Approve does the write at once, with the rights that you have now. If it
+         *     does not work, the state of the card is `failed`, and you can approve it
+         *     again: nothing is made twice.
+         */
+        post: operations["answer_card"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/claim": {
         parameters: {
             query?: never;
@@ -1052,6 +1094,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/quick/{id}/handover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Prepares a thread with the agent of a project that starts with the text of
+         *     this quick chat. The answer is a card with the exact text: nothing starts
+         *     until you approve it (`POST /cards/{id}`).
+         */
+        post: operations["hand_over_chat"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/quick/{id}/keep": {
         parameters: {
             query?: never;
@@ -1134,6 +1197,27 @@ export interface paths {
          *     or a body.
          */
         get: operations["run_gateway"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/s/{space}/runs/{id}/tool-calls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The calls that a run made to the Ether tools: who, which tool and version,
+         *     a SHA-256 of the input, how it ended and when, the newest first (at most
+         *     500). Never the input itself.
+         */
+        get: operations["tool_calls"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1453,6 +1537,24 @@ export interface paths {
         patch: operations["patch_work"];
         trace?: never;
     };
+    "/work/{id}/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The comments of a work item, the oldest first. */
+        get: operations["comments"];
+        put?: never;
+        /** Adds a comment to a work item. */
+        post: operations["add_comment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/work/{id}/start": {
         parameters: {
             query?: never;
@@ -1647,6 +1749,17 @@ export interface components {
              */
             location: string;
         };
+        CardAnswer: {
+            /** @description true: do it. false: decline it. */
+            approve: boolean;
+        };
+        /** @description One line of a card: what it is, and the exact value. */
+        CardLine: {
+            label: string;
+            text: string;
+        };
+        /** @enum {string} */
+        CardState: "proposed" | "waiting" | "approved" | "declined" | "failed";
         Change: {
             /** Format: int64 */
             seq: number;
@@ -1672,6 +1785,10 @@ export interface components {
         };
         /** @enum {string} */
         Channel: "stable" | "preview";
+        ChatHandover: {
+            /** @description The ID of the project whose agent takes the work. */
+            project: string;
+        };
         CheckReport: {
             /** @description What failed, in words. */
             error?: string | null;
@@ -2370,6 +2487,9 @@ export interface components {
             provider?: string | null;
             /** @description The API key. It is stored as a secret and never returned. */
             secret?: string | null;
+        };
+        NewComment: {
+            body: string;
         };
         NewGitConn: {
             /** @description For a GitHub App: the app ID (or client ID). */
@@ -3308,6 +3428,82 @@ export interface components {
             work_item?: components["schemas"]["WorkItem"] | null;
         };
         /**
+         * @description The record of one tool call of a run, in the space of the run. A write
+         *     that worked has an ID from its run, tool and input: it is also the first
+         *     answer, which the same call gets when it runs again.
+         */
+        ToolCall: {
+            /**
+             * Format: int32
+             * @description How many times the same write came again and got the first answer.
+             */
+            again?: number;
+            /** @description The agent that the run acts as. */
+            agent?: string | null;
+            /** Format: int64 */
+            created: number;
+            id: string;
+            /** @description SHA-256 of the input (JSON with sorted keys), in hex. */
+            input_sha256: string;
+            /** Format: int64 */
+            ms: number;
+            /** @description The person that the run acts for. */
+            person?: string | null;
+            /** @description Why it was refused. */
+            reason?: string | null;
+            result: components["schemas"]["ToolResult"];
+            run: string;
+            thread: string;
+            tool: string;
+            /**
+             * Format: int32
+             * @description 0: no such tool.
+             */
+            version: number;
+            /** @description The name of who made the call: the agent, or the Assistant. */
+            worker: string;
+        };
+        /**
+         * @description A write that waits for its person: the exact input in words. It is in the
+         *     person's own space, and only a signed-in request of that person decides
+         *     it (`POST /cards/{id}`): nothing that a run can call reaches it.
+         */
+        ToolCard: {
+            /** Format: int64 */
+            created: number;
+            /** Format: int64 */
+            decided?: number | null;
+            id: string;
+            /** @description The words of the button that opens it, for a proposed action. */
+            label?: string | null;
+            lines: components["schemas"]["CardLine"][];
+            /** @description What it made, as a path of the web app. */
+            link?: string | null;
+            person: string;
+            /** @description What was done, or why it did not work. */
+            result?: string | null;
+            /** @description The run that asks; none if the person made the card. */
+            run?: string | null;
+            space: string;
+            state: components["schemas"]["CardState"];
+            thread: string;
+            /** @description What Approve does, in one line. */
+            title: string;
+            tool: string;
+            /** Format: int32 */
+            tool_version: number;
+            /**
+             * Format: int64
+             * @description Goes up with each change: two answers at the same time count as one.
+             */
+            version?: number;
+        };
+        /**
+         * @description How a tool call ended.
+         * @enum {string}
+         */
+        ToolResult: "ok" | "refused" | "error" | "waiting";
+        /**
          * @description An event trigger of a project: a new thread with `task` for each new
          *     event of the kind `on` in the project's repository.
          */
@@ -3412,6 +3608,19 @@ export interface components {
         Window: {
             end: string;
             start: string;
+        };
+        /** @description A comment on a work item. */
+        WorkComment: {
+            author: components["schemas"]["AuthorKind"];
+            author_id: string;
+            author_name: string;
+            body: string;
+            /** Format: int64 */
+            created: number;
+            id: string;
+            /** @description The work item's ID. */
+            item: string;
+            project: string;
         };
         WorkItem: {
             body: string;
@@ -3715,6 +3924,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChangedError"];
+                };
+            };
+        };
+    };
+    list_cards: {
+        parameters: {
+            query?: {
+                /**
+                 * @description The cards of this thread, whatever their state. Else the cards that
+                 *     wait for you.
+                 */
+                thread?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolCard"][];
+                };
+            };
+        };
+    };
+    answer_card: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CardAnswer"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolCard"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -5474,6 +5749,47 @@ export interface operations {
             };
         };
     };
+    hand_over_chat: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatHandover"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolCard"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     keep_quick_chat: {
         parameters: {
             query?: never;
@@ -5595,6 +5911,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GatewayCalls"];
+                };
+            };
+        };
+    };
+    tool_calls: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolCall"][];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -6103,6 +6457,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChangedError"];
+                };
+            };
+        };
+    };
+    comments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkComment"][];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    add_comment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewComment"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkComment"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
