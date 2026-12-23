@@ -990,6 +990,18 @@ async fn forward(
             ),
         };
     }
+    if status == 401
+        && let GitCred::Conn {
+            host,
+            sandbox,
+            repo,
+        } = &call.st.route.cred
+        && let Ok((conn, _, _)) =
+            crate::identity::token_for_sandbox(app, sandbox, *host, Some(repo)).await
+        && conn.auth != crate::types::GitAuth::Entra
+    {
+        crate::problems::Ear::new(app, &conn.id).status(status);
+    }
     if matches!(status, 401 | 403 | 407) {
         // Never a credential prompt in the sandbox: the credential is the
         // node's.

@@ -272,6 +272,10 @@ pub struct NodeUpdate {
     /// What the node does (none from an older node).
     #[serde(default)]
     pub service: Option<crate::system::ServiceKind>,
+    /// When the certificate of the node ends, in ms (none from an older
+    /// node).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_expires: Option<u64>,
 }
 
 impl Obj for NodeUpdate {
@@ -816,6 +820,7 @@ impl Updater {
             image: self.supervisor == Supervisor::Image,
             restart_settings: self.restart_settings.clone(),
             service: Some(app.roles.into()),
+            cert_expires: Some(app.spaces.mesh().cert().expires * 1000),
             ..NodeUpdate::default()
         };
         // The settings are in the deployment space. Without its leader, as in

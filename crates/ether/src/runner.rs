@@ -1459,6 +1459,17 @@ impl Runner {
         } else {
             Checks::None
         };
+        // Ether worked on the failed checks until they passed.
+        let mut tries = r.ci_tries;
+        if next.outside_push {
+            tries = 0;
+        } else if next.checks == Checks::Passed && tries > 0 {
+            next.ci_fixed = Some(CiFixed {
+                at: now_ms(),
+                tries,
+            });
+            tries = 0;
+        }
         next.failed_checks = checks.failed.clone();
         let fresh = judged.fresh;
         next.review_comments = judged.count;
@@ -1472,12 +1483,13 @@ impl Runner {
             || next.head != pr.head
             || next.outside_push != pr.outside_push
             || next.branch_deleted != pr.branch_deleted
+            || tries != r.ci_tries
         {
             app.spaces
                 .patch::<Run>(
                     space,
                     &run.id,
-                    one_repo(r.host, &r.name, json!({"pr": next})),
+                    one_repo(r.host, &r.name, json!({"pr": next, "ci_tries": tries})),
                 )
                 .await
                 .map_err(|e| e.to_string())?;
@@ -1531,6 +1543,7 @@ impl Runner {
                 crate::authors::as_data(&checks.details)
             ));
             patch["fixed_sha"] = json!(pull.head.sha);
+            patch["ci_tries"] = json!(tries + 1);
         } else if !fresh.is_empty() {
             let mut text = format!(
                 "New review comments on {the_pr}. Answer them with a fix on the same branch.\n",
@@ -3687,14 +3700,15 @@ impl Job {
                 .spaces
                 .patch::<Agent>(&a.space, &a.id, json!({"stopped": true}))
                 .await;
-            let _ = app.inbox(budget_item(&fresh, 100, &self.run, &month)).await;
+            // The owners get an Inbox item (see `crate::problems`).
+            app.problems.wake();
         } else if spent * 100 >= fresh.budget_cents * 80 && fresh.warned.as_deref() != Some(&month)
         {
             let _ = app
                 .spaces
                 .patch::<Agent>(&a.space, &a.id, json!({"warned": month}))
                 .await;
-            let _ = app.inbox(budget_item(&fresh, 80, &self.run, &month)).await;
+            let _ = app.inbox(budget_item(&fresh, &self.run, &month)).await;
         }
         self.agent = Some(fresh);
         Ok(())
@@ -3787,6 +3801,7 @@ impl Job {
             .map_err(|e| e.to_string())?;
         let item = InboxItem {
             effect: None,
+            about: None,
             id: key_id("ib", &[&self.run.id, "question", &id, &text]),
             space: self.space.clone(),
             kind: InboxKind::Question,
@@ -4378,6 +4393,7 @@ impl Job {
                 };
                 let item = InboxItem {
                     effect: None,
+                    about: None,
                     id: key_id("ib", &[&self.run.id, "failed", &self.run.step.to_string()]),
                     space: self.space.clone(),
                     kind: InboxKind::Failed,
@@ -4580,33 +4596,15 @@ fn agent_of(run: &Run) -> Option<String> {
     }
 }
 
-fn budget_item(a: &Agent, pct: u32, run: &Run, month: &str) -> InboxItem {
-    let (title, body) = if pct >= 100 {
-        (
-            format!("{} used its budget and stopped", a.name),
-            "Raise the budget on the Agent page to start it again.".to_string(),
-        )
-    } else {
-        (
-            format!("{} used 80% of its budget", a.name),
-            format!(
-                "{:.2} of {:.2} this month.",
-                a.spent_cents as f64 / 100.0,
-                a.budget_cents as f64 / 100.0
-            ),
-        )
-    };
+/// The warning at 80% of the budget. What comes at 100% is a problem that
+/// closes by itself: see [`crate::problems`].
+fn budget_item(a: &Agent, run: &Run, month: &str) -> InboxItem {
     InboxItem {
         effect: None,
+        about: None,
         id: key_id(
             "ib",
-            &[
-                &a.id,
-                "budget",
-                &pct.to_string(),
-                month,
-                &a.budget_cents.to_string(),
-            ],
+            &[&a.id, "budget", "80", month, &a.budget_cents.to_string()],
         ),
         space: a.space.clone(),
         kind: InboxKind::Budget,
@@ -4615,8 +4613,12 @@ fn budget_item(a: &Agent, pct: u32, run: &Run, month: &str) -> InboxItem {
         run: Some(run.id.clone()),
         agent: Some(a.id.clone()),
         person: None,
-        title,
-        body,
+        title: format!("{} used 80% of its budget", a.name),
+        body: format!(
+            "{:.2} of {:.2} this month.",
+            a.spent_cents as f64 / 100.0,
+            a.budget_cents as f64 / 100.0
+        ),
         options: Vec::new(),
         answer: None,
         resolved: None,

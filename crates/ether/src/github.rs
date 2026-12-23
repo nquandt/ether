@@ -18,6 +18,8 @@ pub struct Github {
     git: String,
     /// The account that the token acts as, if the caller knows it.
     me: Option<String>,
+    /// Hears whether the host takes the token.
+    ear: Option<crate::problems::Ear>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -138,7 +140,14 @@ impl Github {
             base,
             git: GitHosts::default().github_git(),
             me: None,
+            ear: None,
         }
+    }
+
+    /// Tells `ear` whether the host takes the token.
+    pub(crate) fn heard_by(mut self, ear: crate::problems::Ear) -> Self {
+        self.ear = Some(ear);
+        self
     }
 
     async fn call(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Res<Value> {
@@ -153,6 +162,9 @@ impl Github {
         }
         let resp = req.send().await.map_err(|e| GhError(e.to_string()))?;
         let status = resp.status();
+        if let Some(ear) = &self.ear {
+            ear.status(status.as_u16());
+        }
         let text = resp.text().await.map_err(|e| GhError(e.to_string()))?;
         if !status.is_success() {
             let msg = serde_json::from_str::<Value>(&text)

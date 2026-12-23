@@ -697,6 +697,11 @@ pub struct MeInfo {
     /// Agent ID. None without Entra.
     #[serde(default)]
     pub microsoft: Option<MicrosoftInfo>,
+    /// The leader of the deployment space cannot save to the store: for how
+    /// long, in ms. None while saves go through. The reason is for an owner
+    /// only (`GET /deployment/storage`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_unsaved_ms: Option<u64>,
 }
 
 /// The Microsoft Entra state of a person and of the deployment.
@@ -745,6 +750,7 @@ async fn me(State(app): S, Me(p): Me) -> R<MeInfo> {
         spaces,
         oidc_linked,
         microsoft,
+        store_unsaved_ms: app.spaces.health().unsaved_ms(now_ms()),
     }))
 }
 
@@ -2621,19 +2627,15 @@ async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<B
             )));
         }
     }
-    let id = new_id("be");
-    if let Some(s) = &secret {
-        app.set_secret(&id, s.trim()).await?;
-    }
     let azure_mode = azure.as_ref().and(b.azure);
     let (base_url, catalog) = match azure {
         Some((base, catalog)) => (Some(base), catalog),
         None if personal => (None, Default::default()),
         None => (b.base_url, Default::default()),
     };
-    let backend = Backend {
+    let mut backend = Backend {
         version: 0,
-        id,
+        id: new_id("be"),
         name: b.name,
         kind: b.kind,
         base_url,
@@ -2651,7 +2653,15 @@ async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<B
         has_secret: secret.is_some(),
         created: now_ms(),
     };
+    if let Some(s) = &secret {
+        // A new key for a model whose key was refused: it stays that model.
+        if let Some(old) = crate::problems::replaced_backend(&app, &backend).await? {
+            (backend.id, backend.created) = (old.id, old.created);
+        }
+        app.set_secret(&backend.id, s.trim()).await?;
+    }
     app.spaces.put(DEPLOYMENT, &backend).await?;
+    app.problems.renewed(&backend.id);
     Ok(Json(backend))
 }
 
@@ -2669,6 +2679,7 @@ async fn delete_backend(
         None => {}
     }
     remove_backend(&app, &id).await?;
+    app.problems.wake();
     if let Some(person) = be.and_then(|b| b.person) {
         app.copilot.forget(&person);
     }
@@ -2933,10 +2944,8 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
     if let Some(org) = &b.org {
         crate::connections::keep_short(&app, person.as_deref(), Some(org)).await?;
     }
-    let id = new_id("git");
-    app.set_secret(&id, &token).await?;
-    let conn = GitConn {
-        id,
+    let mut conn = GitConn {
+        id: new_id("git"),
         host: b.host,
         auth: GitAuth::Pat,
         login,
@@ -2949,8 +2958,20 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
         ended: false,
         created: now_ms(),
     };
-    app.spaces.put(DEPLOYMENT, &conn).await?;
+    keep_git(&app, &mut conn, &token).await?;
     Ok(Json(conn))
+}
+
+/// Stores a new connection and its secret. When the host refused the
+/// credential of the same account before, the connection keeps its ID.
+async fn keep_git(app: &App, conn: &mut GitConn, secret: &str) -> Result<(), Fail> {
+    if let Some(id) = crate::problems::replaced_git(app, conn).await? {
+        conn.id = id;
+    }
+    app.set_secret(&conn.id, secret).await?;
+    app.spaces.put(DEPLOYMENT, conn).await?;
+    app.problems.renewed(&conn.id);
+    Ok(())
 }
 
 /// The login of a Microsoft Entra connection: it acts as no one of its own.
@@ -3072,8 +3093,7 @@ async fn add_github_app(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn,
     )
     .await
     .map_err(|e| bad(format!("GitHub gave no installation token: {e}")))?;
-    app.set_secret(&id, pem.trim()).await?;
-    let conn = GitConn {
+    let mut conn = GitConn {
         id,
         host: GitHost::Github,
         auth: GitAuth::App,
@@ -3087,7 +3107,7 @@ async fn add_github_app(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn,
         ended: false,
         created: now_ms(),
     };
-    app.spaces.put(DEPLOYMENT, &conn).await?;
+    keep_git(&app, &mut conn, pem.trim()).await?;
     Ok(conn)
 }
 
@@ -3197,6 +3217,7 @@ async fn delete_git(State(app): S, Me(p): Me, Path(id): Path<String>) -> Result<
             )
             .await?;
     }
+    app.problems.wake();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3799,6 +3820,14 @@ async fn patch_agent(
     }
     if let Some(x) = b.budget_cents {
         a.budget_cents = x;
+        // Ether stopped it at its budget: a higher budget starts it again.
+        let month = crate::runner::month_of(now_ms());
+        if a.stopped
+            && crate::problems::over_budget(&before, &month)
+            && !crate::problems::over_budget(&a, &month)
+        {
+            a.stopped = false;
+        }
     }
     if let Some(x) = b.agent_id {
         let x = AgentIdSetup {
@@ -3815,7 +3844,9 @@ async fn patch_agent(
     if let Some(x) = b.stopped {
         a.stopped = x;
     }
-    Ok(Json(save_edit(&app, &t, &before, &a, b.version).await?))
+    let saved = save_edit(&app, &t, &before, &a, b.version).await?;
+    app.problems.wake();
+    Ok(Json(saved))
 }
 
 /// What an agent's Agent ID reaches on Azure DevOps.
@@ -5098,6 +5129,7 @@ async fn answer_inbox(
         .spaces
         .get::<InboxItem>(&space, &id)
         .await?
+        .filter(|i| i.person.as_ref().is_none_or(|x| *x == p.id))
         .ok_or_else(|| not_found("inbox item"))?;
     may_read(&app, &p, item.project.as_deref()).await?;
     if item.resolved.is_some() {
@@ -5455,9 +5487,15 @@ async fn nodes(State(app): S, _me: Me) -> R<NodesView> {
         slots: Some(app.slots),
         running: Some(crate::runner::running_count(&app)),
     }];
+    // What each other node says of itself (none from an older node).
+    let reports: Vec<crate::update::NodeUpdate> =
+        app.spaces.list(DEPLOYMENT, None).await.unwrap_or_default();
+    let gateways = app.board.live(crate::app::now_ms());
     for (p, r) in mesh.ping_peers(crate::node::PEER_PING_LIMIT).await {
         let problem = r.err().map(|e| e.to_string());
         let id = p.id.to_string();
+        let report = reports.iter().find(|x| x.id == id);
+        let room = gateways.iter().find(|(n, _)| *n == id).map(|(_, c)| c);
         nodes.push(NodeInfo {
             leads: leads_of(&id),
             id,
@@ -5465,9 +5503,9 @@ async fn nodes(State(app): S, _me: Me) -> R<NodesView> {
             this_node: false,
             online: problem.is_none(),
             problem,
-            cert_expires: None,
-            slots: None,
-            running: None,
+            cert_expires: report.and_then(|x| x.cert_expires),
+            slots: room.map(|c| c.slots as usize),
+            running: room.map(|c| c.slots.saturating_sub(c.free) as usize),
         });
     }
     Ok(Json(NodesView {

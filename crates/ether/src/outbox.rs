@@ -538,6 +538,7 @@ async fn opened<I: SpaceIo>(
         outside_push: false,
         branch_deleted: false,
         private: result["private"].as_bool(),
+        ci_fixed: old.filter(|o| o.number == number).and_then(|o| o.ci_fixed),
     };
     cmds.push(Cmd::RunStep {
         id: p.run.clone(),
@@ -594,6 +595,7 @@ async fn opened<I: SpaceIo>(
             snoozed_until: None,
             created: now,
             effect: None,
+            about: None,
         };
         cmds.push(ensure(&item));
     }
@@ -758,6 +760,7 @@ pub async fn fail<I: SpaceIo>(io: &I, e: &Effect, err: &str, now: u64) -> Result
         snoozed_until: None,
         created: now,
         effect: Some(e.key.clone()),
+        about: None,
     };
     io.write(Cmd::Batch {
         cmds: vec![

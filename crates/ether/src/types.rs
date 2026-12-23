@@ -53,6 +53,7 @@ macro_rules! obj {
         }
     };
 }
+pub(crate) use obj;
 
 /// A type whose stored objects of an older version are brought to the new
 /// form when they are read (see [`upgrade`]). It derives serde with
@@ -1011,6 +1012,18 @@ pub struct PrRef {
     /// The repository is private; none: not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private: Option<bool>,
+    /// The last time that its failed checks passed again after Ether worked
+    /// on them.
+    #[serde(default)]
+    pub ci_fixed: Option<CiFixed>,
+}
+
+/// Failed checks of a PR that pass again after fix runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CiFixed {
+    pub at: u64,
+    /// How many fix runs it took.
+    pub tries: u32,
 }
 
 impl PrRef {
@@ -1257,6 +1270,10 @@ pub struct RunRepo {
     pub fixed_sha: Option<String>,
     #[serde(default)]
     pub seen_comment: u64,
+    /// For the PR loop: the fix runs for failed checks since they last
+    /// passed.
+    #[serde(default)]
+    pub ci_tries: u32,
 }
 
 impl RunRepo {
@@ -1273,6 +1290,7 @@ impl RunRepo {
             kept_print: None,
             fixed_sha: None,
             seen_comment: 0,
+            ci_tries: 0,
         }
     }
 
@@ -1679,8 +1697,32 @@ pub enum InboxKind {
     /// A node certificate expires soon.
     Certificate,
     /// An outside effect (a PR, a comment) failed on every try. Retry
-    /// tries it again.
+    /// tries it again. Or, with `about`, something that the person must
+    /// correct (see [`ProblemAbout`]).
     Problem,
+}
+
+/// What is wrong, for an item that closes by itself (see
+/// [`crate::problems`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProblemCause {
+    /// The Git host refuses a Git connection: connect it again.
+    GitConnection,
+    /// A model's service refuses the login or the key.
+    ModelSignIn,
+    /// An owner stopped the agent: resume it.
+    AgentStopped,
+    /// The agent used its budget of the month: raise the budget.
+    BudgetUsed,
+}
+
+/// The problem of an Inbox item: the client shows its main action.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ProblemAbout {
+    pub cause: ProblemCause,
+    /// The ID of the Git connection, the model or the agent.
+    pub subject: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -1707,6 +1749,9 @@ pub struct InboxItem {
     /// For a problem: the key of the effect in the outbox of the space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect: Option<String>,
+    /// For an item that closes by itself when its cause is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<ProblemAbout>,
 }
 obj!(InboxItem, "inbox", sort: created);
 

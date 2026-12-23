@@ -1687,6 +1687,16 @@ export interface components {
         };
         /** @enum {string} */
         Checks: "none" | "pending" | "passed" | "failed";
+        /** @description Failed checks of a PR that pass again after fix runs. */
+        CiFixed: {
+            /** Format: int64 */
+            at: number;
+            /**
+             * Format: int32
+             * @description How many fix runs it took.
+             */
+            tries: number;
+        };
         ClaimBody: {
             code: string;
             email?: string | null;
@@ -2148,6 +2158,7 @@ export interface components {
             snooze_until?: number | null;
         };
         InboxItem: {
+            about?: components["schemas"]["ProblemAbout"] | null;
             /**
              * @description The agent it is about: the agent of a budget item, or the agent that
              *     the run acts as. None for older items and for runs of a person.
@@ -2231,6 +2242,13 @@ export interface components {
             person: components["schemas"]["Person"];
             /** @description The spaces that this person sees: the team space first. */
             spaces: string[];
+            /**
+             * Format: int64
+             * @description The leader of the deployment space cannot save to the store: for how
+             *     long, in ms. None while saves go through. The reason is for an owner
+             *     only (`GET /deployment/storage`).
+             */
+            store_unsaved_ms?: number | null;
         };
         MePatch: {
             /** @description An empty string removes the email. */
@@ -2526,6 +2544,12 @@ export interface components {
             available?: string | null;
             /**
              * Format: int64
+             * @description When the certificate of the node ends, in ms (none from an older
+             *     node).
+             */
+            cert_expires?: number | null;
+            /**
+             * Format: int64
              * @description When the node last asked the source (ms).
              */
             checked: number;
@@ -2773,6 +2797,7 @@ export interface components {
             /** @description The branch is gone from the host: the next run makes a new branch. */
             branch_deleted?: boolean;
             checks: components["schemas"]["Checks"];
+            ci_fixed?: components["schemas"]["CiFixed"] | null;
             failed_checks: string[];
             /** @description The head commit of the PR when Ether last read it. */
             head?: string | null;
@@ -2805,6 +2830,18 @@ export interface components {
             title: string;
             url: string;
         };
+        /** @description The problem of an Inbox item: the client shows its main action. */
+        ProblemAbout: {
+            cause: components["schemas"]["ProblemCause"];
+            /** @description The ID of the Git connection, the model or the agent. */
+            subject: string;
+        };
+        /**
+         * @description What is wrong, for an item that closes by itself (see
+         *     [`crate::problems`]).
+         * @enum {string}
+         */
+        ProblemCause: "git_connection" | "model_sign_in" | "agent_stopped" | "budget_used";
         Project: {
             acts_as: components["schemas"]["ActsAs"];
             /**
@@ -3031,6 +3068,12 @@ export interface components {
             branch?: string | null;
             changes?: components["schemas"]["Changes"] | null;
             /**
+             * Format: int32
+             * @description For the PR loop: the fix runs for failed checks since they last
+             *     passed.
+             */
+            ci_tries?: number;
+            /**
              * @description For the PR loop: the head commit whose failed checks were sent back,
              *     and the last review comment sent back.
              */
@@ -3213,6 +3256,12 @@ export interface components {
         };
         /** @description One service of the deployment. */
         SystemService: {
+            /**
+             * Format: int64
+             * @description When its certificate ends, in ms. None for a service that has not
+             *     said it yet.
+             */
+            cert_expires?: number | null;
             kind?: components["schemas"]["ServiceKind"] | null;
             name: string;
             /** @description Whether it answers now. */

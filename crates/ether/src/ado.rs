@@ -37,6 +37,8 @@ pub struct Ado {
     http: reqwest::Client,
     /// The clone base: the organization URL, or the configured one.
     git: String,
+    /// Hears whether the host takes the token.
+    ear: Option<crate::problems::Ear>,
 }
 
 type Res<T> = Result<T, GhError>;
@@ -65,6 +67,7 @@ impl Ado {
                 .user_agent("ether-node")
                 .build()
                 .expect("the HTTP client builds"),
+            ear: None,
         }
     }
 
@@ -97,6 +100,12 @@ impl Ado {
         }
     }
 
+    /// Tells `ear` whether the host takes the token.
+    pub(crate) fn heard_by(mut self, ear: crate::problems::Ear) -> Self {
+        self.ear = Some(ear);
+        self
+    }
+
     async fn call(&self, method: reqwest::Method, url: &str, body: Option<Value>) -> Res<Value> {
         let mut req = self
             .http
@@ -107,6 +116,9 @@ impl Ado {
         }
         let resp = req.send().await.map_err(|e| GhError(e.to_string()))?;
         let status = resp.status();
+        if let Some(ear) = &self.ear {
+            ear.status(status.as_u16());
+        }
         let text = resp.text().await.map_err(|e| GhError(e.to_string()))?;
         if !status.is_success() {
             return Err(GhError(format!("{status}: {}", clip(&text, 300))));

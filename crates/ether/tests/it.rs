@@ -36,6 +36,7 @@ mod oidc;
 mod outbox;
 mod owner;
 mod pairing;
+mod problems;
 mod quick;
 mod recall;
 mod reconcile;

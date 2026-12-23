@@ -1076,6 +1076,9 @@ async fn pr_loop(kind: Kind) {
         .await;
     assert_eq!(run_id(&v), run2);
     assert_eq!(v["thread"]["prs"][0]["failed_checks"], json!([]));
+    let fixed = v["thread"]["prs"][0]["ci_fixed"].clone();
+    assert_eq!(fixed["tries"], 1, "Ether says that it corrected CI: {v}");
+    assert_eq!(v["run"]["repos"][0]["pr"]["ci_fixed"], fixed);
 
     // 4. A review comment reaches a new run in the same thread.
     fake.review_comment();
