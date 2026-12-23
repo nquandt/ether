@@ -17,6 +17,7 @@ import { PaletteHost } from './Palette';
 import { runCommand } from './commands';
 import { hiddenCommands, isMac, isTyping, match, type Pending } from '../lib/shortcuts';
 import { DesktopShell, PhoneShell } from './Shell';
+import { TabIcon } from './TabIcon';
 import { TabTitle } from './TabTitle';
 
 export function Root() {
@@ -26,6 +27,7 @@ export function Root() {
       {loc.pathname === '/claim' || loc.pathname === '/sign-in' ? <Claim /> : <Gate />}
       <Prompts />
       <TabTitle />
+      <TabIcon />
     </>
   );
 }

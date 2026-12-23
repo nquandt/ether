@@ -267,6 +267,13 @@ pub enum Mode {
     Team,
 }
 
+/// The colors of the logo, each as `#rrggbb`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LogoColors {
+    pub background: String,
+    pub mark: String,
+}
+
 /// The settings of the deployment (one object, ID `deployment`).
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct Deployment {
@@ -288,6 +295,10 @@ pub struct Deployment {
     /// came: by person ID, and "" for the shared connections.
     #[serde(default)]
     pub ado_short: BTreeMap<String, String>,
+    /// The colors of the logo, the tab icon and the app icon. None: Ether's
+    /// own.
+    #[serde(default)]
+    pub logo: Option<LogoColors>,
     /// Goes up by one with each save from an edit form. Send it back as
     /// `version` in the PATCH: if the object changed since, the answer is
     /// 409 `changed` with the current object.

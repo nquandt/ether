@@ -1779,6 +1779,7 @@ export interface components {
             /** Format: int64 */
             created: number;
             id: string;
+            logo?: components["schemas"]["LogoColors"] | null;
             mode?: components["schemas"]["Mode"] | null;
             name: string;
             /** @description The team space where new projects go. */
@@ -1793,6 +1794,7 @@ export interface components {
         };
         DeploymentPatch: {
             checklist_done?: boolean | null;
+            logo?: components["schemas"]["LogoColors"] | null;
             mode?: components["schemas"]["Mode"] | null;
             name?: string | null;
             /**
@@ -2215,6 +2217,11 @@ export interface components {
              *     person's lists leave it out.
              */
             archived: boolean;
+        };
+        /** @description The colors of the logo, each as `#rrggbb`. */
+        LogoColors: {
+            background: string;
+            mark: string;
         };
         MeInfo: {
             deployment: components["schemas"]["Deployment"];
@@ -3126,6 +3133,7 @@ export interface components {
             has_git: boolean;
             has_model: boolean;
             has_project: boolean;
+            logo?: components["schemas"]["LogoColors"] | null;
             mode?: components["schemas"]["Mode"] | null;
         };
         /**

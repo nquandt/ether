@@ -453,6 +453,8 @@ pub struct SetupState {
     pub has_git: bool,
     pub has_project: bool,
     pub checklist_done: bool,
+    /// The colors of the logo, also for the page before the sign-in.
+    pub logo: Option<LogoColors>,
 }
 
 #[utoipa::path(get, path = "/setup", tag = "setup", responses((status = 200, body = SetupState)))]
@@ -487,7 +489,8 @@ async fn setup_state(State(app): S) -> R<SetupState> {
         has_model,
         has_git,
         has_project,
-        checklist_done: d.map(|d| d.checklist_done).unwrap_or(false),
+        checklist_done: d.as_ref().is_some_and(|d| d.checklist_done),
+        logo: d.and_then(|d| d.logo),
     }))
 }
 
@@ -657,6 +660,7 @@ async fn new_person(
             checklist_done: false,
             agents_assigned: true,
             ado_short: Default::default(),
+            logo: None,
         };
         app.spaces.put(DEPLOYMENT, &d).await?;
     }
@@ -881,6 +885,9 @@ pub struct DeploymentPatch {
     pub mode: Option<Mode>,
     pub checklist_done: Option<bool>,
     pub name: Option<String>,
+    /// The colors of the logo, each as `#rrggbb`. Two empty texts put
+    /// Ether's own colors back.
+    pub logo: Option<LogoColors>,
     /// The `version` of the object when the form opened. If it changed
     /// since, nothing is saved: 409 `changed` with the current object. Leave
     /// it out to save anyway (the last write wins).
@@ -910,6 +917,19 @@ async fn patch_deployment(
     }
     if let Some(n) = b.name {
         d.name = n;
+    }
+    if let Some(l) = b.logo {
+        d.logo = if l.background.is_empty() && l.mark.is_empty() {
+            None
+        } else {
+            let color = |c: &str| {
+                crate::logo::hex(c).ok_or_else(|| bad("a color of the logo is like #1a2b3c"))
+            };
+            Some(LogoColors {
+                background: color(&l.background)?,
+                mark: color(&l.mark)?,
+            })
+        };
     }
     Ok(Json(
         save_edit(&app, DEPLOYMENT, &before, &d, b.version).await?,
@@ -5759,7 +5779,9 @@ pub fn service(app: Arc<App>) -> axum::Router {
             }),
         );
     if let Some(dir) = &app.web_dir {
-        r = r.fallback_service(crate::web::service(dir));
+        r = r.fallback_service(crate::web::service(dir).layer(
+            axum::middleware::from_fn_with_state(app.clone(), crate::logo::layer),
+        ));
     } else {
         r = r.fallback(|| async {
             (

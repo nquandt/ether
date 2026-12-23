@@ -385,6 +385,40 @@ body {
   line-height: 17px;
   color: var(--faint);
 }
+.o .logo-colors {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.o .logo-colors label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.o .logo-colors input[type='color'] {
+  width: 36px;
+  height: 28px;
+  padding: 2px;
+  border: 1px solid var(--input);
+  border-radius: 7px;
+  background: var(--field);
+  cursor: pointer;
+}
+.o .logo-colors .swatch {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  padding: 0;
+  cursor: pointer;
+}
+.o .logo-colors .swatch[aria-pressed='true'] {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
 .o .form {
   display: flex;
   flex-direction: column;

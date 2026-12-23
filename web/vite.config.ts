@@ -30,7 +30,8 @@ function serviceWorker(): Plugin {
     // After the HTML plugin, so index.html is in the bundle and in the version.
     enforce: 'post',
     generateBundle(_, bundle) {
-      const pub = readdirSync(new URL('./public/', import.meta.url));
+      // Not the icons and the manifest: the node can draw them in other colors.
+      const pub = readdirSync(new URL('./public/', import.meta.url)).filter((f) => !/^(icon|favicon|apple-touch-icon|manifest)/.test(f));
       const files = Object.keys(bundle).filter((f) => !notShell.has(f) && !f.endsWith('.map'));
       const shell = ['/', ...[...files, ...pub].sort().map((f) => `/${f}`)];
       const hash = createHash('sha256');

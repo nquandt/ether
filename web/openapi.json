@@ -6,7 +6,7 @@
     "license": {
       "name": ""
     },
-    "version": "0.1.17"
+    "version": "0.1.18"
   },
   "servers": [
     {
@@ -4293,6 +4293,17 @@
           "id": {
             "type": "string"
           },
+          "logo": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LogoColors",
+                "description": "The colors of the logo, the tab icon and the app icon. None: Ether's\nown."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "mode": {
             "oneOf": [
               {
@@ -4325,6 +4336,17 @@
             "type": [
               "boolean",
               "null"
+            ]
+          },
+          "logo": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LogoColors",
+                "description": "The colors of the logo, each as `#rrggbb`. Two empty texts put\nEther's own colors back."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "mode": {
@@ -5292,6 +5314,22 @@
           }
         ],
         "description": "A thread as one person sees it in a list."
+      },
+      "LogoColors": {
+        "type": "object",
+        "description": "The colors of the logo, each as `#rrggbb`.",
+        "required": [
+          "background",
+          "mark"
+        ],
+        "properties": {
+          "background": {
+            "type": "string"
+          },
+          "mark": {
+            "type": "string"
+          }
+        }
       },
       "MeInfo": {
         "type": "object",
@@ -7654,6 +7692,17 @@
           },
           "has_project": {
             "type": "boolean"
+          },
+          "logo": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LogoColors",
+                "description": "The colors of the logo, also for the page before the sign-in."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "mode": {
             "oneOf": [
