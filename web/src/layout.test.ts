@@ -30,7 +30,8 @@ describe('phone layout', () => {
     expect(app).toContain('--sat: env(safe-area-inset-top, 0px)');
     expect(app).toContain('--sab: env(safe-area-inset-bottom, 0px)');
     expect(app).toMatch(/\.o\.ph-app \{[^}]*padding: var\(--sat\) var\(--sar\) 0 var\(--sal\)/);
-    expect(app).toMatch(/\.o\.ph-app \.c-tabbar \{[^}]*padding-bottom: var\(--sab\)/);
+    expect(app).toMatch(/\.o\.ph-app \.c-tabbar \{[^}]*padding-bottom: var\(--tabs-pad\)/);
+    expect(app).toContain('--tabs-pad: max(0px, var(--sab) - 14px)');
     expect(app).toMatch(/\.o\.ph-app\.no-tabs \{[^}]*padding-bottom: var\(--sab\)/);
   });
 });
@@ -45,14 +46,31 @@ function rules(css: string, selector: string): string {
 describe('shell height', () => {
   const app = read('./styles/app.css');
 
-  it('pins the phone shell to the screen edges, not to 100vh or 100dvh', () => {
-    // In a home-screen app on iOS, 100dvh can be the screen minus the status
-    // bar: an empty strip showed under the tab bar.
+  it('pins the phone shell to the edges of the page', () => {
     const ph = rules(app, '.o.ph-app');
     expect(ph).toMatch(/position:\s*fixed/);
     expect(ph).toMatch(/inset:\s*0/);
     expect(ph).not.toMatch(/height:/);
-    expect(app.replace(/\/\*[\s\S]*?\*\//g, '')).not.toMatch(/\d+d?vh/);
+  });
+
+  it('gives the page the full screen in a home-screen app on iOS, and only there', () => {
+    // 100% and 100dvh are one status bar too short there: an empty strip
+    // showed under the tab bar. In a Safari tab 100vh goes under the toolbar.
+    const code = app.replace(/\/\*[\s\S]*?\*\//g, '');
+    const ios =
+      /@supports \(-webkit-touch-callout: none\) \{\s*@media \(display-mode: standalone\), \(display-mode: fullscreen\) \{\s*html,\s*body,\s*#root \{\s*height: 100vh;\s*\}\s*\}\s*\}/;
+    expect(code).toMatch(ios);
+    expect(code.replace(ios, '')).not.toMatch(/\d+[dsl]?vh/);
+  });
+
+  it('has a strip of its own behind the status bar, so iOS does not blur the top', () => {
+    const strip = rules(app, '.o.ph-app .ph-status');
+    expect(strip).toMatch(/position:\s*fixed/);
+    expect(strip).toMatch(/height:\s*var\(--sat\)/);
+    expect(strip).toMatch(/background:\s*var\(--background\)/);
+    for (const page of ['./shell/Shell.tsx', './pages/SignIn.tsx']) {
+      expect(read(page)).toMatch(/o ph-app[^\n]*\n\s*<div className="ph-status" \/>/);
+    }
   });
 
   it('fills #root with the desktop shell', () => {

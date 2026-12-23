@@ -7,6 +7,10 @@
   --sab: env(safe-area-inset-bottom, 0px);
   --sal: env(safe-area-inset-left, 0px);
   --sar: env(safe-area-inset-right, 0px);
+  /* The phone tab bar. It goes a little into the home indicator's area, as the
+     tab bars of iOS do: the full inset left a wide empty band under the labels. */
+  --tabs-pad: max(0px, var(--sab) - 14px);
+  --tabs-h: calc(64px + var(--tabs-pad));
 }
 
 /* The page itself never scrolls or bounces: each view has its own scroll area. */
@@ -18,6 +22,21 @@ body,
   overflow: hidden;
   overscroll-behavior: none;
   background: #18191c;
+}
+/* A home-screen app on iOS (status bar black-translucent) starts with a page
+   that is one status bar too short: 100%, 100dvh and `position: fixed` all end
+   above the bottom edge, and nothing can draw below. Only 100vh is the full
+   screen, and a root of that height makes iOS give the app the full screen
+   (WebKit bugs 254868 and 301994). Not in a Safari tab: there 100vh goes under
+   the toolbar. */
+@supports (-webkit-touch-callout: none) {
+  @media (display-mode: standalone), (display-mode: fullscreen) {
+    html,
+    body,
+    #root {
+      height: 100vh;
+    }
+  }
 }
 /* The app follows the person's theme, or the light or dark setting of the
    system (lib/theme.ts puts the theme on <html> as data-theme). */
@@ -1567,16 +1586,27 @@ body {
    The shell fills the screen (viewport-fit=cover) and keeps its content out of the
    status bar, the notch or Dynamic Island, and the home indicator. Only the area
    inside scrolls; html and body never do. */
-/* Pinned to the four edges of the screen (position fixed, inset 0) instead of a
-   height of 100vh or 100dvh: in a home-screen app on iOS (black-translucent
-   status bar) those can be the screen minus the status bar, which left an empty
-   strip under the tab bar. */
+/* Pinned to the four edges of the page (position fixed, inset 0). The height of
+   html (above) makes the page as high as the screen in a home-screen app. */
 .o.ph-app {
   flex-direction: column;
   position: fixed;
   inset: 0;
   padding: var(--sat) var(--sar) 0 var(--sal);
   background: var(--background);
+}
+/* Behind the status bar. iOS blurs the top of a home-screen app, with the
+   buttons under it, unless a fixed element at the top edge gives it a plain
+   color. That must be a real element of its own: iOS does not use the shell,
+   which covers the full screen, or a pseudo-element. No height in a browser. */
+.o.ph-app .ph-status {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--sat);
+  background: var(--background);
+  z-index: 1;
 }
 .o.ph-app.no-tabs {
   padding-bottom: var(--sab);
@@ -1603,9 +1633,9 @@ body {
 /* The tab bar runs to the bottom edge; the home indicator sits in its padding. */
 .o.ph-app .c-tabbar {
   width: 100%;
-  height: calc(64px + var(--sab));
+  height: var(--tabs-h);
   padding-top: 6px;
-  padding-bottom: var(--sab);
+  padding-bottom: var(--tabs-pad);
   background: var(--background);
 }
 .o.ph-app .c-tab {
@@ -2451,7 +2481,7 @@ body {
 .o.ph-app .q-fab.ph {
   position: fixed;
   right: calc(16px + var(--sar));
-  bottom: calc(64px + var(--sab) + 16px);
+  bottom: calc(var(--tabs-h) + 16px);
   width: 52px;
   height: 52px;
   border-radius: 26px;
