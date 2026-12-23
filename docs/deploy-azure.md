@@ -248,7 +248,7 @@ For an enterprise deployment (owner decision 2026-12-21, [decisions.md](decision
 
    The script stops at a group or an app registration that already has the name, and shows its owners. In many tenants anyone can make a group, and the people who control the admin group are the owners of this Ether. If the object is yours, run the script again with `--use-existing`. Use that option also for each later run.
 
-   It makes (or finds) the two security groups, the app registration (single tenant, a Web redirect URI, the groups claim `ApplicationGroup` in the ID token, the optional `email` claim), its service principal, and a **federated credential** on the app registration that trusts the deployment's identity (the managed identity every node has): issuer `https://login.microsoftonline.com/<tenant>/v2.0`, subject the identity's principal ID, audience `api://AzureADTokenExchange`. It assigns both groups to the app, so the token lists only those two. And it makes the **token key** in the Key Vault.
+   It makes (or finds) the two security groups, the app registration (single tenant, a Web redirect URI, the groups claim `ApplicationGroup` in the ID token, the optional `email` claim, its own pre-authorized permission `sign-in`), its service principal, and a **federated credential** on the app registration that trusts the deployment's identity (the managed identity every node has): issuer `https://login.microsoftonline.com/<tenant>/v2.0`, subject the identity's principal ID, audience `api://AzureADTokenExchange`. It assigns both groups to the app, so the token lists only those two. And it makes the **token key** in the Key Vault.
 3. Set the parameters it prints and deploy again:
 
    | Parameter | Value |
@@ -272,8 +272,8 @@ What to know about the groups:
 
 - **Entra ID P1** is needed to assign a group to an app.
 - **Direct members only.** A person in a group inside one of the two groups is not in the token.
-- Keep **Assignment required** off on the enterprise application. If it is on, a person cannot consent for themselves, and an admin gives the consent once. Ether refuses people outside the groups in each case.
-- At the first sign-in Microsoft can ask the person to agree to the basic sign-in: name, email, and access while they are away. If your tenant lets nobody agree to an app, an admin agrees once to `openid`, `profile`, `email` and `offline_access` for this app. These permissions open no data of the tenant.
+- **Assignment required** on the enterprise application can be on or off. Ether refuses people outside the groups in each case.
+- **Nobody agrees to anything**, no person and no admin. The basic scopes (`openid`, `profile`, `email`, `offline_access`) alone belong to Microsoft Graph and need a consent, which many tenants keep for admins ("Need admin approval", `AADSTS65001`). So the script gives the app its own permission, `api://<client ID>/sign-in`, and pre-authorizes the app for it. The sign-in asks for this permission together with the basic scopes, and then Entra needs no consent. The permission opens nothing: Ether does not use its access token.
 
 What happens when Microsoft does not give the groups:
 

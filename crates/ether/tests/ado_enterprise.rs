@@ -470,9 +470,13 @@ async fn each_sandbox_acts_as_its_own_identity_on_azure_devops() {
     fake_entra::next_person(&f, "sub-ana", "Ana", ANA_OID, ADMIN);
     let mut ana = Browser::new(&base);
     ana.sign_in().await.unwrap();
-    assert!(
-        f.lock().unwrap().log.scopes[0].contains("offline_access"),
-        "the sign-in asks for a refresh token"
+    assert_eq!(
+        f.lock().unwrap().log.scopes[0],
+        format!(
+            "{} openid profile email offline_access",
+            fake_entra::OWN_SCOPE
+        ),
+        "the app's own permission, so nobody consents, and a refresh token"
     );
     let (s, me) = ana.api("GET", "/me", None).await;
     assert_eq!(s, 200, "{me}");

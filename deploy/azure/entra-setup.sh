@@ -3,13 +3,15 @@
 # sign-in needs, and prints the IDs for the Bicep parameters. Run it with the
 # Azure CLI signed in to the tenant (`az login --tenant <tenant>`), as someone
 # who may create app registrations and groups. The sign-in needs no Microsoft
-# Graph permission and no admin consent. See docs/deploy-azure.md, "Sign-in
+# Graph permission and no consent, also in a tenant that lets nobody agree to
+# an app: the app has its own permission. See docs/deploy-azure.md, "Sign-in
 # with Microsoft Entra ID".
 #
 # It makes:
 #   - two security groups (owners and members), unless they exist;
 #   - the app registration (single tenant) with a Web redirect URI, the
-#     optional email claim, its service principal, and the groups claim in
+#     optional email claim, its own permission `sign-in` (pre-authorized, so
+#     nobody has to agree to anything), its service principal, and the groups claim in
 #     the ID token: ApplicationGroup (default) lists only the two groups,
 #     which it assigns to the app (needs Entra ID P1; direct members only);
 #     SecurityGroup lists every security group of the person, and refuses a
@@ -178,6 +180,48 @@ else
     say "Added the redirect URI"
   fi
 fi
+
+# The app's own permission `sign-in`, for which the app is pre-authorized. The
+# sign-in asks for it together with the basic scopes (openid, profile, email,
+# offline_access), and then Entra needs no consent of a person or an admin.
+# What exists on the app stays. The scope must be there before an app can be
+# pre-authorized for it, so there are two updates.
+object_id=$(az ad app show --id "$app_id" --query id -o tsv | tr -d '\r')
+own=$(mktemp)
+for step in scope preauthorize; do
+  az ad app show --id "$app_id" -o json | APP_ID="$app_id" STEP="$step" "$PY" -c '
+import json, os, sys, uuid
+app, me = json.load(sys.stdin), os.environ["APP_ID"]
+api, uri = app.get("api") or {}, "api://" + me
+scopes = api.get("oauth2PermissionScopes") or []
+own = next((s for s in scopes if s["value"] == "sign-in"), None)
+if own is None:
+    text = "Sign in to Ether"
+    own = {"id": str(uuid.uuid4()), "value": "sign-in", "type": "User",
+           "adminConsentDisplayName": text, "adminConsentDescription": text,
+           "userConsentDisplayName": text, "userConsentDescription": text}
+    scopes.append(own)
+own["isEnabled"] = True
+body = {"api": {"oauth2PermissionScopes": scopes}}
+if os.environ["STEP"] == "scope":
+    uris = app.get("identifierUris") or []
+    body["identifierUris"] = uris if uri in uris else uris + [uri]
+else:
+    pre = api.get("preAuthorizedApplications") or []
+    mine = next((p for p in pre if p["appId"] == me), None)
+    if mine is None:
+        mine = {"appId": me, "delegatedPermissionIds": []}
+        pre.append(mine)
+    if own["id"] not in mine["delegatedPermissionIds"]:
+        mine["delegatedPermissionIds"].append(own["id"])
+    body["api"]["preAuthorizedApplications"] = pre
+print(json.dumps(body))' > "$own"
+  az rest --method PATCH --url "https://graph.microsoft.com/v1.0/applications/$object_id" \
+    --headers "Content-Type=application/json" --body "@$(az_path "$own")" -o none
+done
+rm -f "$own"
+say "Own permission: api://$app_id/sign-in (pre-authorized: the sign-in needs no consent)"
+
 optional='{"idToken":[{"name":"email","essential":false}]}'
 az ad app update --id "$app_id" --optional-claims "$optional"
 say "Optional claim: email"
@@ -206,9 +250,6 @@ fi
 # After the assignment: a claim with no assigned group would let nobody in.
 az ad app update --id "$app_id" --set groupMembershipClaims="$claim"
 say "Groups claim: $claim"
-if [ "$(az ad sp show --id "$sp_id" --query appRoleAssignmentRequired -o tsv)" = "true" ]; then
-  say "Note: 'Assignment required' is on for this app. Then a person cannot consent for themselves: an admin gives the consent once, or turns it off (Ether checks the groups itself)."
-fi
 
 # The federated credential: the deployment identity's token is the client
 # assertion (the name stays, so a run of an older version is found). Its issuer is the tenant, its subject the identity's principal

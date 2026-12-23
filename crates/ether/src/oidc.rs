@@ -217,10 +217,6 @@ pub fn challenge_of(verifier: &str) -> String {
 /// The scope of a sign-in: the person's ID.
 pub const SIGN_IN_SCOPE: &str = "openid profile email";
 
-/// The scope of an Entra sign-in: also `offline_access`, for the refresh
-/// token that the person's delegated calls (Azure DevOps) redeem.
-pub const ENTRA_SIGN_IN_SCOPE: &str = "openid profile email offline_access";
-
 /// The URL that sends the browser to the provider, asking for `scope`.
 #[allow(clippy::too_many_arguments)]
 pub fn authorize_url(

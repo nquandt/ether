@@ -72,8 +72,12 @@ pub const GRAPH_PERMISSIONS: &str = "GroupMember.Read.All and User.ReadBasic.All
 /// How long the last known groups of a person count while Entra gives no
 /// answer, or wants the person to sign in again before a schedule starts.
 pub const GRACE_MS: u64 = 3 * 24 * 3600 * 1000;
-/// The scope of a renewed ID token.
-pub const RENEW_SCOPE: &str = "openid profile";
+/// The sign-in app's own permission (`api://<client ID>/sign-in`), which
+/// `entra-setup.sh` makes and pre-authorizes the app for. Alone, `openid
+/// profile email offline_access` are permissions of Microsoft Graph, and need
+/// the consent of the person or of an admin. Asked for together with the
+/// app's own permission, they need none.
+pub const OWN_PERMISSION: &str = "sign-in";
 
 /// Why claim codes and invites are refused.
 pub const CLAIM_OFF: &str = "this Ether signs people in with Microsoft Entra ID: claim codes and invites are off. Owners are the members of the deployment's Entra admin group, members the members of its users group; they sign in with Microsoft Entra ID";
@@ -123,6 +127,34 @@ pub struct EntraConfig {
     /// sign-in of the person who added them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_key: Option<TokenKeySource>,
+}
+
+impl EntraConfig {
+    fn own_permission(&self) -> String {
+        format!("api://{}/{OWN_PERMISSION}", self.client_id)
+    }
+
+    /// The scope of a sign-in. With a token key also `offline_access`: the
+    /// refresh token that renews the groups and serves the person's Azure
+    /// DevOps calls (see [`crate::identity`]).
+    pub fn sign_in_scope(&self) -> String {
+        let offline = if self.token_key.is_some() {
+            " offline_access"
+        } else {
+            ""
+        };
+        format!(
+            "{} {}{offline}",
+            self.own_permission(),
+            crate::oidc::SIGN_IN_SCOPE
+        )
+    }
+
+    /// The scope of a renewed ID token ([`Entra::redeem`] adds
+    /// `offline_access`).
+    pub fn renew_scope(&self) -> String {
+        format!("{} openid profile", self.own_permission())
+    }
 }
 
 /// Where the deployment's token key is: 32 random bytes, base64, outside
