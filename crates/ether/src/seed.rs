@@ -72,6 +72,7 @@ const PUT_KINDS: &[&str] = &[
     "toolcall",
     "toolcard",
     "workcomment",
+    "savedfile",
 ];
 /// The kinds that `mark` accepts (made through the public API).
 const MARK_KINDS: &[&str] = &[
@@ -309,20 +310,30 @@ pub async fn put(
     gate(&p)?;
     // Check everything first: a bad object writes nothing.
     let mut objects = Vec::new();
+    let mut files = Vec::new();
     let mut marks = Vec::new();
     for o in b.put {
         let space = resolve(&app, &p, &o.space).await?;
         let id = o.data["id"].as_str().unwrap_or_default();
         let marked = !is_seed(id) && is_marked(&app, &space, &o.kind, id).await?;
-        let (id, cmd) = put_of(&app, &space, &o.kind, marked, o.data)?;
-        objects.push((space.clone(), cmd));
+        // A file has bytes too: they go to the bucket, after the checks.
+        let id = if o.kind == "savedfile" && is_seed(id) {
+            let (f, bytes) = crate::files::demo(o.data).map_err(bad)?;
+            let id = f.file.id.clone();
+            files.push((space.clone(), f, bytes));
+            id
+        } else {
+            let (id, cmd) = put_of(&app, &space, &o.kind, marked, o.data)?;
+            objects.push((space.clone(), cmd));
+            id
+        };
         marks.push(SeedRef {
             space,
             kind: o.kind,
             id,
         });
     }
-    let written = objects.len();
+    let written = marks.len();
     for m in b.mark {
         if !MARK_KINDS.contains(&m.kind.as_str()) {
             return Err(bad(format!("seed cannot mark a {}", m.kind)));
@@ -358,6 +369,12 @@ pub async fn put(
             .collect(),
     )
     .await?;
+    for (space, mut f, bytes) in files {
+        f.pieces = crate::step_files::save_out(&app, &space, &f.file.thread, &bytes)
+            .await
+            .map_err(|e| fail(StatusCode::SERVICE_UNAVAILABLE, e))?;
+        objects.push((space, put_cmd(&f)));
+    }
     write_all(&app, objects).await?;
     Ok(Json(SeedDone { written, marked }))
 }
@@ -425,6 +442,9 @@ pub async fn remove(State(app): State<Arc<App>>, Me(p): Me) -> Result<Json<Remov
                 for c in children(&app, space, "message", id).await? {
                     cmds.push(delete(space, "message", &c));
                 }
+                crate::files::forget(&app, space, id)
+                    .await
+                    .map_err(space_err)?;
                 crate::step_files::forget(&app, space, id)
                     .await
                     .map_err(space_err)?;

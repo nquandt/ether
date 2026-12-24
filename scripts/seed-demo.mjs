@@ -29,6 +29,8 @@
 // title says "(demo)"; the script never calls GitHub. Seeding runs the
 // removal first, so a second run replaces the demo data.
 
+import { crc32, deflateSync } from 'node:zlib';
+
 const base = (process.env.ETHER_URL || 'http://127.0.0.1:4848').replace(/\/$/, '');
 const args = process.argv.slice(2);
 const remove = args.includes('--remove');
@@ -94,6 +96,31 @@ const min = 60_000;
 const hour = 60 * min;
 const day = 24 * hour;
 const at = (ago) => now - ago;
+
+/**
+ * A PNG with bars, for the demo of an image that an agent made: `rows` pixel
+ * rows of `width` colors each.
+ */
+function png(width, height, color) {
+  const raw = Buffer.alloc(height * (width * 3 + 1));
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) raw.set(color(x, y), y * (width * 3 + 1) + 1 + x * 3);
+  }
+  const part = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const size = Buffer.alloc(4);
+    size.writeUInt32BE(data.length);
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, sum]);
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  // 8 bits for each of red, green and blue.
+  head.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), part('IHDR', head), part('IDAT', deflateSync(raw)), part('IEND', Buffer.alloc(0))]);
+}
 
 const sid = (what) => `seed-${what}`;
 
@@ -731,6 +758,62 @@ async function main() {
     ],
     run: { state: 'done', started: 50 * hour, steps: [['model', 'Read ci.yml', null, 50 * hour - min]], spent: 2, tokens: 3100 },
   });
+
+  // 6b. Files that the agent saved: an image, a page with two versions, a table.
+  const files = thread('team', 'files', {
+    title: 'Report on the build times',
+    worker: 'Wren',
+    agent: wren,
+    state: 'done',
+    messages: [
+      ['me', 'How long do the builds take? Make a page that I can show, with the numbers.', 50 * min],
+      ['agent', 'I measured the last 30 builds. The page has a chart and the slowest steps.', 40 * min],
+      ['me', 'Good. Put the median in the title.', 30 * min],
+      ['agent', 'Done: the page says it now. The numbers are in `build-times.csv`.', 20 * min],
+    ],
+    run: {
+      state: 'done',
+      started: 49 * min,
+      spent: 12,
+      steps: [
+        ...setupSteps(49 * min),
+        ['tool', 'Ran node measure.mjs', '30 builds', 45 * min],
+        ['tool', 'Edited report.html', null, 25 * min],
+      ],
+    },
+  });
+  const minutes = [9, 11, 10, 14, 12, 9, 8, 13, 10, 7, 8, 6];
+  const report = (title, note) => `<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>${title}</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;margin:32px auto;max-width:640px;padding:0 16px;color:#1c2333}
+h1{font-size:24px}.b{display:flex;gap:6px;align-items:flex-end;height:180px}.b i{flex:1;background:#3d5cc2;border-radius:4px 4px 0 0}
+button{font:inherit;padding:6px 14px}</style>
+<h1>${title}</h1><p>${note}</p>
+<div class="b">${minutes.map((m) => `<i style="height:${m * 12}px" title="${m} min"></i>`).join('')}</div>
+<p><button id="s">Sort the bars</button></p>
+<script>document.getElementById('s').onclick=()=>{const b=document.querySelector('.b');[...b.children].sort((x,y)=>y.offsetHeight-x.offsetHeight).forEach((i)=>b.append(i))}</script></html>
+`;
+  const bars = (x, y) => {
+    const bar = Math.floor((x - 20) / 50);
+    const inBar = bar >= 0 && bar < minutes.length && (x - 20) % 50 < 38 && y > 300 - minutes[bar] * 18 && y < 300;
+    return inBar ? [61, 92, 194] : y === 300 ? [120, 126, 140] : [244, 245, 247];
+  };
+  const saved = (key, name, version, ago, content) =>
+    team('savedfile', {
+      id: sid(`file-${key}-${version}`),
+      thread: files.id,
+      run: files.run,
+      worker: 'Wren',
+      name,
+      version,
+      created: at(ago),
+      content: Buffer.from(content).toString('base64'),
+    });
+  saved('chart', 'build-times.png', 1, 43 * min, png(640, 320, bars));
+  saved('page', 'report.html', 1, 42 * min, report('Build times', 'The last 12 builds, in minutes.'));
+  saved('page', 'report.html', 2, 24 * min, report('Build times: 9.5 minutes in the median', 'The last 12 builds, in minutes. The slowest step is the tests.'));
+  saved('table', 'build-times.csv', 1, 23 * min, ['build,minutes', ...minutes.map((m, i) => `${i + 1},${m}`), ''].join('\n'));
 
   // 7. An answered question.
   thread('team', 'answered', {

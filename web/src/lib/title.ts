@@ -27,6 +27,7 @@ const PAGES: Record<string, string> = {
 
 /** The page of a path: "/inbox" is Inbox. None for a path with no name. */
 export function pageOf(pathname: string): string | undefined {
+  if (/^\/threads\/[^/]+\/[^/]+\/files\//.test(pathname)) return 'File';
   if (pathname.startsWith('/threads/')) return 'Thread';
   const [first, second] = pathname.split('/').filter(Boolean);
   if (first === 'settings') return settingsTitle(second) ?? PAGES.settings;

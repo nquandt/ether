@@ -3528,3 +3528,141 @@ body {
   align-items: flex-end;
   gap: 8px;
 }
+
+/* A file that a run saved, in the thread: an image shows itself, the rest is a row. */
+.o .fl {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.o .fl-im {
+  display: flex;
+  justify-content: center;
+  background: var(--field);
+  border-bottom: 1px solid var(--border);
+}
+.o .fl-im img {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+}
+.o .fl-im:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.o .fl-r {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 10px 10px 16px;
+}
+.o .fl-r .i {
+  display: inline-flex;
+  flex: none;
+  color: var(--faint);
+}
+.o .fl-r .tx {
+  flex: 1;
+  min-width: 0;
+}
+.o .fl-r .t {
+  display: block;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.o .fl-r .d {
+  display: block;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--muted-foreground);
+}
+.o.ph-app .fl-r .f-btn,
+.o.ph-app .fl-r .f-ib,
+.o.ph-app .fv-acts .f-btn {
+  min-height: 40px;
+}
+.o.ph-app .fl-r .f-ib {
+  width: 40px;
+}
+
+/* The page of one file. */
+.o .fv-page {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  /* A page with no colors of its own is black on white, as in a browser. */
+  background: #fff;
+  color-scheme: light;
+}
+.o .fv-im {
+  display: flex;
+  padding: 24px;
+}
+.o .fv-im img {
+  display: block;
+  margin: auto;
+  max-width: 100%;
+  height: auto;
+}
+.o .fv-tx {
+  padding: 24px;
+}
+.o .fv-tx:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.o .fv-tx > * {
+  max-width: 820px;
+  margin: 0 auto;
+}
+.o .fv-tx > .md-msg {
+  font-size: 15px;
+  line-height: 24px;
+}
+.o .fv-tx > pre {
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.o .fv-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.o .fv-acts .grow {
+  flex: 1;
+}
+.o.ph-app .fv-im,
+.o.ph-app .fv-tx {
+  padding: 16px;
+}
+.o .fv-ask {
+  display: flex;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 16px 10px 24px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--muted-foreground);
+}
+.o .fv-ask p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.o.ph-app .fv-ask {
+  padding: 10px 16px;
+}
+.o.ph-app .fv-ask .f-btn {
+  min-height: 40px;
+}

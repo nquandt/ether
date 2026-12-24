@@ -28,6 +28,7 @@ mod copilot;
 mod egress;
 mod entra;
 mod entra_access;
+mod files;
 mod gateway;
 mod git_route;
 mod githost;

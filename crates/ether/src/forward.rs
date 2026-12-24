@@ -115,6 +115,14 @@ pub fn target(method: &Method, path: &str) -> Option<String> {
     }
 }
 
+/// What the leader must know besides whole requests, for the request at
+/// `path`: a leader of an earlier version answers a path that it does not
+/// know with the page of the web app.
+fn needs(path: &str) -> Option<&'static str> {
+    let seg: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    matches!(seg.as_slice(), ["s", _, "threads", _, "files", ..]).then_some(crate::files::CAP_FILES)
+}
+
 fn unavailable(msg: impl Into<String>) -> Response {
     let body = crate::api::ApiError {
         code: "unavailable".into(),
@@ -146,8 +154,9 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     let Some(space) = target(req.method(), req.uri().path()) else {
         return next.run(req).await;
     };
+    let needs = needs(req.uri().path());
     let role = app.spaces.role_of(&space);
-    let Some(id) = whole_leader(&app, &space).await else {
+    let Some(id) = whole_leader(&app, &space, needs).await else {
         return next.run(req).await;
     };
     let id = match id {
@@ -199,7 +208,7 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
                     ));
                 }
                 role = app.spaces.role_of(&space);
-                match whole_leader(&app, &space).await {
+                match whole_leader(&app, &space, needs).await {
                     Some(Ok(next_id)) if tries < ROUTE_TRIES => {
                         id = next_id;
                         tries += 1;
@@ -300,7 +309,12 @@ const ROUTE_TRIES: u32 = 3;
 /// None to serve the request here (this node leads, no leader is known, or
 /// the leader is of an earlier version); a 503 if that leader did not
 /// answer just now.
-async fn whole_leader(app: &App, space: &str) -> Option<Result<EndpointId, Response>> {
+/// `needs` is one more capability that the request needs (see [`needs`]).
+async fn whole_leader(
+    app: &App,
+    space: &str,
+    needs: Option<&str>,
+) -> Option<Result<EndpointId, Response>> {
     if app.spaces.leads(space) {
         return None;
     }
@@ -318,10 +332,10 @@ async fn whole_leader(app: &App, space: &str) -> Option<Result<EndpointId, Respo
     if mesh.caps(&id).is_none() {
         let _ = tokio::time::timeout(FORWARD_LIMIT, mesh.ping(id)).await;
     }
-    if !mesh
-        .caps(&id)
-        .is_some_and(|c| c.iter().any(|c| c == CAP_HTTP) && c.iter().any(|c| c == CAP_PROOF))
-    {
+    let has = |caps: &[String], want: &str| caps.iter().any(|c| c == want);
+    if !mesh.caps(&id).is_some_and(|c| {
+        has(&c, CAP_HTTP) && has(&c, CAP_PROOF) && needs.is_none_or(|n| has(&c, n))
+    }) {
         return None;
     }
     Some(Ok(id))
@@ -472,6 +486,15 @@ mod tests {
         ] {
             assert_eq!(target(&get, local), None, "{local}");
         }
+    }
+
+    #[test]
+    fn a_leader_without_the_files_of_a_thread_does_not_get_them() {
+        let files = Some(crate::files::CAP_FILES);
+        assert_eq!(needs("/s/sam/threads/th_1/files"), files);
+        assert_eq!(needs("/s/sam/threads/th_1/files/sf_1/content"), files);
+        assert_eq!(needs("/s/sam/threads/th_1"), None);
+        assert_eq!(needs("/threads"), None);
     }
 
     #[test]

@@ -187,7 +187,7 @@ After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 y
 | Thread | Compact / Detailed switch | present | Has a third level, Verbose (decision of 2026-12-22); on a narrow header it becomes one button. | S | no | V1 |
 | Thread | Changes button with file count | present | Shown when the run changed files. | S | no | V1 |
 | Thread | Stop button | present | Red. | S | no | V1 |
-| Thread | Details button (panel icon) | present | Opens the panel: plan, outputs, related, details. It opens by itself on a wide window when it has something to show. | S | no | V1 |
+| Thread | Details button (panel icon) | present | Opens the panel: plan, outputs (pull requests, the agent's files, changes), related, details. It opens by itself on a wide window when it has something to show. | S | no | V1 |
 | Thread | Setup fold "Set up on node · N steps" | present | The start of the sandbox: create, connect, clone, tools and setup command, each with its time, live; one line when it is ready. | S | no | V1 |
 | Thread | Person message bubble | present | Matches. | S | no | V1 |
 | Thread | Agent intro paragraph before the plan | partial | Agent messages have a "Rook · time" label, once in a row. A checklist in a message is one line, "Plan · 3 of 5 done". | S | no | V1 |
@@ -213,7 +213,7 @@ After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 y
 | ThreadPhone | Back chevron | present | Matches. | S | no | V1 |
 | ThreadPhone | Title and status "Rook is working ⌄" | present | A tap on the state opens the sheet. No chevron. | S | no | V1 |
 | ThreadPhone | Right header icon (changes) | partial | A Details icon that opens the sheet. | S | no | V1 |
-| ThreadPhone | Plan strip "Plan 3 of 4 · ..." under the header | present | Also names the outputs ("2 PRs · 4 files"); a tap opens the sheet. | S | no | V1 |
+| ThreadPhone | Plan strip "Plan 3 of 4 · ..." under the header | present | Also names the outputs ("1 PR · 2 files · 1 changed"); a tap opens the sheet. | S | no | V1 |
 | ThreadPhone | Changes line "Edited 6 files · 212 tests passed" | partial | A boxed "3 files changed" with no test count; setup fold inline (the board leaves it out on the phone). | S | yes: test count | V1 |
 | ThreadPhone | "You answered: ..." line | present (not in screenshot) | Same code as the desktop. | S | no | V1 |
 | ThreadPhone | Live line | present | Matches. | S | no | V1 |
