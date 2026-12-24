@@ -704,6 +704,10 @@ pub(crate) async fn client(dir: &Path, proxy: &str, ca: &Path, command: &str) ->
         .env("NUGET_PACKAGES", dir.join("nuget"))
         .env("NUGET_HTTP_CACHE_PATH", dir.join("nuget-http"))
         .env("DOTNET_CLI_HOME", dir)
+        // A worker process that stays keeps the proxy of the test that
+        // started it, and a later `dotnet restore` can get that worker.
+        .env("MSBUILDDISABLENODEREUSE", "1")
+        .env("DOTNET_CLI_USE_MSBUILD_SERVER", "0")
         .env("DOTNET_NOLOGO", "1")
         .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
         .env("PROXY", proxy)

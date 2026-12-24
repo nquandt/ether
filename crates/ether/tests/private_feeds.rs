@@ -670,7 +670,7 @@ async fn npm_ci_and_dotnet_restore_read_a_private_feed() {
     let restore = "sed -i s/MAJOR/$(dotnet --version | cut -d. -f1)/ app.csproj && dotnet restore";
     if ether_os::Os::current() == ether_os::Os::Linux && has("dotnet") {
         let (good, text) = client(&dir, &http, &ca, restore).await;
-        assert!(good, "{text}");
+        assert!(good, "the proxy is {http}: {text}");
         assert!(dir.join("nuget/demo.lib/1.0.0/content/readme.txt").exists());
         println!("dotnet restore: done");
     } else {
