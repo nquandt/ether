@@ -805,6 +805,7 @@ async fn start(
             expires: None,
             context: None,
             agent: chosen,
+            imported: None,
         };
         app.spaces.insert(&team, &thread).await?;
     }
@@ -820,6 +821,7 @@ async fn start(
             from: Some("Assistant".into()),
             client_id: None,
             created: at,
+            tools: Vec::new(),
         };
         app.spaces.insert(&team, &m).await?;
     }

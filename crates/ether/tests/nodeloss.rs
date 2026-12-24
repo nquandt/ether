@@ -453,6 +453,7 @@ async fn a_run_goes_on_after_its_node_dies_mid_turn() {
         expires: None,
         context: None,
         agent: None,
+        imported: None,
     };
     a.app().spaces.put(SPACE, &thread).await.unwrap();
     a.app()

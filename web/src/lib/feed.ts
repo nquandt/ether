@@ -51,6 +51,8 @@ export type Row = {
   at: number;
   /** For a model call: how long it took (ms), when it can be told. */
   took: number | null;
+  /** The thread that this step started, when the feed knows it. */
+  thread?: string | null;
 };
 
 export type Group = {
@@ -150,6 +152,53 @@ function rowOf(s: Step, before: number | null): Row {
   if (s.kind === 'tool') return { ...base, kind: 'tool', tool: 'Tool', text: s.title, code: true, failed, hint: hintOf(s.detail, failed) };
   const [kind, word] = ROW_KIND[s.kind] ?? (['error', 'Error'] as [Kind, string]);
   return { ...base, kind, tool: word, text: s.title, code: false, failed, hint: null };
+}
+
+/** The size of an output that is not here, when it is worth a word. */
+function sizeText(n: number): string | null {
+  if (n < 1024) return null;
+  return n < 1_048_576 ? `${Math.round(n / 1024)} KB` : `${(n / 1_048_576).toFixed(1)} MB`;
+}
+
+/** The tool lines of an imported message, as one group. */
+function importedGroup(m: Message): Group {
+  const rows = (m.tools ?? []).map((t, n): Row => {
+    const kind = toolOf(t.title) ?? { kind: 'tool' as const, tool: t.thread ? 'Helper' : 'Tool', text: t.title, code: false };
+    return {
+      id: `${m.id}-${n}`,
+      ...kind,
+      command: t.command?.trim() ? t.command : null,
+      detail: t.output?.trim() ? t.output : null,
+      failed: t.failed ?? false,
+      hint: t.failed ? 'Failed' : sizeText(t.size ?? 0),
+      at: m.created,
+      took: null,
+      thread: t.thread,
+    };
+  });
+  const failed = rows.filter((r) => r.failed);
+  return { type: 'steps', key: `${m.id}-tools`, rows, label: '', failed: failed.length, problem: failed.at(-1) ?? null };
+}
+
+/** The feed of an imported thread: its messages with their tool lines and files, and a line for each new day. */
+export function importedFeed(messages: Message[], files: readonly ThreadFile[], day: (ms: number) => string): FeedItem[] {
+  const out: FeedItem[] = [];
+  let last = '';
+  for (const i of feedOf(messages, [], null, files)) {
+    const at = i.type === 'message' ? i.m.created : i.type === 'file' ? i.f.created : null;
+    const today = at == null ? last : day(at);
+    if (at != null && today !== last) {
+      last = today;
+      out.push({ type: 'line', key: `day-${i.key}`, text: today });
+    }
+    if (i.type !== 'message' || i.m.body.trim() !== '') out.push(i);
+    if (i.type === 'message' && i.m.tools?.length) {
+      const g = importedGroup(i.m);
+      g.label = stepsLabel(g.rows);
+      out.push(g);
+    }
+  }
+  return out;
 }
 
 /** The time that the model calls of these rows took: "thought 48s", or null. */

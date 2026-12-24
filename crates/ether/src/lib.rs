@@ -35,6 +35,7 @@ pub mod github_user;
 pub mod handover;
 pub mod harness;
 pub mod identity;
+pub mod import;
 pub mod install;
 pub mod issuer;
 pub mod kept;

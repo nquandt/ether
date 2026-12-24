@@ -6,9 +6,9 @@ import { isActive, useAct, useArchive, useCompany, useDiff, useInbox, useThread,
 import { follows } from '../lib/follow';
 import { liveText } from '../lib/runline';
 import { keptText } from '../lib/kept';
-import { clock, plural, since, useIsPhone } from '../lib/format';
+import { clock, longDay, plural, since, useIsPhone } from '../lib/format';
 import { openCards, ownLinks } from '../lib/cards';
-import { feedOf, LEVELS, nextLevel, type Level } from '../lib/feed';
+import { feedOf, importedFeed, LEVELS, nextLevel, type Level } from '../lib/feed';
 import { checksText, checksTone, outputsOf, outputsText, reviewText } from '../lib/outputs';
 import { planProgress, splitPlan } from '../lib/plan';
 import { panelShown, readPrefs, useIsWide, writePrefs, type ThreadPrefs } from '../lib/threadPrefs';
@@ -243,7 +243,9 @@ function OneThread({ space, id }: { space: string; id: string }) {
         <ThreadScroll v={v} level={level}>
           <Conversation v={v} saved={saved} level={level} setLevel={setLevel} openDiff={openDiff} />
         </ThreadScroll>
-        {v.project?.archived != null ? (
+        {v.thread.imported ? (
+          <ImportedFoot v={v} />
+        ) : v.project?.archived != null ? (
           <p className="muted" style={{ textAlign: 'center', padding: '10px 24px 18px', fontSize: 14 }}>
             {v.project.name} is archived: this thread is read-only.
           </p>
@@ -374,6 +376,7 @@ function stateText(v: ThreadView): string {
 
 function runText(v: ThreadView): string {
   const r = v.run;
+  if (v.thread.imported) return `Imported from ${v.thread.imported.kind}`;
   if (!r) return v.thread.state === 'idle' ? 'No run yet' : v.thread.state;
   switch (r.state) {
     case 'queued':
@@ -410,6 +413,31 @@ function StateDot({ v }: { v: ThreadView }) {
   if (s === 'failed') return <Dot tone="danger" />;
   if (s === 'done') return <Dot tone="ok" />;
   return null;
+}
+
+/** In place of the composer: where the history came from, and how to go on with it. */
+function ImportedFoot({ v }: { v: ThreadView }) {
+  const from = v.thread.imported;
+  if (!from) return null;
+  return (
+    <div className="th-old">
+      <span>
+        Imported from {from.kind} on {longDay(from.at)}. This thread is read-only.
+      </span>
+      {from.parent ? (
+        <Link className="f-btn" to="/threads/$space/$id" params={{ space: v.thread.space, id: from.parent }}>
+          Open the main thread
+        </Link>
+      ) : (
+        v.project &&
+        v.project.archived == null && (
+          <Link className="f-btn" to="/projects/$id/$tab" params={{ id: v.project.id, tab: 'threads' }} search={{ after: v.thread.id }}>
+            Go on in a new thread
+          </Link>
+        )
+      )}
+    </div>
+  );
 }
 
 function StopButton({ v, phone = false }: { v: ThreadView; phone?: boolean }) {
@@ -453,7 +481,11 @@ function Conversation({
   const run = v.run ?? undefined;
   const prs = runPrs(run);
   const changes = runChanges(run);
-  const feed = useMemo(() => feedOf(v.messages, v.steps, v.run, saved), [v.messages, v.steps, v.run, saved]);
+  const old = v.thread.imported != null;
+  const feed = useMemo(
+    () => (old ? importedFeed(v.messages, saved, longDay) : feedOf(v.messages, v.steps, v.run, saved)),
+    [old, v.messages, v.steps, v.run, saved],
+  );
 
   return (
     <div className="convo" style={{ padding: '32px 24px 20px' }}>
@@ -467,7 +499,7 @@ function Conversation({
         }
         if (i.type === 'start') return <StartBlock key={`${level}:${i.key}`} start={i.start} where={i.where} level={level} />;
         if (i.type === 'file') return <FileCard key={i.key} space={v.thread.space} f={i.f} newest={i.newest} />;
-        if (i.type !== 'message') return <StepGroup key={`${level}:${i.key}`} g={i} level={level} />;
+        if (i.type !== 'message') return <StepGroup key={`${level}:${i.key}`} g={i} level={level} space={v.thread.space} />;
         const { m } = i;
         const mine = m.author_id === me.person.id;
         if (i.asked == null) return <MessageView key={i.key} m={m} mine={mine} named={i.named} />;

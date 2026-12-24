@@ -34,6 +34,7 @@ mod gateway;
 mod git_route;
 mod githost;
 mod github_manifest;
+mod import;
 mod local;
 mod nodeloss;
 mod offboard;

@@ -340,6 +340,7 @@ mod tests {
             from: None,
             client_id: None,
             created: 1,
+            tools: Vec::new(),
         }
     }
 

@@ -1005,6 +1005,7 @@ dependencies = [
  "jsonwebtoken",
  "percent-encoding",
  "rcgen",
+ "regex",
  "reqwest",
  "rusqlite",
  "rustls",

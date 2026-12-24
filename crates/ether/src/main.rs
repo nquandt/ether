@@ -117,6 +117,13 @@ enum Cmd {
         #[command(subcommand)]
         cmd: StorageCmd,
     },
+    /// Bring the history of a project from another tool into Ether, in three
+    /// steps: convert it to a bundle on this computer, review the bundle,
+    /// and apply it to a project (docs/import.md).
+    Import {
+        #[command(subcommand)]
+        cmd: ImportCmd,
+    },
     /// Print a join ticket of the node, for `ether node join` on a new one.
     Ticket,
     /// The node on this computer (the daemon): set up, run, install, claim,
@@ -342,6 +349,59 @@ enum NodeCmd {
         #[arg(long)]
         name: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum ImportCmd {
+    /// Read the sessions of a Claude Code project folder and write a bundle.
+    /// Nothing is sent. Secrets of known shapes are taken out.
+    ClaudeCode {
+        /// The folder of one project, for example
+        /// ~/.claude/projects/<project>.
+        folder: PathBuf,
+        /// The new folder of the bundle.
+        #[arg(long)]
+        out: PathBuf,
+        /// Keep the outputs of the tools. They can hold secrets that the
+        /// scan does not know.
+        #[arg(long)]
+        tool_output: bool,
+        /// Keep the pictures in the outputs of the tools.
+        #[arg(long)]
+        screenshots: bool,
+        /// Take out email addresses, GUIDs and possible secrets too.
+        #[arg(long)]
+        redact_all: bool,
+    },
+    /// Show what a bundle holds and what the scan found, and write
+    /// review.html with every text. Read it before you apply the bundle.
+    Review {
+        bundle: PathBuf,
+        /// Take out email addresses, GUIDs and possible secrets too.
+        #[arg(long)]
+        redact_all: bool,
+    },
+    /// Write a reviewed bundle into a project, as you. A second time changes
+    /// only what is new.
+    Apply {
+        bundle: PathBuf,
+        #[command(flatten)]
+        options: ApplyArgs,
+    },
+}
+
+#[derive(clap::Args)]
+struct ApplyArgs {
+    /// The name, the key or the ID of the project. Ether makes it if it is
+    /// not there. Default: the name in the bundle.
+    #[arg(long)]
+    project: Option<String>,
+    /// For a new project in a team: the agent that it acts as.
+    #[arg(long)]
+    agent: Option<String>,
+    /// Say what it would do, and change nothing.
+    #[arg(long)]
+    dry_run: bool,
 }
 
 #[derive(Subcommand)]
@@ -587,6 +647,16 @@ async fn run_cli(cli: Cli) -> Res {
         Cmd::Whoami => whoami(way(&client_file()?)).await,
         Cmd::Status => status(way(&client_file()?)?).await,
         Cmd::Storage { cmd } => storage(way(&client_file()?)?, cmd).await,
+        Cmd::Import {
+            cmd: ImportCmd::Apply { bundle, options },
+        } => match way(&client_file()?)? {
+            Target::Http(login) => import_apply(&api_of(&login)?, &bundle, options).await,
+            Target::Local(_) => Err(
+                "an import needs to know who you are: sign in with `ether login`, then try again"
+                    .into(),
+            ),
+        },
+        Cmd::Import { cmd } => import(cmd),
         Cmd::Ticket => ticket(way(&client_file()?)?).await,
         Cmd::Release {
             cmd:
@@ -1167,6 +1237,73 @@ async fn ticket(way: Target) -> Res {
             Ok(())
         }
     }
+}
+
+fn import(cmd: ImportCmd) -> Res {
+    use ether::import::{claude_code, review};
+    match cmd {
+        ImportCmd::ClaudeCode {
+            folder,
+            out,
+            tool_output,
+            screenshots,
+            redact_all,
+        } => {
+            let o = claude_code::Options {
+                tool_output,
+                screenshots,
+                redact_all,
+            };
+            let (bundle, found) = claude_code::convert(&folder, o, ether::app::now_ms())?;
+            bundle.save(&out)?;
+            review::begin(&out, found)?;
+            println!("wrote the bundle {}", out.display());
+            println!("next: ether import review {}", out.display());
+        }
+        ImportCmd::Review { bundle, redact_all } => {
+            print!("{}", review::review(&bundle, redact_all)?);
+            println!();
+            println!("read every text in {}", bundle.join(review::PAGE).display());
+            println!("then: ether import apply {} --dry-run", bundle.display());
+        }
+        ImportCmd::Apply { .. } => unreachable!("it needs the client"),
+    }
+    Ok(())
+}
+
+async fn import_apply(api: &Api, bundle: &Path, a: ApplyArgs) -> Res {
+    use ether::import::{apply, review};
+    let b = review::reviewed(bundle)?;
+    let o = apply::Options {
+        project: a.project,
+        agent: a.agent,
+        dry_run: a.dry_run,
+    };
+    let r = apply::apply(api, &b, &o, &mut |s| println!("{s}")).await?;
+    let new = if r.new_project { " (new)" } else { "" };
+    println!();
+    match o.dry_run {
+        true => println!(
+            "Nothing changed. An apply to {}{new} would do this:",
+            r.project
+        ),
+        false => println!("Imported into {}{new}:", r.project),
+    }
+    println!("  threads: {}", r.threads);
+    for (what, c) in [
+        ("messages", r.messages),
+        ("files", r.files),
+        ("work items", r.items),
+    ] {
+        println!(
+            "  {what}: {} added, {} changed, {} the same",
+            c.added, c.changed, c.same
+        );
+    }
+    for s in &r.skipped {
+        println!("  left out: {s}");
+    }
+    Ok(())
 }
 
 /// The storage of the deployment, over the API or the local socket.

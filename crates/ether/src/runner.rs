@@ -329,6 +329,9 @@ async fn start_run_as(
         .get::<Thread>(space, thread_id)
         .await?
         .ok_or_else(|| refused("no such thread"))?;
+    if thread.imported.is_some() {
+        return Err(refused(crate::import::READ_ONLY));
+    }
     if let Some(id) = &key
         && let Some(r) = app.spaces.get::<Run>(space, id).await?
     {
@@ -5411,6 +5414,7 @@ mod tests {
             from: None,
             client_id: None,
             created,
+            tools: Vec::new(),
         }
     }
 

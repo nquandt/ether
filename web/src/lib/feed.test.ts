@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Message, Step, ThreadFile } from '../api/client';
-import { cutOutput, feedOf, groupOpen, hintOf, lasted, nextLevel, setupLabel, shownRows, stepsLabel, type FeedItem, type Group } from './feed';
+import { cutOutput, feedOf, groupOpen, importedFeed, hintOf, lasted, nextLevel, setupLabel, shownRows, stepsLabel, type FeedItem, type Group } from './feed';
 
 let seq = 0;
 const step = (kind: Step['kind'], title: string, at: number, detail: string | null = null): Step => ({
@@ -267,5 +267,24 @@ describe('texts', () => {
     const lines = (n: number) => Array.from({ length: n }, (_, i) => `${i}`).join('\n');
     expect(cutOutput(lines(5), 3)).toEqual({ text: lines(5), more: 0 });
     expect(cutOutput(`${lines(6)}\n`, 3)).toEqual({ text: lines(3), more: 3 });
+  });
+});
+
+describe('importedFeed', () => {
+  it('has the tool lines after their message, the files, and a line for each day', () => {
+    const tools = [
+      { title: 'Ran `ls src`', command: 'ls src\nls web', size: 2048 },
+      { title: 'Started a helper: Read the docs', failed: true, thread: 'th_2' },
+    ];
+    const m = [msg('person', 'Look', 1), { ...msg('agent', '', 2, 'import'), tools }, msg('agent', 'Done', 20)] as Message[];
+    const file = { id: 'f', name: 'a.html', version: 1, created: 5 } as unknown as ThreadFile;
+    const f = importedFeed(m, [file], (ms) => (ms < 10 ? 'day 1' : 'day 2'));
+    expect(short(f)).toEqual(['(day 1)', 'Look', '[Ran 1 command · used 1 other tool]', '{a.html 1 newest}', '(day 2)', 'Done']);
+    const g = groups(f)[0];
+    expect(g?.rows.map((r) => [r.tool, r.text, r.hint, r.thread ?? null])).toEqual([
+      ['Shell', 'ls src', '2 KB', null],
+      ['Helper', 'Started a helper: Read the docs', 'Failed', 'th_2'],
+    ]);
+    expect(g?.failed).toBe(1);
   });
 });

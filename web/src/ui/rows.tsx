@@ -22,6 +22,7 @@ export function useWhere() {
 export function threadLine(t: Thread & Progress, where: string, meId: string, by?: string): { tone?: 'info' | 'warn' | 'danger'; text: string } {
   const worker = t.worker || 'Assistant';
   const at = where && ` · ${where}`;
+  if (t.imported) return { text: `Imported from ${t.imported.kind}${at}` };
   switch (t.state) {
     case 'running':
       return { tone: 'info', text: [`${worker}${at}`, stepText(t)].filter(Boolean).join(' · ') };

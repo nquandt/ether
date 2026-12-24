@@ -1087,6 +1087,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{id}/import/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Adds a file to an imported thread. The same content of the same file is
+         *     added once; other content under the same name is its next version.
+         */
+        post: operations["import_file"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{id}/import/threads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Adds the messages of a thread from another tool to a project. A message
+         *     that is there already changes only if its content is new. Nothing is
+         *     deleted, and no run starts.
+         */
+        post: operations["import_thread"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{id}/import/work": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Adds a work item from another tracker, once: an item that is there
+         *     already stays as it is, because people change it in Ether.
+         */
+        post: operations["import_item"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{id}/outside": {
         parameters: {
             query?: never;
@@ -2161,6 +2222,15 @@ export interface components {
             /** @description Where the person enters the code. */
             verification_uri: string;
         };
+        /** @description What a request did, or would do. */
+        Counts: {
+            /** Format: int64 */
+            added: number;
+            /** Format: int64 */
+            changed: number;
+            /** Format: int64 */
+            same: number;
+        };
         /** @description The secret part of a cloud location. */
         Credential: {
             /** @enum {string} */
@@ -2640,6 +2710,88 @@ export interface components {
             /** @description Who wrote it, for a message or a plan. */
             who?: string | null;
         };
+        ImportDone: {
+            counts: components["schemas"]["Counts"];
+            /** @description The ID in Ether. */
+            id: string;
+        };
+        ImportFile: {
+            /** @description The bytes as base64, at most 5 MB of them. Not needed in a dry run. */
+            content?: string;
+            /** Format: int64 */
+            created: number;
+            dry_run?: boolean;
+            /** @description The stable ID in the source. */
+            id: string;
+            kind: string;
+            name: string;
+            sha256: string;
+            /** @description The source ID of the thread. */
+            thread: string;
+        };
+        ImportItem: {
+            body: string;
+            /** Format: int64 */
+            created: number;
+            dry_run?: boolean;
+            id: string;
+            state: components["schemas"]["ItemState"];
+            title: string;
+            /** Format: int64 */
+            updated: number;
+        };
+        /** @description One message of an imported thread: a line of a file in `threads/`. */
+        ImportMessage: {
+            /**
+             * Format: int64
+             * @description ms since 1970. The messages of a thread have rising times.
+             */
+            at: number;
+            author: components["schemas"]["AuthorKind"];
+            /** @description The stable ID in the source. */
+            id: string;
+            /** @description For an agent: its name. */
+            name?: string;
+            text: string;
+            tools?: components["schemas"]["ToolLine"][];
+        };
+        /**
+         * @description A part of a thread. A long thread comes in more than one request, each
+         *     with the same head.
+         */
+        ImportThread: {
+            /** Format: int64 */
+            created: number;
+            dry_run?: boolean;
+            /** @description The stable ID in the source. */
+            id: string;
+            /** @description The kind of the source: "Claude Code". */
+            kind: string;
+            /** @description At most 200. */
+            messages: components["schemas"]["ImportMessage"][];
+            /** @description The source ID of the thread that started this one. */
+            parent?: string | null;
+            title: string;
+            /** Format: int64 */
+            updated: number;
+        };
+        /** @description Where an imported thread came from. */
+        Imported: {
+            /**
+             * Format: int64
+             * @description When a person imported it first.
+             */
+            at: number;
+            /** @description The kind of the source: "Claude Code". */
+            kind: string;
+            /**
+             * @description The thread that started this one. Such a thread is not in the thread
+             *     lists: a tool line of its parent links to it.
+             */
+            parent?: string | null;
+            /** @description Its ID in the source. */
+            source: string;
+        };
         InboxAnswer: {
             /** @description An answer to a question, or an option of the item. None dismisses it. */
             answer?: string | null;
@@ -2808,6 +2960,8 @@ export interface components {
             from?: string | null;
             id: string;
             thread: string;
+            /** @description In an imported thread: what the agent did after this text. */
+            tools?: components["schemas"]["ToolLine"][];
         };
         /** @description The Microsoft Entra state of a person and of the deployment. */
         MicrosoftInfo: {
@@ -4048,6 +4202,7 @@ export interface components {
              */
             expires?: number | null;
             id: string;
+            imported?: components["schemas"]["Imported"] | null;
             project?: string | null;
             /** @description The newest PR of each repository that the thread changed. */
             prs: components["schemas"]["PrRef"][];
@@ -4186,6 +4341,26 @@ export interface components {
              * @description Goes up with each change: two answers at the same time count as one.
              */
             version?: number;
+        };
+        /** @description A tool call of an imported thread, as a line. */
+        ToolLine: {
+            /** @description The whole shell command, when the title has only its start. */
+            command?: string | null;
+            failed?: boolean;
+            /** @description The output, only if the person asked the converter for it. */
+            output?: string | null;
+            /**
+             * Format: int64
+             * @description The size of the output in bytes.
+             */
+            size?: number;
+            /**
+             * @description The thread that this call started: its source ID in a bundle, its
+             *     thread ID in Ether.
+             */
+            thread?: string | null;
+            /** @description What it did, in one line: "Ran `cargo test`". */
+            title: string;
         };
         /**
          * @description How a tool call ended.
@@ -6369,6 +6544,129 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Project"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    import_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportFile"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportDone"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    import_thread: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportThread"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportDone"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    import_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportItem"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportDone"];
                 };
             };
             403: {

@@ -610,6 +610,7 @@ pub(crate) async fn fire(
         expires: None,
         context: None,
         agent: None,
+        imported: None,
     };
     match app.spaces.insert(team, &thread).await {
         Ok(()) => {}

@@ -4394,11 +4394,12 @@ async fn threads(State(app): S, Me(p): Me, Q(f): Q<ThreadFilter>) -> R<Vec<Liste
             kind: "thread".into(),
             parent: None,
             after: None,
-            limit: Some(200),
+            // An import can bring many threads that no list shows.
+            limit: Some(500),
             desc: true,
         };
         match app.spaces.list_q::<Thread>(&space, q).await {
-            Ok(list) => out.extend(list),
+            Ok(list) => out.extend(list.into_iter().filter(|t| !t.unlisted()).take(200)),
             // A personal space can be paused while the team space is on.
             Err(SpaceError::Unavailable(_)) if space == p.space => {}
             Err(e) => return Err(e.into()),
@@ -4409,8 +4410,6 @@ async fn threads(State(app): S, Me(p): Me, Q(f): Q<ThreadFilter>) -> R<Vec<Liste
     {
         out.retain(|t| t.project.as_deref() == Some(pr));
     }
-    // Quick chats have their own list (`GET /quick`).
-    out.retain(|t| !t.quick);
     // Only the threads of the projects that the person may read.
     out.retain(|t| in_readable(t.project.as_deref(), &ids));
     out.sort_by_key(|t| std::cmp::Reverse(t.updated));
@@ -4587,6 +4586,7 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
         expires: None,
         context: None,
         agent: b.agent,
+        imported: None,
     };
     app.spaces.put(&space, &thread).await?;
     app.add_message(
@@ -4632,7 +4632,7 @@ pub(crate) async fn thread_view(
 ) -> Result<ThreadView, Fail> {
     let t = team(app).await?;
     let thread = readable_thread(app, p, space, id).await?;
-    let messages = app.spaces.list::<Message>(space, Some(id)).await?;
+    let messages = app.spaces.every::<Message>(space, Some(id)).await?;
     let run = match &thread.run {
         Some(r) => app.spaces.get::<Run>(space, r).await?,
         None => None,
@@ -4702,6 +4702,13 @@ async fn post_message(
     if let Some(pr) = &view.project {
         writable(pr)?;
     }
+    if view.thread.imported.is_some() {
+        return Err(Fail::new(
+            StatusCode::CONFLICT,
+            "refused",
+            crate::import::READ_ONLY,
+        ));
+    }
     let text = b.text.trim();
     if text.is_empty() {
         return Err(bad("write a message"));
@@ -4741,6 +4748,7 @@ async fn post_message(
         from: b.from,
         client_id,
         created: now_ms(),
+        tools: Vec::new(),
     };
     app.put_message(&space, &m).await?;
     let active = view.run.as_ref().is_some_and(|r| r.state.active());
@@ -4769,6 +4777,13 @@ async fn open_thread_pr(
     let view = thread_view(&app, &p, &space, &id).await?;
     if let Some(pr) = &view.project {
         writable(pr)?;
+    }
+    if view.thread.imported.is_some() {
+        return Err(Fail::new(
+            StatusCode::CONFLICT,
+            "refused",
+            crate::import::READ_ONLY,
+        ));
     }
     crate::runner::open_pr(&app, &p, &space, &id)
         .await
@@ -4850,6 +4865,7 @@ async fn new_quick_chat(State(app): S, Me(p): Me, Json(b): Json<NewQuickChat>) -
         expires: Some(crate::quick::expires_after(now)),
         context: crate::quick::clean_context(b.context.as_deref()),
         agent: None,
+        imported: None,
     };
     app.spaces.put(&space, &thread).await?;
     app.add_message(
@@ -5287,6 +5303,7 @@ async fn start_item(
         expires: None,
         context: None,
         agent: chosen,
+        imported: None,
     };
     app.spaces.put(t, &thread).await?;
     app.add_message(
@@ -6069,6 +6086,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .merge(crate::reach::routes())
         .merge(crate::tools::api::routes())
         .merge(crate::files::routes())
+        .merge(crate::import::server::routes())
         .split_for_parts()
 }
 

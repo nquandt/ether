@@ -2602,6 +2602,180 @@
         }
       }
     },
+    "/projects/{id}/import/files": {
+      "post": {
+        "tags": [
+          "import"
+        ],
+        "summary": "Adds a file to an imported thread. The same content of the same file is\nadded once; other content under the same name is its next version.",
+        "operationId": "import_file",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportFile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportDone"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/{id}/import/threads": {
+      "post": {
+        "tags": [
+          "import"
+        ],
+        "summary": "Adds the messages of a thread from another tool to a project. A message\nthat is there already changes only if its content is new. Nothing is\ndeleted, and no run starts.",
+        "operationId": "import_thread",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportThread"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportDone"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/{id}/import/work": {
+      "post": {
+        "tags": [
+          "import"
+        ],
+        "summary": "Adds a work item from another tracker, once: an item that is there\nalready stays as it is, because people change it in Ether.",
+        "operationId": "import_item",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportItem"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportDone"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/projects/{id}/outside": {
       "get": {
         "tags": [
@@ -5465,6 +5639,32 @@
           }
         }
       },
+      "Counts": {
+        "type": "object",
+        "description": "What a request did, or would do.",
+        "required": [
+          "added",
+          "changed",
+          "same"
+        ],
+        "properties": {
+          "added": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "changed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "same": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "Credential": {
         "oneOf": [
           {
@@ -6548,6 +6748,224 @@
           }
         }
       },
+      "ImportDone": {
+        "type": "object",
+        "required": [
+          "id",
+          "counts"
+        ],
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/Counts"
+          },
+          "id": {
+            "type": "string",
+            "description": "The ID in Ether."
+          }
+        }
+      },
+      "ImportFile": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "thread",
+          "name",
+          "sha256",
+          "created"
+        ],
+        "properties": {
+          "content": {
+            "type": "string",
+            "description": "The bytes as base64, at most 5 MB of them. Not needed in a dry run."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "description": "The stable ID in the source."
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "thread": {
+            "type": "string",
+            "description": "The source ID of the thread."
+          }
+        }
+      },
+      "ImportItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "body",
+          "state",
+          "created",
+          "updated"
+        ],
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ItemState"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "ImportMessage": {
+        "type": "object",
+        "description": "One message of an imported thread: a line of a file in `threads/`.",
+        "required": [
+          "id",
+          "author",
+          "text",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "ms since 1970. The messages of a thread have rising times.",
+            "minimum": 0
+          },
+          "author": {
+            "$ref": "#/components/schemas/AuthorKind"
+          },
+          "id": {
+            "type": "string",
+            "description": "The stable ID in the source."
+          },
+          "name": {
+            "type": "string",
+            "description": "For an agent: its name."
+          },
+          "text": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ToolLine"
+            }
+          }
+        }
+      },
+      "ImportThread": {
+        "type": "object",
+        "description": "A part of a thread. A long thread comes in more than one request, each\nwith the same head.",
+        "required": [
+          "kind",
+          "id",
+          "title",
+          "created",
+          "updated",
+          "messages"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "description": "The stable ID in the source."
+          },
+          "kind": {
+            "type": "string",
+            "description": "The kind of the source: \"Claude Code\"."
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportMessage"
+            },
+            "description": "At most 200."
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The source ID of the thread that started this one."
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "Imported": {
+        "type": "object",
+        "description": "Where an imported thread came from.",
+        "required": [
+          "kind",
+          "at",
+          "source"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When a person imported it first.",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "description": "The kind of the source: \"Claude Code\"."
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The thread that started this one. Such a thread is not in the thread\nlists: a tool line of its parent links to it."
+          },
+          "source": {
+            "type": "string",
+            "description": "Its ID in the source."
+          }
+        }
+      },
       "InboxAnswer": {
         "type": "object",
         "properties": {
@@ -7061,6 +7479,13 @@
           },
           "thread": {
             "type": "string"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ToolLine"
+            },
+            "description": "In an imported thread: what the agent did after this text."
           }
         }
       },
@@ -10233,6 +10658,17 @@
           "id": {
             "type": "string"
           },
+          "imported": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Imported",
+                "description": "The thread came from another tool: it is history that nobody writes\nin (see [`crate::import`])."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "project": {
             "type": [
               "string",
@@ -10630,6 +11066,49 @@
             "format": "int64",
             "description": "Goes up with each change: two answers at the same time count as one.",
             "minimum": 0
+          }
+        }
+      },
+      "ToolLine": {
+        "type": "object",
+        "description": "A tool call of an imported thread, as a line.",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The whole shell command, when the title has only its start."
+          },
+          "failed": {
+            "type": "boolean"
+          },
+          "output": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The output, only if the person asked the converter for it."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The size of the output in bytes.",
+            "minimum": 0
+          },
+          "thread": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The thread that this call started: its source ID in a bundle, its\nthread ID in Ether."
+          },
+          "title": {
+            "type": "string",
+            "description": "What it did, in one line: \"Ran `cargo test`\"."
           }
         }
       },

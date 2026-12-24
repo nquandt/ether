@@ -341,7 +341,7 @@ impl Api {
         Ok(resp)
     }
 
-    async fn json<T: DeserializeOwned, B: Serialize>(
+    pub(crate) async fn json<T: DeserializeOwned, B: Serialize>(
         &self,
         method: Method,
         path: &str,
@@ -357,7 +357,7 @@ impl Api {
         })
     }
 
-    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+    pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         self.json::<T, ()>(Method::GET, path, None).await
     }
 

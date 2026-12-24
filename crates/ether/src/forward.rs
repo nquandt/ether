@@ -123,7 +123,11 @@ pub fn target(method: &Method, path: &str) -> Option<String> {
 /// know with the page of the web app.
 fn needs(path: &str) -> Option<&'static str> {
     let seg: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-    matches!(seg.as_slice(), ["s", _, "threads", _, "files", ..]).then_some(crate::files::CAP_FILES)
+    match seg.as_slice() {
+        ["s", _, "threads", _, "files", ..] => Some(crate::files::CAP_FILES),
+        ["projects", _, "import", ..] => Some(crate::import::server::CAP_IMPORT),
+        _ => None,
+    }
 }
 
 fn unavailable(msg: impl Into<String>) -> Response {
