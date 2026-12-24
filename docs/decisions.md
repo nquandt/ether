@@ -773,6 +773,12 @@ GitHub's App manifest flow makes the app, so an owner copies no App ID and no ke
 - **"Enable Device Flow" stays a step by hand.** A manifest has no field for it. The page says so after the installation.
 - **The start must come from `base_url`.** At another address the session cookie would not come back, and the owner would have an app whose key is lost. Ether refuses and names the right address.
 
+### The doctor and the public address (2026-12-23)
+
+- **The node proves its deployment with a hash.** `GET /reach` needs no session, because the doctor has none. The doctor sends a random value; the answer is a hash of it with the deployment's ID. So the ID stays private, any node of the deployment can answer, and an answer from a cache is wrong.
+- **The answer is itself an event stream that stays open for 10 s.** A proxy that buffers gives the first event only with the last one. So the check compares no times. At most 16 streams are open at once, because anybody can open one.
+- **A sign-in page in front of Ether is no fault.** The doctor says that it cannot look behind it.
+
 ### Problems in the Inbox (2026-12-23)
 
 - **Only the person who can act sees a problem.** A personal connection: that person only, never an owner. A shared connection, an agent or a budget: each owner. A member with no right to correct it would only worry.

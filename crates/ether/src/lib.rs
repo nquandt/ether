@@ -48,6 +48,7 @@ pub mod pi_models;
 pub mod problems;
 pub mod progress;
 pub mod quick;
+pub mod reach;
 pub mod recall;
 pub mod release;
 pub mod remote;

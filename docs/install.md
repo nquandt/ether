@@ -74,10 +74,23 @@ ether storage move <location> [--no-wait]
 - A data folder with no node gets a one-node deployment, as `ether up` makes it: the config, an owner key in `owner/` and a membership. The install shows the recovery key one time: on a terminal it prints it; else (a script, a service, a job whose output a log keeps) it writes it to `recovery-key-<deployment>.txt` in the data folder, readable only by the user that runs the install, and prints only that path. Move that file somewhere safe and delete it. Then `ether --data <data> claim` prints a claim link.
 - `--member` saves a membership from `ether owner sign` (a node of an existing deployment).
 - `ether uninstall` removes the start of the node (and in the system scope the program folder). The data folder stays unless `--purge`.
-- `ether doctor` shows which scopes are installed, the data folder, whether a node runs, the `msb` in use, whether `msb doctor` passes, whether the sandbox image is there, Docker, and on Linux KVM access. It ends with what is missing and the command that fixes it.
+- `ether doctor` shows which scopes are installed, the data folder, whether a node runs, the `msb` in use, whether `msb doctor` passes, whether the sandbox image is there, Docker, and on Linux KVM access. It also checks the public address (see "Check the public address"). It ends with what is missing and the command that fixes it.
 - `ether storage show` says where the data of the deployment lives (as the signed-in owner over the API, or over the local socket of the node; see "Which way a client command goes"). With a folder it says that the data is only on this computer.
 - `ether storage test <location>` tests a cloud location and `ether storage move <location>` moves the store there (see "Cloud storage" in [v1-progress.md](v1-progress.md)). Only an owner may. The credential comes from the environment, never from the command line, and goes to the node in the request body; the CLI never prints or logs it: `ETHER_AZURE_SAS` or `ETHER_AZURE_ACCOUNT_KEY` for Azure Blob (or no secret with Entra: `ETHER_AZURE_AUTH`, see "Azure Blob with Microsoft Entra" below), `ETHER_S3_ACCESS_KEY_ID` and `ETHER_S3_SECRET_ACCESS_KEY` for R2 and S3. The node keeps it in `storage.key` in its data folder. Locations: `azure+https://<account>.blob.core.windows.net/<container>[/<prefix>]`, `s3+https://<account id>.r2.cloudflarestorage.com/<bucket>?region=auto`, `s3+https://<endpoint>/<bucket>?region=<region>`. Stop the other nodes first; afterwards set them up with `ether setup --referee <location>` and the same environment.
 - `ether service install` and `ether service uninstall` still work: the system scope on Windows, the user scope on Linux and macOS.
+
+### Check the public address
+
+When the node has a public address (`--base-url`, or `ETHER_BASE_URL` in a container), `ether doctor` opens it from this computer, as a browser does:
+
+| Check | What it says when it fails |
+| --- | --- |
+| DNS | The name is not in DNS. |
+| TLS | The certificate is not good, and why. With `http://` on a network: use an https address. |
+| The answer | Nothing answers, something else answers, or an Ether of another deployment answers. Any node of this deployment is good. |
+| The event stream | A proxy keeps the events back, so pages show changes late. Turn off response buffering in the proxy (nginx: `proxy_buffering off`). |
+
+If a sign-in page is in front of Ether (for example Cloudflare Access), the doctor says so and stops there: it has no session. The check is from this computer only, so a phone on another network can still see something else. It needs no running node here, but the membership in the data folder. It finds a wrong setting; it is no proof against an attacker.
 
 Only one node runs on a data folder: the node holds a lock on `node.lock` in it.
 

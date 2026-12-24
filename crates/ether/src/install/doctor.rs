@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 
 use super::{Env, Layout, Options, Os, SERVICE_NAME, Scope, TASK_NAME, layout, linux, macos, msb};
 use crate::harness::IMAGE_REGISTRY;
+use crate::reach::{self, Reach};
 
 /// What the doctor found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -46,6 +47,11 @@ pub struct Facts {
     /// Windows system scope: whether the service restarts at once after a
     /// self-update (`Some(false)`: the settings of an older install).
     pub restart_current: Option<bool>,
+    /// The public address (`base_url`).
+    pub address: Option<String>,
+    /// What answers there. None: no public address, or this computer has no
+    /// membership to compare with.
+    pub reach: Option<Reach>,
 }
 
 fn quiet(cmd: &mut Command) -> Option<std::process::Output> {
@@ -95,6 +101,16 @@ pub async fn gather(env: &Env, scope: Option<Scope>, data: Option<PathBuf>) -> F
     };
     let store = config.as_ref().map(|c| c.bucket().public());
     let store_only_here = config.as_ref().is_some_and(|c| c.bucket().is_folder());
+    // In a container the address comes from the environment.
+    let address = config
+        .as_ref()
+        .and_then(|c| c.base_url.clone())
+        .or_else(|| std::env::var("ETHER_BASE_URL").ok())
+        .filter(|u| !u.is_empty());
+    let reach = match (&address, deployment(&data)) {
+        (Some(a), Some(d)) => Some(reach::check(a, &d).await),
+        _ => None,
+    };
     let msb_home = config
         .as_ref()
         .and_then(|c| c.msb_home.clone())
@@ -156,7 +172,16 @@ pub async fn gather(env: &Env, scope: Option<Scope>, data: Option<PathBuf>) -> F
         store,
         store_only_here,
         restart_current,
+        address,
+        reach,
     }
+}
+
+/// The deployment's ID, from the membership of the node in `data`.
+fn deployment(data: &Path) -> Option<String> {
+    let raw = std::fs::read(data.join("member.json")).ok()?;
+    let m: ether_trust::Membership = serde_json::from_slice(&raw).ok()?;
+    Some(m.trust.deployment)
 }
 
 /// The advice for a service with the restart settings of an older install.
@@ -267,6 +292,14 @@ pub fn advice(f: &Facts) -> Vec<String> {
     if f.restart_current == Some(false) {
         out.push(OLD_RESTART.into());
     }
+    if let (Some(a), Some(r)) = (&f.address, &f.reach) {
+        out.extend(r.advice(a));
+        if a.starts_with("http://") && !reach::only_here(a) {
+            out.push(format!(
+                "the public address {a} has no TLS: others on the network can read what you send. Use an https address"
+            ));
+        }
+    }
     if f.msb_ready != Some(true) && f.docker != Some(true) {
         out.push("no sandbox driver works: the node serves and leads, and runs no agents. Fix microsandbox (above), or start Docker as the fallback".into());
     }
@@ -306,6 +339,17 @@ pub fn report(f: &Facts) -> String {
     line(
         "node running",
         f.running.clone().unwrap_or_else(|| "no".into()),
+    );
+    line(
+        "public address",
+        match (&f.address, &f.reach) {
+            (None, _) => "none: only this computer (or its network) opens Ether".into(),
+            (Some(a), None) => format!("{a} (not checked: no node here)"),
+            (Some(a), Some(r)) if *r == Reach::Good && reach::only_here(a) => {
+                format!("{a}: works, on this computer only")
+            }
+            (Some(a), Some(r)) => format!("{a}: {}", r.say()),
+        },
     );
     line(
         "MSB_HOME",
@@ -382,6 +426,8 @@ mod tests {
             store: Some("/var/lib/ether/referee".into()),
             store_only_here: true,
             restart_current: (os == Os::Windows && scope == Scope::System).then_some(true),
+            address: None,
+            reach: None,
         }
     }
 
@@ -453,6 +499,26 @@ mod tests {
         f.restart_current = None;
         assert!(advice(&f).is_empty());
         assert!(!report(&f).contains("restart after update"));
+    }
+
+    #[test]
+    fn a_public_address_that_does_not_work_gets_its_advice() {
+        let mut f = ready(Os::Linux, Scope::System);
+        assert!(report(&f).contains("public address        none"));
+        f.address = Some("https://ether.example.com".into());
+        assert!(report(&f).contains("not checked: no node here"));
+        f.reach = Some(Reach::Good);
+        assert!(advice(&f).is_empty());
+        assert!(report(&f).contains("https://ether.example.com: works from this computer"));
+        f.reach = Some(Reach::Other);
+        assert!(advice(&f).join("\n").contains("another deployment"));
+        // Plain HTTP on a network, and on this computer.
+        f.reach = Some(Reach::Good);
+        f.address = Some("http://ether.lan:4747".into());
+        assert!(advice(&f).join("\n").contains("no TLS"));
+        f.address = Some("http://localhost:4747".into());
+        assert!(advice(&f).is_empty());
+        assert!(report(&f).contains("on this computer only"));
     }
 
     #[test]

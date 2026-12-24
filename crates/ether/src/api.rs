@@ -6053,6 +6053,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(storage_move))
         .routes(routes!(storage_trust_key))
         .routes(routes!(events))
+        .merge(crate::reach::routes())
         .merge(crate::tools::api::routes())
         .split_for_parts()
 }

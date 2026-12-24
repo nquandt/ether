@@ -3131,6 +3131,49 @@
         }
       }
     },
+    "/reach": {
+      "get": {
+        "tags": [
+          "node"
+        ],
+        "summary": "For `ether doctor`: an event stream with an answer that only a node of\nthis deployment gives. `end` comes some seconds after it.",
+        "operationId": "stream",
+        "parameters": [
+          {
+            "name": "nonce",
+            "in": "query",
+            "description": "16 to 64 letters and digits, new for each check.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "text/event-stream of `reach` and `end`"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/s/{space}/inbox/{id}": {
       "post": {
         "tags": [
