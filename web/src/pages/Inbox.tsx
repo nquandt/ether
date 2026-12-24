@@ -411,7 +411,12 @@ function ItemView({ i, t, where, onDone }: { i: InboxItem; t: Thread | undefined
           Open the project
         </Link>
       )}
-      {!done && (
+      {i.kind === 'join' && i.project && done && (
+        <Link className="f-btn" to="/projects/$id" params={{ id: i.project }}>
+          Open the project
+        </Link>
+      )}
+      {!done && i.kind !== 'join' && (
         <button className="f-ib" disabled={act.blocked} onClick={() => send({})} aria-label="Dismiss" title="Dismiss">
           <Close />
         </button>

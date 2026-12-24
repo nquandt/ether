@@ -693,6 +693,13 @@ pub struct Project {
     /// The setup command and the size of its sandboxes.
     #[serde(default)]
     pub sandbox: crate::sandbox_settings::ProjectSandbox,
+    /// What it is for, in a line or two, for the directory of the projects.
+    #[serde(default)]
+    pub description: String,
+    /// Only its members, and the owners of the deployment, find it in the
+    /// directory (see [`crate::directory`]).
+    #[serde(default)]
+    pub hidden: bool,
 }
 obj!(Project, "project", sort: created);
 upgraded!(Project);
@@ -1912,6 +1919,9 @@ pub enum InboxKind {
     /// tries it again. Or, with `about`, something that the person must
     /// correct (see [`ProblemAbout`]).
     Problem,
+    /// A person asks to join a project, or the answer to that (see
+    /// [`crate::directory`]).
+    Join,
 }
 
 /// What is wrong, for an item that closes by itself (see
@@ -1966,6 +1976,9 @@ pub struct InboxItem {
     /// For an item that closes by itself when its cause is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<ProblemAbout>,
+    /// For a request to join a project: the person who asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asker: Option<String>,
 }
 obj!(InboxItem, "inbox", sort: created);
 

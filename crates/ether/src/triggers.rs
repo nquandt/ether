@@ -485,6 +485,7 @@ pub async fn tick_with(app: &App, now: u64, source: &dyn Source) -> Res<Tick> {
         app.inbox(InboxItem {
             effect: None,
             about: None,
+            asker: None,
             id: key_id("ib", &[&team, "paused", &body]),
             space: team.clone(),
             kind: InboxKind::Paused,

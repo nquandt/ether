@@ -146,6 +146,7 @@ pub async fn sync_line(app: &App, p: &Project, held: &[OutsideItem], now: u64) -
     let fresh = InboxItem {
         effect: None,
         about: None,
+        asker: None,
         id,
         space: p.space.clone(),
         kind: InboxKind::Paused,

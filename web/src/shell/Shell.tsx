@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
-import { isActive, keys, needsYou, useAgents, useCards, useCompany, useInbox, useProjects, useThreads } from '../api/hooks';
+import { isActive, keys, needsYou, useAgents, useCards, useCompany, useInbox, usePeople, useProjects, useThreads } from '../api/hooks';
 import { agoWords, initials, letter, useTheme } from '../lib/format';
 import { banner, copyTime, phoneStrip, retryIn, storeBanner, useReach, useUpdating } from '../lib/reach';
 import { storagePage } from '../lib/settingsPages';
@@ -26,6 +26,9 @@ import { OWN_SPACE } from '../ui/PlacePicker';
 
 /** A tooltip with the shortcut of its command: "Inbox (G then I)". */
 const tip = (title: string, id: CommandId) => withKeys(title, id, isMac(navigator.platform));
+
+/** Whether other people use this Ether: only then are there projects to ask for. */
+const useHasOthers = () => (usePeople().data?.length ?? 0) > 1;
 
 function useCounts() {
   const inbox = useInbox();
@@ -59,6 +62,7 @@ export function DesktopShell({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const projects = useProjects();
   const split = splitArchived(projects.data);
+  const hasOthers = useHasOthers();
   const counts = useCounts();
 
   const on = (test: boolean) => (test ? ' on' : '');
@@ -143,6 +147,11 @@ export function DesktopShell({ children }: { children: ReactNode }) {
               <span className="n">{p.name}</span>
             </Link>
           ))}
+          {hasOthers && (
+            <Link to="/projects" activeOptions={{ exact: true }} className={'f-proj' + on(path === '/projects')} title="Find a project">
+              <span className="n faint">Find a project</span>
+            </Link>
+          )}
           {split.archived.length > 0 && (
             <Link to="/archived" className={'f-proj' + on(path === '/archived')} title="Archived projects">
               <span className="n faint">Archived · {split.archived.length}</span>
@@ -501,12 +510,14 @@ export function PhoneTop({ title, place, sub, children, end }: { title?: string;
 }
 
 const ALL = 'all';
+const FIND = 'find';
 
 /** The list of places of a phone, which has no sidebar: a pick keeps the tab. */
 function PlaceSheet({ anchor }: { anchor: React.RefObject<HTMLDivElement | null> }) {
   const { me } = useCtx();
   const [open, setOpen] = useState(false);
   const projects = useProjects();
+  const hasOthers = useHasOthers();
   const threads = useThreads().data;
   const navigate = useNavigate();
   const link = useProjectLink();
@@ -521,6 +532,7 @@ function PlaceSheet({ anchor }: { anchor: React.RefObject<HTMLDivElement | null>
   const go = (v: string) => {
     setOpen(false);
     if (v === value) return;
+    if (v === FIND) return void navigate({ to: '/projects' });
     const to = switchTo(path, v === ALL ? { kind: 'all' } : v === OWN_SPACE ? { kind: 'space' } : { kind: 'project', id: v });
     if (typeof to === 'string') void navigate({ to });
     else if ('last' in to) void navigate(link(to.last));
@@ -535,6 +547,7 @@ function PlaceSheet({ anchor }: { anchor: React.RefObject<HTMLDivElement | null>
         { value: ALL, label: 'All projects' },
         { value: OWN_SPACE, label: spaceName(me.person.name), hint: 'Private to you' },
         ...splitArchived(projects.data).active.map((p) => ({ value: p.id, label: p.name, group: 'Projects' })),
+        ...(hasOthers ? [{ value: FIND, label: 'Find a project', hint: 'See them all, and ask to join' }] : []),
       ]}
       onPick={go}
       onClose={() => setOpen(false)}

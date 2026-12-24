@@ -14,6 +14,7 @@ import { AgentsPage } from './pages/Agents';
 import { GoOnce, useProjectLink } from './shell/places';
 import { SettingsPage } from './pages/settings/Settings';
 import { PairApprovePage } from './ui/pairing';
+import { DirectoryPage } from './pages/Directory';
 import { ArchivedPage, SearchPage } from './pages/Search';
 
 const rootRoute = createRootRoute({ component: Root });
@@ -120,6 +121,7 @@ export const searchRoute = createRoute({
   }),
   component: SearchPage,
 });
+const directory = createRoute({ getParentRoute: () => rootRoute, path: '/projects', component: DirectoryPage });
 const archived = createRoute({ getParentRoute: () => rootRoute, path: '/archived', component: ArchivedPage });
 
 const agents = createRoute({ getParentRoute: () => rootRoute, path: '/agents', component: AgentsPage });
@@ -150,6 +152,7 @@ const routeTree = rootRoute.addChildren([
   settings,
   settingsPage,
   searchRoute,
+  directory,
   archived,
 ]);
 

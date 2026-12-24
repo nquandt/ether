@@ -598,6 +598,7 @@ async fn opened<I: SpaceIo>(
             created: now,
             effect: None,
             about: None,
+            asker: None,
         };
         cmds.push(ensure(&item));
     }
@@ -763,6 +764,7 @@ pub async fn fail<I: SpaceIo>(io: &I, e: &Effect, err: &str, now: u64) -> Result
         created: now,
         effect: Some(e.key.clone()),
         about: None,
+        asker: None,
     };
     io.write(Cmd::Batch {
         cmds: vec![

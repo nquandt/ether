@@ -31,6 +31,7 @@ export function pageOf(pathname: string): string | undefined {
   if (pathname.startsWith('/threads/')) return 'Thread';
   const [first, second] = pathname.split('/').filter(Boolean);
   if (first === 'settings') return settingsTitle(second) ?? PAGES.settings;
+  if (first === 'projects' && !second) return 'Find a project';
   return PAGES[pathname.split('/')[1] ?? ''];
 }
 

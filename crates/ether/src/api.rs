@@ -107,7 +107,7 @@ fn changed_fields<T: Serialize>(before: &T, after: &T) -> Value {
 /// object's `version` goes up. With `version` (what the form opened at), an
 /// object that changed since is not saved: 409 `changed` with the current
 /// object. Without one (an older client) the last write wins.
-async fn save_edit<T: crate::model::Obj>(
+pub(crate) async fn save_edit<T: crate::model::Obj>(
     app: &App,
     space: &str,
     before: &T,
@@ -3486,6 +3486,8 @@ pub(crate) async fn make_project(
         trusted_authors: Vec::new(),
         when_done: WhenDone::default(),
         sandbox: Default::default(),
+        description: String::new(),
+        hidden: false,
     };
     app.spaces.put(&t, &project).await?;
     // The owner assigns the agent at once; for anyone else, an owner adds
@@ -3534,6 +3536,11 @@ pub struct ProjectPatch {
     /// Inside the deployment's `sandbox_limits`. The owner or the person who
     /// made the project.
     pub sandbox: Option<crate::sandbox_settings::ProjectSandbox>,
+    /// What the project is for: at most 300 characters.
+    pub description: Option<String>,
+    /// `true`: people who are not members do not find it in the directory.
+    /// The owner or the person who made the project.
+    pub hidden: Option<bool>,
 }
 
 /// The names as Ether keeps them: no `@`, no empty or double ones.
@@ -3566,8 +3573,24 @@ async fn patch_project(
     let (t, mut pr) = readable_project(&app, &p, &id).await?;
     writable(&pr)?;
     let before = pr.clone();
+    let mut added = None;
     if let Some(n) = b.name {
         pr.name = n;
+    }
+    if let Some(d) = b.description {
+        let d = d.trim();
+        if d.chars().count() > 300 {
+            return Err(bad("a description has at most 300 characters"));
+        }
+        pr.description = d.into();
+    }
+    if let Some(h) = b.hidden {
+        if !admin_of(&p, &pr) {
+            return Err(forbidden(
+                "only the owner or the person who made the project hides it",
+            ));
+        }
+        pr.hidden = h;
     }
     if let Some(bch) = b.default_branch {
         match pr.repos.as_mut_slice() {
@@ -3618,8 +3641,9 @@ async fn patch_project(
             .await?
             .ok_or_else(|| not_found("person"))?;
         if !pr.members.contains(&m) {
-            pr.members.push(m);
+            pr.members.push(m.clone());
         }
+        added = Some(m);
     }
     if let Some(m) = b.remove_member {
         if m != p.id && !admin_of(&p, &pr) {
@@ -3668,6 +3692,9 @@ async fn patch_project(
         pr.prefer_node = Some(n).filter(|n| !n.is_empty());
     }
     let saved = save_edit(&app, &t, &before, &pr, b.version).await?;
+    if let Some(m) = added {
+        crate::directory::close(&app, &t, &saved.id, &m, true).await?;
+    }
     // The events of a repository that is new in the list count from now.
     let had = |r: &ProjectRepo| {
         before
@@ -5415,6 +5442,8 @@ async fn inbox(State(app): S, Me(p): Me) -> R<Vec<InboxItem>> {
     }
     out.retain(|i| i.person.as_ref().is_none_or(|x| *x == p.id));
     out.retain(|i| in_readable(i.project.as_deref(), &ids));
+    // A new member does not get their own request.
+    out.retain(|i| i.asker.as_ref() != Some(&p.id));
     out.sort_by_key(|t| std::cmp::Reverse(t.created));
     Ok(Json(out))
 }
@@ -5457,6 +5486,9 @@ async fn answer_inbox(
     if let Some(until) = b.snooze_until {
         item.snoozed_until = Some(until);
     } else {
+        if item.kind == InboxKind::Join {
+            crate::directory::answered(&app, &item, b.answer.as_deref()).await?;
+        }
         item.answer = b.answer.clone();
         item.resolved = Some(now_ms());
         if let (Some(run), Some(a)) = (&item.run, &b.answer) {
@@ -6041,6 +6073,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(refresh_git))
         .merge(crate::github_manifest::routes())
         .merge(crate::private_feeds::routes())
+        .merge(crate::directory::routes())
         .routes(routes!(projects, add_project))
         .routes(routes!(patch_project))
         .routes(routes!(archive_project))

@@ -66,6 +66,7 @@ function useAdmin(p: Project): boolean {
 function General({ p }: { p: Project }) {
   const admin = useAdmin(p);
   const [name, setName] = useSaved(p.name);
+  const [about, setAbout] = useSaved(p.description ?? '');
   const [repos, setRepos] = useState<FormRepo[]>(p.repos ?? []);
   // The list goes along only when it changed: only an admin of the project may change it.
   const sameRepos = listText(repos) === listText(p.repos);
@@ -73,16 +74,18 @@ function General({ p }: { p: Project }) {
     call(
       api.PATCH('/projects/{id}', {
         params: { path: { id: p.id } },
-        body: { name: name.trim(), ...(sameRepos ? {} : { repos }), version },
+        body: { name: name.trim(), description: about.trim(), ...(sameRepos ? {} : { repos }), version },
       }),
     ),
   );
   const fields = [
     { label: 'Name', mine: name, of: text('name') },
+    { label: 'Description', mine: about, of: text('description') },
     { label: 'Repositories', mine: listText(repos), of: (o: Record<string, unknown>) => listText(o.repos) },
   ];
   const load = (c: Record<string, unknown>) => {
     setName(text('name')(c));
+    setAbout(text('description')(c));
     setRepos((c.repos as FormRepo[] | undefined) ?? []);
   };
   return (
@@ -97,6 +100,9 @@ function General({ p }: { p: Project }) {
         >
           <Field label="Name">
             <input className="inp" value={name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+          <Field label="Description" hint="What the project is for, in a line. People see it when they look for a project.">
+            <input className="inp" maxLength={300} value={about} onChange={(e) => setAbout(e.target.value)} />
           </Field>
           {admin ? (
             <>
@@ -116,7 +122,7 @@ function General({ p }: { p: Project }) {
           </div>
           <Changed edit={save} fields={fields} load={load} />
           <div className="acts">
-            {!(name === p.name && sameRepos) && (
+            {!(name === p.name && about === (p.description ?? '') && sameRepos) && (
               <button className="f-btn pri" disabled={save.blocked || repos.length === 0 || listProblem(repos) != null}>
                 Save
               </button>
@@ -206,6 +212,7 @@ function Members({ p }: { p: Project }) {
   const [member, setMember] = useState('');
   const add = useAct(() => call(api.PATCH('/projects/{id}', { params: { path: { id: p.id } }, body: { add_member: member } })));
   const remove = useAct((m: string) => call(api.PATCH('/projects/{id}', { params: { path: { id: p.id } }, body: { remove_member: m } })));
+  const hide = useAct((hidden: boolean) => call(api.PATCH('/projects/{id}', { params: { path: { id: p.id } }, body: { hidden } })));
   // A member who is not an admin removes only themselves.
   const admin = useAdmin(p);
   const others = (people.data ?? []).filter((x) => !p.members.includes(x.id));
@@ -251,6 +258,26 @@ function Members({ p }: { p: Project }) {
         )}
         <ErrorLine error={add.error} />
         <ErrorLine error={remove.error} />
+        {p.acts_as.kind === 'agent' ? (
+          <Field
+            label="Who finds this project"
+            hint="People who are not members see only its name, its description and who made it. A request comes to the Inbox of each member."
+          >
+            <Picker
+              label="Who finds this project"
+              value={p.hidden ? 'members' : 'all'}
+              disabled={!admin || hide.blocked}
+              onChange={(v) => hide.mutate(v === 'members')}
+              options={[
+                { value: 'all', label: 'Everyone in this Ether, and they can ask to join' },
+                { value: 'members', label: 'Only its members' },
+              ]}
+            />
+          </Field>
+        ) : (
+          <p className="s-note">Only you find this project. To let other people join, choose an agent in How work is done.</p>
+        )}
+        <ErrorLine error={hide.error} />
       </div>
     </Card>
   );

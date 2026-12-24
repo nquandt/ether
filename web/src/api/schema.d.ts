@@ -1125,6 +1125,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/directory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The active projects of this Ether, by name: those that the person can
+         *     open, and those that they can ask to join.
+         */
+        get: operations["project_directory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{id}": {
         parameters: {
             query?: never;
@@ -1220,6 +1240,27 @@ export interface paths {
          */
         post: operations["import_item"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{id}/join": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Asks the members of a project to add the signed-in person. Asked before
+         *     and not answered: nothing changes.
+         */
+        post: operations["ask_to_join"];
+        /** Takes back the request of the signed-in person. */
+        delete: operations["take_back_join"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2438,6 +2479,18 @@ export interface components {
             /** @description The changes of all repositories as one text. */
             text: string;
         };
+        /** @description A project as the directory shows it to a person. */
+        DirectoryEntry: {
+            /** @description The name of the person who made it. */
+            admin?: string | null;
+            description: string;
+            id: string;
+            key: string;
+            /** @description The number of its members. */
+            members: number;
+            name: string;
+            standing: components["schemas"]["Standing"];
+        };
         /**
          * @description What the agent chose for the end of this message, with its tools
          *     `keep_changes` and `open_pr`; the last call counts.
@@ -2909,6 +2962,8 @@ export interface components {
              */
             agent?: string | null;
             answer?: string | null;
+            /** @description For a request to join a project: the person who asks. */
+            asker?: string | null;
             body: string;
             /** Format: int64 */
             created: number;
@@ -2930,7 +2985,7 @@ export interface components {
             title: string;
         };
         /** @enum {string} */
-        InboxKind: "question" | "review" | "failed" | "budget" | "paused" | "certificate" | "problem";
+        InboxKind: "question" | "review" | "failed" | "budget" | "paused" | "certificate" | "problem" | "join";
         InstallApp: {
             /** @description Started from the setup list: the person comes back there. */
             first_run?: boolean;
@@ -2947,6 +3002,10 @@ export interface components {
         };
         /** @enum {string} */
         ItemState: "todo" | "doing" | "review" | "done";
+        JoinAsk: {
+            /** @description Why, for the members. At most 500 characters. */
+            note?: string;
+        };
         /** @description Changes of a thread that are not on its branch yet. */
         KeptChanges: {
             /**
@@ -3777,7 +3836,14 @@ export interface components {
             archived?: number | null;
             /** Format: int64 */
             created: number;
+            /** @description What it is for, in a line or two, for the directory of the projects. */
+            description?: string;
             git?: components["schemas"]["ProjectGit"] | null;
+            /**
+             * @description Only its members, and the owners of the deployment, find it in the
+             *     directory (see [`crate::directory`]).
+             */
+            hidden?: boolean;
             id: string;
             /** @description For example `BIL`; work item keys start with it. */
             key: string;
@@ -3833,6 +3899,13 @@ export interface components {
             agent?: string | null;
             /** @description The default branch of a project with one repository. */
             default_branch?: string | null;
+            /** @description What the project is for: at most 300 characters. */
+            description?: string | null;
+            /**
+             * @description `true`: people who are not members do not find it in the directory.
+             *     The owner or the person who made the project.
+             */
+            hidden?: boolean | null;
             name?: string | null;
             needs?: components["schemas"]["Needs"] | null;
             /**
@@ -4226,6 +4299,11 @@ export interface components {
             repo: string;
             url: string;
         };
+        /**
+         * @description How a person stands to a project.
+         * @enum {string}
+         */
+        Standing: "open" | "closed" | "asked" | "declined";
         /** @description The start of the run's newest sandbox. */
         Start: {
             /**
@@ -6913,6 +6991,25 @@ export interface operations {
             };
         };
     };
+    project_directory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectoryEntry"][];
+                };
+            };
+        };
+    };
     patch_project: {
         parameters: {
             query?: never;
@@ -7105,6 +7202,74 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    ask_to_join: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JoinAsk"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxItem"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    take_back_join: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
