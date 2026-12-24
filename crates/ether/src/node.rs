@@ -226,6 +226,7 @@ impl Node {
             crate::forward::CAP_PROOF.to_string(),
             crate::store_key::CAP_SEAL.to_string(),
             crate::audit::CAP_AUDIT.to_string(),
+            crate::files::CAP_FILES.to_string(),
         ]);
         let web_dir = cfg
             .web

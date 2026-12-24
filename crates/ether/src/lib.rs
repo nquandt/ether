@@ -22,6 +22,7 @@ pub mod egress_gw;
 pub mod entra_sign_in;
 pub mod failure;
 pub mod feeds;
+pub mod files;
 pub mod first_start;
 pub mod forward;
 pub mod gateway;

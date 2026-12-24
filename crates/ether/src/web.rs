@@ -59,12 +59,13 @@ async fn headers(mut req: Request, next: Next) -> Response {
     }
     res.headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static(cache));
-    // No other site shows the app in a frame, and the browser takes each file
+    // No other site shows the app in a frame, a page that a run saved cannot
+    // take its frame to another site (see `crate::files`), and the browser takes each file
     // only as its content type.
     for (k, v) in [
         (
             CONTENT_SECURITY_POLICY,
-            "script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+            "script-src 'self'; object-src 'none'; base-uri 'self'; frame-src 'self'; frame-ancestors 'none'",
         ),
         (X_FRAME_OPTIONS, "DENY"),
         (X_CONTENT_TYPE_OPTIONS, "nosniff"),

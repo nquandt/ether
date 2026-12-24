@@ -30,7 +30,7 @@ pub mod registry;
 pub mod types;
 
 use access::Caller;
-use registry::{CALL, PROPOSE, Row, SEARCH};
+use registry::{CALL, PROPOSE, Row, SAVE, SEARCH};
 use types::*;
 
 /// Why a tool did not do it.
@@ -165,7 +165,11 @@ async fn call(app: &App, space: &str, run: &str, name: &str, body: &[u8]) -> Out
     let sha = sha256_hex(&args.to_string());
     let row = registry::find(&name, caller.who).filter(|r| r.name != CALL);
     let key = key_id("tc", &[run, &name, &sha]);
+    // A file can come back to an earlier content: the versions say what is
+    // there already, not the first answer.
+    let saves = row.is_some_and(|r| r.name == SAVE);
     if caller.refused.is_none()
+        && !saves
         && row.is_some_and(|r| r.write)
         && let Some(first) = app.spaces.get::<ToolCall>(space, &key).await?
         && let Some(answer) = first.answer
@@ -192,7 +196,7 @@ async fn call(app: &App, space: &str, run: &str, name: &str, body: &[u8]) -> Out
     };
     let record = ToolCall {
         // One record for a write that worked; each other call has its own.
-        id: match write && out.is_ok() {
+        id: match write && !saves && out.is_ok() {
             true => key,
             false => crate::app::new_id("tc"),
         },
@@ -224,6 +228,9 @@ async fn go(app: &App, c: &Caller, row: &'static Row, args: &Value, key: &str) -
     if row.name == PROPOSE {
         return cards::propose(app, c, args).await;
     }
+    if row.name == SAVE {
+        return crate::files::save(app, c, args).await;
+    }
     if !row.write {
         return read::run(app, c, row.name, args).await;
     }
@@ -252,6 +259,19 @@ pub fn title(name: &str, args: &Value, done: bool) -> Option<String> {
             "Showed the next steps",
             String::new(),
         ),
+        SAVE => {
+            let name = args["name"].as_str().filter(|n| !n.trim().is_empty());
+            let name = name.or(args["path"].as_str()).unwrap_or_default();
+            let name: String = match name.is_empty() {
+                true => String::new(),
+                false => crate::files::clean_name(name),
+            };
+            (
+                "Saving the file",
+                "Saved the file",
+                name.chars().take(60).collect(),
+            )
+        }
         "ether_project_list" => (
             "Looking at the projects",
             "Looked at the projects",

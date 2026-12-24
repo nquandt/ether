@@ -375,6 +375,16 @@ pub struct WriteOut {
     pub link: Option<String>,
 }
 
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct FileSaveIn {
+    /// The path of the file in the sandbox: from the work folder, or a full
+    /// path in the work folder or in the folder for temporary files.
+    pub path: String,
+    /// The name that the person sees, with its end (`report.html`). Default:
+    /// the name of the file. Use the same name again for a new version.
+    pub name: Option<String>,
+}
+
 // ---- What the node keeps ----
 
 /// How a tool call ended.

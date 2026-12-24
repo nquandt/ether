@@ -181,19 +181,18 @@ impl Scope {
         }
         let kind = if sealed { 's' } else { 'p' };
         let r = format!("{kind}{}", crate::app::random_hex(16));
-        let mut at = self
+        let at = self
             .at(&r)
             .ok_or_else(|| self.log("no place for the thread"))?;
-        if sealed {
-            let k = app.checkpoint_keys.seal_key().await;
-            let k = k.map_err(|e| self.log(e))?.ok_or("no_key")?;
-            data = seal(&k, &self.aad(&r), data).map_err(|e| self.log(e))?;
-        } else if let Some(why) = app.spaces.locked() {
-            return Err(self.log(why));
-        } else if let Some(s) = app.spaces.sealer(&self.space) {
-            at += SEALED;
-            data = s.seal(&at, &data).map_err(|e| self.log(e))?;
+        if !sealed {
+            return match store_plain(app, &self.space, &at, &data).await {
+                Ok(()) => Ok(r),
+                Err(e) => Err(self.log(e)),
+            };
         }
+        let k = app.checkpoint_keys.seal_key().await;
+        let k = k.map_err(|e| self.log(e))?.ok_or("no_key")?;
+        data = seal(&k, &self.aad(&r), data).map_err(|e| self.log(e))?;
         // A move of the store copies its keys: no new one meanwhile.
         let _gate = app.spaces.gate.read().await;
         app.spaces
@@ -209,7 +208,10 @@ impl Scope {
     async fn get(&self, app: &App, r: &str) -> Result<Vec<u8>, &'static str> {
         let at = self.at(r).ok_or("missing")?;
         if r.starts_with('p') {
-            return self.get_plain(app, &at).await;
+            return match read_plain(app, &self.space, &at).await {
+                Ok(d) => d.ok_or("missing"),
+                Err(e) => Err(self.log(e)),
+            };
         }
         let got = app.spaces.bucket().get(&at).await;
         let (data, _) = got.map_err(|e| self.log(e))?.ok_or("missing")?;
@@ -219,33 +221,6 @@ impl Scope {
             Some(d) => Ok(d),
             None => Err(err.map_or("sealed", |e| self.log(e))),
         }
-    }
-
-    /// Reads a piece that is not sealed for its owner: the object that is
-    /// sealed with the space's key, or the clear one from before. The clear
-    /// one may get its seal between the two reads, so the sealed one is
-    /// read once more.
-    async fn get_plain(&self, app: &App, at: &str) -> Result<Vec<u8>, &'static str> {
-        let bucket = app.spaces.bucket();
-        let sealed = format!("{at}{SEALED}");
-        let sealer = app.spaces.sealer(&self.space);
-        let mut order = vec![at, &sealed];
-        if sealer.is_some() {
-            order.insert(0, &sealed);
-        }
-        for key in order {
-            let got = bucket.get(key).await.map_err(|e| self.log(e))?;
-            let Some((data, _)) = got else { continue };
-            if key == at {
-                return Ok(data);
-            }
-            // Not "missing": the piece is there for a node with the key.
-            return match &sealer {
-                Some(s) => s.open(key, data).map_err(|e| self.log(e)),
-                None => Err(self.log("a saved file is encrypted, and this node has no key yet")),
-            };
-        }
-        Err("missing")
     }
 
     /// The answer to `file_put`.
@@ -276,6 +251,117 @@ impl Scope {
         let mut out = refs_of(&json)?;
         out.extend(manifest.iter().cloned());
         Some(out)
+    }
+}
+
+/// Stores a piece that is not sealed for its owner: sealed with the key of
+/// its space where the store is sealed.
+async fn store_plain(app: &App, space: &str, at: &str, data: &[u8]) -> Result<(), String> {
+    if let Some(why) = app.spaces.locked() {
+        return Err(why.to_string());
+    }
+    let sealed = match app.spaces.sealer(space) {
+        Some(s) => {
+            let at = format!("{at}{SEALED}");
+            let data = s.seal(&at, data)?;
+            Some((at, data))
+        }
+        None => None,
+    };
+    let (at, data) = match &sealed {
+        Some((at, data)) => (at.as_str(), data.as_slice()),
+        None => (at, data),
+    };
+    // A move of the store copies its keys: no new one meanwhile.
+    let _gate = app.spaces.gate.read().await;
+    let put = app.spaces.bucket().put(at, data, Cond::IfAbsent).await;
+    put.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Reads a piece that is not sealed for its owner: the object that is
+/// sealed with the space's key, or the clear one from before; None if it is
+/// not there. The clear one may get its seal between the two reads, so the
+/// sealed one is read once more.
+async fn read_plain(app: &App, space: &str, at: &str) -> Result<Option<Vec<u8>>, String> {
+    let bucket = app.spaces.bucket();
+    let sealed = format!("{at}{SEALED}");
+    let sealer = app.spaces.sealer(space);
+    let mut order = vec![at, &sealed];
+    if sealer.is_some() {
+        order.insert(0, &sealed);
+    }
+    for key in order {
+        let got = bucket.get(key).await.map_err(|e| e.to_string())?;
+        let Some((data, _)) = got else { continue };
+        if key == at {
+            return Ok(Some(data));
+        }
+        // Not "missing": the piece is there for a node with the key.
+        return match &sealer {
+            Some(s) => s.open(key, data).map(Some).map_err(|e| e.to_string()),
+            None => Err("a saved file is encrypted, and this node has no key yet".into()),
+        };
+    }
+    Ok(None)
+}
+
+/// Where the pieces of the files are that a run saved for people (see
+/// [`crate::files`]). They are under the prefix of the thread, so
+/// [`forget`] removes them with it, but not right under it, so [`sweep`]
+/// leaves them, in an earlier version too.
+fn out_prefix(space: &str, thread: &str) -> Option<String> {
+    prefix(space, thread).map(|p| p + "out/")
+}
+
+/// Stores the bytes of a file that a run saved: the refs of its pieces. If
+/// one piece fails, none stays.
+pub(crate) async fn save_out(
+    app: &App,
+    space: &str,
+    thread: &str,
+    data: &[u8],
+) -> Result<Vec<String>, String> {
+    let prefix = out_prefix(space, thread).ok_or("no place for the thread")?;
+    let mut refs: Vec<String> = Vec::new();
+    for piece in data.chunks(MAX_PIECE) {
+        let r = format!("p{}", crate::app::random_hex(16));
+        if let Err(e) = store_plain(app, space, &format!("{prefix}{r}"), piece).await {
+            // The failed one too: its answer may be lost.
+            refs.push(r);
+            drop_out(app, space, thread, refs).await;
+            return Err(e);
+        }
+        refs.push(r);
+    }
+    Ok(refs)
+}
+
+/// The bytes of a file that a run saved; None if a piece is gone.
+pub(crate) async fn read_out(
+    app: &App,
+    space: &str,
+    thread: &str,
+    refs: &[String],
+) -> Result<Option<Vec<u8>>, String> {
+    let prefix = out_prefix(space, thread).ok_or("no place for the thread")?;
+    let mut out = Vec::new();
+    for r in refs {
+        if !is_ref(r) {
+            return Ok(None);
+        }
+        match read_plain(app, space, &format!("{prefix}{r}")).await? {
+            Some(d) => out.extend(d),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Removes the pieces of a file that a run saved. What fails stays until
+/// the thread goes.
+pub(crate) async fn drop_out(app: &App, space: &str, thread: &str, refs: Vec<String>) {
+    if let Some(prefix) = out_prefix(space, thread) {
+        delete(app, &prefix, refs).await;
     }
 }
 

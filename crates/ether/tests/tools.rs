@@ -16,14 +16,14 @@ use tempfile::TempDir;
 
 const T0: u64 = 1_800_000_000;
 
-struct Client {
-    http: reqwest::Client,
-    base: String,
-    cookie: Option<String>,
+pub struct Client {
+    pub http: reqwest::Client,
+    pub base: String,
+    pub cookie: Option<String>,
 }
 
 impl Client {
-    fn new(base: &str) -> Client {
+    pub fn new(base: &str) -> Client {
         Client {
             http: reqwest::Client::new(),
             base: base.into(),
@@ -31,7 +31,12 @@ impl Client {
         }
     }
 
-    async fn send(&mut self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+    pub async fn send(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let url = format!("{}/api/v1{path}", self.base);
         let mut req = self.http.request(method.parse().unwrap(), url);
         if let Some(c) = &self.cookie {
@@ -50,22 +55,22 @@ impl Client {
         (status, serde_json::from_str(&text).unwrap_or(Value::Null))
     }
 
-    async fn ok(&mut self, method: &str, path: &str, body: Option<Value>) -> Value {
+    pub async fn ok(&mut self, method: &str, path: &str, body: Option<Value>) -> Value {
         let (s, v) = self.send(method, path, body).await;
         assert_eq!(s, StatusCode::OK, "{method} {path}: {v}");
         v
     }
 }
 
-async fn start(tmp: &TempDir) -> Node {
-    let owner = OwnerKey::generate();
+/// Starts a node of the deployment of `owner`; `seal` as in the config.
+pub async fn start(tmp: &TempDir, name: &str, owner: &OwnerKey, seal: Option<bool>) -> Node {
     let trust = TrustRoot {
         deployment: "dep-1".into(),
         owners: vec![owner.id()],
     };
-    let dir = tmp.path().join("node-1");
+    let dir = tmp.path().join(name);
     let id = node_id(&dir).unwrap().to_string();
-    let body = CertBody::new("dep-1", &id, "node-1", Spaces::All, T0);
+    let body = CertBody::new("dep-1", &id, name, Spaces::All, T0);
     let member = Membership {
         trust,
         cert: owner.certify(&body),
@@ -77,66 +82,69 @@ async fn start(tmp: &TempDir) -> Node {
     );
     cfg.http = "127.0.0.1:0".into();
     cfg.slots = 0;
+    cfg.seal_store = seal;
     Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
         .await
         .expect("node starts")
 }
 
-struct World {
-    node: Node,
-    ana: Client,
-    ben: Client,
+pub struct World {
+    /// The key that lets more nodes into the deployment.
+    pub owner: OwnerKey,
+    pub node: Node,
+    pub ana: Client,
+    pub ben: Client,
     /// Ana's and Ben's own spaces, and the team space.
-    ana_space: String,
-    ben_space: String,
-    ben_id: String,
-    team: String,
+    pub ana_space: String,
+    pub ben_space: String,
+    pub ben_id: String,
+    pub team: String,
     /// The project of Ana and Ben, and one of Ana alone. Rook works in both.
-    house: String,
-    garden: String,
+    pub house: String,
+    pub garden: String,
     /// A run of Rook in House, and the runs of the Assistants.
-    agent_run: Call,
-    ana_run: Call,
-    ben_run: Call,
+    pub agent_run: Call,
+    pub ana_run: Call,
+    pub ben_run: Call,
 }
 
 /// A run that calls tools.
 #[derive(Clone)]
-struct Call {
-    url: String,
-    space: String,
-    thread: String,
-    run: String,
+pub struct Call {
+    pub url: String,
+    pub space: String,
+    pub thread: String,
+    pub run: String,
 }
 
 impl Call {
-    async fn send(&self, tool: &str, input: Value) -> (StatusCode, String) {
+    pub async fn send(&self, tool: &str, input: Value) -> (StatusCode, String) {
         let http = reqwest::Client::new();
         let req = http.post(format!("{}/ether/{tool}", self.url)).json(&input);
         let r = req.send().await.unwrap();
         (r.status(), r.text().await.unwrap())
     }
 
-    async fn ok(&self, tool: &str, input: Value) -> Value {
+    pub async fn ok(&self, tool: &str, input: Value) -> Value {
         let (s, t) = self.send(tool, input).await;
         assert_eq!(s, StatusCode::OK, "{tool}: {t}");
         serde_json::from_str(&t).unwrap_or(Value::String(t))
     }
 
-    async fn refused(&self, tool: &str, input: Value) -> String {
+    pub async fn refused(&self, tool: &str, input: Value) -> String {
         let (s, t) = self.send(tool, input).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{tool}: {t}");
         t
     }
 
-    async fn unknown(&self, tool: &str, input: Value) {
+    pub async fn unknown(&self, tool: &str, input: Value) {
         let (s, t) = self.send(tool, input).await;
         assert_eq!((s, t.as_str()), (StatusCode::NOT_FOUND, "no such tool"));
     }
 }
 
 /// Opens a run token for the run of the thread view `v`.
-fn open(node: &Node, v: &Value) -> Call {
+pub fn open(node: &Node, v: &Value) -> Call {
     let (space, run) = (s(&v["thread"]["space"]), s(&v["run"]["id"]));
     let token = format!("tok-{run}");
     let route = Route {
@@ -164,11 +172,11 @@ fn open(node: &Node, v: &Value) -> Call {
     }
 }
 
-fn s(v: &Value) -> String {
+pub fn s(v: &Value) -> String {
     v.as_str().unwrap_or_else(|| panic!("no text: {v}")).into()
 }
 
-fn names(v: &Value, list: &str) -> Vec<String> {
+pub fn names(v: &Value, list: &str) -> Vec<String> {
     v[list]
         .as_array()
         .unwrap()
@@ -177,8 +185,13 @@ fn names(v: &Value, list: &str) -> Vec<String> {
         .collect()
 }
 
-async fn world(tmp: &TempDir) -> World {
-    let node = start(tmp).await;
+pub async fn world(tmp: &TempDir) -> World {
+    world_with(tmp, None).await
+}
+
+pub async fn world_with(tmp: &TempDir, seal: Option<bool>) -> World {
+    let owner = OwnerKey::generate();
+    let node = start(tmp, "node-1", &owner, seal).await;
     let base = format!("http://{}", node.http());
     let mut ana = Client::new(&base);
     let (code, _) = node.app().new_claim(true).await.unwrap();
@@ -215,6 +228,7 @@ async fn world(tmp: &TempDir) -> World {
         .ok("POST", "/threads", Some(json!({"text": "Ben asks"})))
         .await;
     World {
+        owner,
         agent_run: open(&node, &agent),
         ana_run: open(&node, &ana_t),
         ben_run: open(&node, &ben_t),
@@ -231,24 +245,24 @@ async fn world(tmp: &TempDir) -> World {
 }
 
 impl World {
-    async fn items(&self, project: &str) -> Vec<WorkItem> {
+    pub async fn items(&self, project: &str) -> Vec<WorkItem> {
         let sp = &self.node.app().spaces;
         sp.list::<WorkItem>(&self.team, Some(project))
             .await
             .unwrap()
     }
 
-    async fn threads(&self) -> Vec<Thread> {
+    pub async fn threads(&self) -> Vec<Thread> {
         let sp = &self.node.app().spaces;
         sp.list::<Thread>(&self.team, None).await.unwrap()
     }
 
-    async fn calls(&self, c: &Call) -> Vec<ToolCall> {
+    pub async fn calls(&self, c: &Call) -> Vec<ToolCall> {
         let sp = &self.node.app().spaces;
         sp.list::<ToolCall>(&c.space, Some(&c.run)).await.unwrap()
     }
 
-    async fn lines(&self, c: &Call) -> Vec<String> {
+    pub async fn lines(&self, c: &Call) -> Vec<String> {
         let sp = &self.node.app().spaces;
         let all = sp.list::<Message>(&c.space, Some(&c.thread)).await.unwrap();
         let all = all.into_iter().filter(|m| m.author_id == "ether");
