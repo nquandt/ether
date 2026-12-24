@@ -100,6 +100,18 @@ export const FileIc = ({ size = 16 }: P) => (
     <path d="M14 3.5v4h4M10 12h5M10 15.5h5" />
   </Svg>
 );
+export const ImageIc = ({ size = 16 }: P) => (
+  <Svg size={size}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <circle cx="8.5" cy="9.5" r="1.5" />
+    <path d="M4 18l5-5 4 4 3-3 5 5" />
+  </Svg>
+);
+export const DownloadIc = ({ size = 16 }: P) => (
+  <Svg size={size}>
+    <path d="M12 4v11m-5-5l5 5 5-5M5 20h14" />
+  </Svg>
+);
 export const DetailsIc = ({ size }: P) => (
   <Svg size={size}>
     <rect x="3.5" y="4.5" width="17" height="15" rx="2" />

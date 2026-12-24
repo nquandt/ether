@@ -381,8 +381,9 @@ pub fn folders(kind: SandboxKind) -> (&'static str, &'static str) {
 pub fn image_of(kind: SandboxKind) -> String {
     match kind {
         SandboxKind::Host | SandboxKind::Aca => String::new(),
-        SandboxKind::Docker => crate::harness::IMAGE.to_string(),
-        SandboxKind::Microsandbox => crate::harness::IMAGE_REGISTRY.to_string(),
+        SandboxKind::Docker | SandboxKind::Microsandbox => {
+            crate::sandbox_image::reference().to_string()
+        }
     }
 }
 

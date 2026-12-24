@@ -17,7 +17,7 @@ use super::{
     Env, Layout, Options, Plan, SERVICE_NAME, Scope, Step, cmd, data_steps, msb_source,
     supervised_program_steps, supervisor_path,
 };
-use crate::harness::IMAGE_REGISTRY;
+use crate::sandbox_image::reference;
 
 /// Quotes one argument for a systemd `ExecStart=` line.
 pub fn systemd_quote(arg: &str) -> String {
@@ -198,7 +198,7 @@ pub fn install(env: &Env, opts: &Options, layout: &Layout) -> Result<Plan, Strin
             });
             let msb = env.os.join(&msb_home, "bin/msb");
             plan.run(
-                cmd(&[&*msb.to_string_lossy(), "pull", IMAGE_REGISTRY])
+                cmd(&[&*msb.to_string_lossy(), "pull", reference()])
                     .env("MSB_HOME", msb_home.to_string_lossy())
                     .may_fail(),
             );

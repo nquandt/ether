@@ -113,6 +113,7 @@ createRoot(document.getElementById('root')!).render(
             q.state.status === 'success' &&
             q.queryKey[0] !== 'diff' &&
             q.queryKey[0] !== 'repos' &&
+            q.queryKey[0] !== 'file-text' &&
             // The audit stays on the node.
             q.queryKey[0] !== 'audit' &&
             q.queryKey[0] !== 'removal' &&

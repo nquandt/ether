@@ -342,7 +342,7 @@ export async function run(s: Settings): Promise<number> {
     // sandbox's own folder).
     const st: Stage = { ...d, work: resolve(d.work) };
     stage = st;
-    forward.setTools(st.tools);
+    forward.setTools(st.tools, st.work);
     const before = files;
     const want = wanted(st);
     const places = want.map(({ folder, git, change }) => ({ folder, change, ...(git ? repoName(git.remote) : { host: "", name: "" }) }));

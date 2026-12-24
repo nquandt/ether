@@ -24,6 +24,7 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 
+import { SAVE, withFile } from "./saved.ts";
 import type { DurableNoSeq, Json, ModelBody, ModelCall, ModelEnd, ModelHead, Tool, ToolResult } from "./protocol.ts";
 
 /** The request headers of a Git call that go to the node's Git route. */
@@ -62,6 +63,7 @@ export class Forward {
   private tools = new Map<string, ToolWait>();
   private routed = new Map<string, RoutedWait>();
   private routes = new Map<string, string>();
+  private work = ".";
   private n = 0;
   private readonly conn: Conn;
   private readonly durable: (f: DurableNoSeq) => void;
@@ -81,8 +83,12 @@ export class Forward {
     return `http://127.0.0.1:${this.port}`;
   }
 
-  /** The tools of the stage: a tool with a route goes to the node's gateway. */
-  setTools(tools: Tool[]): void {
+  /**
+   * The tools of the stage: a tool with a route goes to the node's gateway.
+   * `work` is the work folder, where the paths of files start.
+   */
+  setTools(tools: Tool[], work = "."): void {
+    this.work = work;
     this.routes.clear();
     for (const t of tools) if (t.route) this.routes.set(t.name, t.route);
   }
@@ -217,7 +223,15 @@ export class Forward {
     }
     const route = this.routes.get(name);
     if (route !== undefined) {
-      const r = await this.routedCall(route, args);
+      let r: { text: string; is_error: boolean };
+      try {
+        // The model gives only the path; the bytes come from the sandbox. The
+        // ID is new for each call, and the same when the frame goes again.
+        const input = route === SAVE ? await withFile(args, this.work, randomUUID()) : args;
+        r = await this.routedCall(route, input);
+      } catch (e) {
+        r = { text: (e as Error).message, is_error: true };
+      }
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(r));
       return;

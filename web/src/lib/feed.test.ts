@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Message, Step } from '../api/client';
+import type { Message, Step, ThreadFile } from '../api/client';
 import { cutOutput, feedOf, groupOpen, hintOf, lasted, nextLevel, setupLabel, shownRows, stepsLabel, type FeedItem, type Group } from './feed';
 
 let seq = 0;
@@ -19,7 +19,7 @@ const run = (state: 'running' | 'done' | 'needs_input' = 'running') => ({ state,
 
 /** The feed in short: a message by its text, a group by its label. */
 const short = (f: FeedItem[]) =>
-  f.map((i) => (i.type === 'message' ? i.m.body : i.type === 'line' ? `(${i.text})` : i.type === 'start' ? `<${i.where}>` : `[${i.label}]`));
+  f.map((i) => (i.type === 'message' ? i.m.body : i.type === 'line' ? `(${i.text})` : i.type === 'start' ? `<${i.where}>` : i.type === 'file' ? `{${i.f.name} ${i.f.version}${i.newest ? ' newest' : ''}}` : `[${i.label}]`));
 const groups = (f: FeedItem[]) => f.filter((i): i is Group => i.type === 'steps' || i.type === 'setup');
 
 describe('feedOf', () => {
@@ -47,6 +47,28 @@ describe('feedOf', () => {
     ]);
     // The key of a group is its first step, so it stays while the group grows.
     expect(groups(f).map((g) => g.key)).toEqual(['s-2000', 's-10000']);
+  });
+
+  it('puts each version of a file where the run saved it', () => {
+    const file = (name: string, version: number, created: number) => ({ id: `${name}-${version}`, name, version, created }) as unknown as ThreadFile;
+    const f = feedOf(
+      [msg('person', 'Make it', 900), msg('agent', 'Here it is.', 4000), msg('agent', 'Better now.', 9000)],
+      [step('tool', 'Read a.ts', 2000), step('tool', 'Edited a.ts', 6000)],
+      run('done'),
+      [file('a.html', 1, 3000), file('b.png', 1, 7000), file('a.html', 2, 8000)],
+    );
+    expect(short(f)).toEqual([
+      'Make it',
+      '[Read 1 file]',
+      '{a.html 1}',
+      'Here it is.',
+      '[Changed 1 file]',
+      '{b.png 1 newest}',
+      '{a.html 2 newest}',
+      'Better now.',
+    ]);
+    // Files of a thread with no message and no step after them stay too.
+    expect(short(feedOf([], [], null, [file('a.html', 1, 3000)]))).toEqual(['{a.html 1 newest}']);
   });
 
   it('says who writes once in a row', () => {

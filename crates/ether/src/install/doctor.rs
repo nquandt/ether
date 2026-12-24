@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::{Env, Layout, Options, Os, SERVICE_NAME, Scope, TASK_NAME, layout, linux, macos, msb};
-use crate::harness::IMAGE_REGISTRY;
 use crate::reach::{self, Reach};
+use crate::sandbox_image::reference;
 
 /// What the doctor found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -260,18 +260,18 @@ pub fn advice(f: &Facts) -> Vec<String> {
         },
         (true, Some(true), Some(false)) => out.push(match (scope, &f.msb_home) {
             (Scope::System, Some(home)) => {
-                let msb = &f.msb;
+                let (msb, image) = (&f.msb, reference());
                 match os {
                     Os::Windows => format!(
-                        "the sandbox image is missing. In an elevated PowerShell: $env:MSB_HOME='{}'; & '{msb}' pull {IMAGE_REGISTRY}",
+                        "the sandbox image is missing. In an elevated PowerShell: $env:MSB_HOME='{}'; & '{msb}' pull {image}",
                         home.display()
                     ),
                     Os::Linux => format!(
-                        "the sandbox image is missing: sudo -u ether env MSB_HOME={} {msb} pull {IMAGE_REGISTRY}",
+                        "the sandbox image is missing: sudo -u ether env MSB_HOME={} {msb} pull {image}",
                         home.display()
                     ),
                     Os::Macos => format!(
-                        "the sandbox image is missing: sudo env MSB_HOME=\"{}\" {msb} pull {IMAGE_REGISTRY}",
+                        "the sandbox image is missing: sudo env MSB_HOME=\"{}\" {msb} pull {image}",
                         home.display()
                     ),
                 }

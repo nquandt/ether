@@ -21,9 +21,9 @@ Columns: **Status** is present, partial or missing. **Size** is the web and serv
 | MenuPhone | 2 | 3 | 2 |
 | Inbox | 13 | 1 | 0 |
 | InboxPhone | 5 | 1 | 1 |
-| QuickChat | 8 | 0 | 1 |
+| QuickChat | 9 | 0 | 0 |
 | QuickChatAsk | 3 | 1 | 0 |
-| QuickChatDock | 4 | 2 | 0 |
+| QuickChatDock | 5 | 1 | 0 |
 | Thread | 13 | 3 | 1 |
 | ThreadDiff | 9 | 0 | 2 |
 | ThreadPhone | 5 | 3 | 0 |
@@ -70,7 +70,7 @@ Ranked by value to a person who uses Ether every day. V1 unless noted.
 15. **Offline strip**: a countdown, "Now", the "agent keeps working" note, one line tall (OfflinePhone). S. Done 2026-12-23.
 16. **Nodes**: mesh name, "This browser" box, "Pair a node" as the main button, readable Leads (Nodes). S. Done 2026-12-23.
 17. **Composer details**: model and effort chip, "Enter steers now", a red Stop (Thread). S. Done after 0.1.21, without the effort: a run has none in its data.
-18. **Quick chat hand-off**: the "Start a thread with <agent>" box and the actions an answer proposes (QuickChat, QuickChatDock; in "Not in V1 yet"). M.
+18. **Quick chat hand-off**: the "Start a thread with <agent>" box and the actions an answer proposes (QuickChat, QuickChatDock). M. Done 2026-12-23.
 19. **Work item full page** and a phone page with "< Work" (WorkItem, WorkItemPhone). M. Done after 0.1.21.
 
 After V1: the activity timeline on work items (L), issue sync "Synced with GitHub" (L), Terminal and Preview tabs (L), comment on a line (L), read-only sandbox runs in a quick chat (L), voice input (M), node pairing by `ether pair` with QR and short code (L), standby and node events (L), the bench score (L), the agent Access block and Pause (M), blue Inbox info kinds (M), the guided `ether setup` terminal (L), phone swipe and select in the Inbox (M), the Spend page and the account switcher (M, L).
@@ -169,7 +169,7 @@ After V1: the activity timeline on work items (L), issue sync "Synced with GitHu
 | QuickChat | Page context chip ("On this page: ...") | present (not in screenshot) | From the route. | S | no | V1 |
 | QuickChat | Tool line ("Read the board and 2 runs · 0.9 s") | present (not in screenshot) | Tool lines of the run. | S | no | V1 |
 | QuickChat | Item reference cards | present (not in screenshot) | Cards for the work items an answer names. | S | no | V1 |
-| QuickChat | Suggested actions ("Ask Rook to fix ...", "Answer Rook") | missing | In "Not in V1 yet". | M | yes: action hints in the answer | V1 |
+| QuickChat | Suggested actions ("Ask Rook to fix ...", "Answer Rook") | present | Since 2026-12-23: a button for each card that the answer made (start a thread, answer, and others). | M | done | V1 |
 | QuickChat | Field "Ask about this page", add selection, "Fast" model | present (not in screenshot) | The model label is the Assistant's model, not a "Fast" choice. | S | no | V1 |
 | QuickChat | Note "Quick chats close after 24 h", "Keep as thread" | present (not in screenshot) | Both. | S | no | V1 |
 | QuickChatAsk | Waiting question as a chat head ("Rook asks") | present (not in screenshot) | A head per thread whose agent asks. | S | no | V1 |
@@ -180,14 +180,14 @@ After V1: the activity timeline on work items (L), issue sync "Synced with GitHu
 | QuickChatDock | Context chip (page and selection) | present (not in screenshot) | The page chip and "Add the selection". | S | no | V1 |
 | QuickChatDock | Tool lines ("Opened a read-only sandbox", "ran the test 20 times") | partial | Tool lines show, but a quick chat runs the Assistant with read-only rules; no read-only sandbox that runs tests. | L | yes: read-only sandbox runs for quick chats | after V1 |
 | QuickChatDock | Code block in the answer | present | Markdown code blocks. | S | no | V1 |
-| QuickChatDock | Decision box "Start a thread with Rook", "Keep as thread" | partial | "Keep as thread" is built; "Start a thread with <agent>" is in "Not in V1 yet". | M | yes: hand a chat to an agent | V1 |
+| QuickChatDock | Decision box "Start a thread with Rook", "Keep as thread" | present | Both, since 2026-12-23. | M | done | V1 |
 | QuickChatDock | Field "Ask a follow-up", model, note "Docked chats stay open" | present (not in screenshot) | Exact text; the model is the Assistant's. | S | no | V1 |
 | Thread | Breadcrumb header (project / Threads / title) | present | Matches at full width. With the panel or the split open it goes as a whole, and the title has the room. | S | no | V1 |
 | Thread | Status in header (blue dot, "Rook is working · 13m") | present | Matches. | S | no | V1 |
 | Thread | Compact / Detailed switch | present | Has a third level, Verbose (decision of 2026-12-22); on a narrow header it becomes one button. | S | no | V1 |
 | Thread | Changes button with file count | present | Shown when the run changed files. | S | no | V1 |
 | Thread | Stop button | present | Red. | S | no | V1 |
-| Thread | Details button (panel icon) | present | Opens the panel: plan, outputs, related, details. It opens by itself on a wide window when it has something to show. | S | no | V1 |
+| Thread | Details button (panel icon) | present | Opens the panel: plan, outputs (pull requests, the agent's files, changes), related, details. It opens by itself on a wide window when it has something to show. | S | no | V1 |
 | Thread | Setup fold "Set up on node · N steps" | present | The start of the sandbox: create, connect, clone, tools and setup command, each with its time, live; one line when it is ready. | S | no | V1 |
 | Thread | Person message bubble | present | Matches. | S | no | V1 |
 | Thread | Agent intro paragraph before the plan | partial | Agent messages have a "Rook · time" label, once in a row. A checklist in a message is one line, "Plan · 3 of 5 done". | S | no | V1 |
@@ -213,7 +213,7 @@ After V1: the activity timeline on work items (L), issue sync "Synced with GitHu
 | ThreadPhone | Back chevron | present | Matches. | S | no | V1 |
 | ThreadPhone | Title and status "Rook is working ⌄" | present | A tap on the state opens the sheet. No chevron. | S | no | V1 |
 | ThreadPhone | Right header icon (changes) | partial | A Details icon that opens the sheet. | S | no | V1 |
-| ThreadPhone | Plan strip "Plan 3 of 4 · ..." under the header | present | Also names the outputs ("2 PRs · 4 files"); a tap opens the sheet. | S | no | V1 |
+| ThreadPhone | Plan strip "Plan 3 of 4 · ..." under the header | present | Also names the outputs ("1 PR · 2 files · 1 changed"); a tap opens the sheet. | S | no | V1 |
 | ThreadPhone | Changes line "Edited 6 files · 212 tests passed" | partial | A boxed "3 files changed" with no test count; setup fold inline (the board leaves it out on the phone). | S | yes: test count | V1 |
 | ThreadPhone | "You answered: ..." line | present (not in screenshot) | Same code as the desktop. | S | no | V1 |
 | ThreadPhone | Live line | present | Matches. | S | no | V1 |

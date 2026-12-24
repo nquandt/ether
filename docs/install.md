@@ -96,7 +96,11 @@ Only one node runs on a data folder: the node holds a lock on `node.lock` in it.
 
 ## Sandboxes
 
-Runs use microsandbox (`msb` 0.8.7) where it runs, else Docker. See [decisions.md](decisions.md), "Sandboxes".
+Runs use microsandbox (`msb` 0.8.7) where it runs, else Docker. See [decisions.md](decisions.md), "Sandboxes". A sandbox of both kinds has no way to the internet or to your network but the node's egress proxy, which says which hosts are open ([decisions.md](decisions.md#egress-layer-2026-12-21)).
+
+The open hosts are the Git hosts and the public package hosts: npm, NuGet, crates.io, Rust, Go, .NET, PyPI, Node.js and the Debian packages. To change the package hosts, edit `egress.packages` in `config.json` and start the node again. It takes `all` (the default), `none`, or a list of names and hosts, for example `npm,node,packages.example.com`. A sandbox can only read from these hosts.
+
+**The sandbox image.** Each version of Ether has its own image (`ghcr.io/nquandt/ether-sandbox:<tag>`; `ether node sandbox-image --name` prints the name). The node gets it by itself, also after an update that changes the image. The node serves at once, and runs wait until the image is here ("Waiting for the sandbox image"). If the registry does not answer, the node builds the image when Docker runs on the computer, else it tries again after 30 s, then more slowly, up to every 10 minutes. For a computer that cannot reach the registry, run `ether node sandbox-image`: it builds the image with Docker. Ether does not remove the images of older versions: remove them with `msb image rm` or `docker image rm`.
 
 - **User scope**: install microsandbox for yourself with its own installer, pinned to 0.8.7:
   - Windows (PowerShell): `$env:MSB_INSTALL_VERSION='0.8.7'; irm https://github.com/superradcompany/microsandbox/releases/download/v0.8.7/install.ps1 | iex`
@@ -245,7 +249,7 @@ What happens when a node goes away:
 
 Update the nodes one by one: v0.1.7 and later work on one store, and a run goes on when its node stops for the update. Until every node has the new version, keep one repository in each project. With `ETHER_CHECKPOINT_KEY` set, the store is encrypted only when no old node is left; after that, there is no way back to the old version.
 
-Checked on 2026-12-21 on one computer, with two or three Linux machines in containers (each with its own sandbox engine, data folder and node key) and a folder store, and with the runner path on (`ETHER_SANDBOX_RUNNER=1`):
+Checked on 2026-12-21 on one computer, with two or three Linux machines in containers (each with its own sandbox engine, data folder and node key) and a folder store, and with the runner path on (the default since 0.1.21):
 
 - Runs spread over three machines with one slot each; the fourth run waits, and goes to the machine that is free first (Docker and microsandbox).
 - A machine loses its power in the middle of a turn: another one takes the run 21 to 29 s later and has all files, also ignored and secret files and local commits (Docker and microsandbox).
@@ -253,7 +257,9 @@ Checked on 2026-12-21 on one computer, with two or three Linux machines in conta
 - The next message goes to the machine with the kept sandbox. When that machine is off, another one makes a new sandbox with all files (Docker).
 - An update from v0.1.7, one node at a time, with a run in its turn at each stop, with and without `ETHER_CHECKPOINT_KEY` (Docker).
 
-Without `ETHER_SANDBOX_RUNNER=1` (the default for Docker and microsandbox today) a run also goes on at another machine, but only with the changes that Git shows: ignored files, secret files and the local commits themselves are lost (their content stays as a change). The test is [scripts/mesh-live](../scripts/mesh-live/mesh.mjs).
+Checked on 2026-12-23 on Windows, with microsandbox and with Docker Desktop: a chat, a second message in the kept sandbox, a node that is killed and starts again (the thread has its files), and the isolation tests.
+
+With `ETHER_SANDBOX_RUNNER=0` (the old path, which has open internet access and goes away in the release after 0.1.21) a run also goes on at another machine, but only with the changes that Git shows: ignored files, secret files and the local commits themselves are lost (their content stays as a change). The test is [scripts/mesh-live](../scripts/mesh-live/mesh.mjs).
 
 ## Back up and restore
 

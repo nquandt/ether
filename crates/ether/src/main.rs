@@ -336,8 +336,12 @@ enum NodeCmd {
         #[arg(long)]
         allow_seed: bool,
     },
-    /// Build the sandbox image with Docker, and load it into microsandbox.
-    SandboxImage,
+    /// Build the sandbox image with Docker, and load it into microsandbox. A node gets its image by itself: use this only for a computer that cannot reach the registry.
+    SandboxImage {
+        /// Only print the name of the image that this version uses.
+        #[arg(long)]
+        name: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -785,14 +789,21 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             };
             up(&data, o).await
         }
-        NodeCmd::SandboxImage => {
+        NodeCmd::SandboxImage { name: true } => {
+            println!("{}", ether::sandbox_image::reference());
+            Ok(())
+        }
+        NodeCmd::SandboxImage { name: false } => {
             let msb_home = NodeConfig::load(&data).ok().and_then(|c| c.msb_home);
             let msb_home = msb_home.as_deref();
             ether::harness::build_image(&data.join("sandbox-build")).await?;
-            println!("built {}", ether::harness::IMAGE);
+            println!("built {}", ether::sandbox_image::reference());
             if ether::harness::msb_state(msb_home).await.is_ok() {
                 ether::harness::load_image_into_msb(&data.join("sandbox-build"), msb_home).await?;
-                println!("loaded {} into microsandbox", ether::harness::IMAGE);
+                println!(
+                    "loaded {} into microsandbox",
+                    ether::sandbox_image::reference()
+                );
             }
             Ok(())
         }
@@ -1584,16 +1595,17 @@ async fn up(data: &Path, o: UpOptions) -> Res {
                 Ok(true) => {}
                 Ok(false) => {
                     println!("Loading the sandbox image into microsandbox (one time)...");
-                    if let Err(e) = ether::harness::load_image_into_msb(
+                    if let Err(e) = ether::sandbox_image::get(
+                        cfg.sandbox,
                         &data.join("sandbox-build"),
                         cfg.msb_home.as_deref(),
                     )
                     .await
                     {
                         eprintln!(
-                            "This node cannot run sandboxes yet: the sandbox image is missing ({e}). It is built with Docker for now. It serves and leads, and runs no agents."
+                            "This node cannot run sandboxes yet: the sandbox image is missing ({e}). It serves and leads, and tries again to get the image."
                         );
-                        cfg.slots = 0;
+                        cfg.sandbox_image_missing = true;
                     }
                 }
                 Err(e) => {
@@ -1607,8 +1619,8 @@ async fn up(data: &Path, o: UpOptions) -> Res {
         ether::harness::SandboxKind::Docker => match ether::harness::docker_state().await {
             Ok(true) => {}
             Ok(false) => {
-                println!("Building the sandbox image (one time)...");
-                ether::harness::build_image(&data.join("sandbox-build")).await?;
+                println!("Getting the sandbox image (one time)...");
+                ether::sandbox_image::get(cfg.sandbox, &data.join("sandbox-build"), None).await?;
             }
             Err(e) => {
                 // No sandbox, no runs: the node still serves and leads.
@@ -2033,7 +2045,7 @@ mod tests {
         ));
         assert!(matches!(
             node(&["ether", "sandbox-image"]),
-            NodeCmd::SandboxImage
+            NodeCmd::SandboxImage { name: false }
         ));
         assert!(matches!(
             node(&["ether", "service", "install"]),

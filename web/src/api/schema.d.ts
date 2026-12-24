@@ -1426,6 +1426,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/s/{space}/threads/{id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The files that the runs of a thread saved for people, the oldest first:
+         *     one entry for each version. Who can read the thread can read them.
+         */
+        get: operations["list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/s/{space}/threads/{id}/files/{file}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The content of one version. It is untrusted: a page runs in a sandbox
+         *     with no origin and no network, and most kinds are only for download.
+         */
+        get: operations["content"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/s/{space}/threads/{id}/messages": {
         parameters: {
             query?: never;
@@ -2315,6 +2355,12 @@ export interface components {
             deletions: number;
             path: string;
         };
+        /**
+         * @description What a file is: how the web app shows it. The node finds it in the bytes;
+         *     the end of the name only says which kind of text it is.
+         * @enum {string}
+         */
+        FileKind: "image" | "svg" | "html" | "markdown" | "json" | "text" | "pdf" | "other";
         /**
          * @description The audit record of one call on the model gateway (see
          *     [`crate::gateway`]). Never a header or a body: only what was called, how
@@ -4022,6 +4068,31 @@ export interface components {
             updated: number;
             work_item?: string | null;
             /** @description The name of who works in it: an agent, or "Assistant". */
+            worker: string;
+        };
+        /** @description One version of a file that a run saved for people. */
+        ThreadFile: {
+            /** @description The media type that the node found in the bytes. */
+            content_type: string;
+            /** Format: int64 */
+            created: number;
+            id: string;
+            kind: components["schemas"]["FileKind"];
+            /** @description The same name in the same thread is the same file. */
+            name: string;
+            /** @description The run that saved it. */
+            run: string;
+            /** @description SHA-256 of the bytes, in hex. */
+            sha256: string;
+            /** Format: int64 */
+            size: number;
+            thread: string;
+            /**
+             * Format: int32
+             * @description 1 for the first version of this name.
+             */
+            version: number;
+            /** @description The name of who saved it: the agent, or the Assistant. */
             worker: string;
         };
         /** @description A repository of a personal thread. */
@@ -6908,6 +6979,91 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadFile"][];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    content: {
+        parameters: {
+            query?: {
+                /** @description Any value: the browser saves the file and does not show it. */
+                download?: string;
+                /**
+                 * @description Any value: the person chose to run the scripts of this page. It counts
+                 *     only in the frame of the web app.
+                 */
+                scripts?: string;
+            };
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+                file: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

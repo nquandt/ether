@@ -4603,12 +4603,14 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
     Ok(Json(thread_view(&app, &p, &space, &thread.id).await?))
 }
 
-pub(crate) async fn thread_view(
+/// A thread that `p` may read: in the team space or their own, and of a
+/// project that they are a member of.
+pub(crate) async fn readable_thread(
     app: &App,
     p: &Person,
     space: &str,
     id: &str,
-) -> Result<ThreadView, Fail> {
+) -> Result<Thread, Fail> {
     let t = team(app).await?;
     if !app.can_see(p, space, &t) {
         return Err(forbidden("this space is private"));
@@ -4619,6 +4621,17 @@ pub(crate) async fn thread_view(
         .await?
         .ok_or_else(|| not_found("thread"))?;
     may_read(app, p, thread.project.as_deref()).await?;
+    Ok(thread)
+}
+
+pub(crate) async fn thread_view(
+    app: &App,
+    p: &Person,
+    space: &str,
+    id: &str,
+) -> Result<ThreadView, Fail> {
+    let t = team(app).await?;
+    let thread = readable_thread(app, p, space, id).await?;
     let messages = app.spaces.list::<Message>(space, Some(id)).await?;
     let run = match &thread.run {
         Some(r) => app.spaces.get::<Run>(space, r).await?,
@@ -6055,6 +6068,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(events))
         .merge(crate::reach::routes())
         .merge(crate::tools::api::routes())
+        .merge(crate::files::routes())
         .split_for_parts()
 }
 

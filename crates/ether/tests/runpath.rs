@@ -1096,6 +1096,7 @@ async fn a_run_through_the_runner_pushes_through_the_git_route() {
         space: w.space.clone(),
         thread: thread.into(),
         owner: String::new(),
+        meter: Default::default(),
     };
     let mut manifest = Vec::new();
     for r in st["files"]["manifest"].as_array().expect("a manifest") {

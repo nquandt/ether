@@ -8,16 +8,17 @@
 //! newest manifest in the run's `runstate`. It encrypts the pieces of secret
 //! files, and removes what no manifest names any more.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::ErrorKind;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use data_encoding::BASE64;
 use ether_lease::{Cond, ObjectStore, StoreError};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 
 use crate::app::App;
 use crate::runner_protocol::{Down, StageFiles};
@@ -36,6 +37,20 @@ pub const MAX_COUNT: u64 = 20_000;
 pub const MAX_PACK: u64 = 100 << 20;
 /// The largest piece (`PIECE` in the runner).
 pub const MAX_PIECE: usize = 1 << 20;
+
+/// What one run may hold in the store, in bytes. The runner keeps the limits
+/// above; this one holds when it does not. A step stores its new pieces
+/// before the old ones go, so there is room for two full steps with their
+/// packs and patches.
+const RUN_BYTES: u64 = 2 << 30;
+/// The pieces that one run may hold in the store.
+const RUN_PIECES: usize = 60_000;
+/// Calls of one run that work on the store at the same time (`WINDOW` in the
+/// runner).
+const RUN_AT_ONCE: usize = 8;
+/// Calls of one run that the node keeps, the ones that wait included. A
+/// runner asks again on a new connection, so there is room for some rounds.
+const RUN_CALLS: usize = 32;
 
 /// How the name of a piece ends in the bucket that is sealed with the key of
 /// its space (see [`crate::store_key`]). Its ref stays without it.
@@ -115,13 +130,72 @@ fn open(key: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
 
 /// Whose pieces a runner connection may store and read: the run's thread,
 /// and for sealed ones its owner.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Scope {
     pub deployment: String,
     pub space: String,
     pub thread: String,
     /// Who the run acts as ([`crate::identity::label`]).
     pub owner: String,
+    /// What the run uses; every copy of the scope shares it.
+    pub meter: Arc<Meter>,
+}
+
+/// What one run uses of the store and of the node.
+#[derive(Debug)]
+pub struct Meter {
+    /// The size of each piece that the run stored and that is still there.
+    held: Mutex<(u64, HashMap<String, u64>)>,
+    at_once: Semaphore,
+    calls: AtomicUsize,
+}
+
+impl Default for Meter {
+    fn default() -> Meter {
+        Meter {
+            held: Mutex::default(),
+            at_once: Semaphore::new(RUN_AT_ONCE),
+            calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+/// One call of the runner, counted until it ends.
+struct Call<'a>(&'a Meter);
+
+impl Drop for Call<'_> {
+    fn drop(&mut self) {
+        self.0.calls.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Meter {
+    /// None when the run has too many calls open.
+    fn call(&self) -> Option<Call<'_>> {
+        let before = self.calls.fetch_add(1, Ordering::Relaxed);
+        let call = Call(self);
+        (before < RUN_CALLS).then_some(call)
+    }
+
+    /// Books a piece before it goes to the store; false when the run holds
+    /// too much.
+    fn book(&self, r: &str, size: u64) -> bool {
+        let mut h = self.held.lock().expect("lock");
+        if h.0 + size > RUN_BYTES || h.1.len() >= RUN_PIECES {
+            return false;
+        }
+        h.0 += size;
+        h.1.insert(r.to_string(), size);
+        true
+    }
+
+    /// The piece is not in the store, or not any more.
+    fn free(&self, r: &str) {
+        let mut h = self.held.lock().expect("lock");
+        if let Some(size) = h.1.remove(r) {
+            h.0 -= size;
+        }
+    }
 }
 
 /// `p` or `s` (sealed) and 32 hex digits.
@@ -181,26 +255,30 @@ impl Scope {
         }
         let kind = if sealed { 's' } else { 'p' };
         let r = format!("{kind}{}", crate::app::random_hex(16));
-        let mut at = self
+        let at = self
             .at(&r)
             .ok_or_else(|| self.log("no place for the thread"))?;
         if sealed {
             let k = app.checkpoint_keys.seal_key().await;
             let k = k.map_err(|e| self.log(e))?.ok_or("no_key")?;
             data = seal(&k, &self.aad(&r), data).map_err(|e| self.log(e))?;
-        } else if let Some(why) = app.spaces.locked() {
-            return Err(self.log(why));
-        } else if let Some(s) = app.spaces.sealer(&self.space) {
-            at += SEALED;
-            data = s.seal(&at, &data).map_err(|e| self.log(e))?;
         }
-        // A move of the store copies its keys: no new one meanwhile.
-        let _gate = app.spaces.gate.read().await;
-        app.spaces
-            .bucket()
-            .put(&at, &data, Cond::IfAbsent)
-            .await
-            .map_err(|e| self.log(e))?;
+        if !self.meter.book(&r, data.len() as u64) {
+            return Err(self.log("the run holds too many saved files"));
+        }
+        let done = match sealed {
+            false => store_plain(app, &self.space, &at, &data).await,
+            true => {
+                // A move of the store copies its keys: no new one meanwhile.
+                let _gate = app.spaces.gate.read().await;
+                let put = app.spaces.bucket().put(&at, &data, Cond::IfAbsent).await;
+                put.map(|_| ()).map_err(|e| e.to_string())
+            }
+        };
+        if let Err(e) = done {
+            self.meter.free(&r);
+            return Err(self.log(e));
+        }
         Ok(r)
     }
 
@@ -209,7 +287,10 @@ impl Scope {
     async fn get(&self, app: &App, r: &str) -> Result<Vec<u8>, &'static str> {
         let at = self.at(r).ok_or("missing")?;
         if r.starts_with('p') {
-            return self.get_plain(app, &at).await;
+            return match read_plain(app, &self.space, &at).await {
+                Ok(d) => d.ok_or("missing"),
+                Err(e) => Err(self.log(e)),
+            };
         }
         let got = app.spaces.bucket().get(&at).await;
         let (data, _) = got.map_err(|e| self.log(e))?.ok_or("missing")?;
@@ -221,36 +302,21 @@ impl Scope {
         }
     }
 
-    /// Reads a piece that is not sealed for its owner: the object that is
-    /// sealed with the space's key, or the clear one from before. The clear
-    /// one may get its seal between the two reads, so the sealed one is
-    /// read once more.
-    async fn get_plain(&self, app: &App, at: &str) -> Result<Vec<u8>, &'static str> {
-        let bucket = app.spaces.bucket();
-        let sealed = format!("{at}{SEALED}");
-        let sealer = app.spaces.sealer(&self.space);
-        let mut order = vec![at, &sealed];
-        if sealer.is_some() {
-            order.insert(0, &sealed);
-        }
-        for key in order {
-            let got = bucket.get(key).await.map_err(|e| self.log(e))?;
-            let Some((data, _)) = got else { continue };
-            if key == at {
-                return Ok(data);
-            }
-            // Not "missing": the piece is there for a node with the key.
-            return match &sealer {
-                Some(s) => s.open(key, data).map_err(|e| self.log(e)),
-                None => Err(self.log("a saved file is encrypted, and this node has no key yet")),
-            };
-        }
-        Err("missing")
+    /// Runs one call of the runner in its turn, or refuses it.
+    async fn turn<T>(
+        &self,
+        work: impl Future<Output = Result<T, &'static str>>,
+    ) -> Result<T, &'static str> {
+        let Some(_call) = self.meter.call() else {
+            return Err(self.log("the runner has too many calls open"));
+        };
+        let _turn = self.meter.at_once.acquire().await.expect("never closed");
+        work.await
     }
 
     /// The answer to `file_put`.
     pub async fn on_put(&self, app: &App, call: String, sealed: bool, data: &str) -> Down {
-        let (r#ref, error) = match self.put(app, sealed, data).await {
+        let (r#ref, error) = match self.turn(self.put(app, sealed, data)).await {
             Ok(r) => (Some(r), None),
             Err(e) => (None, Some(e.into())),
         };
@@ -259,7 +325,7 @@ impl Scope {
 
     /// The answer to `file_get`.
     pub async fn on_get(&self, app: &App, call: String, r: &str) -> Down {
-        let (data, error) = match self.get(app, r).await {
+        let (data, error) = match self.turn(self.get(app, r)).await {
             Ok(d) => (Some(BASE64.encode(&d)), None),
             Err(e) => (None, Some(e.into())),
         };
@@ -276,6 +342,117 @@ impl Scope {
         let mut out = refs_of(&json)?;
         out.extend(manifest.iter().cloned());
         Some(out)
+    }
+}
+
+/// Stores a piece that is not sealed for its owner: sealed with the key of
+/// its space where the store is sealed.
+async fn store_plain(app: &App, space: &str, at: &str, data: &[u8]) -> Result<(), String> {
+    if let Some(why) = app.spaces.locked() {
+        return Err(why.to_string());
+    }
+    let sealed = match app.spaces.sealer(space) {
+        Some(s) => {
+            let at = format!("{at}{SEALED}");
+            let data = s.seal(&at, data)?;
+            Some((at, data))
+        }
+        None => None,
+    };
+    let (at, data) = match &sealed {
+        Some((at, data)) => (at.as_str(), data.as_slice()),
+        None => (at, data),
+    };
+    // A move of the store copies its keys: no new one meanwhile.
+    let _gate = app.spaces.gate.read().await;
+    let put = app.spaces.bucket().put(at, data, Cond::IfAbsent).await;
+    put.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Reads a piece that is not sealed for its owner: the object that is
+/// sealed with the space's key, or the clear one from before; None if it is
+/// not there. The clear one may get its seal between the two reads, so the
+/// sealed one is read once more.
+async fn read_plain(app: &App, space: &str, at: &str) -> Result<Option<Vec<u8>>, String> {
+    let bucket = app.spaces.bucket();
+    let sealed = format!("{at}{SEALED}");
+    let sealer = app.spaces.sealer(space);
+    let mut order = vec![at, &sealed];
+    if sealer.is_some() {
+        order.insert(0, &sealed);
+    }
+    for key in order {
+        let got = bucket.get(key).await.map_err(|e| e.to_string())?;
+        let Some((data, _)) = got else { continue };
+        if key == at {
+            return Ok(Some(data));
+        }
+        // Not "missing": the piece is there for a node with the key.
+        return match &sealer {
+            Some(s) => s.open(key, data).map(Some).map_err(|e| e.to_string()),
+            None => Err("a saved file is encrypted, and this node has no key yet".into()),
+        };
+    }
+    Ok(None)
+}
+
+/// Where the pieces of the files are that a run saved for people (see
+/// [`crate::files`]). They are under the prefix of the thread, so
+/// [`forget`] removes them with it, but not right under it, so [`sweep`]
+/// leaves them, in an earlier version too.
+fn out_prefix(space: &str, thread: &str) -> Option<String> {
+    prefix(space, thread).map(|p| p + "out/")
+}
+
+/// Stores the bytes of a file that a run saved: the refs of its pieces. If
+/// one piece fails, none stays.
+pub(crate) async fn save_out(
+    app: &App,
+    space: &str,
+    thread: &str,
+    data: &[u8],
+) -> Result<Vec<String>, String> {
+    let prefix = out_prefix(space, thread).ok_or("no place for the thread")?;
+    let mut refs: Vec<String> = Vec::new();
+    for piece in data.chunks(MAX_PIECE) {
+        let r = format!("p{}", crate::app::random_hex(16));
+        if let Err(e) = store_plain(app, space, &format!("{prefix}{r}"), piece).await {
+            // The failed one too: its answer may be lost.
+            refs.push(r);
+            drop_out(app, space, thread, refs).await;
+            return Err(e);
+        }
+        refs.push(r);
+    }
+    Ok(refs)
+}
+
+/// The bytes of a file that a run saved; None if a piece is gone.
+pub(crate) async fn read_out(
+    app: &App,
+    space: &str,
+    thread: &str,
+    refs: &[String],
+) -> Result<Option<Vec<u8>>, String> {
+    let prefix = out_prefix(space, thread).ok_or("no place for the thread")?;
+    let mut out = Vec::new();
+    for r in refs {
+        if !is_ref(r) {
+            return Ok(None);
+        }
+        match read_plain(app, space, &format!("{prefix}{r}")).await? {
+            Some(d) => out.extend(d),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Removes the pieces of a file that a run saved. What fails stays until
+/// the thread goes.
+pub(crate) async fn drop_out(app: &App, space: &str, thread: &str, refs: Vec<String>) {
+    if let Some(prefix) = out_prefix(space, thread) {
+        delete(app, &prefix, refs).await;
     }
 }
 
@@ -411,6 +588,7 @@ impl Keeper {
                 };
                 if let Some(h) = &had {
                     delete(&app, &prefix, h.difference(&now).cloned()).await;
+                    h.difference(&now).for_each(|r| scope.meter.free(r));
                 }
                 had = Some(now);
                 last = next;
@@ -496,7 +674,51 @@ mod tests {
             space: "s1".into(),
             thread: "t1".into(),
             owner: "person:p1".into(),
+            meter: Arc::default(),
         }
+    }
+
+    #[test]
+    fn a_run_holds_only_so_many_bytes_and_pieces() {
+        let m = Meter::default();
+        assert!(m.book("a", RUN_BYTES - 1) && m.book("b", 1));
+        assert!(!m.book("c", 1));
+        // A piece that went makes room; one that the run did not store
+        // counts for nothing.
+        m.free("b");
+        m.free("b");
+        m.free("other");
+        assert!(m.book("c", 1) && !m.book("d", 1));
+
+        let m = Meter::default();
+        assert!((0..RUN_PIECES).all(|i| m.book(&i.to_string(), 1)));
+        assert!(!m.book("one more", 1));
+        m.free("7");
+        assert!(m.book("one more", 1));
+    }
+
+    #[tokio::test]
+    async fn the_calls_of_a_run_take_turns_and_too_many_are_refused() {
+        let s = scope();
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let call = || {
+            let mut rx = rx.clone();
+            let (now, most) = (&now, &most);
+            s.turn(async move {
+                most.fetch_max(now.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
+                rx.wait_for(|open| *open).await.unwrap();
+                now.fetch_sub(1, Ordering::Relaxed);
+                Ok(())
+            })
+        };
+        // The first poll of all of them comes before the gate opens.
+        let all = futures_util::future::join_all((0..RUN_CALLS + 3).map(|_| call()));
+        let (done, _) = tokio::join!(all, async { tx.send(true).unwrap() });
+        assert_eq!(done.iter().filter(|r| r.is_ok()).count(), RUN_CALLS);
+        assert_eq!(done.iter().filter(|r| **r == Err("store")).count(), 3);
+        assert_eq!(most.into_inner(), RUN_AT_ONCE);
+        assert_eq!(s.turn(async { Ok(1) }).await, Ok(1));
     }
 
     #[test]
