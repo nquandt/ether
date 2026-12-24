@@ -16,9 +16,6 @@ use tokio::sync::mpsc;
 
 /// The Pi version in the sandbox image.
 pub const PI_VERSION: &str = "1.5.2";
-pub const IMAGE: &str = "ether-sandbox:pi-1.5.2";
-/// The same image, built by CI and pushed to GitHub Container Registry.
-pub const IMAGE_REGISTRY: &str = "ghcr.io/nquandt/ether-sandbox:pi-1.5.2";
 
 /// The `ask_person` tool for Pi (`sandbox/ask.ts`).
 pub const ASK_EXTENSION: &str = include_str!("../../../sandbox/ask.ts");
@@ -30,7 +27,7 @@ pub const END_EXTENSION: &str = include_str!("../../../sandbox/end.ts");
 pub const RECALL_EXTENSION: &str = include_str!("../../../sandbox/recall.ts");
 
 /// The sandbox image recipe (`sandbox/Dockerfile`). CI builds it and pushes
-/// it to [`IMAGE_REGISTRY`].
+/// it to [`crate::sandbox_image::reference`].
 pub const DOCKERFILE: &str = include_str!("../../../sandbox/Dockerfile");
 
 /// How a run's harness runs.
@@ -279,7 +276,7 @@ impl Pi {
                     .arg("-v")
                     .arg(format!("{}:/root/.pi/agent", spec.home.display()))
                     .args(["-e", "PI_CODING_AGENT_DIR=/root/.pi/agent", "-w", &work_dir])
-                    .arg(IMAGE)
+                    .arg(crate::sandbox_image::reference())
                     .arg("pi")
                     .args(&pi_args);
                 (c, Some(name))
@@ -295,7 +292,7 @@ impl Pi {
                     .arg("--mount-dir")
                     .arg(format!("{}:/root/.pi/agent", spec.home.display()))
                     .args(["-e", "PI_CODING_AGENT_DIR=/root/.pi/agent", "-w", &work_dir])
-                    .arg(IMAGE_REGISTRY)
+                    .arg(crate::sandbox_image::reference())
                     .args(["--", "pi"])
                     .args(&pi_args);
                 (c, Some(name))
@@ -569,7 +566,8 @@ async fn quiet(cmd: &mut Command) {
 /// of its sandbox driver (`Ok(true)`: ready; `Ok(false)`: the image is
 /// missing; `Err`: the driver does not run here), and what to tell the
 /// person. A node that cannot start a sandbox has 0 slots: it serves and
-/// leads, and takes no runs that would only fail.
+/// leads, and takes no runs that would only fail. A node that lacks the
+/// image keeps its slots and gets the image (see [`crate::sandbox_image`]).
 pub fn start_slots(
     kind: SandboxKind,
     configured: usize,
@@ -585,9 +583,9 @@ pub fn start_slots(
         ),
         (_, Ok(true)) => (configured, None),
         (_, Ok(false)) => (
-            0,
+            configured,
             Some(
-                "This node cannot run sandboxes yet: the sandbox image is missing. Run `ether sandbox-image`, then restart the node. It serves and leads, and runs no agents."
+                "The sandbox image of this version is not on this computer yet. The node gets it now. It serves and leads, and runs agents when the image is here."
                     .into(),
             ),
         ),
@@ -623,6 +621,7 @@ pub async fn check_slots(cfg: &mut crate::NodeConfig) -> Option<String> {
         SandboxKind::Host => Ok(true),
         SandboxKind::Aca => aca_state(cfg.aca.as_ref()).await,
     };
+    cfg.sandbox_image_missing = probe == Ok(false);
     let (slots, note) = start_slots(cfg.sandbox, cfg.slots, probe);
     cfg.slots = slots;
     note
@@ -648,38 +647,24 @@ pub async fn msb_state(msb_home: Option<&Path>) -> Result<bool, String> {
         .map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&out.stdout)
         .split_whitespace()
-        .any(|w| w == IMAGE_REGISTRY))
+        .any(|w| w == crate::sandbox_image::reference()))
 }
 
-/// Puts the sandbox image into microsandbox: pulled from the registry, or,
-/// if that fails, built with Docker, saved as a tar and loaded.
+/// Puts the sandbox image into microsandbox without the registry: built with
+/// Docker, saved as a tar and loaded.
 pub async fn load_image_into_msb(tmp: &Path, msb_home: Option<&Path>) -> Result<(), String> {
-    let pulled = msb_command(msb_home)
-        .args(["pull", IMAGE_REGISTRY])
-        .stdin(Stdio::null())
-        .status()
-        .await
-        .map_err(|e| e.to_string())?;
-    if pulled.success() {
-        return Ok(());
-    }
-    eprintln!("Could not pull {IMAGE_REGISTRY}. Building the image with Docker...");
     if !docker_state().await? {
         build_image(tmp).await?;
     }
     let tar = tmp.join("image.tar");
-    for args in [
-        vec!["tag", IMAGE, IMAGE_REGISTRY],
-        vec!["save", IMAGE_REGISTRY, "-o", &tar.to_string_lossy()],
-    ] {
-        let st = Command::new("docker")
-            .args(&args)
-            .status()
-            .await
-            .map_err(|e| e.to_string())?;
-        if !st.success() {
-            return Err(format!("docker {} failed", args[0]));
-        }
+    let st = Command::new("docker")
+        .args(["save", crate::sandbox_image::reference(), "-o"])
+        .arg(&tar)
+        .status()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !st.success() {
+        return Err("docker save failed".into());
     }
     let st = msb_command(msb_home)
         .args(["load", "-i"])
@@ -731,7 +716,13 @@ pub async fn docker_state() -> Result<bool, String> {
         return Err("the Docker engine does not answer".into());
     }
     let out = Command::new("docker")
-        .args(["image", "inspect", IMAGE, "--format", "{{.Id}}"])
+        .args([
+            "image",
+            "inspect",
+            crate::sandbox_image::reference(),
+            "--format",
+            "{{.Id}}",
+        ])
         .output()
         .await
         .map_err(|e| format!("docker is not available: {e}"))?;
@@ -845,7 +836,7 @@ pub async fn build_image(tmp: &Path) -> Result<(), String> {
     }
     std::fs::write(tmp.join("Dockerfile"), DOCKERFILE).map_err(|e| e.to_string())?;
     let st = Command::new("docker")
-        .args(["build", "-t", IMAGE])
+        .args(["build", "-t", crate::sandbox_image::reference()])
         .arg(tmp)
         .status()
         .await
@@ -876,8 +867,8 @@ mod tests {
         assert!(note.unwrap().contains("Start Docker"));
 
         let (slots, note) = start_slots(SandboxKind::Docker, 2, Ok(false));
-        assert_eq!(slots, 0);
-        assert!(note.unwrap().contains("ether sandbox-image"));
+        assert_eq!(slots, 2);
+        assert!(note.unwrap().contains("gets it now"));
 
         assert_eq!(
             start_slots(SandboxKind::Microsandbox, 2, Ok(true)),
@@ -940,8 +931,6 @@ mod tests {
     #[test]
     fn the_image_names_follow_the_pi_version() {
         assert!(DOCKERFILE.contains(&format!("ARG PI_VERSION={PI_VERSION}\n")));
-        assert!(IMAGE.ends_with(&format!(":pi-{PI_VERSION}")));
-        assert!(IMAGE_REGISTRY.ends_with(IMAGE));
     }
 
     /// The image takes every file of the runner, and the runner pins the

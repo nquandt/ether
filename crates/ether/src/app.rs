@@ -27,6 +27,9 @@ pub struct App {
     pub audit_days: u32,
     /// Sandbox slots on this node.
     pub slots: usize,
+    /// The sandbox image is not on this computer yet: no runs until it is
+    /// (see [`crate::sandbox_image`]).
+    pub image_missing: std::sync::atomic::AtomicBool,
     /// The runs that run on this node now.
     pub running: std::sync::atomic::AtomicUsize,
     /// The folder of the built web client, if any.

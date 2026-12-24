@@ -517,6 +517,10 @@ pub struct Capacity {
     pub idle: u32,
     #[serde(default)]
     pub suspended: u32,
+    /// The node does not have its sandbox image yet, so it takes no runs
+    /// (never from an older node).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_missing: bool,
     /// When the node wrote it (ms since 1970). A record older than 30 s
     /// counts as offline.
     #[serde(default)]
@@ -529,8 +533,9 @@ fn images_of(kind: SandboxKind) -> Vec<String> {
         // The ACA group's images are named per create (`public:` or
         // `disk:`); none is advertised.
         SandboxKind::Host | SandboxKind::Aca => Vec::new(),
-        SandboxKind::Docker => vec![crate::harness::IMAGE.to_string()],
-        SandboxKind::Microsandbox => vec![crate::harness::IMAGE_REGISTRY.to_string()],
+        SandboxKind::Docker | SandboxKind::Microsandbox => {
+            vec![crate::sandbox_image::reference().to_string()]
+        }
     }
 }
 
@@ -546,6 +551,7 @@ pub fn configured_capacity(cfg: &crate::NodeConfig) -> Option<Capacity> {
         repos: Vec::new(),
         idle: 0,
         suspended: 0,
+        image_missing: cfg.sandbox_image_missing,
         at: 0,
     })
 }
@@ -602,7 +608,7 @@ fn local_backend(
             deployment: deployment.to_string(),
             node: node.to_string(),
             images: images_of(SandboxKind::Docker),
-            forwarder_image: crate::harness::IMAGE.to_string(),
+            forwarder_image: crate::sandbox_image::reference().to_string(),
             proxy,
             slots: cfg.slots as u32,
         })),

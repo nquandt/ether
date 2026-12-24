@@ -67,6 +67,15 @@ impl Needs {
     }
 }
 
+/// The free slots of a node with `running` runs: none while it lacks its
+/// sandbox image.
+pub fn free(cap: &Capacity, running: usize) -> u32 {
+    if cap.image_missing {
+        return 0;
+    }
+    cap.slots.saturating_sub(running as u32)
+}
+
 /// Whether a node with this capacity has what the run needs.
 pub fn qualifies(cap: &Capacity, needs: &Needs) -> bool {
     needs.kind.is_none_or(|k| cap.kinds.contains(&k))
@@ -149,6 +158,9 @@ pub fn reason(all: &[(String, Capacity)], needs: &Needs, company: bool) -> Optio
         let what = if company { "sandbox" } else { "node" };
         return Some(format!("Waiting for a {what} with: {}", needs.words()));
     }
+    if fit.iter().all(|c| c.image_missing) {
+        return Some("Waiting for the sandbox image. Ether gets it now".to_string());
+    }
     if fit.iter().all(|c| c.free == 0) {
         return Some(match fit.len() {
             _ if company => "Waiting for a free sandbox".to_string(),
@@ -220,8 +232,26 @@ mod tests {
             repos: Vec::new(),
             idle: 0,
             suspended: 0,
+            image_missing: false,
             at,
         }
+    }
+
+    #[test]
+    fn a_node_that_lacks_the_image_has_no_free_slot_and_the_run_says_why() {
+        let mut c = cap(2, &[D], &[], 0);
+        assert_eq!(free(&c, 1), 1);
+        c.image_missing = true;
+        c.free = free(&c, 0);
+        assert_eq!(c.free, 0);
+        let none = Needs::default();
+        let all = |other| vec![("a".to_string(), c.clone()), ("b".to_string(), other)];
+        let one = [("a".to_string(), c.clone())];
+        assert!(reason(&one, &none, true).unwrap().contains("sandbox image"));
+        // Another node is only busy, or free.
+        let busy = reason(&all(cap(0, &[D], &[], 0)), &none, false).unwrap();
+        assert!(busy.contains("free slot"), "{busy}");
+        assert_eq!(reason(&all(cap(1, &[D], &[], 0)), &none, false), None);
     }
 
     const D: SandboxKind = SandboxKind::Docker;

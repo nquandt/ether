@@ -870,9 +870,10 @@ impl Harness {
 ///   file `host-runner.json` of the data folder, a JSON array such as
 ///   `["node", "<checkout>/runner/src/main.ts"]`; the host kind has no image
 ///   to take the runner from.
-/// - docker and microsandbox: the image's `ether-runner`, once the node
-///   turns the runner path on with `ETHER_SANDBOX_RUNNER=1`. Off by default
-///   until the path is proven end to end on these kinds.
+/// - docker and microsandbox: the image's `ether-runner`.
+///   `ETHER_SANDBOX_RUNNER=0` goes back to Pi over stdio, which has open
+///   internet access and loses more after a power cut; it goes away in the
+///   release after 0.1.21.
 /// - aca: the image's `ether-runner` (the image is the node setting
 ///   `aca.image`; a node whose `aca` lacks a setting for runs has no slots,
 ///   see [`crate::harness::check_slots`]).
@@ -884,7 +885,7 @@ pub fn runner_command(kind: SandboxKind, data_dir: &Path) -> Option<Vec<String>>
             .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
             .filter(|c| !c.is_empty()),
         SandboxKind::Docker | SandboxKind::Microsandbox => {
-            (std::env::var("ETHER_SANDBOX_RUNNER").as_deref() == Ok("1"))
+            (std::env::var("ETHER_SANDBOX_RUNNER").as_deref() != Ok("0"))
                 .then(|| vec!["ether-runner".to_string()])
         }
         SandboxKind::Aca => Some(vec!["ether-runner".to_string()]),
@@ -1057,7 +1058,10 @@ impl Runner {
         if self.app.updater.draining() || !self.app.roles.gateway {
             return Ok(());
         }
-        let full = || running_count(&self.app) >= self.app.slots;
+        let full = || {
+            self.app.image_missing.load(Ordering::SeqCst)
+                || running_count(&self.app) >= self.app.slots
+        };
         for space in self.spaces().await? {
             // A full node still reads the runs if it leads the space (the
             // queued reasons) or has an idle run to park for a queued one.
@@ -1235,7 +1239,8 @@ impl Runner {
         let mut all = others.to_vec();
         if let Some(m) = mine {
             let mut m = m.clone();
-            m.free = m.slots.saturating_sub(running_count(&self.app) as u32);
+            m.image_missing = self.app.image_missing.load(Ordering::SeqCst);
+            m.free = crate::dispatch::free(&m, running_count(&self.app));
             all.push((self.app.node_id.clone(), m));
         }
         let why = crate::dispatch::reason(&all, &r.needs, self.app.company());

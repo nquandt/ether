@@ -7,8 +7,8 @@
 //
 // `ether` is a Linux binary (x86-64); the old one is the last release.
 // Options of `run`: `--kind docker|microsandbox` (default docker), `--seal`
-// (every node gets one ETHER_CHECKPOINT_KEY), `--stdio` (without
-// ETHER_SANDBOX_RUNNER=1), `--leader` (`lost`: the machine that stops also
+// (every node gets one ETHER_CHECKPOINT_KEY), `--stdio` (with
+// ETHER_SANDBOX_RUNNER=0), `--leader` (`lost`: the machine that stops also
 // leads the space), `--clean` (`lost`: its node stops cleanly), `--keep` (leave the
 // machines after the test).
 //
@@ -30,8 +30,10 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const NET = "ethermesh-net";
 const WORLD = "ethermesh-world";
 const MACHINE = "ethermesh-machine";
+/** The names of the image: of the old version (the last release), then of the new one. */
 const SANDBOX = "ether-sandbox:pi-1.5.2";
 const SANDBOX_GHCR = `ghcr.io/nquandt/${SANDBOX}`;
+const NEW = "$(/files/ether-new node sandbox-image --name)";
 /** A guard only: it turns a hang into a failure. */
 const GUARD = 240_000;
 
@@ -130,11 +132,11 @@ class Machine {
     await this.engine();
     // The volumes keep the sandbox image between tests, but no sandbox.
     this.sh("docker ps -aq | xargs -r docker rm -f; msb ls -q | xargs -r -n1 msb rm --force");
-    const load = `docker load -qi /files/image.tar; docker tag $(cat /files/image)`;
+    const load = `docker load -qi /files/image.tar; for n in ${SANDBOX} ${SANDBOX_GHCR} ${NEW}; do docker tag $(cat /files/image) $n; done`;
     if (opt.kind === "docker") {
-      this.sh(`docker image inspect ${SANDBOX} >/dev/null 2>&1 || { ${load} ${SANDBOX}; }`);
+      this.sh(`docker image inspect ${NEW} >/dev/null 2>&1 || { ${load}; }`);
     } else {
-      this.sh(`case "$(msb image ls)" in *ether-sandbox*) ;; *) ${load} ${SANDBOX_GHCR}; docker save ${SANDBOX_GHCR} -o /tmp/i.tar; msb load -i /tmp/i.tar; rm /tmp/i.tar;; esac`);
+      this.sh(`case "$(msb image ls)" in *${NEW}*) ;; *) ${load}; docker save ${SANDBOX_GHCR} ${NEW} -o /tmp/i.tar; msb load -i /tmp/i.tar; rm /tmp/i.tar;; esac`);
     }
     this.use(ether);
   }
@@ -159,7 +161,7 @@ class Machine {
     this.member = owner.sh(`ether owner --dir /owner sign --node ${this.id} --name ${this.name}`).split("\n").at(-1).trim();
   }
   async run() {
-    const e = { ...(!opt.stdio && { ETHER_SANDBOX_RUNNER: "1" }), ...(key && { ETHER_CHECKPOINT_KEY: key }) };
+    const e = { ...(opt.stdio ? { ETHER_SANDBOX_RUNNER: "0" } : { ETHER_SANDBOX_RUNNER: "1" }), ...(key && { ETHER_CHECKPOINT_KEY: key }) };
     const vars = Object.entries(e).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
     docker("exec", "-d", ...vars, this.box, "sh", "-c", `exec ether --data /data node run --member '${this.member}' >>/var/log/ether.log 2>&1`);
     this.url = `http://${docker("port", this.box, "4747/tcp").split("\n")[0]}`;

@@ -12,6 +12,8 @@ name: sandbox image
 #
 # - pi-<version>: the newest image of that Pi version (moves).
 # - pi-<version>-<commit sha>: this commit's image (does not move).
+# - pi-<version>-r<12 digits>: this content of the image (does not move). A
+#   node pulls this one: it calculates the tag from the files in its program.
 # - <version>: the image of the Ether release tag v<version>, built from
 #   the tag (with that release's ether-runner), next to the two above.
 on:
@@ -23,6 +25,9 @@ on:
       - "!sandbox/isolation-check.sh"
       - "runner/**"
       - "!runner/test/**"
+      - "crates/ether/src/sandbox/**"
+      - "crates/ether/src/sandbox_image.rs"
+      - "crates/ether/src/harness.rs"
       - "crates/ether/src/feeds.rs"
       - "crates/ether/src/egress_gw.rs"
       - "crates/ether/src/github_public.rs"
@@ -56,6 +61,18 @@ jobs:
           shared-key: ci
           save-if: false
       - run: docker build -t ether-sandbox:proof -f sandbox/Dockerfile .
+      - name: The program and this workflow give the image the same tag
+        run: |
+          cargo build --locked -q -p ether
+          name=$(./target/debug/ether node sandbox-image --name)
+          test "$name" = "ghcr.io/nquandt/ether-sandbox:$(node sandbox/image-tag.mjs)"
+          docker tag ether-sandbox:proof "$name"
+      - name: The Docker sandbox group on this image (isolation, egress, restart)
+        env:
+          ETHER_TEST_DOCKER_GROUP: "1"
+        run: >-
+          cargo test --locked -p ether --test it -- --nocapture
+          --exact sandbox_group::the_docker_group_conforms
       - name: The image size, next to the published image
         run: |
           pi=$(sed -n 's/^ARG PI_VERSION=//p' sandbox/Dockerfile)
@@ -96,7 +113,7 @@ jobs:
           PI: ${{ steps.pi.outputs.version }}
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ether-sandbox"
-          tags="$image:pi-$PI,$image:pi-$PI-${GITHUB_SHA}"
+          tags="$image:pi-$PI,$image:pi-$PI-${GITHUB_SHA},$image:$(node sandbox/image-tag.mjs)"
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
             if [ "v$version" != "${GITHUB_REF_NAME}" ]; then

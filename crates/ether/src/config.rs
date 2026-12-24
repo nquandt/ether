@@ -203,6 +203,10 @@ pub struct NodeConfig {
     /// written to `config.json`.
     #[serde(skip)]
     pub vault_checkpoint_key: Option<crate::step_files::CheckpointKey>,
+    /// This start found no sandbox image: the node gets it, and takes no
+    /// runs until then. Set by [`crate::harness::check_slots`], never saved.
+    #[serde(skip)]
+    pub sandbox_image_missing: bool,
     /// Encrypt the store in the bucket. Default (or the environment variable
     /// `ETHER_SEAL_STORE`): yes if the key is in a setting or in Key Vault,
     /// no if the nodes made it. `true` also takes a key that a node made:
@@ -647,6 +651,7 @@ impl NodeConfig {
             checkpoint_key: None,
             make_checkpoint_key: true,
             vault_checkpoint_key: None,
+            sandbox_image_missing: false,
             seal_store: None,
             roles: Roles::BOTH,
         }

@@ -262,6 +262,7 @@ impl Node {
             base_url_set: cfg.base_url.is_some(),
             audit_days: cfg.audit_days,
             slots: cfg.slots,
+            image_missing: cfg.sandbox_image_missing.into(),
             web_dir,
             version: env!("CARGO_PKG_VERSION"),
             running: Default::default(),
@@ -593,6 +594,7 @@ impl Node {
         if let Some(group) = local_group.clone() {
             let (inner, mut stopped) = (inner.clone(), stopped.clone());
             let stopped_too = stopped.clone();
+            let stopped_image = stopped.clone();
             let deployment = mesh.cert().deployment.clone();
             let node = mesh.id().to_string();
             let kind = cfg.sandbox;
@@ -607,6 +609,17 @@ impl Node {
                 "the kept sandboxes",
                 tokio::spawn(app.keeper.clone().run(app.clone(), stopped_too)),
             ));
+            if cfg.sandbox_image_missing {
+                tasks.push((
+                    "the sandbox image",
+                    tokio::spawn(crate::sandbox_image::fetch(
+                        app.clone(),
+                        cfg.sandbox,
+                        cfg.msb_home.clone(),
+                        stopped_image,
+                    )),
+                ));
+            }
         }
         // The Inbox items of what a person must correct.
         tasks.push((
@@ -1022,9 +1035,8 @@ fn record_key(id: &str) -> String {
 /// of this moment.
 pub(crate) fn capacity_now(app: &App) -> Option<crate::sandbox::Capacity> {
     let mut c = app.board.mine()?;
-    c.free = c
-        .slots
-        .saturating_sub(crate::runner::running_count(app) as u32);
+    c.image_missing = app.image_missing.load(std::sync::atomic::Ordering::SeqCst);
+    c.free = crate::dispatch::free(&c, crate::runner::running_count(app));
     let (idle, suspended) = app.keeper.count();
     c.idle = idle as u32;
     c.suspended = suspended as u32;
