@@ -1,0 +1,37 @@
+# Inbox
+
+The Inbox has what waits for you. The number in the menu is the number of items that need you.
+
+- **Needs you**: all that waits for you: questions of agents, pull requests that are ready for review, and problems.
+- **Problems**: only the things that stopped or that block work.
+- **All**: the same items as **Needs you**, and the updates below them, such as "CI fixed on PR #12 · 2 tries".
+
+## Answer a question
+
+Choose one of the answers, or write your own. There is no time limit. After a few minutes the agent pauses to free its sandbox, and it keeps its work. Your answer starts it again.
+
+## Problems
+
+Each problem says what happened, what is safe, and what to do.
+
+| Problem | What to do | Who sees it |
+| --- | --- | --- |
+| GitHub or Azure DevOps refused a connection | **Connect again** | You, for your own connection. The owners, for a shared one |
+| A model refused its sign-in or key | **Sign in again** | You, for your own model. The owners, for a shared one |
+| An agent is stopped | **Resume** | The owners |
+| An agent used its budget | **Raise the budget** | The owners |
+| A run failed | **Retry**, or open the thread | The people of the project |
+
+A problem closes by itself when its cause is gone. If you dismiss it, it stays away until the same problem ends and starts again.
+
+A red dot means that something stopped. An amber dot means that something waits for you.
+
+## Later
+
+**Snooze** hides an item for an hour or until tomorrow at 9:00.
+
+## Banners
+
+- **The store has not saved for some minutes**: work goes on, but the last minutes are lost if the server stops now. An owner can choose **Check the store**.
+- **No connection** (on a phone): only your phone is offline. The agents keep working. The app tries again by itself; **Now** tries at once.
+- **Ether starts just now**: Ether was updated or restarted. Try again in a moment.

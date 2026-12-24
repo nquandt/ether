@@ -135,11 +135,13 @@ async fn a_company_shows_its_owners_the_system_and_no_one_a_node() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     let version = web.app().version;
+    // Each service says when its own certificate ends.
+    let end_of = |n: &Node| n.app().spaces.mesh().cert().expires * 1000;
     assert_eq!(
         v["services"],
         json!([
-            {"name": "web", "kind": "web", "version": version, "online": true},
-            {"name": "gateway", "kind": "gateway", "version": version, "online": true},
+            {"name": "web", "kind": "web", "version": version, "online": true, "cert_expires": end_of(&web)},
+            {"name": "gateway", "kind": "gateway", "version": version, "online": true, "cert_expires": end_of(&gateway)},
         ])
     );
     assert_eq!(

@@ -27,6 +27,7 @@ use crate::app::{App, now_ms, refused};
 use crate::github::{GhError, Github};
 use crate::github_app::{AppAuth, AppKey, TOKENS};
 use crate::model::DEPLOYMENT;
+use crate::problems::Ear;
 use crate::runner::Host;
 use crate::spaces::Res;
 use crate::types::*;
@@ -95,9 +96,22 @@ pub async fn git_conn(
 ) -> Res<(GitConn, String, Host)> {
     let conn = pick(app, host_kind, acts_as, repo).await?;
     let token = conn_token(app, &conn, acts_as, repo).await?;
+    let ear = Ear::new(app, &conn.id);
     let host = match conn.host {
-        GitHost::Github => Host::Github(Github::new(&app.git_hosts, &token).acting_as(&conn.login)),
-        GitHost::AzureDevops => Host::Ado(crate::ado::Ado::for_conn(&app.git_hosts, &conn, &token)),
+        GitHost::Github => Host::Github(
+            Github::new(&app.git_hosts, &token)
+                .acting_as(&conn.login)
+                .heard_by(ear),
+        ),
+        GitHost::AzureDevops => {
+            let ado = crate::ado::Ado::for_conn(&app.git_hosts, &conn, &token);
+            // With Microsoft Entra each run has its own identity: a refusal
+            // says nothing about the connection.
+            Host::Ado(match conn.auth {
+                GitAuth::Entra => ado,
+                _ => ado.heard_by(ear),
+            })
+        }
     };
     Ok((conn, token, host))
 }
@@ -477,6 +491,12 @@ pub(crate) async fn conn_token(
         now_ms() / 1000,
     )
     .await
+    .inspect_err(|e| {
+        // The app itself: its key was removed, or the app is gone.
+        if e.0.starts_with("401") {
+            Ear::new(app, &conn.id).status(401);
+        }
+    })
     .map_err(|e| refused(format!("GitHub App token: {e}")))
 }
 

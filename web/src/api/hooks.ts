@@ -1,6 +1,7 @@
-import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useSyncExternalStore } from 'react';
+import { notifyManager, type QueryKey, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, call } from './client';
-import { guarded, useReach, useUpdating } from '../lib/reach';
+import { guarded, RETRY_MS, useReach, useUpdating } from '../lib/reach';
 import { mergeRepos } from '../lib/repos';
 import type { InboxItem, Thread } from './client';
 import type { components } from './schema';
@@ -45,9 +46,24 @@ export function useMe() {
     queryKey: keys.me,
     queryFn: () => call(api.GET('/me')),
     // While no node answers, check again every 30 s; every 2 s while the
-    // node restarts for an update, so the app is back with it.
-    refetchInterval: live ? false : updating ? 2_000 : 30_000,
+    // node restarts for an update, so the app is back with it. While one
+    // answers, each minute: nothing tells the app that the store stopped to save.
+    refetchInterval: live ? 60_000 : updating ? 2_000 : RETRY_MS,
+    // Also when the browser says that it is offline: it is sometimes wrong,
+    // and the phone says when it tries again.
+    networkMode: 'always',
   });
+}
+
+/**
+ * What the app has of `queryKey` now; it makes no request. It is no observer
+ * of the query: one without a queryFn takes the queryFn of the others away,
+ * and then a call that failed is not tried again.
+ */
+export function useKnown<T>(queryKey: QueryKey): T | undefined {
+  const cache = useQueryClient().getQueryCache();
+  const follow = useCallback((changed: () => void) => cache.subscribe(notifyManager.batchCalls(changed)), [cache]);
+  return useSyncExternalStore(follow, () => cache.find({ queryKey })?.state.data as T | undefined);
 }
 
 export const useSetup = () => useQuery({ queryKey: keys.setup, queryFn: () => call(api.GET('/setup')) });

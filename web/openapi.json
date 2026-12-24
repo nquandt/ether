@@ -4158,6 +4158,27 @@
           "failed"
         ]
       },
+      "CiFixed": {
+        "type": "object",
+        "description": "Failed checks of a PR that pass again after fix runs.",
+        "required": [
+          "at",
+          "tries"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "tries": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many fix runs it took.",
+            "minimum": 0
+          }
+        }
+      },
       "ClaimBody": {
         "type": "object",
         "required": [
@@ -5305,6 +5326,17 @@
           "created"
         ],
         "properties": {
+          "about": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProblemAbout",
+                "description": "For an item that closes by itself when its cause is gone."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "agent": {
             "type": [
               "string",
@@ -5648,6 +5680,15 @@
               "type": "string"
             },
             "description": "The spaces that this person sees: the team space first."
+          },
+          "store_unsaved_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The leader of the deployment space cannot save to the store: for how\nlong, in ms. None while saves go through. The reason is for an owner\nonly (`GET /deployment/storage`).",
+            "minimum": 0
           }
         }
       },
@@ -6560,6 +6601,15 @@
             ],
             "description": "A newer (or, when pinned, the pinned) version that the source offers."
           },
+          "cert_expires": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the certificate of the node ends, in ms (none from an older\nnode).",
+            "minimum": 0
+          },
           "checked": {
             "type": "integer",
             "format": "int64",
@@ -7171,6 +7221,17 @@
           "checks": {
             "$ref": "#/components/schemas/Checks"
           },
+          "ci_fixed": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CiFixed",
+                "description": "The last time that its failed checks passed again after Ether worked\non them."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "failed_checks": {
             "type": "array",
             "items": {
@@ -7241,6 +7302,33 @@
             "type": "string"
           }
         }
+      },
+      "ProblemAbout": {
+        "type": "object",
+        "description": "The problem of an Inbox item: the client shows its main action.",
+        "required": [
+          "cause",
+          "subject"
+        ],
+        "properties": {
+          "cause": {
+            "$ref": "#/components/schemas/ProblemCause"
+          },
+          "subject": {
+            "type": "string",
+            "description": "The ID of the Git connection, the model or the agent."
+          }
+        }
+      },
+      "ProblemCause": {
+        "type": "string",
+        "description": "What is wrong, for an item that closes by itself (see\n[`crate::problems`]).",
+        "enum": [
+          "git_connection",
+          "model_sign_in",
+          "agent_stopped",
+          "budget_used"
+        ]
       },
       "Progress": {
         "type": "object",
@@ -7976,6 +8064,12 @@
               }
             ]
           },
+          "ci_tries": {
+            "type": "integer",
+            "format": "int32",
+            "description": "For the PR loop: the fix runs for failed checks since they last\npassed.",
+            "minimum": 0
+          },
           "commits": {
             "type": [
               "integer",
@@ -8569,6 +8663,15 @@
           "online"
         ],
         "properties": {
+          "cert_expires": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When its certificate ends, in ms. None for a service that has not\nsaid it yet.",
+            "minimum": 0
+          },
           "kind": {
             "oneOf": [
               {

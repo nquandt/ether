@@ -94,8 +94,8 @@ export function isOffline(e: unknown): boolean {
 export function errorText(e: unknown): string {
   if (e instanceof AccessError) return `${e.message} Sign in again.`;
   // The API says which node or space does not answer; a person in a company
-  // can do nothing with that.
-  if (e instanceof ApiError && e.code === 'unavailable' && isCompany()) return 'Ether cannot do this just now. Try again in a moment.';
+  // can do nothing with that. "Ether starts just now" names none.
+  if (e instanceof ApiError && e.code === 'unavailable' && isCompany() && !e.message.startsWith('Ether ')) return 'Ether cannot do this just now. Try again in a moment.';
   if (e instanceof ApiError) return e.message;
   if (e instanceof TypeError) return isCompany() ? 'Ether did not answer. Try again in a moment.' : 'Ether did not answer. Is a node on?';
   return e instanceof Error ? e.message : String(e);

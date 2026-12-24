@@ -67,6 +67,30 @@ pub struct ShipHealth {
     pub last_ok: Option<u64>,
     /// The error of the last ship, if it failed.
     pub error: Option<String>,
+    /// Since when no ship went through, in ms: the first one that failed.
+    pub failing_since: Option<u64>,
+}
+
+impl ShipHealth {
+    /// A round of ships ended at `now`, with an error or none.
+    fn after(&mut self, failed: Option<String>, now: u64) {
+        match failed {
+            None => {
+                self.last_ok = Some(now);
+                self.failing_since = None;
+            }
+            Some(_) => {
+                self.failing_since.get_or_insert(now);
+            }
+        }
+        self.error = failed;
+    }
+
+    /// For how long nothing was saved, in ms; none while saves go through.
+    /// It says no reason, so everyone may see it.
+    pub fn unsaved_ms(&self, now: u64) -> Option<u64> {
+        self.failing_since.map(|t| now.saturating_sub(t))
+    }
 }
 
 pub struct Spaces {
@@ -260,6 +284,27 @@ impl Spaces {
             // Nobody waits for this one.
             let (done, _) = tokio::sync::oneshot::channel();
             let _ = tx.send((space.to_string(), done));
+        }
+    }
+
+    /// Looks at `space` again as [`Spaces::want`] does, and waits until this
+    /// node took part in its lease or found that it may not.
+    pub async fn wanted(&self, space: &str) {
+        if let Some(tx) = self.want.get() {
+            let (done, looked) = tokio::sync::oneshot::channel();
+            if tx.send((space.to_string(), done)).is_ok() {
+                let _ = looked.await;
+            }
+        }
+    }
+
+    /// Whether no node leads `space` now, as this node sees it: a request
+    /// for it would wait for a leader.
+    pub fn leaderless(&self, space: &str) -> bool {
+        match self.role_of(space) {
+            Some(Role::Follower { leader }) => leader.is_none(),
+            Some(Role::Leader { .. }) => !self.leads(space),
+            None => false,
         }
     }
 
@@ -538,6 +583,8 @@ impl Spaces {
                                 Arc::new(tokio::sync::Mutex::new(store)),
                             );
                             let _ = self.changes.send(space.to_string());
+                            // Wakes the requests that wait for this open.
+                            self.forwarding.role_changed();
                         }
                         Err(e) => {
                             eprintln!("{space}: restore failed: {e}");
@@ -612,13 +659,7 @@ impl Spaces {
         }
         {
             let mut h = self.health.lock().expect("lock");
-            match failed {
-                None => {
-                    h.last_ok = Some(crate::app::now_ms());
-                    h.error = None;
-                }
-                Some(e) => h.error = Some(e),
-            }
+            h.after(failed, crate::app::now_ms());
         }
         self.shipped.send_modify(|n| *n += 1);
     }
@@ -714,9 +755,7 @@ impl Spaces {
             Route::Local => {
                 // The lease came to this node while the request waited.
                 let Some(store) = self.led.lock().expect("lock").get(space).cloned() else {
-                    return Err(SpaceError::Unavailable(format!(
-                        "space {space} is starting on this node"
-                    )));
+                    return Err(SpaceError::Unavailable(STARTING.into()));
                 };
                 return self.local(space, store, ask, gate).await;
             }
@@ -912,6 +951,14 @@ pub const FORWARD_LIMIT: Duration = Duration::from_secs(10);
 /// wait each.
 pub const SUSPECT_FOR: Duration = Duration::from_secs(5);
 
+/// What a person sees when a request waited for a leader and none came in
+/// time: the takeover after a start or an update still runs.
+pub const STARTING: &str = "Ether starts just now. Try again in a moment.";
+
+/// How often a waiting request looks again for the record of a leader that
+/// this node does not know (the record can come later than the lease).
+const PEER_RETRY: Duration = Duration::from_secs(1);
+
 /// How many leaders one request tries, when the lease changes hands while
 /// it waits.
 const ROUTE_TRIES: u32 = 3;
@@ -922,6 +969,9 @@ const ROUTE_TRIES: u32 = 3;
 pub(crate) struct Forwarding {
     changed: watch::Sender<u64>,
     silent: Mutex<HashMap<String, Instant>>,
+    /// The spaces for which a request waited the full limit and got no
+    /// leader: others get their 503 at once for [`SUSPECT_FOR`].
+    waited: Mutex<HashMap<String, Instant>>,
     limit: Duration,
 }
 
@@ -930,6 +980,7 @@ impl Forwarding {
         Forwarding {
             changed: watch::Sender::new(0),
             silent: Mutex::new(HashMap::new()),
+            waited: Mutex::new(HashMap::new()),
             limit,
         }
     }
@@ -938,7 +989,45 @@ impl Forwarding {
     /// forwards in flight, and try every leader again.
     pub(crate) fn role_changed(&self) {
         self.silent.lock().expect("lock").clear();
+        self.waited.lock().expect("lock").clear();
         self.changed.send_modify(|n| *n += 1);
+    }
+
+    /// Waits until a lease changes (or for `again`, if given), for a request
+    /// for `space` that came at `start`. False when its time is over, or
+    /// when another request waited in vain just now.
+    async fn wait(
+        &self,
+        space: &str,
+        start: Instant,
+        changes: &mut watch::Receiver<u64>,
+        again: Option<Duration>,
+    ) -> bool {
+        let end = start + self.limit;
+        let lately = self
+            .waited
+            .lock()
+            .expect("lock")
+            .get(space)
+            .is_some_and(|since| since.elapsed() < SUSPECT_FOR);
+        if lately {
+            return false;
+        }
+        let next = again.map_or(end, |a| end.min(Instant::now() + a));
+        tokio::select! {
+            biased;
+            c = changes.changed() => c.is_ok(),
+            _ = tokio::time::sleep_until(next) => {
+                if next < end {
+                    return true;
+                }
+                self.waited
+                    .lock()
+                    .expect("lock")
+                    .insert(space.to_string(), Instant::now());
+                false
+            }
+        }
     }
 
     fn silent(&self, leader: &str) -> bool {
@@ -964,8 +1053,16 @@ pub(crate) enum Route {
 /// to the new leader, or is served here if this node took the lease
 /// (`leads`). A write is applied here only when this node holds the lease
 /// and has the space open at its epoch: the store's fence refuses the ships
-/// of an older epoch. With no leader, or a leader that does not answer, the
-/// answer is a 503 at once (the API adds `Retry-After`).
+/// of an older epoch. With a leader that did not answer just now, the answer
+/// is a 503 at once (the API adds `Retry-After`).
+///
+/// With no leader to ask, the request waits for one, at most the limit of
+/// `fwd`, and then gets [`STARTING`]. That is: no leader is known, this node
+/// opens the space, or the lease still names a node that this node cannot
+/// call. The last one is the case after an update of a container: the new
+/// process has the node ID of the old one, so the last leader is "this
+/// node" (never its own peer) until the lease of the old process ends. The
+/// certificate check stays as it is: this node only waits.
 pub(crate) async fn route<F, Fut>(
     space: &str,
     roles: &Mutex<BTreeMap<String, Role>>,
@@ -978,6 +1075,7 @@ where
     Fut: Future<Output = Result<Vec<u8>, MeshError>>,
 {
     let unavailable = |w: String| Route::Fail(SpaceError::Unavailable(w));
+    let start = Instant::now();
     let mut tries = 0;
     loop {
         // Subscribe before reading the role, so no change is missed.
@@ -988,10 +1086,12 @@ where
         let role = roles.lock().expect("lock").get(space).cloned();
         let leader = match &role {
             Some(Role::Follower { leader: Some(l) }) => l.clone(),
-            Some(Role::Leader { .. }) => {
-                return unavailable(format!("space {space} is starting on this node"));
+            _ => {
+                if fwd.wait(space, start, &mut changes, None).await {
+                    continue;
+                }
+                return unavailable(STARTING.into());
             }
-            _ => return unavailable(format!("no node leads space {space} now")),
         };
         if fwd.silent(&leader) {
             return unavailable(format!(
@@ -1021,6 +1121,19 @@ where
         };
         let why = match res {
             Ok(Ok(raw)) => return Route::Answer(raw),
+            // The lease names a node that this node cannot call. It never
+            // got the request.
+            Ok(Err(MeshError::UnknownPeer)) => {
+                tries -= 1;
+                let mut changes = fwd.changed.subscribe();
+                if leads() || roles.lock().expect("lock").get(space) != role.as_ref() {
+                    continue;
+                }
+                if fwd.wait(space, start, &mut changes, Some(PEER_RETRY)).await {
+                    continue;
+                }
+                return unavailable(STARTING.into());
+            }
             Ok(Err(MeshError::Refused(w))) => {
                 return unavailable(format!("the leader of {space}: refused: {w}"));
             }
@@ -1178,6 +1291,19 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn the_time_with_no_save_counts_from_the_first_failure() {
+        let mut h = ShipHealth::default();
+        h.after(None, 1_000);
+        assert_eq!(h.unsaved_ms(5_000), None);
+        h.after(Some("the disk is full".into()), 6_000);
+        h.after(Some("the disk is full".into()), 60_000);
+        assert_eq!(h.unsaved_ms(126_000), Some(120_000));
+        h.after(None, 127_000);
+        assert_eq!(h.unsaved_ms(128_000), None);
+        assert_eq!((h.last_ok, h.error), (Some(127_000), None));
     }
 
     /// A node that loses the lease of a space and takes it back opens the
@@ -1388,19 +1514,83 @@ mod tests {
         assert_eq!(log.try_recv().unwrap(), "off");
     }
 
-    /// No leader: a 503 at once, with no call.
+    /// No leader, or a space that does not open here: the request waits for
+    /// the limit and then says that Ether starts. The requests right after
+    /// it do not wait again.
     #[tokio::test(start_paused = true)]
-    async fn no_leader_is_a_503_at_once() {
-        let fwd = Forwarding::new(FORWARD_LIMIT);
+    async fn no_leader_is_a_wait_inside_the_limit() {
         let (tx, mut log) = mpsc::unbounded_channel();
         let call = leaders(tx);
-        let none = roles("s", Role::Follower { leader: None });
-        let why = unavailable(route("s", &none, &fwd, || false, &call).await);
-        assert_eq!(why, "no node leads space s now");
-        let starting = roles("s", Role::Leader { epoch: 1 });
-        let why = unavailable(route("s", &starting, &fwd, || false, &call).await);
-        assert_eq!(why, "space s is starting on this node");
+        for role in [Role::Follower { leader: None }, Role::Leader { epoch: 1 }] {
+            let fwd = Forwarding::new(FORWARD_LIMIT);
+            let roles = roles("s", role);
+            let start = Instant::now();
+            let why = unavailable(route("s", &roles, &fwd, || false, &call).await);
+            assert_eq!(why, STARTING);
+            assert_eq!(start.elapsed(), FORWARD_LIMIT);
+            let why = unavailable(route("s", &roles, &fwd, || false, &call).await);
+            assert_eq!(why, STARTING);
+            assert_eq!(start.elapsed(), FORWARD_LIMIT, "no second wait");
+        }
         assert!(log.try_recv().is_err());
+    }
+
+    /// The lease still names a node that this node cannot call (after an
+    /// update: the old process with this node's own ID). The request waits,
+    /// and is served here as soon as this node takes the lease.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_waits_while_the_takeover_runs() {
+        let roles = roles("s", follower("me-before"));
+        let fwd = Forwarding::new(FORWARD_LIMIT);
+        let leads = AtomicBool::new(false);
+        let (tx, mut log) = mpsc::unbounded_channel();
+        let call = |l: String| {
+            let _ = tx.send(l);
+            std::future::ready(Err(MeshError::UnknownPeer))
+        };
+        let (route, ()) = tokio::join!(
+            route("s", &roles, &fwd, || leads.load(Ordering::SeqCst), call),
+            async {
+                assert_eq!(log.recv().await.unwrap(), "me-before");
+                leads.store(true, Ordering::SeqCst);
+                roles
+                    .lock()
+                    .unwrap()
+                    .insert("s".into(), Role::Leader { epoch: 2 });
+                fwd.role_changed();
+            }
+        );
+        assert!(matches!(route, Route::Local));
+    }
+
+    /// The takeover takes longer than the limit: the text says that Ether
+    /// starts, and never names a peer or a refusal.
+    #[tokio::test(start_paused = true)]
+    async fn a_takeover_longer_than_the_limit_says_that_ether_starts() {
+        let roles = roles("s", follower("me-before"));
+        let fwd = Forwarding::new(FORWARD_LIMIT);
+        let start = Instant::now();
+        let call = |_| std::future::ready(Err(MeshError::UnknownPeer));
+        let why = unavailable(route("s", &roles, &fwd, || false, call).await);
+        assert_eq!(why, STARTING);
+        assert_eq!(start.elapsed(), FORWARD_LIMIT);
+    }
+
+    /// The record of the leader comes a little later than its lease: the
+    /// request that waits goes to it.
+    #[tokio::test(start_paused = true)]
+    async fn a_leader_whose_record_comes_late_gets_the_request() {
+        let roles = roles("s", follower("node-b"));
+        let fwd = Forwarding::new(FORWARD_LIMIT);
+        let calls = std::sync::atomic::AtomicU32::new(0);
+        let call = |l: String| {
+            std::future::ready(match calls.fetch_add(1, Ordering::SeqCst) {
+                0..=4 => Err(MeshError::UnknownPeer),
+                _ => Ok(l.into_bytes()),
+            })
+        };
+        let r = route("s", &roles, &fwd, || false, call).await;
+        assert!(matches!(r, Route::Answer(a) if a == b"node-b"));
     }
 
     fn ms(n: u64) -> Duration {

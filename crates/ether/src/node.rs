@@ -283,6 +283,7 @@ impl Node {
             ),
             storage: crate::storage::Ctl::new(cfg.referee.clone(), cfg.bucket().clone()),
             outbox: Default::default(),
+            problems: Default::default(),
             wake_prs: Default::default(),
             authors: Default::default(),
             board: Default::default(),
@@ -493,6 +494,13 @@ impl Node {
                                 // `done` tells the request that waits: the
                                 // first turn ran, or the join failed or was
                                 // not made (dropped).
+                                // A person opts a node in: the "no" of the
+                                // last look at the people can be old.
+                                if inner.spaces.may_hold(&space) == Some(false)
+                                    && let Err(e) = inner.sync_people().await
+                                {
+                                    eprintln!("the personal spaces: {e}");
+                                }
                                 if inner.spaces.may_hold(&space) == Some(false) {
                                     continue;
                                 }
@@ -588,6 +596,11 @@ impl Node {
                 tokio::spawn(app.keeper.clone().run(app.clone(), stopped_too)),
             ));
         }
+        // The Inbox items of what a person must correct.
+        tasks.push((
+            "the Inbox problems",
+            tokio::spawn(crate::problems::run(app.clone(), stopped.clone())),
+        ));
         // The outbox: the outside effects of the spaces that this node leads.
         if cfg.outbox {
             tasks.push((

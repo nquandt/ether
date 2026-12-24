@@ -62,7 +62,10 @@ fn wall_now(w: &ManualWall) -> u64 {
 }
 
 fn refused<T: std::fmt::Debug>(r: Result<T, MeshError>) {
-    assert!(matches!(r, Err(MeshError::Refused(_))), "{r:?}");
+    assert!(
+        matches!(r, Err(MeshError::Refused(_) | MeshError::UnknownPeer)),
+        "{r:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

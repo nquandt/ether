@@ -8,6 +8,7 @@ import { ProjectPage } from './pages/Project';
 import { WorkPage } from './pages/Work';
 import { WorkItemPage } from './pages/WorkItem';
 import { SpacePage } from './pages/Space';
+import { SetupTokenPage } from './pages/SetupToken';
 import { AgentsPage } from './pages/Agents';
 import { GoOnce, useProjectLink } from './shell/places';
 import { SettingsPage } from './pages/settings/Settings';
@@ -117,7 +118,10 @@ export const agentRoute = createRoute({ getParentRoute: () => rootRoute, path: '
 const settings = createRoute({ getParentRoute: () => rootRoute, path: '/settings', component: SettingsPage });
 const settingsPage = createRoute({ getParentRoute: () => rootRoute, path: '/settings/$page', component: SettingsPage });
 
+const setupToken = createRoute({ getParentRoute: () => rootRoute, path: '/setup/token', component: SetupTokenPage });
+
 const routeTree = rootRoute.addChildren([
+  setupToken,
   home,
   claimRoute,
   signInRoute,

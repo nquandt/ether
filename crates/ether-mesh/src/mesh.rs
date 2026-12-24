@@ -88,6 +88,10 @@ pub enum MeshError {
     BadMembership(TrustError),
     #[error("refused: {0}")]
     Refused(String),
+    /// The node to call is not a peer of this node (or it is this node):
+    /// the call was not sent.
+    #[error("refused: not a known peer of this node")]
+    UnknownPeer,
     #[error("bad message: {0}")]
     Bad(#[from] serde_json::Error),
 }
@@ -422,7 +426,7 @@ impl Mesh {
         again: bool,
     ) -> Result<(Vec<u8>, BodyStream), MeshError> {
         let Some(peer) = self.state.peers.get(&id) else {
-            return Err(MeshError::Refused("not a known peer of this node".into()));
+            return Err(MeshError::UnknownPeer);
         };
         let call = serde_json::to_vec(&Call {
             hello: self.state.hello(),
@@ -534,7 +538,7 @@ impl Mesh {
     /// Calls a known peer, and returns its name.
     pub async fn ping(&self, id: EndpointId) -> Result<String, MeshError> {
         let Some(peer) = self.state.peers.get(&id) else {
-            return Err(MeshError::Refused("not a known peer of this node".into()));
+            return Err(MeshError::UnknownPeer);
         };
         let (peer, _) = self.call(peer.addr, Request::Ping, true).await?;
         Ok(peer.name)
@@ -575,7 +579,7 @@ impl Mesh {
         body: Vec<u8>,
     ) -> Result<Vec<u8>, MeshError> {
         let Some(peer) = self.state.peers.get(&id) else {
-            return Err(MeshError::Refused("not a known peer of this node".into()));
+            return Err(MeshError::UnknownPeer);
         };
         let req = Request::App {
             space: space.to_string(),

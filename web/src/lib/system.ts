@@ -3,6 +3,7 @@
 
 import type { components } from '../api/schema';
 import { agoWords, capital, plural } from './format';
+import { certText } from './nodes';
 
 type S = components['schemas'];
 export type SystemView = S['SystemView'];
@@ -14,9 +15,10 @@ const KIND: Record<NonNullable<Service['kind']>, string> = {
   web_and_gateway: 'Web app and gateway',
 };
 
-/** What a service is, its version and whether it answers: "Gateway · 1.2.0 · on". */
-export function serviceLine(s: Service): string {
-  return [s.kind ? KIND[s.kind] : 'Service', s.version, s.online ? 'on' : 'does not answer'].filter(Boolean).join(' · ');
+/** What a service is, its version, whether it answers and when its certificate ends: "Gateway · 1.2.0 · on · certificate ends in 60 days". */
+export function serviceLine(s: Service, now = Date.now()): string {
+  const cert = certText(s.cert_expires, now)?.text;
+  return [s.kind ? KIND[s.kind] : 'Service', s.version, s.online ? 'on' : 'does not answer', cert].filter(Boolean).join(' · ');
 }
 
 /** "2 running · 1 suspended · 4 runs at the same time at most". */

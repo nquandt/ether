@@ -2,6 +2,7 @@ import { cloneElement, isValidElement, useEffect, useId, useRef, useState, type 
 import { errorText } from '../api/client';
 import type { PlanItem } from './types';
 import { Check } from './icons';
+import { capital } from '../lib/format';
 import { planMarks } from '../lib/plan';
 import { loadState } from '../lib/query';
 
@@ -53,7 +54,7 @@ export function ErrorLine({ error }: { error: unknown }) {
   if (!error) return null;
   return (
     <p className="err" role="alert">
-      {errorText(error)}
+      {capital(errorText(error))}
     </p>
   );
 }

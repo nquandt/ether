@@ -309,6 +309,7 @@ async function main() {
         started: at(r.started || last + 10 * min),
         updated: at(last),
         fix_runs: r.fix_runs || 0,
+        parked: r.parked || false,
       });
       (r.steps || []).forEach(([kind, title, detail, ago], i) => {
         add('step', {
@@ -596,7 +597,9 @@ async function main() {
   done('review', {
     agent: rook,
     title: 'Show the node name in the header',
-    pr: pr(9003, 'Node name in the header', 'ether/header-node', 'open', 'passed'),
+    pr: pr(9003, 'Node name in the header', 'ether/header-node', 'open', 'passed', 'none', {
+      ci_fixed: { at: at(day - 2 * hour), tries: 2 },
+    }),
     messages: [
       ['me', 'Show which node serves the page, in the header.', day],
       ['agent', 'Done: PR #9003 (demo). Checks pass; it waits for a review.', day - hour],
@@ -757,6 +760,31 @@ async function main() {
     title: 'A node certificate expires in 6 days',
     body: 'Renew it on the owner machine with `ether owner sign`.',
     created: at(26 * hour),
+  });
+  // Problems that Ether finds itself: each goes to who can correct it.
+  const problem = (key, cause, subject, ago, o) =>
+    inbox(key, { project: null, person: me.id, about: { cause, subject }, created: at(ago), ...o });
+  problem('git', 'git_connection', 'seed-git', 50 * min, {
+    kind: 'problem',
+    title: 'GitHub refused the shared connection',
+    body: 'The connection demo-team expired or was removed on GitHub. Threads and changes are safe. Agents cannot read or push until you connect it again.',
+  });
+  problem('model', 'model_sign_in', 'seed-model', 2 * hour, {
+    kind: 'problem',
+    title: 'Demo model refused its shared key',
+    body: "The model's service no longer takes the key or the identity of Ether. Threads are safe. Agents that use this model fail until you correct it.",
+  });
+  problem('stopped', 'agent_stopped', wren.id, 5 * hour, {
+    kind: 'problem',
+    agent: wren.id,
+    title: 'Wren is stopped',
+    body: 'It starts no work, and its runs stopped. Its threads and changes are safe. It works again when you resume it.',
+  });
+  problem('spent', 'budget_used', rook.id, 6 * hour, {
+    kind: 'budget',
+    agent: rook.id,
+    title: 'Rook used its budget and stopped',
+    body: 'It used $20.00 of $20.00 this month. Its threads and changes are safe. It starts again when you raise the budget.',
   });
   inbox('done', {
     kind: 'question',
