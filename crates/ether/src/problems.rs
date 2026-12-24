@@ -544,6 +544,7 @@ fn item_of(p: &Problem, rec: &OpenProblem, person: &str, id: &str) -> InboxItem 
             cause,
             subject: p.subject.clone(),
         }),
+        asker: None,
     }
 }
 

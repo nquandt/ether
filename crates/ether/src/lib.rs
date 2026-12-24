@@ -17,6 +17,7 @@ pub mod connections;
 pub mod container;
 pub mod copilot;
 pub mod device_flow;
+pub mod directory;
 pub mod dispatch;
 pub mod egress_ca;
 pub mod egress_gw;

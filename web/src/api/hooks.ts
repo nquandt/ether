@@ -34,6 +34,7 @@ export const keys = {
   nodes: ['nodes'] as const,
   system: ['system'] as const,
   people: ['people'] as const,
+  directory: ['directory'] as const,
   removal: (id: string) => ['removal', id] as const,
   audit: (f: object) => ['audit', f] as const,
   oidc: ['oidc'] as const,
@@ -116,6 +117,8 @@ export const useComments = (item: string) =>
     queryFn: () => call(api.GET('/work/{id}/comments', { params: { path: { id: item } } })),
   });
 export const useProjects = () => useQuery({ queryKey: keys.projects, queryFn: () => call(api.GET('/projects')) });
+/** Each project of this Ether that the person can open or ask to join. */
+export const useDirectory = () => useQuery({ queryKey: keys.directory, queryFn: () => call(api.GET('/projects/directory')) });
 export const useAgents = () => useQuery({ queryKey: keys.agents, queryFn: () => call(api.GET('/agents')) });
 export const useBackends = () => useQuery({ queryKey: keys.backends, queryFn: () => call(api.GET('/backends')) });
 export const useGit = () => useQuery({ queryKey: keys.git, queryFn: () => call(api.GET('/git')) });

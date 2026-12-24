@@ -5,6 +5,7 @@ import {
   ciText,
   closesItself,
   headText,
+  isProblem,
   itemLine,
   itemTone,
   needLine,
@@ -193,5 +194,19 @@ describe('updatesSummary', () => {
     });
     expect(updatesSummary([u('One')])).toEqual({ title: '1 update', line: 'One' });
     expect(updatesSummary([u('One'), u('Two')])).toEqual({ title: '2 updates', line: 'One and Two' });
+  });
+});
+
+describe('a request to join a project', () => {
+  const i = { id: 'j', kind: 'join' as const, title: 'Ben asks to join Billing', created: 1, project: 'p1' };
+  const line = (more: object) => updates([{ ...i, resolved: 2, ...more }], [], () => 'Billing', 3)[0]?.line;
+  it('needs an answer and is no problem', () => {
+    expect(headText(i, undefined, 'Billing', undefined)).toBe('Request to join · Billing');
+    expect(isProblem(i)).toBe(false);
+  });
+  it('tells the members and the person how it ended', () => {
+    expect(line({ answer: 'Decline' })).toBe('Answered: Decline · Billing');
+    expect(line({})).toBe('Request to join · Billing');
+    expect(line({ project: null })).toBe('Request to join');
   });
 });

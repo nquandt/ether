@@ -238,6 +238,7 @@ impl Node {
             crate::files::CAP_FILES.to_string(),
             crate::import::server::CAP_IMPORT.to_string(),
             crate::private_feeds::CAP_PRIVATE_FEEDS.to_string(),
+            crate::directory::CAP_DIRECTORY.to_string(),
         ]);
         let web_dir = cfg
             .web

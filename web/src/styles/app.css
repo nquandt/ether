@@ -3761,3 +3761,40 @@ body {
   font-size: 14px;
   color: var(--muted-foreground);
 }
+
+/* The directory of the projects. */
+.dir {
+  max-width: 720px;
+  padding: 16px 0;
+  margin: 0 auto;
+}
+.f-col .dir {
+  padding: 16px 20px;
+}
+.dir section {
+  margin-top: 16px;
+}
+.dir-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.dir-row > .f-av {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.dir-row > .tx {
+  flex: 1 1 200px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+.dir-row > .form {
+  flex-basis: 100%;
+}

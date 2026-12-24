@@ -13,6 +13,7 @@ export type BackendKind = S['BackendKind'];
 export type AzureMode = S['AzureMode'];
 export type GitConn = S['GitConn'];
 export type PrivateFeed = S['PrivateFeed'];
+export type DirectoryEntry = S['DirectoryEntry'];
 export type Repo = S['Repo'];
 export type Project = S['Project'];
 export type Agent = S['Agent'];

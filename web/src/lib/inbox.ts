@@ -8,7 +8,7 @@
 import { money, plural } from './format';
 import { prsText } from './repos';
 
-type Kind = 'question' | 'review' | 'failed' | 'budget' | 'paused' | 'certificate' | 'problem';
+type Kind = 'question' | 'review' | 'failed' | 'budget' | 'paused' | 'certificate' | 'problem' | 'join';
 type Cause = 'git_connection' | 'model_sign_in' | 'agent_stopped' | 'budget_used' | 'package_feed';
 
 export type Item = {
@@ -78,6 +78,7 @@ const KIND: Record<Kind, string> = {
   paused: 'Paused',
   certificate: 'Certificate',
   problem: 'Problem',
+  join: 'Request to join',
 };
 const CAUSE: Record<Cause, string> = {
   git_connection: 'Git connection',
@@ -162,7 +163,8 @@ export function itemLine(i: Item, who: string | undefined, where: string | undef
 }
 
 /** How an item with no answer ended: a problem also closes by itself. */
-export const resolvedText = (i: Pick<Item, 'kind' | 'about'>): string => (closesItself(i) ? 'Closed' : 'Dismissed');
+export const resolvedText = (i: Pick<Item, 'kind' | 'about'>): string =>
+  i.kind === 'join' ? kindName(i) : closesItself(i) ? 'Closed' : 'Dismissed';
 
 export type Update =
   | { key: string; at: number; title: string; line: string; item: string }
@@ -184,7 +186,9 @@ export function updates(
   for (const i of items ?? []) {
     if (i.resolved != null) {
       const what = i.answer ? `Answered: ${i.answer}` : resolvedText(i);
-      out.push({ key: `i-${i.id}`, at: i.resolved, title: i.title, line: line(what, i), item: i.id });
+      // The answer to the person's own request; one that was declined belongs to no place of theirs.
+      const text = i.kind === 'join' && !i.project ? what : line(what, i);
+      out.push({ key: `i-${i.id}`, at: i.resolved, title: i.title, line: text, item: i.id });
     } else if ((i.snoozed_until ?? 0) > now) {
       out.push({ key: `i-${i.id}`, at: i.created, title: i.title, line: line('Snoozed', i), item: i.id });
     }

@@ -56,6 +56,7 @@ export function pageContext(path: string, search: Record<string, unknown>, d: Pa
     case 'space':
       return d.space ?? 'My space';
     case 'projects': {
+      if (!second) return 'Find a project';
       const name = d.projects?.find((p) => p.id === second)?.name ?? 'A project';
       const tab = third ?? 'work';
       if (tab !== 'work') {

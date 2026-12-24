@@ -515,6 +515,7 @@ async fn stop_runs(app: &App, space: &str, p: &Person) -> Res<bool> {
 async fn leave_projects(app: &App, team: &str, p: &Person) -> Res<bool> {
     let mut clean = true;
     for pr in app.spaces.every::<Project>(team, None).await? {
+        crate::directory::close(app, team, &pr.id, &p.id, false).await?;
         if !pr.members.contains(&p.id) {
             continue;
         }

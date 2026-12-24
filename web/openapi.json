@@ -2802,6 +2802,29 @@
         }
       }
     },
+    "/projects/directory": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "The active projects of this Ether, by name: those that the person can\nopen, and those that they can ask to join.",
+        "operationId": "project_directory",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DirectoryEntry"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/projects/{id}": {
       "patch": {
         "tags": [
@@ -3071,6 +3094,93 @@
             }
           },
           "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/{id}/join": {
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Asks the members of a project to add the signed-in person. Asked before\nand not answered: nothing changes.",
+        "operationId": "ask_to_join",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JoinAsk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Takes back the request of the signed-in person.",
+        "operationId": "take_back_join",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6331,6 +6441,47 @@
           }
         }
       },
+      "DirectoryEntry": {
+        "type": "object",
+        "description": "A project as the directory shows it to a person.",
+        "required": [
+          "id",
+          "name",
+          "key",
+          "description",
+          "members",
+          "standing"
+        ],
+        "properties": {
+          "admin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the person who made it."
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "members": {
+            "type": "integer",
+            "description": "The number of its members.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "standing": {
+            "$ref": "#/components/schemas/Standing"
+          }
+        }
+      },
       "EndChoice": {
         "type": "object",
         "description": "What the agent chose for the end of this message, with its tools\n`keep_changes` and `open_pr`; the last call counts.",
@@ -7387,6 +7538,13 @@
               "null"
             ]
           },
+          "asker": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For a request to join a project: the person who asks."
+          },
           "body": {
             "type": "string"
           },
@@ -7472,7 +7630,8 @@
           "budget",
           "paused",
           "certificate",
-          "problem"
+          "problem",
+          "join"
         ]
       },
       "InstallApp": {
@@ -7525,6 +7684,15 @@
           "review",
           "done"
         ]
+      },
+      "JoinAsk": {
+        "type": "object",
+        "properties": {
+          "note": {
+            "type": "string",
+            "description": "Why, for the members. At most 500 characters."
+          }
+        }
       },
       "KeptChanges": {
         "type": "object",
@@ -9733,6 +9901,10 @@
             "format": "int64",
             "minimum": 0
           },
+          "description": {
+            "type": "string",
+            "description": "What it is for, in a line or two, for the directory of the projects."
+          },
           "git": {
             "oneOf": [
               {
@@ -9743,6 +9915,10 @@
                 "type": "null"
               }
             ]
+          },
+          "hidden": {
+            "type": "boolean",
+            "description": "Only its members, and the owners of the deployment, find it in the\ndirectory (see [`crate::directory`])."
           },
           "id": {
             "type": "string"
@@ -9862,6 +10038,20 @@
               "null"
             ],
             "description": "The default branch of a project with one repository."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the project is for: at most 300 characters."
+          },
+          "hidden": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true`: people who are not members do not find it in the directory.\nThe owner or the person who made the project."
           },
           "name": {
             "type": [
@@ -10824,6 +11014,16 @@
             "type": "string"
           }
         }
+      },
+      "Standing": {
+        "type": "string",
+        "description": "How a person stands to a project.",
+        "enum": [
+          "open",
+          "closed",
+          "asked",
+          "declined"
+        ]
       },
       "Start": {
         "type": "object",

@@ -4001,6 +4001,7 @@ impl Job {
         let item = InboxItem {
             effect: None,
             about: None,
+            asker: None,
             id: key_id("ib", &[&self.run.id, "question", &id, &text]),
             space: self.space.clone(),
             kind: InboxKind::Question,
@@ -4630,6 +4631,7 @@ impl Job {
                 let item = InboxItem {
                     effect: None,
                     about: None,
+                    asker: None,
                     id: key_id("ib", &[&self.run.id, "failed", &self.run.step.to_string()]),
                     space: self.space.clone(),
                     kind: InboxKind::Failed,
@@ -4991,6 +4993,7 @@ fn budget_item(a: &Agent, run: &Run, month: &str) -> InboxItem {
     InboxItem {
         effect: None,
         about: None,
+        asker: None,
         id: key_id(
             "ib",
             &[&a.id, "budget", "80", month, &a.budget_cents.to_string()],
