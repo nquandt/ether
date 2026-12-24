@@ -255,14 +255,15 @@ async fn the_browser_gets_nothing_that_runs_as_ether() {
             assert!(csp.starts_with("default-src 'none'; "), "{csp}");
             assert!(csp.contains("frame-ancestors 'self'"), "{csp}");
             assert!(!csp.contains("allow-same-origin") && !csp.contains("http"));
-            // Only a page in the frame of the app runs its program.
+            // No script runs until the person chooses it.
+            assert!(csp.ends_with("; sandbox"), "{name} {dest:?}: {csp}");
+            assert!(!csp.contains("script-src"), "{name} {dest:?}: {csp}");
+            // Then only those of a page, in the frame of the app.
+            let (_, h, _) = get(&w.ana, &format!("{path}?scripts=1"), dest).await;
+            let csp = text(&h, "content-security-policy");
             let page = media.starts_with("text/html") && dest == Some("iframe");
-            let end = if page {
-                "sandbox allow-scripts"
-            } else {
-                "sandbox"
-            };
-            assert_eq!(csp.rsplit("; ").next(), Some(end), "{name} {dest:?}");
+            assert!(csp.starts_with("default-src 'none'; ") && !csp.contains("allow-same-origin"));
+            assert_eq!(csp.ends_with("; sandbox allow-scripts"), page, "{name}");
             assert_eq!(csp.contains("script-src"), page, "{name} {dest:?}");
         }
         let (_, h, _) = get(&w.ana, &format!("{path}?download=1"), Some("iframe")).await;
@@ -431,7 +432,7 @@ async fn another_node_gives_the_same_answer() {
     let two = start(&tmp, "node-2", &w.owner, None).await;
     let mut ana = Client::new(&format!("http://{}", two.http()));
     ana.cookie = w.ana.cookie.clone();
-    let path = format!("{}/{id}/content", list(&w.agent_run));
+    let path = format!("{}/{id}/content?scripts=1", list(&w.agent_run));
     let (st, h, data) = get(&ana, &path, Some("iframe")).await;
     assert_eq!((st, data.as_slice()), (StatusCode::OK, PAGE.as_bytes()));
     assert_eq!(text(&h, "ether-forwarded"), "1");

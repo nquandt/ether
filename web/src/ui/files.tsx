@@ -10,7 +10,7 @@ export function FileKindIc({ f, size }: { f: ThreadFile; size?: number }) {
 /** Saves the file on the device of the person. */
 export function DownloadLink({ space, f, label }: { space: string; f: ThreadFile; label?: string }) {
   return (
-    <a className={label ? 'f-btn' : 'f-ib'} href={contentUrl(space, f, true)} download={f.name} aria-label={`Download ${f.name}`} title="Download">
+    <a className={label ? 'f-btn' : 'f-ib'} href={contentUrl(space, f, 'download')} download={f.name} aria-label={`Download ${f.name}`} title="Download">
       <DownloadIc />
       {label}
     </a>
@@ -19,7 +19,7 @@ export function DownloadLink({ space, f, label }: { space: string; f: ThreadFile
 
 /**
  * A file in the thread, where the run saved it. An image shows itself, the
- * rest is a row. An older version is only a row: the newest one has the image.
+ * rest is a row. An older version is only a row, and always says its number.
  */
 export function FileCard({ space, f, newest }: { space: string; f: ThreadFile; newest: boolean }) {
   const params = { space, id: f.thread, file: f.id };
@@ -39,7 +39,7 @@ export function FileCard({ space, f, newest }: { space: string; f: ThreadFile; n
           <span className="t" title={f.name}>
             {f.name}
           </span>
-          <span className="d">{fileText(f)}</span>
+          <span className="d">{fileText(f, newest ? f.version : 2)}</span>
         </span>
         {shown !== 'none' && (
           <Link className="f-btn" to="/threads/$space/$id/files/$file" params={params} aria-label={`Open ${f.name}, version ${f.version}`}>

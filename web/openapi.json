@@ -3361,6 +3361,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "scripts",
+            "in": "query",
+            "description": "Any value: the person chose to run the scripts of this page. It counts\nonly in the frame of the web app.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {

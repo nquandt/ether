@@ -9,10 +9,13 @@ import { plural } from './format';
 /** The largest text that the viewer shows. Larger ones are for download. */
 export const MAX_SHOWN = 1 << 20;
 
-/** The address of the content. `download`: the browser saves it and does not show it. */
-export function contentUrl(space: string, f: Pick<ThreadFile, 'thread' | 'id'>, download = false): string {
+/**
+ * The address of the content. `download`: the browser saves it and does not
+ * show it. `scripts`: the person chose to run the scripts of this page.
+ */
+export function contentUrl(space: string, f: Pick<ThreadFile, 'thread' | 'id'>, how?: 'download' | 'scripts'): string {
   const [s, t, id] = [space, f.thread, f.id].map(encodeURIComponent);
-  return `/api/v1/s/${s}/threads/${t}/files/${id}/content${download ? '?download=1' : ''}`;
+  return `/api/v1/s/${s}/threads/${t}/files/${id}/content${how ? `?${how}=1` : ''}`;
 }
 
 /** The files, each with its newest version and the count of its versions; the last saved is first. */
@@ -75,6 +78,11 @@ export function shownAs(f: Pick<ThreadFile, 'kind' | 'size'>): Shown {
     default:
       return 'none';
   }
+}
+
+/** Whether a page may have scripts. It only decides if the page of Ether offers to run them. */
+export function hasScripts(html: string): boolean {
+  return /<script|\son[a-z]+\s*=/i.test(html);
 }
 
 /** JSON with one value on a line; as it is when it is not JSON. */

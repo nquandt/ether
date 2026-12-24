@@ -96,7 +96,7 @@ export const useThreadFiles = (space: string, id: string) =>
     queryFn: () => call(api.GET('/s/{space}/threads/{id}/files', { params: { path: { space, id } } })),
   });
 /** The text of one version. A version never changes, so a change elsewhere does not load it again. */
-export const useFileText = (space: string, f: ThreadFile) =>
+export const useFileText = (space: string, f: ThreadFile, enabled = true) =>
   useQuery({
     queryKey: keys.fileText(f.id),
     queryFn: () =>
@@ -107,6 +107,7 @@ export const useFileText = (space: string, f: ThreadFile) =>
         }),
       ),
     staleTime: 'static',
+    enabled,
   });
 export const useComments = (item: string) =>
   useQuery({

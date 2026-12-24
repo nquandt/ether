@@ -1,13 +1,15 @@
 /**
  * One file that a run saved for people. What is in it is untrusted: a page
- * runs in a frame with no origin (`sandbox` without `allow-same-origin`; the
+ * is in a frame with no origin (`sandbox` without `allow-same-origin`; the
  * answer of the node has the same rule and allows no network), a drawing is
- * only an image, and text is text.
+ * only an image, and text is text. The scripts of a page wait for the person:
+ * no browser rule stops WebRTC, so a script can send away what is in its page.
  */
+import { useState } from 'react';
 import { Link, useCanGoBack, useNavigate, useParams, useRouter } from '@tanstack/react-router';
 import type { ThreadFile } from '../api/client';
 import { useFileText, useThread, useThreadFiles } from '../api/hooks';
-import { contentUrl, fileText, prettyJson, shownAs, sizeText, MAX_SHOWN, versionsOf } from '../lib/files';
+import { contentUrl, fileText, hasScripts, prettyJson, shownAs, sizeText, MAX_SHOWN, versionsOf } from '../lib/files';
 import { agoWords, useIsPhone } from '../lib/format';
 import { Empty, QueryState } from '../ui/bits';
 import { DownloadLink } from '../ui/files';
@@ -129,7 +131,7 @@ function Content({ space, f }: { space: string; f: ThreadFile }) {
         </div>
       );
     case 'page':
-      return <iframe className="fv-page" src={contentUrl(space, f)} title={f.name} sandbox="allow-scripts" referrerPolicy="no-referrer" allow="" />;
+      return <PageContent space={space} f={f} />;
     case 'markdown':
     case 'text':
       return <TextContent space={space} f={f} />;
@@ -142,6 +144,36 @@ function Content({ space, f }: { space: string; f: ThreadFile }) {
     case 'none':
       return <Empty title="Ether cannot show this kind of file">Download it to open it on your device.</Empty>;
   }
+}
+
+function PageContent({ space, f }: { space: string; f: ThreadFile }) {
+  const [run, setRun] = useState(false);
+  const small = f.size <= MAX_SHOWN;
+  const text = useFileText(space, f, small);
+  const ask = !run && (!small || (text.data !== undefined && hasScripts(text.data)));
+  return (
+    <>
+      {ask && (
+        <div className="fv-ask">
+          <p id="fv-why">
+            The scripts of this page are off. A script cannot use your account, but it can send what is in this page to another computer.
+          </p>
+          <button type="button" className="f-btn" aria-describedby="fv-why" onClick={() => setRun(true)}>
+            Run the scripts
+          </button>
+        </div>
+      )}
+      <iframe
+        key={String(run)}
+        className="fv-page"
+        src={contentUrl(space, f, run ? 'scripts' : undefined)}
+        title={f.name}
+        sandbox={run ? 'allow-scripts' : ''}
+        referrerPolicy="no-referrer"
+        allow=""
+      />
+    </>
+  );
 }
 
 function TextContent({ space, f }: { space: string; f: ThreadFile }) {

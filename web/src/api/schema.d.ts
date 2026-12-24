@@ -6740,6 +6740,11 @@ export interface operations {
             query?: {
                 /** @description Any value: the browser saves the file and does not show it. */
                 download?: string;
+                /**
+                 * @description Any value: the person chose to run the scripts of this page. It counts
+                 *     only in the frame of the web app.
+                 */
+                scripts?: string;
             };
             header?: never;
             path: {

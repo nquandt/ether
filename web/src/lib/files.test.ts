@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ThreadFile } from '../api/client';
-import { contentUrl, fileText, MAX_SHOWN, newestFiles, prettyJson, shownAs, sizeText, versionsOf } from './files';
+import { contentUrl, fileText, hasScripts, MAX_SHOWN, newestFiles, prettyJson, shownAs, sizeText, versionsOf } from './files';
 
 const file = (o: Partial<ThreadFile>): ThreadFile =>
   ({ id: 'f1', thread: 't1', name: 'a.html', version: 1, kind: 'html', size: 2048, created: 1, ...o }) as ThreadFile;
@@ -22,7 +22,7 @@ describe('the files of a thread', () => {
 
   it('puts no part of an ID into another part of the address', () => {
     expect(contentUrl('sp', file({}))).toBe('/api/v1/s/sp/threads/t1/files/f1/content');
-    expect(contentUrl('sp', file({ id: '../x?y#z' }), true)).toBe('/api/v1/s/sp/threads/t1/files/..%2Fx%3Fy%23z/content?download=1');
+    expect(contentUrl('sp', file({ id: '../x?y#z' }), 'download')).toBe('/api/v1/s/sp/threads/t1/files/..%2Fx%3Fy%23z/content?download=1');
   });
 
   it('says what a file is', () => {
@@ -45,6 +45,12 @@ describe('how a file is shown', () => {
     expect(shownAs(file({ kind: 'text', size: MAX_SHOWN + 1 }))).toBe('large');
     expect(shownAs(file({ kind: 'pdf' }))).toBe('none');
     expect(shownAs(file({ kind: 'new' as ThreadFile['kind'] }))).toBe('none');
+  });
+
+  it('sees the scripts of a page', () => {
+    expect(hasScripts('<h1>Hi</h1><SCRIPT>1</SCRIPT>')).toBe(true);
+    expect(hasScripts('<button onclick="go()">Go</button>')).toBe(true);
+    expect(hasScripts('<h1>One script</h1><p class="on">')).toBe(false);
   });
 
   it('reads JSON, and keeps what is not JSON', () => {

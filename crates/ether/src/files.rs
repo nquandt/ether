@@ -472,6 +472,9 @@ async fn list(
 pub struct ContentQuery {
     /// Any value: the browser saves the file and does not show it.
     pub download: Option<String>,
+    /// Any value: the person chose to run the scripts of this page. It counts
+    /// only in the frame of the web app.
+    pub scripts: Option<String>,
 }
 
 /// The content of one version. It is untrusted: a page runs in a sandbox
@@ -499,7 +502,8 @@ async fn content(
         })?
         .ok_or_else(|| not_found("file"))?;
     let framed = headers.get("sec-fetch-dest").is_some_and(|d| d == "iframe");
-    Ok(answer(&f.file, data, q.download.is_some(), framed))
+    let scripts = q.scripts.is_some() && framed;
+    Ok(answer(&f.file, data, q.download.is_some(), scripts))
 }
 
 /// The parts of the policy that each answer has: no origin of Ether, no
@@ -507,14 +511,17 @@ async fn content(
 const CLOSED: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; \
      base-uri 'none'; form-action 'none'; frame-ancestors 'self'; webrtc 'block'; ";
 
-/// The content security policy of a file. Only a page gets to run its own
-/// program, and only in the frame of the web app: there the policy of the app
-/// stops a page that goes to another address (`frame-src`), which a page that
-/// is open by itself could do with the text of the thread. `sandbox` with no
+/// The content security policy of a file. `sandbox` with no
 /// `allow-same-origin` takes away the origin, so no cookie, no storage and no
 /// call to the API.
-fn policy(kind: FileKind, framed: bool) -> String {
-    match (kind, framed) {
+///
+/// Only a page gets to run its own scripts, only after the person chose it,
+/// and only in the frame of the web app: there the policy of the app stops a
+/// page that goes to another address (`frame-src`). It is a choice because
+/// browsers have no rule yet that stops WebRTC (they do not know `webrtc`
+/// here): a script can send what is in its page that way.
+fn policy(kind: FileKind, scripts: bool) -> String {
+    match (kind, scripts) {
         (FileKind::Html, true) => {
             format!("{CLOSED}script-src 'unsafe-inline'; media-src data:; sandbox allow-scripts")
         }
@@ -541,7 +548,7 @@ fn disposition(name: &str, inline: bool) -> String {
     )
 }
 
-fn answer(f: &ThreadFile, data: Vec<u8>, download: bool, framed: bool) -> Response {
+fn answer(f: &ThreadFile, data: Vec<u8>, download: bool, scripts: bool) -> Response {
     let shown = matches!(f.kind, FileKind::Image | FileKind::Svg | FileKind::Html);
     // Of a record that another version of Ether wrote, only what this one
     // finds in the bytes counts.
@@ -560,7 +567,7 @@ fn answer(f: &ThreadFile, data: Vec<u8>, download: bool, framed: bool) -> Respon
         header::CONTENT_DISPOSITION,
         &disposition(&clean_name(&f.name), inline),
     );
-    set(header::CONTENT_SECURITY_POLICY, &policy(kind, framed));
+    set(header::CONTENT_SECURITY_POLICY, &policy(kind, scripts));
     set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
     // Each open asks again: the person may have lost the thread.
     set(header::CACHE_CONTROL, "no-store");
@@ -631,7 +638,7 @@ mod tests {
         }
     }
 
-    fn head(name: &str, data: &[u8], download: bool, framed: bool) -> (String, String, String) {
+    fn head(name: &str, data: &[u8], download: bool, scripts: bool) -> (String, String, String) {
         let (kind, content_type) = kind_of(name, data);
         let f = ThreadFile {
             id: "sf_1".into(),
@@ -646,7 +653,7 @@ mod tests {
             sha256: String::new(),
             created: 0,
         };
-        let r = answer(&f, data.to_vec(), download, framed);
+        let r = answer(&f, data.to_vec(), download, scripts);
         let get = |k: &str| r.headers()[k].to_str().unwrap().to_string();
         assert_eq!(get("x-content-type-options"), "nosniff");
         assert_eq!(get("cache-control"), "no-store");
@@ -660,7 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_runs_its_program_only_in_the_frame() {
+    fn a_page_runs_its_scripts_only_by_choice() {
         let (t, d, csp) = head("a.html", b"<p>", false, true);
         assert_eq!(t, "text/html; charset=utf-8");
         assert!(d.starts_with("inline; "), "{d}");
@@ -668,7 +675,7 @@ mod tests {
         let (_, _, csp) = head("a.html", b"<p>", false, false);
         assert!(csp.ends_with("; sandbox"), "{csp}");
         assert!(!csp.contains("script-src"), "{csp}");
-        // A drawing never runs one.
+        // A drawing never runs them.
         let (_, d, csp) = head("a.svg", b"<svg/>", false, true);
         assert!(d.starts_with("inline; ") && csp.ends_with("; sandbox"));
     }
