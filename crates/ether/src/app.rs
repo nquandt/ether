@@ -23,6 +23,8 @@ pub struct App {
     /// links use this node's own address, which a port forward, a tunnel or
     /// a proxy does not show.
     pub base_url_set: bool,
+    /// See [`crate::NodeConfig::audit_days`].
+    pub audit_days: u32,
     /// Sandbox slots on this node.
     pub slots: usize,
     /// The runs that run on this node now.

@@ -385,6 +385,52 @@ body {
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
 }
+/* What a removal does, in its dialog. */
+.o .confirm .effects {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  list-style: disc;
+}
+.o .confirm .effects li + li {
+  margin-top: 4px;
+}
+/* The audit: filters on top, two lines for each entry. */
+.o .audit-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.o .audit-row {
+  min-height: 56px;
+}
+.o .audit-row .tx {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+.o .audit-row .d {
+  flex: none;
+  font-size: 13px;
+}
+.o .audit-row .d .err {
+  color: var(--danger);
+}
+.o .audit-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 10px 16px;
+  margin: 0;
+  font-size: 13px;
+}
+.o .audit-facts dt {
+  color: var(--faint);
+}
+.o .audit-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .o .s-me {
   display: flex;
   align-items: center;

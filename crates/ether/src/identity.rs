@@ -376,6 +376,18 @@ async fn forget_refused(app: &App, person: &Person, refused: &MsAccount) -> Res<
     }
 }
 
+/// Forgets the Microsoft account of `person` and the tokens made from it.
+pub async fn forget_all(app: &App, person: &Person) -> Res<()> {
+    forget(app, person).await?;
+    if let Some(e) = &app.entra {
+        e.delegated()
+            .lock()
+            .await
+            .retain(|k, _| !k.starts_with(&format!("{} ", person.id)));
+    }
+    Ok(())
+}
+
 /// Forgets the Microsoft account of `person`.
 pub async fn forget(app: &App, person: &Person) -> Res<()> {
     use crate::model::Obj;

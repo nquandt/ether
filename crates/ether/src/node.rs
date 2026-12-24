@@ -225,6 +225,7 @@ impl Node {
             CAP_REQ.to_string(),
             crate::forward::CAP_PROOF.to_string(),
             crate::store_key::CAP_SEAL.to_string(),
+            crate::audit::CAP_AUDIT.to_string(),
         ]);
         let web_dir = cfg
             .web
@@ -259,6 +260,7 @@ impl Node {
             data_dir: dir.to_path_buf(),
             base_url,
             base_url_set: cfg.base_url.is_some(),
+            audit_days: cfg.audit_days,
             slots: cfg.slots,
             web_dir,
             version: env!("CARGO_PKG_VERSION"),
@@ -520,6 +522,16 @@ impl Node {
                 }),
             ));
         }
+        // Removals of people that did not come to their end.
+        tasks.push((
+            "the removed people",
+            tokio::spawn(crate::offboard::run(app.clone(), stopped.clone())),
+        ));
+        // The audit records that are too old.
+        tasks.push((
+            "the old audit records",
+            tokio::spawn(crate::audit::run(app.clone(), stopped.clone())),
+        ));
         // Keep this node's issuer key in the deployment space, and the list of
         // published keys up to date, for the JWKS.
         {

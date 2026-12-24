@@ -77,6 +77,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The model calls, Git calls and network connections of the runs in the
+         *     team space, newest first. An owner reads all of them; the person who made
+         *     a project reads those of that project (send `project`).
+         */
+        get: operations["audit_page"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** All records of the filter as one file. */
+        get: operations["audit_export"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/azure-models": {
         parameters: {
             query?: never;
@@ -810,17 +848,41 @@ export interface paths {
         get?: never;
         /**
          * Lets a removed person back in (owners only): they can sign in again. With
-         *     Entra sign-in their groups still decide.
+         *     Entra sign-in their groups still decide. Memberships and accounts do not
+         *     come back.
          */
         put: operations["restore_person"];
         post?: never;
         /**
-         * Removes a person at once (owners only): all their sessions end, Ether
-         *     forgets their Microsoft account, and nothing new starts for them, also
-         *     not their schedules and triggers. They cannot sign in, whatever their
-         *     Entra groups say, until an owner lets them back in. What they made stays.
+         * Removes a person in one step (owners only). All their sessions and
+         *     waiting sign-ins end, their work stops, they leave every project, and
+         *     Ether deletes their own models, Git accounts and Microsoft account with
+         *     the secrets. They cannot sign in, whatever their Entra groups say, until
+         *     an owner lets them back in. What they made stays, with their name.
+         *     `cleared` in the answer says that nothing is left to do; without it Ether
+         *     goes on by itself. The same call again is safe.
          */
         delete: operations["remove_person"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/people/{id}/removal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What the removal of a person would do now (owners only), for the dialog
+         *     before it.
+         */
+        get: operations["removal_plan"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1595,6 +1657,66 @@ export interface components {
             kind: "person";
             person: string;
         };
+        /** @description One record of the audit. */
+        AuditEntry: {
+            /** @description What was done, in a word or two: `call`, `fetch`, `push`, `connect`. */
+            action: string;
+            agent?: string | null;
+            agent_name?: string | null;
+            /** Format: int64 */
+            bytes_down?: number | null;
+            /**
+             * Format: int64
+             * @description The bytes that left the sandbox, and those that came back.
+             */
+            bytes_up?: number | null;
+            /**
+             * Format: int64
+             * @description At list prices, in millionths of a US dollar.
+             */
+            cost_micros?: number | null;
+            /** Format: int64 */
+            created: number;
+            id: string;
+            kind: components["schemas"]["AuditKind"];
+            /** Format: int64 */
+            ms?: number | null;
+            ok: boolean;
+            /**
+             * @description Who the run acts as, or who started its thread. None: a schedule or a
+             *     trigger of a project started it.
+             */
+            person?: string | null;
+            person_name?: string | null;
+            project?: string | null;
+            project_name?: string | null;
+            /** @description The answer in short: `200`, `refused: <why>`. */
+            result: string;
+            run: string;
+            /** @description The model, the repository, or the host with its port. */
+            target: string;
+            /** @description The thread of the run. None if the run is not there. */
+            thread?: string | null;
+            /** Format: int64 */
+            tokens?: number | null;
+        };
+        /** @enum {string} */
+        AuditFormat: "csv" | "json";
+        /** @enum {string} */
+        AuditKind: "model" | "git" | "network";
+        /** @description One page of the audit. */
+        AuditPage: {
+            entries: components["schemas"]["AuditEntry"][];
+            /**
+             * Format: int32
+             * @description Ether deletes a record after this number of days. 0: never.
+             */
+            keep_days: number;
+            /** @description Send it as `cursor` for the next page. None: this is the end. */
+            next?: string | null;
+        };
+        /** @enum {string} */
+        AuditResult: "ok" | "failed";
         /** @enum {string} */
         AuthorKind: "person" | "agent" | "system";
         /**
@@ -1978,16 +2100,42 @@ export interface components {
          *     big the request was, and how it ended.
          */
         GatewayCall: {
+            /**
+             * Format: int64
+             * @description Input from the provider's cache.
+             */
+            cache_read_tokens?: number | null;
+            /**
+             * Format: int64
+             * @description Input that the provider put in its cache.
+             */
+            cache_write_tokens?: number | null;
+            /**
+             * Format: int64
+             * @description The cost at list prices, in millionths of a US dollar.
+             */
+            cost_micros?: number | null;
             /** Format: int64 */
             created: number;
             id: string;
+            /**
+             * Format: int64
+             * @description The usage as the provider's answer told it, once the answer ended
+             *     (see [`crate::usage`]). None: it told none, the call failed, or the
+             *     record is of an older version. New input, without the cached part.
+             */
+            input_tokens?: number | null;
             /** @description The backend kind of the run. */
             kind: components["schemas"]["BackendKind"];
+            /** @description The model that the call asked for. */
+            model?: string | null;
             /**
              * Format: int64
              * @description From the call to the answer's headers (a stream goes on after it).
              */
             ms: number;
+            /** Format: int64 */
+            output_tokens?: number | null;
             /**
              * @description The path after the run token, for example `v1/messages`, as the
              *     sandbox sent it (cut at 200 characters).
@@ -2852,6 +3000,12 @@ export interface components {
             text: string;
         };
         Person: {
+            /**
+             * Format: int64
+             * @description When the removal was complete: no session, no running work, no
+             *     membership and no account is left. None while Ether still works on it.
+             */
+            cleared?: number | null;
             /** Format: int64 */
             created: number;
             email?: string | null;
@@ -2868,6 +3022,14 @@ export interface components {
              *     for them, whatever their groups say, until an owner lets them back in.
              */
             removed?: boolean;
+            /**
+             * Format: int64
+             * @description When an owner removed the person. None also for a person whom an
+             *     earlier version removed.
+             */
+            removed_at?: number | null;
+            /** @description The owner who removed them (a person ID). */
+            removed_by?: string | null;
             /** @description The person's own space. */
             space: string;
             /**
@@ -3124,6 +3286,45 @@ export interface components {
         Question: {
             options: string[];
             text: string;
+        };
+        /**
+         * @description What a removal does, for the dialog before it. Only counts: the names of
+         *     a person's accounts are their own.
+         */
+        RemovalPlan: {
+            /**
+             * @description People sign in through the deployment's Microsoft Entra groups: take
+             *     the person out of the group too.
+             */
+            entra: boolean;
+            /** @description Their own Git accounts. */
+            git_accounts: number;
+            /** @description The person is the last owner: they cannot be removed. */
+            last_owner: boolean;
+            /** @description Ether keeps a Microsoft account of the person. */
+            microsoft: boolean;
+            /** @description Their own models (keys and logins). */
+            models: number;
+            /**
+             * @description The projects where they are the only member: the owner who removes
+             *     them takes their place.
+             */
+            only_member: string[];
+            /** @description The projects that the person is a member of. */
+            projects: number;
+            /** @description Runs that work, wait or queue for the person. */
+            runs: number;
+            /**
+             * @description Schedules and triggers that the person added to projects that act as
+             *     an agent: they go on.
+             */
+            schedules_stay: number;
+            /** @description Schedules and triggers of projects that act as the person: they stop. */
+            schedules_stop: number;
+            /** @description The devices that are signed in as the person. */
+            sessions: number;
+            /** @description Sign-ins that the person approved and that no device used yet. */
+            waiting_sign_ins: number;
         };
         Repo: {
             default_branch: string;
@@ -3876,6 +4077,90 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    audit_page: {
+        parameters: {
+            query?: {
+                /** @description The ID of the person whom the run acts as, or who started its thread. */
+                person?: string;
+                /** @description The ID of the agent that the run acts as. */
+                agent?: string;
+                project?: string;
+                kind?: components["schemas"]["AuditKind"];
+                result?: components["schemas"]["AuditResult"];
+                /** @description The oldest time, in ms. */
+                from?: number;
+                /** @description The newest time, in ms. */
+                to?: number;
+                /** @description `next` of the page before. */
+                cursor?: string;
+                /** @description 1 to 200. Default 50. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditPage"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    audit_export: {
+        parameters: {
+            query?: {
+                /** @description The ID of the person whom the run acts as, or who started its thread. */
+                person?: string;
+                /** @description The ID of the agent that the run acts as. */
+                agent?: string;
+                project?: string;
+                kind?: components["schemas"]["AuditKind"];
+                result?: components["schemas"]["AuditResult"];
+                /** @description The oldest time, in ms. */
+                from?: number;
+                /** @description The newest time, in ms. */
+                to?: number;
+                /** @description Default `csv`. */
+                format?: components["schemas"]["AuditFormat"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5304,6 +5589,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    removal_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The person's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemovalPlan"];
                 };
             };
             403: {

@@ -76,8 +76,8 @@ We read the shapes of real agent sessions of one project in another tool, to des
   - **Agent metrics:** use per agent, model and day, an export, and real prices per connection.
 - The items in "Not in V1 yet" in [v1-progress.md](v1-progress.md).
 - **Before real teams** (from the work team's ACA hand-off, 2026-12-20; project authorization is PR #72):
-  - **Offboarding:** remove a person in one step. Their sessions are revoked, their memberships removed and their devices removed.
-  - **An audit view** of run, Git and egress actions (`gwcall`, `gitcall`, `egresscall`), by person, project and run.
+  - **Offboarding:** done ([decisions.md](decisions.md#remove-a-person-2026-12-23)). Open: what happens to a removed person's personal space in the end (export, delete).
+  - **An audit view:** done ([decisions.md](decisions.md#the-audit-2026-12-23)). Open: tool calls, and the steps of a person in Settings (who removed whom, who changed a key).
   - **A restore drill on Azure:** the restore into an empty deployment is tested in CI with a folder store ([deploy-azure.md](deploy-azure.md#restore-a-deployment-from-a-backup)); the Azure steps are not run yet.
   - **Separate deployments for separate trust boundaries:** one deployment per team or company, not shared spaces across them.
 - **The ACA sandbox group** is built and seen live (2026-12-21): see [deploy-azure.md](deploy-azure.md#runs-on-the-sandbox-group).

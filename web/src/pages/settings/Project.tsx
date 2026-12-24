@@ -9,7 +9,7 @@ import { authorNames } from '../../lib/project';
 import { listProblem, listText, type FormRepo } from '../../lib/repos';
 import { everyText, lateText, missedText, nextText } from '../../lib/schedule';
 import { canArchive } from '../../lib/search';
-import { PROJECT_PAGES, shownPage, type ProjectPageId } from '../../lib/settingsPages';
+import { projectPages, shownPage, type ProjectPageId } from '../../lib/settingsPages';
 import { useCtx } from '../../shell/me';
 import { Confirm, ErrorLine, Field, Group, QueryState } from '../../ui/bits';
 import { Changed, useEdit } from '../../ui/changed';
@@ -17,17 +17,19 @@ import { Close, External, Plus } from '../../ui/icons';
 import { Picker } from '../../ui/Picker';
 import { RepoList } from '../../ui/RepoList';
 import { Card, PageHead, SettingsFrame, useSaved } from '../../ui/SettingsFrame';
+import { ProjectAudit } from './Audit';
 import { ProjectSandboxPage } from './Sandbox';
 
 /** The Settings tab of a project, as Settings: one topic on each page. */
 export function ProjectSettings({ p, asked }: { p: Project; asked: string | undefined }) {
   const phone = useIsPhone();
-  const page = shownPage<ProjectPageId>(PROJECT_PAGES, asked, phone);
+  const pages = projectPages(useAdmin(p));
+  const page = shownPage<ProjectPageId>(pages, asked, phone);
   const View = page && VIEWS[page.id];
   return (
     <SettingsFrame
       label="Project settings"
-      groups={[{ key: 'project', pages: PROJECT_PAGES }]}
+      groups={[{ key: 'project', pages }]}
       page={page?.id ?? null}
       link={(x) =>
         x
@@ -52,6 +54,7 @@ const VIEWS: Record<ProjectPageId, (x: { p: Project }) => ReactNode> = {
   members: Members,
   automation: Automation,
   outside: Outside,
+  audit: ProjectAudit,
 };
 
 /** The owner and the person who made the project change its repos and trusted authors, remove anyone and archive it. */

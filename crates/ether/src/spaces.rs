@@ -536,6 +536,11 @@ impl Spaces {
         self.dir.join(format!("{space}.{n}.db"))
     }
 
+    /// The spaces that this node leads now.
+    pub fn leading(&self) -> Vec<String> {
+        self.led.lock().expect("lock").keys().cloned().collect()
+    }
+
     pub fn leads(&self, space: &str) -> bool {
         self.led.lock().expect("lock").contains_key(space)
     }
@@ -897,6 +902,40 @@ impl Spaces {
 
     pub async fn list<T: Obj>(&self, space: &str, parent: Option<&str>) -> Res<Vec<T>> {
         self.list_q(space, model::list_q::<T>(parent)).await
+    }
+
+    /// Every object of a kind, page by page: one list gives at most 500.
+    pub async fn every<T: Obj>(&self, space: &str, parent: Option<&str>) -> Res<Vec<T>> {
+        const PAGE: usize = 500;
+        let mut out: Vec<T> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut after = None;
+        loop {
+            let q = Query::List {
+                kind: T::KIND.into(),
+                parent: parent.map(String::from),
+                after,
+                limit: Some(PAGE as i64),
+                desc: false,
+            };
+            let page = self.query(space, q).await?;
+            let page = page.as_array().map(Vec::as_slice).unwrap_or_default();
+            let before = seen.len();
+            for x in page {
+                let Ok(x) = serde_json::from_value::<T>(x.clone()) else {
+                    continue;
+                };
+                // One back: objects of the same sort value can go on in the
+                // next page.
+                after = Some(x.sort() - 1);
+                if seen.insert(x.id().to_string()) {
+                    out.push(x);
+                }
+            }
+            if page.len() < PAGE || seen.len() == before {
+                return Ok(out);
+            }
+        }
     }
 
     pub async fn list_q<T: DeserializeOwned>(&self, space: &str, q: Query) -> Res<Vec<T>> {

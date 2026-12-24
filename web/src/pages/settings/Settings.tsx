@@ -6,6 +6,7 @@ import { useCtx } from '../../shell/me';
 import { PhoneTop } from '../../shell/Shell';
 import { LogoTile } from '../../ui/Logo';
 import { SettingsFrame } from '../../ui/SettingsFrame';
+import { AuditPage } from './Audit';
 import { GeneralPage, PeoplePage, SharedGitPage, SharedModelsPage, SystemPage } from './Ether';
 import { NodesPage } from './Nodes';
 import { SandboxesPage } from './Sandbox';
@@ -25,6 +26,7 @@ const VIEWS: Record<SettingsPageId, () => React.ReactNode> = {
   nodes: NodesPage,
   system: SystemPage,
   updates: UpdatesPage,
+  audit: AuditPage,
 };
 
 /**

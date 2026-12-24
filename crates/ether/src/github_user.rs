@@ -245,6 +245,8 @@ async fn approved(
 /// that this account has already, or a new one. Gives its ID and the login.
 async fn keep(app: &App, person: &str, t: Tokens) -> Result<(String, String), String> {
     let said = |e: SpaceError| e.to_string();
+    // An owner removed them while GitHub waited for the code.
+    crate::offboard::still_here(app, person).await?;
     let gh = Github::new(&app.git_hosts, &t.access);
     let login = gh
         .login()
