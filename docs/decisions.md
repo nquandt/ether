@@ -251,7 +251,7 @@ How it works today: the node makes a random 32-byte run token for each run (`new
 - **The token is a handle, not a credential with claims.** The node keeps the run record: the identity it acts as, the project, the tool list, the policy. The token carries nothing. It ends when the run ends; a resumed run gets a new token.
 - **The same token opens the MCP endpoint.** No second secret.
 - **Gap 1, decided: `/gw` moves off the public origin.** Today `/gw` is on the main API router, on the same port that a public tunnel serves, so a leaked run token works from the internet while the run lives. The fix: the node serves `/gw`, the tool routes and the MCP endpoint only on a separate listener that the sandbox reaches (bound to the host side of the sandbox network), and the public origin refuses `/gw`.
-- **Gap 2: egress.** A microsandbox run on the stdio path has `--net public,host`, so an agent can send data out. Runs through the runner have deny by default and the egress layer ([Egress layer](#egress-layer-2026-12-21)); the stdio path goes when Docker and microsandbox move onto the runner.
+- **Gap 2: egress.** A microsandbox run on the stdio path has `--net public,host`, so an agent can send data out. Runs through the runner have deny by default and the egress layer ([Egress layer](#egress-layer-2026-12-21)); since 2026-12-23 every kind uses the runner ([the local kinds](#the-runner-on-every-local-sandbox-2026-12-23)), so this gap is closed.
 - **Confirm cards are held by the node.** A write that needs a confirm waits in the node as an Inbox card. The run sees "waiting for the person". Nothing in the run's reach can approve it: no tool, no route on the gateway listener.
 
 ### Confirmation and audit
@@ -780,6 +780,15 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/
 - **Not the login of the GitHub CLI.** Its app has wide permissions on everything that the person reaches, and its tokens are not for another product.
 - **A personal access token stays possible**, for a deployment with no app and for a repository where the app is not installed.
 - **One renewal at a time, across the nodes.** GitHub takes a refresh token one time. Two nodes that renew at once would sign the person out.
+
+### The runner on every local sandbox (2026-12-23)
+
+Issue #123. Docker and microsandbox run `ether-runner` by default. Until now a local sandbox had open internet access.
+
+- **`ETHER_SANDBOX_RUNNER=0` goes back** to the old path for one release. The release after 0.1.21 removes the old path and this setting.
+- **The image tag follows the content.** The old tag had only the Pi version, so a computer kept an old image with no runner in it, or with an older runner. A tag of the content cannot be old. We did not take the Ether version as the tag: most releases do not change the image, and each new tag is a download.
+- **The node gets the image, not the person.** After an update that changes the image, a node with 0 slots would wait for a person. Now it serves, gets the image, and then takes runs. The other nodes take the runs meanwhile.
+- **A node does not remove old images.** Another node on the same computer can need them. The install guide says how to remove them.
 
 ### Problems in the Inbox (2026-12-23)
 

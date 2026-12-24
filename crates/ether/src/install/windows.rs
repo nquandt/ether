@@ -21,7 +21,7 @@ use super::{
     Account, Env, Layout, Options, Plan, SERVICE_NAME, Scope, Step, TASK_NAME, cmd, data_steps,
     msb_source, supervised_program_steps, supervisor_path,
 };
-use crate::harness::IMAGE_REGISTRY;
+use crate::sandbox_image::reference;
 
 /// The well-known SIDs, so the commands work in every language of Windows.
 const ADMINS_SID: &str = "*S-1-5-32-544";
@@ -383,7 +383,7 @@ pub fn install(env: &Env, opts: &Options, layout: &Layout) -> Result<Plan, Strin
             });
             let msb = env.os.join(&msb_home, "bin/msb.exe");
             plan.run(
-                cmd(&[&*msb.to_string_lossy(), "pull", IMAGE_REGISTRY])
+                cmd(&[&*msb.to_string_lossy(), "pull", reference()])
                     .env("MSB_HOME", msb_home.to_string_lossy())
                     .may_fail(),
             );

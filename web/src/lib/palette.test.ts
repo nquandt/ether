@@ -138,7 +138,7 @@ describe('groups', () => {
     expect(groups(many, 'payout', 'threads')[0]!.entries).toHaveLength(12);
   });
 
-  it('offers "Ask the Assistant" first in All and in Actions when text is typed', () => {
+  it('offers "Ask the Assistant" first in All when no title matches, and in Actions', () => {
     const all = groups(entries, ' why stuck? ', 'all', { ask: true });
     expect(all.map((g) => g.label)).toEqual(['Assistant', '']);
     expect(all[0]!.entries[0]).toMatchObject({
@@ -146,7 +146,11 @@ describe('groups', () => {
       title: 'Ask the Assistant: why stuck?',
       target: { kind: 'ask', text: 'why stuck?' },
     });
-    expect(flat(groups(entries, 'docs', 'all', { ask: true }))[0]!.key).toBe('ask');
+    // A title has the text: Enter opens that thing, and the question comes after.
+    expect(flat(groups(entries, 'docs', 'all', { ask: true })).map((e) => e.key).slice(-2)).toEqual(['ask', 'search']);
+    // A hit that search adds later does not move the first row.
+    const late = { ...thread('late', 'Why stuck?', 1), found: true };
+    expect(flat(groups([...entries, late], 'why stuck?', 'all', { ask: true }))[0]!.key).toBe('ask');
     // In Actions it leads the matching actions, and stays when none match.
     expect(titles(flat(groups(entries, 'theme', 'actions', { ask: true })))).toEqual([
       'Ask the Assistant: theme',
@@ -188,6 +192,13 @@ describe('search hits', () => {
       target: { kind: 'item', project: 'prj-1', id: 'w1' },
     });
     expect(hitEntry({ ...hit, project: null, kind: 'pr', id: 'x', snippet: 'pr' })).toBeNull();
+  });
+
+  it('shows no marks around the words that match', () => {
+    const parts = [{ text: 'BIL-3 Fix ' }, { text: 'payouts' }, { text: '\nbody' }];
+    const snippet = 'BIL-3 Fix **payouts**\nbody';
+    expect(hitEntry({ ...hit, kind: 'work_item', id: 'w1', snippet, parts })!.title).toBe('BIL-3 Fix payouts');
+    expect(hitEntry({ ...hit, kind: 'message', id: 'm1', thread: 't9', snippet, parts })!.hint).toBe('BIL-3 Fix payouts body');
   });
 
   it('adds hits once, after the lists, and the list copy wins', () => {

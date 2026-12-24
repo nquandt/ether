@@ -56,6 +56,7 @@ pub mod runner_conn;
 pub mod runner_protocol;
 pub mod runner_token;
 pub mod sandbox;
+pub mod sandbox_image;
 pub mod sandbox_settings;
 pub mod seed;
 pub mod service;

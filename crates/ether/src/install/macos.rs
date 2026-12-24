@@ -39,7 +39,7 @@ dscl . -create /Users/_ether NFSHomeDirectory /var/empty
 dscl . -create /Users/_ether RealName "Ether app"
 dscl . -create /Users/_ether IsHidden 1
 "#;
-use crate::harness::IMAGE_REGISTRY;
+use crate::sandbox_image::reference;
 
 fn xml(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -190,7 +190,7 @@ pub fn install(env: &Env, opts: &Options, layout: &Layout) -> Result<Plan, Strin
             });
             let msb = Os::Macos.join(&msb_home, "bin/msb");
             plan.run(
-                cmd(&[&*msb.to_string_lossy(), "pull", IMAGE_REGISTRY])
+                cmd(&[&*msb.to_string_lossy(), "pull", reference()])
                     .env("MSB_HOME", msb_home.to_string_lossy())
                     .may_fail(),
             );
