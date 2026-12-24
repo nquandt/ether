@@ -736,7 +736,7 @@ Soft delete brings back data in the same account. A backup is a second copy, in 
 
 | Part | Where | Without it |
 |---|---|---|
-| **The whole container** (or the prefix that `ETHER_REFEREE` names): `spaces/`, `files/`, `nodes/`, `checkpoint-key.json`, `store-key.json` | Blob storage | Everything is lost: people, projects, threads, connections and saved files. A part of it is not enough: a space whose manifest, log or snapshot is missing does not open. |
+| **The whole container** (or the prefix that `ETHER_REFEREE` names): `spaces/`, `files/`, `nodes/`, `certs/`, `checkpoint-key.json`, `store-key.json` | Blob storage | Everything is lost: people, projects, threads, connections and saved files. A part of it is not enough: a space whose manifest, log or snapshot is missing does not open. |
 | **The owner folder, or the recovery key** | The owner's computer; never on Azure | No new node can join. Then only an old node key with its membership opens the deployment, until that certificate ends. |
 | **The key that encrypts the store**: `ether-checkpoint-key` | Key Vault | **Everything is lost.** The node starts, but opens no space: "the store is encrypted". |
 | **The token key**: `ether-entra-token-key`, if you use it | Key Vault | People sign in with Microsoft again to connect their account. Saved secret files stay closed. If the vault had no `ether-checkpoint-key` when the encryption started (a new image without the new template), this key encrypts the store: then **everything is lost** without it. |
@@ -884,9 +884,10 @@ A `FAIL` names what answered. Correct it before you connect a real repository. I
 
 - **Private endpoints** for Blob and Key Vault, and a NAT gateway or firewall for outbound traffic.
 - **The access proxy** and its DNS.
-- **Certificate renewal**: a node certificate from `ether owner sign` ends after a year; renew it with `ether owner sign` and a new membership secret.
 
 Built, but not tried on Azure:
+
+- **Certificate renewal**: `ether owner renew` gives each app a new certificate through the storage ([handoff.md](handoff.md)). The membership secret in the Key Vault stays as it is.
 
 - a restore from a backup, and the restore of deleted data ([steps](#restore-a-deployment-from-a-backup));
 - an organization on `*.visualstudio.com` (use `https://dev.azure.com/<org>`, which is the same organization);

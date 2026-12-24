@@ -66,7 +66,7 @@ export function itemTone(i: Pick<Item, 'kind' | 'about'>): 'warn' | 'danger' {
     case 'model_sign_in':
       return 'warn';
   }
-  return i.kind === 'failed' || i.kind === 'certificate' || i.kind === 'problem' ? 'danger' : 'warn';
+  return i.kind === 'failed' || i.kind === 'problem' ? 'danger' : 'warn';
 }
 
 const KIND: Record<Kind, string> = {
@@ -84,6 +84,15 @@ const CAUSE: Record<Cause, string> = {
   agent_stopped: 'Agent',
   budget_used: 'Budget',
 };
+
+/** Whether Ether closes the item when its cause is gone. Such an item is about the whole Ether, not about a project. */
+export const closesItself = (i: Pick<Item, 'kind' | 'about'>): boolean => !!i.about || i.kind === 'certificate';
+
+/** The text of an item, and the command to run for it: its last line, on a certificate. */
+export function bodyAndCommand(i: Pick<Item, 'kind'> & { body: string }): { text: string; command?: string } {
+  const at = i.kind === 'certificate' ? i.body.lastIndexOf('\n\nether ') : -1;
+  return at < 0 ? { text: i.body } : { text: i.body.slice(0, at), command: i.body.slice(at + 2) };
+}
 
 /** What an item is, in one or two words. */
 export const kindName = (i: Pick<Item, 'kind' | 'about'>): string => (i.about ? CAUSE[i.about.cause] : KIND[i.kind]);
@@ -151,7 +160,7 @@ export function itemLine(i: Item, who: string | undefined, where: string | undef
 }
 
 /** How an item with no answer ended: a problem also closes by itself. */
-export const resolvedText = (i: Pick<Item, 'about'>): string => (i.about ? 'Closed' : 'Dismissed');
+export const resolvedText = (i: Pick<Item, 'kind' | 'about'>): string => (closesItself(i) ? 'Closed' : 'Dismissed');
 
 export type Update =
   | { key: string; at: number; title: string; line: string; item: string }
@@ -169,7 +178,7 @@ export function updates(
   now: number,
 ): Update[] {
   const out: Update[] = [];
-  const line = (what: string, i: Item) => (i.about && !i.project ? `${what} · ${kindName(i)}` : `${what} · ${where(i.project)}`);
+  const line = (what: string, i: Item) => (closesItself(i) && !i.project ? `${what} · ${kindName(i)}` : `${what} · ${where(i.project)}`);
   for (const i of items ?? []) {
     if (i.resolved != null) {
       const what = i.answer ? `Answered: ${i.answer}` : resolvedText(i);

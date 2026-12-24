@@ -337,7 +337,7 @@ Do not go back to an older image: it cannot always read what a newer one wrote. 
 
 **Deleted or damaged data in storage:** [Restore deleted data](deploy-azure.md#restore-deleted-data), for 7 days by default.
 
-**Renew a membership.** Run `ether owner sign` of part 2 with the node ID that you wrote down (not `ether node id`: it would make a new node). Then set the new membership secret as in part 4, and restart the app.
+**Renew the certificates of the nodes.** A certificate ends after one year. From 30 days before, the owners get an Inbox item with the command. On the computer with the owner folder: sign in with `ether login <app URL>`, then run `ether owner --dir <owner folder> renew`. Each app takes its new certificate by itself, with no restart. The membership secrets stay as they are. If no app starts any more because all the certificates ended, run `ether owner sign` of part 2 with the node ID that you wrote down (not `ether node id`: it would make a new node), set the new membership secret as in part 4, and restart the app.
 
 **A model key or the GitHub App key.** Make the new key at the provider, enter it in Settings, then remove the old one at the provider.
 
