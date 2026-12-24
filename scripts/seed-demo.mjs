@@ -912,7 +912,7 @@ async function main() {
   // the real thing: it adds a comment.
   const card = (key, title, lines, action, state, ago, o = {}) =>
     mine('toolcard', {
-      id: sid(`card-${key}`),
+      id: sid(`card-${key}-${now}`),
       space: '',
       thread: sid('th-p-long'),
       run: null,

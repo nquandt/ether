@@ -33,8 +33,16 @@ export function OwnLine({ text }: { text: string }) {
   );
 }
 
-export function useCardAnswer(c: ToolCard) {
-  return useAct((approve: boolean) => call(api.POST('/cards/{id}', { params: { path: { id: c.id } }, body: { approve } })));
+/**
+ * `onDone` runs before the lists refresh: a decided card leaves the list, and
+ * the pane that shows it would be gone before a callback of `mutate`.
+ */
+export function useCardAnswer(c: ToolCard, onDone?: (c: ToolCard) => void) {
+  return useAct(async (approve: boolean) => {
+    const done = await call(api.POST('/cards/{id}', { params: { path: { id: c.id } }, body: { approve } }));
+    onDone?.(done);
+    return done;
+  });
 }
 
 /** The exact input of a card, in words. */
@@ -123,15 +131,12 @@ export function CardPane({ card, phone, onDone }: { card: ToolCard; phone: boole
   const [c, setC] = useState(card);
   // A new state from the list (another device answered) wins over ours.
   const now = card.decided && card.decided > (c.decided ?? 0) ? card : c;
-  const act = useCardAnswer(now);
+  const act = useCardAnswer(now, (done) => {
+    setC(done);
+    onDone(done);
+  });
   const open = now.state === 'waiting' || now.state === 'failed';
-  const answer = (approve: boolean) =>
-    act.mutate(approve, {
-      onSuccess: (done) => {
-        setC(done);
-        onDone(done);
-      },
-    });
+  const answer = (approve: boolean) => act.mutate(approve);
   const thread: ReactNode = (
     <Link className="f-btn" to="/threads/$space/$id" params={{ space: now.space, id: now.thread }}>
       Open the thread
