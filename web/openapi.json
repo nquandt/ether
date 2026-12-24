@@ -3262,6 +3262,138 @@
         }
       }
     },
+    "/s/{space}/threads/{id}/files": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "The files that the runs of a thread saved for people, the oldest first:\none entry for each version. Who can read the thread can read them.",
+        "operationId": "list",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ThreadFile"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/s/{space}/threads/{id}/files/{file}/content": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "The content of one version. It is untrusted: a page runs in a sandbox\nwith no origin and no network, and most kinds are only for download.",
+        "operationId": "content",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "download",
+            "in": "query",
+            "description": "Any value: the browser saves the file and does not show it.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/s/{space}/threads/{id}/messages": {
       "post": {
         "tags": [
@@ -5615,6 +5747,20 @@
             "type": "string"
           }
         }
+      },
+      "FileKind": {
+        "type": "string",
+        "description": "What a file is: how the web app shows it. The node finds it in the bytes;\nthe end of the name only says which kind of text it is.",
+        "enum": [
+          "image",
+          "svg",
+          "html",
+          "markdown",
+          "json",
+          "text",
+          "pdf",
+          "other"
+        ]
       },
       "GatewayCall": {
         "type": "object",
@@ -9863,6 +10009,70 @@
           "worker": {
             "type": "string",
             "description": "The name of who works in it: an agent, or \"Assistant\"."
+          }
+        }
+      },
+      "ThreadFile": {
+        "type": "object",
+        "description": "One version of a file that a run saved for people.",
+        "required": [
+          "id",
+          "thread",
+          "run",
+          "worker",
+          "name",
+          "version",
+          "kind",
+          "content_type",
+          "size",
+          "sha256",
+          "created"
+        ],
+        "properties": {
+          "content_type": {
+            "type": "string",
+            "description": "The media type that the node found in the bytes."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FileKind"
+          },
+          "name": {
+            "type": "string",
+            "description": "The same name in the same thread is the same file."
+          },
+          "run": {
+            "type": "string",
+            "description": "The run that saved it."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "SHA-256 of the bytes, in hex."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "thread": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 for the first version of this name.",
+            "minimum": 0
+          },
+          "worker": {
+            "type": "string",
+            "description": "The name of who saved it: the agent, or the Assistant."
           }
         }
       },

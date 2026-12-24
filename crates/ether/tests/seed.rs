@@ -156,6 +156,9 @@ async fn seed_writes_and_removes_exactly_the_demo_data() {
     let inbox = json!({"id": "seed-i1", "space": "", "kind": "question", "project": null,
         "thread": "seed-t1", "run": "seed-r1", "person": null, "title": "Which one?", "body": "",
         "options": ["A", "B"], "answer": null, "resolved": null, "snoozed_until": null, "created": 3});
+    // A file with its content; what it is comes from the bytes.
+    let file = json!({"id": "seed-f1", "thread": "seed-t1", "run": "seed-r1", "worker": "Rook",
+        "name": "a/page.html", "version": 1, "created": 3, "kind": "image", "content": "PHA+aGk="});
     let ben_person = ben_id(&mut c).await;
     let (s, v) = c
         .send(
@@ -167,6 +170,7 @@ async fn seed_writes_and_removes_exactly_the_demo_data() {
                     {"space": "me", "kind": "run", "data": run("seed-r1", "seed-t1", "needs_input", &pid)},
                     {"space": "me", "kind": "message", "data": msg},
                     {"space": "me", "kind": "inbox", "data": inbox},
+                    {"space": "me", "kind": "savedfile", "data": file},
                     {"space": "me", "kind": "thread", "data": thread("seed-t2", "seed-r2", "running")},
                     {"space": "me", "kind": "run", "data": run("seed-r2", "seed-t2", "running", &pid)},
                 ],
@@ -175,7 +179,7 @@ async fn seed_writes_and_removes_exactly_the_demo_data() {
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["written"], 6);
+    assert_eq!(v["written"], 7);
     assert_eq!(v["marked"], 1);
     let space = me["space"].as_str().unwrap().to_string();
     let (s, t1) = c
@@ -187,6 +191,23 @@ async fn seed_writes_and_removes_exactly_the_demo_data() {
     // A working seeded run is held far ahead, so no node takes it.
     assert!(t1["run"]["lease_until"].as_u64().unwrap() > 4_000_000_000_000);
     assert_eq!(t1["messages"].as_array().unwrap().len(), 1);
+
+    let (s, v) = c
+        .api("GET", &format!("/s/{space}/threads/seed-t1/files"), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v[0]["name"], "page.html");
+    assert_eq!(v[0]["kind"], "html");
+    let page = c
+        .http
+        .get(format!(
+            "{base}/api/v1/s/{space}/threads/seed-t1/files/seed-f1/content"
+        ))
+        .header("cookie", c.cookie.as_ref().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.text().await.unwrap(), "<p>hi");
 
     // An answer ends the seeded question; a stop ends the seeded run.
     let (s, v) = c
@@ -209,7 +230,7 @@ async fn seed_writes_and_removes_exactly_the_demo_data() {
     // the one the person wrote) and the marked member go; the rest stays.
     let (s, v) = c.send("DELETE", "/api/seed", None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["removed"], 7);
+    assert_eq!(v["removed"], 8);
     let (s, _) = c
         .api("GET", &format!("/s/{space}/threads/seed-t1"), None)
         .await;

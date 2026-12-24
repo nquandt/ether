@@ -227,6 +227,11 @@ fn size(bytes: u64) -> String {
     }
 }
 
+fn sha(data: &[u8]) -> String {
+    let sha = Sha256::digest(data);
+    sha.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 // ---- Saving ----
 
 /// The whole input of `ether_file_save`. The model gives `path` and `name`;
@@ -275,8 +280,7 @@ pub async fn save(app: &App, c: &Caller, args: &Value) -> Out<Value> {
     let given = i.name.as_deref().filter(|n| !n.trim().is_empty());
     let name = clean_name(given.unwrap_or(&i.path));
     let (kind, content_type) = kind_of(&name, &bytes);
-    let sha = Sha256::digest(&bytes);
-    let sha: String = sha.iter().map(|b| format!("{b:02x}")).collect();
+    let sha = sha(&bytes);
     let (space, thread) = (c.run.space.as_str(), c.run.thread.as_str());
     let call = i.call.map(|k| k.chars().take(100).collect::<String>());
     let mut pieces: Option<Vec<String>> = None;
@@ -415,6 +419,29 @@ pub async fn forget(app: &App, space: &str, thread: &str) -> Res<()> {
         app.spaces.delete::<SavedFile>(space, &f.file.id).await?;
     }
     Ok(())
+}
+
+/// A file of the demo data (see [`crate::seed`]) and its bytes: the fields of
+/// a [`ThreadFile`] that a script can say, and `content` as base64. What the
+/// file is comes from the bytes, as in a real save.
+pub fn demo(mut data: Value) -> Result<(SavedFile, Vec<u8>), String> {
+    let content = data["content"].as_str().unwrap_or_default();
+    let bytes = BASE64
+        .decode(content.as_bytes())
+        .map_err(|_| "the content is not base64")?;
+    if bytes.is_empty() || bytes.len() > MAX_FILE {
+        return Err("the content is empty or too large".into());
+    }
+    let name = clean_name(data["name"].as_str().unwrap_or_default());
+    let (kind, content_type) = kind_of(&name, &bytes);
+    data["name"] = name.into();
+    data["kind"] = serde_json::to_value(kind).expect("a kind serializes");
+    data["content_type"] = content_type.into();
+    data["size"] = bytes.len().into();
+    data["sha256"] = sha(&bytes).into();
+    data["pieces"] = Value::Array(Vec::new());
+    let f = serde_json::from_value(data).map_err(|e| e.to_string())?;
+    Ok((f, bytes))
 }
 
 // ---- The API ----
