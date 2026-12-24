@@ -275,6 +275,7 @@ How it works today: the node makes a random 32-byte run token for each run (`new
 | Threads and runs | `ether_thread_list`, `ether_run_status`, `ether_handover` (start work in a project with a written brief) | Core; hand-over with a confirm | Read this project's threads; no hand-over |
 | Ask | `ask_person` | Core | Core |
 | End of the message | `keep_changes`, `open_pr` ([built](#the-end-of-a-message-open-the-pr-or-keep-the-changes-2026-12-21)) | Core, with a repository | Core |
+| Files | `ether_file_save` ([built](#files-that-an-agent-shows-2026-12-23)) | Core | Core |
 | Outputs | `ether_output` (the run's result: a summary and at most 3 next-step hints) | Core | Core |
 | Schedules and triggers | `ether_schedule_*`, `ether_trigger_*` | Long tail; writes with a confirm | Long tail; read only |
 | Deployment | `ether_deployment_read` (nodes, version, models in words; no secrets) | Long tail; read only | No |
@@ -699,12 +700,33 @@ Ether pushed the branch and opened a PR at the end of each message with a diff, 
 - **The instructions depend on the project's setting only**, so the system prompt stays the same for each message of a thread.
 - **The limit.** The agent makes the call. If it changes a file and does not call `keep_changes` when the person asks for no push, Ether ships. A person who must be sure uses the project's setting.
 
+## Files that an agent shows (2026-12-23)
+
+Issue #156. A run saves a file for the person: a page, a picture, data, a text, a PDF. The thread shows it. Code: [files.rs](../crates/ether/src/files.rs), [saved.ts](../runner/src/saved.ts).
+
+- **The model gives a path, never the bytes.** The tool is `ether_file_save`. The runner reads the file and puts its bytes in the call. It reads only the work folder and the folder for temporary files, after it follows links. It refuses a file that has the name of a secret file (such as `.env`) and holds secrets.
+- **Versions by name.** The same name in the same thread is a new version. The same content as the newest version makes none, so a retry makes nothing twice. A call that comes again after a newer version does not make its old content the newest: each version keeps the ID of its call.
+- **Limits:** 10 MB for a file, 100 MB and 100 names for a thread, 20 versions for a file. The oldest versions go first; a full thread refuses the next file. The answer to the model has the numbers.
+- **The rights are those of the thread**, checked at each request. The record (`savedfile`) is in the space of the thread. The bytes are in the bucket next to the step files, sealed with the key of the space. Both go with the thread; today only a quick chat and demo data are deleted. The log of the tool calls has a digest, not the content.
+- **An earlier version cannot serve them.** A leader without `files/1` does not get these requests: the person reads that the other node needs an update. An old image of the sandbox cannot read the file: the agent gets a refusal in words.
+
+What an agent saves is untrusted: a web page or an issue that it read can decide what is in it. So:
+
+- **The bytes say what a file is**, not its name and not the model. Only PNG, JPEG, GIF and WebP are inline pictures.
+- **A page never has the origin of Ether.** The answer has `Content-Security-Policy` with `sandbox` and without `allow-same-origin`, and so has the frame in the web app. A direct open of the address is as safe as the frame. The policy starts at `default-src 'none'`: styles inside the page and `data:` pictures work, and nothing loads from the network. Also `nosniff`, `no-store`, `no-referrer` and `Cross-Origin-Resource-Policy: same-origin`.
+- **The scripts of a page are off until the person selects "Run the scripts"**, each time. The first plan had them on. A test in Chromium showed the reason: a content policy does not stop WebRTC, so a script can send out what is in the page. With scripts it still has no cookie, no storage, no API and no way to the page around it. Scripts run only in the frame of the web app, never on a direct open. Over plain HTTP to another computer the browser does not say that it is a frame, so there they stay off.
+- **An SVG is a page**, not a picture: the web app shows it only through `<img>`, where no script runs.
+- **All else is a download** (`attachment`), a PDF too. The web app reads a text, a JSON or a Markdown file up to 1 MB and shows it as text or with its own Markdown view, which takes no HTML.
+- **What stays possible:** a page can look like something it is not, and a person can follow a link on a page that they opened directly. The viewer always shows the name, the agent and the way back.
+- **No editing** and no public link in V1.
+- **`ether_output` is not in this change.** A summary and next steps need a place in the thread and rules for who writes them; the last message of the agent has them today.
+
 ## Reading a thread (owner, 2026-12-22)
 
 - **Three detail levels:** Compact, Detailed and Verbose (the boards have the first two). A level changes what is open, not what is in the feed. The choice is per person, kept in the browser.
 - **Steps are groups that fold** between the messages, in the order they happened, with one line that says what the group did and what failed.
 - **The plan is in the side panel,** not in the feed (the boards have it in the feed). On a phone it is in the sheet, with the strip of the ThreadPhone board.
-- **Outputs are in the side panel too.** A pull request is one kind of output; files and artifacts ([#156](https://github.com/nquandt/ether/issues/156)) come later in the same list. The PR card at the end of the feed stays.
+- **Outputs are in the side panel too.** A pull request is one kind of output; a file that the agent saved is another ([Files that an agent shows](#files-that-an-agent-shows-2026-12-23)), in the same list. The PR card at the end of the feed stays.
 
 ### The start of a sandbox and its settings (2026-12-23)
 

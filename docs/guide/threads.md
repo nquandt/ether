@@ -81,12 +81,26 @@ A model service can refuse a call because of its rate limit. Ether then waits an
 
 By default a call waits up to 30 minutes. If you see this often, ask the owner to raise the quota of the model.
 
+## Files that the agent makes for you
+
+An agent or the Assistant can save a file for you: a report, a web page, a picture, a table. Ask for it, for example "Make a page with a chart of the build times".
+
+The file shows in the thread where the agent made it. A picture shows at once. Select **Open** to see a file on its own page, or the arrow to download it. The panel lists the newest version of each file under **Outputs**.
+
+- **Versions.** When the agent saves the same file again, it is a new version. On the page of the file, choose a version at the top. Ether keeps the last 20.
+- **Changes.** You cannot edit a file here. Write in the thread what the agent must change.
+- **Scripts.** A web page opens with its scripts off, so a chart or a button on it may not work. Select **Run the scripts** if you trust the page. A script cannot use your account or read the thread, but it can send what is in the page to another computer.
+- **Other files.** A PDF or an Office file does not show here. Download it. A downloaded file does not have the protection that the page in Ether has: open it only if you trust it.
+- **Who sees it.** Everyone who can read the thread, and nobody else.
+
+One file can have 10 MB, and all files of a thread 100 MB.
+
 ## The panel
 
 The panel button at the top right opens a panel next to the thread. It shows:
 
 - **Plan**: the agent's own to-do list, and how much of it is done. In the messages, a plan is only one line; click it to see the plan as it was then.
-- **Outputs**: what the thread made. Each pull request is here with its repository, its state and its checks; click it to open it on GitHub or Azure DevOps. "Files changed" opens the changes.
+- **Outputs**: what the thread made. Each pull request is here with its repository, its state and its checks; click it to open it on GitHub or Azure DevOps. The files that the agent saved for you are here too. "Files changed" opens the changes.
 - **Related**: the project, the work item, the issue or pull request that started the thread, and the branch.
 - **Details**: the repositories, the model, the cost and the other facts of the run.
 

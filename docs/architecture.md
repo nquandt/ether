@@ -79,6 +79,7 @@ Ether encrypts the content of every space (deployment, projects, personal) befor
 | `checkpoint-key.json`, `store-key.json` | clear: IDs of keys and of the nodes that have them, never a key |
 | `files/<space>/<thread>/p....sealed`: pieces of saved files | sealed with the space's key |
 | `files/<space>/<thread>/s...`: pieces of secret files | sealed, bound also to the owner of the run ([step-files.md](design/step-files.md#secret-files)) |
+| `files/<space>/<thread>/out/...`: pieces of the files that an agent shows | sealed with the space's key |
 | `ether-check-...`: the storage check of Settings | clear test bytes, deleted at once |
 
 A storage move copies the objects as they are.
@@ -399,6 +400,16 @@ sequenceDiagram
 - **The log.** Each call to a registry tool makes a `toolcall` record in the space of the run: who, for whom, the tool and version, the SHA-256 of the input, the result, the time (`GET /s/{space}/runs/{id}/tool-calls`).
 - **What untrusted text can do.** An issue can tell a model to call any tool. The scope, the card and the unknown-tool answer do not depend on the model ([tests/tools.rs](../crates/ether/tests/tools.rs) plays such a model). A card strips control and invisible characters, so it shows what is sent. In the web app a line of Ether links only to pages of the app.
 
+### Files that an agent shows
+
+`ether_file_save` is a tool of the registry with one difference: the runner reads the file at the path and adds its bytes and the ID of the call ([saved.ts](../runner/src/saved.ts)). The node then
+
+1. looks at the bytes to find what the file is, and cleans the name;
+2. compares with the versions of that name in the thread: the same call or the same content makes nothing;
+3. stores the bytes in pieces under `files/<space>/<thread>/out/`, then one `savedfile` object for the version, and removes the versions over the limit.
+
+`GET /s/{space}/threads/{id}/files` lists them and `GET .../files/{file}/content` serves the bytes, both with the check of the thread. A node that is not the leader forwards both, only to a leader with `files/1`. `content` sets the policy that keeps a page out of Ether; `?scripts=1` permits its scripts only in a frame of the web app ([files.rs](../crates/ether/src/files.rs) `policy`, [decisions.md](decisions.md#files-that-an-agent-shows-2026-12-23)). The service worker does not touch `/api/`, and the browser keeps no file.
+
 **Planned:** one "Ether assistant" identity for all users and Entra Agent ID for agents beyond Azure DevOps ([decisions.md](decisions.md#vocabulary-and-identity)); quick chat is in V1 (see the code map).
 
 ## 5. A write
@@ -657,6 +668,7 @@ sequenceDiagram
 | Agent ID: the agent user token (T1, T2, `user_fic`), the deployment assertion | [crates/ether/src/agent_id.rs](../crates/ether/src/agent_id.rs) |
 | Recall and search | [crates/ether/src/recall.rs](../crates/ether/src/recall.rs) |
 | Ether tools: registry, access, reads, writes, cards, their routes | [crates/ether/src/tools/](../crates/ether/src/tools/) |
+| Files that an agent shows: store, versions, the safe answer; the tool in the runner; the cards and the page | [crates/ether/src/files.rs](../crates/ether/src/files.rs), [runner/src/saved.ts](../runner/src/saved.ts), [web/src/ui/files.tsx](../web/src/ui/files.tsx), [web/src/pages/File.tsx](../web/src/pages/File.tsx) |
 | Cards in the web app | [web/src/ui/ToolCards.tsx](../web/src/ui/ToolCards.tsx), [web/src/lib/cards.ts](../web/src/lib/cards.ts) |
 | Schedules and triggers | [crates/ether/src/triggers.rs](../crates/ether/src/triggers.rs) |
 | Trusted authors, items from outside | [crates/ether/src/authors.rs](../crates/ether/src/authors.rs), [crates/ether/src/outside.rs](../crates/ether/src/outside.rs) |
