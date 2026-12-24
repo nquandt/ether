@@ -6040,6 +6040,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(git_repos))
         .routes(routes!(refresh_git))
         .merge(crate::github_manifest::routes())
+        .merge(crate::private_feeds::routes())
         .routes(routes!(projects, add_project))
         .routes(routes!(patch_project))
         .routes(routes!(archive_project))

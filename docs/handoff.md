@@ -60,7 +60,7 @@ Make them before the first deployment.
 3. **The host name** for people, if you use a proxy ([Your own host name](deploy-azure.md#your-own-host-name)).
 4. **Models.** Azure OpenAI with Ether's managed identity and no key, direct to Foundry or through an Azure AI Gateway ([Azure OpenAI](deploy-azure.md#azure-openai-with-the-managed-identity)); one API key of a provider; or an endpoint that has the OpenAI chat shape and takes a bearer token. Set a hard limit at the provider or the gateway: Ether's own cost is an estimate. The two Azure connections are tested against a fake Azure with the real Pi, not yet against the real services: do the [acceptance test](deploy-azure.md#test-it) first.
 5. **Azure DevOps.** The organization must be connected to the Entra tenant of the deployment. Each agent needs one Basic seat.
-6. **What sandboxes may read.** By default the public package feeds and every public GitHub repository. Both are settings ([feeds](deploy-azure.md#package-feeds), [public GitHub](deploy-azure.md#public-github)). Your private Azure Artifacts feeds are closed: name the feeds that builds need in `egressAdoFeeds` ([private feeds](deploy-azure.md#private-feeds)). A read can also carry data out in its address.
+6. **What sandboxes may read.** By default the public package feeds and every public GitHub repository. Both are settings ([feeds](deploy-azure.md#package-feeds), [public GitHub](deploy-azure.md#public-github)). Your private Azure Artifacts feeds are closed: name the feeds that builds need in `egressAdoFeeds` ([private feeds](deploy-azure.md#private-feeds)). Add other private feeds in Settings, Private packages ([how](deploy-azure.md#github-packages-and-other-feeds)). A read can also carry data out in its address.
 7. **Who is an owner.** An owner sees every team project, and sets models, Git and agents. A member sees only the projects that they are a member of. Keep the owners group small.
 
 **Tools** on an admin computer: the Azure CLI with Bicep 0.38 or later, a Bash shell, `curl`, Python 3, Docker with buildx (only to read the digests), a clone of this repository at the release tag, and the `ether` program of the same release.
@@ -304,7 +304,7 @@ If one of these is wrong, do not let people in yet, and [report it](#report-a-pr
 - `ether login` and the approval of a device are off with Entra sign-in.
 - Ether asks GitHub and Azure DevOps for news about once a minute. It has no webhooks.
 - Docker does not run inside a sandbox.
-- Private packages work from Azure Artifacts (NuGet and npm). GitHub Packages and private container registries do not work yet.
+- Private packages work from Azure Artifacts, and from any other HTTPS feed that an owner adds in Settings, Private packages (GitHub Packages, a company's registry). The second kind was tested with a test server, not with real GitHub Packages. Private container registries do not work: Docker does not run in a sandbox.
 - A removal from a group takes effect within a day of use, not at once ([#216](https://github.com/nquandt/ether/issues/216)). An owner can remove a person at once in Settings.
 - A Conditional Access rule on the location or the device can stop the silent check of the groups. Then people sign in each day ([details](deploy-azure.md#sign-in-with-microsoft-entra-id)).
 - The membership of a node ends after a year. Renew it by hand ([below](#regular-work)).

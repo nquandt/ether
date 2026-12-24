@@ -237,6 +237,7 @@ impl Node {
             crate::audit::CAP_AUDIT.to_string(),
             crate::files::CAP_FILES.to_string(),
             crate::import::server::CAP_IMPORT.to_string(),
+            crate::private_feeds::CAP_PRIVATE_FEEDS.to_string(),
         ]);
         let web_dir = cfg
             .web
@@ -299,6 +300,7 @@ impl Node {
             certs: crate::certs::Ctl::new(referee.clone()),
             outbox: Default::default(),
             problems: Default::default(),
+            private_feeds: Default::default(),
             wake_prs: Default::default(),
             authors: Default::default(),
             board: Default::default(),

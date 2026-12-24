@@ -500,6 +500,43 @@ pub struct GitConn {
 }
 obj!(GitConn, "gitconn", sort: created);
 
+/// How Ether signs in to a private feed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedAuth {
+    /// A feed that is open in the company's network.
+    None,
+    /// `Authorization: Bearer <token>`.
+    Bearer,
+    /// A user name with a password or a token.
+    Basic,
+}
+
+/// A private package feed (see [`crate::private_feeds`]). The credential is
+/// a separate secret.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct PrivateFeed {
+    pub id: String,
+    pub name: String,
+    /// One full host name. The feed is on HTTPS, on port 443.
+    pub host: String,
+    /// Only the paths under this one. None: every path.
+    pub path: Option<String>,
+    pub auth: FeedAuth,
+    /// The user name, for `basic`.
+    pub user: Option<String>,
+    /// The certificate authority of the feed (PEM). None: the public ones.
+    pub ca: Option<String>,
+    /// Every run may read the feed, also a personal chat.
+    #[serde(default)]
+    pub everywhere: bool,
+    /// The projects whose runs may read the feed.
+    #[serde(default)]
+    pub projects: Vec<String>,
+    pub created: u64,
+}
+obj!(PrivateFeed, "privatefeed", sort: created);
+
 /// A person's sign-in to GitHub with the deployment's GitHub App. One per
 /// person, in the deployment space, so each node can show it. The device
 /// code is not here: it stays on the node that polls GitHub.
@@ -1890,13 +1927,15 @@ pub enum ProblemCause {
     AgentStopped,
     /// The agent used its budget of the month: raise the budget.
     BudgetUsed,
+    /// A private package feed refuses its credential: give a new one.
+    PackageFeed,
 }
 
 /// The problem of an Inbox item: the client shows its main action.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ProblemAbout {
     pub cause: ProblemCause,
-    /// The ID of the Git connection, the model or the agent.
+    /// The ID of the Git connection, the model, the agent or the feed.
     pub subject: String,
 }
 

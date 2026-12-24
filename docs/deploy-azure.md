@@ -574,6 +574,8 @@ The agent may install tools itself during a run (`mise use -g`, `apt-get`, `npm`
 
 ### Private feeds
 
+This part is for Azure Artifacts, where each run reads as its own identity. For all other feeds, see [GitHub Packages and other feeds](#github-packages-and-other-feeds).
+
 `egressAdoFeeds` (`ETHER_EGRESS_ADO_FEEDS` on the gateway app; `egress.ado_feeds` in `config.json`) names the Azure Artifacts feeds whose NuGet and npm packages a run may read. Then `dotnet restore` and `npm ci` work with the repository's own `nuget.config` and `.npmrc`. The credential is never in the sandbox: the egress gateway adds it.
 
 | Entry | Opens |
@@ -596,6 +598,32 @@ The agent may install tools itself during a run (`mise use -g`, `apt-get`, `npm`
 **What it opens.** Only reads on the paths of these feeds. A package file comes from a storage host of Azure; the gateway gets it from there, so no storage host is open to the sandbox. An agent can read every package in the feeds that you name: prefer a feed to a whole organization.
 
 **Verified live on Azure** (2026-12-21), as an agent user in a project on GitHub: a private npm and a private NuGet package, a public package that the feed gets from its upstream source, the refusal of another feed (403) and of a write (405), and no token in the sandbox. **Not verified yet:** the token of a person in a personal run, and `<org>.pkgs.visualstudio.com`.
+
+### GitHub Packages and other feeds
+
+An owner adds these feeds in the web app: **Settings**, **Private packages**. No setting of the template and no redeploy is necessary. Ether stores one credential for each feed, and the egress gateway adds it. The sandbox never has it.
+
+| Feed | What to give |
+| --- | --- |
+| GitHub Packages, npm | A **classic** personal access token with only the scope `read:packages`. GitHub documents no other kind of token for packages. Use an account that has read access to the packages. If the organization uses SAML single sign-on, authorize the token for it. |
+| GitHub Packages, NuGet | The same token, and the name of its GitHub user. |
+| Other | The address from `.npmrc` or `nuget.config`, and a token, or a user name and password. If your company signs the certificate itself, also the certificate of its authority (PEM). |
+
+**Who reads.** The runs of the projects that you choose, or every run. "Every run" includes personal chats. The feed sees one account for all of them, so give a credential that can only read packages.
+
+**What the repository needs.** The address of the feed in `.npmrc` or `nuget.config`, with no token. Remove a line such as `//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}` only if the tool stops because the variable is empty; Ether ignores a credential that comes from the sandbox.
+
+**When a change counts.** A new credential, path or list of projects counts at once, also for runs that work now (other nodes: within 5 seconds). A feed on a host that is new to a project counts for the runs that start later.
+
+**Check** (open the row of the feed) calls its address once with the credential and says what the feed answers. When a feed refuses the credential in a run, the owners get a problem in the Inbox. It goes away when they give a new credential.
+
+**A feed in your own network.** The gateway app must reach it. If its name is not in the DNS that the gateway uses, give its address in `config.json` on a node: `"egress": {"resolve": {"packages.example.com": "10.1.2.3:443"}}`.
+
+**What is refused**, with the reason in the gateway's log and in the output of the tool: a write or publish (405), a path outside the feed and a project that you did not choose (403), a redirect to an address in a private network (502).
+
+A private container registry (for example Azure Container Registry) is not a feed here: Docker does not run in a sandbox.
+
+**Not verified yet:** real GitHub Packages, and these feeds through the Rewrite rules of ACA. The tests use a server with its own certificate authority and the real `npm ci` and `dotnet restore`.
 
 ### Public GitHub
 

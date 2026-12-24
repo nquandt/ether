@@ -49,6 +49,7 @@ pub mod oidc;
 pub mod outbox;
 pub mod outside;
 pub mod pi_models;
+pub mod private_feeds;
 pub mod problems;
 pub mod progress;
 pub mod quick;

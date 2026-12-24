@@ -299,7 +299,7 @@ pub(crate) fn refuse(host: &str, status: StatusCode, why: &str) -> Response {
 
 /// The request headers that go out: what a read needs, so that nothing else
 /// that a sandbox sends can be a credential.
-const SENT: [&str; 10] = [
+pub(crate) const SENT: [&str; 10] = [
     "accept",
     "accept-encoding",
     "accept-language",
@@ -314,7 +314,7 @@ const SENT: [&str; 10] = [
 
 /// The response headers that go to the sandbox: no session cookie, no
 /// challenge (Azure sends one with a 200 too), nothing about the identity.
-const BACK: [&str; 12] = [
+pub(crate) const BACK: [&str; 12] = [
     "content-type",
     "content-encoding",
     "content-disposition",

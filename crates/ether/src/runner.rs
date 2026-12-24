@@ -3358,8 +3358,21 @@ impl Job {
                 crate::remote::Trust::Pem(ca.cert_pem().to_string())
             }
         };
+        // First, as on ACA the first rule that matches wins.
+        let mut ruled = self
+            .r
+            .app
+            .private_feeds
+            .hosts(&self.r.app, self.run.project.as_deref())
+            .await
+            .map_err(|e| format!("the private feeds: {e}"))?;
+        for h in crate::egress_gw::ruled_hosts(cfg) {
+            if !ruled.contains(&h) {
+                ruled.push(h);
+            }
+        }
         Ok(Some(crate::remote::SandboxEgress {
-            ruled: crate::egress_gw::ruled_hosts(cfg),
+            ruled,
             bypass: cfg.bypass.clone(),
             github: cfg.github.to_string(),
             key: crate::sandbox::Secret::new(crate::egress_gw::new_key()),

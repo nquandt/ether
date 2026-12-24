@@ -109,9 +109,11 @@ pub fn target(method: &Method, path: &str) -> Option<String> {
         ["git", "github-app", ..] => None,
         // The deletion of a model also forgets this node's Copilot tokens.
         ["backends", _] if method == Method::DELETE => None,
+        // This node calls the feed.
+        ["private-feeds", _, "check"] => None,
         [
-            "people" | "backends" | "git" | "projects" | "agents" | "threads" | "quick" | "work"
-            | "inbox",
+            "people" | "backends" | "git" | "private-feeds" | "projects" | "agents" | "threads"
+            | "quick" | "work" | "inbox",
             ..,
         ] => Some(DEPLOYMENT.into()),
         _ => None,
@@ -126,6 +128,7 @@ fn needs(path: &str) -> Option<&'static str> {
     match seg.as_slice() {
         ["s", _, "threads", _, "files", ..] => Some(crate::files::CAP_FILES),
         ["projects", _, "import", ..] => Some(crate::import::server::CAP_IMPORT),
+        ["private-feeds", ..] => Some(crate::private_feeds::CAP_PRIVATE_FEEDS),
         _ => None,
     }
 }

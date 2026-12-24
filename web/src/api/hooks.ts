@@ -24,6 +24,7 @@ export const keys = {
   backends: ['backends'] as const,
   azureModels: ['azure-models'] as const,
   git: ['git'] as const,
+  privateFeeds: ['private-feeds'] as const,
   repos: (id: string) => ['repos', id] as const,
   piLogins: ['pi-logins'] as const,
   copilotSignIn: ['copilot-sign-in'] as const,
@@ -118,6 +119,8 @@ export const useProjects = () => useQuery({ queryKey: keys.projects, queryFn: ()
 export const useAgents = () => useQuery({ queryKey: keys.agents, queryFn: () => call(api.GET('/agents')) });
 export const useBackends = () => useQuery({ queryKey: keys.backends, queryFn: () => call(api.GET('/backends')) });
 export const useGit = () => useQuery({ queryKey: keys.git, queryFn: () => call(api.GET('/git')) });
+/** The private package feeds (owners only). */
+export const usePrivateFeeds = () => useQuery({ queryKey: keys.privateFeeds, queryFn: () => call(api.GET('/private-feeds')) });
 /** The Azure OpenAI models that Ether knows the settings of. */
 export const useAzureModels = (enabled: boolean) =>
   useQuery({ queryKey: keys.azureModels, queryFn: () => call(api.GET('/azure-models')), enabled });

@@ -158,7 +158,7 @@ fn add(out: &mut Vec<FeedHost>, host: &str, path: Option<&str>) {
 }
 
 /// A public DNS name, or `*.` and one: no scheme, port, path or address.
-fn check_host(h: &str) -> Result<(), String> {
+pub(crate) fn check_host(h: &str) -> Result<(), String> {
     let name = h.strip_prefix("*.").unwrap_or(h);
     let label = |l: &str| {
         !l.is_empty()

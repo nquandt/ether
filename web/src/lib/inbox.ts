@@ -9,7 +9,7 @@ import { money, plural } from './format';
 import { prsText } from './repos';
 
 type Kind = 'question' | 'review' | 'failed' | 'budget' | 'paused' | 'certificate' | 'problem';
-type Cause = 'git_connection' | 'model_sign_in' | 'agent_stopped' | 'budget_used';
+type Cause = 'git_connection' | 'model_sign_in' | 'agent_stopped' | 'budget_used' | 'package_feed';
 
 export type Item = {
   id: string;
@@ -64,6 +64,7 @@ export function itemTone(i: Pick<Item, 'kind' | 'about'>): 'warn' | 'danger' {
     case 'budget_used':
     case 'git_connection':
     case 'model_sign_in':
+    case 'package_feed':
       return 'warn';
   }
   return i.kind === 'failed' || i.kind === 'problem' ? 'danger' : 'warn';
@@ -83,6 +84,7 @@ const CAUSE: Record<Cause, string> = {
   model_sign_in: 'Model sign-in',
   agent_stopped: 'Agent',
   budget_used: 'Budget',
+  package_feed: 'Private packages',
 };
 
 /** Whether Ether closes the item when its cause is gone. Such an item is about the whole Ether, not about a project. */

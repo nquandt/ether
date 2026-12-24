@@ -2530,6 +2530,228 @@
         }
       }
     },
+    "/private-feeds": {
+      "get": {
+        "tags": [
+          "feeds"
+        ],
+        "summary": "The private package feeds, with no credential.",
+        "operationId": "list_private_feeds",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PrivateFeed"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "feeds"
+        ],
+        "summary": "Connects a private package feed. Runs that start later can read it.",
+        "operationId": "add_private_feed",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewPrivateFeed"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivateFeed"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/private-feeds/{id}": {
+      "delete": {
+        "tags": [
+          "feeds"
+        ],
+        "summary": "Removes a private feed and its credential. Runs cannot read it any more,\nalso those that run now.",
+        "operationId": "remove_private_feed",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "feeds"
+        ],
+        "summary": "Changes a private feed, or gives it a new credential.",
+        "operationId": "change_private_feed",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrivateFeedPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivateFeed"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/private-feeds/{id}/check": {
+      "post": {
+        "tags": [
+          "feeds"
+        ],
+        "summary": "Calls the feed one time from this node, with its credential.",
+        "operationId": "check_private_feed",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedCheck"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/projects": {
       "get": {
         "tags": [
@@ -6256,6 +6478,50 @@
           "other"
         ]
       },
+      "FeedAuth": {
+        "type": "string",
+        "description": "How Ether signs in to a private feed.",
+        "enum": [
+          "none",
+          "bearer",
+          "basic"
+        ]
+      },
+      "FeedCheck": {
+        "type": "object",
+        "required": [
+          "result",
+          "text"
+        ],
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/FeedCheckResult"
+          },
+          "status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The HTTP status, if there was an answer.",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string",
+            "description": "What to do, in words."
+          }
+        }
+      },
+      "FeedCheckResult": {
+        "type": "string",
+        "description": "What a feed answered to the check.",
+        "enum": [
+          "good",
+          "refused",
+          "certificate",
+          "no_answer"
+        ]
+      },
       "FileChange": {
         "type": "object",
         "required": [
@@ -8065,6 +8331,65 @@
           }
         }
       },
+      "NewPrivateFeed": {
+        "type": "object",
+        "required": [
+          "name",
+          "host",
+          "auth"
+        ],
+        "properties": {
+          "auth": {
+            "$ref": "#/components/schemas/FeedAuth"
+          },
+          "ca": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The certificate authority of the feed (PEM), if it is not a public one."
+          },
+          "credential": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token or the password. No answer has it."
+          },
+          "everywhere": {
+            "type": "boolean",
+            "description": "Every run may read the feed, also a personal chat."
+          },
+          "host": {
+            "type": "string",
+            "description": "One full host name, for example `npm.pkg.github.com`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only the paths under this one. None or empty: every path."
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The projects whose runs may read the feed."
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user name, for `basic`."
+          }
+        }
+      },
       "NewProject": {
         "type": "object",
         "required": [
@@ -9183,6 +9508,123 @@
           }
         }
       },
+      "PrivateFeed": {
+        "type": "object",
+        "description": "A private package feed (see [`crate::private_feeds`]). The credential is\na separate secret.",
+        "required": [
+          "id",
+          "name",
+          "host",
+          "auth",
+          "created"
+        ],
+        "properties": {
+          "auth": {
+            "$ref": "#/components/schemas/FeedAuth"
+          },
+          "ca": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The certificate authority of the feed (PEM). None: the public ones."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "everywhere": {
+            "type": "boolean",
+            "description": "Every run may read the feed, also a personal chat."
+          },
+          "host": {
+            "type": "string",
+            "description": "One full host name. The feed is on HTTPS, on port 443."
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only the paths under this one. None: every path."
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The projects whose runs may read the feed."
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user name, for `basic`."
+          }
+        }
+      },
+      "PrivateFeedPatch": {
+        "type": "object",
+        "description": "The host and the kind of the sign-in stay: a credential must not go to\nanother host than the one that it was given for.",
+        "properties": {
+          "ca": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An empty text removes it."
+          },
+          "credential": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new token or password."
+          },
+          "everywhere": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An empty text opens every path."
+          },
+          "projects": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "ProblemAbout": {
         "type": "object",
         "description": "The problem of an Inbox item: the client shows its main action.",
@@ -9196,7 +9638,7 @@
           },
           "subject": {
             "type": "string",
-            "description": "The ID of the Git connection, the model or the agent."
+            "description": "The ID of the Git connection, the model, the agent or the feed."
           }
         }
       },
@@ -9207,7 +9649,8 @@
           "git_connection",
           "model_sign_in",
           "agent_stopped",
-          "budget_used"
+          "budget_used",
+          "package_feed"
         ]
       },
       "Progress": {

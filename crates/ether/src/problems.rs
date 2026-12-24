@@ -1,5 +1,5 @@
-//! Problems that a person must correct, as Inbox items: a Git connection or a
-//! model sign-in that its service refuses, an agent that stopped, an agent
+//! Problems that a person must correct, as Inbox items: a Git connection, a
+//! model sign-in or a private feed that its service refuses, an agent that stopped, an agent
 //! that used its budget, and a node certificate that ends soon.
 //!
 //! - **Who sees one.** Only a person who can correct it: the person of a
@@ -31,7 +31,7 @@ use crate::model::{DEPLOYMENT, Obj};
 use crate::spaces::Res;
 use crate::types::{
     Agent, Backend, BackendKind, GitAuth, GitConn, GitHost, InboxItem, InboxKind, Person,
-    ProblemAbout, ProblemCause, Secret, obj,
+    PrivateFeed, ProblemAbout, ProblemCause, Secret, obj,
 };
 
 /// How often the leader looks for problems when nothing woke it.
@@ -283,6 +283,21 @@ fn git_problem(c: &GitConn) -> Problem {
     }
 }
 
+fn feed_problem(f: &PrivateFeed) -> Problem {
+    Problem {
+        cause: Some(ProblemCause::PackageFeed),
+        subject: f.id.clone(),
+        person: None,
+        agent: None,
+        kind: InboxKind::Problem,
+        title: format!("The private feed {} refused its credential", f.name),
+        body: format!(
+            "The credential for {} expired or was removed. Threads are safe. Runs cannot get packages from this feed until you give a new credential.",
+            f.host
+        ),
+    }
+}
+
 fn model_problem(b: &Backend) -> Problem {
     let mine = b.person.is_some();
     let login = matches!(b.kind, BackendKind::GithubCopilot | BackendKind::PiLogin);
@@ -376,7 +391,13 @@ async fn wrong_now(app: &App, team: &str, month: &str) -> Res<Vec<Problem>> {
     let faults = app.spaces.list::<Fault>(DEPLOYMENT, None).await?;
     let conns = app.spaces.list::<GitConn>(DEPLOYMENT, None).await?;
     let backends = app.spaces.list::<Backend>(DEPLOYMENT, None).await?;
+    let feeds = app.spaces.list::<PrivateFeed>(DEPLOYMENT, None).await?;
     let mut out = Vec::new();
+    for f in &feeds {
+        if faulty(app, &faults, &f.id).await? {
+            out.push(feed_problem(f));
+        }
+    }
     for c in &conns {
         if c.ended || faulty(app, &faults, &c.id).await? {
             out.push(git_problem(c));
@@ -388,7 +409,9 @@ async fn wrong_now(app: &App, team: &str, month: &str) -> Res<Vec<Problem>> {
         }
     }
     for f in &faults {
-        let known = conns.iter().any(|c| c.id == f.id) || backends.iter().any(|b| b.id == f.id);
+        let known = conns.iter().any(|c| c.id == f.id)
+            || backends.iter().any(|b| b.id == f.id)
+            || feeds.iter().any(|p| p.id == f.id);
         if !known {
             app.spaces.delete::<Fault>(DEPLOYMENT, &f.id).await?;
         }

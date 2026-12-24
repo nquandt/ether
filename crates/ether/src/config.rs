@@ -537,6 +537,12 @@ pub struct EgressConfig {
     /// repositories. A container sets it with `ETHER_EGRESS_GITHUB`.
     #[serde(default)]
     pub github: crate::github_public::PublicGithub,
+    /// Addresses for the names of private feeds (`crate::private_feeds`) and
+    /// of the hosts that they redirect to, in place of DNS:
+    /// `"packages.example.com": "10.1.2.3:443"`. For a name that the DNS of
+    /// the node does not know.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub resolve: std::collections::BTreeMap<String, std::net::SocketAddr>,
 }
 
 fn yes() -> bool {
@@ -557,6 +563,7 @@ impl Default for EgressConfig {
             packages: "none".into(),
             ado_feeds: Vec::new(),
             github: Default::default(),
+            resolve: Default::default(),
         }
     }
 }
