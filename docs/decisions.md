@@ -843,6 +843,18 @@ Issue #155, built as [import.md](import.md) says. What we decided on the way:
 - **An existing work item is not changed by a second import.** People change items in Ether; the source does not win.
 - **A person who imports is the author of the words of the person.** The source does not say who typed them.
 
+### Renewal of node certificates (2026-12-23)
+
+Issue #140. The spec says that the app renews when an owner has it open. The web app has no owner key (passkeys are for after V1), so:
+
+- **The owner signs with one command.** `ether owner renew` runs on the computer with the owner key and signs all the certificates that end within 30 days. An Inbox item tells the owners when, and with which command.
+- **The new certificate goes through the referee, not through a secret store.** It holds no secret, and each node reads the referee already. So nobody changes the Key Vault, and no app restarts. A container can start with an old membership for ever: it finds the new certificate before it joins.
+- **The command signs only what the owner signed before.** The list comes from a node, and a node must not be able to add a member. It also signs for no node that this owner folder removed.
+- **A renewal changes no name and no spaces.** That is a new membership, and a node takes it only at its start.
+- **A node with the owner key renews by itself, 45 days before the end.** `ether up` and a personal install keep the key in the data folder already. It renews only the nodes that answer, so the certificate of a computer that is gone ends.
+- **An ended certificate is renewed only by name** (`--node`). Its computer can be gone or stolen.
+- **The Inbox item has the kind `certificate` and no cause.** A leader of an earlier version refuses an item with a cause that it does not know, and could then close no problem.
+
 ## Open questions
 
 Topology and reach (owner questions, 2026-12-20; for after V1):

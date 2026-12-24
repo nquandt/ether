@@ -373,6 +373,17 @@ impl Api {
         self.get("/nodes").await
     }
 
+    pub async fn certificates(&self) -> Result<crate::certs::CertsView> {
+        self.get("/certificates").await
+    }
+
+    pub async fn renew_certificate(&self, cert: ether_mesh::Cert) -> Result<()> {
+        let body = crate::certs::Renewal { cert };
+        self.json::<crate::certs::CertsView, _>(Method::POST, "/certificates", Some(&body))
+            .await
+            .map(|_| ())
+    }
+
     pub async fn storage_show(&self) -> Result<StorageInfo> {
         self.get("/deployment/storage").await
     }

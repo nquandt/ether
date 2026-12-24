@@ -20,6 +20,7 @@ Each problem says what happened, what is safe, and what to do.
 | A model refused its sign-in or key | **Sign in again** | You, for your own model. The owners, for a shared one |
 | An agent is stopped | **Resume** | The owners |
 | An agent used its budget | **Raise the budget** | The owners |
+| The certificate of a node ends in less than 30 days | Run the command of the item on the computer that has the owner key | The owners |
 | A run failed | **Retry**, or open the thread | The people of the project |
 
 A problem closes by itself when its cause is gone. If you dismiss it, it stays away until the same problem ends and starts again.

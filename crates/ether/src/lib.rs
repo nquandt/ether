@@ -9,6 +9,7 @@ pub mod app;
 pub mod audit;
 pub mod authors;
 pub mod azure_models;
+pub mod certs;
 pub mod checkpoint_key;
 pub mod client;
 pub mod config;

@@ -218,6 +218,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/certificates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The certificates of the nodes, for `ether owner renew` (owner). */
+        get: operations["certificates"];
+        put?: never;
+        /**
+         * Gives a node its renewed certificate, signed with the owner key (owner).
+         *     The node takes it by itself, with no restart.
+         */
+        post: operations["renew_certificate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/claim": {
         parameters: {
             query?: never;
@@ -2108,6 +2129,9 @@ export interface components {
         };
         /** @enum {string} */
         CardState: "proposed" | "waiting" | "approved" | "declined" | "failed";
+        CertsView: {
+            nodes: components["schemas"]["NodeCert"][];
+        };
         Change: {
             /** Format: int64 */
             seq: number;
@@ -3231,6 +3255,19 @@ export interface components {
             start?: boolean;
             title: string;
         };
+        /** @description The certificate of one node: the newest that the owner signed. */
+        NodeCert: {
+            /** @description The certificate as the owner signed it. It holds no secret. */
+            cert: Record<string, never>;
+            /**
+             * Format: int64
+             * @description When it ends (ms).
+             */
+            expires: number;
+            name: string;
+            /** @description The node ID. */
+            node: string;
+        };
         NodeInfo: {
             /**
              * Format: int64
@@ -3773,6 +3810,10 @@ export interface components {
             sessions: number;
             /** @description Sign-ins that the person approved and that no device used yet. */
             waiting_sign_ins: number;
+        };
+        /** @description A certificate that the owner signed again. */
+        Renewal: {
+            cert: Record<string, never>;
         };
         Repo: {
             default_branch: string;
@@ -4931,6 +4972,80 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    certificates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CertsView"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    renew_certificate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Renewal"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CertsView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

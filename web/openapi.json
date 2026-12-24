@@ -662,6 +662,90 @@
         }
       }
     },
+    "/certificates": {
+      "get": {
+        "tags": [
+          "nodes"
+        ],
+        "summary": "The certificates of the nodes, for `ether owner renew` (owner).",
+        "operationId": "certificates",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CertsView"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "nodes"
+        ],
+        "summary": "Gives a node its renewed certificate, signed with the owner key (owner).\nThe node takes it by itself, with no restart.",
+        "operationId": "renew_certificate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Renewal"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CertsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/claim": {
       "post": {
         "tags": [
@@ -5334,6 +5418,20 @@
           "failed"
         ]
       },
+      "CertsView": {
+        "type": "object",
+        "required": [
+          "nodes"
+        ],
+        "properties": {
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeCert"
+            }
+          }
+        }
+      },
       "Change": {
         "type": "object",
         "required": [
@@ -8250,6 +8348,35 @@
           }
         }
       },
+      "NodeCert": {
+        "type": "object",
+        "description": "The certificate of one node: the newest that the owner signed.",
+        "required": [
+          "node",
+          "name",
+          "expires",
+          "cert"
+        ],
+        "properties": {
+          "cert": {
+            "type": "object",
+            "description": "The certificate as the owner signed it. It holds no secret."
+          },
+          "expires": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it ends (ms).",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string",
+            "description": "The node ID."
+          }
+        }
+      },
       "NodeInfo": {
         "type": "object",
         "required": [
@@ -9539,6 +9666,18 @@
             "type": "integer",
             "description": "Sign-ins that the person approved and that no device used yet.",
             "minimum": 0
+          }
+        }
+      },
+      "Renewal": {
+        "type": "object",
+        "description": "A certificate that the owner signed again.",
+        "required": [
+          "cert"
+        ],
+        "properties": {
+          "cert": {
+            "type": "object"
           }
         }
       },

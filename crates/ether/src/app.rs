@@ -55,6 +55,8 @@ pub struct App {
     pub updater: crate::update::Updater,
     /// Where the store is, and a move of it.
     pub storage: crate::storage::Ctl,
+    /// The certificates of the nodes (see [`crate::certs`]).
+    pub certs: crate::certs::Ctl,
     /// The outbox drain of this node (see [`crate::outbox`]).
     pub outbox: crate::outbox::Ctl,
     /// What the Git hosts said about authors (see [`crate::authors`]).

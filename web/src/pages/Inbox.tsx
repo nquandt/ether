@@ -5,8 +5,10 @@ import { api, call } from '../api/client';
 import { useAct, useAgents, useBackends, useCards, useGit, useInbox, useProjects, useThread, useThreads, useWork } from '../api/hooks';
 import { ago, agoWords, capital, letter, useIsPhone } from '../lib/format';
 import {
+  bodyAndCommand,
   budgetText,
   ciText,
+  closesItself,
   headText,
   isProblem,
   itemLine,
@@ -28,7 +30,7 @@ import { PhoneTop } from '../shell/Shell';
 import { Dot, ErrorLine, QueryState, Seg } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
 import { CardPane, CardRow } from '../ui/ToolCards';
-import { Alarm, Back, ChevRight, Close } from '../ui/icons';
+import { Alarm, Back, ChevRight, Close, Copy } from '../ui/icons';
 
 /**
  * The Inbox, as on the Inbox boards: a large title, "N need you", the items
@@ -57,7 +59,7 @@ export function InboxPage() {
   const projectName = (id: string | null | undefined) =>
     id ? (projects.data?.find((p) => p.id === id)?.name ?? 'Project') : spaceName(me.person.name);
   // A connection, a model sign-in or an agent is in no project.
-  const where = (i: InboxItem) => (i.about && !i.project ? undefined : projectName(i.project));
+  const where = (i: InboxItem) => (closesItself(i) && !i.project ? undefined : projectName(i.project));
   const threadOf = (i: InboxItem) => (i.thread ? threads.data?.find((t) => t.space === i.space && t.id === i.thread) : undefined);
   const line = (i: InboxItem) => {
     const t = threadOf(i);
@@ -357,6 +359,7 @@ function ItemView({ i, t, where, onDone }: { i: InboxItem; t: Thread | undefined
   const key = t?.work_item ? work.data?.find((w) => w.id === t.work_item)?.key : undefined;
   const head = headText(i, worker, where, key);
   const act = useAnswer(i);
+  const body = bodyAndCommand(i);
   const [text, setText] = useState('');
   const [snoozing, setSnoozing] = useState(false);
   const done = i.resolved != null;
@@ -437,7 +440,15 @@ function ItemView({ i, t, where, onDone }: { i: InboxItem; t: Thread | undefined
             {t ? ` · ${t.title}` : ''}
           </p>
           <h2 className="ib-title">{i.title}</h2>
-          {i.body && <p className="ib-body">{i.body}</p>}
+          {body.text && <p className="ib-body">{body.text}</p>}
+          {body.command && !done && (
+            <div className="copy-line">
+              <span>{body.command}</span>
+              <button className="f-ib" aria-label="Copy the command" onClick={() => void navigator.clipboard?.writeText(body.command ?? '')}>
+                <Copy />
+              </button>
+            </div>
+          )}
           {snoozed && (
             <div className="acts">
               <span className="muted">

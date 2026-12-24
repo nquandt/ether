@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  bodyAndCommand,
   budgetText,
   ciText,
+  closesItself,
   headText,
   itemLine,
   itemTone,
   needLine,
   openItems,
   partOf,
+  resolvedText,
   runText,
   updates,
   updatesSummary,
@@ -88,8 +91,22 @@ describe('itemTone', () => {
   it('is red for what stopped and amber for what waits', () => {
     expect(about('agent_stopped')).toBe('danger');
     expect(itemTone({ kind: 'failed' })).toBe('danger');
+    expect(itemTone({ kind: 'certificate' })).toBe('warn');
     for (const c of ['budget_used', 'git_connection', 'model_sign_in'] as const) expect(about(c)).toBe('warn');
     expect(itemTone({ kind: 'question' })).toBe('warn');
+  });
+});
+
+describe('a certificate that ends soon', () => {
+  const i = { kind: 'certificate' as const, body: 'It ends.\n\nether owner --dir <owner-folder> renew --node n1' };
+  it('has its command apart from the text', () => {
+    expect(bodyAndCommand(i)).toEqual({ text: 'It ends.', command: 'ether owner --dir <owner-folder> renew --node n1' });
+    expect(bodyAndCommand({ kind: 'problem', body: i.body })).toEqual({ text: i.body });
+  });
+  it('closes by itself and is in no project', () => {
+    expect(closesItself(i)).toBe(true);
+    expect(resolvedText(i)).toBe('Closed');
+    expect(closesItself({ kind: 'question' })).toBe(false);
   });
 });
 
