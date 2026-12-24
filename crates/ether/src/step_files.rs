@@ -8,16 +8,17 @@
 //! newest manifest in the run's `runstate`. It encrypts the pieces of secret
 //! files, and removes what no manifest names any more.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::ErrorKind;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use data_encoding::BASE64;
 use ether_lease::{Cond, ObjectStore, StoreError};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 
 use crate::app::App;
 use crate::runner_protocol::{Down, StageFiles};
@@ -36,6 +37,20 @@ pub const MAX_COUNT: u64 = 20_000;
 pub const MAX_PACK: u64 = 100 << 20;
 /// The largest piece (`PIECE` in the runner).
 pub const MAX_PIECE: usize = 1 << 20;
+
+/// What one run may hold in the store, in bytes. The runner keeps the limits
+/// above; this one holds when it does not. A step stores its new pieces
+/// before the old ones go, so there is room for two full steps with their
+/// packs and patches.
+const RUN_BYTES: u64 = 2 << 30;
+/// The pieces that one run may hold in the store.
+const RUN_PIECES: usize = 60_000;
+/// Calls of one run that work on the store at the same time (`WINDOW` in the
+/// runner).
+const RUN_AT_ONCE: usize = 8;
+/// Calls of one run that the node keeps, the ones that wait included. A
+/// runner asks again on a new connection, so there is room for some rounds.
+const RUN_CALLS: usize = 32;
 
 /// How the name of a piece ends in the bucket that is sealed with the key of
 /// its space (see [`crate::store_key`]). Its ref stays without it.
@@ -115,13 +130,72 @@ fn open(key: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
 
 /// Whose pieces a runner connection may store and read: the run's thread,
 /// and for sealed ones its owner.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Scope {
     pub deployment: String,
     pub space: String,
     pub thread: String,
     /// Who the run acts as ([`crate::identity::label`]).
     pub owner: String,
+    /// What the run uses; every copy of the scope shares it.
+    pub meter: Arc<Meter>,
+}
+
+/// What one run uses of the store and of the node.
+#[derive(Debug)]
+pub struct Meter {
+    /// The size of each piece that the run stored and that is still there.
+    held: Mutex<(u64, HashMap<String, u64>)>,
+    at_once: Semaphore,
+    calls: AtomicUsize,
+}
+
+impl Default for Meter {
+    fn default() -> Meter {
+        Meter {
+            held: Mutex::default(),
+            at_once: Semaphore::new(RUN_AT_ONCE),
+            calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+/// One call of the runner, counted until it ends.
+struct Call<'a>(&'a Meter);
+
+impl Drop for Call<'_> {
+    fn drop(&mut self) {
+        self.0.calls.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Meter {
+    /// None when the run has too many calls open.
+    fn call(&self) -> Option<Call<'_>> {
+        let before = self.calls.fetch_add(1, Ordering::Relaxed);
+        let call = Call(self);
+        (before < RUN_CALLS).then_some(call)
+    }
+
+    /// Books a piece before it goes to the store; false when the run holds
+    /// too much.
+    fn book(&self, r: &str, size: u64) -> bool {
+        let mut h = self.held.lock().expect("lock");
+        if h.0 + size > RUN_BYTES || h.1.len() >= RUN_PIECES {
+            return false;
+        }
+        h.0 += size;
+        h.1.insert(r.to_string(), size);
+        true
+    }
+
+    /// The piece is not in the store, or not any more.
+    fn free(&self, r: &str) {
+        let mut h = self.held.lock().expect("lock");
+        if let Some(size) = h.1.remove(r) {
+            h.0 -= size;
+        }
+    }
 }
 
 /// `p` or `s` (sealed) and 32 hex digits.
@@ -194,13 +268,16 @@ impl Scope {
             at += SEALED;
             data = s.seal(&at, &data).map_err(|e| self.log(e))?;
         }
+        if !self.meter.book(&r, data.len() as u64) {
+            return Err(self.log("the run holds too many saved files"));
+        }
         // A move of the store copies its keys: no new one meanwhile.
         let _gate = app.spaces.gate.read().await;
-        app.spaces
-            .bucket()
-            .put(&at, &data, Cond::IfAbsent)
-            .await
-            .map_err(|e| self.log(e))?;
+        let done = app.spaces.bucket().put(&at, &data, Cond::IfAbsent).await;
+        if let Err(e) = done {
+            self.meter.free(&r);
+            return Err(self.log(e));
+        }
         Ok(r)
     }
 
@@ -248,9 +325,21 @@ impl Scope {
         Err("missing")
     }
 
+    /// Runs one call of the runner in its turn, or refuses it.
+    async fn turn<T>(
+        &self,
+        work: impl Future<Output = Result<T, &'static str>>,
+    ) -> Result<T, &'static str> {
+        let Some(_call) = self.meter.call() else {
+            return Err(self.log("the runner has too many calls open"));
+        };
+        let _turn = self.meter.at_once.acquire().await.expect("never closed");
+        work.await
+    }
+
     /// The answer to `file_put`.
     pub async fn on_put(&self, app: &App, call: String, sealed: bool, data: &str) -> Down {
-        let (r#ref, error) = match self.put(app, sealed, data).await {
+        let (r#ref, error) = match self.turn(self.put(app, sealed, data)).await {
             Ok(r) => (Some(r), None),
             Err(e) => (None, Some(e.into())),
         };
@@ -259,7 +348,7 @@ impl Scope {
 
     /// The answer to `file_get`.
     pub async fn on_get(&self, app: &App, call: String, r: &str) -> Down {
-        let (data, error) = match self.get(app, r).await {
+        let (data, error) = match self.turn(self.get(app, r)).await {
             Ok(d) => (Some(BASE64.encode(&d)), None),
             Err(e) => (None, Some(e.into())),
         };
@@ -411,6 +500,7 @@ impl Keeper {
                 };
                 if let Some(h) = &had {
                     delete(&app, &prefix, h.difference(&now).cloned()).await;
+                    h.difference(&now).for_each(|r| scope.meter.free(r));
                 }
                 had = Some(now);
                 last = next;
@@ -496,7 +586,51 @@ mod tests {
             space: "s1".into(),
             thread: "t1".into(),
             owner: "person:p1".into(),
+            meter: Arc::default(),
         }
+    }
+
+    #[test]
+    fn a_run_holds_only_so_many_bytes_and_pieces() {
+        let m = Meter::default();
+        assert!(m.book("a", RUN_BYTES - 1) && m.book("b", 1));
+        assert!(!m.book("c", 1));
+        // A piece that went makes room; one that the run did not store
+        // counts for nothing.
+        m.free("b");
+        m.free("b");
+        m.free("other");
+        assert!(m.book("c", 1) && !m.book("d", 1));
+
+        let m = Meter::default();
+        assert!((0..RUN_PIECES).all(|i| m.book(&i.to_string(), 1)));
+        assert!(!m.book("one more", 1));
+        m.free("7");
+        assert!(m.book("one more", 1));
+    }
+
+    #[tokio::test]
+    async fn the_calls_of_a_run_take_turns_and_too_many_are_refused() {
+        let s = scope();
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let call = || {
+            let mut rx = rx.clone();
+            let (now, most) = (&now, &most);
+            s.turn(async move {
+                most.fetch_max(now.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
+                rx.wait_for(|open| *open).await.unwrap();
+                now.fetch_sub(1, Ordering::Relaxed);
+                Ok(())
+            })
+        };
+        // The first poll of all of them comes before the gate opens.
+        let all = futures_util::future::join_all((0..RUN_CALLS + 3).map(|_| call()));
+        let (done, _) = tokio::join!(all, async { tx.send(true).unwrap() });
+        assert_eq!(done.iter().filter(|r| r.is_ok()).count(), RUN_CALLS);
+        assert_eq!(done.iter().filter(|r| **r == Err("store")).count(), 3);
+        assert_eq!(most.into_inner(), RUN_AT_ONCE);
+        assert_eq!(s.turn(async { Ok(1) }).await, Ok(1));
     }
 
     #[test]

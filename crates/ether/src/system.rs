@@ -228,6 +228,7 @@ mod tests {
             free,
             idle,
             suspended,
+            image_missing: false,
             ..Default::default()
         };
         assert_eq!(

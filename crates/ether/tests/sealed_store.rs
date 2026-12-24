@@ -116,6 +116,7 @@ fn scope() -> Scope {
         space: SPACE.into(),
         thread: "th-1".into(),
         owner: "person:ana".into(),
+        meter: Default::default(),
     }
 }
 

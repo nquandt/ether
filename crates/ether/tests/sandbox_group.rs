@@ -109,7 +109,7 @@ async fn the_docker_group_conforms() {
         eprintln!("skipped: set ETHER_TEST_DOCKER_GROUP=1 to run");
         return;
     }
-    let img = image(ether::harness::IMAGE);
+    let img = image(ether::sandbox_image::reference());
     let e = env(
         SandboxKind::Docker,
         img.clone(),
@@ -134,7 +134,7 @@ async fn the_microsandbox_group_conforms() {
         eprintln!("skipped: set ETHER_TEST_MSB_GROUP=1 to run");
         return;
     }
-    let img = image(ether::harness::IMAGE_REGISTRY);
+    let img = image(ether::sandbox_image::reference());
     let home = std::env::var_os("ETHER_TEST_MSB_HOME").map(Into::into);
     let g = msb::MsbGroup::new(home, vec![img.clone()], EgressProxy::new(), 4);
     let e = env(

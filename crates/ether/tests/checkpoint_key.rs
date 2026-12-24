@@ -108,6 +108,7 @@ fn scope() -> Scope {
         space: "default".into(),
         thread: "t-1".into(),
         owner: "person:ana".into(),
+        meter: Default::default(),
     }
 }
 
