@@ -62,6 +62,8 @@ type HitIn = {
   project?: string | null;
   project_name?: string | null;
   snippet: string;
+  /** The snippet in pieces, without marks. An older server may not send it. */
+  parts?: { text: string }[];
   at: number;
 };
 
@@ -97,9 +99,11 @@ export const itemEntry = (i: ItemIn, projectName?: string): Entry => ({
  * thread opens the thread. A hit with neither has no place to go: null.
  */
 export function hitEntry(h: HitIn): Entry | null {
-  const snippet = h.snippet.replace(/\s+/g, ' ').trim();
+  // The plain words: `snippet` has ** around each word that matches.
+  const plain = h.parts?.map((p) => p.text).join('') ?? h.snippet;
+  const snippet = plain.replace(/\s+/g, ' ').trim();
   if (h.kind === 'work_item' && h.project) {
-    const firstLine = h.snippet.split('\n')[0]?.trim() ?? '';
+    const firstLine = plain.split('\n')[0]?.trim() ?? '';
     return {
       key: `item:${h.project}:${h.id}`,
       tab: 'items',
@@ -173,6 +177,9 @@ export function mergeEntries(local: Entry[], found: Entry[]): Entry[] {
   }
   return out;
 }
+
+/** The lowest score of an entry whose title has all that is typed. */
+const IN_TITLE = 50;
 
 const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
@@ -263,14 +270,18 @@ function actionGroups(ranked: Entry[], typed: boolean, limit: number): Group[] {
  * fixed order, a few each, the actions in their groups. One tab: its
  * entries. "See all results" ends every tab but Actions when there are
  * words to search for. With `ask` (a node answers) and text typed, "Ask the
- * Assistant: <text>" comes first in All and in Actions.
+ * Assistant: <text>" comes first in All and in Actions. In All it goes under
+ * the entries when a title has what is typed: Enter then opens that thing.
+ * Only the loaded lists decide this, so a late search hit moves no row.
  */
 export function groups(entries: Entry[], query: string, tab: Tab, opts: { ask?: boolean } = {}): Group[] {
   const ranked = (k: Kind) => rank(entries.filter((e) => e.tab === k), query);
   const typed = query.trim();
   const ask = opts.ask && typed ? askEntry(typed) : null;
   const out: Group[] = [];
-  if (ask && (tab === 'all' || tab === 'actions')) out.push({ label: 'Assistant', entries: [ask] });
+  const known = tab === 'all' && entries.some((e) => !e.found && score(e, query) >= IN_TITLE);
+  const askGroup: Group[] = ask && (tab === 'all' || tab === 'actions') ? [{ label: 'Assistant', entries: [ask] }] : [];
+  if (!known) out.push(...askGroup);
   if (tab === 'all' && !typed) {
     const recent = entries
       .filter((e) => (e.tab === 'threads' || e.tab === 'items') && e.at != null)
@@ -293,6 +304,7 @@ export function groups(entries: Entry[], query: string, tab: Tab, opts: { ask?: 
     const list = ranked(tab).slice(0, TAB_LIMIT);
     if (list.length) out.push({ label: LABEL[tab], entries: list });
   }
+  if (known) out.push(...askGroup);
   if (tab !== 'actions' && hasWords(query)) {
     const q = query.trim();
     out.push({

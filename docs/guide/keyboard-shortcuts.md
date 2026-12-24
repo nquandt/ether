@@ -38,7 +38,7 @@ Press Ctrl+K, or select the search icon at the top of the sidebar.
 - The palette finds threads, projects, work items and actions. Each action shows its shortcut at the right.
 - With nothing typed, you see your recent threads and work items, the actions you ran last, and then all actions in groups: Create, Go to, Run and Settings.
 - Move with the arrow keys and press Enter to run the selected row, or select it with the mouse. Tab moves to the next tab. Esc closes the palette.
-- Type a question and choose "Ask the Assistant" to ask it in Quick chat.
+- Type a question and choose "Ask the Assistant" to ask it in Quick chat. When a title has the text that you typed, that thing comes first and the question comes after it.
 
 ## Quick chat
 
