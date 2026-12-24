@@ -614,6 +614,15 @@ function AskChat({ head, ...bar }: Bar & { head: Head }) {
     </button>
   );
   const question = run?.state === 'needs_input' ? run.question : null;
+  const projects = useProjects();
+  const work = useWork();
+  const t = v?.thread;
+  // "Run 41 waits for you · Billing · BIL-212", as on the QuickChatAsk board.
+  const line = [
+    `${run?.number != null ? `Run ${run.number}` : worker} waits for you`,
+    t?.project && projects.data?.find((p) => p.id === t.project)?.name,
+    t?.work_item && work.data?.find((w) => w.id === t.work_item)?.key,
+  ].filter(Boolean);
   return (
     <>
       <Top who={worker} agent title={v ? `${worker} · ${v.thread.title}` : worker} bar={bar} extra={openBtn} />
@@ -622,7 +631,7 @@ function AskChat({ head, ...bar }: Bar & { head: Head }) {
           {run && (
             <div className="q-tool">
               <span className="f-live" style={{ background: 'var(--warn)', boxShadow: '0 0 0 3px var(--warn-bg)' }} />
-              <span>{question ? `${worker} waits for you` : 'Answered'}</span>
+              <span>{question ? line.join(' · ') : 'Answered'}</span>
             </div>
           )}
           {question ? (

@@ -714,6 +714,10 @@ body {
   left: 0;
   right: 0;
 }
+/* A phone has no room for the whole text in one line. */
+.o.ph-app .setup .f-row .d {
+  white-space: normal;
+}
 .o.ph-app .setup-h {
   font-size: 24px;
   line-height: 30px;
@@ -2086,6 +2090,9 @@ body {
 .o.ph-app .m-sheet .c-row .w {
   align-self: center;
   padding: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 /* The option at hand has its own mark. */
 .o .menu.sheet .pick-list:focus-visible {
@@ -2667,9 +2674,20 @@ body {
   padding: 8px 16px 8px 20px;
   gap: 12px;
 }
+/* The text lines up with the headings of the page; the dot is in the margin. */
 .o .list-row.w-row.flush {
-  margin: 0;
-  width: 100%;
+  margin: 0 -16px;
+  width: calc(100% + 32px);
+  padding: 8px 16px;
+}
+.o .list-row.w-row.flush .lead-dot {
+  left: 2px;
+}
+.o .list-row.w-row.flush + .list-row.w-row.flush::before {
+  left: 16px;
+}
+.o:not(.ph-app) .ov-rows .th-row {
+  margin: 0 -16px;
 }
 .o .list-row.w-row + .list-row.w-row::before {
   left: 20px;
@@ -3527,6 +3545,10 @@ body {
   flex-direction: row;
   align-items: flex-end;
   gap: 8px;
+}
+/* One line of text is in the middle of the button next to it. */
+.o .w-add textarea {
+  padding: 5px 0;
 }
 
 /* How "Create the GitHub App" ended, above the setup list and Shared Git. */

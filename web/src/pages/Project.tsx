@@ -191,7 +191,7 @@ function ProjectOverview({ p }: { p: Project }) {
           </div>
         )}
         {live.length > 0 && (
-          <div>
+          <div className="ov-rows c-flush">
             <p className="f-h" style={{ padding: '0 0 4px' }}>
               Running
             </p>
@@ -204,7 +204,7 @@ function ProjectOverview({ p }: { p: Project }) {
           <span>{(p.repos ?? []).length > 1 ? 'Repos' : 'Repo'}</span>
           <span className="mono">
             {(p.repos ?? []).map((r) => (
-              <span key={`${r.host}:${r.name}`} style={{ display: 'block' }}>
+              <span key={`${r.host}:${r.name}`} style={{ display: 'block', padding: 0, border: 0 }}>
                 {r.host === 'github' ? 'GitHub' : 'Azure DevOps'} · {r.name} · {r.default_branch}
               </span>
             ))}

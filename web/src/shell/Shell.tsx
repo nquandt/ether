@@ -415,7 +415,7 @@ export function PhoneShell({
             </div>
             <div>
               <button className="c-row" style={{ minHeight: 54, padding: '0 4px' }} onClick={openPlaces}>
-                <WorkIc />
+                <WorkIc size={20} />
                 <span className="tx">
                   <span className="t">Projects</span>
                 </span>
@@ -424,16 +424,22 @@ export function PhoneShell({
                 </span>
               </button>
               <Link to="/agents" className="c-row" style={{ minHeight: 54, padding: '0 4px' }}>
-                <AgentIc />
+                <AgentIc size={20} />
                 <span className="tx">
                   <span className="t">Agents</span>
                 </span>
-                <span className="w">{counts.agentsRunning > 0 ? `${counts.agentsRunning} running` : ''}</span>
+                <span className="w">
+                  {counts.agentsRunning > 0 && `${counts.agentsRunning} running`}
+                  <ChevRight />
+                </span>
               </Link>
               <Link to="/settings" className="c-row" style={{ minHeight: 54, padding: '0 4px' }}>
-                <Gear size={18} />
+                <Gear size={20} />
                 <span className="tx">
                   <span className="t">Settings</span>
+                </span>
+                <span className="w">
+                  <ChevRight />
                 </span>
               </Link>
               <button className="c-row" style={{ minHeight: 54, padding: '0 4px' }} onClick={() => void signOut()}>
