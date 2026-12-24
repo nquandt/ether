@@ -279,6 +279,16 @@ mod tests {
     }
 
     #[test]
+    fn a_record_of_an_older_node_says_no_end_and_warns_of_nothing() {
+        let old = r#"{"id":"n1","name":"gw","version":"0.1.0","supervised":false,"state":"idle","checked":1}"#;
+        let r: NodeUpdate = serde_json::from_str(old).unwrap();
+        assert_eq!((r.service, r.cert_expires), (None, None));
+        // A record with no end stays as an older node reads it.
+        let raw = serde_json::to_value(&r).unwrap();
+        assert!(raw.get("cert_expires").is_none());
+    }
+
+    #[test]
     fn a_certificate_warns_30_days_before_its_end() {
         const DAY: u64 = 86_400_000;
         let at = |left| cert_problem("web", 100 * DAY + left, 100 * DAY);
