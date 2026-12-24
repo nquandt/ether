@@ -810,7 +810,7 @@ GitHub's App manifest flow makes the app, so an owner copies no App ID and no ke
 
 Issue #123. Docker and microsandbox run `ether-runner` by default. Until now a local sandbox had open internet access.
 
-- **`ETHER_SANDBOX_RUNNER=0` goes back** to the old path for one release. The release after 0.1.21 removes the old path and this setting.
+- **`ETHER_SANDBOX_RUNNER=0` goes back** to the old path for one release. A release after 0.1.22 removes the old path and this setting (0.1.22 has only corrections).
 - **The image tag follows the content.** The old tag had only the Pi version, so a computer kept an old image with no runner in it, or with an older runner. A tag of the content cannot be old. We did not take the Ether version as the tag: most releases do not change the image, and each new tag is a download.
 - **The node gets the image, not the person.** After an update that changes the image, a node with 0 slots would wait for a person. Now it serves, gets the image, and then takes runs. The other nodes take the runs meanwhile.
 - **A local sandbox can get packages by default** (`egress.packages`, `all`). Without this an update stops each `npm install` of a local agent, because until 0.1.20 the network was open. A container keeps the rule of the product: no package host without `ETHER_EGRESS_FEEDS`. The new setting has its own name, because the files of earlier versions have an empty `feeds` list that nobody chose.
@@ -826,6 +826,9 @@ Issue #123. Docker and microsandbox run `ether-runner` by default. Until now a l
 - **No time limit for a question.** The board says "waits up to 24 h, then pauses". Ether pauses the run after the idle time to free its sandbox, and an answer starts it again at any time. The text says that, and there is no new policy.
 - **The banner of the store comes after 1 minute.** One late save is no problem, and a banner that comes and goes makes people ignore it.
 - **A takeover is a wait, not a refusal (#213).** The new process waits for the lease of the old one. To take it at once would risk two writers.
+- **A new copy asks for the leases; it does not take them (#161).** On Azure the platform keeps the old copy for about 40 s after the new one is ready, and requests on the new copy waited that long (44 s in the update to 0.1.21). Now the new copy writes a request and the old copy gives its leases back in a clean stop. The leases alone decide who leads, so a late or lost request costs only time. We did not let the new copy forward to the old one: both have one node ID, so the mesh cannot tell them apart.
+- **Only a newer process gets the leases.** A request names the start time of its process. So two copies do not send the leases back and forth, and an old request does nothing at the next update.
+- **The wake-up of a suspended sandbox on Azure stays at about 13 s (#189).** The resume call takes 2 to 3 s. The proxy of the platform holds the requests of the sandbox for the other 11 s or more ([azure-container-apps#1878](https://github.com/microsoft/azure-container-apps/issues/1878)). Ether dials each second and connects at the first dial that gets an answer. The log shows the resume time and the dials.
 
 ## Open questions
 

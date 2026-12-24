@@ -88,6 +88,8 @@ pub struct Node {
     gateway_tasks: Vec<JoinHandle<()>>,
     /// The first address of the gateway.
     gateway: std::net::SocketAddr,
+    /// When it started, in ms since 1970.
+    started: u64,
     /// The bounds of a stop (see [`Node::stop`]).
     stop_runs: Duration,
     stop_drain: Duration,
@@ -144,6 +146,7 @@ impl Node {
         group: Option<Arc<dyn crate::sandbox::SandboxGroup>>,
     ) -> Result<Self, Error> {
         let mut phases = Phases::new("start");
+        let began_ms = crate::app::now_ms();
         if !cfg.roles.control && !cfg.roles.gateway {
             return Err("a node needs the control role, the gateway role or both".into());
         }
@@ -296,6 +299,7 @@ impl Node {
             deployment_id: mesh.cert().deployment.clone(),
             roles: cfg.roles,
             wake_runs: Default::default(),
+            traffic: Default::default(),
             group_shared: Default::default(),
             runner_key: Default::default(),
             keeper: crate::kept::Keeper::new(
@@ -724,6 +728,7 @@ impl Node {
             http,
             gateway_tasks,
             gateway,
+            started: began_ms,
             stop_runs: Duration::from_millis(cfg.stop_runs_ms),
             stop_drain: Duration::from_millis(cfg.stop_drain_ms),
             _lock: lock,
@@ -743,6 +748,20 @@ impl Node {
     pub async fn restart_requested(&self) {
         let mut rx = self.inner.app.updater.restart_requested();
         let _ = rx.wait_for(|r| r.is_some()).await;
+    }
+
+    /// For a container: asks the copy of this node before it to hand over
+    /// once the traffic is here, and resolves when a newer copy asks this
+    /// one. Then [`Node::stop`] it (see [`crate::handover`]).
+    pub async fn handover_asked(&self) {
+        let me = crate::handover::Ask {
+            instance: ether_lease::process_instance().into(),
+            started: self.started,
+        };
+        let id = self.inner.mesh.id().to_string();
+        let referee = self.inner.referee.lock().expect("lock").clone();
+        crate::handover::run(&referee, &id, &self.app().traffic, &me).await;
+        crate::log_line("a newer copy of this node has the traffic and asked for the leases");
     }
 
     /// Takes part in the lease of each personal space that this node may

@@ -1369,16 +1369,28 @@ async fn run(
         node.mesh().id(),
         began.elapsed().as_millis()
     );
+    // One wait for the signal: one that comes while the node hands over to
+    // a newer copy counts too.
+    let mut signal = std::pin::pin!(ether_os::process::stop_signal());
+    let mut newer = false;
     let restart = tokio::select! {
-        r = ether_os::process::stop_signal() => {
+        r = &mut signal => {
             r?;
             false
         }
         _ = node.restart_requested() => true,
         _ = ether::supervised::stopped(sup_stop) => false,
+        _ = node.handover_asked(), if matches!(sup, Supervisor::Image) => {
+            newer = true;
+            false
+        }
     };
     let stop_began = ether::app::now_ms();
     node.stop().await;
+    if newer {
+        println!("{name}: handed over, leases released; waits for the stop of the platform");
+        let _ = tokio::time::timeout(ether::handover::IDLE, signal).await;
+    }
     if restart {
         println!("{name}: stopped, leases released; restarting into the new version");
         ether::update::exit_for_restart(&cfg, sup, Some(stop_began));

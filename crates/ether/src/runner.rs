@@ -872,8 +872,8 @@ impl Harness {
 ///   to take the runner from.
 /// - docker and microsandbox: the image's `ether-runner`.
 ///   `ETHER_SANDBOX_RUNNER=0` goes back to Pi over stdio, which has open
-///   internet access and loses more after a power cut; it goes away in the
-///   release after 0.1.21.
+///   internet access and loses more after a power cut; it goes away in a
+///   release after 0.1.22.
 /// - aca: the image's `ether-runner` (the image is the node setting
 ///   `aca.image`; a node whose `aca` lacks a setting for runs has no slots,
 ///   see [`crate::harness::check_slots`]).

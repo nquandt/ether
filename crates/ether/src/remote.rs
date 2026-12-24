@@ -392,6 +392,45 @@ const CREATE_TRIES: u32 = 4;
 /// The longest wait between two of them, also when the group asks for more.
 const CREATE_MAX_WAIT: Duration = Duration::from_secs(30);
 
+/// How long the node looks into a sandbox whose runner never connected.
+const LOOK_INSIDE: Duration = Duration::from_secs(10);
+
+/// Logs what is in a sandbox whose runner never connected, before the run
+/// deletes it: its state and the last lines of the runner, without `secret`.
+async fn look_inside(group: Arc<dyn SandboxGroup>, sb: SandboxRef, secret: String) {
+    let seen = tokio::time::timeout(LOOK_INSIDE, inside(&*group, &sb, &secret));
+    let seen = seen
+        .await
+        .unwrap_or_else(|_| format!("no answer within {} s", LOOK_INSIDE.as_secs()));
+    crate::log_line(&format!("[{}] its runner never connected: {seen}", sb.name));
+}
+
+async fn inside(group: &dyn SandboxGroup, sb: &SandboxRef, secret: &str) -> String {
+    let state = match group.inspect(sb).await {
+        Ok(Some(i)) => i.state,
+        Ok(None) => return "the sandbox is gone".into(),
+        Err(e) => return format!("the group does not tell its state: {e}"),
+    };
+    // An exec would wake a sandbox that does not run.
+    if state != SandboxState::Running {
+        return format!("the sandbox is {state:?}");
+    }
+    let log = format!("{}/runner.log", folders(sb.kind).1);
+    let out = match group.exec(sb, &["tail", "-n", "20", &log]).await {
+        Ok(o) if o.code == 0 => o.stdout,
+        Ok(o) => {
+            let why = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            return format!("the sandbox is Running, and its runner wrote no log ({why})");
+        }
+        Err(e) => return format!("the sandbox is Running, and a command in it failed: {e}"),
+    };
+    let mut lines = String::from_utf8_lossy(&out).trim().to_string();
+    if !secret.is_empty() {
+        lines = lines.replace(secret, "***");
+    }
+    format!("the sandbox is Running. The last lines of its runner:\n{lines}")
+}
+
 /// The group is full: gives up the kept sandbox that is idle longest.
 async fn made_room(app: Option<&Arc<crate::app::App>>) -> bool {
     match app {
@@ -490,6 +529,8 @@ pub struct Remote {
     /// The runner did not come back within the grace, and its sandbox
     /// still runs.
     gave_up: bool,
+    /// The look into a sandbox whose runner never came (see [`look_inside`]).
+    looking: Option<tokio::task::JoinHandle<()>>,
     /// Whether the runner of this sandbox has connected once.
     seen: bool,
     /// The stage has a list of repositories: the runner must take one.
@@ -563,6 +604,7 @@ impl Remote {
                 next_look: None,
                 error: None,
                 gave_up: false,
+                looking: None,
                 seen: true,
                 list,
                 setup,
@@ -671,6 +713,7 @@ impl Remote {
             next_look: None,
             error: None,
             gave_up: false,
+            looking: None,
             seen: false,
             list,
             setup,
@@ -719,7 +762,8 @@ impl Remote {
             .await
             .map_err(|e| format!("the group: {e}"))?
             .ok_or("it is gone")?;
-        match info.state {
+        let was = info.state;
+        match was {
             SandboxState::Running | SandboxState::Starting => {}
             SandboxState::Unknown => return Err("its state is unknown".into()),
             SandboxState::Suspended | SandboxState::Stopped => loop {
@@ -730,6 +774,7 @@ impl Remote {
                 }
             },
         }
+        let awake = start.elapsed().as_millis();
         let keepalive = match keepalive {
             Some(k) if k.running() => k,
             _ => Keepalive::start(spec.group.clone(), sb.clone()),
@@ -747,6 +792,7 @@ impl Remote {
             next_look: None,
             error: None,
             gave_up: false,
+            looking: None,
             seen: true,
             list: spec.stage.repos.is_some(),
             setup: false,
@@ -764,9 +810,17 @@ impl Remote {
         })?;
         r.fits()?;
         crate::log_line(&format!(
-            "[{}] the kept sandbox's runner connected in {} ms",
+            "[{}] the kept sandbox's runner connected in {} ms ({}; {})",
             r.sb.name,
-            start.elapsed().as_millis()
+            start.elapsed().as_millis(),
+            match was {
+                SandboxState::Running => "it was awake".to_string(),
+                _ => format!("the resume took {awake} ms of it"),
+            },
+            match r.conn.hello().and_then(|h| h.dials) {
+                Some(d) => d.to_string(),
+                None => "its runner is too old to count its dials".into(),
+            }
         ));
         if let Some(e) = &spec.egress {
             // The key that was set when it went idle is this run's now. With
@@ -964,6 +1018,17 @@ impl Remote {
     /// with its timer.
     async fn incoming(&mut self) -> Option<Incoming> {
         loop {
+            // Kept across calls like the deadline below: `drive` drops this
+            // future at each of its ticks.
+            if let Some(looking) = &mut self.looking {
+                let _ = looking.await;
+                self.looking = None;
+                self.error = Some(format!(
+                    "the runner did not connect within {} s",
+                    RECONNECT_GRACE.as_secs()
+                ));
+                return None;
+            }
             let Some(since) = self.down_since else {
                 return self.conn.next().await;
             };
@@ -984,12 +1049,18 @@ impl Remote {
                         return None;
                     }
                     if since.elapsed() >= RECONNECT_GRACE {
-                        // A runner that never came is a failed start: no
-                        // other gateway can do more with its sandbox.
-                        self.gave_up = self.seen;
+                        if !self.seen {
+                            // A runner that never came is a failed start: no
+                            // other gateway can do more with its sandbox.
+                            // The run deletes it next, so look inside first.
+                            let (group, sb) = (self.group.clone(), self.sb.clone());
+                            let secret = self.layer.runner_token.clone();
+                            self.looking = Some(tokio::spawn(look_inside(group, sb, secret)));
+                            continue;
+                        }
+                        self.gave_up = true;
                         self.error = Some(format!(
-                            "the runner did not {} within {} s",
-                            if self.seen { "reconnect" } else { "connect" },
+                            "the runner did not reconnect within {} s",
                             RECONNECT_GRACE.as_secs()
                         ));
                         return None;
@@ -1395,6 +1466,39 @@ mod tests {
         pass(Duration::from_secs(300)).await;
         assert_eq!(g.keepalives(), 9);
         assert_eq!(state(&g, &name).await, Some(SandboxState::Stopped));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_runner_that_never_connects_is_looked_at_before_the_run_fails() {
+        let g = Arc::new(FakeGroup::new(SandboxKind::Docker, 4));
+        let mut r = Remote::start(spec(g.clone(), "run_never")).await.unwrap();
+        let t = tokio::time::Instant::now();
+        // As `drive` does it: the wait is dropped at each tick.
+        let end = loop {
+            tokio::select! {
+                v = r.next() => break v,
+                _ = tokio::time::sleep(Duration::from_millis(300)) => {}
+            }
+        };
+        assert!(end.is_none());
+        assert_eq!(
+            r.exit_reason(),
+            "the runner stopped: the runner did not connect within 90 s"
+        );
+        assert!(!r.gave_up_alive());
+        assert!(t.elapsed() < RECONNECT_GRACE + LOOK_INSIDE);
+        // The sandbox is still there, so the look came before the delete.
+        let sb = r.sb.clone();
+        assert!(g.inspect(&sb).await.unwrap().is_some());
+
+        let none = inside(&*g, &sb, "key").await;
+        assert!(none.contains("wrote no log"), "{none}");
+        let line = b"ether-runner: 10 dials, key=key-1\n";
+        g.put_file(&sb.name, "/tmp/ether-runner/runner.log", line);
+        let some = inside(&*g, &sb, "key-1").await;
+        assert!(some.ends_with("10 dials, key=***"), "{some}");
+        r.stop().await;
+        assert_eq!(inside(&*g, &sb, "key").await, "the sandbox is gone");
     }
 
     #[tokio::test(start_paused = true)]
