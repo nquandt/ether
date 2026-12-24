@@ -337,6 +337,24 @@ struct State {
     shared: Vec<JoinHandle<()>>,
 }
 
+/// The next connection of a listener. An error of `accept` is of one
+/// connection, or passes (the process has too many open files). It must not
+/// end the listener: the sandbox would have no network from then on.
+async fn accepted<T, F>(mut accept: impl FnMut() -> F) -> T
+where
+    F: Future<Output = std::io::Result<T>>,
+{
+    loop {
+        match accept().await {
+            Ok(c) => return c,
+            Err(e) => {
+                crate::log_line(&format!("egress: a connection was not accepted: {e}"));
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
 impl Drop for EgressProxy {
     fn drop(&mut self) {
         let st = self.state.get_mut().expect("lock");
@@ -399,7 +417,8 @@ impl EgressProxy {
         let weak = Arc::downgrade(self);
         let name = sandbox.to_string();
         let task = tokio::spawn(async move {
-            while let Ok((c, _)) = listener.accept().await {
+            loop {
+                let (c, _) = accepted(|| listener.accept()).await;
                 let Some(me) = weak.upgrade() else { return };
                 let name = name.clone();
                 tokio::spawn(async move { me.serve(c, &name).await });
@@ -476,7 +495,8 @@ impl EgressProxy {
             let weak = Arc::downgrade(self);
             let secret = secret.clone();
             let task = tokio::spawn(async move {
-                while let Ok((c, _)) = listener.accept().await {
+                loop {
+                    let (c, _) = accepted(|| listener.accept()).await;
                     let Some(me) = weak.upgrade() else { return };
                     let secret = secret.clone();
                     tokio::spawn(async move { me.serve_forwarded(c, &secret).await });
@@ -999,6 +1019,21 @@ async fn intercept(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_connection_that_is_not_accepted_does_not_end_the_listener() {
+        let mut tries = 0;
+        let c = accepted(|| {
+            tries += 1;
+            std::future::ready(match tries {
+                1 => Err(std::io::Error::other("too many open files")),
+                2 => Err(std::io::ErrorKind::ConnectionAborted.into()),
+                n => Ok(n),
+            })
+        })
+        .await;
+        assert_eq!(c, 3);
+    }
 
     #[test]
     fn ruled_hosts_match_by_name_and_suffix_and_bypass_wins() {
