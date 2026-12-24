@@ -570,6 +570,98 @@
         }
       }
     },
+    "/cards": {
+      "get": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "The writes of your Assistant that need your approval: each with the exact\ninput in words.",
+        "operationId": "list_cards",
+        "parameters": [
+          {
+            "name": "thread",
+            "in": "query",
+            "description": "The cards of this thread, whatever their state. Else the cards that\nwait for you.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ToolCard"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cards/{id}": {
+      "post": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Approves or declines a card. Only its person can, with their own sign-in.\nApprove does the write at once, with the rights that you have now. If it\ndoes not work, the state of the card is `failed`, and you can approve it\nagain: nothing is made twice.",
+        "operationId": "answer_card",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CardAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolCard"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/claim": {
       "post": {
         "tags": [
@@ -2761,6 +2853,64 @@
         }
       }
     },
+    "/quick/{id}/handover": {
+      "post": {
+        "tags": [
+          "cards"
+        ],
+        "summary": "Prepares a thread with the agent of a project that starts with the text of\nthis quick chat. The answer is a card with the exact text: nothing starts\nuntil you approve it (`POST /cards/{id}`).",
+        "operationId": "hand_over_chat",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatHandover"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolCard"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/quick/{id}/keep": {
       "post": {
         "tags": [
@@ -2962,6 +3112,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GatewayCalls"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/s/{space}/runs/{id}/tool-calls": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "The calls that a run made to the Ether tools: who, which tool and version,\na SHA-256 of the input, how it ended and when, the newest first (at most\n500). Never the input itself.",
+        "operationId": "tool_calls",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ToolCall"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -3685,6 +3894,104 @@
         }
       }
     },
+    "/work/{id}/comments": {
+      "get": {
+        "tags": [
+          "work"
+        ],
+        "summary": "The comments of a work item, the oldest first.",
+        "operationId": "comments",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WorkComment"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "work"
+        ],
+        "summary": "Adds a comment to a work item.",
+        "operationId": "add_comment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewComment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkComment"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/work/{id}/start": {
       "post": {
         "tags": [
@@ -4108,7 +4415,7 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "What was done, in a word or two: `call`, `fetch`, `push`, `connect`."
+            "description": "What was done, in a word or two: `call`, `fetch`, `push`, `connect`,\n`tool`."
           },
           "agent": {
             "type": [
@@ -4204,7 +4511,7 @@
           },
           "target": {
             "type": "string",
-            "description": "The model, the repository, or the host with its port."
+            "description": "The model, the repository, the host with its port, or the tool."
           },
           "thread": {
             "type": [
@@ -4235,7 +4542,8 @@
         "enum": [
           "model",
           "git",
-          "network"
+          "network",
+          "tool"
         ]
       },
       "AuditPage": {
@@ -4449,6 +4757,44 @@
           }
         }
       },
+      "CardAnswer": {
+        "type": "object",
+        "required": [
+          "approve"
+        ],
+        "properties": {
+          "approve": {
+            "type": "boolean",
+            "description": "true: do it. false: decline it."
+          }
+        }
+      },
+      "CardLine": {
+        "type": "object",
+        "description": "One line of a card: what it is, and the exact value.",
+        "required": [
+          "label",
+          "text"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "CardState": {
+        "type": "string",
+        "enum": [
+          "proposed",
+          "waiting",
+          "approved",
+          "declined",
+          "failed"
+        ]
+      },
       "Change": {
         "type": "object",
         "required": [
@@ -4520,6 +4866,18 @@
           "stable",
           "preview"
         ]
+      },
+      "ChatHandover": {
+        "type": "object",
+        "required": [
+          "project"
+        ],
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "The ID of the project whose agent takes the work."
+          }
+        }
       },
       "CheckCounts": {
         "type": "object",
@@ -6633,6 +6991,17 @@
               "null"
             ],
             "description": "The API key. It is stored as a secret and never returned."
+          }
+        }
+      },
+      "NewComment": {
+        "type": "object",
+        "required": [
+          "body"
+        ],
+        "properties": {
+          "body": {
+            "type": "string"
           }
         }
       },
@@ -9584,6 +9953,198 @@
           }
         }
       },
+      "ToolCall": {
+        "type": "object",
+        "description": "The record of one tool call of a run, in the space of the run. A write\nthat worked has an ID from its run, tool and input: it is also the first\nanswer, which the same call gets when it runs again.",
+        "required": [
+          "id",
+          "run",
+          "thread",
+          "worker",
+          "tool",
+          "version",
+          "input_sha256",
+          "result",
+          "ms",
+          "created"
+        ],
+        "properties": {
+          "again": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many times the same write came again and got the first answer.",
+            "minimum": 0
+          },
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The agent that the run acts as."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "input_sha256": {
+            "type": "string",
+            "description": "SHA-256 of the input (JSON with sorted keys), in hex."
+          },
+          "ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "person": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The person that the run acts for."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it was refused."
+          },
+          "result": {
+            "$ref": "#/components/schemas/ToolResult"
+          },
+          "run": {
+            "type": "string"
+          },
+          "thread": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "0: no such tool.",
+            "minimum": 0
+          },
+          "worker": {
+            "type": "string",
+            "description": "The name of who made the call: the agent, or the Assistant."
+          }
+        }
+      },
+      "ToolCard": {
+        "type": "object",
+        "description": "A write that waits for its person: the exact input in words. It is in the\nperson's own space, and only a signed-in request of that person decides\nit (`POST /cards/{id}`): nothing that a run can call reaches it.",
+        "required": [
+          "id",
+          "space",
+          "thread",
+          "person",
+          "tool",
+          "tool_version",
+          "title",
+          "lines",
+          "state",
+          "created"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "decided": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The words of the button that opens it, for a proposed action."
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CardLine"
+            }
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What it made, as a path of the web app."
+          },
+          "person": {
+            "type": "string"
+          },
+          "result": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What was done, or why it did not work."
+          },
+          "run": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The run that asks; none if the person made the card."
+          },
+          "space": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CardState"
+          },
+          "thread": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "description": "What Approve does, in one line."
+          },
+          "tool": {
+            "type": "string"
+          },
+          "tool_version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Goes up with each change: two answers at the same time count as one.",
+            "minimum": 0
+          }
+        }
+      },
+      "ToolResult": {
+        "type": "string",
+        "description": "How a tool call ended.",
+        "enum": [
+          "ok",
+          "refused",
+          "error",
+          "waiting"
+        ]
+      },
       "Trigger": {
         "type": "object",
         "description": "An event trigger of a project: a new thread with `task` for each new\nevent of the kind `on` in the project's repository.",
@@ -9926,6 +10487,49 @@
             "type": "string"
           },
           "start": {
+            "type": "string"
+          }
+        }
+      },
+      "WorkComment": {
+        "type": "object",
+        "description": "A comment on a work item.",
+        "required": [
+          "id",
+          "item",
+          "project",
+          "author",
+          "author_id",
+          "author_name",
+          "body",
+          "created"
+        ],
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/AuthorKind"
+          },
+          "author_id": {
+            "type": "string"
+          },
+          "author_name": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "item": {
+            "type": "string",
+            "description": "The work item's ID."
+          },
+          "project": {
             "type": "string"
           }
         }

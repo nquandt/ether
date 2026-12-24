@@ -3442,3 +3442,89 @@ body {
 .o .f-kv.w-facts > span:has(.w-pick) {
   overflow: visible;
 }
+
+/* Cards: a write of the Assistant that waits for the person, with the exact
+   text (ui/ToolCards.tsx). */
+.o .tc-lines {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 21px;
+}
+.o .tc-lines dt {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--muted-foreground);
+}
+.o .tc-lines dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  /* The full height: Approve comes after all of the text, so no part of it
+     can hide in a box that scrolls. */
+}
+.o .tc-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.o .tc p {
+  margin: 0;
+}
+.o .tc.sm {
+  padding: 12px 14px;
+}
+.o .tc.sm .bt {
+  font-size: 14px;
+}
+.o .tc.sm .tc-lines {
+  font-size: 13px;
+  line-height: 19px;
+}
+.o .own-link {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.o .f-box.q-hand {
+  padding: 12px 14px;
+  gap: 8px;
+  background: var(--field);
+  border-color: var(--border);
+  font-size: 13px;
+}
+
+/* The comments of a work item. */
+.o .w-coms {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.o .w-coms h3 {
+  margin: 12px 0 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.o .w-com {
+  display: flex;
+  gap: 10px;
+  font-size: 14px;
+  line-height: 21px;
+}
+.o .w-com > div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.o .w-com .who {
+  margin: 0;
+}
+.o .w-add {
+  min-height: 0;
+  flex-direction: row;
+  align-items: flex-end;
+  gap: 8px;
+}

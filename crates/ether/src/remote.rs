@@ -343,53 +343,6 @@ fn end_answer(name: &str) -> Option<&'static str> {
     }
 }
 
-/// The Assistant's recall tools for a remote run, as on the stdio path
-/// (`sandbox/recall.ts`). Each has a route: the runner sends its calls to
-/// the node's gateway tool (`ether/recall`, `ether/thread`) on the runner
-/// connection, where the run token bound to the connection decides what
-/// the call may read (the person of the run, and only what that person can
-/// read now; see `gateway::ether_tool`).
-pub fn recall_tools() -> Vec<Tool> {
-    vec![
-        Tool {
-            name: "recall_search".into(),
-            description: "Search the person's history: every thread, message, decision (questions and answers), \
-                          plan, work item and PR title in their own space and in every project they are a member of, \
-                          archived projects included. Returns snippets with the space, thread, date and project. \
-                          Then read the threads you need with recall_read_thread before you answer."
-                .into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "q": {"type": "string", "description": "Words to find, for example: house roof cost"},
-                    "from": {"type": "string", "description": "From this day, YYYY-MM-DD"},
-                    "to": {"type": "string", "description": "Up to this day, YYYY-MM-DD (included)"},
-                    "project": {"type": "string", "description": "A project ID from an earlier result"},
-                    "kind": {"type": "string",
-                             "description": "Kinds, split by commas: message, thread, decision, plan, work_item, pr"}
-                },
-                "required": ["q"]
-            }),
-            route: Some("recall".into()),
-        },
-        Tool {
-            name: "recall_read_thread".into(),
-            description: "Read one thread that recall_search found: its title, project, plan, PR and all its \
-                          messages with dates."
-                .into(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "space": {"type": "string", "description": "The space of the hit"},
-                    "thread": {"type": "string", "description": "The thread ID of the hit"}
-                },
-                "required": ["space", "thread"]
-            }),
-            route: Some("thread".into()),
-        },
-    ]
-}
-
 /// The saved session for a stage.
 pub fn saved_session(data: Option<String>) -> Option<SavedSession> {
     data.map(|data| SavedSession {

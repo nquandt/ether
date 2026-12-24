@@ -31,7 +31,7 @@ use crate::progress::{self, ListedAgent, ListedItem, Progress};
 use crate::spaces::SpaceError;
 use crate::types::*;
 
-type S = State<Arc<App>>;
+pub(crate) type S = State<Arc<App>>;
 const COOKIE: &str = "ether_session";
 
 // ---- Errors ----
@@ -59,8 +59,13 @@ pub struct ChangedError {
 pub struct Fail(StatusCode, String, String, Option<Value>);
 
 impl Fail {
-    fn new(status: StatusCode, code: &str, msg: impl Into<String>) -> Self {
+    pub(crate) fn new(status: StatusCode, code: &str, msg: impl Into<String>) -> Self {
         Fail(status, code.into(), msg.into(), None)
+    }
+
+    /// The status and the words, for a caller that is not HTTP (a tool).
+    pub(crate) fn parts(self) -> (StatusCode, String) {
+        (self.0, self.2)
     }
 }
 
@@ -142,11 +147,11 @@ async fn save_edit<T: crate::model::Obj>(
     }
 }
 
-fn bad(msg: impl Into<String>) -> Fail {
+pub(crate) fn bad(msg: impl Into<String>) -> Fail {
     Fail::new(StatusCode::BAD_REQUEST, "refused", msg)
 }
 
-fn not_found(what: &str) -> Fail {
+pub(crate) fn not_found(what: &str) -> Fail {
     Fail::new(
         StatusCode::NOT_FOUND,
         "not_found",
@@ -154,7 +159,7 @@ fn not_found(what: &str) -> Fail {
     )
 }
 
-fn forbidden(msg: impl Into<String>) -> Fail {
+pub(crate) fn forbidden(msg: impl Into<String>) -> Fail {
     Fail::new(StatusCode::FORBIDDEN, "forbidden", msg)
 }
 
@@ -163,7 +168,7 @@ pub const ARCHIVED: &str =
     "this project is archived, so it is read-only: unarchive it to change it";
 
 /// Refuses a write in an archived project (409, code `archived`).
-fn writable(pr: &Project) -> Result<(), Fail> {
+pub(crate) fn writable(pr: &Project) -> Result<(), Fail> {
     if pr.archived.is_some() {
         return Err(Fail::new(StatusCode::CONFLICT, "archived", ARCHIVED));
     }
@@ -228,7 +233,7 @@ impl IntoResponse for Fail {
     }
 }
 
-type R<T> = Result<Json<T>, Fail>;
+pub(crate) type R<T> = Result<Json<T>, Fail>;
 
 // ---- Sign-in ----
 
@@ -2508,7 +2513,7 @@ pub struct NewBackend {
 
 /// A personal object (a login, a token) belongs to its person: only they see
 /// and change it, an owner included. A shared one has no person.
-fn visible_to(person: Option<&str>, personal_kind: bool, me: &Person) -> bool {
+pub(crate) fn visible_to(person: Option<&str>, personal_kind: bool, me: &Person) -> bool {
     match person {
         Some(x) => x == me.id,
         None => !personal_kind,
@@ -3255,7 +3260,7 @@ async fn git_repos(State(app): S, Me(me): Me, Path(id): Path<String>) -> R<Vec<R
 
 // ---- Projects and agents ----
 
-async fn team(app: &App) -> Result<String, Fail> {
+pub(crate) async fn team(app: &App) -> Result<String, Fail> {
     Ok(app
         .deployment()
         .await?
@@ -3268,7 +3273,11 @@ pub(crate) const NOT_A_MEMBER: &str = "you are not a member of this project";
 
 /// A project that `p` may read and change: as a member, or as the owner of
 /// the deployment. 404 if it does not exist, 403 if `p` may not.
-async fn readable_project(app: &App, p: &Person, id: &str) -> Result<(String, Project), Fail> {
+pub(crate) async fn readable_project(
+    app: &App,
+    p: &Person,
+    id: &str,
+) -> Result<(String, Project), Fail> {
     let t = team(app).await?;
     let pr = app
         .spaces
@@ -3295,7 +3304,7 @@ async fn readable_ids(app: &App, p: &Person) -> Result<HashSet<String>, Fail> {
 }
 
 /// 403 unless `p` may read the project `project` (no project: allowed).
-async fn may_read(app: &App, p: &Person, project: Option<&str>) -> Result<(), Fail> {
+pub(crate) async fn may_read(app: &App, p: &Person, project: Option<&str>) -> Result<(), Fail> {
     if let Some(id) = project
         && !p.owner
     {
@@ -3392,7 +3401,21 @@ fn project_repos(list: Vec<NewRepo>) -> Result<Vec<ProjectRepo>, Fail> {
 #[utoipa::path(post, path = "/projects", tag = "projects", request_body = NewProject,
     responses((status = 200, body = Project)))]
 async fn add_project(State(app): S, Me(p): Me, Json(b): Json<NewProject>) -> R<Project> {
-    let t = team(&app).await?;
+    Ok(Json(make_project(&app, &p, b, new_id("prj")).await?))
+}
+
+/// Makes the project with the ID `id`, once: a step that runs again finds
+/// the project of its first run.
+pub(crate) async fn make_project(
+    app: &App,
+    p: &Person,
+    b: NewProject,
+    id: String,
+) -> Result<Project, Fail> {
+    let t = team(app).await?;
+    if let Some(made) = app.spaces.get::<Project>(&t, &id).await? {
+        return Ok(made);
+    }
     let d = app
         .deployment()
         .await?
@@ -3437,7 +3460,7 @@ async fn add_project(State(app): S, Me(p): Me, Json(b): Json<NewProject>) -> R<P
         .to_uppercase();
     let project = Project {
         version: 0,
-        id: new_id("prj"),
+        id,
         space: t.clone(),
         name: b.name.trim().into(),
         key,
@@ -3458,9 +3481,9 @@ async fn add_project(State(app): S, Me(p): Me, Json(b): Json<NewProject>) -> R<P
     // The owner assigns the agent at once; for anyone else, an owner adds
     // the project on the agent's page before the agent runs in it.
     if let (Some(a), true) = (agent.as_mut(), p.owner) {
-        assign(&app, &t, a, &project.id).await?;
+        assign(app, &t, a, &project.id).await?;
     }
-    Ok(Json(project))
+    Ok(project)
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -3739,7 +3762,7 @@ async fn audit_export(
 }
 
 /// The owner of the deployment, or the person who made the project.
-fn admin_of(p: &Person, pr: &Project) -> bool {
+pub(crate) fn admin_of(p: &Person, pr: &Project) -> bool {
     p.owner || pr.admin() == Some(p.id.as_str())
 }
 
@@ -3750,19 +3773,23 @@ fn admin_of(p: &Person, pr: &Project) -> bool {
 #[utoipa::path(post, path = "/projects/{id}/archive", tag = "projects", params(("id" = String, Path)),
     responses((status = 200, body = Project), (status = 403, body = ApiError), (status = 409, body = ApiError)))]
 async fn archive_project(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Project> {
-    let t = team(&app).await?;
+    Ok(Json(archive(&app, &p, &id).await?))
+}
+
+pub(crate) async fn archive(app: &App, p: &Person, id: &str) -> Result<Project, Fail> {
+    let t = team(app).await?;
     let mut pr = app
         .spaces
-        .get::<Project>(&t, &id)
+        .get::<Project>(&t, id)
         .await?
         .ok_or_else(|| not_found("project"))?;
-    if !admin_of(&p, &pr) {
+    if !admin_of(p, &pr) {
         return Err(forbidden(
             "only the owner or the person who made the project archives it",
         ));
     }
     if pr.archived.is_some() {
-        return Ok(Json(pr));
+        return Ok(pr);
     }
     let q = Query::List {
         kind: "thread".into(),
@@ -3776,7 +3803,7 @@ async fn archive_project(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<
         .list_q::<Thread>(&t, q)
         .await?
         .into_iter()
-        .filter(|th| th.project.as_deref() == Some(id.as_str()) && th.works())
+        .filter(|th| th.project.as_deref() == Some(id) && th.works())
         .count();
     if working > 0 {
         let what = if working == 1 {
@@ -3792,7 +3819,7 @@ async fn archive_project(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<
     }
     pr.archived = Some(now_ms());
     app.spaces.put(&t, &pr).await?;
-    Ok(Json(pr))
+    Ok(pr)
 }
 
 /// Unarchives a project: it is writable again and back in the main list.
@@ -4065,7 +4092,11 @@ async fn agent_runs(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Vec<R
 
 /// A project that the signed-in person may change (a member, or the owner),
 /// and that is not archived.
-async fn member_project(app: &App, p: &Person, id: &str) -> Result<(String, Project), Fail> {
+pub(crate) async fn member_project(
+    app: &App,
+    p: &Person,
+    id: &str,
+) -> Result<(String, Project), Fail> {
     let (t, pr) = readable_project(app, p, id).await?;
     writable(&pr)?;
     Ok((t, pr))
@@ -4101,7 +4132,21 @@ async fn add_schedule(
     Path(id): Path<String>,
     Json(b): Json<NewSchedule>,
 ) -> R<Schedule> {
-    let (t, pr) = member_project(&app, &p, &id).await?;
+    Ok(Json(make_schedule(&app, &p, &id, b, new_id("sch")).await?))
+}
+
+/// Makes the schedule with the ID `sid`, once.
+pub(crate) async fn make_schedule(
+    app: &App,
+    p: &Person,
+    id: &str,
+    b: NewSchedule,
+    sid: String,
+) -> Result<Schedule, Fail> {
+    let (t, pr) = member_project(app, p, id).await?;
+    if let Some(made) = app.spaces.get::<Schedule>(&t, &sid).await? {
+        return Ok(made);
+    }
     let every_ms = b.every_minutes.saturating_mul(60_000);
     if every_ms < crate::triggers::MIN_EVERY_MS {
         return Err(bad("a schedule runs at most once a minute"));
@@ -4111,7 +4156,7 @@ async fn add_schedule(
     }
     let now = now_ms();
     let s = Schedule {
-        id: new_id("sch"),
+        id: sid,
         space: t.clone(),
         project: pr.id,
         name: b.name.trim().into(),
@@ -4124,7 +4169,7 @@ async fn add_schedule(
         created: now,
     };
     app.spaces.insert(&t, &s).await?;
-    Ok(Json(s))
+    Ok(s)
 }
 
 #[utoipa::path(delete, path = "/projects/{id}/schedules/{sid}", tag = "projects",
@@ -4178,7 +4223,21 @@ async fn add_trigger(
     Path(id): Path<String>,
     Json(b): Json<NewTrigger>,
 ) -> R<Trigger> {
-    let (t, pr) = member_project(&app, &p, &id).await?;
+    Ok(Json(make_trigger(&app, &p, &id, b, new_id("trg")).await?))
+}
+
+/// Makes the trigger with the ID `tid`, once.
+pub(crate) async fn make_trigger(
+    app: &App,
+    p: &Person,
+    id: &str,
+    b: NewTrigger,
+    tid: String,
+) -> Result<Trigger, Fail> {
+    let (t, pr) = member_project(app, p, id).await?;
+    if let Some(made) = app.spaces.get::<Trigger>(&t, &tid).await? {
+        return Ok(made);
+    }
     if b.task.trim().is_empty() || b.name.trim().is_empty() {
         return Err(bad("give the trigger a name and a task"));
     }
@@ -4190,7 +4249,7 @@ async fn add_trigger(
         )));
     }
     let tr = Trigger {
-        id: new_id("trg"),
+        id: tid,
         space: t.clone(),
         project: pr.id,
         name: b.name.trim().into(),
@@ -4201,7 +4260,7 @@ async fn add_trigger(
         created: now_ms(),
     };
     app.spaces.insert(&t, &tr).await?;
-    Ok(Json(tr))
+    Ok(tr)
 }
 
 #[utoipa::path(delete, path = "/projects/{id}/triggers/{tid}", tag = "projects",
@@ -4534,7 +4593,12 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
     Ok(Json(thread_view(&app, &p, &space, &thread.id).await?))
 }
 
-async fn thread_view(app: &App, p: &Person, space: &str, id: &str) -> Result<ThreadView, Fail> {
+pub(crate) async fn thread_view(
+    app: &App,
+    p: &Person,
+    space: &str,
+    id: &str,
+) -> Result<ThreadView, Fail> {
     let t = team(app).await?;
     if !app.can_see(p, space, &t) {
         return Err(forbidden("this space is private"));
@@ -5073,36 +5137,76 @@ pub struct NewWorkItem {
 #[utoipa::path(post, path = "/work", tag = "work", request_body = NewWorkItem,
     responses((status = 200, body = WorkItem)))]
 async fn add_work(State(app): S, Me(p): Me, Json(b): Json<NewWorkItem>) -> R<WorkItem> {
-    let (t, mut pr) = readable_project(&app, &p, &b.project).await?;
-    writable(&pr)?;
+    let (t, pr) = readable_project(&app, &p, &b.project).await?;
     if let Some(a) = &b.assignee {
         progress::check_assignee(&app, &t, &pr, a).await?;
     }
-    let n = pr.next_item;
-    pr.next_item += 1;
-    app.spaces.put(&t, &pr).await?;
-    let now = now_ms();
-    let item = WorkItem {
-        version: 0,
-        id: new_id("wi"),
-        project: pr.id.clone(),
-        key: format!("{}-{n}", pr.key),
-        title: b.title.trim().into(),
+    let new = ItemText {
+        title: b.title,
         body: b.body.unwrap_or_default(),
-        state: ItemState::Todo,
-        thread: None,
-        prs: Vec::new(),
-        created: now,
-        updated: now,
         assignee: b.assignee,
-        created_by: Some(p.id.clone()),
+        by: Some(p.id.clone()),
     };
-    app.spaces.put(&t, &item).await?;
+    let item = make_item(&app, &t, pr, new, new_id("wi")).await?;
     if b.start {
         let (item, _) = start_item(&app, &p, &t, item).await?;
         return Ok(Json(item));
     }
     Ok(Json(item))
+}
+
+/// What a new work item starts with. `by`: the person who adds it.
+pub(crate) struct ItemText {
+    pub title: String,
+    pub body: String,
+    pub assignee: Option<Assignee>,
+    pub by: Option<String>,
+}
+
+/// Makes the work item with the ID `id` in the project, once. The number
+/// and the item go in one write.
+pub(crate) async fn make_item(
+    app: &App,
+    t: &str,
+    pr: Project,
+    new: ItemText,
+    id: String,
+) -> Result<WorkItem, Fail> {
+    use crate::model::{Cmd, insert_cmd, patch_cmd};
+    writable(&pr)?;
+    if let Some(made) = app.spaces.get::<WorkItem>(t, &id).await? {
+        return Ok(made);
+    }
+    let n = pr.next_item;
+    let now = now_ms();
+    let item = WorkItem {
+        version: 0,
+        id,
+        project: pr.id.clone(),
+        key: format!("{}-{n}", pr.key),
+        title: new.title.trim().into(),
+        body: new.body,
+        state: ItemState::Todo,
+        thread: None,
+        prs: Vec::new(),
+        created: now,
+        updated: now,
+        assignee: new.assignee,
+        created_by: new.by,
+    };
+    let cmds = vec![
+        insert_cmd(&item),
+        patch_cmd::<Project>(&pr.id, json!({"next_item": n + 1})),
+    ];
+    let effects = Vec::new();
+    match app.spaces.write(t, Cmd::Batch { cmds, effects }).await {
+        // The same request on another node made it just now.
+        Err(SpaceError::Refused(w)) => match app.spaces.get(t, &item.id).await? {
+            Some(made) => Ok(made),
+            None => Err(bad(w)),
+        },
+        r => r.map(|_| item).map_err(Fail::from),
+    }
 }
 
 /// Starts a thread and a run for a work item. Returns the item and the ID of
@@ -5635,6 +5739,10 @@ async fn apply_update(
 #[utoipa::path(get, path = "/nodes", tag = "nodes",
     responses((status = 200, body = NodesView), (status = 403, body = ApiError)))]
 async fn nodes(State(app): S, _me: Me) -> R<NodesView> {
+    Ok(Json(nodes_of(&app).await?))
+}
+
+pub(crate) async fn nodes_of(app: &App) -> Result<NodesView, Fail> {
     if app.company() {
         return Err(forbidden(crate::entra_sign_in::JOIN_OFF));
     }
@@ -5659,7 +5767,7 @@ async fn nodes(State(app): S, _me: Me) -> R<NodesView> {
         leads: leads_of(&app.node_id),
         cert_expires: Some(mesh.cert().expires * 1000),
         slots: Some(app.slots),
-        running: Some(crate::runner::running_count(&app)),
+        running: Some(crate::runner::running_count(app)),
     }];
     // What each other node says of itself (none from an older node).
     let reports: Vec<crate::update::NodeUpdate> =
@@ -5682,11 +5790,11 @@ async fn nodes(State(app): S, _me: Me) -> R<NodesView> {
             running: room.map(|c| c.slots.saturating_sub(c.free) as usize),
         });
     }
-    Ok(Json(NodesView {
+    Ok(NodesView {
         nodes,
         deployment_id: mesh.cert().deployment.clone(),
         ticket: mesh.ticket().to_string(),
-    }))
+    })
 }
 
 // ---- Events ----
@@ -5934,6 +6042,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(storage_move))
         .routes(routes!(storage_trust_key))
         .routes(routes!(events))
+        .merge(crate::tools::api::routes())
         .split_for_parts()
 }
 

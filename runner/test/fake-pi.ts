@@ -66,12 +66,15 @@ function system(): Msg[] {
   return existsSync(p) ? [{ role: "system", content: readFileSync(p, "utf8") }] : [];
 }
 
+/** The run's tools, as Pi offers them to the model. */
+const offered = tools.tools.map((t) => ({ type: "function", function: { name: t.name } }));
+
 /** One model call through the forward, streamed. */
 async function call(): Promise<{ text: string; calls: { id: string; name: string; args: string }[]; tokens: number }> {
   const r = await fetch(`${provider.baseUrl}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${provider.apiKey}` },
-    body: JSON.stringify({ model, stream: true, messages: [...system(), ...messages] }),
+    body: JSON.stringify({ model, stream: true, messages: [...system(), ...messages], tools: offered }),
   });
   if (r.status !== 200) throw new Error(`model call: ${r.status} ${await r.text()}`);
   const body = await r.text();

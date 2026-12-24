@@ -1,14 +1,16 @@
-import { Fragment } from 'react';
+import { Fragment, useState } from 'react';
 import { Link, useCanGoBack, useNavigate, useParams, useRouter } from '@tanstack/react-router';
 import type { ItemState, ListedItem, Project, ListedThread } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, usePeople, useProjects, useThreads, useWork } from '../api/hooks';
-import { agoWords, capital, money, plural, useIsPhone } from '../lib/format';
+import { useAct, useComments, usePeople, useProjects, useThreads, useWork } from '../api/hooks';
+import { agoWords, capital, initials, letter, money, plural, useIsPhone } from '../lib/format';
 import { decisionLine, decisionOf, itemTone, statusLine, type Decision } from '../lib/work';
 import { useCtx } from '../shell/me';
 import { AssigneePicker, useAssigned } from '../ui/assignee';
 import { Dot, Empty, ErrorLine, QueryState, useEscape } from '../ui/bits';
 import { Back, Close, External } from '../ui/icons';
+import { TextBox } from '../ui/Composer';
+import { Markdown } from '../ui/Markdown';
 import { Picker } from '../ui/Picker';
 import { PausedView } from './Paused';
 
@@ -147,7 +149,48 @@ function ItemBody({ i, t, project, docked }: { i: ListedItem; t: ListedThread | 
         <span>{capital(agoWords(i.updated))}</span>
       </div>
       <ErrorLine error={start.error ?? patch.error} />
+      <Comments key={i.id} item={i.id} closed={archived} />
     </>
+  );
+}
+
+/** What people and agents say about the item, the oldest first, and a box to add to it. */
+function Comments({ item, closed }: { item: string; closed: boolean }) {
+  const comments = useComments(item);
+  const [text, setText] = useState('');
+  const add = useAct(() => call(api.POST('/work/{id}/comments', { params: { path: { id: item } }, body: { body: text.trim() } })));
+  const send = () => {
+    if (text.trim() && !add.blocked) add.mutate(undefined, { onSuccess: () => setText('') });
+  };
+  const list = comments.data ?? [];
+  if (closed && !list.length) return null;
+  return (
+    <section className="w-coms" aria-label="Comments">
+      <h3>Comments</h3>
+      {comments.isError && <QueryState q={comments} what="the comments" />}
+      {list.map((c) => (
+        <article key={c.id} className="w-com">
+          <span className={'f-av' + (c.author === 'person' ? '' : ' ag')} aria-hidden="true">
+            {c.author === 'person' ? initials(c.author_name) : letter(c.author_name)}
+          </span>
+          <div>
+            <p className="who">
+              <b>{c.author_name}</b> <span className="muted">{agoWords(c.created)}</span>
+            </p>
+            <Markdown text={c.body} />
+          </div>
+        </article>
+      ))}
+      {!closed && (
+        <div className="f-composer w-add">
+          <TextBox value={text} onChange={setText} onSend={send} placeholder="Add a comment" />
+          <button className="f-btn" disabled={!text.trim() || add.blocked} onClick={send}>
+            Comment
+          </button>
+        </div>
+      )}
+      <ErrorLine error={add.error} />
+    </section>
   );
 }
 

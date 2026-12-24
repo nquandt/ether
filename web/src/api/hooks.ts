@@ -15,6 +15,7 @@ export const keys = {
   thread: (space: string, id: string) => ['thread', space, id] as const,
   diff: (space: string, run: string) => ['diff', space, run] as const,
   inbox: ['inbox'] as const,
+  cards: (thread: string | null) => ['cards', thread] as const,
   projects: ['projects'] as const,
   agents: ['agents'] as const,
   agentRuns: (id: string) => ['agent-runs', id] as const,
@@ -26,6 +27,7 @@ export const keys = {
   copilotSignIn: ['copilot-sign-in'] as const,
   githubSignIn: ['github-sign-in'] as const,
   work: ['work'] as const,
+  comments: (item: string) => ['comments', item] as const,
   nodes: ['nodes'] as const,
   system: ['system'] as const,
   people: ['people'] as const,
@@ -76,6 +78,20 @@ export const useThreads = () => useQuery({ queryKey: keys.threads, queryFn: () =
 /** The person's open quick chats, newest first. */
 export const useQuickChats = () => useQuery({ queryKey: keys.quick, queryFn: () => call(api.GET('/quick')) });
 export const useInbox = () => useQuery({ queryKey: keys.inbox, queryFn: () => call(api.GET('/inbox')) });
+/** The writes of the Assistant that wait for the person. */
+export const useCards = () => useQuery({ queryKey: keys.cards(null), queryFn: () => call(api.GET('/cards')) });
+/** The cards of one thread of the person's own space, in every state. */
+export const useThreadCards = (thread: string, enabled = true) =>
+  useQuery({
+    queryKey: keys.cards(thread),
+    queryFn: () => call(api.GET('/cards', { params: { query: { thread } } })),
+    enabled,
+  });
+export const useComments = (item: string) =>
+  useQuery({
+    queryKey: keys.comments(item),
+    queryFn: () => call(api.GET('/work/{id}/comments', { params: { path: { id: item } } })),
+  });
 export const useProjects = () => useQuery({ queryKey: keys.projects, queryFn: () => call(api.GET('/projects')) });
 export const useAgents = () => useQuery({ queryKey: keys.agents, queryFn: () => call(api.GET('/agents')) });
 export const useBackends = () => useQuery({ queryKey: keys.backends, queryFn: () => call(api.GET('/backends')) });

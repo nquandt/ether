@@ -14,6 +14,7 @@ use serde_json::json;
 use crate::app::App;
 use crate::model::{Cmd, DEPLOYMENT, Query};
 use crate::spaces::{Res, SpaceError};
+use crate::tools::types::{ToolCall, ToolCard};
 use crate::types::*;
 
 /// A quick chat closes this long after its last message.
@@ -150,7 +151,13 @@ async fn close(app: &App, space: &str, t: &Thread, runs: &[&Run]) -> Res<()> {
     for m in app.spaces.list::<Message>(space, Some(&t.id)).await? {
         delete(app, space, "message", &m.id).await?;
     }
+    for c in app.spaces.list::<ToolCard>(space, Some(&t.id)).await? {
+        delete(app, space, "toolcard", &c.id).await?;
+    }
     for r in runs {
+        for c in app.spaces.list::<ToolCall>(space, Some(&r.id)).await? {
+            delete(app, space, "toolcall", &c.id).await?;
+        }
         for s in app.spaces.list::<Step>(space, Some(&r.id)).await? {
             delete(app, space, "step", &s.id).await?;
         }

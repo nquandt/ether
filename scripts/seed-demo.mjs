@@ -908,6 +908,41 @@ async function main() {
     ],
     run: { state: 'done', started: 2 * day, spent: 4, tokens: 6200, steps: [] },
   });
+  // Cards of the Assistant, one in each state. Approve on the first one does
+  // the real thing: it adds a comment.
+  const card = (key, title, lines, action, state, ago, o = {}) =>
+    mine('toolcard', {
+      id: sid(`card-${key}-${now}`),
+      space: '',
+      thread: sid('th-p-long'),
+      run: null,
+      person: me.id,
+      tool: `ether_${action.do}`,
+      tool_version: 1,
+      title,
+      lines: lines.map(([label, text]) => ({ label, text })),
+      action,
+      state,
+      created: at(ago),
+      ...o,
+    });
+  const brief = 'Add a retry to the import job.\n\nThe job stops at the first timeout of the source. Try 3 times with a growing pause, and write each try to the log.\n\nDone when a test shows an import that works on the second try.';
+  card('comment', `Comment on ${linked.review.key}`, [['Work item', `${linked.review.key} in ${project.name}`], ['Text', 'The header must also show the version of the node.'], ['Who can read it', 'Ana, Mira']], { do: 'work_comment', item: linked.review.id, text: 'The header must also show the version of the node.' }, 'waiting', 3 * min);
+  card('hand', `Start a thread with Rook in ${project.name}`, [['Project', project.name], ['Agent', 'Rook'], ['Text', brief], ['Who can read it', 'Ana, Mira']], { do: 'handover', project: project.id, agent: rook.id, brief }, 'waiting', 5 * min);
+  card('failed', `Start a thread with Wren in ${project.name}`, [['Project', project.name], ['Agent', 'Wren'], ['Text', 'Update the import guide.']], { do: 'handover', project: project.id, agent: wren.id, brief: 'Update the import guide.' }, 'failed', 40 * min, { decided: at(39 * min), result: 'the agent Wren is stopped' });
+  card('no', 'Archive the project Old site', [['Project', 'Old site']], { do: 'project_archive', project: 'seed-gone' }, 'declined', 50 * min, { decided: at(49 * min) });
+  card('yes', `Make a work item in ${project.name}`, [['Project', project.name], ['Title', linked.review.title]], { do: 'work_create', project: project.id, title: linked.review.title, body: '' }, 'approved', hour, { decided: at(59 * min), result: `Made work item ${linked.review.key}`, link: `/work/${linked.review.id}` });
+
+  // Comments on a work item, and calls of the Ether tools for the audit.
+  const comment = (key, author, who, body, ago) =>
+    team('workcomment', { id: sid(`comment-${key}`), item: linked.review.id, project: project.id, author, author_id: who.id, author_name: who.name, body, created: at(ago) });
+  comment('a', 'person', people.Mira || me, 'Can it also show how long the node runs?', 3 * hour);
+  comment('b', 'agent', rook, 'The uptime is in the tooltip. I kept the header short because the phone has **no room** for it.', 2 * hour);
+  const tool = (key, name, result, ago, reason = null) =>
+    team('toolcall', { id: sid(`tool-${key}`), run: sid('run-review'), thread: sid('th-review'), worker: 'Rook', agent: rook.id, tool: name, version: 1, input_sha256: '0'.repeat(64), result, reason, ms: 12, created: at(ago) });
+  tool('a', 'ether_work_get', 'ok', 8 * min);
+  tool('b', 'ether_project_create', 'refused', 9 * min, 'an agent works only in its project');
+
   thread('me', 'p-short', {
     title: 'Regex for a semver tag',
     worker: 'Assistant',

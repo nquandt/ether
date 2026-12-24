@@ -1,0 +1,894 @@
+//! The writes: what a call asks for ([`plan`]), and doing it ([`run`]).
+//!
+//! `plan` reads the input, finds the objects that it names and puts it in
+//! words; it writes nothing. `run` does it, with the permission check of the
+//! API route as it is at that moment. Each object that `run` makes has an ID
+//! from the key of the call, so a second run of the same call finds the
+//! first object and makes nothing twice.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::access::{Actor, Caller};
+use super::registry::Who;
+use super::types::*;
+use super::{No, Out, input, no};
+use crate::api;
+use crate::app::{App, key_id, now_ms};
+use crate::model::DEPLOYMENT;
+use crate::spaces::SpaceError;
+use crate::types::*;
+
+/// A write as the node keeps it in a card and runs it. IDs, not names: what
+/// the person approves is what runs, also when a name changed since.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Action {
+    ProjectCreate {
+        name: String,
+        key: Option<String>,
+        repos: Vec<(GitHost, String, String)>,
+        agent: Option<String>,
+    },
+    ProjectArchive {
+        project: String,
+    },
+    WorkCreate {
+        project: String,
+        title: String,
+        body: String,
+    },
+    WorkComment {
+        item: String,
+        text: String,
+    },
+    Handover {
+        project: String,
+        agent: Option<String>,
+        brief: String,
+    },
+    ScheduleCreate {
+        project: String,
+        name: String,
+        task: String,
+        every_minutes: u64,
+    },
+    ScheduleDelete {
+        project: String,
+        id: String,
+    },
+    TriggerCreate {
+        project: String,
+        name: String,
+        on: EventKind,
+        task: String,
+    },
+    TriggerDelete {
+        project: String,
+        id: String,
+    },
+}
+
+/// A write that is ready to run or to go on a card.
+pub struct Plan {
+    pub action: Action,
+    /// What it does, in one line.
+    pub title: String,
+    /// The exact input, in words.
+    pub lines: Vec<CardLine>,
+    /// Nobody but the person can read what it writes.
+    pub private: bool,
+}
+
+/// What a write did.
+pub struct Did {
+    pub text: String,
+    /// The line in the thread: Markdown with a link of the web app.
+    pub line: String,
+    /// The text that was written, folded under the line.
+    pub more: String,
+    pub link: String,
+}
+
+const MAX_TITLE: usize = 200;
+const MAX_TEXT: usize = 20_000;
+
+/// Text of a model as a person reads it on a card: with no characters that
+/// hide something or change the order of the words.
+pub fn clean(s: &str) -> String {
+    s.replace("\r\n", "\n")
+        .chars()
+        .filter(|c| {
+            let hidden = matches!(*c,
+                '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0000}'..='\u{e007f}');
+            !hidden && (!c.is_control() || matches!(c, '\n' | '\t'))
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn one_line(s: &str, what: &str) -> Out<String> {
+    let s = clean(s).split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.is_empty() {
+        return Err(no(format!("{what} is empty")));
+    }
+    if s.chars().count() > MAX_TITLE {
+        return Err(no(format!(
+            "{what} is too long: at most {MAX_TITLE} characters"
+        )));
+    }
+    Ok(s)
+}
+
+fn long(s: &str, what: &str) -> Out<String> {
+    let s = clean(s);
+    if s.is_empty() {
+        return Err(no(format!("{what} is empty")));
+    }
+    if s.chars().count() > MAX_TEXT {
+        return Err(no(format!(
+            "{what} is too long: at most {MAX_TEXT} characters"
+        )));
+    }
+    Ok(s)
+}
+
+fn line(label: &str, text: impl Into<String>) -> CardLine {
+    CardLine {
+        label: label.into(),
+        text: text.into(),
+    }
+}
+
+fn open(p: &Project) -> Out<&Project> {
+    match p.archived {
+        Some(_) => Err(no(api::ARCHIVED)),
+        None => Ok(p),
+    }
+}
+
+/// Who reads what goes into the project: a line for the card, and whether it
+/// is only `me`.
+async fn readers(app: &App, p: &Project, me: Option<&Person>) -> Out<(CardLine, bool)> {
+    let people = app.spaces.list::<Person>(DEPLOYMENT, None).await?;
+    let names: Vec<String> = people
+        .iter()
+        .filter(|x| !x.removed && p.readable_by(x))
+        .map(|x| x.name.clone())
+        .collect();
+    let only_me = me.is_some_and(|me| {
+        people
+            .iter()
+            .filter(|x| !x.removed && p.readable_by(x))
+            .all(|x| x.id == me.id)
+    });
+    let who = match names.len() {
+        0..=5 => names.join(", "),
+        n => format!("{} and {} more people", names[..4].join(", "), n - 4),
+    };
+    Ok((line("Who can read it", who), only_me))
+}
+
+/// The agent of a hand-over. A thread in a project works as the project's
+/// agent: another agent is refused here until a thread can have its own.
+fn agent_for(p: &Project, agents: &[Agent], asked: Option<&str>) -> Out<(Option<String>, String)> {
+    let own = match &p.acts_as {
+        ActsAs::Agent { agent } => agents.iter().find(|a| &a.id == agent),
+        ActsAs::Owner { .. } => None,
+    };
+    let asked = asked.map(str::trim).filter(|n| !n.is_empty());
+    let a = match asked {
+        // Another agent that an owner gave this project.
+        Some(name) => {
+            let fits = |a: &&Agent| a.id == name || a.name.eq_ignore_ascii_case(name);
+            let here = |a: &&Agent| a.projects.contains(&p.id);
+            let found = own.filter(fits);
+            found.or_else(|| agents.iter().filter(here).find(fits))
+        }
+        None => own,
+    };
+    match (a, asked, &p.acts_as) {
+        (Some(a), _, _) if a.stopped => Err(no(format!("the agent {} is stopped", a.name))),
+        (Some(a), _, _) => Ok((Some(a.id.clone()), a.name.clone())),
+        (None, Some(_), _) => {
+            let mut names: Vec<&str> = agents
+                .iter()
+                .filter(|a| a.projects.contains(&p.id))
+                .map(|a| a.name.as_str())
+                .collect();
+            if own.is_none() {
+                names.push("the Assistant of its owner (leave out the agent)");
+            }
+            Err(no(format!(
+                "that agent does not work in the project {}. These do: {}",
+                p.name,
+                names.join(", ")
+            )))
+        }
+        (None, None, ActsAs::Agent { .. }) => Err(no("the agent of this project is gone")),
+        (None, None, ActsAs::Owner { .. }) => Ok((None, "Assistant".into())),
+    }
+}
+
+/// Reads the input of the write `name` and checks it. Writes nothing.
+pub async fn plan(app: &App, c: &Caller, name: &str, args: &Value) -> Out<Plan> {
+    let me = match c.who {
+        Who::Project => None,
+        _ => Some(c.person()?),
+    };
+    match name {
+        "ether_project_create" => {
+            let i: ProjectCreateIn = input(args)?;
+            let name = one_line(&i.name, "the name")?;
+            if i.repos.is_empty() {
+                return Err(no("give the project at least one repository"));
+            }
+            let mut repos = Vec::new();
+            for r in &i.repos {
+                let branch = match r.default_branch.as_deref().map(str::trim) {
+                    None | Some("") => "main".to_string(),
+                    Some(b) => one_line(b, "the branch")?,
+                };
+                repos.push((r.host, one_line(&r.name, "the repository")?, branch));
+            }
+            check_repos(repos.iter().map(|r| r.1.as_str())).map_err(no)?;
+            let key = i.key.as_deref().map(str::trim).filter(|k| !k.is_empty());
+            let key = key.map(|k| one_line(k, "the key")).transpose()?;
+            let asked = i.agent.as_deref().map(str::trim).filter(|a| !a.is_empty());
+            let agent = match asked {
+                None => None,
+                Some(a) => {
+                    let all = app.spaces.list::<Agent>(&c.team, None).await?;
+                    let fit = |x: &Agent| x.id == a || x.name.eq_ignore_ascii_case(a);
+                    let found = all.into_iter().find(fit);
+                    Some(found.ok_or_else(|| no("no such agent"))?)
+                }
+            };
+            let mut lines = vec![line("Name", &name)];
+            if let Some(k) = &key {
+                lines.push(line("Key", k));
+            }
+            for (host, repo, branch) in &repos {
+                let host = match host {
+                    GitHost::Github => "GitHub",
+                    GitHost::AzureDevops => "Azure DevOps",
+                };
+                lines.push(line(
+                    "Repository",
+                    format!("{repo} ({host}, branch {branch})"),
+                ));
+            }
+            let works = agent.as_ref().map_or("you", |a| a.name.as_str());
+            lines.push(line("Works as", works));
+            Ok(Plan {
+                title: format!("Make the project {name}"),
+                action: Action::ProjectCreate {
+                    name,
+                    key,
+                    repos,
+                    agent: agent.map(|a| a.id),
+                },
+                lines,
+                private: false,
+            })
+        }
+        "ether_project_archive" => {
+            let i: ProjectIn = input(args)?;
+            let p = c.project(i.project.as_deref())?;
+            if p.archived.is_some() {
+                return Err(no("this project is archived already"));
+            }
+            Ok(Plan {
+                title: format!("Archive the project {}", p.name),
+                lines: vec![
+                    line("Project", format!("{} ({})", p.name, p.key)),
+                    line(
+                        "What happens",
+                        "It becomes read-only and leaves the main list. Nothing is deleted, and you can bring it back.",
+                    ),
+                ],
+                action: Action::ProjectArchive {
+                    project: p.id.clone(),
+                },
+                private: false,
+            })
+        }
+        "ether_work_create" => {
+            let i: WorkCreateIn = input(args)?;
+            let p = open(c.project(i.project.as_deref())?)?;
+            let title = one_line(&i.title, "the title")?;
+            let body = clean(i.body.as_deref().unwrap_or_default());
+            if !body.is_empty() {
+                long(&body, "the text")?;
+            }
+            let (who, private) = readers(app, p, me).await?;
+            let mut lines = vec![line("Project", &p.name), line("Title", &title)];
+            if !body.is_empty() {
+                lines.push(line("Text", &body));
+            }
+            lines.push(who);
+            Ok(Plan {
+                title: format!("Make a work item in {}", p.name),
+                action: Action::WorkCreate {
+                    project: p.id.clone(),
+                    title,
+                    body,
+                },
+                lines,
+                private,
+            })
+        }
+        "ether_work_comment" => {
+            let i: WorkCommentIn = input(args)?;
+            let (item, p) = c.item(app, &i.item).await?;
+            let p = open(p)?;
+            let text = long(&i.text, "the comment")?;
+            let (who, private) = readers(app, p, me).await?;
+            Ok(Plan {
+                title: format!("Comment on {}", item.key),
+                lines: vec![
+                    line(
+                        "Work item",
+                        format!("{} {} ({})", item.key, item.title, p.name),
+                    ),
+                    line("Comment", &text),
+                    who,
+                ],
+                action: Action::WorkComment {
+                    item: item.id,
+                    text,
+                },
+                private,
+            })
+        }
+        "ether_handover" => {
+            let i: HandoverIn = input(args)?;
+            let p = open(c.project(Some(&i.project))?)?;
+            handover(app, &c.team, p, i.agent.as_deref(), &i.brief).await
+        }
+        "ether_schedule_create" => {
+            let i: ScheduleCreateIn = input(args)?;
+            let p = open(c.project(Some(&i.project))?)?;
+            let (name, task) = (one_line(&i.name, "the name")?, long(&i.task, "the task")?);
+            if i.every_minutes == 0 {
+                return Err(no("a schedule runs at most once a minute"));
+            }
+            Ok(Plan {
+                title: format!("Add a schedule to {}", p.name),
+                lines: vec![
+                    line("Project", &p.name),
+                    line("Name", &name),
+                    line("Runs every", minutes(i.every_minutes)),
+                    line("Task", &task),
+                ],
+                action: Action::ScheduleCreate {
+                    project: p.id.clone(),
+                    name,
+                    task,
+                    every_minutes: i.every_minutes,
+                },
+                private: false,
+            })
+        }
+        "ether_schedule_delete" => {
+            let i: DeleteIn = input(args)?;
+            let p = open(c.project(Some(&i.project))?)?;
+            let s = app.spaces.get::<Schedule>(&c.team, i.id.trim()).await?;
+            let s = s
+                .filter(|s| s.project == p.id)
+                .ok_or_else(|| no("no such schedule"))?;
+            Ok(Plan {
+                title: format!("Delete the schedule {}", clean(&s.name)),
+                lines: vec![
+                    line("Project", &p.name),
+                    line("Runs every", minutes(s.every_ms / 60_000)),
+                    line("Task", clean(&s.task)),
+                ],
+                action: Action::ScheduleDelete {
+                    project: p.id.clone(),
+                    id: s.id,
+                },
+                private: false,
+            })
+        }
+        "ether_trigger_create" => {
+            let i: TriggerCreateIn = input(args)?;
+            let p = open(c.project(Some(&i.project))?)?;
+            let (name, task) = (one_line(&i.name, "the name")?, long(&i.task, "the task")?);
+            Ok(Plan {
+                title: format!("Add an event trigger to {}", p.name),
+                lines: vec![
+                    line("Project", &p.name),
+                    line("Name", &name),
+                    line("Starts for", event(i.on)),
+                    line("Task", &task),
+                ],
+                action: Action::TriggerCreate {
+                    project: p.id.clone(),
+                    name,
+                    on: i.on,
+                    task,
+                },
+                private: false,
+            })
+        }
+        "ether_trigger_delete" => {
+            let i: DeleteIn = input(args)?;
+            let p = open(c.project(Some(&i.project))?)?;
+            let t = app.spaces.get::<Trigger>(&c.team, i.id.trim()).await?;
+            let t = t
+                .filter(|t| t.project == p.id)
+                .ok_or_else(|| no("no such trigger"))?;
+            Ok(Plan {
+                title: format!("Delete the event trigger {}", clean(&t.name)),
+                lines: vec![
+                    line("Project", &p.name),
+                    line("Starts for", event(t.on)),
+                    line("Task", clean(&t.task)),
+                ],
+                action: Action::TriggerDelete {
+                    project: p.id.clone(),
+                    id: t.id,
+                },
+                private: false,
+            })
+        }
+        _ => Err(No::Unknown),
+    }
+}
+
+/// A hand-over: always with a card, whoever asks for it.
+pub async fn handover(
+    app: &App,
+    team: &str,
+    p: &Project,
+    agent: Option<&str>,
+    brief: &str,
+) -> Out<Plan> {
+    let brief = long(brief, "the brief")?;
+    let agents = app.spaces.list::<Agent>(team, None).await?;
+    let (agent, name) = agent_for(p, &agents, agent)?;
+    let (who, _) = readers(app, p, None).await?;
+    Ok(Plan {
+        title: format!("Start a thread with {name} in {}", p.name),
+        lines: vec![
+            line("Project", &p.name),
+            line("Agent", name),
+            line("Text", &brief),
+            who,
+        ],
+        action: Action::Handover {
+            project: p.id.clone(),
+            agent,
+            brief,
+        },
+        private: false,
+    })
+}
+
+fn minutes(m: u64) -> String {
+    match m {
+        m if m > 0 && m % 1440 == 0 => plural(m / 1440, "day"),
+        m if m > 0 && m % 60 == 0 => plural(m / 60, "hour"),
+        m => plural(m, "minute"),
+    }
+}
+
+fn plural(n: u64, what: &str) -> String {
+    match n {
+        1 => format!("1 {what}"),
+        n => format!("{n} {what}s"),
+    }
+}
+
+fn event(on: EventKind) -> &'static str {
+    match on {
+        EventKind::Issue => "each new issue",
+        EventKind::PullRequest => "each new pull request",
+    }
+}
+
+/// Text inside a line of Markdown: it cannot make a link of its own.
+fn plain(s: &str) -> String {
+    s.replace('[', "(").replace(']', ")").replace('\n', " ")
+}
+
+impl Did {
+    fn new(what: &str, name: &str, link: String, after: &str, more: String) -> Did {
+        let after = match after {
+            "" => String::new(),
+            a => format!(": {}", plain(a)),
+        };
+        let name = plain(name);
+        Did {
+            text: format!("{what} {name}{after}"),
+            line: format!("{what} [{name}]({link}){after}"),
+            more,
+            link,
+        }
+    }
+}
+
+/// Does the write, once for each `key`. The permission check is the one of
+/// the API route, on what the node knows now.
+pub async fn run(app: &App, who: &Actor, a: &Action, key: &str) -> Out<Did> {
+    // Only a person, by a card, does more than the small writes.
+    let person = match who {
+        Actor::Person(p) => Some(p),
+        Actor::Run { .. } => None,
+    };
+    let by_card = || person.ok_or_else(|| no("only a person can do this"));
+    match a {
+        Action::ProjectCreate {
+            name,
+            key: short,
+            repos,
+            agent,
+        } => {
+            let new = api::NewProject {
+                name: name.clone(),
+                key: short.clone(),
+                repos: repos
+                    .iter()
+                    .map(|(host, name, branch)| api::NewRepo {
+                        host: *host,
+                        name: name.clone(),
+                        default_branch: Some(branch.clone()),
+                    })
+                    .collect(),
+                host: None,
+                repo: None,
+                default_branch: None,
+                agent: agent.clone(),
+            };
+            let p = api::make_project(app, by_card()?, new, key_id("pr", &[key])).await?;
+            let link = format!("/projects/{}", p.id);
+            Ok(Did::new(
+                "Made the project",
+                &p.name,
+                link,
+                "",
+                String::new(),
+            ))
+        }
+        Action::ProjectArchive { project } => {
+            let p = api::archive(app, by_card()?, project).await?;
+            let link = format!("/projects/{}", p.id);
+            Ok(Did::new(
+                "Archived the project",
+                &p.name,
+                link,
+                "",
+                String::new(),
+            ))
+        }
+        Action::WorkCreate {
+            project,
+            title,
+            body,
+        } => {
+            let (team, pr) = writable_project(app, who, project).await?;
+            let new = api::ItemText {
+                title: title.clone(),
+                body: body.clone(),
+                assignee: None,
+                by: match who {
+                    Actor::Person(p) => Some(p.id.clone()),
+                    Actor::Run { for_person, .. } => for_person.as_ref().map(|p| p.id.clone()),
+                },
+            };
+            let id = key_id("wi", &[key]);
+            let i = api::make_item(app, &team, pr, new, id).await?;
+            let link = item_link(&i);
+            Ok(Did::new("Made work item", &i.key, link, &i.title, i.body))
+        }
+        Action::WorkComment { item, text } => {
+            let team = api::team(app).await?;
+            let i = app.spaces.get::<WorkItem>(&team, item).await?;
+            let i = i.ok_or_else(|| no("no such work item"))?;
+            writable_project(app, who, &i.project).await?;
+            let c = comment(app, &team, &i, who, text, key_id("wc", &[key])).await?;
+            let link = item_link(&i);
+            Ok(Did::new("Commented on", &i.key, link, &i.title, c.body))
+        }
+        Action::Handover {
+            project,
+            agent,
+            brief,
+        } => {
+            let p = by_card()?;
+            start(app, p, project, agent.as_deref(), brief, key).await
+        }
+        Action::ScheduleCreate {
+            project,
+            name,
+            task,
+            every_minutes,
+        } => {
+            let new = api::NewSchedule {
+                name: name.clone(),
+                task: task.clone(),
+                every_minutes: *every_minutes,
+                first: None,
+                missed: None,
+            };
+            let id = key_id("sch", &[key]);
+            let s = api::make_schedule(app, by_card()?, project, new, id).await?;
+            let link = format!("/projects/{project}/settings/automation");
+            Ok(Did::new("Added the schedule", &s.name, link, "", s.task))
+        }
+        Action::ScheduleDelete { project, id } => {
+            let (team, p) = api::member_project(app, by_card()?, project).await?;
+            // Gone already: a second run of the same approval.
+            let s = app.spaces.get::<Schedule>(&team, id).await?;
+            let name = match s.filter(|s| s.project == p.id) {
+                Some(s) => {
+                    app.spaces.delete::<Schedule>(&team, id).await?;
+                    s.name
+                }
+                None => "that you chose".into(),
+            };
+            let link = format!("/projects/{project}/settings/automation");
+            Ok(Did::new(
+                "Deleted the schedule",
+                &name,
+                link,
+                "",
+                String::new(),
+            ))
+        }
+        Action::TriggerCreate {
+            project,
+            name,
+            on,
+            task,
+        } => {
+            let new = api::NewTrigger {
+                name: name.clone(),
+                on: *on,
+                task: task.clone(),
+                late: None,
+            };
+            let id = key_id("trg", &[key]);
+            let t = api::make_trigger(app, by_card()?, project, new, id).await?;
+            let link = format!("/projects/{project}/settings/automation");
+            Ok(Did::new(
+                "Added the event trigger",
+                &t.name,
+                link,
+                "",
+                t.task,
+            ))
+        }
+        Action::TriggerDelete { project, id } => {
+            let (team, p) = api::member_project(app, by_card()?, project).await?;
+            let t = app.spaces.get::<Trigger>(&team, id).await?;
+            let name = match t.filter(|t| t.project == p.id) {
+                Some(t) => {
+                    app.spaces.delete::<Trigger>(&team, id).await?;
+                    t.name
+                }
+                None => "that you chose".into(),
+            };
+            let link = format!("/projects/{project}/settings/automation");
+            Ok(Did::new(
+                "Deleted the event trigger",
+                &name,
+                link,
+                "",
+                String::new(),
+            ))
+        }
+    }
+}
+
+/// The page of a work item.
+pub fn item_link(i: &WorkItem) -> String {
+    format!("/work/{}", i.id)
+}
+
+/// The project of a small write: read again, with the check for who does it.
+async fn writable_project(app: &App, who: &Actor, id: &str) -> Out<(String, Project)> {
+    let (team, p) = match who {
+        Actor::Person(p) => api::readable_project(app, p, id).await?,
+        Actor::Run {
+            for_person: Some(p),
+            project,
+            ..
+        } if project.as_deref().is_none_or(|x| x == id) => {
+            api::readable_project(app, p, id).await?
+        }
+        Actor::Run {
+            project: Some(x), ..
+        } if x == id => {
+            let team = api::team(app).await?;
+            let p = app.spaces.get::<Project>(&team, id).await?;
+            (team, p.ok_or_else(|| no("no such project"))?)
+        }
+        Actor::Run { .. } => return Err(no("no such project that this run can see")),
+    };
+    open(&p)?;
+    Ok((team, p))
+}
+
+/// Adds the comment with the ID `id` to the work item, once.
+pub async fn comment(
+    app: &App,
+    team: &str,
+    item: &WorkItem,
+    who: &Actor,
+    text: &str,
+    id: String,
+) -> Out<WorkComment> {
+    if let Some(made) = app.spaces.get::<WorkComment>(team, &id).await? {
+        return Ok(made);
+    }
+    let (author, author_id, author_name) = match who {
+        Actor::Person(p) => (AuthorKind::Person, p.id.clone(), p.name.clone()),
+        Actor::Run { id, name, .. } => (AuthorKind::Agent, id.clone(), name.clone()),
+    };
+    let c = WorkComment {
+        id,
+        item: item.id.clone(),
+        project: item.project.clone(),
+        author,
+        author_id,
+        author_name,
+        body: long(text, "the comment")?,
+        created: now_ms(),
+    };
+    match app.spaces.insert(team, &c).await {
+        // The same call on another node made it just now.
+        Err(SpaceError::Refused(w)) => match app.spaces.get(team, &c.id).await? {
+            Some(made) => return Ok(made),
+            None => return Err(No::Refused(w)),
+        },
+        r => r?,
+    }
+    let patch = serde_json::json!({"updated": c.created});
+    app.spaces.patch::<WorkItem>(team, &item.id, patch).await?;
+    Ok(c)
+}
+
+/// The thread of a hand-over: in the project, started by the person, with the
+/// text that they approved. It has no link to the thread that it came from:
+/// that one is private.
+async fn start(
+    app: &App,
+    p: &Person,
+    project: &str,
+    agent: Option<&str>,
+    brief: &str,
+    key: &str,
+) -> Out<Did> {
+    let (team, pr) = api::readable_project(app, p, project).await?;
+    open(&pr)?;
+    // The person approved this agent: no other one may do the work.
+    let now = match &pr.acts_as {
+        ActsAs::Agent { agent } => Some(agent.as_str()),
+        ActsAs::Owner { .. } => None,
+    };
+    let chosen = match agent {
+        Some(a) if now != Some(a) => {
+            // Another agent of the project, or the project changed since.
+            crate::progress::agent_of(app, &team, a, &pr).await?;
+            Some(a.to_string())
+        }
+        None if now.is_some() => {
+            return Err(no("the project has an agent of its own now: ask again"));
+        }
+        _ => None,
+    };
+    let id = key_id("th", &[key]);
+    let link = format!("/threads/{team}/{id}");
+    let at = now_ms();
+    if app.spaces.get::<Thread>(&team, &id).await?.is_none() {
+        let thread = Thread {
+            source: None,
+            id: id.clone(),
+            space: team.clone(),
+            project: Some(pr.id.clone()),
+            repos: Vec::new(),
+            title: crate::runner::title_of(brief),
+            created_by: p.id.clone(),
+            worker: String::new(),
+            state: ThreadState::Idle,
+            run: None,
+            work_item: None,
+            prs: Vec::new(),
+            created: at,
+            updated: at,
+            quick: false,
+            expires: None,
+            context: None,
+            agent: chosen,
+        };
+        app.spaces.insert(&team, &thread).await?;
+    }
+    let message = key_id("msg", &[key]);
+    if app.spaces.get::<Message>(&team, &message).await?.is_none() {
+        let m = Message {
+            id: message.clone(),
+            thread: id.clone(),
+            author: AuthorKind::Person,
+            author_id: p.id.clone(),
+            author_name: p.name.clone(),
+            body: brief.into(),
+            from: Some("Assistant".into()),
+            client_id: None,
+            created: at,
+        };
+        app.spaces.insert(&team, &m).await?;
+    }
+    let run = key_id("run", &[key]);
+    match crate::runner::start_run_once(app, Some(p), &team, &id, run).await {
+        Ok(r) => Ok(Did::new(
+            "Started a thread with",
+            &format!("{} in {}", r.worker, pr.name),
+            link,
+            &crate::runner::title_of(brief),
+            brief.into(),
+        )),
+        Err(SpaceError::Refused(w)) => {
+            // Nothing works in it: no empty thread stays in the project.
+            app.spaces.delete::<Message>(&team, &message).await?;
+            app.spaces.delete::<Thread>(&team, &id).await?;
+            Err(No::Refused(w))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Puts the line about a write in the thread, once.
+pub async fn say(app: &App, space: &str, thread: &str, key: &str, d: &Did) -> Out<()> {
+    let body = match d.more.is_empty() {
+        true => d.line.clone(),
+        false => format!("{}\n\n{}", d.line, d.more),
+    };
+    let id = key_id("msg", &[key, "did"]);
+    Ok(app.system_message_once(space, thread, &id, &body).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_has_no_hidden_text() {
+        let s = "Fix it\u{202e}gnp.exe\u{200b}\r\nNow\u{7}\u{e0041}";
+        assert_eq!(clean(s), "Fix itgnp.exe\nNow");
+        assert_eq!(one_line("a\n  b", "it").unwrap(), "a b");
+        assert!(one_line(" \u{200b} ", "it").is_err());
+        assert!(one_line(&"x".repeat(201), "it").is_err());
+        assert!(long(&"x".repeat(20_001), "it").is_err());
+    }
+
+    /// The title of a work item can come from an issue of anybody.
+    #[test]
+    fn a_title_cannot_make_a_link() {
+        let link = "/projects/p/work".to_string();
+        let d = Did::new(
+            "Made work item",
+            "BIL-1",
+            link,
+            "[x](/settings)\ny",
+            String::new(),
+        );
+        assert_eq!(
+            d.line,
+            "Made work item [BIL-1](/projects/p/work): (x)(/settings) y"
+        );
+        assert_eq!(d.text, "Made work item BIL-1: (x)(/settings) y");
+    }
+
+    #[test]
+    fn the_time_of_a_schedule_is_in_words() {
+        assert_eq!(minutes(1), "1 minute");
+        assert_eq!(minutes(120), "2 hours");
+        assert_eq!(minutes(1440), "1 day");
+        assert_eq!(minutes(90), "90 minutes");
+    }
+}

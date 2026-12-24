@@ -54,5 +54,6 @@ mod stop;
 mod storage;
 mod system;
 mod takeover;
+mod tools;
 mod triggers;
 mod updates;

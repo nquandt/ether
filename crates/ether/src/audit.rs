@@ -25,6 +25,7 @@ use utoipa::{IntoParams, ToSchema};
 use crate::app::App;
 use crate::model::{Cmd, DEPLOYMENT, Query};
 use crate::spaces::{Res, SpaceError};
+use crate::tools::types::{ToolCall, ToolResult};
 use crate::types::*;
 
 /// A leader with this capability answers [`Query::Audit`].
@@ -32,10 +33,11 @@ pub const CAP_AUDIT: &str = "audit/1";
 
 /// The object kinds of the audit records. The index is over these kinds and
 /// no others: a new kind makes a new index (the count is in its name).
-const KINDS: [(&str, AuditKind); 3] = [
+const KINDS: [(&str, AuditKind); 4] = [
     ("gwcall", AuditKind::Model),
     ("gitcall", AuditKind::Git),
     ("egresscall", AuditKind::Network),
+    ("toolcall", AuditKind::Tool),
 ];
 
 /// How many records one query reads at most. With a narrow filter a page
@@ -54,6 +56,8 @@ pub enum AuditKind {
     Git,
     /// A network connection of the sandbox.
     Network,
+    /// A call to one of the Ether tools: what the run read or did in Ether.
+    Tool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -105,9 +109,10 @@ pub struct AuditEntry {
     pub person_name: Option<String>,
     pub agent: Option<String>,
     pub agent_name: Option<String>,
-    /// What was done, in a word or two: `call`, `fetch`, `push`, `connect`.
+    /// What was done, in a word or two: `call`, `fetch`, `push`, `connect`,
+    /// `tool`.
     pub action: String,
-    /// The model, the repository, or the host with its port.
+    /// The model, the repository, the host with its port, or the tool.
     pub target: String,
     pub ok: bool,
     /// The answer in short: `200`, `refused: <why>`.
@@ -282,6 +287,27 @@ fn entry(kind: AuditKind, data: &str, w: &Whose) -> Option<AuditEntry> {
                 result: c.result,
                 bytes_up: Some(c.bytes_up),
                 bytes_down: Some(c.bytes_down),
+                ..base(c.id, c.run, c.created)
+            }
+        }
+        AuditKind::Tool => {
+            let c: ToolCall = serde_json::from_str(data).ok()?;
+            let ok = matches!(c.result, ToolResult::Ok | ToolResult::Waiting);
+            let short = match c.result {
+                ToolResult::Ok => "ok",
+                ToolResult::Waiting => "waiting for approval",
+                ToolResult::Refused => "refused",
+                ToolResult::Error => "error",
+            };
+            AuditEntry {
+                action: "tool".into(),
+                target: c.tool,
+                ok,
+                result: match c.reason {
+                    Some(why) => format!("{short}: {why}"),
+                    None => short.into(),
+                },
+                ms: Some(c.ms),
                 ..base(c.id, c.run, c.created)
             }
         }
@@ -722,7 +748,7 @@ mod tests {
     fn a_page_uses_the_index() {
         let c = store();
         let sql = format!(
-            "EXPLAIN QUERY PLAN SELECT data FROM obj INDEXED BY obj_audit_3 WHERE {}
+            "EXPLAIN QUERY PLAN SELECT data FROM obj INDEXED BY obj_audit_4 WHERE {}
              AND json_extract(data, '$.created') <= 5
              ORDER BY json_extract(data, '$.created') DESC, kind DESC, id DESC",
             kinds_sql()
@@ -734,7 +760,7 @@ mod tests {
             .map(Result::unwrap)
             .collect();
         assert_eq!(plan.len(), 1, "{plan:?}");
-        assert!(plan[0].contains("obj_audit_3"), "{plan:?}");
+        assert!(plan[0].contains("obj_audit_4"), "{plan:?}");
     }
 
     #[test]
@@ -764,6 +790,10 @@ mod tests {
             "bytes_out": 2, "status": 200, "result": "ng refs/heads/main protected", "ms": 3, "created": 6});
         put(&c, "gitcall", "t", "r-3", git);
         net(&c, "n", "r-2", 5, "ok");
+        let tool = json!({"id": "k", "run": "r-1", "thread": "th-1", "worker": "Rook",
+            "tool": "ether_project_get", "version": 1, "input_sha256": "00", "result": "refused",
+            "reason": "no such project", "ms": 1, "created": 4});
+        put(&c, "toolcall", "k", "r-1", tool);
 
         let v = query(&c, &AuditFilter::default(), None, 10, false).unwrap();
         assert!(!v.to_string().contains("hidden"), "{v}");
@@ -776,10 +806,13 @@ mod tests {
         assert!(!t.ok, "the host refused the push");
         assert_eq!(who(n), (None, Some("ag-1".into())));
         assert_eq!((n.target.as_str(), n.ok), ("example.com:443", true));
+        let k = &f.entries[3];
+        assert_eq!((k.target.as_str(), k.ok), ("ether_project_get", false));
+        assert_eq!(k.result, "refused: no such project");
 
         // The records of a run that works are not for the prune.
         let v = query(&c, &AuditFilter::default(), None, 10, true).unwrap();
-        assert_eq!(ids(&v), ["g", "t"]);
+        assert_eq!(ids(&v), ["g", "t", "k"]);
     }
 
     #[test]
