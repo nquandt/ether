@@ -462,6 +462,7 @@ impl Node {
                     loop {
                         tokio::select! {
                             _ = timer.tick() => {
+                                inner.spaces.note_handover();
                                 let referee = inner.referee.lock().expect("lock").clone();
                                 let capacity = capacity_now(&inner.app);
                                 if let Err(e) = publish(&referee, &inner.mesh, capacity).await {
@@ -501,7 +502,7 @@ impl Node {
                                 if inner.spaces.may_hold(&space) == Some(false)
                                     && let Err(e) = inner.sync_people().await
                                 {
-                                    eprintln!("the personal spaces: {e}");
+                                    inner.spaces.log_failed("the personal spaces", &e);
                                 }
                                 if inner.spaces.may_hold(&space) == Some(false) {
                                     continue;
@@ -513,7 +514,7 @@ impl Node {
                             }
                             _ = timer.tick() => {
                                 if let Err(e) = inner.sync_people().await {
-                                    eprintln!("the personal spaces: {e}");
+                                    inner.spaces.log_failed("the personal spaces", &e);
                                 }
                             }
                             _ = stopped.changed() => return,
@@ -2116,7 +2117,7 @@ async fn sync_issuer(spaces: &Spaces, issuer: &crate::issuer::Issuer) {
     if !published {
         match spaces.put(DEPLOYMENT, &own).await {
             Ok(()) => issuer.add_known(own),
-            Err(e) => eprintln!("issuer: could not publish this node's key: {e}"),
+            Err(e) => spaces.log_failed("issuer: could not publish this node's key", &e),
         }
     }
 }

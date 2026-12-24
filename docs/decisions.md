@@ -779,6 +779,11 @@ GitHub's App manifest flow makes the app, so an owner copies no App ID and no ke
 - **The answer is itself an event stream that stays open for 10 s.** A proxy that buffers gives the first event only with the last one. So the check compares no times. At most 16 streams are open at once, because anybody can open one.
 - **A sign-in page in front of Ether is no fault.** The doctor says that it cannot look behind it.
 
+### Two copies of a node in an update (2026-12-23)
+
+- **The new copy names its own ID as the reason, not the error text.** Only the wait for a leader that has this node's ID is quiet, and only the answer "Ether starts just now". Every other error stays in the log.
+- **Quiet for 2 minutes at most.** A normal update takes about 30 s, and a killed copy loses its leases after about 12 s. An earlier copy that leads for longer is a real fault: two computers with one node key, or an old revision that did not stop.
+
 ### Problems in the Inbox (2026-12-23)
 
 - **Only the person who can act sees a problem.** A personal connection: that person only, never an owner. A shared connection, an agent or a budget: each owner. A member with no right to correct it would only worry.

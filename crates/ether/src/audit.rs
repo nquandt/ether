@@ -665,7 +665,7 @@ pub async fn run(app: Arc<App>, mut stop: tokio::sync::watch::Receiver<bool>) {
         tokio::select! {
             // Boxed: the node's start holds this future on its stack.
             r = Box::pin(prune(&app, app.now().saturating_sub(keep))) => if let Err(e) = r {
-                eprintln!("the old audit records: {e}");
+                app.spaces.log_failed("the old audit records", &e);
             },
             _ = stop.changed() => return,
         }

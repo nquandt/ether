@@ -118,6 +118,8 @@ pub struct Spaces {
     /// Asks the node to join the lease of a space that it does not serve yet.
     want: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<Want>>,
     forwarding: Forwarding,
+    /// The wait for an earlier copy of this node (an update of a container).
+    handover: Mutex<Handover>,
     /// Wakes the shipper: a write waits for its ship.
     ship_wake: Notify,
     /// Counts the ships (and the losses of a lead), so a waiting write looks
@@ -202,6 +204,7 @@ impl Spaces {
             changes,
             want: std::sync::OnceLock::new(),
             forwarding: Forwarding::new(FORWARD_LIMIT),
+            handover: Default::default(),
             ship_wake: Notify::new(),
             shipped: watch::Sender::new(0),
             finder: std::sync::OnceLock::new(),
@@ -298,13 +301,47 @@ impl Spaces {
         }
     }
 
-    /// Whether no node leads `space` now, as this node sees it: a request
-    /// for it would wait for a leader.
+    /// Whether this node can ask no leader of `space` now: a request for it
+    /// would wait for one. So it is too while an earlier copy of this node
+    /// leads: a node cannot call its own ID.
     pub fn leaderless(&self, space: &str) -> bool {
         match self.role_of(space) {
-            Some(Role::Follower { leader }) => leader.is_none(),
+            Some(Role::Follower { leader }) => {
+                leader.is_none_or(|l| l == self.mesh.id().to_string())
+            }
             Some(Role::Leader { .. }) => !self.leads(space),
             None => false,
+        }
+    }
+
+    /// Looks whether an earlier copy of this node leads a space, and says so
+    /// in the log: once when it starts, and once more when it lasts. Call it
+    /// after a change of a role, and now and then.
+    pub(crate) fn note_handover(&self) {
+        let me = self.mesh.id().to_string();
+        let held: Vec<String> = {
+            let roles = self.roles.lock().expect("lock");
+            let old = |r: &Role| matches!(r, Role::Follower { leader: Some(l) } if *l == me);
+            let held = roles.iter().filter(|(_, r)| old(r));
+            held.map(|(s, _)| s.clone()).collect()
+        };
+        let line = self
+            .handover
+            .lock()
+            .expect("lock")
+            .note(&held, Instant::now());
+        if let Some(line) = line {
+            crate::log_line(&line);
+        }
+    }
+
+    /// Logs that a job of this node failed. Not while an earlier copy of this
+    /// node still leads ([`Spaces::note_handover`] said it): then the job
+    /// only waits, and its next turn does the work.
+    pub(crate) fn log_failed(&self, what: &str, why: &impl std::fmt::Display) {
+        let why = why.to_string();
+        if why != STARTING || !self.handover.lock().expect("lock").quiet() {
+            crate::log_line(&format!("{what}: {why}"));
         }
     }
 
@@ -617,7 +654,10 @@ impl Spaces {
         if old.as_ref() != Some(&role) {
             self.forwarding.role_changed();
         }
-        if let Some(line) = role_change(space, old.as_ref(), &role) {
+        self.note_handover();
+        let earlier =
+            matches!(&role, Role::Follower { leader: Some(l) } if *l == self.mesh.id().to_string());
+        if !earlier && let Some(line) = role_change(space, old.as_ref(), &role) {
             println!("{line}");
         }
     }
@@ -1001,6 +1041,50 @@ const PEER_RETRY: Duration = Duration::from_secs(1);
 /// How many leaders one request tries, when the lease changes hands while
 /// it waits.
 const ROUTE_TRIES: u32 = 3;
+
+/// An update of a container starts the new copy of a node while the old one
+/// still runs, with the same node ID. The old copy keeps its leases until it
+/// stops. For this long the new copy waits without a complaint; a normal
+/// update takes about 30 s, and a killed copy loses its leases sooner.
+const HANDOVER_LIMIT: Duration = Duration::from_secs(120);
+
+/// The wait for an earlier copy of this node.
+#[derive(Default)]
+struct Handover {
+    /// Since when the earlier copy leads a space, as this copy sees it.
+    since: Option<Instant>,
+    /// It lasts too long, and the log says so.
+    late: bool,
+}
+
+impl Handover {
+    /// The line for the log, if there is news. `held`: the spaces that the
+    /// earlier copy leads.
+    fn note(&mut self, held: &[String], now: Instant) -> Option<String> {
+        if held.is_empty() {
+            *self = Handover::default();
+            return None;
+        }
+        let Some(since) = self.since else {
+            self.since = Some(now);
+            return Some("an earlier copy of this node still runs and leads its spaces. This is normal in an update: this copy takes over when the earlier one stops".into());
+        };
+        if self.late || now.duration_since(since) < HANDOVER_LIMIT {
+            return None;
+        }
+        self.late = true;
+        Some(format!(
+            "PROBLEM: an earlier copy of this node still leads {} after {} minutes, so this copy cannot work. Stop the earlier copy (an old revision, or another computer with a copy of this node's data folder)",
+            held.join(", "),
+            HANDOVER_LIMIT.as_secs() / 60
+        ))
+    }
+
+    /// Whether the jobs of this node wait without a line in the log.
+    fn quiet(&self) -> bool {
+        self.since.is_some() && !self.late
+    }
+}
 
 /// What the forwards of this node know: a counter of the role changes, so
 /// a forward in flight sees a lease change hands, and the leaders that did
@@ -1674,6 +1758,35 @@ mod tests {
         };
         tokio::join!(shipping, test);
         assert!(ships.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_earlier_copy_of_this_node_is_said_once_and_again_when_it_lasts() {
+        let mut h = Handover::default();
+        let start = Instant::now();
+        let held = ["default".to_string(), "deployment".to_string()];
+        assert_eq!(h.note(&[], start), None);
+        assert!(!h.quiet());
+        let first = h.note(&held[..1], start).unwrap();
+        assert!(first.contains("normal in an update"), "{first}");
+        assert!(h.quiet());
+        // The next space, and each look until the limit: nothing new.
+        assert_eq!(h.note(&held, start), None);
+        let almost = start + HANDOVER_LIMIT - Duration::from_millis(1);
+        assert_eq!(h.note(&held, almost), None);
+        assert!(h.quiet());
+        // It lasts: a problem, once, and the jobs complain again.
+        let late = h.note(&held, start + HANDOVER_LIMIT).unwrap();
+        assert!(
+            late.starts_with("PROBLEM") && late.contains("default, deployment after 2 minutes"),
+            "{late}"
+        );
+        assert!(!h.quiet());
+        assert_eq!(h.note(&held, start + 2 * HANDOVER_LIMIT), None);
+        // The earlier copy stopped. A later update starts from the beginning.
+        assert_eq!(h.note(&[], start + 3 * HANDOVER_LIMIT), None);
+        assert!(h.note(&held, start + 4 * HANDOVER_LIMIT).is_some());
+        assert!(h.quiet());
     }
 
     #[test]
