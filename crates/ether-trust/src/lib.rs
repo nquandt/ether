@@ -31,7 +31,10 @@ pub const MAX_CERT_LIFE: u64 = 365 * DAY;
 pub const CERT_LIFE: u64 = MAX_CERT_LIFE;
 /// The margin for clock errors between nodes.
 pub const CLOCK_MARGIN: u64 = DAY;
-const DAY: u64 = 24 * 60 * 60;
+/// A certificate that ends within this time ends soon: Ether warns, and the
+/// owner renews it.
+pub const RENEW_WITHIN: u64 = 30 * DAY;
+pub const DAY: u64 = 24 * 60 * 60;
 
 const CERT_DOMAIN: &[u8] = b"ether/cert/1\n";
 const REMOVAL_DOMAIN: &[u8] = b"ether/removal/1\n";
@@ -144,6 +147,20 @@ impl OwnerKey {
             body: String::from_utf8(raw).expect("json is utf-8"),
             sig,
         }
+    }
+
+    /// Signs `old` again with a full life from `now`: the same node, name and
+    /// spaces. Only a certificate that an owner of `trust` signed before, so
+    /// a renewal never adds a node.
+    pub fn renew(&self, trust: &TrustRoot, old: &Cert, now: u64) -> Result<Cert, TrustError> {
+        let b = old.signed(trust)?;
+        Ok(self.certify(&CertBody::new(
+            &b.deployment,
+            &b.node,
+            &b.name,
+            b.spaces,
+            now,
+        )))
     }
 
     /// Signs a removal entry for one node. It lasts as long as any
@@ -267,11 +284,7 @@ impl Cert {
         now: u64,
         removals: &Removals,
     ) -> Result<CertBody, TrustError> {
-        self.sig.check(trust, CERT_DOMAIN, &self.body)?;
-        let body: CertBody = serde_json::from_str(&self.body).map_err(bad)?;
-        if body.deployment != trust.deployment {
-            return Err(TrustError::OtherDeployment(body.deployment));
-        }
+        let body = self.signed(trust)?;
         if body.node != node {
             return Err(TrustError::OtherNode);
         }
@@ -286,6 +299,17 @@ impl Cert {
         }
         if removals.contains(node) {
             return Err(TrustError::Removed);
+        }
+        Ok(body)
+    }
+
+    /// The body, if an owner of this deployment signed it. It says nothing
+    /// about the time: the certificate can be expired.
+    pub fn signed(&self, trust: &TrustRoot) -> Result<CertBody, TrustError> {
+        self.sig.check(trust, CERT_DOMAIN, &self.body)?;
+        let body: CertBody = serde_json::from_str(&self.body).map_err(bad)?;
+        if body.deployment != trust.deployment {
+            return Err(TrustError::OtherDeployment(body.deployment));
         }
         Ok(body)
     }

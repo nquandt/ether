@@ -21,6 +21,7 @@ mod ado_feeds;
 mod api;
 mod audit;
 mod azure_models;
+mod certs;
 mod checkpoint_key;
 mod cli;
 mod cluster;

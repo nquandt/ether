@@ -244,7 +244,7 @@ async fn a_deployment_with_a_key_of_its_own_keeps_it() {
 /// Asks `to` for the key with `id` as `from`, over the mesh.
 async fn ask(from: &Node, to: &Node, id: &str) -> Result<Vec<u8>, String> {
     from.mesh()
-        .learn(to.mesh().id(), to.mesh().signed_cert(), &to.mesh().addr())
+        .learn(to.mesh().id(), &to.mesh().signed_cert(), &to.mesh().addr())
         .map_err(|e| e.to_string())?;
     let body = serde_json::to_vec(&json!({"checkpoint_key": id})).unwrap();
     let call = from.mesh().app_call(to.mesh().id(), DEPLOYMENT, body);

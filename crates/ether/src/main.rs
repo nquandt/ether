@@ -27,7 +27,9 @@ use ether::{
 };
 use ether_bucket::Location;
 use ether_mesh::{EndpointId, node_id};
-use ether_trust::{CertBody, Membership, OwnerKey, Recovery, Spaces, SystemWall, TrustRoot, Wall};
+use ether_trust::{
+    CertBody, Membership, OwnerKey, Recovery, Removals, Spaces, SystemWall, TrustRoot, Wall,
+};
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -544,6 +546,15 @@ enum OwnerCmd {
         #[arg(long)]
         space: Vec<String>,
     },
+    /// Renew the certificates that end within 30 days. Sign in to the
+    /// deployment first, with `ether login`. Each node takes its new
+    /// certificate by itself.
+    Renew {
+        /// Only this node, by its ID or its name, also when its certificate
+        /// does not end soon or ended already.
+        #[arg(long)]
+        node: Option<String>,
+    },
     /// Remove a node, and print the removal entry to give to a member node.
     Remove {
         #[arg(long)]
@@ -669,6 +680,15 @@ async fn run_cli(cli: Cli) -> Res {
                 },
         } => release_mirror(version, to, from, sign_key, key).await,
         Cmd::Release { cmd } => release(cmd),
+        Cmd::Owner {
+            dir,
+            cmd: OwnerCmd::Renew { node },
+        } => match way(&client_file()?)? {
+            Target::Http(login) => owner_renew(&dir, &api_of(&login)?, node.as_deref()).await,
+            Target::Local(_) => {
+                Err("sign in to the deployment with `ether login`, then try again".into())
+            }
+        },
         Cmd::Owner { dir, cmd } => owner(&dir, cmd),
         Cmd::Openapi => {
             println!("{}", ether::api::openapi_json());
@@ -1866,11 +1886,58 @@ fn owner(dir: &Path, cmd: OwnerCmd) -> Res {
         }
         OwnerCmd::Remove { node } => {
             let (key, trust) = load_owner(dir)?;
-            println!(
-                "{}",
-                key.remove(&trust.deployment, &node.to_string(), wall.unix())
-            );
+            let now = wall.unix();
+            let entry = key.remove(&trust.deployment, &node.to_string(), now);
+            // Kept here too: `renew` then never signs for this node again.
+            let mut gone = removed_nodes(dir)?;
+            gone.prune(now);
+            gone.merge(&trust, std::slice::from_ref(&entry), now);
+            fs::write(dir.join(REMOVED_FILE), serde_json::to_vec_pretty(&gone)?)?;
+            println!("{entry}");
         }
+        OwnerCmd::Renew { .. } => unreachable!("it needs the client"),
+    }
+    Ok(())
+}
+
+/// The nodes that this owner removed, in the folder of the owner key.
+const REMOVED_FILE: &str = "removed.json";
+
+fn removed_nodes(dir: &Path) -> Res<Removals> {
+    match fs::read(dir.join(REMOVED_FILE)) {
+        Ok(raw) => Ok(serde_json::from_slice(&raw)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Removals::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn owner_renew(dir: &Path, api: &Api, node: Option<&str>) -> Res {
+    use ether::certs::{day, pick};
+    let (key, trust) = load_owner(dir)?;
+    let now = SystemWall.unix();
+    let all = api.certificates().await?.nodes;
+    let picked = pick(&all, node, now)?;
+    for c in &picked.ended {
+        println!(
+            "{}: ended on {}. To renew it: --node {}. If the node is gone, remove it.",
+            c.name,
+            day(c.expires),
+            c.node
+        );
+    }
+    if picked.renew.is_empty() {
+        println!("no certificate ends within 30 days");
+    }
+    let gone = removed_nodes(dir)?;
+    for c in picked.renew {
+        if gone.contains(&c.node) {
+            println!("{}: not renewed, you removed this node", c.name);
+            continue;
+        }
+        let cert = key.renew(&trust, &c.cert, now)?;
+        let until = cert.signed(&trust)?.expires * 1000;
+        api.renew_certificate(cert).await?;
+        println!("{}: renewed until {}", c.name, day(until));
     }
     Ok(())
 }

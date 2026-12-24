@@ -1,6 +1,6 @@
 //! Problems that a person must correct, as Inbox items: a Git connection or a
-//! model sign-in that its service refuses, an agent that stopped, and an
-//! agent that used its budget.
+//! model sign-in that its service refuses, an agent that stopped, an agent
+//! that used its budget, and a node certificate that ends soon.
 //!
 //! - **Who sees one.** Only a person who can correct it: the person of a
 //!   personal connection, else each owner. Each of them gets an item of
@@ -180,7 +180,9 @@ pub async fn keep(app: &App) -> Res<()> {
 
 /// A problem as it is now.
 struct Problem {
-    cause: ProblemCause,
+    /// None: a certificate. A leader of an earlier version does not know a
+    /// new cause and could then not close the item; the kind says enough.
+    cause: Option<ProblemCause>,
     subject: String,
     /// The one person who can correct it; none: each owner.
     person: Option<String>,
@@ -271,7 +273,7 @@ fn git_problem(c: &GitConn) -> Problem {
         ),
     };
     Problem {
-        cause: ProblemCause::GitConnection,
+        cause: Some(ProblemCause::GitConnection),
         subject: c.id.clone(),
         person: c.person.clone(),
         agent: None,
@@ -302,7 +304,7 @@ fn model_problem(b: &Backend) -> Problem {
         ),
     };
     Problem {
-        cause: ProblemCause::ModelSignIn,
+        cause: Some(ProblemCause::ModelSignIn),
         subject: b.id.clone(),
         person: b.person.clone(),
         agent: None,
@@ -342,13 +344,31 @@ fn agent_problem(a: &Agent, month: &str) -> Problem {
         )
     };
     Problem {
-        cause,
+        cause: Some(cause),
         subject: a.id.clone(),
         person: None,
         agent: Some(a.id.clone()),
         kind,
         title,
         body,
+    }
+}
+
+/// The command is a line of its own: the web app shows it with a copy
+/// button.
+fn certificate_problem(c: &crate::certs::NodeCert) -> Problem {
+    let day = crate::certs::day(c.expires);
+    Problem {
+        cause: None,
+        subject: c.node.clone(),
+        person: None,
+        agent: None,
+        kind: InboxKind::Certificate,
+        title: format!("The certificate of {} ends on {day}", c.name),
+        body: format!(
+            "After that day, {} cannot work with the other nodes. Its data stays safe. Renew the certificate on the computer that has the owner key. The node takes it by itself.\n\nether owner --dir <owner-folder> renew --node {}",
+            c.name, c.node
+        ),
     }
 }
 
@@ -373,6 +393,10 @@ async fn wrong_now(app: &App, team: &str, month: &str) -> Res<Vec<Problem>> {
             app.spaces.delete::<Fault>(DEPLOYMENT, &f.id).await?;
         }
     }
+    let ending = crate::certs::ending(app)
+        .await
+        .map_err(crate::spaces::SpaceError::Unavailable)?;
+    out.extend(ending.iter().map(certificate_problem));
     for a in app.spaces.list::<Agent>(team, None).await? {
         if a.stopped {
             out.push(agent_problem(&a, month));
@@ -384,7 +408,10 @@ async fn wrong_now(app: &App, team: &str, month: &str) -> Res<Vec<Problem>> {
 // ---- The Inbox ----
 
 fn problem_id(p: &Problem) -> String {
-    let cause = serde_json::to_string(&p.cause).expect("causes serialize");
+    let cause = match p.cause {
+        Some(c) => serde_json::to_string(&c).expect("causes serialize"),
+        None => "certificate".into(),
+    };
     key_id("pb", &[&cause, &p.subject])
 }
 
@@ -490,8 +517,8 @@ fn item_of(p: &Problem, rec: &OpenProblem, person: &str, id: &str) -> InboxItem 
         snoozed_until: None,
         created: rec.since,
         effect: None,
-        about: Some(ProblemAbout {
-            cause: p.cause,
+        about: p.cause.map(|cause| ProblemAbout {
+            cause,
             subject: p.subject.clone(),
         }),
     }

@@ -150,6 +150,40 @@ async fn an_expired_certificate_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_running_node_takes_a_renewed_certificate() {
+    let dir = TempDir::new().unwrap();
+    let wall = ManualWall::new(T0);
+    let owner = Owner::new();
+    let old = owner.member(&dir, "old", Spaces::All, T0 - MAX_CERT_LIFE + 60);
+    let old = Mesh::start(cfg(&dir, "old"), Some(old), wall.clone())
+        .await
+        .unwrap();
+    let a = node(&dir, &owner, "a", &wall).await;
+    old.join(&a.ticket()).await.unwrap();
+
+    let new = owner.member(&dir, "old", Spaces::All, T0).cert;
+    // Of another node, of another owner, and with less rights.
+    refused(old.renew(&a.signed_cert()));
+    refused(old.renew(&Owner::new().member(&dir, "old", Spaces::All, T0).cert));
+    let less = Spaces::Only(vec!["default".into()]);
+    refused(old.renew(&owner.member(&dir, "old", less, T0).cert));
+    assert!(old.renew(&new).unwrap());
+    assert!(!old.renew(&new).unwrap(), "the same one again");
+
+    wall.advance(60);
+    old.ping(a.id()).await.unwrap();
+    a.ping(old.id()).await.unwrap();
+    old.shutdown().await;
+    // It is saved: the next start needs no membership.
+    let old = Mesh::start(cfg(&dir, "old"), None, wall.clone())
+        .await
+        .unwrap();
+    assert_eq!(old.signed_cert(), new);
+    a.shutdown().await;
+    old.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_removal_spreads_and_the_removed_node_is_refused() {
     let dir = TempDir::new().unwrap();
     let wall = ManualWall::new(T0);
@@ -484,7 +518,7 @@ async fn a_node_with_a_signed_certificate_joins_with_no_ticket() {
     let new = node(&dir, &owner, "new", &wall).await;
 
     refused(new.app_call(leader.id(), "team", b"hi".to_vec()).await);
-    new.learn(leader.id(), leader.signed_cert(), &leader.addr())
+    new.learn(leader.id(), &leader.signed_cert(), &leader.addr())
         .unwrap();
     let out = new
         .app_call(leader.id(), "team", b"hi".to_vec())
@@ -498,14 +532,14 @@ async fn a_node_with_a_signed_certificate_joins_with_no_ticket() {
     assert_eq!(leader.ping(new.id()).await.unwrap(), "new");
 
     // A certificate of another node, or a removed node: refused.
-    refused(new.learn(leader.id(), new.signed_cert(), &leader.addr()));
+    refused(new.learn(leader.id(), &new.signed_cert(), &leader.addr()));
     let lost = node(&dir, &owner, "lost", &wall).await;
     let entry = owner.key.remove(DEP, &lost.id().to_string(), T0);
     leader.apply_removals(&[entry]).unwrap();
-    refused(leader.learn(lost.id(), lost.signed_cert(), &lost.addr()));
+    refused(leader.learn(lost.id(), &lost.signed_cert(), &lost.addr()));
     assert!(leader.peers().iter().all(|p| p.id != lost.id()));
     // It cannot call in either.
-    lost.learn(leader.id(), leader.signed_cert(), &leader.addr())
+    lost.learn(leader.id(), &leader.signed_cert(), &leader.addr())
         .unwrap();
     refused(lost.ping(leader.id()).await);
     assert!(leader.peers().iter().all(|p| p.id != lost.id()));

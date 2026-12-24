@@ -6086,6 +6086,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .merge(crate::reach::routes())
         .merge(crate::tools::api::routes())
         .merge(crate::files::routes())
+        .merge(crate::certs::routes())
         .merge(crate::import::server::routes())
         .split_for_parts()
 }

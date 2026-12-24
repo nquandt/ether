@@ -6,10 +6,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
-use ether_trust::{Cert, CertBody, Membership, Removal, Removals, TrustError, Wall};
+use ether_trust::{Cert, CertBody, Membership, Removal, Removals, TrustError, TrustRoot, Wall};
 use futures_util::Stream;
 use iroh::endpoint::{ConnectOptions, Connection, RecvStream, SendStream, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
@@ -19,6 +19,9 @@ use serde::{Deserialize, Serialize};
 use crate::peers::{Peer, Peers, save_json};
 use crate::ticket::Ticket;
 use crate::{NODE_ALPN, NODE_ALPN_2};
+
+/// The membership of the node, in its data folder.
+pub const MEMBER_FILE: &str = "member.json";
 
 /// The largest message that a node reads from one stream.
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
@@ -155,11 +158,20 @@ enum Reply {
     Refused(String),
 }
 
+/// This node's certificate, and what it says.
+struct Own {
+    cert: Cert,
+    body: Arc<CertBody>,
+}
+
 /// The state that the node and its call handler share.
 struct State {
     endpoint: Endpoint,
-    member: Membership,
-    me: CertBody,
+    trust: TrustRoot,
+    /// This node's name. A renewed certificate has the same one.
+    name: String,
+    own: RwLock<Own>,
+    member_path: PathBuf,
     peers: Peers,
     removals: Mutex<Removals>,
     removals_path: PathBuf,
@@ -210,7 +222,7 @@ impl State {
         let mut caps = vec![CAP_HTTP.to_string()];
         caps.extend(self.caps.get().cloned().unwrap_or_default());
         Hello {
-            cert: self.member.cert.clone(),
+            cert: self.own.read().expect("lock").cert.clone(),
             removals: self.removals.lock().expect("lock").entries(),
             addr: self.endpoint.addr(),
             caps,
@@ -241,7 +253,7 @@ impl State {
         // the meantime either refuses it here or drops it after the add.
         let removals = self.removals.lock().expect("lock");
         let body = cert
-            .check(&self.member.trust, &id.to_string(), now, &removals)
+            .check(&self.trust, &id.to_string(), now, &removals)
             .map_err(|e| MeshError::Refused(format!("node {}: {e}", id.fmt_short())))?;
         if addr.id != id {
             return Err(MeshError::Refused(format!(
@@ -263,7 +275,7 @@ impl State {
         let now = self.wall.unix();
         let mut r = self.removals.lock().expect("lock");
         r.prune(now);
-        let added = r.merge(&self.member.trust, entries, now);
+        let added = r.merge(&self.trust, entries, now);
         if added > 0 {
             save_json(&self.removals_path, &*r)?;
             let gone = r.clone();
@@ -327,8 +339,13 @@ impl Mesh {
         let endpoint = builder.secret_key(key).bind().await.map_err(net)?;
         let state = Arc::new(State {
             endpoint: endpoint.clone(),
-            member,
-            me,
+            trust: member.trust,
+            name: me.name.clone(),
+            own: RwLock::new(Own {
+                cert: member.cert,
+                body: Arc::new(me),
+            }),
+            member_path: cfg.data_dir.join(MEMBER_FILE),
             peers: Peers::load(&cfg.data_dir)?,
             removals: Mutex::new(removals),
             removals_path,
@@ -363,17 +380,54 @@ impl Mesh {
     }
 
     pub fn name(&self) -> &str {
-        &self.state.me.name
+        &self.state.name
     }
 
     /// The certificate body of this node.
-    pub fn cert(&self) -> &CertBody {
-        &self.state.me
+    pub fn cert(&self) -> Arc<CertBody> {
+        self.state.own.read().expect("lock").body.clone()
     }
 
     /// The signed certificate of this node, as the owner made it.
-    pub fn signed_cert(&self) -> &Cert {
-        &self.state.member.cert
+    pub fn signed_cert(&self) -> Cert {
+        self.state.own.read().expect("lock").cert.clone()
+    }
+
+    /// The owner keys that this node trusts.
+    pub fn trust(&self) -> &TrustRoot {
+        &self.state.trust
+    }
+
+    /// Takes a renewed certificate of this node and uses it from the next
+    /// call on, with no restart. Returns false if it does not last longer
+    /// than the one in use. Refused: a certificate that does not check, or
+    /// one with another name or other spaces (that is a new membership, which
+    /// a node takes at its start).
+    pub fn renew(&self, cert: &Cert) -> Result<bool, MeshError> {
+        let s = &self.state;
+        let removals = s.removals.lock().expect("lock").clone();
+        let body = cert
+            .check(&s.trust, &self.id().to_string(), s.wall.unix(), &removals)
+            .map_err(|e| MeshError::Refused(e.to_string()))?;
+        let mut own = s.own.write().expect("lock");
+        if body.name != own.body.name || body.spaces != own.body.spaces {
+            return Err(MeshError::Refused(
+                "the new certificate has another name or other spaces: start the node with the new membership".into(),
+            ));
+        }
+        if body.expires <= own.body.expires {
+            return Ok(false);
+        }
+        let member = Membership {
+            trust: s.trust.clone(),
+            cert: cert.clone(),
+        };
+        save_json(&s.member_path, &member)?;
+        *own = Own {
+            cert: member.cert,
+            body: Arc::new(body),
+        };
+        Ok(true)
     }
 
     /// The current address of this node.
@@ -494,7 +548,7 @@ impl Mesh {
 
     /// Whether this node's certificate lets it serve or lead `space`.
     pub fn allows(&self, space: &str) -> bool {
-        self.state.me.allows(space)
+        self.cert().allows(space)
     }
 
     pub fn peers(&self) -> Vec<Peer> {
@@ -795,7 +849,7 @@ fn load_membership(
     wall: &impl Wall,
 ) -> Result<(Membership, CertBody, Removals), MeshError> {
     let id = key.public();
-    let member_path = dir.join("member.json");
+    let member_path = dir.join(MEMBER_FILE);
     let member = match new {
         Some(m) => m,
         None => match fs::read(&member_path) {
@@ -1096,7 +1150,7 @@ mod tests {
 
         old.shutdown().await;
         drop(old);
-        server.learn(id, new.signed_cert(), &new.addr()).unwrap();
+        server.learn(id, &new.signed_cert(), &new.addr()).unwrap();
         let out = server.app_call(id, "team", b"2".to_vec()).await.unwrap();
         assert_eq!(out, b"team/2");
         // The new process connects again for its next call.

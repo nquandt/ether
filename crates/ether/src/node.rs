@@ -43,7 +43,7 @@ struct Inner {
     /// personal space whose person did not opt this node in): it releases
     /// the lease, and the answer comes when it is done.
     leave: Mutex<BTreeMap<String, mpsc::UnboundedSender<oneshot::Sender<()>>>>,
-    referee: Mutex<Bucket>,
+    referee: Arc<Mutex<Bucket>>,
     elector: ElectorConfig,
     /// An older copy of this node still works ([`crate::handover`]).
     elder: Arc<std::sync::atomic::AtomicBool>,
@@ -164,6 +164,7 @@ impl Node {
             network,
         };
         let wall_now: Arc<dyn Wall> = Arc::new(wall.clone());
+        let member = crate::certs::at_start(dir, cfg, member, &wall).await;
         let mesh = Arc::new(Mesh::start(mesh_cfg, member, wall).await?);
         phases.mark("mesh");
         if let Some(s) = cfg.spaces.iter().find(|s| !mesh.allows(s)) {
@@ -224,6 +225,7 @@ impl Node {
         };
         let bucket = crate::storage::open(dir, cfg.bucket(), &open_ctx)?;
         let referee = crate::storage::open(dir, &cfg.referee, &open_ctx)?;
+        let referee = Arc::new(Mutex::new(referee));
         let spaces = Spaces::new(mesh.clone(), bucket, dir.join("spaces"));
         if let Some(hook) = hook {
             spaces.on_open(hook);
@@ -257,7 +259,7 @@ impl Node {
             vault: cfg.vault_checkpoint_key.clone(),
             make: cfg.make_checkpoint_key,
         };
-        let checkpoint_keys = Arc::new(crate::checkpoint_key::Keys::load(dir, mesh.cert(), from)?);
+        let checkpoint_keys = Arc::new(crate::checkpoint_key::Keys::load(dir, &mesh.cert(), from)?);
         mesh.set_app(Arc::new(crate::checkpoint_key::Handler {
             keys: checkpoint_keys.clone(),
             next: Forwarded(spaces.clone()),
@@ -294,6 +296,7 @@ impl Node {
                 crate::app::now_ms(),
             ),
             storage: crate::storage::Ctl::new(cfg.referee.clone(), cfg.bucket().clone()),
+            certs: crate::certs::Ctl::new(referee.clone()),
             outbox: Default::default(),
             problems: Default::default(),
             wake_prs: Default::default(),
@@ -342,7 +345,7 @@ impl Node {
             leases: Default::default(),
             retire: Mutex::new(BTreeMap::new()),
             leave: Mutex::new(BTreeMap::new()),
-            referee: Mutex::new(referee),
+            referee,
             elector: elector_config(cfg),
             elder: Default::default(),
             said: Default::default(),
@@ -507,6 +510,7 @@ impl Node {
                             _ = timer.tick() => {
                                 inner.spaces.note_handover();
                                 let referee = inner.referee.lock().expect("lock").clone();
+                                crate::certs::turn(&inner.app).await;
                                 let capacity = capacity_now(&inner.app);
                                 if let Err(e) = publish(&referee, &inner.mesh, capacity).await {
                                     eprintln!("the node record: {e}");
@@ -1185,7 +1189,7 @@ async fn publish(
     capacity: Option<crate::sandbox::Capacity>,
 ) -> Result<(), String> {
     let rec = NodeRecord {
-        cert: mesh.signed_cert().clone(),
+        cert: mesh.signed_cert(),
         addr: mesh.addr(),
         capacity,
     };
