@@ -13,38 +13,40 @@ Columns: **Status** is present, partial or missing. **Size** is the web and serv
 
 ## Summary
 
+"Present" also counts what we changed on purpose.
+
 | Board | Present | Partial | Missing |
 |---|---|---|---|
 | Main | 7 | 2 | 0 |
-| Start | 13 | 2 | 1 |
+| Start | 14 | 1 | 1 |
 | StartPhone | 8 | 0 | 1 |
-| MenuPhone | 2 | 3 | 2 |
-| Inbox | 13 | 1 | 0 |
+| MenuPhone | 5 | 0 | 2 |
+| Inbox | 14 | 0 | 0 |
 | InboxPhone | 5 | 1 | 1 |
-| QuickChat | 9 | 0 | 0 |
-| QuickChatAsk | 3 | 1 | 0 |
+| QuickChat | 10 | 0 | 0 |
+| QuickChatAsk | 4 | 0 | 0 |
 | QuickChatDock | 5 | 1 | 0 |
 | Thread | 13 | 3 | 1 |
 | ThreadDiff | 9 | 0 | 2 |
-| ThreadPhone | 5 | 3 | 0 |
+| ThreadPhone | 6 | 2 | 0 |
 | ThreadPhoneSession | 9 | 1 | 0 |
-| WorkItem | 16 | 4 | 1 |
-| WorkItemPhone | 5 | 1 | 1 |
+| WorkItem | 17 | 3 | 1 |
+| WorkItemPhone | 6 | 0 | 1 |
 | Project | 12 | 1 | 0 |
 | ProjectPhone | 8 | 0 | 0 |
 | ThreadFailed | 14 | 0 | 0 |
-| ThreadFailedPhone | 5 | 2 | 0 |
+| ThreadFailedPhone | 6 | 1 | 0 |
 | Agent | 11 | 3 | 4 |
-| AgentPhone | 5 | 2 | 1 |
+| AgentPhone | 6 | 2 | 0 |
 | Nodes | 7 | 2 | 3 |
 | PairPhone | 1 | 2 | 4 |
 | SetupTerminal | 8 | 2 | 3 |
 | FirstRunWho | 6 | 1 | 0 |
 | FirstRunWhoPhone | 6 | 0 | 0 |
-| FirstRunSetup | 10 | 0 | 1 |
-| FirstRunSetupPhone | 5 | 1 | 1 |
+| FirstRunSetup | 11 | 0 | 0 |
+| FirstRunSetupPhone | 6 | 1 | 0 |
 | FirstRunTokenPhone | 7 | 0 | 0 |
-| Degraded | 4 | 1 | 1 |
+| Degraded | 6 | 0 | 0 |
 | Paused | 6 | 1 | 0 |
 | Problems | 9 | 1 | 3 |
 | OfflinePhone | 6 | 0 | 0 |
@@ -79,8 +81,8 @@ After V1: the activity timeline on work items (L), issue sync "Synced with GitHu
 
 - A merged PR reads "Approved · PR #n" on the board card, the list row and the phone row (`workLine` has no `pr.state`). Fixed after 0.1.21.
 - Work items whose thread needs you sit in the "In progress" column on the board, while the List view puts them in a "Needs you" group; a CI-failed item has no red dot on its card and no action button in the list. Fixed after 0.1.21.
-- At 1440 px with the Changes split or the Details pane open, the thread header loses the breadcrumb, shows a stray "|" before the title, and shortens the status, the Compact/Detailed switch and the Changes label.
-- The diff file list prints "−0" for a file with no deletions.
+- At 1440 px with the Changes split or the Details pane open, the thread header loses the breadcrumb, shows a stray "|" before the title, and shortens the status, the Compact/Detailed switch and the Changes label. Fixed after 0.1.21; looked at again on 2026-12-23.
+- The diff file list prints "−0" for a file with no deletions. Fixed after 0.1.21.
 - In the Work list, the Needs-you lead dots sit a few pixels below the row text. Fixed after 0.1.21.
 - The phone work item opens as a peek under the project tabs with an X, not as a page. Fixed after 0.1.21.
 - Agents list: an agent over 80% of its budget shows a blue "Running" dot. The profile says "On · agent" and the spend text shows a raw month "(2026-12)". The empty budget bar track is invisible in the light theme; on the phone the third tile sits alone. Fixed after 0.1.21.
@@ -92,9 +94,18 @@ After V1: the activity timeline on work items (L), issue sync "Synced with GitHu
 - The budget Inbox item has a thread, so "Open the agent" is hidden, though its text says to raise the budget on the agent page. Fixed 2026-12-23.
 - Several waiting device sign-in requests stack as full-width amber cards above every page; four of them push a page almost off screen. They need a count or a collapse. Fixed 2026-12-23.
 - The phone offline banner is three lines tall and pushes the thread header down. Fixed 2026-12-23.
-- A thread that another person started reads "Someone and ..." on Threads home, without the name.
+- A thread that another person started reads "Someone and ..." on Threads home, without the name. Fixed: the row has the first name.
 - With no node on and no copy in the browser, the page stayed blank and "Ether is paused" did not show: the tab title and icon watched the same query without its function, so the second try failed with an error that counted as an answer. Fixed 2026-12-23.
 - `docs/v1-progress.md` "Not in V1 yet" listed "Ask the project" and the Overview tab; both exist (`web/src/pages/Project.tsx`). This change fixes the line.
+
+- The tab title of an agent page was "Agents", with no name. Fixed 2026-12-23.
+- Project overview: the rows did not line up with the headings, and the repo sat below its label. Fixed 2026-12-23.
+
+## Second check (2026-12-23)
+
+Issues #148 and #158. In a real browser (Chromium), on a node with the demo data, 1440 x 900 and 402 x 874, light and dark: New chat (button and N), a quick chat (open, send, an agent that asks), each shortcut of the sheet, the palette, the tab titles, the phone menu, the tabs and the list of places. No page is wider than the screen. Not checked: Safari, Firefox and a real phone.
+
+No ranked item is open. Of the V1 rows that still say partial, some need data that Ether does not have (a test count and an effort on a run, the kind of a node). The others are small differences from the board, and we plan no work on them.
 
 ## Boards
 
@@ -116,7 +127,7 @@ After V1: the activity timeline on work items (L), issue sync "Synced with GitHu
 | Start | Agents "N running" and Nodes "N online" at the bottom | present | Matches. | S | no | V1 |
 | Start | Account row (avatar, name, gear) | present | The gear opens a menu (Settings, Sign out). | S | no | V1 |
 | Start | Title "What should we work on?" | present | Slightly smaller (26 vs 28 px); the column is narrower than 720 px. | S | no | V1 |
-| Start | Composer placeholder | partial | "Describe the task, or ask a question" vs "Describe a task or ask a question"; no divider above the pill bar. | S | no | V1 |
+| Start | Composer placeholder | present | The text of the board. No divider above the pills: the field is one box. | S | no | V1 |
 | Start | Composer "where" pill (project or space) | present | Matches. | S | no | V1 |
 | Start | Composer agent pill ("Rook") | present | The pill lists the agents that the project may use; a new thread keeps its agent. | M | no | V1 |
 | Start | Composer model label | partial | A picker pill, for personal threads only; the board shows quiet text. | S | no | V1 |
@@ -137,10 +148,10 @@ After V1: the activity timeline on work items (L), issue sync "Synced with GitHu
 | MenuPhone | Scrim, sheet with grab handle | present | The sheet is content height. | S | no | V1 |
 | MenuPhone | Profile row: avatar, name, "space · deployment" | present | Matches. | S | no | V1 |
 | MenuPhone | "Switch" button (account or deployment) | missing | Not in code. | L | yes: more than one deployment or account in one client | after V1 |
-| MenuPhone | Agents row "2 running" with chevron | partial | Count is top-aligned, no chevron, smaller icon. | S | no | V1 |
-| MenuPhone | Nodes row "N online" with chevron | partial | Same alignment and chevron issue. | S | no | V1 |
+| MenuPhone | Agents row "2 running" with chevron | present | Since 2026-12-23: the count in the middle of the row, the chevron, icons of 20 px. | S | no | V1 |
+| MenuPhone | Nodes row "N online" with chevron | changed on purpose | Nodes are in Settings, Nodes and storage (2026-12-22). The menu has Projects in its place. | S | no | V1 |
 | MenuPhone | Spend row ("$4.12 today") | missing | No Spend row and no Spend page. | M | yes: spend totals per day | after V1 |
-| MenuPhone | Settings row with chevron | partial | Present, no chevron. | S | no | V1 |
+| MenuPhone | Settings row with chevron | present | Since 2026-12-23. | S | no | V1 |
 | Inbox | List title "Inbox" and "N need you" | present | Matches. | S | no | V1 |
 | Inbox | Need rows: dot, bold title, "who · where", time | present | Matches; problem items read "Kind · where" ("Budget · space"). | S | no | V1 |
 | Inbox | Review row detail ("· CI passed") | present | The CI state of the PR is on the line. | S | no | V1 |
@@ -150,7 +161,7 @@ After V1: the activity timeline on work items (L), issue sync "Synced with GitHu
 | Inbox | Pane header: agent avatar, "Rook asks · project · key" | present | Avatar, "Rook asks", project and work item key. | S | no | V1 |
 | Inbox | Snooze button | present | Opens "In an hour" and "Tomorrow" inline. | S | no | V1 |
 | Inbox | "Open the thread" button | present | Matches ("Open the agent" for agent items). | S | no | V1 |
-| Inbox | More (⋯) menu | partial | A Dismiss X in its place; no overflow menu. | S | no | V1 |
+| Inbox | More (⋯) menu | changed on purpose | Dismiss is a button of its own; an item has no other action for a menu. | S | no | V1 |
 | Inbox | Meta line "4 min ago · thread title" | present | The time and the thread title. | S | no | V1 |
 | Inbox | Question title, body, choices (first primary) | present | Matches. | S | no | V1 |
 | Inbox | "Or write an answer" box | present | Matches. | S | no | V1 |
@@ -173,7 +184,7 @@ After V1: the activity timeline on work items (L), issue sync "Synced with GitHu
 | QuickChat | Field "Ask about this page", add selection, "Fast" model | present (not in screenshot) | The model label is the Assistant's model, not a "Fast" choice. | S | no | V1 |
 | QuickChat | Note "Quick chats close after 24 h", "Keep as thread" | present (not in screenshot) | Both. | S | no | V1 |
 | QuickChatAsk | Waiting question as a chat head ("Rook asks") | present (not in screenshot) | A head per thread whose agent asks. | S | no | V1 |
-| QuickChatAsk | Header with open-in-full, run status line | partial | Open-in-full is there; no run status line found in the code. | S | no | V1 |
+| QuickChatAsk | Header with open-in-full, run status line | present | "Run 41 waits for you · Billing · BIL-212", since 2026-12-23. | S | no | V1 |
 | QuickChatAsk | Question, choices, "Or write an answer" in the panel | present (not in screenshot) | Options as buttons. | S | no | V1 |
 | QuickChatAsk | Note "This is the thread itself. Your answer goes to Rook." | present (not in screenshot) | Exact text. | S | no | V1 |
 | QuickChatDock | Docked right pane that stays across pages | present (not in screenshot) | Docks at the right and pushes the main column. | S | no | V1 |
@@ -212,7 +223,7 @@ After V1: the activity timeline on work items (L), issue sync "Synced with GitHu
 | ThreadDiff | Conversation column next to the split | present | Matches. | S | no | V1 |
 | ThreadPhone | Back chevron | present | Matches. | S | no | V1 |
 | ThreadPhone | Title and status "Rook is working ⌄" | present | A tap on the state opens the sheet. No chevron. | S | no | V1 |
-| ThreadPhone | Right header icon (changes) | partial | A Details icon that opens the sheet. | S | no | V1 |
+| ThreadPhone | Right header icon (changes) | changed on purpose | A Details icon: its sheet has the plan and the changes. | S | no | V1 |
 | ThreadPhone | Plan strip "Plan 3 of 4 · ..." under the header | present | Also names the outputs ("1 PR · 2 files · 1 changed"); a tap opens the sheet. | S | no | V1 |
 | ThreadPhone | Changes line "Edited 6 files · 212 tests passed" | partial | A boxed "3 files changed" with no test count; setup fold inline (the board leaves it out on the phone). | S | yes: test count | V1 |
 | ThreadPhone | "You answered: ..." line | present (not in screenshot) | Same code as the desktop. | S | no | V1 |
@@ -232,7 +243,7 @@ After V1: the activity timeline on work items (L), issue sync "Synced with GitHu
 | WorkItem | "Ask the project" and "New item" | present | Both exist ("Ask the project" opens the Threads tab composer). | S | no | V1 |
 | WorkItem | Board / List switch and Filter | present | Filter opens a text field. | S | no | V1 |
 | WorkItem | Sync line "Synced with GitHub 1 min ago · 29 items" | partial | Repo and item count; no issue sync. | L | yes: issue sync with the Git host | after V1 |
-| WorkItem | Board columns with counts | partial | Needs you (when not empty), Todo, In progress, In review, Done; the board has three columns. | S | no | V1 |
+| WorkItem | Board columns with counts | changed on purpose | Needs you (when not empty), Todo, In progress, In review, Done; the board has three columns. | S | no | V1 |
 | WorkItem | Card: key, title, status line | present | The dot is before the status line, red when CI failed. A merged item reads "Merged · PR #n". | S | no | V1 |
 | WorkItem | Card assignee avatar | present | The agent, the person or an empty circle. | M | no | V1 |
 | WorkItem | Card "Queued for Rook" / "Run 43" | present | Matches. | S | no | V1 |
@@ -249,7 +260,7 @@ After V1: the activity timeline on work items (L), issue sync "Synced with GitHu
 | WorkItem | Thread row (link) | present | The title of the thread. | S | no | V1 |
 | WorkItem | Spend "$3.10 of $10 · 2 runs" | partial | "$3.10 · 2 runs". An item has no budget, so there is no "of $10". | M | yes: a budget on work items | after V1 |
 | WorkItem | Activity timeline + "Show all 9" | missing | No activity on items. | L | yes: an event log per item or PR | after V1 |
-| WorkItemPhone | Full page with "< Work" back and "..." menu | partial | A page with "< Work". No menu: the page has no more actions. | M | no | V1 |
+| WorkItemPhone | Full page with "< Work" back and "..." menu | changed on purpose | A page with "< Work". No menu: the page has no more actions. | M | no | V1 |
 | WorkItemPhone | Title | present | Matches. | S | no | V1 |
 | WorkItemPhone | Status line | present | Matches. | S | no | V1 |
 | WorkItemPhone | Description | present (not in screenshot) | Shown when the item has a body. | S | no | V1 |
@@ -292,7 +303,7 @@ After V1: the activity timeline on work items (L), issue sync "Synced with GitHu
 | ThreadFailed | Composer + model chip | present | The model, with no effort. | S | no | V1 |
 | ThreadFailed | Extra system line "The run failed: ..." above the box | present | Gone: the box says it one time. | S | no | V1 |
 | ThreadFailedPhone | Header: back, title, red dot + "Failed at step 8" | present | Matches. | S | no | V1 |
-| ThreadFailedPhone | Header right icon (changes) | partial | Details icon instead. | S | no | V1 |
+| ThreadFailedPhone | Header right icon (changes) | changed on purpose | As on ThreadPhone. | S | no | V1 |
 | ThreadFailedPhone | Summary line | partial | The start of the sandbox is one line in the feed; the board leaves it out. | S | no | V1 |
 | ThreadFailedPhone | Box: title, "A second try failed too.", safe line | present | The text of the desktop, with the number of commits. | S | no | V1 |
 | ThreadFailedPhone | Full-width primary "Retry with 8 GB" | present | Matches. | M | no | V1 |
@@ -317,7 +328,7 @@ After V1: the activity timeline on work items (L), issue sync "Synced with GitHu
 | Agent | Brain fold "harness · model · N skills" | partial | "Model: model · backend"; no harness or skills. | S | yes: skills | after V1 |
 | Agent | Recent runs: run N · title, state, cost | present | Matches. | S | no | V1 |
 | AgentPhone | Back "< Agents" | present | Matches. | S | no | V1 |
-| AgentPhone | More (...) button | missing | Not in the nav. | S | no | V1 |
+| AgentPhone | More (...) button | changed on purpose | Edit and "Stop all its runs" are buttons on the page; there is no other action. | S | no | V1 |
 | AgentPhone | Avatar, name, live dot + "Running · project" | present | "Running · team agent of X". | S | no | V1 |
 | AgentPhone | "Ask Rook" + "Pause" | partial | "Ask Rook", Edit and "Stop all its runs"; no Pause. | M | yes: as on desktop | after V1 (Pause) |
 | AgentPhone | Two tiles | present | Matches. | S | no | V1 |
@@ -397,8 +408,8 @@ After V1: the activity timeline on work items (L), issue sync "Synced with GitHu
 | Degraded | Banner "The store has not saved for N min" | present | From 1 minute without a save. A member sees how long, and no reason or path (`store_unsaved_ms` on `/me`). | S | yes: a store health field members can read | V1 |
 | Degraded | Banner button "Check the store" | present | For an owner; it opens Settings, Nodes and storage. | S | no | V1 |
 | Degraded | Work goes on under the banner | present | The offline banner follows this rule. | S | no | V1 |
-| Degraded | Composer pills project + agent | partial | Space + model. | S | no | V1 |
-| Degraded | Running rows "step 6 of ~9", "CI 3 of 5" | missing | Worker and place only (as on Start). | M | yes: as on Start | V1 |
+| Degraded | Composer pills project + agent | present | As on Start: an agent pill in a project, a model pill in your own space. | S | no | V1 |
+| Degraded | Running rows "step 6 of ~9", "CI 3 of 5" | present | As on Start. | M | yes: as on Start | V1 |
 | Degraded | Recent rows | present | Matches. | S | no | V1 |
 | Paused | App frame with sidebar | partial | Cold start: a bare page; it was blank until this slice (see "Bugs seen"). With a cached copy: the app with a banner. | S | no | V1 |
 | Paused | Icon, "Ether is paused", text | present | Exact text. | S | no | V1 |
@@ -434,7 +445,7 @@ The Reference board collects patterns from other products (screens of their apps
 | Pattern | Status | Note | Size | Server | Split |
 |---|---|---|---|---|---|
 | N starts a new thread | present | `Root.tsx` | S | no | V1 |
-| "/" focuses search | partial | No "/" key; Ctrl+K or Cmd+K opens the command palette (search, pages, New project), as do the search icons | S | no | V1 |
+| "/" focuses search | present | "/" opens Search; Ctrl+K or Cmd+K opens the command palette | S | no | V1 |
 | Inbox keys (E done, H snooze, J/K move) | missing | No Inbox keys | S | no | after V1 |
 | Snooze with presets | present | In an hour, Tomorrow | S | no | V1 |
 | Updates kept apart from what needs you | present | The Inbox Updates section | S | no | V1 |

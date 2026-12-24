@@ -339,7 +339,7 @@ function AgentIdPart({ a, owner }: { a: Agent; owner: boolean }) {
             On Azure DevOps a project run acts as this agent user: the seat, the pushes and the pull requests are its own.
           </p>
           {owner && (
-            <div className="acts">
+            <div className="acts" style={{ paddingTop: 8 }}>
               <button
                 className="f-btn"
                 onClick={() => {
