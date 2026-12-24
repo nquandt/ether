@@ -3560,7 +3560,7 @@ body {
 }
 
 /* A file that a run saved, in the thread: an image shows itself, the rest is a row. */
-.o .fl {
+.o .fl-card {
   border: 1px solid var(--border);
   border-radius: 12px;
   overflow: hidden;
@@ -3695,4 +3695,34 @@ body {
 }
 .o.ph-app .fv-ask .f-btn {
   min-height: 40px;
+}
+
+/* The filters of the Search page. On a phone the kinds scroll sideways and the
+   two dates share the width, so nothing goes past the edge. */
+.o .s-kinds {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.o .s-kinds button {
+  flex: none;
+  white-space: nowrap;
+}
+.o .s-dates {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.o .s-dates .inp {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+  height: 30px;
+}
+@media (max-width: 760px) {
+  .o .s-dates .inp {
+    flex: 1 1 130px;
+    padding: 0 8px;
+  }
 }
