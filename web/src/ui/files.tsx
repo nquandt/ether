@@ -25,7 +25,7 @@ export function FileCard({ space, f, newest }: { space: string; f: ThreadFile; n
   const params = { space, id: f.thread, file: f.id };
   const shown = shownAs(f);
   return (
-    <div className="fl" role="group" aria-label={`File ${f.name}`}>
+    <div className="fl-card" role="group" aria-label={`File ${f.name}`}>
       {newest && shown === 'image' && (
         <Link className="fl-im" to="/threads/$space/$id/files/$file" params={params} aria-label={`Open ${f.name}`}>
           <img src={contentUrl(space, f)} alt={f.name} loading="lazy" decoding="async" />

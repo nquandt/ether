@@ -50,7 +50,7 @@ export function SearchPage() {
         onChange={(e) => setText(e.target.value)}
         autoFocus
       />
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+      <div className="s-kinds">
         <Seg<Kind>
           label="Kind"
           value={(s.kind ?? '') as Kind}
@@ -58,13 +58,12 @@ export function SearchPage() {
           onChange={(v) => go({ q: text, kind: v || undefined })}
         />
       </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <div className="s-dates">
         <span className="faint">From</span>
         <input
           className="inp"
           type="date"
           aria-label="From"
-          style={{ width: 'auto', height: 30 }}
           value={s.from ?? ''}
           onChange={(e) => go({ q: text, from: e.target.value || undefined })}
         />
@@ -73,7 +72,6 @@ export function SearchPage() {
           className="inp"
           type="date"
           aria-label="To"
-          style={{ width: 'auto', height: 30 }}
           value={s.to ?? ''}
           onChange={(e) => go({ q: text, to: e.target.value || undefined })}
         />
