@@ -254,6 +254,7 @@ In Ether: **Agents, New agent**. Give it a name, the model of part 6 and a budge
 3. In Ether: Settings, Shared Git, Azure DevOps, **Microsoft Entra**.
 4. For a private Azure Artifacts feed, also for a repository on GitHub: in the settings of the feed, add the agent user as **Feed and Upstream Reader (Collaborator)**. If the feed belongs to a project, add the agent user to the **Readers** of that project too; without it the feed answers 404. Each person who builds in a personal project needs the same.
 5. In Ether: Agents, the agent, **Agent ID**: enter the two printed values, and choose **Check**.
+6. Only to show Azure DevOps work items in Ether: work items on the board ([decisions.md](decisions.md#work-items-from-azure-devops-2026-12-24)) use the same agent user. **Readers** can read them. To write comments, the agent user needs the area path permission **Edit work item comments in this node** (Project settings, Boards, Project configuration, Areas, Security). Without it the comment stays in Ether, and the Inbox says why. Not checked on a real organization.
 
 **Check:** the check names the agent user and the number of repositories that it can read. Correct an error here, not in the first run.
 

@@ -103,7 +103,7 @@ async fn hand_over_chat(
     Ok(Json(cards::from_chat(&app, &p, &chat, &pr).await?))
 }
 
-async fn readable_item(
+pub(crate) async fn readable_item(
     app: &App,
     p: &crate::types::Person,
     id: &str,

@@ -863,7 +863,7 @@ Issue #140. The spec says that the app renews when an owner has it open. The web
 
 ### Directory of the projects (2026-12-24)
 
-Issue #173, the first part ([directory.rs](../crates/ether/src/directory.rs)). The connections to work items and docs of other tools are the second part and are not built.
+Issue #173, the first part ([directory.rs](../crates/ether/src/directory.rs)). The connection to Azure DevOps work items is [the next decision](#work-items-from-azure-devops-2026-12-24). GitHub issues and docs of other tools are not built.
 
 - **Each person sees that a project exists, not what is in it.** The directory shows the name, the key, the description, the number of members and who made it. Threads, work and repositories stay for the members.
 - **A project is in the directory from the start.** A directory that each project must join would be empty. An admin of the project can hide it (Settings, Members); then the answer to a person who is not a member is the same as for a project that does not exist.
@@ -871,6 +871,27 @@ Issue #173, the first part ([directory.rs](../crates/ether/src/directory.rs)). T
 - **Any member can accept a request,** because any member can add people already. A second rule for the same act would only confuse.
 - **A request is one Inbox item for the project.** It closes by itself when someone adds the person, when the person takes it back, and when the person is removed from Ether.
 - **A person can ask again one day after a "Decline".** So nobody can fill the Inbox of a project.
+
+### Work items from Azure DevOps (2026-12-24)
+
+Issue #173, the second part ([work_source.rs](../crates/ether/src/work_source.rs)). Three owner decisions:
+
+- **The outside tool is correct.** The title, the text and the state of such an item are changed in Azure DevOps only. Ether shows the item, links to it, and adds comments. It never writes a field there.
+- **The agent of the project reads,** not a person. Schedules continue when no person is signed in. So each member of the Ether project sees all that the agent can read there; the page of the setting says so. In a project that acts as a person, Ether reads as that person.
+- **Azure DevOps first.** GitHub issues and docs (Confluence, a repository) come later.
+
+What follows from them:
+
+- **A copy, not a view.** The board, the search, the palette and the agents work with the items of the space. So Ether keeps a copy of each open item and reads every 2 minutes. "Read now" does not wait.
+- **At most 200 open items,** the ones that changed last. An area path or a tag makes the list shorter, and the page says when there are more.
+- **The column comes from the category of the state,** not from its name, because each team can name its states: Proposed is Todo, In Progress is In progress, Resolved is In review, Completed is Done.
+- **Work in Ether moves an item forward on the board of Ether only.** An item in Todo with a thread shows in In progress, and one with an open pull request in In review. Azure DevOps does not change.
+- **Work in Ether is not lost.** An item that goes away there (deleted, moved, or without the tag) goes from the board only when nobody used it in Ether. If it has a thread, a comment or an assignee, it stays as an item of Ether.
+- **A read that fails changes nothing.** The board says that the last read did not work, and the setting says why.
+- **Comments of Azure DevOps are read when a person opens the item.** Ether keeps no copy of them. A comment that a person or an agent writes in Ether goes there one time, with the name of the author, through the outbox.
+- **The setting is saved only after a good read,** so a wrong name or a missing right shows at once.
+
+Not checked: a real Azure DevOps organization. The tests use a fake one.
 
 ## Open questions
 

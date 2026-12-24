@@ -1392,6 +1392,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{id}/work-source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Where the project takes its work items from. */
+        get: operations["work_source"];
+        /**
+         * Takes the work items of an Azure DevOps project. Ether reads them first:
+         *     when that does not work, nothing changes and the answer says why.
+         */
+        put: operations["set_work_source"];
+        post?: never;
+        /**
+         * The project takes no more work items from outside. The copies that nobody
+         *     worked with go away; the others stay as items of Ether.
+         */
+        delete: operations["stop_work_source"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{id}/work-source/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reads the work items of the project's source now. */
+        post: operations["sync_work_source"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/quick": {
         parameters: {
             query?: never;
@@ -1931,6 +1973,26 @@ export interface paths {
         put?: never;
         /** Adds a comment to a work item. */
         post: operations["add_comment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/work/{id}/source-comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The comments of a work item in Azure DevOps, the oldest first, without the
+         *     ones that Ether wrote there. Empty for an item that is of Ether only.
+         */
+        get: operations["source_comments"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3000,6 +3062,29 @@ export interface components {
             expires: number;
             link: string;
         };
+        /** @description The item in the outside tool that a work item is a copy of. */
+        ItemSource: {
+            /** @description Who has it there. */
+            assigned_to?: string | null;
+            /** @description The state of Ether that this one is. */
+            column: components["schemas"]["ItemState"];
+            host: components["schemas"]["GitHost"];
+            /** @description Its type there, for example "Bug". */
+            kind: string;
+            /**
+             * @description Ether keeps the copy up to date, so its title, text and state are
+             *     changed there only. False: the item is gone there, or the project
+             *     takes no more items from there. Then it is an item of Ether.
+             */
+            live: boolean;
+            /** Format: int64 */
+            number: number;
+            /** @description As in [`WorkSource::project`]. */
+            project: string;
+            /** @description Its state there, in the words of the tool. */
+            state: string;
+            url: string;
+        };
         /** @enum {string} */
         ItemState: "todo" | "doing" | "review" | "done";
         JoinAsk: {
@@ -3538,6 +3623,16 @@ export interface components {
              */
             start: boolean;
         };
+        /** @description A comment of the item in Azure DevOps. */
+        OutsideComment: {
+            author_name: string;
+            /** @description Markdown. */
+            body: string;
+            /** Format: int64 */
+            created: number;
+            /** Format: int64 */
+            id: number;
+        };
         /**
          * @description A new issue, work item or PR that would start a run, from an author who
          *     is not trusted: it waits for a person of the project, who starts it by
@@ -3878,6 +3973,7 @@ export interface components {
             version?: number;
             /** @description What happens with the changes at the end of a message. */
             when_done?: components["schemas"]["WhenDone"];
+            work_source?: components["schemas"]["WorkSource"] | null;
         };
         /**
          * @description What a project narrows on the Git route of its runs (see
@@ -4751,6 +4847,7 @@ export interface components {
             project: string;
             /** @description The newest PR of each repository that its threads changed. */
             prs: components["schemas"]["PrRef"][];
+            source?: components["schemas"]["ItemSource"] | null;
             state: components["schemas"]["ItemState"];
             thread?: string | null;
             title: string;
@@ -4778,6 +4875,51 @@ export interface components {
              *     it out to save anyway (the last write wins).
              */
             version?: number | null;
+        };
+        /**
+         * @description The outside tool that a project takes work items from. Ether only reads
+         *     the items there, and adds comments: the tool stays correct.
+         */
+        WorkSource: {
+            /** @description Only the items under this area path. */
+            area?: string | null;
+            /** @description Only Azure DevOps for now. */
+            host: components["schemas"]["GitHost"];
+            /** @description `project` or `organization/project` on Azure DevOps. */
+            project: string;
+            /** @description Only the items with this tag. */
+            tag?: string | null;
+        };
+        /** @description Where a project takes its work items from, and how the last read went. */
+        WorkSourceView: {
+            /** @description The Azure DevOps projects of its repositories. */
+            choices: string[];
+            source?: components["schemas"]["WorkSource"] | null;
+            sync?: components["schemas"]["WorkSync"] | null;
+        };
+        /** @description How the last read of a project's [`WorkSource`] went. */
+        WorkSync: {
+            /**
+             * Format: int64
+             * @description The last try (ms).
+             */
+            at: number;
+            /** @description Why the last try did not work. The items stay as they were. */
+            error?: string | null;
+            /** @description `ws_<project>`. */
+            id: string;
+            /**
+             * Format: int64
+             * @description The open items of the last good read.
+             */
+            items: number;
+            /** @description There are more open items than Ether takes. */
+            more: boolean;
+            /**
+             * Format: int64
+             * @description The last good read (ms). None: none yet.
+             */
+            ok?: number | null;
         };
     };
     responses: never;
@@ -7543,6 +7685,134 @@ export interface operations {
             };
         };
     };
+    work_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkSourceView"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    set_work_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkSource"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkSourceView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    stop_work_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkSourceView"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    sync_work_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkSourceView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     quick_chats: {
         parameters: {
             query?: never;
@@ -8469,6 +8739,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkComment"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    source_comments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutsideComment"][];
                 };
             };
             400: {

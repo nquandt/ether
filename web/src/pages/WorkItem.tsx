@@ -2,9 +2,10 @@ import { Fragment, useState } from 'react';
 import { Link, useCanGoBack, useNavigate, useParams, useRouter } from '@tanstack/react-router';
 import type { ItemState, ListedItem, Project, ListedThread } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, useComments, usePeople, useProjects, useThreads, useWork } from '../api/hooks';
+import { useAct, useComments, usePeople, useProjects, useSourceComments, useThreads, useWork } from '../api/hooks';
 import { agoWords, capital, initials, letter, money, plural, useIsPhone } from '../lib/format';
 import { decisionLine, decisionOf, itemTone, statusLine, type Decision } from '../lib/work';
+import { talk } from '../lib/workSource';
 import { useCtx } from '../shell/me';
 import { AssigneePicker, useAssigned } from '../ui/assignee';
 import { Dot, Empty, ErrorLine, QueryState, useEscape } from '../ui/bits';
@@ -79,6 +80,7 @@ function ItemBody({ i, t, project, docked }: { i: ListedItem; t: ListedThread | 
   const prs = i.prs ?? [];
   const owner = i.created_by && (people.data?.find((p) => p.id === i.created_by)?.name ?? 'Someone');
   const archived = project?.archived != null;
+  const from = i.source;
   return (
     <>
       <h2 className="w-title">{i.title}</h2>
@@ -88,9 +90,10 @@ function ItemBody({ i, t, project, docked }: { i: ListedItem; t: ListedThread | 
       </p>
       {d && !docked && <DecisionBox d={d} t={t} />}
       {d && docked && d.text && d.lead !== 'CI failed' && <p className={`w-say ${d.tone}`}>{d.kind === 'answer' ? d.text : `${d.lead} ${d.text}`}</p>}
-      {i.body && <p className="w-body">{i.body}</p>}
-      {!i.thread && !archived && (
+      {i.body && (from ? <Markdown text={i.body} /> : <p className="w-body">{i.body}</p>)}
+      {((!i.thread && !archived) || from) && (
         <div className="acts">
+          {!i.thread && !archived && (
           <button
             className="f-btn pri"
             disabled={start.blocked}
@@ -102,13 +105,34 @@ function ItemBody({ i, t, project, docked }: { i: ListedItem; t: ListedThread | 
           >
             {i.assignee?.kind === 'agent' && who ? `Start with ${who.name}` : 'Start'}
           </button>
+          )}
+          {from && (
+            <a className="f-btn" href={from.url} target="_blank" rel="noreferrer">
+              Open in Azure DevOps
+              <External size={14} />
+            </a>
+          )}
         </div>
       )}
       <div className="f-kv w-facts">
         <span>State</span>
         <span>
-          <Picker<ItemState> label="State" className="w-pick" disabled={archived || offline} value={i.state} onChange={(s) => patch.mutate(s)} options={STATES} />
+          {from?.live ? (
+            STATES.find((s) => s.value === i.state)?.label
+          ) : (
+            <Picker<ItemState> label="State" className="w-pick" disabled={archived || offline} value={i.state} onChange={(s) => patch.mutate(s)} options={STATES} />
+          )}
         </span>
+        {from && (
+          <>
+            <span>Azure DevOps</span>
+            <span>
+              {from.live
+                ? [from.kind, from.state, from.assigned_to].filter(Boolean).join(' · ')
+                : 'Not connected now: this is an item of Ether'}
+            </span>
+          </>
+        )}
         <span>Assignee</span>
         <span>{project ? <AssigneePicker i={i} project={project} /> : (who?.name ?? 'Nobody')}</span>
         {owner && (
@@ -149,33 +173,42 @@ function ItemBody({ i, t, project, docked }: { i: ListedItem; t: ListedThread | 
         <span>{capital(agoWords(i.updated))}</span>
       </div>
       <ErrorLine error={start.error ?? patch.error} />
-      <Comments key={i.id} item={i.id} closed={archived} />
+      <Comments key={i.id} item={i.id} closed={archived} outside={from?.live === true} />
     </>
   );
 }
 
-/** What people and agents say about the item, the oldest first, and a box to add to it. */
-function Comments({ item, closed }: { item: string; closed: boolean }) {
+/**
+ * What people and agents say about the item, the oldest first, and a box to
+ * add to it. `outside`: with what people say in Azure DevOps.
+ */
+function Comments({ item, closed, outside }: { item: string; closed: boolean; outside: boolean }) {
   const comments = useComments(item);
+  const there = useSourceComments(item, outside);
   const [text, setText] = useState('');
   const add = useAct(() => call(api.POST('/work/{id}/comments', { params: { path: { id: item } }, body: { body: text.trim() } })));
   const send = () => {
     if (text.trim() && !add.blocked) add.mutate(undefined, { onSuccess: () => setText('') });
   };
-  const list = comments.data ?? [];
+  const list = talk(comments.data ?? [], (outside && there.data) || []);
   if (closed && !list.length) return null;
   return (
     <section className="w-coms" aria-label="Comments">
       <h3>Comments</h3>
       {comments.isError && <QueryState q={comments} what="the comments" />}
+      {outside && there.isError && <QueryState q={there} what="the comments in Azure DevOps" />}
       {list.map((c) => (
         <article key={c.id} className="w-com">
-          <span className={'f-av' + (c.author === 'person' ? '' : ' ag')} aria-hidden="true">
-            {c.author === 'person' ? initials(c.author_name) : letter(c.author_name)}
+          <span className={'f-av' + (c.agent ? ' ag' : '')} aria-hidden="true">
+            {c.agent ? letter(c.author_name) : initials(c.author_name)}
           </span>
           <div>
             <p className="who">
-              <b>{c.author_name}</b> <span className="muted">{agoWords(c.created)}</span>
+              <b>{c.author_name}</b>{' '}
+              <span className="muted">
+                {agoWords(c.created)}
+                {c.outside && ' · in Azure DevOps'}
+              </span>
             </p>
             <Markdown text={c.body} />
           </div>
@@ -183,7 +216,7 @@ function Comments({ item, closed }: { item: string; closed: boolean }) {
       ))}
       {!closed && (
         <div className="f-composer w-add">
-          <TextBox value={text} onChange={setText} onSend={send} placeholder="Add a comment" />
+          <TextBox value={text} onChange={setText} onSend={send} placeholder={outside ? 'Add a comment, also in Azure DevOps' : 'Add a comment'} />
           <button className="f-btn" disabled={!text.trim() || add.blocked} onClick={send}>
             Comment
           </button>

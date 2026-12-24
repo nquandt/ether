@@ -465,6 +465,137 @@ impl Ado {
             .collect())
     }
 
+    /// The comments of a work item with who wrote them and when, for people
+    /// to read, and whether each has the mark of Ether.
+    pub async fn work_talk(
+        &self,
+        project: &str,
+        id: u64,
+    ) -> Res<Vec<(crate::work_source::OutsideComment, bool)>> {
+        let p = seg(last_of(project));
+        let url = format!(
+            "{}/{p}/_apis/wit/workItems/{id}/comments?$top=200&{WIT_COMMENTS}",
+            self.org
+        );
+        let v = self.call(reqwest::Method::GET, &url, None).await?;
+        Ok(list_of(&v["comments"])
+            .iter()
+            .filter(|c| c["isDeleted"].as_bool() != Some(true))
+            .map(|c| {
+                let text = c["text"].as_str().unwrap_or_default();
+                let one = crate::work_source::OutsideComment {
+                    id: c["id"].as_u64().or(c["commentId"].as_u64()).unwrap_or(0),
+                    author_name: c["createdBy"]["displayName"]
+                        .as_str()
+                        .unwrap_or("Someone")
+                        .into(),
+                    body: crate::html_text::to_markdown(text),
+                    created: c["createdDate"].as_str().and_then(ms_of_iso).unwrap_or(0),
+                };
+                (one, text.contains("<!-- ether:"))
+            })
+            .collect())
+    }
+
+    /// The types of work items that a board has (requirements, tasks and
+    /// bugs; not epics or test cases), and the category of each state.
+    pub async fn work_kinds(&self, project: &str) -> Res<WorkKinds> {
+        let at = format!("{}/{}/_apis/wit", self.org, seg(last_of(project)));
+        let mut out = WorkKinds::default();
+        for c in ["Requirement", "Task", "Bug"] {
+            let url = format!("{at}/workitemtypecategories/Microsoft.{c}Category?{V}");
+            let v = match self.call(reqwest::Method::GET, &url, None).await {
+                Ok(v) => v,
+                // A process need not have each category.
+                Err(e) if e.0.starts_with("404") => continue,
+                Err(e) => return Err(e),
+            };
+            for t in list_of(&v["workItemTypes"]) {
+                if let Some(n) = t["name"].as_str()
+                    && !out.names.iter().any(|x| x == n)
+                {
+                    out.names.push(n.into());
+                }
+            }
+        }
+        if out.names.is_empty() {
+            return Err(GhError(format!(
+                "there is no project {project}, or Ether may not read its work items"
+            )));
+        }
+        for n in &out.names {
+            let url = format!("{at}/workitemtypes/{}/states?{V}", seg(n));
+            let v = self.call(reqwest::Method::GET, &url, None).await?;
+            for s in list_of(&v["value"]) {
+                if let (Some(name), Some(c)) = (s["name"].as_str(), s["category"].as_str()) {
+                    out.states.insert((n.clone(), name.into()), c.into());
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The open work items of a project, the last changed first.
+    pub async fn open_work(
+        &self,
+        project: &str,
+        area: Option<&str>,
+        tag: Option<&str>,
+        kinds: &WorkKinds,
+    ) -> Res<crate::work_source::Open> {
+        let most = crate::work_source::MAX_ITEMS;
+        let url = format!(
+            "{}/{}/_apis/wit/wiql?$top={}&{V}",
+            self.org,
+            seg(last_of(project)),
+            most + 1
+        );
+        let query = open_work_query(area, tag, kinds);
+        let v = self
+            .call(reqwest::Method::POST, &url, Some(json!({"query": query})))
+            .await?;
+        let mut ids: Vec<u64> = list_of(&v["workItems"])
+            .iter()
+            .filter_map(|w| w["id"].as_u64())
+            .collect();
+        let more = ids.len() > most;
+        ids.truncate(most);
+        let mut items = self.work_by_number(project, &ids, kinds).await?;
+        items.retain(|i| i.column != crate::types::ItemState::Done);
+        Ok(crate::work_source::Open { items, more })
+    }
+
+    /// The work items with these numbers. One that is gone, or that Ether
+    /// may not read, is not in the answer.
+    pub async fn work_by_number(
+        &self,
+        project: &str,
+        ids: &[u64],
+        kinds: &WorkKinds,
+    ) -> Res<Vec<crate::work_source::Outside>> {
+        let p = seg(last_of(project));
+        let mut out = Vec::new();
+        for part in ids.chunks(200) {
+            let ids: Vec<String> = part.iter().map(u64::to_string).collect();
+            let url = format!(
+                "{}/{p}/_apis/wit/workitems?ids={}&errorPolicy=omit&{V}",
+                self.org,
+                ids.join(",")
+            );
+            let v = self.call(reqwest::Method::GET, &url, None).await?;
+            let web = format!("{}/{p}/_workitems/edit", self.org);
+            let own = |w: &&Value| {
+                // An item can move to another project and keep its number.
+                w["fields"]["System.TeamProject"]
+                    .as_str()
+                    .is_none_or(|t| t.eq_ignore_ascii_case(last_of(project)))
+            };
+            let items = list_of(&v["value"]).iter().filter(own);
+            out.extend(items.filter_map(|w| outside(w, &web, kinds)));
+        }
+        Ok(out)
+    }
+
     /// Adds a comment to a work item.
     pub async fn work_item_comment(&self, repo: &str, id: u64, body: &str) -> Res<Comment> {
         let (p, _) = Self::split(repo);
@@ -722,6 +853,105 @@ fn protected_of(configs: &[Value], repo_id: &str) -> Vec<String> {
 /// The Azure DevOps resource of an Entra token: the application ID of Azure
 /// DevOps, the same in every tenant (scope `<id>/.default`).
 pub const ADO_RESOURCE: &str = "499b84ac-1321-427f-aa17-267ca6975798";
+
+/// The types of work items of a project's board, and the category of each
+/// state (by type and state name).
+#[derive(Clone, Debug, Default)]
+pub struct WorkKinds {
+    pub names: Vec<String>,
+    pub states: std::collections::HashMap<(String, String), String>,
+}
+
+fn list_of(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+fn last_of(project: &str) -> &str {
+    project.rsplit('/').next().unwrap_or(project)
+}
+
+/// A string of WIQL.
+fn quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// The WIQL query for the open items, the last changed first.
+fn open_work_query(area: Option<&str>, tag: Option<&str>, kinds: &WorkKinds) -> String {
+    let list = |names: &[String]| {
+        names
+            .iter()
+            .map(|n| quoted(n))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut q = format!(
+        "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
+         AND [System.WorkItemType] IN ({})",
+        list(&kinds.names)
+    );
+    // The states that close each type that has them. One that closes only
+    // some of the types is sorted out after the read.
+    let closes = |c: &String| matches!(c.as_str(), "Completed" | "Removed");
+    let mut closed: Vec<String> = Vec::new();
+    for ((_, state), _) in kinds.states.iter().filter(|(_, c)| closes(c)) {
+        let mut all = kinds.states.iter().filter(|((_, s), _)| s == state);
+        if !closed.contains(state) && all.all(|(_, c)| closes(c)) {
+            closed.push(state.clone());
+        }
+    }
+    closed.sort();
+    if !closed.is_empty() {
+        q.push_str(&format!(" AND [System.State] NOT IN ({})", list(&closed)));
+    }
+    if let Some(a) = area {
+        q.push_str(&format!(" AND [System.AreaPath] UNDER {}", quoted(a)));
+    }
+    if let Some(t) = tag {
+        q.push_str(&format!(" AND [System.Tags] CONTAINS {}", quoted(t)));
+    }
+    q.push_str(" ORDER BY [System.ChangedDate] DESC");
+    q
+}
+
+/// A work item of a list; none for one that Azure DevOps left out.
+fn outside(w: &Value, web: &str, kinds: &WorkKinds) -> Option<crate::work_source::Outside> {
+    use crate::work_source::{column, field};
+    let number = w["id"].as_u64()?;
+    let f = &w["fields"];
+    let text = |k: &str| f[k].as_str().unwrap_or_default().to_string();
+    let (kind, state) = (text("System.WorkItemType"), text("System.State"));
+    // A bug has its steps in place of a description.
+    let parts = [
+        ("", "System.Description"),
+        ("## Steps\n\n", "Microsoft.VSTS.TCM.ReproSteps"),
+        (
+            "## Acceptance criteria\n\n",
+            "Microsoft.VSTS.Common.AcceptanceCriteria",
+        ),
+    ];
+    let body: Vec<String> = parts
+        .iter()
+        .map(|(head, k)| (head, field(&f[*k])))
+        .filter(|(_, t)| !t.is_empty())
+        .map(|(head, t)| format!("{head}{t}"))
+        .collect();
+    let category = kinds.states.get(&(kind.clone(), state.clone()));
+    let at = |k: &str| f[k].as_str().and_then(ms_of_iso).unwrap_or(0);
+    Some(crate::work_source::Outside {
+        number,
+        column: column(category.map(String::as_str), &state),
+        title: crate::authors::one_line(&text("System.Title")),
+        body: body.join("\n\n"),
+        assigned_to: f["System.AssignedTo"]["displayName"]
+            .as_str()
+            .map(String::from),
+        created: at("System.CreatedDate"),
+        changed: at("System.ChangedDate"),
+        url: format!("{web}/{number}"),
+        kind,
+        state,
+    })
+}
 
 /// The scope of an Entra token for Azure DevOps.
 pub fn ado_scope() -> String {
@@ -1003,6 +1233,30 @@ mod tests {
         assert_eq!(named[0].url, format!("{org}/web/_git/app/pullrequest/9"));
         assert_eq!(ev[0].kind, EventKind::Issue);
         assert_eq!(ev[0].created, 4_102_444_860_000);
+    }
+
+    #[test]
+    fn the_query_has_the_open_items_that_fit() {
+        let mut k = WorkKinds {
+            names: vec!["Task".into(), "Bug".into()],
+            ..Default::default()
+        };
+        for (t, s, c) in [
+            ("Task", "Closed", "Completed"),
+            ("Bug", "Closed", "Completed"),
+            ("Task", "Resolved", "Completed"),
+            ("Bug", "Resolved", "Resolved"),
+            ("Task", "New", "Proposed"),
+        ] {
+            k.states.insert((t.into(), s.into()), c.into());
+        }
+        assert_eq!(
+            open_work_query(Some("Web\\O'Brien"), Some("ether"), &k),
+            "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
+             AND [System.WorkItemType] IN ('Task', 'Bug') AND [System.State] NOT IN ('Closed') \
+             AND [System.AreaPath] UNDER 'Web\\O''Brien' AND [System.Tags] CONTAINS 'ether' \
+             ORDER BY [System.ChangedDate] DESC"
+        );
     }
 
     #[test]

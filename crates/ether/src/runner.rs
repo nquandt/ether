@@ -1000,6 +1000,10 @@ impl Runner {
             let mut next_pr = tokio::time::Instant::now();
             let mut next_tick = tokio::time::Instant::now();
             let mut jobs = tokio::task::JoinSet::new();
+            // The read of the work items from outside goes by itself, so a
+            // slow answer holds no run and no schedule. The set ends it with
+            // this task.
+            let mut reads = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
                     _ = tick.tick() => {}
@@ -1034,6 +1038,17 @@ impl Runner {
                         && !matches!(e, SpaceError::Unavailable(_))
                     {
                         eprintln!("schedules: {e}");
+                    }
+                    while reads.try_join_next().is_some() {}
+                    if self.scheduler && reads.is_empty() {
+                        let app = self.app.clone();
+                        reads.spawn(async move {
+                            if let Err(e) = crate::work_source::tick(&app, now_ms()).await
+                                && !matches!(e, SpaceError::Unavailable(_))
+                            {
+                                eprintln!("work items: {e}");
+                            }
+                        });
                     }
                     // Quick chats close 24 h after their last message, on the
                     // leader of each personal space.
@@ -1541,7 +1556,17 @@ impl Runner {
                     .unwrap_or_default();
                 if let Ok(Some(item)) = app.spaces.get::<WorkItem>(&team, w).await {
                     let mut patch = one_pr(&next);
-                    patch["state"] = json!(item_state(&item.prs, &next));
+                    patch["state"] = json!(match item.source.as_ref().filter(|s| s.live) {
+                        // The outside tool says when it is done.
+                        Some(s) => {
+                            let open = (next.state == "open").then(|| next.clone());
+                            let others =
+                                item.prs.iter().filter(|p| !p.is_of(next.host, &next.repo));
+                            let prs: Vec<PrRef> = others.cloned().chain(open).collect();
+                            crate::work_source::shown(s.column, true, &prs)
+                        }
+                        None => item_state(&item.prs, &next),
+                    });
                     let _ = app.spaces.patch::<WorkItem>(&team, w, patch).await;
                 }
             }

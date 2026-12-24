@@ -34,6 +34,8 @@ export type SandboxLimits = S['SandboxLimits'];
 export type StartStep = S['StartStep'];
 export type PrRef = S['PrRef'];
 export type WorkItem = S['WorkItem'];
+/** Where a project takes its work items from, and how the last read went. */
+export type WorkSourceView = S['WorkSourceView'];
 /** A work item in the lists: with its assignee, its cost and how far its newest run is. */
 export type ListedItem = S['ListedItem'];
 export type Assignee = S['Assignee'];

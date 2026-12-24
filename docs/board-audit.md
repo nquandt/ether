@@ -242,13 +242,13 @@ No ranked item is open. Of the V1 rows that still say partial, some need data th
 | WorkItem | Project header: chip and tabs Overview / Threads / Work / Agents / Settings | present | Matches. | S | no | V1 |
 | WorkItem | "Ask the project" and "New item" | present | Both exist ("Ask the project" opens the Threads tab composer). | S | no | V1 |
 | WorkItem | Board / List switch and Filter | present | Filter opens a text field. | S | no | V1 |
-| WorkItem | Sync line "Synced with GitHub 1 min ago · 29 items" | partial | Repo and item count; no issue sync. | L | yes: issue sync with the Git host | after V1 |
+| WorkItem | Sync line "Synced with GitHub 1 min ago · 29 items" | partial | Built for Azure DevOps ("Azure DevOps · read 1 min ago"); no sync with GitHub issues. | L | yes: GitHub issues | after V1 |
 | WorkItem | Board columns with counts | changed on purpose | Needs you (when not empty), Todo, In progress, In review, Done; the board has three columns. | S | no | V1 |
 | WorkItem | Card: key, title, status line | present | The dot is before the status line, red when CI failed. A merged item reads "Merged · PR #n". | S | no | V1 |
 | WorkItem | Card assignee avatar | present | The agent, the person or an empty circle. | M | no | V1 |
 | WorkItem | Card "Queued for Rook" / "Run 43" | present | Matches. | S | no | V1 |
 | WorkItem | Selected card outline | present | Matches. | S | no | V1 |
-| WorkItem | Peek head "KEY · GitHub #212" | partial | Key only, no issue link. | M | yes: issue sync | after V1 |
+| WorkItem | Peek head "KEY · GitHub #212" | partial | Built for Azure DevOps (`AB#212` and a link); no GitHub issues. | M | yes: GitHub issues | after V1 |
 | WorkItem | "Open full page" | present | Opens `/work/<id>`. | M | no | V1 |
 | WorkItem | Peek close | present | Esc also closes. | S | no | V1 |
 | WorkItem | Title | present | Matches. | S | no | V1 |
@@ -269,7 +269,7 @@ No ranked item is open. Of the V1 rows that still say partial, some need data th
 | WorkItemPhone | Bottom bar "Approved · 5 checks passed" + "Merge in GitHub" | present | Matches. The bar also has "Ask <agent> for a change", "Ask <agent> to fix" and "Answer". | M | no | V1 |
 | Project | Header, tabs, Ask the project, New item | present | Matches. | S | no | V1 |
 | Project | Board / List switch with List on, Filter | present | Matches. | S | no | V1 |
-| Project | Sync and count line | partial | Repo and count; no "Synced with GitHub". | L | yes: issue sync | after V1 |
+| Project | Sync and count line | partial | Built for Azure DevOps; no "Synced with GitHub". | L | yes: GitHub issues | after V1 |
 | Project | Group headers (Needs you, In review, In progress, Todo, Done) | present | Order and counts match. | S | no | V1 |
 | Project | Lead dot (amber / red) on Needs-you rows | present | The dots are in line with the title. | S | no | V1 |
 | Project | Row status text | present | The question, and the names of the failed checks. | S | no | V1 |

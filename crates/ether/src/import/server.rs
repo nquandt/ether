@@ -421,6 +421,7 @@ async fn import_item(
         updated: b.updated.min(now),
         assignee: None,
         created_by: Some(p.id.clone()),
+        source: None,
     };
     let cmds = vec![
         insert_cmd(&item),

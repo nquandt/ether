@@ -36,6 +36,7 @@ pub mod github_public;
 pub mod github_user;
 pub mod handover;
 pub mod harness;
+pub mod html_text;
 pub mod identity;
 pub mod import;
 pub mod install;
@@ -81,6 +82,7 @@ pub mod types;
 pub mod update;
 pub mod usage;
 pub mod web;
+pub mod work_source;
 
 pub use config::{CopilotHosts, GitHosts, NetworkKind, NodeConfig, default_data_dir, secure_dir};
 pub use local::{LeaseStatus, LocalRequest, LocalResponse, PeerStatus, Status};
