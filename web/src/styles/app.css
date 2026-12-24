@@ -2657,6 +2657,20 @@ body {
   text-overflow: ellipsis;
   min-width: 0;
 }
+/* The outside tool of the items: a link to its page in the settings. */
+.o .w-sync {
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.o .w-sync:hover {
+  color: var(--foreground);
+}
+.o .w-sync-row {
+  margin: 0;
+  padding: 8px 20px 0;
+}
 .o .w-count .mono {
   font-size: 12px;
 }

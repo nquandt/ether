@@ -21,6 +21,19 @@ Select an item to see it at the side. **Open full page** opens its own page, wit
 
 People and agents write comments at the end of the page of an item. A comment does not start the agent: write in the thread for that. An agent reads the comments when it reads the item.
 
+## Items from Azure DevOps
+
+A project can show the open work items of an Azure DevOps project on its board. An admin of the project turns this on in **Settings** of the project, **Work items**. Choose the Azure DevOps project. An area path or a tag makes the list shorter.
+
+- **Azure DevOps stays correct.** Change the title, the text and the state there: **Open in Azure DevOps** on the page of the item. Ether reads the changes every 2 minutes, and **Read now** in the settings reads at once.
+- **Start** works as for each other item. The board of Ether then shows the item in **In progress**, and in **In review** when it has a pull request. The state in Azure DevOps does not change.
+- **Comments** of both places show on the page of the item. A comment that you write in Ether also goes to Azure DevOps, with your name in the text.
+- **What the agent can read, the project sees.** The agent of the project reads the items, so all members of the project see them.
+- An item that goes away in Azure DevOps goes from the board too. If somebody worked with it in Ether, it stays as an item of Ether.
+- Ether shows at most 200 open items, the ones that changed last.
+
+If the board says that the last read did not work, open **Settings**, **Work items** to see why. The items stay as they were.
+
 ## What you decide
 
 When the item waits for you, its page says what to do:

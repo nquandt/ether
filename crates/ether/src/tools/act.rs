@@ -740,13 +740,25 @@ pub async fn comment(
         body: long(text, "the comment")?,
         created: now_ms(),
     };
-    match app.spaces.insert(team, &c).await {
+    // On a copy, the comment goes to the outside tool too, in the same write.
+    let effects = match item.is_copy() {
+        true => {
+            let pr = app.spaces.get::<Project>(team, &item.project).await?;
+            pr.and_then(|p| crate::work_source::comment_effect(&p, item, &c))
+        }
+        false => None,
+    };
+    let add = crate::model::Cmd::Batch {
+        cmds: vec![crate::model::insert_cmd(&c)],
+        effects: effects.into_iter().collect(),
+    };
+    match app.spaces.write(team, add).await {
         // The same call on another node made it just now.
         Err(SpaceError::Refused(w)) => match app.spaces.get(team, &c.id).await? {
             Some(made) => return Ok(made),
             None => return Err(No::Refused(w)),
         },
-        r => r?,
+        r => drop(r?),
     }
     let patch = serde_json::json!({"updated": c.created});
     app.spaces.patch::<WorkItem>(team, &item.id, patch).await?;

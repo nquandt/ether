@@ -31,6 +31,8 @@ export const keys = {
   githubSignIn: ['github-sign-in'] as const,
   work: ['work'] as const,
   comments: (item: string) => ['comments', item] as const,
+  sourceComments: (item: string) => ['source-comments', item] as const,
+  workSource: (project: string) => ['work-source', project] as const,
   nodes: ['nodes'] as const,
   system: ['system'] as const,
   people: ['people'] as const,
@@ -115,6 +117,22 @@ export const useComments = (item: string) =>
   useQuery({
     queryKey: keys.comments(item),
     queryFn: () => call(api.GET('/work/{id}/comments', { params: { path: { id: item } } })),
+  });
+/** The comments of the item in the outside tool. Ether has no copy, so it asks again after a time. */
+export const useSourceComments = (item: string, enabled: boolean) =>
+  useQuery({
+    queryKey: keys.sourceComments(item),
+    queryFn: () => call(api.GET('/work/{id}/source-comments', { params: { path: { id: item } } })),
+    enabled,
+    refetchInterval: 120_000,
+  });
+/** Where a project takes its work items from, and how the last read went. */
+export const useWorkSource = (project: string, enabled = true) =>
+  useQuery({
+    queryKey: keys.workSource(project),
+    queryFn: () => call(api.GET('/projects/{id}/work-source', { params: { path: { id: project } } })),
+    enabled,
+    refetchInterval: 60_000,
   });
 export const useProjects = () => useQuery({ queryKey: keys.projects, queryFn: () => call(api.GET('/projects')) });
 /** Each project of this Ether that the person can open or ask to join. */

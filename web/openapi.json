@@ -3573,6 +3573,177 @@
         }
       }
     },
+    "/projects/{id}/work-source": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Where the project takes its work items from.",
+        "operationId": "work_source",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkSourceView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Takes the work items of an Azure DevOps project. Ether reads them first:\nwhen that does not work, nothing changes and the answer says why.",
+        "operationId": "set_work_source",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkSource"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkSourceView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "The project takes no more work items from outside. The copies that nobody\nworked with go away; the others stay as items of Ether.",
+        "operationId": "stop_work_source",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkSourceView"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/{id}/work-source/sync": {
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Reads the work items of the project's source now.",
+        "operationId": "sync_work_source",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkSourceView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/quick": {
       "get": {
         "tags": [
@@ -4922,6 +5093,57 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WorkComment"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/work/{id}/source-comments": {
+      "get": {
+        "tags": [
+          "work"
+        ],
+        "summary": "The comments of a work item in Azure DevOps, the oldest first, without the\nones that Ether wrote there. Empty for an item that is of Ether only.",
+        "operationId": "source_comments",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OutsideComment"
+                  }
                 }
               }
             }
@@ -7676,6 +7898,60 @@
           }
         }
       },
+      "ItemSource": {
+        "type": "object",
+        "description": "The item in the outside tool that a work item is a copy of.",
+        "required": [
+          "host",
+          "project",
+          "number",
+          "url",
+          "kind",
+          "state",
+          "column",
+          "live"
+        ],
+        "properties": {
+          "assigned_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who has it there."
+          },
+          "column": {
+            "$ref": "#/components/schemas/ItemState",
+            "description": "The state of Ether that this one is."
+          },
+          "host": {
+            "$ref": "#/components/schemas/GitHost"
+          },
+          "kind": {
+            "type": "string",
+            "description": "Its type there, for example \"Bug\"."
+          },
+          "live": {
+            "type": "boolean",
+            "description": "Ether keeps the copy up to date, so its title, text and state are\nchanged there only. False: the item is gone there, or the project\ntakes no more items from there. Then it is an item of Ether."
+          },
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "project": {
+            "type": "string",
+            "description": "As in [`WorkSource::project`]."
+          },
+          "state": {
+            "type": "string",
+            "description": "Its state there, in the words of the tool."
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
       "ItemState": {
         "type": "string",
         "enum": [
@@ -9169,6 +9445,35 @@
           }
         }
       },
+      "OutsideComment": {
+        "type": "object",
+        "description": "A comment of the item in Azure DevOps.",
+        "required": [
+          "id",
+          "author_name",
+          "body",
+          "created"
+        ],
+        "properties": {
+          "author_name": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string",
+            "description": "Markdown."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "OutsideItem": {
         "type": "object",
         "description": "A new issue, work item or PR that would start a run, from an author who\nis not trusted: it waits for a person of the project, who starts it by\nhand or dismisses it. It stays after that, so it does not come back.",
@@ -9982,6 +10287,17 @@
           "when_done": {
             "$ref": "#/components/schemas/WhenDone",
             "description": "What happens with the changes at the end of a message."
+          },
+          "work_source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WorkSource",
+                "description": "Where its work items come from, besides the ones that people add in\nEther (see [`crate::work_source`])."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -12349,6 +12665,17 @@
             },
             "description": "The newest PR of each repository that its threads changed."
           },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ItemSource",
+                "description": "The item in the outside tool that this one is a copy of."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "state": {
             "$ref": "#/components/schemas/ItemState"
           },
@@ -12424,6 +12751,122 @@
             ],
             "format": "int64",
             "description": "The `version` of the object when the form opened. If it changed\nsince, nothing is saved: 409 `changed` with the current object. Leave\nit out to save anyway (the last write wins).",
+            "minimum": 0
+          }
+        }
+      },
+      "WorkSource": {
+        "type": "object",
+        "description": "The outside tool that a project takes work items from. Ether only reads\nthe items there, and adds comments: the tool stays correct.",
+        "required": [
+          "host",
+          "project"
+        ],
+        "properties": {
+          "area": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only the items under this area path."
+          },
+          "host": {
+            "$ref": "#/components/schemas/GitHost",
+            "description": "Only Azure DevOps for now."
+          },
+          "project": {
+            "type": "string",
+            "description": "`project` or `organization/project` on Azure DevOps."
+          },
+          "tag": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only the items with this tag."
+          }
+        }
+      },
+      "WorkSourceView": {
+        "type": "object",
+        "description": "Where a project takes its work items from, and how the last read went.",
+        "required": [
+          "choices"
+        ],
+        "properties": {
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The Azure DevOps projects of its repositories."
+          },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WorkSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sync": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WorkSync"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "WorkSync": {
+        "type": "object",
+        "description": "How the last read of a project's [`WorkSource`] went.",
+        "required": [
+          "id",
+          "at",
+          "items",
+          "more"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The last try (ms).",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last try did not work. The items stay as they were."
+          },
+          "id": {
+            "type": "string",
+            "description": "`ws_<project>`."
+          },
+          "items": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The open items of the last good read.",
+            "minimum": 0
+          },
+          "more": {
+            "type": "boolean",
+            "description": "There are more open items than Ether takes."
+          },
+          "ok": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The last good read (ms). None: none yet.",
             "minimum": 0
           }
         }

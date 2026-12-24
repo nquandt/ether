@@ -2,10 +2,11 @@ import { useState } from 'react';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import type { ListedItem, ListedThread, Project } from '../api/client';
 import { api, call } from '../api/client';
-import { useAct, useAgents, usePeople, useProjects, useSchedules, useThreads, useTriggers, useWork } from '../api/hooks';
+import { useAct, useAgents, usePeople, useProjects, useSchedules, useThreads, useTriggers, useWork, useWorkSource } from '../api/hooks';
 import { ago, plural, useIsPhone } from '../lib/format';
 import { allRepos, reposText } from '../lib/repos';
 import { capTodo, foldedOnPhone, itemTone, needsYou, phoneWorkLine, workGroups, workLine } from '../lib/work';
+import { syncLine } from '../lib/workSource';
 import { PhoneTop } from '../shell/Shell';
 import { TABS, type Tab } from '../lib/places';
 import { GoOnce } from '../shell/places';
@@ -379,6 +380,11 @@ function WorkBoard({ p }: { p: Project }) {
     return (
       <>
         {adding && <NewItem p={p} close={() => setAdding(false)} />}
+        {p.work_source && (
+          <p className="w-sync-row">
+            <SyncLine p={p} />
+          </p>
+        )}
         <PhoneWorkList items={items} threadOf={tOf} />
         {work.data && all.length === 0 && !adding && <Empty title="No work items yet" />}
         {/* A link to an item in the list opens its page here. */}
@@ -421,8 +427,8 @@ function WorkBoard({ p }: { p: Project }) {
             </span>
           )}
           <span className="grow" />
-          {/* The repo and the count. The boards show "Synced with GitHub"
-              here; work items are Ether's own for now, with no issue sync. */}
+          <SyncLine p={p} />
+          {/* The repo and the count. */}
           <span className="faint w-count" title={allRepos(p.repos)}>
             <span className="mono">{reposText(p.repos)}</span> · {plural(items.length, 'item')}
           </span>
@@ -558,6 +564,19 @@ export function PhoneWorkList({
         );
       })}
     </div>
+  );
+}
+
+/** The outside tool that the items come from, and how old they are; its page in the settings says more. */
+function SyncLine({ p }: { p: Project }) {
+  const view = useWorkSource(p.id, p.work_source != null);
+  if (!p.work_source || !view.data) return null;
+  const { text, bad } = syncLine(view.data.sync);
+  return (
+    <Link className="faint w-count w-sync" to="/projects/$id/settings/$page" params={{ id: p.id, page: 'items' }} title={view.data.sync?.error ?? undefined}>
+      {bad && <Dot tone="danger" />}
+      {bad ? `${text} · the last read did not work` : text}
+    </Link>
   );
 }
 

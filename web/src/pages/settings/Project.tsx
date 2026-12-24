@@ -19,6 +19,7 @@ import { RepoList } from '../../ui/RepoList';
 import { Card, PageHead, SettingsFrame, useSaved } from '../../ui/SettingsFrame';
 import { ProjectAudit } from './Audit';
 import { ProjectSandboxPage } from './Sandbox';
+import { WorkItemsPage } from './WorkItems';
 
 /** The Settings tab of a project, as Settings: one topic on each page. */
 export function ProjectSettings({ p, asked }: { p: Project; asked: string | undefined }) {
@@ -50,6 +51,7 @@ export function ProjectSettings({ p, asked }: { p: Project; asked: string | unde
 const VIEWS: Record<ProjectPageId, (x: { p: Project }) => ReactNode> = {
   general: General,
   work: HowWorkIsDone,
+  items: WorkItems,
   sandbox: Sandbox,
   members: Members,
   automation: Automation,
@@ -137,6 +139,10 @@ function General({ p }: { p: Project }) {
 
 function Sandbox({ p }: { p: Project }) {
   return <ProjectSandboxPage p={p} admin={useAdmin(p)} />;
+}
+
+function WorkItems({ p }: { p: Project }) {
+  return <WorkItemsPage p={p} admin={useAdmin(p)} />;
 }
 
 function HowWorkIsDone({ p }: { p: Project }) {

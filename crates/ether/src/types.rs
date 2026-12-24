@@ -700,9 +700,47 @@ pub struct Project {
     /// directory (see [`crate::directory`]).
     #[serde(default)]
     pub hidden: bool,
+    /// Where its work items come from, besides the ones that people add in
+    /// Ether (see [`crate::work_source`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_source: Option<WorkSource>,
 }
 obj!(Project, "project", sort: created);
 upgraded!(Project);
+
+/// The outside tool that a project takes work items from. Ether only reads
+/// the items there, and adds comments: the tool stays correct.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkSource {
+    /// Only Azure DevOps for now.
+    pub host: GitHost,
+    /// `project` or `organization/project` on Azure DevOps.
+    pub project: String,
+    /// Only the items under this area path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<String>,
+    /// Only the items with this tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+}
+
+/// How the last read of a project's [`WorkSource`] went.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkSync {
+    /// `ws_<project>`.
+    pub id: String,
+    /// The last try (ms).
+    pub at: u64,
+    /// The last good read (ms). None: none yet.
+    pub ok: Option<u64>,
+    /// Why the last try did not work. The items stay as they were.
+    pub error: Option<String>,
+    /// The open items of the last good read.
+    pub items: u64,
+    /// There are more open items than Ether takes.
+    pub more: bool,
+}
+obj!(WorkSync, "worksync", sort: at);
 
 /// The most repositories that a project or a thread can have.
 pub const MAX_REPOS: usize = 20;
@@ -789,6 +827,13 @@ pub struct ProjectGit {
     /// and the host's protected branches.
     #[serde(default)]
     pub protected: Vec<String>,
+}
+
+impl WorkItem {
+    /// It is a copy that an outside tool keeps up to date.
+    pub fn is_copy(&self) -> bool {
+        self.source.as_ref().is_some_and(|s| s.live)
+    }
 }
 
 impl Thread {
@@ -1870,6 +1915,29 @@ pub enum Assignee {
     Person { person: String },
 }
 
+/// The item in the outside tool that a work item is a copy of.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ItemSource {
+    pub host: GitHost,
+    /// As in [`WorkSource::project`].
+    pub project: String,
+    pub number: u64,
+    pub url: String,
+    /// Its type there, for example "Bug".
+    pub kind: String,
+    /// Its state there, in the words of the tool.
+    pub state: String,
+    /// The state of Ether that this one is.
+    pub column: ItemState,
+    /// Who has it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assigned_to: Option<String>,
+    /// Ether keeps the copy up to date, so its title, text and state are
+    /// changed there only. False: the item is gone there, or the project
+    /// takes no more items from there. Then it is an item of Ether.
+    pub live: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 #[serde(remote = "Self")]
 pub struct WorkItem {
@@ -1895,6 +1963,9 @@ pub struct WorkItem {
     /// The person who added it. None: it is from before Ether kept this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,
+    /// The item in the outside tool that this one is a copy of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ItemSource>,
 }
 obj!(WorkItem, "workitem", parent: project, sort: updated);
 upgraded!(WorkItem);

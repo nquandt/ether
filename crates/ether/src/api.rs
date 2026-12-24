@@ -3488,6 +3488,7 @@ pub(crate) async fn make_project(
         sandbox: Default::default(),
         description: String::new(),
         hidden: false,
+        work_source: None,
     };
     app.spaces.put(&t, &project).await?;
     // The owner assigns the agent at once; for anyone else, an owner adds
@@ -5259,6 +5260,7 @@ pub(crate) async fn make_item(
         updated: now,
         assignee: new.assignee,
         created_by: new.by,
+        source: None,
     };
     let cmds = vec![
         insert_cmd(&item),
@@ -5311,8 +5313,9 @@ async fn start_item(
     } else {
         format!("{}\n\n{}\n\nWork item {}.", item.title, item.body, item.key)
     };
+    let source = item.source.as_ref().filter(|s| s.live);
     let thread = Thread {
-        source: None,
+        source: source.map(crate::work_source::source_ref),
         id: new_id("th"),
         space: t.into(),
         project: Some(item.project.clone()),
@@ -5344,7 +5347,10 @@ async fn start_item(
     )
     .await?;
     item.thread = Some(thread.id.clone());
-    item.state = ItemState::Doing;
+    item.state = match source {
+        Some(s) => crate::work_source::shown(s.column, true, &item.prs),
+        None => ItemState::Doing,
+    };
     item.updated = now;
     app.spaces.put(t, &item).await?;
     crate::runner::start_run(app, p, t, &thread.id, None, None).await?;
@@ -5399,6 +5405,9 @@ async fn patch_work(
     may_read(&app, &p, Some(&item.project)).await?;
     writable_thread(&app, Some(&item.project)).await?;
     let before = item.clone();
+    if item.is_copy() && (b.title.is_some() || b.body.is_some() || b.state.is_some()) {
+        return Err(bad(crate::work_source::CHANGE_THERE));
+    }
     if let Some(x) = b.title {
         item.title = x;
     }
@@ -6074,6 +6083,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .merge(crate::github_manifest::routes())
         .merge(crate::private_feeds::routes())
         .merge(crate::directory::routes())
+        .merge(crate::work_source::routes())
         .routes(routes!(projects, add_project))
         .routes(routes!(patch_project))
         .routes(routes!(archive_project))

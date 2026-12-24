@@ -201,11 +201,17 @@ impl Caller {
             let pr = self.known(&i.project).ok_or_else(none)?;
             return Ok((i, pr));
         }
-        let (prefix, _) = name.rsplit_once('-').ok_or_else(none)?;
+        // The copies of an outside tool have its numbers: `AB#123`.
+        let copy = name.to_ascii_uppercase().starts_with("AB#");
+        let prefix = match name.rsplit_once('-') {
+            Some((p, _)) => p,
+            None if copy => "",
+            None => return Err(none()),
+        };
         // Two projects can have the same key.
         let mut found = Vec::new();
         for pr in &self.reach.projects {
-            if pr.key.eq_ignore_ascii_case(prefix) {
+            if copy || pr.key.eq_ignore_ascii_case(prefix) {
                 let items = app
                     .spaces
                     .list::<WorkItem>(&self.team, Some(&pr.id))

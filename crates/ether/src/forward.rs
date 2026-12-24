@@ -130,6 +130,9 @@ fn needs(path: &str) -> Option<&'static str> {
         ["projects", _, "import", ..] => Some(crate::import::server::CAP_IMPORT),
         ["private-feeds", ..] => Some(crate::private_feeds::CAP_PRIVATE_FEEDS),
         ["projects", _, "join"] => Some(crate::directory::CAP_DIRECTORY),
+        ["projects", _, "work-source", ..] | ["work", _, "source-comments"] => {
+            Some(crate::work_source::CAP_WORK_SOURCE)
+        }
         _ => None,
     }
 }

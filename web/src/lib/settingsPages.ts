@@ -30,6 +30,7 @@ export const ETHER_PAGES = [
 export const PROJECT_PAGES = [
   { id: 'general', title: 'General' },
   { id: 'work', title: 'How work is done' },
+  { id: 'items', title: 'Work items' },
   { id: 'sandbox', title: 'Sandbox' },
   { id: 'members', title: 'Members' },
   { id: 'automation', title: 'Schedules and triggers' },
