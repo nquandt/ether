@@ -300,10 +300,16 @@ export class Conn {
           this.watch(ws);
           this.opened(ws);
         };
-        ws.onclose = ws.onerror = () => {
+        ws.onclose = ws.onerror = (e: Event) => {
           this.dials.failed++;
+          const why = (e as Event & { message?: string }).message || "the connection closed";
+          if (this.dials.failed === 1) this.o.log(`a dial failed: ${why}`);
           this.stopRacer(ws);
         };
+        const { count, failed, since } = this.dials;
+        if (count % 10 === 0) {
+          this.o.log(`${count} dials in ${Date.now() - since} ms, ${failed} failed, no connection yet`);
+        }
       } catch (e) {
         this.dials.failed++;
         this.o.log(`cannot dial ${this.o.url}: ${(e as Error).message}`);

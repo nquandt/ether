@@ -259,7 +259,7 @@ Checked on 2026-12-21 on one computer, with two or three Linux machines in conta
 
 Checked on 2026-12-23 on Windows, with microsandbox and with Docker Desktop: a chat, a second message in the kept sandbox, a node that is killed and starts again (the thread has its files), and the isolation tests.
 
-With `ETHER_SANDBOX_RUNNER=0` (the old path, which has open internet access and goes away in the release after 0.1.21) a run also goes on at another machine, but only with the changes that Git shows: ignored files, secret files and the local commits themselves are lost (their content stays as a change). The test is [scripts/mesh-live](../scripts/mesh-live/mesh.mjs).
+With `ETHER_SANDBOX_RUNNER=0` (the old path, which has open internet access and goes away in a release after 0.1.22) a run also goes on at another machine, but only with the changes that Git shows: ignored files, secret files and the local commits themselves are lost (their content stays as a change). The test is [scripts/mesh-live](../scripts/mesh-live/mesh.mjs).
 
 ## Back up and restore
 

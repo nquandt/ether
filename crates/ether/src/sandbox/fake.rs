@@ -133,6 +133,13 @@ impl FakeGroup {
             .collect()
     }
 
+    /// Puts a file into the sandbox, as a program in it does.
+    pub fn put_file(&self, name: &str, path: &str, data: &[u8]) {
+        let mut st = self.state.lock().expect("lock");
+        let b = st.boxes.get_mut(name).expect("the sandbox is there");
+        b.files.insert(path.into(), data.to_vec());
+    }
+
     /// Adds a sandbox as another node (or an earlier run of this one) left
     /// it, with no proxy listener.
     pub fn insert(&self, name: &str, labels: BTreeMap<String, String>, state: SandboxState) {
@@ -332,7 +339,7 @@ impl SandboxGroup for FakeGroup {
             ["node", "-e", js] if *js == ENV_JS => Ok(ok(
                 serde_json::to_vec(&env).map_err(|e| GroupError::Other(e.to_string()))?
             )),
-            ["node", "-e", js, path] if *js == READ_JS => match files.get(*path) {
+            ["tail", _, _, path] | ["node", "-e", READ_JS, path] => match files.get(*path) {
                 Some(b) => Ok(ok(b.clone())),
                 None => Ok(ExecOutput {
                     code: 1,

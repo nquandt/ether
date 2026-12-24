@@ -44,8 +44,14 @@ async fn a_request_during_the_takeover_waits_and_is_never_refused() {
     cfg.slots = 0;
     cfg.space_lease_ms = 1000;
 
-    // The lease of the process before the update, which was killed.
+    // An update before this one: its request does nothing to this process.
     let referee = FolderStore::new(tmp.path().join("referee")).unwrap();
+    let ask = format!("handover/{id}.json");
+    let earlier = serde_json::json!({"instance": "the-update-before", "started": 1});
+    let raw = serde_json::to_vec(&earlier).unwrap();
+    referee.put(&ask, &raw, Cond::IfAbsent).await.unwrap();
+
+    // The lease of the process before the update, which was killed.
     let old = LeaseRecord {
         holder: id,
         instance: Some("the-process-before".into()),
@@ -64,6 +70,19 @@ async fn a_request_during_the_takeover_waits_and_is_never_refused() {
     let node = Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
         .await
         .expect("node starts");
+    let read = async || {
+        let (raw, v) = referee.get(&ask).await.unwrap().unwrap();
+        (serde_json::from_slice::<Value>(&raw).unwrap(), v)
+    };
+    // As in a container. The health probe is no traffic: no request yet.
+    let mut asked = Box::pin(node.handover_asked());
+    let probe = format!("http://{}/api/v1/version", node.http());
+    tokio::select! {
+        _ = asked.as_mut() => panic!("an older process asks nothing of a newer one"),
+        r = reqwest::get(&probe) => assert_eq!(r.unwrap().status(), StatusCode::OK),
+    }
+    assert_eq!(read().await.0, earlier);
+
     let url = format!("http://{}/api/v1/setup", node.http());
     loop {
         let r = reqwest::get(&url).await.unwrap();
@@ -82,5 +101,37 @@ async fn a_request_during_the_takeover_waits_and_is_never_refused() {
         .unwrap();
     let now: LeaseRecord = serde_json::from_slice(&raw).unwrap();
     assert_eq!(now.epoch, 4, "this process took the lease over: {now:?}");
+
+    // The traffic is here: this process asks the older ones to hand over.
+    let mine = async {
+        loop {
+            let (now, v) = read().await;
+            if now != earlier {
+                break (now, v);
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    let (mine, v) = tokio::select! {
+        _ = asked.as_mut() => panic!("nobody newer is there"),
+        m = mine => m,
+    };
+    assert_eq!(mine["instance"], ether_lease::process_instance());
+
+    // The next update: the new process asks, and this one hands over with a
+    // release, so the new one waits for no lease to run out.
+    let started = mine["started"].as_u64().unwrap() + 1;
+    let next = serde_json::json!({"instance": "the-update-after", "started": started});
+    let raw = serde_json::to_vec(&next).unwrap();
+    referee.put(&ask, &raw, Cond::IfMatch(v)).await.unwrap();
+    asked.as_mut().await;
+    drop(asked);
     node.stop().await;
+    let (raw, _) = referee
+        .get("spaces/deployment/lease")
+        .await
+        .unwrap()
+        .unwrap();
+    let now: LeaseRecord = serde_json::from_slice(&raw).unwrap();
+    assert!(now.released, "{now:?}");
 }

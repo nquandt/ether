@@ -78,6 +78,8 @@ pub struct App {
     /// Wakes the run placement at once, for example when a runner of a
     /// sandbox that outlived its gateway connects here.
     pub wake_runs: tokio::sync::Notify,
+    /// Whether the traffic is here, for a new copy of a container.
+    pub traffic: crate::handover::Traffic,
     /// The node's sandbox group is shared (every gateway node reaches the
     /// same sandboxes, as on ACA): a sandbox outlives its gateway, so a run
     /// moves by reattach. Set by the group's probe.

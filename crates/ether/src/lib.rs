@@ -32,6 +32,7 @@ pub mod github_app;
 pub mod github_manifest;
 pub mod github_public;
 pub mod github_user;
+pub mod handover;
 pub mod harness;
 pub mod identity;
 pub mod install;

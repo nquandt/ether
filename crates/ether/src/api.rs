@@ -6092,6 +6092,10 @@ pub fn gateway_only_service(app: Arc<App>) -> axum::Router {
         // The health probe of the gateway app.
         .route("/api/v1/version", axum::routing::get(version))
         .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            crate::handover::layer,
+        ))
         .with_state(app)
 }
 
@@ -6163,5 +6167,9 @@ pub fn service(app: Arc<App>) -> axum::Router {
             )
         });
     }
-    r.with_state(app)
+    r.layer(axum::middleware::from_fn_with_state(
+        app.clone(),
+        crate::handover::layer,
+    ))
+    .with_state(app)
 }

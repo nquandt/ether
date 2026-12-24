@@ -32,7 +32,7 @@
 // by default the runner keeps trying while its sandbox lives).
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -170,13 +170,31 @@ function harnessVersion(argv: string[]): Promise<string> {
   });
 }
 
+/** The runner's own lines, in its state folder: the node reads the last ones
+ *  when the runner never connects, before it deletes the sandbox. */
+const LOG_FILE = "runner.log";
+/** The file stops there (bytes). */
+const LOG_MAX = 256 * 1024;
+let logFile: string | null = null;
+let logged = 0;
+
 function log(s: string): void {
-  process.stderr.write(`ether-runner: ${s}\n`);
+  const line = `ether-runner: ${s}\n`;
+  process.stderr.write(line);
+  if (!logFile || logged > LOG_MAX) return;
+  logged += Buffer.byteLength(line);
+  try {
+    appendFileSync(logFile, `${new Date().toISOString()} ${line}`);
+  } catch {
+    logFile = null; // a full disk stops no run
+  }
 }
 
 /** Runs until the node stops the runner; the exit code. */
 export async function run(s: Settings): Promise<number> {
   mkdirSync(s.state, { recursive: true });
+  logFile = join(s.state, LOG_FILE);
+  log(`version ${RUNNER_VERSION} started`);
   // The egress layer: git, Pi and the agent's tools use the proxy and trust
   // its CA. No credential: the node adds it outside the sandbox.
   const egress = egressEnv(process.env, s.state);
