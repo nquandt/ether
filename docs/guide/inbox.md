@@ -27,6 +27,10 @@ A problem closes by itself when its cause is gone. If you dismiss it, it stays a
 
 A red dot means that something stopped. An amber dot means that something waits for you.
 
+## A request to join a project
+
+A person who found your project can ask to join it. Each member sees the request, with the reason if the person wrote one. Choose **Add to the project** or **Decline**. The first answer counts, and the person sees it in their Inbox. After **Decline** the person can ask again one day later.
+
 ## Later
 
 **Snooze** hides an item for an hour or until tomorrow at 9:00.

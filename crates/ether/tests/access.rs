@@ -1099,7 +1099,10 @@ async fn a_person_finds_a_project_and_asks_to_join() {
         .unwrap();
     ben.ok("POST", &join, Some(asks)).await;
     ana.ok("POST", &answer, Some(yes)).await;
-    assert_eq!(ids(&ben.ok("GET", "/projects", None).await), [p.clone()]);
+    assert_eq!(
+        ids(&ben.ok("GET", "/projects", None).await),
+        std::slice::from_ref(&p)
+    );
     let e = found(&mut ben, &p).await;
     assert_eq!((&e["standing"], &e["members"]), (&json!("open"), &json!(2)));
     let news = ben.ok("GET", "/inbox", None).await;

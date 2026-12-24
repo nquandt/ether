@@ -861,6 +861,17 @@ Issue #140. The spec says that the app renews when an owner has it open. The web
 - **An ended certificate is renewed only by name** (`--node`). Its computer can be gone or stolen.
 - **The Inbox item has the kind `certificate` and no cause.** A leader of an earlier version refuses an item with a cause that it does not know, and could then close no problem.
 
+### Directory of the projects (2026-12-24)
+
+Issue #173, the first part ([directory.rs](../crates/ether/src/directory.rs)). The connections to work items and docs of other tools are the second part and are not built.
+
+- **Each person sees that a project exists, not what is in it.** The directory shows the name, the key, the description, the number of members and who made it. Threads, work and repositories stay for the members.
+- **A project is in the directory from the start.** A directory that each project must join would be empty. An admin of the project can hide it (Settings, Members); then the answer to a person who is not a member is the same as for a project that does not exist.
+- **A project that acts as a person is never in it.** It works with the accounts of that person. An archived project is not in it either.
+- **Any member can accept a request,** because any member can add people already. A second rule for the same act would only confuse.
+- **A request is one Inbox item for the project.** It closes by itself when someone adds the person, when the person takes it back, and when the person is removed from Ether.
+- **A person can ask again one day after a "Decline".** So nobody can fill the Inbox of a project.
+
 ## Open questions
 
 Topology and reach (owner questions, 2026-12-20; for after V1):
