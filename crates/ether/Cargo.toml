@@ -23,6 +23,10 @@ name = "seed"
 path = "tests/seed.rs"
 
 [[test]]
+name = "container_copy"
+path = "tests/container_copy.rs"
+
+[[test]]
 name = "supervised_update"
 path = "tests/supervised_update.rs"
 

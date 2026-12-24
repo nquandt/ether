@@ -45,6 +45,8 @@ struct Inner {
     leave: Mutex<BTreeMap<String, mpsc::UnboundedSender<oneshot::Sender<()>>>>,
     referee: Mutex<Bucket>,
     elector: ElectorConfig,
+    /// An older copy of this node still works ([`crate::handover`]).
+    elder: Arc<std::sync::atomic::AtomicBool>,
     /// The last trouble with the key of the store: logged once.
     said: Mutex<String>,
     stopped: watch::Receiver<bool>,
@@ -88,8 +90,10 @@ pub struct Node {
     gateway_tasks: Vec<JoinHandle<()>>,
     /// The first address of the gateway.
     gateway: std::net::SocketAddr,
-    /// When it started, in ms since 1970.
-    started: u64,
+    /// This process, for the other copies of a container.
+    me: crate::handover::Ask,
+    /// It is in the list of the copies that run.
+    listed: bool,
     /// The bounds of a stop (see [`Node::stop`]).
     stop_runs: Duration,
     stop_drain: Duration,
@@ -339,6 +343,7 @@ impl Node {
             leave: Mutex::new(BTreeMap::new()),
             referee: Mutex::new(referee),
             elector: elector_config(cfg),
+            elder: Default::default(),
             said: Default::default(),
             stopped: stopped.clone(),
         });
@@ -437,6 +442,23 @@ impl Node {
                 .transpose()?,
         };
         inner.settle_store_key(seal_store, &cfg.spaces).await;
+        // In a container a second copy of this node may run. Before the first
+        // lease: this copy must know then whether an older one works.
+        let me = crate::handover::Ask {
+            instance: ether_lease::process_instance().into(),
+            started: began_ms,
+        };
+        let listed = app.updater.supervisor == crate::update::Supervisor::Image;
+        if listed {
+            let referee = inner.referee.lock().expect("lock").clone();
+            let id = mesh.id().to_string();
+            match crate::handover::enter(&referee, &id, &me).await {
+                Ok(elder) => inner
+                    .elder
+                    .store(elder, std::sync::atomic::Ordering::SeqCst),
+                Err(e) => crate::log_line(&format!("the list of the copies of this node: {e}")),
+            }
+        }
         phases.mark("node record");
         // Every member serves the deployment space.
         inner.lease(DEPLOYMENT.to_string()).await?;
@@ -446,6 +468,20 @@ impl Node {
         phases.mark("leases");
 
         let mut tasks = Vec::new();
+        if inner.elder.load(std::sync::atomic::Ordering::SeqCst) {
+            let (inner, me, mut stopped) = (inner.clone(), me.clone(), stopped.clone());
+            tasks.push((
+                "the watch of an older copy",
+                tokio::spawn(async move {
+                    let referee = inner.referee.lock().expect("lock").clone();
+                    let id = inner.mesh.id().to_string();
+                    tokio::select! {
+                        _ = crate::handover::watch_elder(&referee, &id, &me, &inner.elder) => {}
+                        _ = stopped.wait_for(|s| *s) => {}
+                    }
+                }),
+            ));
+        }
         // Ship the led spaces to the bucket: a write is answered once it is
         // there.
         tasks.push((
@@ -728,7 +764,8 @@ impl Node {
             http,
             gateway_tasks,
             gateway,
-            started: began_ms,
+            me,
+            listed,
             stop_runs: Duration::from_millis(cfg.stop_runs_ms),
             stop_drain: Duration::from_millis(cfg.stop_drain_ms),
             _lock: lock,
@@ -754,13 +791,9 @@ impl Node {
     /// once the traffic is here, and resolves when a newer copy asks this
     /// one. Then [`Node::stop`] it (see [`crate::handover`]).
     pub async fn handover_asked(&self) {
-        let me = crate::handover::Ask {
-            instance: ether_lease::process_instance().into(),
-            started: self.started,
-        };
         let id = self.inner.mesh.id().to_string();
         let referee = self.inner.referee.lock().expect("lock").clone();
-        crate::handover::run(&referee, &id, &self.app().traffic, &me).await;
+        crate::handover::run(&referee, &id, &self.app().traffic, &self.me).await;
         crate::log_line("a newer copy of this node has the traffic and asked for the leases");
     }
 
@@ -850,11 +883,21 @@ impl Node {
         } else {
             self.stop_drain
         };
-        if tokio::time::timeout(bound, self.inner.mesh.shutdown())
-            .await
-            .is_err()
-            && !alone
-        {
+        // Only now is this copy off the list of the copies that run: until
+        // here a newer one left the leases to it.
+        let leave = async {
+            if self.listed {
+                let referee = self.inner.referee.lock().expect("lock").clone();
+                let id = self.inner.mesh.id().to_string();
+                let leave = crate::handover::leave(&referee, &id, &self.me);
+                if let Ok(Err(e)) = tokio::time::timeout(self.stop_drain, leave).await {
+                    crate::log_line(&format!("the list of the copies of this node: {e}"));
+                }
+            }
+        };
+        let mesh = tokio::time::timeout(bound, self.inner.mesh.shutdown());
+        let (_, mesh) = tokio::join!(leave, mesh);
+        if mesh.is_err() && !alone {
             eprintln!("stop: the mesh did not shut down in time; left it");
         }
         phases.mark("mesh");
@@ -1492,7 +1535,8 @@ impl Inner {
         let after_error = ecfg.ttl / 10;
         let key = format!("spaces/{space}/lease");
         let id = self.mesh.id().to_string();
-        let mut elector = Elector::new(store, SystemClock::new(), &key, &id, ecfg);
+        let mut elector =
+            Elector::new(store, SystemClock::new(), &key, &id, ecfg).with_elder(self.elder.clone());
         let first = elector.tick().await?;
         let (retire_tx, retire) = mpsc::unbounded_channel::<Retire>();
         self.retire
