@@ -2651,6 +2651,7 @@ impl Job {
                     space: self.space.clone(),
                     thread: self.run.thread.clone(),
                     owner: crate::identity::label(&self.run.acts_as),
+                    meter: Default::default(),
                 };
                 if adopt.is_none() {
                     crate::step_files::sweep(&app, &scope, &self.run.id, self.epoch, &st).await;
