@@ -9,8 +9,9 @@
  * - detailed: each group open, a step a row; its output opens on a click.
  * - verbose: every output open too, and a row for each model call.
  */
-import type { Message, Run, Start, Step } from '../api/client';
+import type { Message, Run, Start, Step, ThreadFile } from '../api/client';
 import { answeredQuestions } from './answers';
+import { newestFiles } from './files';
 import { plural } from './format';
 import { lasted } from './start';
 
@@ -77,6 +78,8 @@ export type FeedItem =
     }
   /** The start of the run's newest sandbox; `where`: what its step says ("Set up on mini-1"). */
   | { type: 'start'; key: string; start: Start; where: string | null }
+  /** A file that the run saved, at the time it did; `newest`: no later version of it. */
+  | { type: 'file'; key: string; f: ThreadFile; newest: boolean }
   /** A question or an answer that no message of the thread holds, or a line of Ether. */
   | { type: 'line'; key: string; text: string };
 
@@ -200,9 +203,9 @@ const noTime = (title: string) => title.replace(/ \(\d[^)]* m?s\)$/, '');
 
 /**
  * The feed of a thread. The steps keep their own order (they are numbered);
- * a message goes before the first step that came after it.
+ * a message or a file goes before the first step that came after it.
  */
-export function feedOf(messages: Message[], steps: Step[], run: FeedRun | null | undefined): FeedItem[] {
+export function feedOf(messages: Message[], steps: Step[], run: FeedRun | null | undefined, files: readonly ThreadFile[] = []): FeedItem[] {
   const out: FeedItem[] = [];
   const asked = answeredQuestions(steps, messages);
   const answers = new Set([...asked.keys()].map((id) => messages.find((m) => m.id === id)?.body.trim()));
@@ -215,14 +218,24 @@ export function feedOf(messages: Message[], steps: Step[], run: FeedRun | null |
   let group: Group | null = null;
   let writer: string | null = null;
   let next = 0;
+  let saved = 0;
+  const newest = new Set(newestFiles(files).map((n) => n.file.id));
+  const filesUntil = (time: number) => {
+    for (let f = files[saved]; f && f.created <= time; f = files[++saved]) {
+      group = null;
+      out.push({ type: 'file', key: f.id, f, newest: newest.has(f.id) });
+    }
+  };
   const messagesUntil = (time: number) => {
     for (let m = messages[next]; m && m.created <= time; m = messages[++next]) {
+      filesUntil(m.created - 1);
       group = null;
       const who = `${m.author}:${m.author_id}`;
       const q = asked.get(m.id) ?? null;
       out.push({ type: 'message', key: m.id, m, asked: q, named: who !== writer });
       writer = q == null ? who : null;
     }
+    filesUntil(time);
   };
   const line = (s: Step) => {
     group = null;

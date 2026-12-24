@@ -16,6 +16,7 @@ test('the page of a path', () => {
   expect(pageOf('/')).toBe('New chat');
   expect(pageOf('/threads')).toBe('Threads');
   expect(pageOf('/threads/s/t')).toBe('Thread');
+  expect(pageOf('/threads/s/t/files/f')).toBe('File');
   expect(pageOf('/projects/p1/board')).toBe('Project');
   expect(pageOf('/sign-in')).toBe('Sign in');
   expect(pageOf('/nothing')).toBeUndefined();

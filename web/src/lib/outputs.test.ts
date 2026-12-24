@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { PrRef, ThreadView } from '../api/client';
+import type { PrRef, ThreadFile, ThreadView } from '../api/client';
 import { outputsOf, outputsText } from './outputs';
 
 const pr = (o: Partial<PrRef>): PrRef => ({
@@ -38,6 +38,20 @@ describe('outputsOf', () => {
       [7, 'ok'],
       [41, 'danger'],
     ]);
+  });
+
+  it('lists a saved file once, with its newest version, after the PRs', () => {
+    const file = (name: string, version: number, created: number) => ({ id: `${name}-${version}`, name, version, created }) as unknown as ThreadFile;
+    const changes = { additions: 1, deletions: 0, files: [{ path: 'a', additions: 1, deletions: 0 }] };
+    const v = view([pr({})], [{ name: 'acme/web', folder: 'web', changes }]);
+    const out = outputsOf(v, [file('a.html', 1, 1), file('b.csv', 1, 2), file('a.html', 2, 3)]);
+    expect(out).toMatchObject([
+      { kind: 'pr' },
+      { kind: 'file', file: { id: 'a.html-2' }, versions: 2 },
+      { kind: 'file', file: { id: 'b.csv-1' }, versions: 1 },
+      { kind: 'changes' },
+    ]);
+    expect(outputsText(out)).toBe('1 PR · 2 files · 1 changed');
   });
 
   it('says no checks of a merged PR', () => {

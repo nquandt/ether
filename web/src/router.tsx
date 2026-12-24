@@ -3,6 +3,7 @@ import { Root } from './shell/Root';
 import { Home, ThreadsPage } from './pages/Home';
 import { Claim } from './pages/SignIn';
 import { ThreadPage } from './pages/Thread';
+import { FilePage } from './pages/File';
 import { InboxPage } from './pages/Inbox';
 import { ProjectPage } from './pages/Project';
 import { WorkPage } from './pages/Work';
@@ -59,6 +60,9 @@ export const threadRoute = createRoute({
   path: '/threads/$space/$id',
   component: ThreadPage,
 });
+
+/** One file that a run of the thread saved; `file` is one version of it. */
+const file = createRoute({ getParentRoute: () => rootRoute, path: '/threads/$space/$id/files/$file', component: FilePage });
 
 const inbox = createRoute({ getParentRoute: () => rootRoute, path: '/inbox', component: InboxPage });
 const work = createRoute({
@@ -128,6 +132,7 @@ const routeTree = rootRoute.addChildren([
   pair,
   threads,
   threadRoute,
+  file,
   inbox,
   work,
   workItem,

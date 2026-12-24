@@ -3,7 +3,7 @@ import { notifyManager, type QueryKey, useInfiniteQuery, useMutation, useQueries
 import { api, call } from './client';
 import { guarded, RETRY_MS, useReach, useUpdating } from '../lib/reach';
 import { mergeRepos } from '../lib/repos';
-import type { AuditFilter, InboxItem, Thread } from './client';
+import type { AuditFilter, InboxItem, Thread, ThreadFile } from './client';
 import type { components } from './schema';
 
 export const keys = {
@@ -14,6 +14,8 @@ export const keys = {
   quick: ['quick'] as const,
   thread: (space: string, id: string) => ['thread', space, id] as const,
   diff: (space: string, run: string) => ['diff', space, run] as const,
+  files: (space: string, thread: string) => ['files', space, thread] as const,
+  fileText: (id: string) => ['file-text', id] as const,
   inbox: ['inbox'] as const,
   cards: (thread: string | null) => ['cards', thread] as const,
   projects: ['projects'] as const,
@@ -86,6 +88,25 @@ export const useThreadCards = (thread: string, enabled = true) =>
     queryKey: keys.cards(thread),
     queryFn: () => call(api.GET('/cards', { params: { query: { thread } } })),
     enabled,
+  });
+/** The files that the runs of a thread saved: one entry for each version, the oldest first. */
+export const useThreadFiles = (space: string, id: string) =>
+  useQuery({
+    queryKey: keys.files(space, id),
+    queryFn: () => call(api.GET('/s/{space}/threads/{id}/files', { params: { path: { space, id } } })),
+  });
+/** The text of one version. A version never changes, so a change elsewhere does not load it again. */
+export const useFileText = (space: string, f: ThreadFile) =>
+  useQuery({
+    queryKey: keys.fileText(f.id),
+    queryFn: () =>
+      call(
+        api.GET('/s/{space}/threads/{id}/files/{file}/content', {
+          params: { path: { space, id: f.thread, file: f.id } },
+          parseAs: 'text',
+        }),
+      ),
+    staleTime: 'static',
   });
 export const useComments = (item: string) =>
   useQuery({
