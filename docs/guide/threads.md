@@ -29,6 +29,20 @@ To see your archived threads, select **Archived** at the end of a list of thread
 
 You cannot archive a thread that works or waits for an answer. Stop it first.
 
+## Bring your history from Claude Code
+
+You can bring the sessions of a Claude Code project into a project of Ether. The Assistant and the agents of the project can then find what was said and decided.
+
+1. Sign in on the computer that has the sessions: `ether login <address>`.
+2. Make a bundle: `ether import claude-code ~/.claude/projects/<project> --out palette`. Nothing is sent. Secrets of known shapes are removed.
+3. Look at the bundle: `ether import review palette`. Then open `palette/review.html` and read it. The scan does not know every secret. To remove a text, change the files of the bundle and do the review again.
+4. See what an import does: `ether import apply palette --project "Palette" --dry-run`.
+5. Import: the same command without `--dry-run`.
+
+**Everybody in the project can read what you import.**
+
+An imported thread says where it came from, and nobody can write in it. Select **Go on in a new thread** to continue the work. You can import the same project again later: only what is new changes. [import.md](../import.md) has the details.
+
 ## What a thread is
 
 A thread is one conversation about one task. You write what you want, an agent or the Assistant works on it, and the thread keeps the messages, the steps and the results together.

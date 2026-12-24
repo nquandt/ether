@@ -902,6 +902,33 @@ pub struct Thread {
     /// its project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The thread came from another tool: it is history that nobody writes
+    /// in (see [`crate::import`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<Imported>,
+}
+
+/// Where an imported thread came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Imported {
+    /// The kind of the source: "Claude Code".
+    pub kind: String,
+    /// When a person imported it first.
+    pub at: u64,
+    /// Its ID in the source.
+    pub source: String,
+    /// The thread that started this one. Such a thread is not in the thread
+    /// lists: a tool line of its parent links to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+}
+
+impl Thread {
+    /// Lists of threads leave it out: a quick chat, or the thread of a
+    /// helper in an imported thread.
+    pub fn unlisted(&self) -> bool {
+        self.quick || self.imported.as_ref().is_some_and(|i| i.parent.is_some())
+    }
 }
 
 /// The parent of every quick chat, so that one list finds them (see
@@ -981,6 +1008,9 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
     pub created: u64,
+    /// In an imported thread: what the agent did after this text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<crate::import::ToolLine>,
 }
 obj!(Message, "message", parent: thread, sort: created);
 

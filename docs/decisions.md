@@ -831,6 +831,18 @@ Issue #123. Docker and microsandbox run `ether-runner` by default. Until now a l
 - **The new copy does not lead before the old one has handed over (#239).** In one update the web app released its leases, the new gateway copy took them first, and the old gateway copy could then write nothing: its runs could not hand over. Now each copy is in a list in the referee, and the new copy leaves such a lease to the others while an older copy runs. A lease that ran out is not held back, so a restart after a crash is as fast as before. If a leader crashes in the overlap, the new copy can still win its lease.
 - **The wake-up of a suspended sandbox on Azure stays at about 13 s (#189).** The resume call takes 2 to 3 s. The proxy of the platform holds the requests of the sandbox for the other 11 s or more ([azure-container-apps#1878](https://github.com/microsoft/azure-container-apps/issues/1878)). Ether dials each second and connects at the first dial that gets an answer. The log shows the resume time and the dials.
 
+### Import from another tool (2026-12-23)
+
+Issue #155, built as [import.md](import.md) says. What we decided on the way:
+
+- **An imported thread is read-only.** It has no run, no sandbox and no agent of Ether. To go on, a person starts a new thread; the button writes the title of the old one into the message, and the agent finds the old thread with its tools.
+- **The thread of a helper is in no list.** A long session has many of them. The tool line of the parent links to it, and search finds it.
+- **Apply needs a review of the same content.** The scan knows only the shapes of known secrets. A person must look, so a bundle that changed after the review is refused.
+- **Tool outputs and pictures of tools stay out by default.** They hold most of the bytes and most of the secrets. The line shows the size of what is not there.
+- **Notes become messages of one thread.** Ether has no notes yet (V2), and a message is what search and the agents read.
+- **An existing work item is not changed by a second import.** People change items in Ether; the source does not win.
+- **A person who imports is the author of the words of the person.** The source does not say who typed them.
+
 ## Open questions
 
 Topology and reach (owner questions, 2026-12-20; for after V1):

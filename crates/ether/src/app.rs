@@ -306,6 +306,7 @@ impl App {
             from: None,
             client_id: None,
             created: now_ms(),
+            tools: Vec::new(),
         };
         match self.spaces.insert(space, &m).await {
             Ok(()) => {}
@@ -343,6 +344,7 @@ impl App {
             from,
             client_id: None,
             created: now_ms(),
+            tools: Vec::new(),
         };
         self.put_message(space, &m).await?;
         Ok(m)

@@ -1,6 +1,6 @@
 # Bring an existing project into Ether
 
-Status: design (2026-12-20). Not built. The decisions it depends on are in [decisions.md](decisions.md), "Agent tools" and "Durability and joining".
+Status: built 2026-12-23 for Claude Code sessions ([crates/ether/src/import/](../crates/ether/src/import/)). "Later" and "Not built" below say what is left. The decisions it depends on are in [decisions.md](decisions.md), "Agent tools" and "Durability and joining".
 
 A person who starts with Ether often has a project already: a repo, a tracker, and many hours of agent sessions in another tool. That history holds the plan, the decisions, the dead ends and the pages that were made. Import brings it in, so the Assistant can recall it and the project agent can read it, as if the work had happened in Ether.
 
@@ -16,21 +16,22 @@ So a new source needs only a new converter, and the apply step is tested once.
 
 ## The bundle
 
-A bundle is a folder or a zip of that folder. The format is documented and versioned, so anyone can write a converter.
+A bundle is a folder. The format is documented and versioned, so anyone can write a converter.
 
 ```
 bundle/
-  bundle.json          format version, source kind, converter name and version, made at, counts
+  bundle.json          format version, source kind, made at, what the converter left out
   project.json         name, repo (remote URL), description
   work/                one JSON file per work item
   threads/             one JSONL file per thread: a header line, then one line per message
   files/               the bytes of files and artifacts, by content hash
   files.json           each file: source ID, name, media type, hash, versions, links to threads
   notes/               notes, decisions and memory files, as Markdown with a small front matter
-  review.json          written by the cleaner: findings and what was removed
+  review.json          written by the cleaner and by `ether import review`: findings, what was removed, the hash of the reviewed content
+  review.html          every text of the bundle on one page, for the person who reviews it
 ```
 
-**Every object has a stable source ID**: the source kind plus the ID in the source (`claude-code:<session>/<record>`, `github:<owner>/<repo>#<number>`). Apply keys each write by it, the same way as the outbox and request ID rules: a second import of the same or a newer bundle updates what changed and makes nothing twice. A message that the source no longer has is kept, never deleted.
+**Every object has a stable source ID**: the source kind plus the ID in the source (`claude-code:<session>/<record>`, `github:<owner>/<repo>#<number>`). Apply keys each write by it, the same way as the outbox and request ID rules: a second import of the same or a newer bundle updates what changed and makes nothing twice. A message that the source no longer has is kept, never deleted. A work item that is there already stays as it is, because people change it in Ether.
 
 What a bundle holds:
 
@@ -68,19 +69,19 @@ The map:
 
 | Claude Code | Bundle |
 | --- | --- |
-| The project folder | One project. The repo from the session's working folder and its git remote; the converter asks when it is not clear |
+| The project folder | One project. The repo from the session's working folder and its git remote. When it is not clear, the bundle has none: write it into `project.json`, or apply to a project that exists |
 | A session file | One thread. Its title from the last generated title; its times from the first and last record |
 | A person's prompt, a queued message | A person message |
 | Assistant text blocks of one request | One agent message |
 | Thinking | Dropped |
 | A tool use and its result | A folded tool line; the output only with `--tool-output` |
-| A structured question and its answer | A question with its answer (a decision in recall) |
-| A subagent | A child thread linked from the folded line of its parent; its final report is the child's summary. `--fold-subagents` folds it into a group in the parent instead |
+| A structured question and its answer | A message of the agent with the question and its options, and a message of the person with the answer |
+| A subagent | A child thread linked from the folded line of its parent; its final report is the last message of the child. The thread lists leave a child thread out |
 | A compaction point | A marker line |
-| A pasted image | A file attached to the message |
+| A pasted image | A file in the thread, at the time of the message |
 | A screenshot in a tool result | Dropped; a file only with `--screenshots` |
 | An artifact publish | A file, read from the path in the tool input if it still exists, else a link record. Each publish of the same artifact is a new version |
-| A memory file | A note; the memory index becomes the note list |
+| A memory file | A note. Until Ether has notes, the notes of a bundle become one thread, "Notes from Claude Code", with a message for each note, so that search and the agents find them |
 
 ### Later
 
@@ -95,25 +96,30 @@ The cleaner runs inside the converter, **before anything is written to the bundl
 - **A scan** of every text that goes into the bundle (not of the source's record IDs) for: keys and tokens of known shapes, connection strings and account keys, private keys, SAS and signed URLs, JWTs, passwords in URLs, email addresses, and GUIDs in text (tenant, subscription and object IDs look like this). Local paths and machine names from the source's working folder are cut to the repo-relative part.
 - **What it does**: a secret of a known shape is replaced by `[removed: <kind>]`. Emails, GUIDs and unsure hits are kept but listed in the report, so the person decides. `--redact-all` replaces them too.
 - **Tool outputs are dropped by default.** They hold most of the secrets and most of the bytes.
-- **The review report** (`ether import review`) lists, per thread: messages, tool lines, files, and each finding with its kind, its place and a masked preview. The person reads it before apply. Apply refuses a bundle whose `review.json` is older than its content.
+- **The review report** (`ether import review`) lists, per thread: messages, tool lines, files, and each finding with its kind, its place and a masked preview. It also writes `review.html` with every text of the bundle. The person reads it before apply. `review` holds the hash of what it showed: apply refuses a bundle that changed after the review, or that nobody reviewed. Review scans again, so it also removes a secret that came in by a change by hand.
 
 **Import runs as the person, into their own deployment.** The converter and the cleaner run on the person's computer; apply calls the person's own Ether with their session. Nothing is sent to any other service.
 
 ## Commands
 
 ```
-ether import claude-code <folder> --out <bundle> [--tool-output] [--screenshots] [--fold-subagents] [--redact-all]
-ether import review <bundle>
-ether import apply <bundle> --project <name> [--dry-run]
+ether import claude-code <folder> --out <bundle> [--tool-output] [--screenshots] [--redact-all]
+ether import review <bundle> [--redact-all]
+ether import apply <bundle> [--project <name>] [--agent <name>] [--dry-run]
 ```
 
-- `apply` makes the project if it does not exist (the person becomes its maker), or adds to an existing one that the person may write. It writes threads, messages, work items, notes and files through the API, each keyed by its source ID. `--dry-run` says what it would add and change.
-- Imported threads are marked "Imported from <source kind>, <date>" and are read-only history. A person can start a new thread from one.
+- `apply` needs a sign-in (`ether login`). It makes the project if it does not exist (the person becomes its maker), or adds to an existing one that the person may write. It writes threads, messages, work items, notes and files through the API, each keyed by its source ID. `--dry-run` says what it would add and change.
+- Imported threads are marked "Imported from <source kind>, <date>" and are read-only history. No run starts in one. A person can start a new thread from one.
 - Apply writes into the space's recall index like any other write, so the Assistant finds imported work at once.
 
-An API route for the web app comes later: `POST /projects/{id}/import` with an uploaded bundle, the review report shown in the page, then a confirm. The web app never runs a converter; it takes a bundle.
+`apply` writes through `POST /projects/{id}/import/threads`, `/files` and `/work`: at most 200 messages in one request, and at most 5 MB in one file. `apply` names a file that it left out.
 
-## Cost
+## Not built
+
+- A bundle as a zip file, and `--fold-subagents` (a helper is always a thread of its own).
+- A page in the web app: an uploaded bundle, the review report shown in the page, then a confirm. The web app never runs a converter; it takes a bundle.
+
+## Cost (the estimate of 2026-12-20)
 
 - The bundle format, the cleaner and `apply` are the main work. The Claude Code converter is small once those exist.
 - Files need a place in the space: today a space holds no files. Import needs at least plain file storage and a plain viewer (see "What the import showed" in [roadmap.md](roadmap.md)).

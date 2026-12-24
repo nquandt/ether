@@ -1,5 +1,6 @@
 /** The agent's steps in the feed of a thread: groups that fold, a row for each step, its output. */
 import { useState } from 'react';
+import { Link } from '@tanstack/react-router';
 import { cutOutput, groupOpen, lasted, shownRows, type Group, type Level, type Row } from '../lib/feed';
 import { clock } from '../lib/format';
 import { Check, ChevRight } from './icons';
@@ -9,7 +10,7 @@ import { Check, ChevRight } from './icons';
  * it a `key` with the level in it: a change of the level opens and closes
  * the groups anew, a click changes one group only.
  */
-export function StepGroup({ g, level }: { g: Group; level: Level }) {
+export function StepGroup({ g, level, space }: { g: Group; level: Level; space: string }) {
   const rows = shownRows(g, level);
   // Only model calls, which have no words here: the line says it all.
   const plain = rows.length === 0;
@@ -41,7 +42,7 @@ export function StepGroup({ g, level }: { g: Group; level: Level }) {
       {shown && (
         <div className="stg-rows">
           {rows.map((r) => (
-            <StepRow key={r.id} r={r} openAtFirst={level === 'verbose'} />
+            <StepRow key={r.id} r={r} openAtFirst={level === 'verbose'} space={space} />
           ))}
         </div>
       )}
@@ -49,10 +50,25 @@ export function StepGroup({ g, level }: { g: Group; level: Level }) {
   );
 }
 
-function StepRow({ r, openAtFirst }: { r: Row; openAtFirst: boolean }) {
+function StepRow({ r, openAtFirst, space }: { r: Row; openAtFirst: boolean; space: string }) {
   const [open, setOpen] = useState(openAtFirst);
   const has = r.detail != null || r.command != null;
   const took = r.took != null ? lasted(r.took) : null;
+  if (r.thread) {
+    return (
+      <div className={'st-r' + (r.failed ? ' bad' : '')}>
+        <Link className="st-h" to="/threads/$space/$id" params={{ space, id: r.thread }} title={r.text}>
+          <span className="k">{r.tool}</span>
+          <span className="x">{r.text}</span>
+          {r.hint && <span className="h">{r.hint}</span>}
+          <time>{clock(r.at)}</time>
+          <span className="ch">
+            <ChevRight />
+          </span>
+        </Link>
+      </div>
+    );
+  }
   return (
     <div className={'st-r' + (r.failed ? ' bad' : '')}>
       <button type="button" className="st-h" aria-expanded={has ? open : undefined} disabled={!has} onClick={() => setOpen(!open)}>

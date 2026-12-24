@@ -43,6 +43,11 @@ export function since(ms: number, now = Date.now()): string {
   return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
+/** A date in words: "Tuesday 1 December 2026". */
+export function longDay(ms: number): string {
+  return new Date(ms).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+}
+
 export function clock(ms: number): string {
   return new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 }

@@ -552,6 +552,7 @@ async fn post_run(a: &Node, id: &str) -> Posted {
         expires: None,
         context: None,
         agent: None,
+        imported: None,
     };
     a.app().spaces.put(SPACE, &thread).await.unwrap();
     a.app()

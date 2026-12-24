@@ -250,12 +250,15 @@ function ProjectThreads({ p }: { p: Project }) {
   const search = useSearch({ from: '/projects/$id/$tab' });
   const threads = useThreads();
   const list = (threads.data ?? []).filter((t) => t.project === p.id);
+  const after = search.after ? list.find((t) => t.id === search.after) : undefined;
   return (
     <div className="scroll" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
       <div className="page" style={{ padding: phone ? '12px 16px' : '24px 24px', gap: 12 }}>
         {p.archived == null && (
           <StartComposer
+            key={after?.id}
             project={p.id}
+            first={after && `Go on from the thread "${after.title}". `}
             placeholder={search.ask ? `Ask about ${p.name}: the code, the work, the PRs` : `Start a thread in ${p.name}`}
           />
         )}

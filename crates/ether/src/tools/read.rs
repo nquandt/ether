@@ -245,7 +245,7 @@ async fn threads(app: &App, c: &Caller, only: Option<&Project>) -> Out<Vec<Threa
             Err(e) => return Err(e.into()),
         }
     }
-    out.retain(|t| !t.quick);
+    out.retain(|t| !t.unlisted());
     out.sort_by_key(|t| std::cmp::Reverse(t.updated));
     Ok(out)
 }
@@ -268,7 +268,7 @@ async fn status(app: &App, c: &Caller, t: &Thread) -> Out<RunStatus> {
         Some(r) => app.spaces.get::<Run>(&t.space, r).await?,
         None => None,
     };
-    let messages = app.spaces.list::<Message>(&t.space, Some(&t.id)).await?;
+    let messages = app.spaces.every::<Message>(&t.space, Some(&t.id)).await?;
     let last = messages
         .iter()
         .rev()

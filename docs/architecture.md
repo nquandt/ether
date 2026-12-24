@@ -677,6 +677,7 @@ sequenceDiagram
 | Recall and search | [crates/ether/src/recall.rs](../crates/ether/src/recall.rs) |
 | Ether tools: registry, access, reads, writes, cards, their routes | [crates/ether/src/tools/](../crates/ether/src/tools/) |
 | Files that an agent shows: store, versions, the safe answer; the tool in the runner; the cards and the page | [crates/ether/src/files.rs](../crates/ether/src/files.rs), [runner/src/saved.ts](../runner/src/saved.ts), [web/src/ui/files.tsx](../web/src/ui/files.tsx), [web/src/pages/File.tsx](../web/src/pages/File.tsx) |
+| Import from another tool: the bundle, the cleaner, the Claude Code converter, the review, apply; the routes (`import/1`); the thread page | [crates/ether/src/import/](../crates/ether/src/import/), [web/src/lib/feed.ts](../web/src/lib/feed.ts) (`importedFeed`), [import.md](import.md) |
 | Cards in the web app | [web/src/ui/ToolCards.tsx](../web/src/ui/ToolCards.tsx), [web/src/lib/cards.ts](../web/src/lib/cards.ts) |
 | Schedules and triggers | [crates/ether/src/triggers.rs](../crates/ether/src/triggers.rs) |
 | Trusted authors, items from outside | [crates/ether/src/authors.rs](../crates/ether/src/authors.rs), [crates/ether/src/outside.rs](../crates/ether/src/outside.rs) |

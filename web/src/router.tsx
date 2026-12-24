@@ -81,11 +81,13 @@ const space = createRoute({ getParentRoute: () => rootRoute, path: '/space', com
 export const projectRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/projects/$id/$tab',
-  validateSearch: (s: Record<string, unknown>): { item?: string; view?: string; new?: string; ask?: string } => ({
+  /** `after`: the imported thread that a new thread goes on from. */
+  validateSearch: (s: Record<string, unknown>): { item?: string; view?: string; new?: string; ask?: string; after?: string } => ({
     item: str(s.item),
     view: str(s.view),
     new: str(s.new),
     ask: str(s.ask),
+    after: str(s.after),
   }),
   component: ProjectPage,
 });

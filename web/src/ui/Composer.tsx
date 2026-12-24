@@ -82,7 +82,10 @@ export function StartComposer({
   placeholder,
   docked,
   agent: asked,
+  first = '',
 }: {
+  /** The text that it starts with. */
+  first?: string;
   project?: string;
   placeholder?: string;
   docked?: boolean;
@@ -94,7 +97,7 @@ export function StartComposer({
   const projects = useProjects();
   const backends = useBackends();
   const git = useGit();
-  const [text, setText] = useState('');
+  const [text, setText] = useState(first);
   const agents = useAgents();
   const [where, setWhere] = useState<string | null>(null);
   const askedAgent = agents.data?.find((a) => a.id === asked);
