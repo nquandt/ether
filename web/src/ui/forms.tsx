@@ -12,6 +12,7 @@ import { azureForms, azureModel, defaultGitAuth, gitAuthOptions, type GitAuth, t
 import { useCtx } from '../shell/me';
 import { ErrorLine, Field, Seg } from './bits';
 import { Changed, useEdit } from './changed';
+import { CreateGithubApp } from './githubApp';
 import { Copy } from './icons';
 import { Picker } from './Picker';
 import { RepoList } from './RepoList';
@@ -399,6 +400,7 @@ export function CopilotSignInButton({ note = 'Your Copilot plan, for your own th
  * Agent ID, personal runs as the person. `personal`: a token for
  * the person's own threads only. Else an owner connects a shared one.
  * `first`: the setup list offers the GitHub App, and a link to the page of a token.
+ * Ether makes the GitHub App itself; `paste`: the fields for an app that exists.
  */
 export function GitForm({ onDone, personal: mine, first }: { onDone?: () => void; personal?: boolean; first?: boolean }) {
   const { me } = useCtx();
@@ -409,6 +411,7 @@ export function GitForm({ onDone, personal: mine, first }: { onDone?: () => void
   const [token, setToken] = useState('');
   const [org, setOrg] = useState('');
   const personal = !!mine || !me.person.owner;
+  const [paste, setPaste] = useState(false);
   const [appId, setAppId] = useState('');
   const [privateKey, setPrivateKey] = useState('');
   const [installation, setInstallation] = useState('');
@@ -440,14 +443,8 @@ export function GitForm({ onDone, personal: mine, first }: { onDone?: () => void
   const ok = app
     ? appId.trim() && privateKey.trim() && (!installation.trim() || /^\d+$/.test(installation.trim()))
     : entra || (token.trim() && (host !== 'azure_devops' || org.trim()));
-  return (
-    <form
-      className="form"
-      onSubmit={(e) => {
-        e.preventDefault();
-        add.mutate(undefined, { onSuccess: () => onDone?.() });
-      }}
-    >
+  const pick = (
+    <>
       <div>
         <Seg
           value={host}
@@ -459,17 +456,39 @@ export function GitForm({ onDone, personal: mine, first }: { onDone?: () => void
           label="Git host"
         />
       </div>
-      {first && app && (
-        <p className="muted" style={{ fontSize: 13, lineHeight: '19px' }}>
-          <b>Recommended.</b> The app asks only for the repos you pick, and its tokens expire and refresh. You can change the repos at
-          any time in GitHub.
-        </p>
-      )}
       {owner && !(first && host === 'github') && (
         <div>
           <Seg value={auth} options={gitAuthOptions(host)} onChange={setAuth} label="How Ether signs in" />
         </div>
       )}
+    </>
+  );
+  if (app && !paste) {
+    return (
+      <div className="form">
+        {pick}
+        <CreateGithubApp first={first}>
+          <button type="button" className="f-btn" onClick={() => setPaste(true)}>
+            I have an app already
+          </button>
+          {first && (
+            <Link to="/setup/token" className="f-btn">
+              Use a token instead
+            </Link>
+          )}
+        </CreateGithubApp>
+      </div>
+    );
+  }
+  return (
+    <form
+      className="form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        add.mutate(undefined, { onSuccess: () => onDone?.() });
+      }}
+    >
+      {pick}
       {host === 'azure_devops' && (
         <Field label={entra ? 'Organization URL (optional)' : 'Organization URL'} hint={entra ? "Else the deployment's setting." : undefined}>
           <input className="inp" value={org} onChange={(e) => setOrg(e.target.value)} placeholder="https://dev.azure.com/…" />
@@ -542,10 +561,10 @@ export function GitForm({ onDone, personal: mine, first }: { onDone?: () => void
         <button className="f-btn pri" disabled={!ok || add.blocked}>
           {add.isPending ? 'Checking…' : first && app ? 'Connect with the GitHub App' : 'Check and save'}
         </button>
-        {first && app && (
-          <Link to="/setup/token" className="f-btn">
-            Use a token instead
-          </Link>
+        {app && (
+          <button type="button" className="f-btn" onClick={() => setPaste(false)}>
+            Back
+          </button>
         )}
       </div>
     </form>

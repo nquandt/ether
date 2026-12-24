@@ -515,6 +515,15 @@ impl Github {
             .ok_or_else(|| GhError("no app slug in the answer".into()))
     }
 
+    /// With the app JWT: the app's slug, and its public page on GitHub.
+    pub async fn app_page(&self) -> Res<(String, Option<String>)> {
+        let v = self.get("/app").await?;
+        let slug = v["slug"]
+            .as_str()
+            .ok_or_else(|| GhError("no app slug in the answer".into()))?;
+        Ok((slug.into(), v["html_url"].as_str().map(String::from)))
+    }
+
     /// With the app JWT: the client ID of the app.
     pub async fn app_client_id(&self) -> Res<String> {
         let v = self.get("/app").await?;

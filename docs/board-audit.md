@@ -73,7 +73,7 @@ Ranked by value to a person who uses Ether every day. V1 unless noted.
 18. **Quick chat hand-off**: the "Start a thread with <agent>" box and the actions an answer proposes (QuickChat, QuickChatDock). M. Done 2026-12-23.
 19. **Work item full page** and a phone page with "< Work" (WorkItem, WorkItemPhone). M. Done after 0.1.21.
 
-After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 yet", L), the activity timeline on work items (L), issue sync "Synced with GitHub" (L), Terminal and Preview tabs (L), comment on a line (L), read-only sandbox runs in a quick chat (L), voice input (M), node pairing by `ether pair` with QR and short code (L), standby and node events (L), the bench score (L), the agent Access block and Pause (M), blue Inbox info kinds (M), the guided `ether setup` terminal (L), phone swipe and select in the Inbox (M), the Spend page and the account switcher (M, L).
+After V1: the activity timeline on work items (L), issue sync "Synced with GitHub" (L), Terminal and Preview tabs (L), comment on a line (L), read-only sandbox runs in a quick chat (L), voice input (M), node pairing by `ether pair` with QR and short code (L), standby and node events (L), the bench score (L), the agent Access block and Pause (M), blue Inbox info kinds (M), the guided `ether setup` terminal (L), phone swipe and select in the Inbox (M), the Spend page and the account switcher (M, L).
 
 ## Bugs seen
 
@@ -374,7 +374,7 @@ After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 y
 | FirstRunSetup | Done model row + Change | present (not in screenshot) | "Change" goes to Settings. | S | no | V1 |
 | FirstRunSetup | Model step: GitHub Copilot sign-in first | present (not in screenshot) | Just-me mode; team mode shows the backend tabs, as decided. | S | no | V1 |
 | FirstRunSetup | GitHub step text "Ether uses GitHub as you ... via Ether" | present | "So Ether can read your repos and open PRs as you", or "So agents can ..." for a team. | S | no | V1 |
-| FirstRunSetup | One-click "Connect with the GitHub App" | missing | A manual form: host, App/Token tabs, App ID, installation, repo, private key (in "Not in V1 yet"). | L | yes: App manifest and user-token flow | after V1 |
+| FirstRunSetup | One-click "Connect with the GitHub App" | present | "Create the GitHub App" (GitHub's App manifest flow, 2026-12-23), with "I have an app already" for the form with the App ID and the key. People sign in with the same app and the device flow. | S | no | V1 |
 | FirstRunSetup | Small link "Use a personal access token instead" | present | A link to the token page; the app form comes first. | S | no | V1 |
 | FirstRunSetup | Note "Recommended. The app asks only for the repos you pick" | present | Matches. | S | no | V1 |
 | FirstRunSetup | First project, Start off until GitHub is done | present | Start is off, with "Connect a Git host first." | S | no | V1 |
@@ -384,7 +384,7 @@ After V1: one-click GitHub App with a user token (FirstRunSetup; in "Not in V1 y
 | FirstRunSetupPhone | Short sub | present | "3 steps to your first thread." | S | no | V1 |
 | FirstRunSetupPhone | Avatar top right | partial | Avatar top left plus search (common phone top). | S | no | V1 |
 | FirstRunSetupPhone | Step rows with marks | present | Matches. | S | no | V1 |
-| FirstRunSetupPhone | Full-width "Connect with the GitHub App" + "Use a token instead" | missing | The manual form. | L | yes: as on desktop | after V1 |
+| FirstRunSetupPhone | Full-width "Connect with the GitHub App" + "Use a token instead" | present | "Create the GitHub App" and "Use a token instead". | S | no | V1 |
 | FirstRunSetupPhone | Model tabs | present | One line that scrolls. | S | no | V1 |
 | FirstRunSetupPhone | No tab bar during setup | present | No tab bar and no Quick chat. | S | no | V1 |
 | FirstRunTokenPhone | Own page with "< Setup" | present | `/setup/token`. | S | no | V1 |

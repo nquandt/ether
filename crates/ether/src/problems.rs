@@ -518,7 +518,7 @@ pub async fn run(app: Arc<App>, mut stopped: watch::Receiver<bool>) {
         };
         // Without the store now: the next turn does it.
         if let Err(e) = work.await {
-            crate::log_line(&format!("the problems of the Inbox: {e}"));
+            app.spaces.log_failed("the problems of the Inbox", &e);
         }
     }
 }

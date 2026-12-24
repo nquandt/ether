@@ -12,6 +12,7 @@ import { sandboxLine, serviceLine, storeStateLine } from '../../lib/system';
 import { useCtx } from '../../shell/me';
 import { Confirm, Dot, ErrorLine, Field, Group, QueryState, Seg, useConfirm } from '../../ui/bits';
 import { Changed, useEdit } from '../../ui/changed';
+import { GithubAppNote } from '../../ui/githubApp';
 import { GitForm, kindName, ModelForm } from '../../ui/forms';
 import { Copy, Plus } from '../../ui/icons';
 import { LogoTile } from '../../ui/Logo';
@@ -123,6 +124,7 @@ export function SharedGitPage() {
         </Link>
         .
       </EtherHead>
+      <GithubAppNote />
       <Card
         title="Connections"
         action={

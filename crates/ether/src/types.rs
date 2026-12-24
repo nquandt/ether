@@ -525,6 +525,35 @@ pub struct GithubSignIn {
 }
 obj!(GithubSignIn, "githubsignin", sort: created);
 
+/// What a [`GithubAppStep`] waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GithubAppStepKind {
+    /// An owner confirms the new app on GitHub.
+    Create,
+    /// An owner installs the app of `connection` on GitHub.
+    Install,
+}
+
+/// An owner is on GitHub, to make or to install this Ether's GitHub App
+/// ([`crate::github_manifest`]). The ID is the SHA-256 of the `state` value.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GithubAppStep {
+    pub id: String,
+    pub person: String,
+    /// The session that started it: only that one may finish it.
+    pub session: String,
+    pub kind: GithubAppStepKind,
+    #[serde(default)]
+    pub connection: Option<String>,
+    /// Started from the setup list: the person comes back there.
+    #[serde(default)]
+    pub first_run: bool,
+    pub expires: u64,
+    pub used: bool,
+}
+obj!(GithubAppStep, "githubappstep", sort: expires);
+
 /// The node that renews a person's GitHub tokens now. A refresh token works
 /// one time, so only one node uses it. The ID is made from the refresh token.
 #[derive(Clone, Debug, Serialize, Deserialize)]

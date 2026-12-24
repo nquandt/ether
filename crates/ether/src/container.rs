@@ -172,6 +172,7 @@ pub fn config_from_env(env: &impl Env) -> Result<NodeConfig, String> {
     }
     cfg.web = get(env, "ETHER_WEB").map(PathBuf::from);
     cfg.aca = aca_from_env(env)?;
+    cfg.egress.packages = "none".into();
     if let Some(f) = get(env, "ETHER_EGRESS_FEEDS") {
         cfg.egress.feeds =
             crate::feeds::parse(&f).map_err(|e| format!("ETHER_EGRESS_FEEDS: {e}"))?;

@@ -127,7 +127,9 @@ async fn pick(app: &App, host: GitHost, acts_as: &ActsAs, repo: Option<&str>) ->
         }));
     };
     let Some(repo) = repo else {
-        return Ok(first.clone());
+        // An app that is on no account yet reaches nothing.
+        let on = |c: &&GitConn| c.auth != GitAuth::App || c.owners.as_deref() != Some(&[]);
+        return Ok(s.all().find(on).unwrap_or(first).clone());
     };
     match host {
         GitHost::Github => github(app, &s, acts_as, repo).await,

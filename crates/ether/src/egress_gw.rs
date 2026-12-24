@@ -515,9 +515,15 @@ impl NodeEgress {
     pub fn with_source(
         app: Arc<App>,
         deployment: &str,
-        cfg: EgressConfig,
+        mut cfg: EgressConfig,
         source: Arc<dyn CredentialSource>,
     ) -> Arc<NodeEgress> {
+        // From here on, `feeds` has the package hosts too. `NodeConfig::load`
+        // refused a wrong name before.
+        match cfg.all_feeds() {
+            Ok(f) => cfg.feeds = f,
+            Err(e) => crate::log_line(&format!("egress.packages: {e}")),
+        }
         let http =
             || reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(10));
         let feeds = http()

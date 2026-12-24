@@ -52,6 +52,12 @@
 # its agent identity is "<blueprint name> <agent name>", its agent user
 # <agent name>@<domain>.
 #
+# Entra copies a new object to all its servers after some seconds or minutes.
+# Until then the next call can hear "not found" or "not allowed". The script
+# repeats such a call every 5 s, for at most 5 minutes per step (WAIT_LIMIT
+# and WAIT_EVERY, in seconds, change that). It stops at once on any other
+# error.
+#
 # It can run again: it finds what exists and adds what is missing, and it
 # prints what it made and what it found.
 
@@ -146,6 +152,44 @@ as_blueprint() {
 }
 q() { urlenc "$1"; }
 
+WAIT_LIMIT="${WAIT_LIMIT:-300}"
+WAIT_EVERY="${WAIT_EVERY:-5}"
+# The errors of an object that a server of Entra does not know yet: the call
+# made nothing, so it is safe to repeat.
+NOT_YET='ResourceNotFound|does not exist|not found|AADSTS7000215|AADSTS700016|AADSTS7000229|NOT-YET'
+# The same for a call as the blueprint: its new permission can also be missing.
+NOT_YET_BP="$NOT_YET|Authorization_RequestDenied|Insufficient privileges"
+# until_ready <what the script waits for> <errors that mean "not yet"> <call...>
+# Repeats the call until it works, and prints its answer.
+until_ready() {
+  local what="$1" not_yet="$2" out text err start=$SECONDS said=0
+  shift 2
+  err=$(mktemp)
+  while :; do
+    if out=$("$@" 2>"$err"); then
+      rm -f "$err"
+      [ "$said" = 0 ] || say "Entra knows $what now ($((SECONDS - start)) s)"
+      printf '%s' "$out"
+      return 0
+    fi
+    text="$out $(cat "$err")"
+    if ! [[ $text =~ $not_yet ]]; then
+      rm -f "$err"
+      say "$text"
+      return 1
+    fi
+    if [ $((SECONDS - start)) -ge "$WAIT_LIMIT" ]; then
+      rm -f "$err"
+      say "Entra does not know $what after $WAIT_LIMIT s. Wait some minutes and run this script again: it goes on where it stopped. The last answer:"
+      say "$text"
+      return 1
+    fi
+    [ "$said" = 1 ] || say "Waiting until Entra knows $what (at most $WAIT_LIMIT s)"
+    said=1
+    sleep "$WAIT_EVERY"
+  done
+}
+
 tenant=$(az account show --query tenantId -o tsv)
 say "Tenant: $tenant"
 if [ -z "$sponsor" ]; then
@@ -204,7 +248,7 @@ fi
 
 # Its federated credential: the deployment's identity.
 fc_name="ether-deployment-identity"
-fcs=$(admin GET "$GRAPH/v1.0/applications/$bp_id/federatedIdentityCredentials")
+fcs=$(until_ready "the blueprint" "$NOT_YET" admin GET "$GRAPH/v1.0/applications/$bp_id/federatedIdentityCredentials")
 fc_have=$(printf '%s' "$fcs" | json_get "next((c['name'] for c in r['value'] if c['subject']=='$principal'), '')")
 fc_other=$(printf '%s' "$fcs" | json_get "next((c['subject'] for c in r['value'] if c['name']=='$fc_name'), '')")
 if [ -z "$fc_have" ]; then
@@ -214,7 +258,8 @@ if [ -z "$fc_have" ]; then
   fi
   body=$(printf '{"name":"%s","issuer":"https://login.microsoftonline.com/%s/v2.0","subject":"%s","audiences":["api://AzureADTokenExchange"],"description":"Ether deployment identity"}' \
     "$fc_name" "$tenant" "$principal")
-  agent_admin POST "$GRAPH/v1.0/applications/$bp_id/federatedIdentityCredentials" "$body" >/dev/null
+  until_ready "the blueprint" "$NOT_YET" \
+    agent_admin POST "$GRAPH/v1.0/applications/$bp_id/federatedIdentityCredentials" "$body" >/dev/null
   say "MADE  the blueprint's federated credential for the deployment identity $principal"
 else
   say "FOUND the blueprint's federated credential for the deployment identity"
@@ -223,7 +268,7 @@ fi
 # Its blueprint principal.
 bp_sp=$(admin GET "$GRAPH/v1.0/servicePrincipals?\$filter=$(q "appId eq '$bp_app'")&\$select=id" | json_get '(r["value"] or [{}])[0].get("id")')
 if [ -z "$bp_sp" ]; then
-  bp_sp=$(agent_admin POST "$GRAPH/v1.0/serviceprincipals/microsoft.graph.agentIdentityBlueprintPrincipal" \
+  bp_sp=$(until_ready "the blueprint" "$NOT_YET" agent_admin POST "$GRAPH/v1.0/serviceprincipals/microsoft.graph.agentIdentityBlueprintPrincipal" \
     "$(printf '{"appId":"%s"}' "$bp_app")" | json_get 'r["id"]')
   say "MADE  the blueprint principal"
 else
@@ -234,11 +279,12 @@ fi
 graph_sp=$(az ad sp show --id "$GRAPH_APP" --query id -o tsv)
 role=$(az ad sp show --id "$GRAPH_APP" --query "appRoles[?value=='AgentIdUser.ReadWrite.IdentityParentedBy'].id | [0]" -o tsv)
 [ -n "$role" ] || { echo "Graph has no AgentIdUser.ReadWrite.IdentityParentedBy in this tenant (is Agent ID enabled?)" >&2; exit 1; }
-granted=$(admin GET "$GRAPH/v1.0/servicePrincipals/$bp_sp/appRoleAssignments" | json_get '" ".join(a["appRoleId"] for a in r["value"])')
+granted=$(until_ready "the blueprint principal" "$NOT_YET" admin GET "$GRAPH/v1.0/servicePrincipals/$bp_sp/appRoleAssignments" | json_get '" ".join(a["appRoleId"] for a in r["value"])')
 case " $granted " in
   *" $role "*) say "FOUND AgentIdUser.ReadWrite.IdentityParentedBy on the blueprint" ;;
   *)
-    admin POST "$GRAPH/v1.0/servicePrincipals/$bp_sp/appRoleAssignments" \
+    until_ready "the blueprint principal" "$NOT_YET" \
+      admin POST "$GRAPH/v1.0/servicePrincipals/$bp_sp/appRoleAssignments" \
       "$(printf '{"principalId":"%s","resourceId":"%s","appRoleId":"%s"}' "$bp_sp" "$graph_sp" "$role")" >/dev/null
     say "MADE  AgentIdUser.ReadWrite.IdentityParentedBy on the blueprint (admin consent)"
     ;;
@@ -247,7 +293,7 @@ esac
 # ---- A blueprint token, from a secret that ends in an hour ----
 
 end=$("$PY" -c 'import datetime as d; print((d.datetime.now(d.timezone.utc)+d.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
-pw=$(agent_admin POST "$GRAPH/v1.0/applications/$bp_id/addPassword" \
+pw=$(until_ready "the blueprint" "$NOT_YET" agent_admin POST "$GRAPH/v1.0/applications/$bp_id/addPassword" \
   "$(printf '{"passwordCredential":{"displayName":"ether-agent-id-setup","endDateTime":"%s"}}' "$end")")
 pw_key=$(printf '%s' "$pw" | json_get 'r["keyId"]')
 pw_secret=$(printf '%s' "$pw" | json_get 'r["secretText"]')
@@ -259,20 +305,31 @@ cleanup() {
 trap cleanup EXIT
 say "Added a temporary blueprint secret (ends $end)"
 
-# A new secret and a new grant reach every Entra replica after a while:
-# ask for the token a few times.
-BP_TOKEN=""
-for i in 1 2 3 4 5 6; do
-  BP_TOKEN=$(curl -sS -X POST "https://login.microsoftonline.com/$tenant/oauth2/v2.0/token" \
+# A token of the blueprint. It works when Entra knows the new secret and has
+# put the permission of above in the token: a token without it cannot make
+# the agent users, and Entra does not change a token later.
+blueprint_token() {
+  local t token
+  t=$(curl -sS -X POST "https://login.microsoftonline.com/$tenant/oauth2/v2.0/token" \
     --data-urlencode "client_id=$bp_app" \
     --data-urlencode "client_secret=$pw_secret" \
     --data-urlencode "scope=$GRAPH/.default" \
-    --data-urlencode "grant_type=client_credentials" | json_get 'r.get("access_token")') || true
-  [ -n "$BP_TOKEN" ] && break
-  say "The blueprint token is not ready yet ($i/6); again in 10 s"
-  sleep 10
-done
-[ -n "$BP_TOKEN" ] || { echo "no blueprint token" >&2; exit 1; }
+    --data-urlencode "grant_type=client_credentials") || return 1
+  token=$(printf '%s' "$t" | json_get 'r.get("access_token")') || return 1
+  if [ -z "$token" ]; then
+    printf '%s' "$t" | json_get 'r.get("error_description")' >&2
+    return 1
+  fi
+  if ! printf '%s' "$token" | "$PY" -c 'import base64,json,sys
+p = sys.stdin.read().split(".")[1]
+r = json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))
+sys.exit(0 if "AgentIdUser.ReadWrite.IdentityParentedBy" in r.get("roles", []) else 1)'; then
+    echo "NOT-YET: the token has no AgentIdUser.ReadWrite.IdentityParentedBy" >&2
+    return 1
+  fi
+  printf '%s' "$token"
+}
+BP_TOKEN=$(until_ready "the secret and the permission of the blueprint" "$NOT_YET" blueprint_token)
 
 # ---- Each agent: identity, user, Azure DevOps grant ----
 
@@ -292,7 +349,7 @@ for a in "${agents[@]}"; do
   ai_id=$(printf '%s' "$ids" | json_get "next((s['id'] for s in r['value'] if s.get('agentIdentityBlueprintId') == '$bp_app'), '')")
   ai_app=$(printf '%s' "$ids" | json_get "next((s.get('appId') or s['id'] for s in r['value'] if s.get('agentIdentityBlueprintId') == '$bp_app'), '')")
   if [ -z "$ai_id" ]; then
-    made=$(as_blueprint POST "$GRAPH/beta/servicePrincipals/microsoft.graph.agentIdentity" \
+    made=$(until_ready "the blueprint principal" "$NOT_YET_BP" as_blueprint POST "$GRAPH/beta/servicePrincipals/microsoft.graph.agentIdentity" \
       "$(printf '{"displayName":"%s","agentIdentityBlueprintId":"%s","sponsors@odata.bind":["%s/v1.0/users/%s"]}' "$name" "$bp_app" "$GRAPH" "$sponsor")")
     ai_id=$(printf '%s' "$made" | json_get 'r["id"]')
     ai_app=$(printf '%s' "$made" | json_get 'r.get("appId") or r["id"]')
@@ -304,7 +361,7 @@ for a in "${agents[@]}"; do
   users=$(admin GET "$GRAPH/v1.0/users?\$filter=$(q "userPrincipalName eq '$upn'")&\$select=id,userPrincipalName")
   au_id=$(printf '%s' "$users" | json_get '(r["value"] or [{}])[0].get("id")')
   if [ -z "$au_id" ]; then
-    made=$(as_blueprint POST "$GRAPH/v1.0/users/microsoft.graph.agentUser" \
+    made=$(until_ready "the agent identity $name" "$NOT_YET_BP" as_blueprint POST "$GRAPH/v1.0/users/microsoft.graph.agentUser" \
       "$(printf '{"accountEnabled":true,"displayName":"%s","mailNickname":"%s","userPrincipalName":"%s","identityParentId":"%s"}' "$name" "$a" "$upn" "$ai_id")")
     au_id=$(printf '%s' "$made" | json_get 'r["id"]')
     say "MADE  the agent user $upn ($au_id)"
@@ -323,7 +380,7 @@ for a in "${agents[@]}"; do
     have=$(admin GET "$GRAPH/v1.0/oauth2PermissionGrants?\$filter=$(q "clientId eq '$ai_id' and resourceId eq '$ado_sp' and principalId eq '$au_id'")" \
       | json_get '(r["value"] or [{}])[0].get("id")')
     if [ -z "$have" ]; then
-      admin POST "$GRAPH/v1.0/oauth2PermissionGrants" \
+      until_ready "the agent user $upn" "$NOT_YET" admin POST "$GRAPH/v1.0/oauth2PermissionGrants" \
         "$(printf '{"clientId":"%s","consentType":"Principal","principalId":"%s","resourceId":"%s","scope":"user_impersonation"}' "$ai_id" "$au_id" "$ado_sp")" >/dev/null
       say "MADE  the Azure DevOps grant (user_impersonation) for $upn"
     else

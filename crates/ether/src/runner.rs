@@ -1021,7 +1021,7 @@ impl Runner {
                 if tokio::time::Instant::now() >= next_pr {
                     next_pr = tokio::time::Instant::now() + self.pr_poll;
                     if let Err(e) = self.pr_loop().await {
-                        eprintln!("PR loop: {e}");
+                        self.app.spaces.log_failed("PR loop", &e);
                     }
                 }
                 if tokio::time::Instant::now() >= next_tick {

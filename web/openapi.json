@@ -1175,6 +1175,187 @@
         }
       }
     },
+    "/git/github-app": {
+      "post": {
+        "tags": [
+          "git"
+        ],
+        "summary": "Starts to make a GitHub App for this Ether (owner). The browser posts\n`manifest` to `action`, and GitHub sends it back to Ether.",
+        "operationId": "start",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewGithubApp"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubAppForm"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/git/github-app/created": {
+      "get": {
+        "tags": [
+          "git"
+        ],
+        "summary": "GitHub sends the browser back here with the code of the new app. On\nsuccess Ether keeps the app and redirects to GitHub to install it; else it\nredirects to the web client with `github_app`.",
+        "operationId": "created",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "description": "The temporary code for the app's ID and secrets.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "To GitHub, to install the app, or back with `github_app`"
+          }
+        }
+      }
+    },
+    "/git/github-app/installed": {
+      "get": {
+        "tags": [
+          "git"
+        ],
+        "summary": "GitHub sends the browser back here after an installation. It redirects to\nthe web client with `github_app`.",
+        "operationId": "installed",
+        "parameters": [
+          {
+            "name": "installation_id",
+            "in": "query",
+            "description": "The installation, as text: anybody can write one into the address.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "setup_action",
+            "in": "query",
+            "description": "`install`, `update`, or `request` when an owner of the organization\nmust approve.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "To the web client with `github_app`"
+          }
+        }
+      }
+    },
+    "/git/github-app/{id}/install": {
+      "post": {
+        "tags": [
+          "git"
+        ],
+        "summary": "The page of GitHub where an owner installs the GitHub App of a\nconnection, for an app that is on no account yet.",
+        "operationId": "install",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstallApp"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/git/sign-in": {
       "get": {
         "tags": [
@@ -2939,6 +3120,49 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/reach": {
+      "get": {
+        "tags": [
+          "node"
+        ],
+        "summary": "For `ether doctor`: an event stream with an answer that only a node of\nthis deployment gives. `end` comes some seconds after it.",
+        "operationId": "stream",
+        "parameters": [
+          {
+            "name": "nonce",
+            "in": "query",
+            "description": "16 to 64 letters and digits, new for each check.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "text/event-stream of `reach` and `end`"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6158,6 +6382,24 @@
           }
         }
       },
+      "GithubAppForm": {
+        "type": "object",
+        "description": "What the browser posts to GitHub: a form with the one field `manifest`.",
+        "required": [
+          "action",
+          "manifest"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "The address of the form, with its `state`."
+          },
+          "manifest": {
+            "type": "string",
+            "description": "The value of the field `manifest` (JSON)."
+          }
+        }
+      },
       "GithubSignIn": {
         "type": "object",
         "description": "A person's sign-in to GitHub with the deployment's GitHub App. One per\nperson, in the deployment space, so each node can show it. The device\ncode is not here: it stays on the node that polls GitHub.",
@@ -6450,6 +6692,27 @@
           "certificate",
           "problem"
         ]
+      },
+      "InstallApp": {
+        "type": "object",
+        "properties": {
+          "first_run": {
+            "type": "boolean",
+            "description": "Started from the setup list: the person comes back there."
+          }
+        }
+      },
+      "InstallPage": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The page of GitHub that installs the app."
+          }
+        }
       },
       "Invite": {
         "type": "object",
@@ -7224,6 +7487,22 @@
           "token": {
             "type": "string",
             "description": "For a token connection: the token."
+          }
+        }
+      },
+      "NewGithubApp": {
+        "type": "object",
+        "properties": {
+          "first_run": {
+            "type": "boolean",
+            "description": "Started from the setup list: the person comes back there."
+          },
+          "org": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The GitHub organization that owns the app. If not given, the app\nbelongs to the GitHub account of the person."
           }
         }
       },

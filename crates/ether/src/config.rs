@@ -519,6 +519,13 @@ pub struct EgressConfig {
     /// (`crate::feeds`).
     #[serde(default)]
     pub feeds: Vec<FeedHost>,
+    /// The public package hosts that a sandbox may read, besides `feeds`:
+    /// preset names and hosts, `all` or `none` (`crate::feeds::parse`). A
+    /// local node has `all`, also with a file from before this setting: its
+    /// sandboxes had open internet access until 0.1.20. In a container
+    /// `ETHER_EGRESS_FEEDS` alone decides, so this is `none`.
+    #[serde(default = "all_packages")]
+    pub packages: String,
     /// The private Azure Artifacts feeds that a sandbox may read (NuGet and
     /// npm), with its run's own Azure DevOps identity: `<org>/<project>/<feed>`,
     /// `<org>/<feed>` or `<org>`. None by default. A container sets them with
@@ -536,15 +543,43 @@ fn yes() -> bool {
     true
 }
 
+fn all_packages() -> String {
+    "all".into()
+}
+
+/// Nothing is open but the Git hosts. A node has [`EgressConfig::local`].
 impl Default for EgressConfig {
     fn default() -> Self {
         EgressConfig {
             intercept: true,
             bypass: Vec::new(),
             feeds: Vec::new(),
+            packages: "none".into(),
             ado_feeds: Vec::new(),
             github: Default::default(),
         }
+    }
+}
+
+impl EgressConfig {
+    /// The settings of a new local node: its sandboxes can get packages.
+    pub fn local() -> Self {
+        EgressConfig {
+            packages: all_packages(),
+            ..Default::default()
+        }
+    }
+
+    /// `feeds` and the hosts of `packages`. A host of `feeds` stays as it is
+    /// set there.
+    pub(crate) fn all_feeds(&self) -> Result<Vec<FeedHost>, String> {
+        let mut out = self.feeds.clone();
+        for f in crate::feeds::parse(&self.packages)? {
+            if !out.iter().any(|o| o.host.eq_ignore_ascii_case(&f.host)) {
+                out.push(f);
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -620,7 +655,7 @@ impl NodeConfig {
             gateway_http: None,
             gateway_limits: GatewayLimits::default(),
             git_limits: GitLimits::default(),
-            egress: EgressConfig::default(),
+            egress: EgressConfig::local(),
             git_mirror: false,
             base_url: None,
             slots: default_slots(),
@@ -710,7 +745,12 @@ impl NodeConfig {
                 e
             }
         })?;
-        serde_json::from_slice(&raw).map_err(io::Error::other)
+        let cfg: Self = serde_json::from_slice(&raw).map_err(io::Error::other)?;
+        // A wrong name stops the start, and does not close or open a host.
+        cfg.egress
+            .all_feeds()
+            .map_err(|e| io::Error::other(format!("config.json, egress.packages: {e}")))?;
+        Ok(cfg)
     }
 
     pub fn save(&self, dir: &Path) -> io::Result<()> {

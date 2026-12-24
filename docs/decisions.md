@@ -781,6 +781,31 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/
 - **A personal access token stays possible**, for a deployment with no app and for a repository where the app is not installed.
 - **One renewal at a time, across the nodes.** GitHub takes a refresh token one time. Two nodes that renew at once would sign the person out.
 
+### Create the GitHub App (2026-12-23)
+
+GitHub's App manifest flow makes the app, so an owner copies no App ID and no key.
+
+- **The permissions are those of the manual steps**: Contents and Pull requests read and write; Checks, Issues and Metadata read. The app is private, and it has no webhook and no events: Ether polls, and GitHub refuses a webhook address that it cannot reach. Only the browser follows the return addresses, so `http://localhost` works.
+- **`state` is random, works one time and for one hour, and belongs to the session that started the step.** One hour is GitHub's own limit for the flow. A shorter limit could end after GitHub made the app and before Ether took its key. The store has only the SHA-256.
+- **Ether checks before it takes the code.** The right session, an owner still, not used, not old; then it marks the step as used; then it calls GitHub. So a wrong visitor cannot use up the step of the owner.
+- **A second click starts a second step.** The first one stays valid. Two apps can come from it, and an owner removes the one that they do not want. To end the first step could lose the key of an app that GitHub made already.
+- **The app is saved before it is installed.** A closed window loses nothing: the connection covers no account, no run uses it, the setup list does not count it, and it has "Install on GitHub".
+- **The ID of the installation is not trusted.** GitHub's documentation says that anybody can write one into the address. The node asks GitHub for it with the key of the app. Without a `state` (an installation from GitHub's own pages) nothing changes, and the page says to select Refresh.
+- **The result is a code in the address (`github_app=...`), and the words are in the web client.** A link cannot make Ether show another text. GitHub's error goes to the log of the node, with no code and no key.
+- **"Enable Device Flow" stays a step by hand.** A manifest has no field for it. The page says so after the installation.
+- **The start must come from `base_url`.** At another address the session cookie would not come back, and the owner would have an app whose key is lost. Ether refuses and names the right address.
+
+### The doctor and the public address (2026-12-23)
+
+- **The node proves its deployment with a hash.** `GET /reach` needs no session, because the doctor has none. The doctor sends a random value; the answer is a hash of it with the deployment's ID. So the ID stays private, any node of the deployment can answer, and an answer from a cache is wrong.
+- **The answer is itself an event stream that stays open for 10 s.** A proxy that buffers gives the first event only with the last one. So the check compares no times. At most 16 streams are open at once, because anybody can open one.
+- **A sign-in page in front of Ether is no fault.** The doctor says that it cannot look behind it.
+
+### Two copies of a node in an update (2026-12-23)
+
+- **The new copy names its own ID as the reason, not the error text.** Only the wait for a leader that has this node's ID is quiet, and only the answer "Ether starts just now". Every other error stays in the log.
+- **Quiet for 2 minutes at most.** A normal update takes about 30 s, and a killed copy loses its leases after about 12 s. An earlier copy that leads for longer is a real fault: two computers with one node key, or an old revision that did not stop.
+
 ### The runner on every local sandbox (2026-12-23)
 
 Issue #123. Docker and microsandbox run `ether-runner` by default. Until now a local sandbox had open internet access.
@@ -788,6 +813,7 @@ Issue #123. Docker and microsandbox run `ether-runner` by default. Until now a l
 - **`ETHER_SANDBOX_RUNNER=0` goes back** to the old path for one release. The release after 0.1.21 removes the old path and this setting.
 - **The image tag follows the content.** The old tag had only the Pi version, so a computer kept an old image with no runner in it, or with an older runner. A tag of the content cannot be old. We did not take the Ether version as the tag: most releases do not change the image, and each new tag is a download.
 - **The node gets the image, not the person.** After an update that changes the image, a node with 0 slots would wait for a person. Now it serves, gets the image, and then takes runs. The other nodes take the runs meanwhile.
+- **A local sandbox can get packages by default** (`egress.packages`, `all`). Without this an update stops each `npm install` of a local agent, because until 0.1.20 the network was open. A container keeps the rule of the product: no package host without `ETHER_EGRESS_FEEDS`. The new setting has its own name, because the files of earlier versions have an empty `feeds` list that nobody chose.
 - **A node does not remove old images.** Another node on the same computer can need them. The install guide says how to remove them.
 
 ### Problems in the Inbox (2026-12-23)

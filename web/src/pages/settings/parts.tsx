@@ -2,9 +2,11 @@ import { useId, type ReactNode } from 'react';
 import type { Backend, GitConn } from '../../api/client';
 import { api, call } from '../../api/client';
 import { useAct } from '../../api/hooks';
+import { onNoAccount } from '../../lib/githubApp';
 import { entraActsAs, gitAuthLabel, ownersText } from '../../lib/settings';
 import { useCtx } from '../../shell/me';
 import { Confirm, ErrorLine, Field, useConfirm } from '../../ui/bits';
+import { useInstallApp } from '../../ui/githubApp';
 import { ChevDown, ChevRight, Plus } from '../../ui/icons';
 import { Picker } from '../../ui/Picker';
 import { PageHead } from '../../ui/SettingsFrame';
@@ -134,6 +136,7 @@ export function GitRow({ g, onSignInAgain, signInBlocked }: { g: GitConn; onSign
   const confirm = useConfirm();
   const del = useAct(() => call(api.DELETE('/git/{id}', { params: { path: { id: g.id } } })));
   const refresh = useAct(() => call(api.POST('/git/{id}/refresh', { params: { path: { id: g.id } } })));
+  const install = useInstallApp();
   const row = gitDetail(g, me.person.id);
   const signIn = g.auth === 'user';
   const canRemove = g.person ? g.person === me.person.id : me.person.owner;
@@ -171,7 +174,21 @@ export function GitRow({ g, onSignInAgain, signInBlocked }: { g: GitConn; onSign
           </button>
         )}
       </div>
-      <div style={{ padding: confirm.is('del') || del.error || refresh.error ? '0 16px 12px' : 0 }}>
+      {canRemove && onNoAccount(g) && (
+        <div className="app-wait">
+          <span className="muted">Not installed yet. Install it on the repos that Ether may use.</span>
+          <button
+            type="button"
+            className="f-btn pri"
+            aria-label={`Install ${row.title} on GitHub`}
+            disabled={install.blocked}
+            onClick={() => install.mutate(g.id)}
+          >
+            Install on GitHub
+          </button>
+        </div>
+      )}
+      <div style={{ padding: confirm.is('del') || del.error || refresh.error || install.error ? '0 16px 12px' : 0 }}>
         <Confirm
           open={confirm.is('del')}
           title={signIn ? `Sign out of GitHub (${row.title})?` : `Remove ${row.title}?`}
@@ -187,7 +204,7 @@ export function GitRow({ g, onSignInAgain, signInBlocked }: { g: GitConn; onSign
           onConfirm={() => del.mutate(undefined, { onSettled: confirm.close })}
           onCancel={confirm.close}
         />
-        <ErrorLine error={del.error ?? refresh.error} />
+        <ErrorLine error={del.error ?? refresh.error ?? install.error} />
       </div>
     </div>
   );

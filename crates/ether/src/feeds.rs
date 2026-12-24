@@ -104,8 +104,8 @@ fn names() -> String {
 }
 
 /// The feeds of a comma-separated list of preset names and hosts
-/// (`npm,node,packages.example.com,*.feeds.example.com`). `none` or an empty
-/// list is no feed.
+/// (`npm,node,packages.example.com,*.feeds.example.com`). `all` is every
+/// preset. `none` or an empty list is no feed.
 pub fn parse(list: &str) -> Result<Vec<FeedHost>, String> {
     let items: Vec<String> = list
         .split(',')
@@ -116,6 +116,12 @@ pub fn parse(list: &str) -> Result<Vec<FeedHost>, String> {
         return Ok(Vec::new());
     }
     let mut out: Vec<FeedHost> = Vec::new();
+    if items == ["all"] {
+        for (host, path) in PRESETS.iter().flat_map(|p| p.hosts) {
+            add(&mut out, host, *path);
+        }
+        return Ok(out);
+    }
     for item in &items {
         if let Some(p) = PRESETS.iter().find(|p| p.name == item) {
             for (host, path) in p.hosts {
@@ -184,6 +190,41 @@ fn check_host(h: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{EgressConfig, NetworkKind, NodeConfig};
+
+    #[test]
+    fn a_local_node_opens_the_package_hosts_also_with_an_older_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |egress: &str| {
+            let new = NodeConfig::new(dir.path().to_path_buf(), vec![], NetworkKind::Direct);
+            let mut v = serde_json::to_value(new).unwrap();
+            v["egress"] = serde_json::from_str(egress).unwrap();
+            std::fs::write(dir.path().join("config.json"), v.to_string()).unwrap();
+            NodeConfig::load(dir.path())
+        };
+        let all = parse("all").unwrap();
+        for p in PRESETS {
+            for f in parse(p.name).unwrap() {
+                assert!(all.contains(&f), "{f:?}");
+            }
+        }
+        // The file of an earlier version has an empty list and no `packages`.
+        let old = load(r#"{"intercept": true, "bypass": [], "feeds": []}"#).unwrap();
+        assert_eq!(old.egress, EgressConfig::local());
+        assert_eq!(old.egress.all_feeds().unwrap(), all);
+        // Closed by the owner; one preset; a host with its own setting.
+        let none = load(r#"{"packages": "none"}"#).unwrap();
+        assert!(none.egress.all_feeds().unwrap().is_empty());
+        let own = r#"{"packages": "npm", "feeds": [{"host": "registry.npmjs.org", "upstream": "https://mirror.example.com"}]}"#;
+        let own = load(own).unwrap().egress.all_feeds().unwrap();
+        assert_eq!(hosts(&own), ["registry.npmjs.org", "registry.yarnpkg.com"]);
+        assert!(own[0].upstream.is_some());
+        let err = load(r#"{"packages": "nmp"}"#).unwrap_err().to_string();
+        assert!(
+            err.contains("egress.packages") && err.contains("npm"),
+            "{err}"
+        );
+    }
 
     fn hosts(v: &[FeedHost]) -> Vec<&str> {
         v.iter().map(|f| f.host.as_str()).collect()
