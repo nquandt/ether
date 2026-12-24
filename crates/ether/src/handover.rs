@@ -22,10 +22,20 @@
 //! to a new process, and two copies never send the leases back and forth. An
 //! ask is a request, not a lock: the leases alone decide who leads.
 //!
+//! Until the old copy has handed over it must be able to write, so the new
+//! one must not lead before that. The leases of the old copy are safe: the
+//! new copy waits for them. But when another node releases a lease in that
+//! time, both copies want it. So each copy is in a list in the referee,
+//! `copies/<node id>.json`, from before its first lease until its leases are
+//! released. While an older copy is in it, a new copy leaves such a lease to
+//! the others ([`ether_lease::Elector::with_elder`]), for [`ELDER`] at most:
+//! a copy that crashed stays in the list.
+//!
 //! Only in a container (see `main.rs`): elsewhere the lock of the data
 //! folder keeps a second copy away.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::extract::{Request, State};
@@ -47,6 +57,11 @@ pub const AFTER_PROBE: Duration = Duration::from_secs(15);
 /// How long a copy that handed over waits for the stop of the platform. Then
 /// it ends, and the platform may start it again.
 pub const IDLE: Duration = Duration::from_secs(300);
+
+/// How long a new copy takes an older one in the list as running. Longer
+/// than the way to its end: [`AFTER_PROBE`], [`LOOK_EVERY`] and the bound of
+/// its stop.
+pub const ELDER: Duration = Duration::from_secs(60);
 
 /// The health probe of a container: it comes before the traffic does.
 const PROBE: &str = "/api/v1/version";
@@ -101,6 +116,80 @@ pub async fn ask(store: &impl ObjectStore, node: &str, me: &Ask) -> Result<(), S
     };
     let raw = serde_json::to_vec(me).expect("an ask serializes");
     store.put(&key, &raw, cond).await.map(drop)
+}
+
+/// The key of the list of the copies that run.
+pub fn copies_key(node: &str) -> String {
+    format!("copies/{node}.json")
+}
+
+/// Changes the list of the copies of `node` and returns the new list. Two
+/// copies may write at the same time: the one that comes second reads again.
+async fn change(
+    store: &impl ObjectStore,
+    node: &str,
+    edit: impl Fn(&mut Vec<Ask>),
+) -> Result<Vec<Ask>, StoreError> {
+    let key = copies_key(node);
+    loop {
+        let (before, cond) = match store.get(&key).await? {
+            Some((raw, v)) => (
+                serde_json::from_slice::<Vec<Ask>>(&raw).unwrap_or_default(),
+                Cond::IfMatch(v),
+            ),
+            None => (Vec::new(), Cond::IfAbsent),
+        };
+        let mut list = before.clone();
+        edit(&mut list);
+        if list == before {
+            return Ok(list);
+        }
+        let raw = serde_json::to_vec(&list).expect("a list of copies serializes");
+        match store.put(&key, &raw, cond).await {
+            Ok(_) => return Ok(list),
+            Err(StoreError::Conflict) => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Puts `me` in the list. True if an older copy is in it.
+pub async fn enter(store: &impl ObjectStore, node: &str, me: &Ask) -> Result<bool, StoreError> {
+    let list = change(store, node, |l| {
+        if !l.contains(me) {
+            l.push(me.clone());
+        }
+    })
+    .await?;
+    Ok(list.iter().any(|c| c.yields_to(me)))
+}
+
+/// Takes `me` out of the list: its leases are released.
+pub async fn leave(store: &impl ObjectStore, node: &str, me: &Ask) -> Result<(), StoreError> {
+    change(store, node, |l| l.retain(|c| c != me))
+        .await
+        .map(drop)
+}
+
+/// Clears `elder` once no older copy is in the list, or after [`ELDER`].
+/// Then the older ones that are still there are dead, and leave the list.
+pub async fn watch_elder(store: &impl ObjectStore, node: &str, me: &Ask, elder: &AtomicBool) {
+    let gone = async {
+        loop {
+            tokio::time::sleep(ether_lease::FOLLOW_POLL).await;
+            // A store that does not answer says nothing: look again.
+            if let Ok(list) = change(store, node, |_| {}).await
+                && !list.iter().any(|c| c.yields_to(me))
+            {
+                return;
+            }
+        }
+    };
+    let late = tokio::time::timeout(ELDER, gone).await.is_err();
+    elder.store(false, Ordering::SeqCst);
+    if late && let Err(e) = change(store, node, |l| l.retain(|c| !c.yields_to(me))).await {
+        crate::log_line(&format!("the list of the copies of this node: {e}"));
+    }
 }
 
 /// Asks the older copies of `node` to hand over once the traffic is here,
@@ -206,6 +295,36 @@ mod tests {
         assert_eq!(asked(&store, "n1", &next).await.unwrap(), None);
         ask(&store, "n1", &next).await.unwrap();
         assert_eq!(asked(&store, "n1", &new).await.unwrap(), Some(next));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_copy_knows_until_when_the_old_one_works() {
+        let store = MemStore::new();
+        let (old, new, next) = (copy("a", 100), copy("b", 200), copy("c", 300));
+        assert!(!enter(&store, "n1", &old).await.unwrap());
+        assert!(enter(&store, "n1", &new).await.unwrap());
+        assert!(!enter(&store, "n2", &new).await.unwrap(), "another node");
+
+        // The old copy ends: seen at the next look.
+        let elder = AtomicBool::new(true);
+        let start = tokio::time::Instant::now();
+        tokio::join!(watch_elder(&store, "n1", &new, &elder), async {
+            tokio::time::sleep(Duration::from_millis(20_500)).await;
+            assert!(elder.load(Ordering::SeqCst));
+            leave(&store, "n1", &old).await.unwrap();
+        });
+        assert!(!elder.load(Ordering::SeqCst));
+        assert_eq!(start.elapsed(), Duration::from_secs(21));
+
+        // This one crashes: the next copy waits for the bound, and its own
+        // successor finds nothing of it.
+        assert!(enter(&store, "n1", &next).await.unwrap());
+        let elder = AtomicBool::new(true);
+        let start = tokio::time::Instant::now();
+        watch_elder(&store, "n1", &next, &elder).await;
+        assert!(!elder.load(Ordering::SeqCst));
+        assert_eq!(start.elapsed(), ELDER);
+        assert_eq!(change(&store, "n1", |_| {}).await.unwrap(), vec![next]);
     }
 
     /// How long after `path` came the new copy asks and the old one, which

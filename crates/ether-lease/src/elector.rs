@@ -1,3 +1,5 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -164,6 +166,8 @@ pub struct Elector<S, C> {
     /// This process ([`process_instance`], or [`Elector::with_instance`]).
     instance: String,
     cfg: ElectorConfig,
+    /// See [`Elector::with_elder`].
+    elder: Arc<AtomicBool>,
     state: State,
     /// The last record said the store moved there.
     moved: Option<String>,
@@ -180,6 +184,7 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
             me: me.to_string(),
             instance: process_instance().to_string(),
             cfg,
+            elder: Default::default(),
             state: State::Follower {
                 seen: None,
                 leader: None,
@@ -193,6 +198,17 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
     /// two copies of one node in one process).
     pub fn with_instance(mut self, instance: &str) -> Self {
         self.instance = instance.to_string();
+        self
+    }
+
+    /// While `elder` is true, an older process of this node still works. A
+    /// lease that another node released is then left to it, and to the other
+    /// nodes: once this process led, the older one could write nothing (a
+    /// node does not call its own ID), so its runs could not hand over. This
+    /// process still takes a lease that the older one released, and one that
+    /// ran out or that nobody took for as long.
+    pub fn with_elder(mut self, elder: Arc<AtomicBool>) -> Self {
+        self.elder = elder;
         self
     }
 
@@ -385,7 +401,8 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
         // copies of one node never take the lease from each other.
         let mine =
             record.holder == self.me && record.instance.as_deref() == Some(self.instance.as_str());
-        let why = if record.released {
+        let left = record.released && record.holder != self.me && self.elder.load(Ordering::SeqCst);
+        let why = if record.released && !left {
             Some(Took::Released)
         } else if mine {
             Some(Took::Mine)
@@ -412,7 +429,8 @@ impl<S: ObjectStore, C: Clock> Elector<S, C> {
                 at: since,
                 wait,
             }),
-            leader: Some(record.holder),
+            // A released lease has no leader to send a request to.
+            leader: (!record.released).then_some(record.holder),
         };
         Ok(())
     }

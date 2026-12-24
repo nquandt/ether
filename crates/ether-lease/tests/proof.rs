@@ -396,6 +396,52 @@ async fn a_planned_handover_moves_at_once() {
     assert_eq!(b.tick().await.unwrap(), Role::Leader { epoch: 2 });
 }
 
+/// Another node releases its lease while two copies of node `a` run. The old
+/// copy gets it, not the new one: with the new one as leader the old one
+/// could not hand its runs over.
+#[tokio::test]
+async fn a_new_copy_leaves_a_lease_of_another_node_to_the_old_copy() {
+    let store = MemStore::new();
+    let clock = ManualClock::new();
+    let elder = Arc::new(AtomicBool::new(true));
+    let mut b = node(&store, &clock, "b");
+    let mut old = copy(&store, &clock, "old");
+    let mut new = copy(&store, &clock, "new").with_elder(elder.clone());
+    b.tick().await.unwrap();
+    old.tick().await.unwrap();
+    new.tick().await.unwrap();
+
+    // The new copy looks first, and leaves it.
+    b.release().await.unwrap();
+    assert_eq!(new.tick().await.unwrap(), Role::Follower { leader: None });
+    assert_eq!(old.tick().await.unwrap(), Role::Leader { epoch: 2 });
+
+    // What the old copy releases, the new one takes at once.
+    old.release().await.unwrap();
+    assert_eq!(new.tick().await.unwrap(), Role::Leader { epoch: 3 });
+    assert_eq!(new.took(), Some(&Took::Released));
+}
+
+/// The old copy ended (or crashed and never said so): no lease stays free.
+#[tokio::test]
+async fn a_new_copy_takes_a_released_lease_that_nobody_takes() {
+    for ended in [true, false] {
+        let store = MemStore::new();
+        let clock = ManualClock::new();
+        let elder = Arc::new(AtomicBool::new(true));
+        let mut b = node(&store, &clock, "b");
+        let mut new = copy(&store, &clock, "new").with_elder(elder.clone());
+        b.tick().await.unwrap();
+        b.release().await.unwrap();
+        assert_eq!(new.tick().await.unwrap(), Role::Follower { leader: None });
+        match ended {
+            true => elder.store(false, Ordering::SeqCst),
+            false => clock.advance(secs(18)),
+        }
+        assert_eq!(new.tick().await.unwrap(), Role::Leader { epoch: 2 });
+    }
+}
+
 /// A referee that answers reads with an old copy, as a slow node sees it.
 #[derive(Clone)]
 struct Stale {

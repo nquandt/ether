@@ -4,7 +4,8 @@
 //!
 //! A test that sets a value of the whole process (`seed::allow`,
 //! `update::set_supervisor`) would change the other tests here: it is a
-//! program of its own (seed.rs, supervised_update.rs; see Cargo.toml).
+//! program of its own (seed.rs, container_copy.rs, supervised_update.rs; see
+//! Cargo.toml).
 //!
 //! One file: `cargo test -p ether --test it runpath::`.
 
