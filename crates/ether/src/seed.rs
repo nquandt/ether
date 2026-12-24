@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use crate::api::Me;
 use crate::app::{App, now_ms};
 use crate::model::{Cmd, DEPLOYMENT, Obj, Query, put_cmd};
+use crate::tools::types::{ToolCall, ToolCard, WorkComment};
 use crate::types::*;
 
 /// The ID prefix of seeded objects.
@@ -68,6 +69,9 @@ const PUT_KINDS: &[&str] = &[
     "gwcall",
     "gitcall",
     "egresscall",
+    "toolcall",
+    "toolcard",
+    "workcomment",
 ];
 /// The kinds that `mark` accepts (made through the public API).
 const MARK_KINDS: &[&str] = &[
@@ -204,7 +208,10 @@ fn put_of(
         )));
     }
     // The space comes from the request, so the links of the web app work.
-    if matches!(kind, "thread" | "run" | "inbox" | "schedule" | "trigger") {
+    if matches!(
+        kind,
+        "thread" | "run" | "inbox" | "schedule" | "trigger" | "toolcard"
+    ) {
         data["space"] = json!(space);
     }
     match kind {
@@ -226,6 +233,9 @@ fn put_of(
         "gwcall" => typed::<GatewayCall>(data),
         "gitcall" => typed::<GitCall>(data),
         "egresscall" => typed::<EgressCall>(data),
+        "toolcall" => typed::<ToolCall>(data),
+        "toolcard" => typed::<ToolCard>(data),
+        "workcomment" => typed::<WorkComment>(data),
         "workitem" => typed::<WorkItem>(data),
         "inbox" => typed::<InboxItem>(data),
         "schedule" => typed::<Schedule>(data),

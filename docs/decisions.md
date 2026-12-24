@@ -653,7 +653,7 @@ Issue [#153](https://github.com/nquandt/ether/issues/153). An owner removes a pe
 
 ## The audit (2026-12-23)
 
-Issue [#153](https://github.com/nquandt/ether/issues/153). One list of the records that a node already keeps: model calls (`gwcall`), Git calls (`gitcall`) and network connections (`egresscall`).
+Issue [#153](https://github.com/nquandt/ether/issues/153). One list of the records that a node already keeps: model calls (`gwcall`), Git calls (`gitcall`), network connections (`egresscall`) and calls to the Ether tools (`toolcall`).
 
 - **Who reads it.** An owner reads the records of all projects. The person who made a project reads those of that project, on the project's Settings tab. Other members read none.
 - **Personal chats are not in it,** also not for an owner. The page says so.

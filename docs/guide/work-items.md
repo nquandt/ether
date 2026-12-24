@@ -17,6 +17,10 @@ Select an item to see it at the side. **Open full page** opens its own page, wit
 
 **Owner** is the person who made the item. **Spend** is the cost of all its runs.
 
+## Comments
+
+People and agents write comments at the end of the page of an item. A comment does not start the agent: write in the thread for that. An agent reads the comments when it reads the item.
+
 ## What you decide
 
 When the item waits for you, its page says what to do:

@@ -18,6 +18,7 @@ export const KINDS = [
   { value: 'model', label: 'Model calls' },
   { value: 'git', label: 'Git calls' },
   { value: 'network', label: 'Network connections' },
+  { value: 'tool', label: 'Ether tools' },
 ] as const;
 
 export const RESULTS = [
@@ -58,8 +59,8 @@ export function exportHref(f: AuditFilter, format: 'csv' | 'json'): string {
   return `/api/v1/audit/export?${q}`;
 }
 
-const DONE: Record<string, string> = { call: 'Called', refs: 'Read the branches of', fetch: 'Fetched', push: 'Pushed to', connect: 'Connected to' };
-const TRIED: Record<string, string> = { call: 'Called', refs: 'Asked for the branches of', fetch: 'Tried to fetch', push: 'Tried to push to', connect: 'Tried to connect to' };
+const DONE: Record<string, string> = { call: 'Called', refs: 'Read the branches of', fetch: 'Fetched', push: 'Pushed to', connect: 'Connected to', tool: 'Used the tool' };
+const TRIED: Record<string, string> = { call: 'Called', refs: 'Asked for the branches of', fetch: 'Tried to fetch', push: 'Tried to push to', connect: 'Tried to connect to', tool: 'Tried the tool' };
 
 /** What was done: "Pushed to github.com/acme/app". */
 export function auditTitle(e: AuditEntry): string {

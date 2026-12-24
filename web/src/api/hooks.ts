@@ -27,6 +27,7 @@ export const keys = {
   copilotSignIn: ['copilot-sign-in'] as const,
   githubSignIn: ['github-sign-in'] as const,
   work: ['work'] as const,
+  comments: (item: string) => ['comments', item] as const,
   nodes: ['nodes'] as const,
   system: ['system'] as const,
   people: ['people'] as const,
@@ -85,6 +86,11 @@ export const useThreadCards = (thread: string, enabled = true) =>
     queryKey: keys.cards(thread),
     queryFn: () => call(api.GET('/cards', { params: { query: { thread } } })),
     enabled,
+  });
+export const useComments = (item: string) =>
+  useQuery({
+    queryKey: keys.comments(item),
+    queryFn: () => call(api.GET('/work/{id}/comments', { params: { path: { id: item } } })),
   });
 export const useProjects = () => useQuery({ queryKey: keys.projects, queryFn: () => call(api.GET('/projects')) });
 export const useAgents = () => useQuery({ queryKey: keys.agents, queryFn: () => call(api.GET('/agents')) });

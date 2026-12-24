@@ -1761,7 +1761,10 @@ export interface components {
         };
         /** @description One record of the audit. */
         AuditEntry: {
-            /** @description What was done, in a word or two: `call`, `fetch`, `push`, `connect`. */
+            /**
+             * @description What was done, in a word or two: `call`, `fetch`, `push`, `connect`,
+             *     `tool`.
+             */
             action: string;
             agent?: string | null;
             agent_name?: string | null;
@@ -1795,7 +1798,7 @@ export interface components {
             /** @description The answer in short: `200`, `refused: <why>`. */
             result: string;
             run: string;
-            /** @description The model, the repository, or the host with its port. */
+            /** @description The model, the repository, the host with its port, or the tool. */
             target: string;
             /** @description The thread of the run. None if the run is not there. */
             thread?: string | null;
@@ -1805,7 +1808,7 @@ export interface components {
         /** @enum {string} */
         AuditFormat: "csv" | "json";
         /** @enum {string} */
-        AuditKind: "model" | "git" | "network";
+        AuditKind: "model" | "git" | "network" | "tool";
         /** @description One page of the audit. */
         AuditPage: {
             entries: components["schemas"]["AuditEntry"][];

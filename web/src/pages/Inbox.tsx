@@ -51,7 +51,7 @@ export function InboxPage() {
   const agents = useAgents();
   const now = Date.now();
   const every = openItems(inbox.data, now);
-  const waiting = cards.data ?? [];
+  const waiting = [...(cards.data ?? [])].sort((a, b) => b.created - a.created);
   // The card that the person just answered stays open, to show its result.
   const [answered, setAnswered] = useState<ToolCard | null>(null);
   const projectName = (id: string | null | undefined) =>

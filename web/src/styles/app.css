@@ -3495,3 +3495,36 @@ body {
   border-color: var(--border);
   font-size: 13px;
 }
+
+/* The comments of a work item. */
+.o .w-coms {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.o .w-coms h3 {
+  margin: 12px 0 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.o .w-com {
+  display: flex;
+  gap: 10px;
+  font-size: 14px;
+  line-height: 21px;
+}
+.o .w-com > div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.o .w-com .who {
+  margin: 0;
+}
+.o .w-add {
+  min-height: 0;
+  flex-direction: row;
+  align-items: flex-end;
+  gap: 8px;
+}

@@ -35,6 +35,7 @@ Open **Settings**, **Audit**. It lists what the tasks in projects did outside th
 - **Model calls:** the model, the tokens and the cost.
 - **Git calls:** the repository, what was read or pushed, and the result.
 - **Network connections:** the host, and if Ether refused it.
+- **Ether tools:** what an agent read or changed in Ether with its tools, and why Ether refused a call.
 
 Filter by time, kind, result, person, agent and project. Select an entry for more facts and a link to its thread. **Download CSV** and **Download JSON** give all entries that the filters show.
 
