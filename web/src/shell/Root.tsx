@@ -16,6 +16,7 @@ import { MeContext } from './me';
 import { PaletteHost } from './Palette';
 import { runCommand } from './commands';
 import { hiddenCommands, isMac, isTyping, match, type Pending } from '../lib/shortcuts';
+import { keepStream } from '../lib/stream';
 import { DesktopShell, PhoneShell } from './Shell';
 import { TabIcon } from './TabIcon';
 import { TabTitle } from './TabTitle';
@@ -93,42 +94,41 @@ function useEvents(on: boolean) {
   const qc = useQueryClient();
   useEffect(() => {
     if (!on) return;
-    const es = new EventSource('/api/v1/events', { withCredentials: true });
     let timer: number | undefined;
-    es.addEventListener('change', () => {
-      // A burst of changes makes one refresh.
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => qc.invalidateQueries(), 150);
-    });
-    // A new device waits for approval, or a request ended.
-    es.addEventListener('pairing', () => void qc.invalidateQueries({ queryKey: keys.pairings }));
-    // The node restarts for an update: the app shows that, not a failure.
-    es.addEventListener('restart', (e) => {
-      try {
-        const v = (JSON.parse((e as MessageEvent<string>).data) as { version?: unknown }).version;
-        if (typeof v === 'string') reachStore.restarting(v);
-      } catch {
-        // Not a notice of this version of the app.
-      }
-    });
-    // A browser gives up on a stream whose reconnect got an error answer (a
-    // proxy in front of a node that is away). During an update, that counts
-    // as no node: the app then asks every 2 s until the node is back.
-    es.addEventListener('error', () => {
-      if (es.readyState !== EventSource.CLOSED) return;
-      if (reachStore.updatingTo()) reachStore.send({ type: 'failed' });
-      // The sign-in ended elsewhere (an owner removed the person, or the
-      // device was signed out): the answer of `me` shows the sign-in page.
-      else void qc.invalidateQueries({ queryKey: keys.me });
-    });
-    es.addEventListener('open', () => {
+    const close = keepStream(() => new EventSource('/api/v1/events', { withCredentials: true }), {
+      on: {
+        change: () => {
+          // A burst of changes makes one refresh.
+          window.clearTimeout(timer);
+          timer = window.setTimeout(() => qc.invalidateQueries(), 150);
+        },
+        // A new device waits for approval, or a request ended.
+        pairing: () => void qc.invalidateQueries({ queryKey: keys.pairings }),
+        // The node restarts for an update: the app shows that, not a failure.
+        restart: (data) => {
+          try {
+            const v = (JSON.parse(data) as { version?: unknown }).version;
+            if (typeof v === 'string') reachStore.restarting(v);
+          } catch {
+            // Not a notice of this version of the app.
+          }
+        },
+      },
       // Open again after a restart: the node is back.
-      reachStore.back();
-      void qc.invalidateQueries();
+      open: () => {
+        reachStore.back();
+        void qc.invalidateQueries();
+      },
+      // Ask at once whether a node still answers. During an update a stream
+      // that is closed counts as no node: the app then asks every 2 s.
+      lost: (closed) => {
+        if (closed && reachStore.updatingTo()) reachStore.send({ type: 'failed' });
+        void qc.invalidateQueries({ queryKey: keys.me });
+      },
     });
     return () => {
       window.clearTimeout(timer);
-      es.close();
+      close();
     };
   }, [on, qc]);
 }
