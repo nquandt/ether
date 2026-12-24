@@ -281,7 +281,10 @@ async fn signed_in(app: &App, jar: &CookieJar) -> Result<Option<Person>, Fail> {
 /// The session of the cookie and its person, if it is valid. A session in
 /// use renews: at most once a day it gets a new `last_used` and expires 30
 /// days after it, so only a session idle for 30 days expires.
-async fn session_of(app: &App, jar: &CookieJar) -> Result<Option<(Session, Person)>, Fail> {
+pub(crate) async fn session_of(
+    app: &App,
+    jar: &CookieJar,
+) -> Result<Option<(Session, Person)>, Fail> {
     let Some(s) = checked_session(app, jar).await? else {
         return Ok(None);
     };
@@ -481,11 +484,13 @@ async fn setup_state(State(app): S) -> R<SetupState> {
         .await?
         .iter()
         .any(|b| !team || !b.is_personal());
-    let has_git = !app
+    // A GitHub App that is on no account yet connects nothing.
+    let has_git = app
         .spaces
         .list::<GitConn>(DEPLOYMENT, None)
         .await?
-        .is_empty();
+        .iter()
+        .any(|c| c.auth != GitAuth::App || c.owners.as_ref().is_none_or(|o| !o.is_empty()));
     let has_project = match &d {
         Some(d) => !app
             .spaces
@@ -3214,13 +3219,18 @@ async fn delete_git(State(app): S, Me(p): Me, Path(id): Path<String>) -> Result<
             "only an owner can remove a shared Git connection",
         ));
     }
-    for kind in ["gitconn", "secret"] {
+    for (kind, id) in [
+        ("gitconn", id.clone()),
+        ("secret", id.clone()),
+        // Of a GitHub App that Ether made.
+        ("secret", crate::github_manifest::extra_secret(&id)),
+    ] {
         app.spaces
             .write(
                 DEPLOYMENT,
                 crate::model::Cmd::Delete {
                     kind: kind.into(),
-                    id: id.clone(),
+                    id,
                 },
             )
             .await?;
@@ -5999,6 +6009,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(delete_git))
         .routes(routes!(git_repos))
         .routes(routes!(refresh_git))
+        .merge(crate::github_manifest::routes())
         .routes(routes!(projects, add_project))
         .routes(routes!(patch_project))
         .routes(routes!(archive_project))

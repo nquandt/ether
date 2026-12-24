@@ -22,8 +22,11 @@ const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
 const home = createRoute({
   getParentRoute: () => rootRoute,
   path: '/',
-  /** `agent`: "Ask <agent>", the composer starts with that agent. */
-  validateSearch: (s: Record<string, unknown>): { agent?: string } => ({ agent: str(s.agent) }),
+  /** `agent`: "Ask <agent>", the composer starts with that agent. `github_app`: back from GitHub (`GithubAppNote`). */
+  validateSearch: (s: Record<string, unknown>): { agent?: string; github_app?: string } => ({
+    agent: str(s.agent),
+    github_app: str(s.github_app),
+  }),
   component: Home,
 });
 

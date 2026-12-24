@@ -104,6 +104,9 @@ pub fn target(method: &Method, path: &str) -> Option<String> {
         ["s", space, ..] if !space.is_empty() => Some((*space).to_string()),
         ["me"] if method == Method::GET || method == Method::PATCH => Some(DEPLOYMENT.into()),
         ["me", "space-nodes", _] => Some(DEPLOYMENT.into()),
+        // The return addresses are of this node's base URL, and the way back
+        // needs the cookie.
+        ["git", "github-app", ..] => None,
         // The deletion of a model also forgets this node's Copilot tokens.
         ["backends", _] if method == Method::DELETE => None,
         [
@@ -469,6 +472,10 @@ mod tests {
             "/copilot/sign-in",
             "/search",
             "/setup",
+            "/git/github-app",
+            "/git/github-app/created",
+            "/git/github-app/installed",
+            "/git/github-app/git_1/install",
         ] {
             assert_eq!(target(&get, local), None, "{local}");
         }

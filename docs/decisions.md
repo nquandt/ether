@@ -759,6 +759,20 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/
 - **A personal access token stays possible**, for a deployment with no app and for a repository where the app is not installed.
 - **One renewal at a time, across the nodes.** GitHub takes a refresh token one time. Two nodes that renew at once would sign the person out.
 
+### Create the GitHub App (2026-12-23)
+
+GitHub's App manifest flow makes the app, so an owner copies no App ID and no key.
+
+- **The permissions are those of the manual steps**: Contents and Pull requests read and write; Checks, Issues and Metadata read. The app is private, and it has no webhook and no events: Ether polls, and GitHub refuses a webhook address that it cannot reach. Only the browser follows the return addresses, so `http://localhost` works.
+- **`state` is random, works one time and for one hour, and belongs to the session that started the step.** One hour is GitHub's own limit for the flow. A shorter limit could end after GitHub made the app and before Ether took its key. The store has only the SHA-256.
+- **Ether checks before it takes the code.** The right session, an owner still, not used, not old; then it marks the step as used; then it calls GitHub. So a wrong visitor cannot use up the step of the owner.
+- **A second click starts a second step.** The first one stays valid. Two apps can come from it, and an owner removes the one that they do not want. To end the first step could lose the key of an app that GitHub made already.
+- **The app is saved before it is installed.** A closed window loses nothing: the connection covers no account, no run uses it, the setup list does not count it, and it has "Install on GitHub".
+- **The ID of the installation is not trusted.** GitHub's documentation says that anybody can write one into the address. The node asks GitHub for it with the key of the app. Without a `state` (an installation from GitHub's own pages) nothing changes, and the page says to select Refresh.
+- **The result is a code in the address (`github_app=...`), and the words are in the web client.** A link cannot make Ether show another text. GitHub's error goes to the log of the node, with no code and no key.
+- **"Enable Device Flow" stays a step by hand.** A manifest has no field for it. The page says so after the installation.
+- **The start must come from `base_url`.** At another address the session cookie would not come back, and the owner would have an app whose key is lost. Ether refuses and names the right address.
+
 ### Problems in the Inbox (2026-12-23)
 
 - **Only the person who can act sees a problem.** A personal connection: that person only, never an owner. A shared connection, an agent or a budget: each owner. A member with no right to correct it would only worry.

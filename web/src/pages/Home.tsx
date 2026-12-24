@@ -4,6 +4,7 @@ import { api, call } from '../api/client';
 import { needsYou, useAct, useAgents, useBackends, useCards, useCompany, useGit, useInbox, useProjects, useStorage, useThreads } from '../api/hooks';
 import { storagePage, type SettingsPageId } from '../lib/settingsPages';
 import { plural, useIsPhone } from '../lib/format';
+import { onNoAccount } from '../lib/githubApp';
 import { gitAuthLabel } from '../lib/settings';
 import { showNudge } from '../lib/storage';
 import { splitArchived } from '../lib/search';
@@ -12,6 +13,7 @@ import { useSetupList } from '../shell/setup';
 import { PhoneTop } from '../shell/Shell';
 import { Dot, Empty, ErrorLine, QueryState } from '../ui/bits';
 import { StartComposer } from '../ui/Composer';
+import { GithubAppNote } from '../ui/githubApp';
 import { AgentForm, CopilotSignInButton, GitForm, kindName, ModelForm, ProjectForm } from '../ui/forms';
 import { Check, ChevRight } from '../ui/icons';
 import { OWN_SPACE, PlacePicker } from '../ui/PlacePicker';
@@ -156,7 +158,7 @@ function Checklist({ done, phone }: { done: Done; phone?: boolean }) {
   const projects = useProjects();
   const backends = useBackends();
   const git = useGit();
-  const conn = (git.data ?? []).find((c) => !c.person || c.person === me.person.id);
+  const conn = (git.data ?? []).find((c) => (!c.person || c.person === me.person.id) && !onNoAccount(c));
   const hasAgent = (agents.data?.length ?? 0) > 0;
   const [open, setOpen] = useState<string | null>(null);
   const finish = useAct(() => call(api.PATCH('/deployment', { body: { checklist_done: true } })));
@@ -234,6 +236,7 @@ function Checklist({ done, phone }: { done: Done; phone?: boolean }) {
           ? 'Every step is done. Hide this list to start.'
           : `${plural(steps.length, 'step')} to your first thread.${phone ? '' : ' Ether keeps this list here until it is done.'}`}
       </p>
+      <GithubAppNote />
       {steps.map((s) => {
         const now = s.id === next;
         const shown = !s.ok && !s.wait && (open === s.id || (open === null && now));

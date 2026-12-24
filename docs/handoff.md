@@ -220,7 +220,7 @@ If the sign-in fails for another reason, read the code that starts with `AADSTS`
 As an owner, in the web app:
 
 1. **Settings, Shared models:** add the model. The key stays outside the sandboxes.
-2. **Settings, Shared Git, GitHub:** make or connect the GitHub App, and install it on the organization. Start with selected repositories. One app for all agents is enough. In the settings of the app on GitHub, turn on **Enable Device Flow**: then each person can select **Sign in with GitHub** in Settings, You, and their own threads act as them, with no personal access token.
+2. **Settings, Shared Git, GitHub:** select **Create the GitHub App**, or connect an app that exists, and install it on the organization. An owner of the organization on GitHub must do this. Start with selected repositories. One app for all agents is enough. In the settings of the app on GitHub, turn on **Enable Device Flow**: then each person can select **Sign in with GitHub** in Settings, You, and their own threads act as them, with no personal access token.
 3. **Azure DevOps:** part 7.
 
 **Check:** Settings shows the connections as good, and New project lists the repositories.

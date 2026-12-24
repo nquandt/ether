@@ -460,6 +460,87 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/git/github-app": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts to make a GitHub App for this Ether (owner). The browser posts
+         *     `manifest` to `action`, and GitHub sends it back to Ether.
+         */
+        post: operations["start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/git/github-app/created": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GitHub sends the browser back here with the code of the new app. On
+         *     success Ether keeps the app and redirects to GitHub to install it; else it
+         *     redirects to the web client with `github_app`.
+         */
+        get: operations["created"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/git/github-app/installed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GitHub sends the browser back here after an installation. It redirects to
+         *     the web client with `github_app`.
+         */
+        get: operations["installed"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/git/github-app/{id}/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The page of GitHub where an owner installs the GitHub App of a
+         *     connection, for an app that is on no account yet.
+         */
+        post: operations["install"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/git/sign-in": {
         parameters: {
             query?: never;
@@ -2433,6 +2514,13 @@ export interface components {
             installation?: number | null;
             name: string;
         };
+        /** @description What the browser posts to GitHub: a form with the one field `manifest`. */
+        GithubAppForm: {
+            /** @description The address of the form, with its `state`. */
+            action: string;
+            /** @description The value of the field `manifest` (JSON). */
+            manifest: string;
+        };
         /**
          * @description A person's sign-in to GitHub with the deployment's GitHub App. One per
          *     person, in the deployment space, so each node can show it. The device
@@ -2525,6 +2613,14 @@ export interface components {
         };
         /** @enum {string} */
         InboxKind: "question" | "review" | "failed" | "budget" | "paused" | "certificate" | "problem";
+        InstallApp: {
+            /** @description Started from the setup list: the person comes back there. */
+            first_run?: boolean;
+        };
+        InstallPage: {
+            /** @description The page of GitHub that installs the app. */
+            url: string;
+        };
         Invite: {
             code: string;
             /** Format: int64 */
@@ -2795,6 +2891,15 @@ export interface components {
             repo?: string | null;
             /** @description For a token connection: the token. */
             token?: string;
+        };
+        NewGithubApp: {
+            /** @description Started from the setup list: the person comes back there. */
+            first_run?: boolean;
+            /**
+             * @description The GitHub organization that owns the app. If not given, the app
+             *     belongs to the GitHub account of the person.
+             */
+            org?: string | null;
         };
         NewGithubSignIn: {
             /**
@@ -5021,6 +5126,135 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewGithubApp"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GithubAppForm"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    created: {
+        parameters: {
+            query?: {
+                /** @description The temporary code for the app's ID and secrets. */
+                code?: string;
+                state?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description To GitHub, to install the app, or back with `github_app` */
+            303: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    installed: {
+        parameters: {
+            query?: {
+                /** @description The installation, as text: anybody can write one into the address. */
+                installation_id?: string;
+                /**
+                 * @description `install`, `update`, or `request` when an owner of the organization
+                 *     must approve.
+                 */
+                setup_action?: string;
+                state?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description To the web client with `github_app` */
+            303: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    install: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstallApp"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallPage"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

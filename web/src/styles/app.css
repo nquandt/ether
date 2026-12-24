@@ -3528,3 +3528,33 @@ body {
   align-items: flex-end;
   gap: 8px;
 }
+
+/* How "Create the GitHub App" ended, above the setup list and Shared Git. */
+.o .banner.app-note {
+  margin: 0 0 12px;
+  align-items: flex-start;
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+.o .banner.app-note.warn {
+  background: var(--warn-bg);
+  border-color: rgba(221, 176, 99, 0.25);
+}
+.o .banner.app-note .grow {
+  flex: 1;
+  min-width: 0;
+}
+.o .banner.app-note > svg {
+  flex: none;
+  margin-top: 4px;
+}
+/* A GitHub App that is on no account yet, under its row. */
+.o .app-wait {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 0 16px 12px;
+  font-size: 13px;
+}

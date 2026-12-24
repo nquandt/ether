@@ -70,6 +70,7 @@ A working V1 that runs locally: one or more nodes on this computer, the web clie
 | 8n | Inbox, problems, connection states, nodes and first run (2026-12-23, issues #158 and #213, the certificate part of #194). **Problems**: a Git connection or a model sign-in that its service refuses, an agent that stopped, a budget that is used; only the person who can act sees each one, once, and it closes by itself. **Inbox**: Needs you, Problems, All; the agent, project and work item key in the header; CI and budget on the rows; the run line; "CI fixed on PR #n · N tries". **Store**: a banner for everyone when nothing was saved for a minute. **After an update**: a request waits up to 10 s for the leader, then says "Ether starts just now". **Phone**: the offline strip with a countdown, one card for several devices that want to sign in. **Nodes**: readable names, "This browser", the certificate end of each node. **First run**: phone pages with a docked button, a token page, and the list of what the node found in the terminal | Done: `tests/problems.rs`, `tests/takeover.rs`, `tests/system.rs`, `tests/githost.rs`, `web/src/lib/{inbox,reach,nodes,system}.test.ts`; looked at in a browser with the demo data. Not checked with a real expired GitHub App or model sign-in |
 | 3j | **Planned (V2, V3):** filters on the egress gateway's streams: secret redaction, HMAC tokenization of values that must not leave, and filters a team adds (the `EgressFilter` hook of 3i, a no-op today) | Not started |
 | 8o | The thread page and the start of the sandbox (issues #126, #125, #177). The run keeps what its newest sandbox did before the agent began (`Run.start`): create or wake, connect, clone, tools, setup command, each with its state, its time and its output. The thread shows them live, then one line. A project has a page Sandbox in its settings: a setup command with a time limit, CPUs, memory and disk, inside the limits of the deployment (Settings, Sandboxes; owners). A kept sandbox with other settings is not used again. An empty repository ends the run at once, with plain words and no retry. A failed run says what ran out and during which command, both tries with their nodes, the commits on the branch, and offers "Retry with N GB" when the limit permits more. Another node that goes on with a run is a line in the thread. The header at 1440 px, the changes pane, the composer and the run sheet of the phone follow the boards | Done. `tests/start.rs` (a fake sandbox group: the steps, an older runner, the reuse, the retry with more memory, the empty repository, who may change the settings, the limits), `tests/runpath.rs` (the real runner: the setup command, the commit count, an empty repository), `runner/test/command.test.ts`, vitest for `lib/start.ts`, `failure.ts`, `branch.ts`, `sandbox.ts` and `feed.ts`. Not checked: a real Docker, microsandbox or Azure sandbox that runs out of memory, and the disk size on Azure |
+| 8p | **Create the GitHub App** with one click (2026-12-23, issue #142): GitHub makes the app from a manifest with the permissions of Ether and gives the key to the node; then the owner installs it, and Ether asks GitHub which account the installation is on. In the setup list and in Settings, Shared Git. An app that exists can still be connected by hand | Done: [github_manifest.rs](../crates/ether/src/github_manifest.rs), `tests/github_manifest.rs` (a fake GitHub: the good path, and each refusal), `web/src/lib/githubApp.test.ts`; looked at in a browser with a fake GitHub. Not checked: the real GitHub and a GitHub Enterprise Server |
 
 ## Store format (2a)
 
@@ -158,7 +159,7 @@ Runs use Pi (`@earendil-works/pi-coding-agent` 1.5.2) in RPC mode. Pi calls mode
 
 ## Not in V1 yet
 
-From the locked boards, the web client does not have these yet: creating the GitHub App from Ether (the manifest flow), the Terminal and Preview tabs, comments on a line, the bench score, node standby and node events, QR pairing of a node (`ether pair`; the QR sign-in of a new device is done), and voice input. Of the agent tools ([decisions.md](decisions.md#as-built-2026-12-23)): `ether_output`, notes and decisions, the MCP endpoint for other harnesses, and Undo of a small write. The board audit ([board-audit.md](board-audit.md)) lists every board element that differs.
+From the locked boards, the web client does not have these yet: the Terminal and Preview tabs, comments on a line, the bench score, node standby and node events, QR pairing of a node (`ether pair`; the QR sign-in of a new device is done), and voice input. Of the agent tools ([decisions.md](decisions.md#as-built-2026-12-23)): `ether_output`, notes and decisions, the MCP endpoint for other harnesses, and Undo of a small write. The board audit ([board-audit.md](board-audit.md)) lists every board element that differs.
 
 ## The web client with no node on
 
@@ -207,14 +208,23 @@ An enterprise deployment sets Microsoft Entra ID itself ([deploy-azure.md](deplo
 
 ## Connect a GitHub App
 
-Agents push and open PRs as the deployment's GitHub App. Make the app by hand on GitHub (Settings, Developer settings, GitHub Apps, New GitHub App; or the same under an organization):
+Agents push and open PRs as the deployment's GitHub App. An owner of Ether makes it with one click, in the setup list or in Settings, Shared Git, Connect:
+
+1. Say who owns the app on GitHub: your account, or an organization that you are an owner of.
+2. Select **Create the GitHub App**. GitHub opens. You can change the name there. Confirm.
+3. GitHub opens the page to install the app. Choose the repositories that agents may use. You come back to Ether, and the app is connected.
+4. In the settings of the app on GitHub, select **Enable Device Flow**, so that people can sign in to GitHub with the app (below). A manifest cannot do this.
+
+If you close the window before step 3, the app is in Settings, Shared Git with **Install on GitHub**. Use the address of this Ether itself (`base_url`): GitHub sends you back there. GitHub does not have to reach this Ether, so this works on `http://localhost` too. Each step works for one hour, one time, and in the browser where you started. The app has no webhook (Ether polls).
+
+You can also make the app by hand, or connect one that exists. On GitHub (Settings, Developer settings, GitHub Apps, New GitHub App; or the same under an organization):
 
 1. A name and a homepage URL (any). Turn off the webhook (Ether polls).
 2. Repository permissions: Contents read and write, Pull requests read and write, Checks read, Issues read, Metadata read.
 3. Select **Enable Device Flow**, so that people can sign in to GitHub with the app (below). An owner of the app can also do this later.
 4. Create it, note its App ID, and generate a private key (a `.pem` file).
 5. Install the app on the account or organization, on the repositories that agents may use.
-6. In Ether: Settings, Shared Git, Connect, GitHub, GitHub App. Enter the App ID and paste the key. Leave the other two fields empty to use every installation of the app. To use only one, give the installation ID (the number at the end of the installation's settings URL) or one repository where the app is installed.
+6. In Ether: Settings, Shared Git, Connect, GitHub, GitHub App, **I have an app already**. Enter the App ID and paste the key. Leave the other two fields empty to use every installation of the app. To use only one, give the installation ID (the number at the end of the installation's settings URL) or one repository where the app is installed.
 
 For a second organization, install the same app there (GitHub lets you do this only if the app is public: "Any account"), then select **Refresh** on the connection. Refresh takes every installation of the app. Anybody can install a public app, so look at the organizations that the connection shows after a Refresh, and remove an installation that you do not know in the settings of the app. Or make a second app and connect it too. Settings, Shared Git shows which organizations each connection covers. Ether chooses the connection by the owner of the repository.
 

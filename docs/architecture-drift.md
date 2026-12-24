@@ -15,7 +15,7 @@ Checked against main on 2026-12-21 (after PR #73, with the access checks of PR #
 
 | Status | Rows |
 | --- | --- |
-| on track | 39 |
+| on track | 40 |
 | changed on purpose | 8 |
 | drift | 0 |
 | not built yet | 11 |
@@ -74,6 +74,7 @@ Project access, the personal space opt-in and the signed forward are built ([dec
 | Inbox | Questions, reviews, failures, budgets, "While Ether was paused" ([build spec](v1-build-spec.md#when-no-node-is-on-owner-2026-12-19)) | All five kinds are made; items for one person or every member. A problem that a person must correct (a refused Git connection or model sign-in, a stopped agent, a used budget) is a problem item with a cause (`about`), one for each person who can act; the leader closes it when the cause is gone ([problems.rs](../crates/ether/src/problems.rs)) ([runner.rs](../crates/ether/src/runner.rs), [triggers.rs](../crates/ether/src/triggers.rs), [api.rs](../crates/ether/src/api.rs) `inbox`) | `on track` |
 | Triggers and schedules | Missed-run and late-event policies; only the new leader catches up from a watermark; 5 min pause limit ([build spec](v1-build-spec.md#when-no-node-is-on-owner-2026-12-19)) | As designed, on the leader of the team space; events: new issue and new PR; a project with an agent starts them as the agent, with no person ([triggers.rs](../crates/ether/src/triggers.rs)) | `on track` |
 | Trusted authors | Only people with write access, the people of the project and named accounts start and steer agents from the Git host; others wait for a person ([decisions.md](decisions.md#trusted-authors-2026-12-21)) | As designed, for new issues and PRs, PR comments and reviews; tests with fakes only, not yet on a real host ([authors.rs](../crates/ether/src/authors.rs), [outside.rs](../crates/ether/src/outside.rs)) | `on track` |
+| Making the GitHub App | One click in the setup list ([decisions.md](decisions.md#create-the-github-app-2026-12-23)) | GitHub's App manifest flow, in the setup list and in Settings, Shared Git; an app that exists is still connected by hand; tests with a fake GitHub ([github_manifest.rs](../crates/ether/src/github_manifest.rs)) | `on track` |
 | Event intake | Webhooks go to an intake (Cloudflare Worker first), never to a node ([decisions.md](decisions.md#reach-storage-and-events-2026-12-20)) | Polling and catch-up only | `not built yet` (After V1) |
 | PR loop | CI results and review comments go back to the same run; Ether never merges ([decisions.md, Scope](decisions.md#scope)) | Leader reads the PR of each finished run every 30 s and after a PR event: merged, closed, reopened, a push that Ether did not make (`outside_push`) and a deleted branch (`branch_deleted`, auto-fix off); a later run continues the PR only when it is open and its branch exists; at most 3 fix runs ([runner.rs](../crates/ether/src/runner.rs) `pr_loop`, `watch_pr`) | `on track` |
 | Durable steps and resume | Commit every loop step; resume on another node at the exact step; a returning node is fenced ([build spec](v1-build-spec.md#decisions-owner-2026-12-19)) | Commit after each model and tool call with the run epoch; resume from the Pi session and the saved diff, also through the runner after a node dies mid-turn ([runner.rs](../crates/ether/src/runner.rs), [tests/nodeloss.rs](../crates/ether/tests/nodeloss.rs)) | `on track` |
