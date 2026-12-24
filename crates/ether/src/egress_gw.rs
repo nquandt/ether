@@ -32,6 +32,9 @@
 //! - **A private Azure Artifacts feed** that the deployment allows: reads
 //!   only, with the Azure DevOps token of the run's identity
 //!   ([`crate::ado_feeds`]).
+//! - **A private feed that an owner connected**: reads only, with the stored
+//!   credential of the feed, for the projects of the feed
+//!   ([`crate::private_feeds`]). It comes before the other kinds.
 //! - **Any other public GitHub repository**: to read only, by the rules of
 //!   [`crate::github_public`].
 //! - anything else on a ruled host: 403.
@@ -51,6 +54,7 @@ use crate::config::{EgressConfig, FeedHost};
 use crate::egress_ca::DeploymentCa;
 use crate::git_route::GitCred;
 use crate::github_public::{self, FILE_HOSTS, Kind, SIGNING_HOSTS};
+use crate::private_feeds::Found;
 use crate::sandbox::egress::{EgressHooks, EgressRecord, RuledCall, host_matches};
 use crate::types::GitHost;
 
@@ -524,6 +528,7 @@ impl NodeEgress {
             Ok(f) => cfg.feeds = f,
             Err(e) => crate::log_line(&format!("egress.packages: {e}")),
         }
+        app.private_feeds.set_resolve(&cfg.resolve);
         let http =
             || reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(10));
         let feeds = http()
@@ -598,8 +603,19 @@ impl NodeEgress {
                 "the egress key is not this sandbox's".into(),
             );
         }
-        let Some(kind) = kind_in(&call.host, &self.cfg) else {
-            return refuse(StatusCode::FORBIDDEN, "not a ruled host".into());
+        let feeds = &self.app.private_feeds;
+        let kind = kind_in(&call.host, &self.cfg);
+        let private = match feeds
+            .find(&self.app, &token, &call.host, req.uri().path())
+            .await
+        {
+            Ok(f) => f,
+            // The other hosts do not wait for the settings.
+            Err(_) if kind.is_some() => Found::None,
+            Err(e) => {
+                let why = format!("the private feeds are not known now: {e}");
+                return crate::ado_feeds::refuse(&call.host, StatusCode::SERVICE_UNAVAILABLE, &why);
+            }
         };
         // One route for each repository of the run.
         let git =
@@ -614,6 +630,30 @@ impl NodeEgress {
         let req = match self.filters.request(&ctx, req) {
             Ok(r) => r,
             Err(e) => return refuse(StatusCode::FORBIDDEN, format!("a filter: {e}")),
+        };
+        let kind = match (private, kind) {
+            (Found::Feed(o), _) => {
+                // A Git host has rules that a redirect must not go around.
+                let public = |h: &str| {
+                    matches!(
+                        kind_in(h, &self.cfg),
+                        Some(RuledKind::Feed(_) | RuledKind::AdoFeed)
+                    )
+                };
+                let resp = feeds.read(&self.app, &token, &o, public, req).await;
+                return self.filters.response(&ctx, resp);
+            }
+            (_, Some(k)) => k,
+            (Found::Closed, None) => {
+                return crate::ado_feeds::refuse(
+                    &call.host,
+                    StatusCode::FORBIDDEN,
+                    "no private feed at this address is open to this project: an owner opens it in Settings, Private packages",
+                );
+            }
+            (Found::None, None) => {
+                return refuse(StatusCode::FORBIDDEN, "not a ruled host".into());
+            }
         };
         let own: Vec<String> = git
             .iter()

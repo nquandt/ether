@@ -391,6 +391,13 @@ pub(crate) fn token_of_egress(key: &str) -> Option<(String, String)> {
     found
 }
 
+/// The space and the run of a live run token.
+pub(crate) fn run_of(token: &str) -> Option<(String, String)> {
+    let routes = ROUTES.lock().expect("lock");
+    let e = routes.get(token)?;
+    Some((e.space.clone()?, e.run.clone()?))
+}
+
 /// Writes the audit record of one egress connection of `sandbox`, in the
 /// run that its live run token belongs to. False if no live token has it.
 pub(crate) fn audit_egress(sandbox: &str, rec: crate::sandbox::egress::EgressRecord) -> bool {

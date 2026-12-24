@@ -26,6 +26,7 @@ For how the code works, see [architecture.md](../architecture.md). For setup det
 | [Keyboard shortcuts and the command palette](keyboard-shortcuts.md) | Every shortcut, the palette, the shortcuts sheet | written |
 | Schedules and triggers | Runs on a timer or on new issues and PRs; what happens when Ether was off | to write |
 | Search and history | Search across your space and your projects; archived projects | to write |
+| [Private packages](private-packages.md) | For an owner: connect GitHub Packages or a company's package feed, choose the projects, give a new credential | written |
 | Models | Shared models, your own model login, which runs may use which | to write |
 | Nodes | Add a second computer, sandbox slots, control and gateway roles, what happens when a node stops | to write |
 | Storage | Where your data lives; move it to cloud storage; Entra with no secret | to write |

@@ -330,6 +330,12 @@ function Remedy({ i, onDone }: { i: InboxItem; onDone: () => void }) {
           Raise the budget
         </Link>
       );
+    case 'package_feed':
+      return (
+        <Link className="f-btn lg pri" to="/settings/$page" params={{ page: 'private-packages' }}>
+          Give a new credential
+        </Link>
+      );
   }
 }
 

@@ -19,6 +19,7 @@ export const ETHER_PAGES = [
   { id: 'people', title: 'People and sign-in' },
   { id: 'shared-models', title: 'Shared models' },
   { id: 'shared-git', title: 'Shared Git' },
+  { id: 'private-packages', title: 'Private packages' },
   { id: 'sandboxes', title: 'Sandboxes' },
   { id: 'nodes', title: 'Nodes and storage' },
   { id: 'system', title: 'System' },
@@ -42,7 +43,7 @@ export type SettingsPageId = YouPage | EtherPage;
 export type ProjectPageId = (typeof PROJECT_PAGES)[number]['id'];
 
 /**
- * The shared pages that this person has. General, Sandboxes and Audit are only for an owner. A
+ * The shared pages that this person has. General, Private packages, Sandboxes and Audit are only for an owner. A
  * personal Ether has nodes; a company's has the system page and the updates
  * of its services, both for its owners. While the kind of deployment is not
  * known (`company` undefined), the pages that depend on it are left out.
@@ -52,6 +53,7 @@ export function etherPages(owner: boolean, company: boolean | undefined): Page<E
     switch (id) {
       case 'general':
       case 'audit':
+      case 'private-packages':
       case 'sandboxes':
         return owner;
       case 'nodes':

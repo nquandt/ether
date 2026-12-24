@@ -1049,6 +1049,62 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/private-feeds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The private package feeds, with no credential. */
+        get: operations["list_private_feeds"];
+        put?: never;
+        /** Connects a private package feed. Runs that start later can read it. */
+        post: operations["add_private_feed"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/private-feeds/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Removes a private feed and its credential. Runs cannot read it any more,
+         *     also those that run now.
+         */
+        delete: operations["remove_private_feed"];
+        options?: never;
+        head?: never;
+        /** Changes a private feed, or gives it a new credential. */
+        patch: operations["change_private_feed"];
+        trace?: never;
+    };
+    "/private-feeds/{id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Calls the feed one time from this node, with its credential. */
+        post: operations["check_private_feed"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects": {
         parameters: {
             query?: never;
@@ -2442,6 +2498,26 @@ export interface components {
         };
         /** @enum {string} */
         FailureKind: "memory" | "disk" | "empty_repo" | "other";
+        /**
+         * @description How Ether signs in to a private feed.
+         * @enum {string}
+         */
+        FeedAuth: "none" | "bearer" | "basic";
+        FeedCheck: {
+            result: components["schemas"]["FeedCheckResult"];
+            /**
+             * Format: int32
+             * @description The HTTP status, if there was an answer.
+             */
+            status?: number | null;
+            /** @description What to do, in words. */
+            text: string;
+        };
+        /**
+         * @description What a feed answered to the check.
+         * @enum {string}
+         */
+        FeedCheckResult: "good" | "refused" | "certificate" | "no_answer";
         FileChange: {
             /** Format: int64 */
             additions: number;
@@ -3163,6 +3239,24 @@ export interface components {
             from?: string | null;
             text: string;
         };
+        NewPrivateFeed: {
+            auth: components["schemas"]["FeedAuth"];
+            /** @description The certificate authority of the feed (PEM), if it is not a public one. */
+            ca?: string | null;
+            /** @description The token or the password. No answer has it. */
+            credential?: string | null;
+            /** @description Every run may read the feed, also a personal chat. */
+            everywhere?: boolean;
+            /** @description One full host name, for example `npm.pkg.github.com`. */
+            host: string;
+            name: string;
+            /** @description Only the paths under this one. None or empty: every path. */
+            path?: string | null;
+            /** @description The projects whose runs may read the feed. */
+            projects?: string[];
+            /** @description The user name, for `basic`. */
+            user?: string | null;
+        };
         NewProject: {
             /** @description An agent ID; none means the project acts as its owner. */
             agent?: string | null;
@@ -3596,10 +3690,49 @@ export interface components {
             title: string;
             url: string;
         };
+        /**
+         * @description A private package feed (see [`crate::private_feeds`]). The credential is
+         *     a separate secret.
+         */
+        PrivateFeed: {
+            auth: components["schemas"]["FeedAuth"];
+            /** @description The certificate authority of the feed (PEM). None: the public ones. */
+            ca?: string | null;
+            /** Format: int64 */
+            created: number;
+            /** @description Every run may read the feed, also a personal chat. */
+            everywhere?: boolean;
+            /** @description One full host name. The feed is on HTTPS, on port 443. */
+            host: string;
+            id: string;
+            name: string;
+            /** @description Only the paths under this one. None: every path. */
+            path?: string | null;
+            /** @description The projects whose runs may read the feed. */
+            projects?: string[];
+            /** @description The user name, for `basic`. */
+            user?: string | null;
+        };
+        /**
+         * @description The host and the kind of the sign-in stay: a credential must not go to
+         *     another host than the one that it was given for.
+         */
+        PrivateFeedPatch: {
+            /** @description An empty text removes it. */
+            ca?: string | null;
+            /** @description A new token or password. */
+            credential?: string | null;
+            everywhere?: boolean | null;
+            name?: string | null;
+            /** @description An empty text opens every path. */
+            path?: string | null;
+            projects?: string[] | null;
+            user?: string | null;
+        };
         /** @description The problem of an Inbox item: the client shows its main action. */
         ProblemAbout: {
             cause: components["schemas"]["ProblemCause"];
-            /** @description The ID of the Git connection, the model or the agent. */
+            /** @description The ID of the Git connection, the model, the agent or the feed. */
             subject: string;
         };
         /**
@@ -3607,7 +3740,7 @@ export interface components {
          *     [`crate::problems`]).
          * @enum {string}
          */
-        ProblemCause: "git_connection" | "model_sign_in" | "agent_stopped" | "budget_used";
+        ProblemCause: "git_connection" | "model_sign_in" | "agent_stopped" | "budget_used" | "package_feed";
         /** @description How far the newest run of a thread is. */
         Progress: {
             /**
@@ -6555,6 +6688,185 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PiLogin"][];
+                };
+            };
+        };
+    };
+    list_private_feeds: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrivateFeed"][];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    add_private_feed: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewPrivateFeed"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrivateFeed"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    remove_private_feed: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    change_private_feed: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrivateFeedPatch"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrivateFeed"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    check_private_feed: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedCheck"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

@@ -76,7 +76,7 @@ impl FakeFeed {
     }
 }
 
-fn nupkg() -> Vec<u8> {
+pub(crate) fn nupkg() -> Vec<u8> {
     let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let o = zip::write::SimpleFileOptions::default();
     z.start_file("Demo.Lib.nuspec", o).unwrap();
@@ -92,7 +92,7 @@ fn nupkg() -> Vec<u8> {
     z.finish().unwrap().into_inner()
 }
 
-fn tgz() -> Vec<u8> {
+pub(crate) fn tgz() -> Vec<u8> {
     let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     let mut t = tar::Builder::new(gz);
     for (name, text) in [
@@ -687,7 +687,7 @@ async fn a_run_reads_the_feed_with_the_token_of_its_azure_devops_connection() {
 // ---- The real clients ----
 
 /// Runs `sh -c command` in `dir` with the proxy and the CA of a sandbox.
-async fn client(dir: &Path, proxy: &str, ca: &Path, command: &str) -> (bool, String) {
+pub(crate) async fn client(dir: &Path, proxy: &str, ca: &Path, command: &str) -> (bool, String) {
     let empty = dir.join("empty");
     let out = tokio::process::Command::new("sh")
         .args(["-c", command])
@@ -719,7 +719,7 @@ async fn client(dir: &Path, proxy: &str, ca: &Path, command: &str) -> (bool, Str
     (out.status.success(), text)
 }
 
-fn has(command: &str) -> bool {
+pub(crate) fn has(command: &str) -> bool {
     std::process::Command::new("sh")
         .args(["-c", &format!("{command} --version")])
         .output()

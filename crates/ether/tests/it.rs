@@ -43,6 +43,7 @@ mod oidc;
 mod outbox;
 mod owner;
 mod pairing;
+mod private_feeds;
 mod problems;
 mod quick;
 mod reach;
