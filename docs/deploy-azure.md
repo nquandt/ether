@@ -146,6 +146,7 @@ Parameters that matter:
 | `deploySandboxGroup` | Optional: a sandbox group for runs (below). With `internalEnvironment=true` it adds the gateway app too. |
 | `sandboxImage` | The run image for the group: the sandbox image pinned by digest (`ghcr.io/<owner>/ether-sandbox@sha256:<digest>`), or `disk:<id>` of a group disk image. Empty: no runs (`ETHER_SLOTS=0`). |
 | `sandboxSlots` | Runs at once on the group (4), when runs are on. |
+| `auditDays` | How many days the audit records stay (0, the default: they stay for ever). Ether deletes older ones, and they do not come back. |
 | `egressFeeds` | The public package hosts that run sandboxes may read: presets and host names. All presets by default; `''` for none ([Package feeds](#package-feeds)). |
 | `egressGithub` | The public GitHub repositories that run sandboxes may read, besides the run's own: `on` (the default), `off`, or owners and repositories, comma-separated ([Public GitHub](#public-github)). |
 | `egressAdoFeeds` | The private Azure Artifacts feeds that runs may read as their own Azure DevOps identity: `<org>/<project>/<feed>`, `<org>/<feed>` or `<org>`. Default `''`: none ([Private feeds](#private-feeds)). |
@@ -232,7 +233,7 @@ For an enterprise deployment (owner decision 2026-12-21, [decisions.md](decision
 - Anyone else is refused: "your Microsoft Entra account is in neither of this Ether's groups".
 - The groups are read again at **each sign-in**, at each **session renewal** (once a day of use) and before each start of a schedule of a personal project. The renewal is silent: nobody signs in for it. Leaving the admin group makes an owner a member; leaving both groups ends all sessions, and the schedules of the person's personal projects stop. So a removal from a group takes effect at the latest a day of use after it.
 - **The schedules and triggers of a project with an agent do not depend on a person.** They start as the agent, with its own identity, also when the person who added them has left or has not signed in for a long time. They stop when somebody deletes them, archives the project or stops the agent. After a person leaves, look at the schedules of their projects.
-- **An owner can remove a person at once** in Settings, People and sign-in. The person is signed out everywhere and cannot sign in, whatever the groups say, until an owner chooses "Let back in".
+- **An owner can remove a person at once** in Settings, People and sign-in. The person is signed out everywhere and cannot sign in, whatever the groups say, until an owner chooses "Let back in". Ether also stops their runs, takes them out of the projects and deletes their accounts and keys. Take them out of the Entra group too: Ether cannot do that.
 - Claim codes and invites are off: there is no claim link at start, `ether node claim` and `POST /api/v1/claim` refuse with the reason, and `GET /api/v1/setup` says the deployment is claimed (`claimed: true`, `entra: true`). Settings, People and sign-in shows the provider read-only. A signed-in device cannot approve a new one, because the tenant's rules (more factors, a managed device) hold for each device only at Microsoft: open the app there and sign in. So `ether login` of the CLI is off too.
 
 **What the template needs.** The template makes no Entra objects. [entra-setup.sh](../deploy/azure/entra-setup.sh) makes them with the Azure CLI, names from its arguments, and prints the IDs:
@@ -315,6 +316,7 @@ The template builds none of the proxies. With runs on the group the environment 
   | `ETHER_GATEWAY_HTTP` | loopback; the template sets `0.0.0.0:4748` on the gateway app |
   | `ETHER_ROLES` | `control,gateway` (both). `control`: the web app and the API, no runs. `gateway`: owns the runs (`/runner`, `/gw`, `/git`), and its web port answers only `/api/v1/version` and the issuer's discovery. The template sets `control` on the web app and `gateway` on the gateway app |
   | `ETHER_SLOTS` | `0`; the template sets `sandboxSlots` when runs are on (below) |
+  | `ETHER_AUDIT_DAYS` | `0`; the template sets `auditDays` |
   | `ETHER_KEYVAULT_URL` | none: the node key stays on the container's disk |
   | `ETHER_AZURE_CLIENT_ID` | the system identity |
   | `ETHER_MEMBERSHIP` | none: the membership from Key Vault or the data folder |

@@ -42,15 +42,17 @@ import { Forward } from "./forward.ts";
 import { Relay } from "./relay.ts";
 import { HARNESS, newestJsonl, Pi } from "./pi.ts";
 import type { PiEvent } from "./pi.ts";
-import { ABILITIES, isDownType, UP_TYPES } from "./protocol.ts";
-import type { Checkpoint, Down, GitBlock, ShippedRepo, Stage } from "./protocol.ts";
+import { ABILITIES, isDownType, NODE_START, UP_TYPES } from "./protocol.ts";
+import type { Checkpoint, Down, GitBlock, SetupWhat, ShippedRepo, Stage } from "./protocol.ts";
 import { fitting, SESSION_FORMAT, SESSION_FORMATS } from "./session.ts";
 import { DEFAULT_CAP, Spool } from "./spool.ts";
 import { egressEnv, githubNote, installSystemCa } from "./egress.ts";
 import { FileLink, LinkClosed, StoreError } from "./filelink.ts";
 import { safePath, StepFiles } from "./files.ts";
 import { repoName, shortName } from "./manifest.ts";
-import { DEFAULT_SETUP_MS, Setup } from "./setup.ts";
+import { runCommand } from "./command.ts";
+import { oomKills, stopReason } from "./oom.ts";
+import { DEFAULT_SETUP_MS, Setup, took } from "./setup.ts";
 import { IMAGE_MISE, INSTALL_HINT, installAll, miseEnv } from "./tools.ts";
 import { change, checkpoint, head, pool, prepare, ship, withSession } from "./workspace.ts";
 import type { Step } from "./setup.ts";
@@ -194,6 +196,8 @@ export async function run(s: Settings): Promise<number> {
   let lost: Failed[] = [];
   /** What the next turn says first: this sandbox's setup and restore notes. */
   let news = "";
+  /** The setup command had its turn in this sandbox. */
+  let commandRan = false;
   /** The step files, if the node keeps them. */
   let files: StepFiles | null = null;
   /** Pieces of a step go up now. */
@@ -270,6 +274,13 @@ export async function run(s: Settings): Promise<number> {
     return conn.sendCkpt(JSON.stringify(withSession(body, fitting(before, session(), done))));
   };
 
+  /** Tells the node how a part of the start goes. */
+  const tell = (what: SetupWhat) => (step: Step): void => {
+    // An older node would show the clone as one more step of the thread.
+    if ((what === "clone" || what === "ready") && !conn.can(NODE_START)) return;
+    conn.sendDurable({ type: "setup", ...step, what });
+  };
+
   /**
    * Sets the project up in the sandbox: what the agent must know of it.
    * `always` is the same for each message of a thread and goes into the
@@ -278,23 +289,32 @@ export async function run(s: Settings): Promise<number> {
    * start of the conversation, and newer Claude models then refuse their own
    * earlier thinking.
    */
-  const setUp = async (work: string): Promise<{ always: string; now: string | null }> => {
+  const setUp = async (work: string, command: Stage["setup"]): Promise<{ always: string; now: string | null }> => {
     const hints = (...l: (string | null)[]): string => l.filter(Boolean).map((n) => `\n\n${n}`).join("");
     const github = githubNote(process.env);
-    if (!s.mise.length) return { always: hints(github), now: null };
+    const env = { work, env: process.env, signal: stopSetup.signal };
+    const after = async (tools: string | null): Promise<string | null> => {
+      // Once in a sandbox: a kept one has what the command made.
+      if (!command || commandRan) return tools;
+      const dir = repos.length === 1 ? repos[0].dir : work;
+      const r = await runCommand(new Setup({ ...env, work: dir, limitMs: command.limit_ms, onStep: tell("command") }), command.command);
+      commandRan = r.whole;
+      return [tools, r.note].filter(Boolean).join("\n\n");
+    };
+    if (!s.mise.length) return { always: hints(github), now: await after(null) };
     const always = hints(github, INSTALL_HINT);
     let now: string | null;
     Object.assign(process.env, miseEnv(process.env, work));
-    const onStep = (step: Step): void => void conn.sendDurable({ type: "setup", ...step });
+    const onStep = tell("tools");
     try {
-      const setup = new Setup({ work, env: process.env, limitMs: s.setupMs, signal: stopSetup.signal, onStep });
+      const setup = new Setup({ ...env, limitMs: s.setupMs, onStep });
       now = await installAll(setup, s.mise, repos);
     } catch (e) {
       const why = (e as Error).message;
       onStep({ state: "failed", title: "Could not set up the project", detail: why });
       now = `The runner could not set up the project: ${why}`;
     }
-    return { always, now };
+    return { always, now: await after(now) };
   };
 
   const onPi = (from: Pi, e: PiEvent): void =>
@@ -330,6 +350,10 @@ export async function run(s: Settings): Promise<number> {
     // A kept work folder has its files: nothing comes from the store.
     if (kept) await files?.adopt(before);
     else await files?.load();
+    const cloned = want.filter((w) => w.git).map((w) => shortName(w.git!.remote));
+    const what = cloned.length > 1 ? `${cloned.length} repositories` : cloned[0];
+    const began = performance.now();
+    if (what && !st.ship_only) tell("clone")({ state: "running", title: `Cloning ${what}`, detail: null });
     // One that could not be cloned the last time is cloned now.
     const stays = new Map(kept ? repos.map((r): [string, Live] => [r.folder, r]) : []);
     const notes: string[] = [];
@@ -358,6 +382,12 @@ export async function run(s: Settings): Promise<number> {
         ? `could not clone ${failed[0].name}: ${failed[0].why}`
         : `none of the ${failed.length} repositories could be cloned:\n${failed.map((f) => `- ${f.name}: ${f.why}`).join("\n")}`);
     }
+    if (what && !st.ship_only) {
+      const time = ` (${took(performance.now() - began)})`;
+      const detail = failed.map((f) => `Could not clone ${f.name}: ${f.why}`).join("\n");
+      const title = failed.length ? `Cloned ${repos.length} of ${cloned.length} repositories` : `Cloned ${what}`;
+      tell("clone")({ state: failed.length ? "failed" : "done", title: title + time, detail: detail || null });
+    }
     const told = await files?.restore(new Map(repos.map((r) => [r.folder, r.points])), kept ? new Set(stays.keys()) : null);
     const note = [...notes.sort(), told].filter(Boolean).join("\n\n");
     if (note) st.restore = st.restore ? `${st.restore}\n\n${note}` : note;
@@ -369,9 +399,10 @@ export async function run(s: Settings): Promise<number> {
     if (st.ship_only) return;
     for (const f of failed) conn.sendDurable({ type: "setup", state: "failed", title: `Could not clone ${f.name}`, detail: f.why });
     // In a kept sandbox the tools are there: a look, and no install.
-    const setup = await setUp(st.work);
+    const setup = await setUp(st.work, st.setup);
     st.instructions += setup.always;
     news = [failedNote(failed), st.restore, setup.now].filter(Boolean).join("\n\n");
+    const oom = oomKills();
     const p: Pi = new Pi({
       argv: s.pi,
       agentDir,
@@ -381,11 +412,13 @@ export async function run(s: Settings): Promise<number> {
       onExit: (reason, expected) => {
         if (expected || ended) return;
         turn = null;
-        serial(() => void conn.sendDurable({ type: "error", reason }));
+        const why = stopReason(reason, oom, oomKills());
+        serial(() => void conn.sendDurable({ type: "error", reason: why }));
       },
     });
     pi = p;
     p.start();
+    tell("ready")({ state: "done", title: "Ready", detail: null });
   };
 
   const onDown = (d: Down): void => {
@@ -473,7 +506,7 @@ export async function run(s: Settings): Promise<number> {
             }
           }
           if (stage?.repos?.length) return void conn.sendDurable({ type: "shipped", ...none, repos: done });
-          const { folder: _, ...one } = done[0];
+          const { folder: _, commits: __, ...one } = done[0];
           conn.sendDurable({ type: "shipped", ...one });
         });
         return;

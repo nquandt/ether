@@ -2,10 +2,11 @@ import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import type { Backend, Mode, Person } from '../../api/client';
 import { api, call } from '../../api/client';
-import { useAct, useAgents, useBackends, useGit, useOidc, usePeople, useSystem } from '../../api/hooks';
+import { useAct, useAgents, useBackends, useGit, useOidc, usePeople, useRemoval, useSystem } from '../../api/hooks';
 import { text } from '../../lib/changed';
 import { initials } from '../../lib/format';
 import { isFaint, markOn, SWATCHES, type LogoColors } from '../../lib/logo';
+import { removalLines, removalState } from '../../lib/removal';
 import { backendRow, joined, removeModelEffect } from '../../lib/settings';
 import { sandboxLine, serviceLine, storeStateLine } from '../../lib/system';
 import { useCtx } from '../../shell/me';
@@ -205,7 +206,9 @@ function PersonRow({ x }: { x: Person }) {
   const remove = useAct(() => call(api.DELETE('/people/{id}/access', path)));
   const restore = useAct(() => call(api.PUT('/people/{id}/access', path)));
   const mine = x.id === me.person.id;
-  const role = x.removed ? 'Removed' : x.inactive ? 'No access' : x.owner ? 'Owner' : 'Member';
+  const state = removalState(x);
+  const plan = useRemoval(x.id, confirm.is('del'));
+  const role = x.removed ? (state === 'running' ? 'Removed · Ether stops their work' : 'Removed') : x.inactive ? 'No access' : x.owner ? 'Owner' : 'Member';
   const error = remove.error ?? restore.error;
   return (
     <div>
@@ -220,22 +223,48 @@ function PersonRow({ x }: { x: Person }) {
         </span>
         <span className="w">{joined(x.created)}</span>
         {me.person.owner && !mine && (
-          <button
-            type="button"
-            className={x.removed ? 'f-btn' : 'f-btn danger'}
-            aria-label={x.removed ? `Let ${x.name} back in` : `Remove ${x.name}`}
-            disabled={remove.blocked || restore.blocked}
-            onClick={() => (x.removed ? restore.mutate(undefined) : confirm.ask('del'))}
-          >
-            {x.removed ? 'Let back in' : 'Remove'}
-          </button>
+          <>
+            {state === 'old' && (
+              <button
+                type="button"
+                className="f-btn danger"
+                title="An older version of Ether removed this person. Their accounts and memberships are still here."
+                aria-label={`Finish the removal of ${x.name}`}
+                disabled={remove.blocked || restore.blocked}
+                onClick={() => confirm.ask('del')}
+              >
+                Finish
+              </button>
+            )}
+            <button
+              type="button"
+              className={x.removed ? 'f-btn' : 'f-btn danger'}
+              aria-label={x.removed ? `Let ${x.name} back in` : `Remove ${x.name}`}
+              disabled={remove.blocked || restore.blocked}
+              onClick={() => (x.removed ? restore.mutate(undefined) : confirm.ask('del'))}
+            >
+              {x.removed ? 'Let back in' : 'Remove'}
+            </button>
+          </>
         )}
       </div>
       <div style={{ padding: confirm.is('del') || error ? '0 16px 12px' : 0 }}>
+        {confirm.is('del') && <QueryState q={plan} what="what the removal does" />}
         <Confirm
-          open={confirm.is('del')}
-          title={`Remove ${x.name}?`}
-          effect="They are signed out everywhere now and cannot sign in again until an owner lets them back in. What they made stays. Schedules and triggers of a project with an agent go on; those of their personal projects stop."
+          open={confirm.is('del') && !!plan.data}
+          title={state === 'old' ? `Finish the removal of ${x.name}?` : `Remove ${x.name}?`}
+          effect={
+            <>
+              {plan.data && (
+                <ul className="effects">
+                  {removalLines(plan.data).map((l) => (
+                    <li key={l}>{l}</li>
+                  ))}
+                </ul>
+              )}
+              An owner can let them back in, but they then start with no project and no account.
+            </>
+          }
           action="Remove"
           busy={remove.blocked}
           onConfirm={() => remove.mutate(undefined, { onSettled: confirm.close })}

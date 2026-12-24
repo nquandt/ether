@@ -298,7 +298,7 @@ The first tools are built (issue #154, [tools/](../crates/ether/src/tools/)). Wh
 - **A card is an object of its own (`toolcard`) in the person's space, not an Inbox item.** The web app shows it in the Inbox. An older node in the same deployment does not know the kind and leaves it alone.
 - **Approve runs the saved input with the rights that the person has at that moment**, not those of the run. If the agent of the project changed since the card, the approval is refused.
 - **A tool result is 60 kB at most.**
-- **The hand-over goes to the agent of the project.** A choice between several agents waits for the agent field of a new thread.
+- **The hand-over goes to the agent of the project**, or to another agent that an owner gave the project, when the person or the Assistant names it. The card shows the agent, and only that agent does the work.
 - **A thread from a hand-over has no link to the chat it came from**: its readers cannot open that chat, and its title can say too much.
 - **A run of a project that acts as its owner has the scope of a project agent**, not of the Assistant.
 - **Quick chat has the read tools and `ether_action_propose`** (at most 3 buttons). A button is a card that nobody waits for: it is not in the Inbox, and it goes with the chat.
@@ -486,7 +486,7 @@ Before this, the gateway sent a POST for any path after the run token to the pro
 
 - **A path allowlist per backend kind**: only the model endpoints that Pi calls. Anthropic and a Pi login for `anthropic`: `v1/messages` (with `?beta=true`, as the Anthropic SDK sends it). OpenAI, OpenAI-compatible, Echo and the other Pi logins: `chat/completions`. GitHub Copilot: `chat/completions`, `responses` and `v1/messages` (the shape follows the model). Azure OpenAI: `responses`. The gateway checks the raw path: any percent encoding, a backslash, an empty, `.` or `..` part, and any other query are refused. Everything else gets 403 with the reason, and nothing goes upstream. `ether/…` tool paths keep their own checks.
 - **Limits per run** (`gateway_limits` in the node config): at most 2,000 calls (`max_calls`, over all resumes of the run; then 429) and 32 MiB per request (`max_request_bytes`; then 413, since the same body would fail again). Why 32 MiB and not 8: Pi sends the whole conversation at each call and keeps each image up to 4.5 MiB, so two images in a history pass 8 MiB; 32 MB is also the most that the Anthropic API takes.
-- **An audit record per call** (kind `gwcall`, parent the run, in the run's space): the call's number in the run, the backend kind, the path, the request size, the status and the time to the answer's headers. Never a header or a body. `GET /s/{space}/runs/{id}/gateway` gives the count and the last 500; no web view yet.
+- **An audit record per call** (kind `gwcall`, parent the run, in the run's space): the call's number in the run, the backend kind, the path, the request size, the status and the time to the answer's headers, and since 2026-12-23 the model, the tokens and the cost. Never a header or a body. `GET /s/{space}/runs/{id}/gateway` gives the count and the last 500; the web view is [the audit](#the-audit-2026-12-23).
 - **A token bound to its sandbox, where the address tells.** Docker Engine on Linux: the node listens on the bridge, the runner reads the container's address after the start and before the first prompt, and the gateway then takes the token only from that address (the peer address of the connection). Host processes and other containers are refused. Docker Desktop (Windows, macOS) sends the calls of every container from one address of its own, and rootless Docker from its network helper, so the gateway cannot tell containers apart: the token stays unbound there. Microsandbox: not bound (its calls come over the host's loopback); after V1, vsock. If the address is not found, the run goes on unbound and the node logs it.
 - **After V1** (see [roadmap.md](roadmap.md#after-v1)): a channel per sandbox (vsock for microsandbox, a Unix socket for Docker on Linux) with a sandbox network allowlist; the port stays as the fallback for Docker Desktop.
 
@@ -638,6 +638,39 @@ Choices made in the build:
 
 Research (read 2026-12-21): Vercel Sandbox, E2B, Anthropic's sandbox-runtime (`srt`) and Cloudflare's sandbox all end TLS only for the hosts they rule, with a CA per sandbox or deployment, and pass the rest; the ACA egress policy ([sandboxes.azure.com/docs: Egress](https://sandboxes.azure.com/docs/sandboxes/sandbox/egress)) has `Transform` and `Rewrite` actions, a webhook action (`hookRef`), and in full inspection a platform CA at `/etc/ssl/certs/adc-egress-proxy-ca.crt`; open issues in [microsoft/azure-container-apps](https://github.com/microsoft/azure-container-apps/issues): a stale CA in long-lived sandboxes (#1749), `egressPolicyId` not applied (#1865), a private upstream CA not trusted on static rules (#1894, set a certificates `TrustBundle` at create). Node reads extra CAs only with `NODE_EXTRA_CA_CERTS` or `NODE_USE_SYSTEM_CA=1`; Python `requests` with `REQUESTS_CA_BUNDLE`; tools on rustls with webpki-roots ignore a custom CA.
 
+## Remove a person (2026-12-23)
+
+Issue [#153](https://github.com/nquandt/ether/issues/153). An owner removes a person in one step in Settings, People and sign-in.
+
+- **Ends:** all sessions and sign-ins that wait (at once, also an open event stream; an open page then shows the sign-in); the runs that act as the person or that they started; their place in projects; their own models, Git accounts and Microsoft account, with the secrets. Ether cannot cancel a key at its provider, and the dialog says so.
+- **Schedules and triggers follow who they act as.** Those of a project that acts as the person stop. Those of a project with an agent go on, also when the person made them.
+- **Stays:** threads, work items and who did what, with the name. The personal space also stays, and nobody else can open it. Ether does not delete it: a deletion that nobody can undo needs its own decision.
+- **A project keeps at least one member.** Where the person is the only one, the owner who removes them takes the place.
+- **The last owner cannot be removed, and nobody removes themselves.**
+- **With Entra sign-in,** the removal also blocks the next sign-in, whatever the groups say, until an owner lets the person back in. The person must also leave the group: other apps use it too.
+- **It comes to its end.** The first write marks the person as removed, and from there each request of theirs gets 401. The rest is steps that can run again; the leader of the deployment space goes on with them every 10 seconds until nothing is left (`Person.cleared`). A person whom an older version removed is not changed by this: an owner chooses "Finish".
+- **Let back in** gives the sign-in back, and no membership or account.
+
+## The audit (2026-12-23)
+
+Issue [#153](https://github.com/nquandt/ether/issues/153). One list of the records that a node already keeps: model calls (`gwcall`), Git calls (`gitcall`) and network connections (`egresscall`).
+
+- **Who reads it.** An owner reads the records of all projects. The person who made a project reads those of that project, on the project's Settings tab. Other members read none.
+- **Personal chats are not in it,** also not for an owner. The page says so.
+- **What an entry has:** time, person, agent, project, thread, target, result, size, tokens and cost. No prompt, answer, header or secret, no title of a thread, and no query of a URL.
+- **Ether keeps all records, unless the deployment sets a limit.** A record that is deleted does not come back, so an update never starts to delete by itself. With `audit_days` in the node config (`ETHER_AUDIT_DAYS` in a container, `auditDays` in the Azure template) the leader of each space deletes older ones once an hour; give all nodes the same value. The records grow with each call, so a busy team sets one, for example 365. The records of a run that still works stay.
+- **A new record kind** (tool calls) is one row in `audit.rs`.
+
+## The gateway counts tokens (2026-12-23)
+
+Issue [#191](https://github.com/nquandt/ether/issues/191). Before this, the budget used the numbers that the runner in the sandbox sent.
+
+- **The gateway reads the usage in the provider's answer,** streamed or not: Anthropic messages, OpenAI chat completions and responses, also through Copilot and Azure. It asks OpenAI and Copilot for the usage of a streamed chat (`stream_options.include_usage`).
+- **The cost is at list prices** from Pi's model list. For a model that is not in the list, Ether estimates the price from its name.
+- **The runner's report is only a fallback,** for a provider that tells no usage.
+- **Each call counts one time.** The usage is in the call's record, and the run keeps how much of it is booked. A node that takes over the run reads the records and books the difference. If a node of an earlier version booked in between, the open difference is dropped: a small part can be missing, and nothing counts twice.
+- **A call that is cut** counts with the usage that came before the cut.
+
 ## Trusted authors (2026-12-21)
 
 On a public repository a stranger can write issues, PRs, comments and reviews. An agent that can push must not take them as instructions ([issue #144](https://github.com/nquandt/ether/issues/144)).
@@ -673,6 +706,16 @@ Ether pushed the branch and opened a PR at the end of each message with a diff, 
 - **The plan is in the side panel,** not in the feed (the boards have it in the feed). On a phone it is in the sheet, with the strip of the ThreadPhone board.
 - **Outputs are in the side panel too.** A pull request is one kind of output; files and artifacts ([#156](https://github.com/nquandt/ether/issues/156)) come later in the same list. The PR card at the end of the feed stays.
 
+### The start of a sandbox and its settings (2026-12-23)
+
+- **The start is one block in the feed**, live while the sandbox starts and one line after. It is not a level of detail: a person who waits wants to see for what.
+- **The setup command is a setting of the project, not a file of the repository.** The admin of the project sets it, so a pull request cannot change what the next sandbox runs. It has the rights of the run and no more.
+- **A setup command that fails does not end the run**, as with the tools: the agent often can go on or repair it. The thread shows the output.
+- **The deployment has the limits, the project its values.** Only an owner sets the limits (4 CPUs, 8 GB of memory, 50 GB of disk, 30 minutes for the setup command to begin with). A lower limit also counts for a project that has a higher value.
+- **A disk size is for Azure only.** Docker has a disk limit only with some storage drivers, and microsandbox has none here. The settings page says so.
+- **"Retry with N GB" is for the thread, not for the project.** One heavy task does not make each sandbox of the project larger. The size is double what the sandbox had, up to the limit.
+- **An empty repository is an error in plain words.** To start from an empty tree, the run would push the first commit of the base branch, which the Git route does not permit. A person makes the first commit.
+
 ## UI v1 (locked 2026-12-19)
 
 See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/first-run-failures-2026-12-19](../design/first-run-failures-2026-12-19/README.md).
@@ -690,6 +733,16 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/
 - **One list of threads**: Threads, the Threads tab of a project and the own space show the same groups (Running, Recent). A page of one place has a composer that starts a thread there; Threads, the page of every place, has a filter and no composer.
 - **Work is a page** with the work items of all projects. Before, it went to the board of one project, which repeated the link of that project. On a phone it also has the links to the projects, which had no link there.
 
+### Work items, run numbers and the agent of a thread (2026-12-23)
+
+- **A run number counts in one place**: a project, or the own space of a person. It is stored with the run. The first number is the count of the runs that were there before, plus one. Runs from before have no number, and so do runs that a node of version 0.1.20 or older starts.
+- **A project thread may use any agent that has the project in its list.** A project that acts as its owner may use one too. The team agent stays the default. The agent is stored on the thread, so each later message goes to the same agent.
+- **The assignee is a person or an agent.** An agent as assignee is the agent that Start uses. When an item with no assignee starts, it gets the agent that works. A new assignee does not change the agent of a thread that exists.
+- **Ether never merges.** "Merge in GitHub" opens the pull request on its host.
+- **No budget for a work item**, so its spend has no limit next to it.
+- **The board and the list have the same "Needs you" group.** The column shows only when it has an item.
+- **An agent page shows a run only to a person who may read its project.** The spend and the count of merged pull requests are for all its projects.
+
 ### Archive a thread (2026-12-23)
 
 - **The archive is personal.** In a team, the sidebar lists the threads of every project that a person reads. If the archive were on the thread, one person would take it out of the lists of the others. So the mark (`archived_thread`) is in the person's own space. The archive of a project stays shared.
@@ -705,6 +758,17 @@ See [design/ui-v1-2026-12-19](../design/ui-v1-2026-12-19/README.md) and [design/
 - **Not the login of the GitHub CLI.** Its app has wide permissions on everything that the person reaches, and its tokens are not for another product.
 - **A personal access token stays possible**, for a deployment with no app and for a repository where the app is not installed.
 - **One renewal at a time, across the nodes.** GitHub takes a refresh token one time. Two nodes that renew at once would sign the person out.
+
+### Problems in the Inbox (2026-12-23)
+
+- **Only the person who can act sees a problem.** A personal connection: that person only, never an owner. A shared connection, an agent or a budget: each owner. A member with no right to correct it would only worry.
+- **A problem is an item with a cause (`about`), not a new kind.** A node of an earlier version drops objects of a kind that it does not know. With a new field it still shows the item.
+- **Only an answer 401 means "refused".** A 403 or a 5xx can be a missing right, a limit or a fault of the service; "Connect again" would not help.
+- **To connect again keeps the connection.** A new token or key for the same account or model replaces the refused one and keeps its ID, so projects and agents need no change.
+- **To raise the budget above the spend starts an agent that stopped at its budget.** An agent that an owner stopped stays stopped.
+- **No time limit for a question.** The board says "waits up to 24 h, then pauses". Ether pauses the run after the idle time to free its sandbox, and an answer starts it again at any time. The text says that, and there is no new policy.
+- **The banner of the store comes after 1 minute.** One late save is no problem, and a banner that comes and goes makes people ignore it.
+- **A takeover is a wait, not a refusal (#213).** The new process waits for the lease of the old one. To take it at once would risk two writers.
 
 ## Open questions
 

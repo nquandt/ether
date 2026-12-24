@@ -286,6 +286,9 @@ async fn a_run_reaches_azure_with_the_token_of_the_node() {
         }
         assert!(text.contains("Hello from Azure."), "{text}");
         assert!(text.contains("response.completed"), "{text}");
+        // Its usage is counted.
+        let used = gateway::meter(&run).book(0, Default::default(), None);
+        assert_eq!(used.tokens, 15);
 
         // Azure gets the token of the node, and none of the sandbox's
         // headers.

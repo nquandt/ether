@@ -102,6 +102,9 @@ param sandboxImage string = ''
 @description('Runs at a time on the sandbox group (the node\'s slots).')
 param sandboxSlots int = 4
 
+@description('How many days the audit records stay (model calls, Git calls and network connections of the runs). 0: they stay for ever.')
+param auditDays int = 0
+
 @description('The public package hosts that run sandboxes may read (GET and HEAD) through the egress gateway, so that runs can install toolchains and packages: presets (npm, nuget, crates, rust, go, dotnet, pypi, node, apt) and host names, comma-separated. Empty: none. A read can carry data out in its URL: remove what you do not need (docs/deploy-azure.md, "Package feeds").')
 param egressFeeds string = 'npm,nuget,crates,rust,go,dotnet,pypi,node,apt'
 
@@ -366,6 +369,7 @@ var baseEnv = [
   { name: 'ETHER_SPACES', value: spaces }
   { name: 'ETHER_HTTP', value: '0.0.0.0:${webPort}' }
   { name: 'ETHER_BASE_URL', value: publicUrl }
+  { name: 'ETHER_AUDIT_DAYS', value: string(auditDays) }
   // The user-assigned identity, for Key Vault (the store's URL names it too).
   { name: 'ETHER_AZURE_CLIENT_ID', value: nodeId.properties.clientId }
   { name: 'ETHER_KEYVAULT_URL', value: vault.properties.vaultUri }

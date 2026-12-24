@@ -2,6 +2,7 @@ import { cloneElement, isValidElement, useEffect, useId, useRef, useState, type 
 import { errorText } from '../api/client';
 import type { PlanItem } from './types';
 import { Check } from './icons';
+import { capital } from '../lib/format';
 import { planMarks } from '../lib/plan';
 import { loadState } from '../lib/query';
 
@@ -53,8 +54,35 @@ export function ErrorLine({ error }: { error: unknown }) {
   if (!error) return null;
   return (
     <p className="err" role="alert">
-      {errorText(error)}
+      {capital(errorText(error))}
     </p>
+  );
+}
+
+/** Text with code in backticks. */
+export function Ticks({ text }: { text: string }) {
+  return (
+    <>
+      {text.split('`').map((t, i) =>
+        i % 2 ? (
+          <span key={i} className="mono">
+            {t}
+          </span>
+        ) : (
+          t
+        ),
+      )}
+    </>
+  );
+}
+
+/** Added and deleted lines; a zero says nothing. */
+export function Delta({ additions, deletions }: { additions: number; deletions: number }) {
+  return (
+    <>
+      {additions > 0 && <span className="d-add">+{additions}</span>}
+      {deletions > 0 && <span className="d-del">−{deletions}</span>}
+    </>
   );
 }
 

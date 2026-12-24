@@ -25,7 +25,9 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::*;
+use crate::audit::{self, AuditFilter, AuditFormat, AuditPage};
 use crate::model::{DEPLOYMENT, Obj, Query};
+use crate::progress::{self, ListedAgent, ListedItem, Progress};
 use crate::spaces::SpaceError;
 use crate::types::*;
 
@@ -256,6 +258,7 @@ impl FromRequestParts<Arc<App>> for Me {
                 .spaces
                 .get::<Person>(DEPLOYMENT, &s.person)
                 .await?
+                .filter(|p| !p.removed)
                 .map(Me)
                 .ok_or_else(unauth);
         }
@@ -285,6 +288,10 @@ async fn session_of(app: &App, jar: &CookieJar) -> Result<Option<(Session, Perso
     let Some(person) = app.spaces.get::<Person>(DEPLOYMENT, &s.person).await? else {
         return Ok(None);
     };
+    // A session that a removal did not reach yet.
+    if person.removed {
+        return Ok(None);
+    }
     Ok(Some((s, person)))
 }
 
@@ -615,7 +622,7 @@ async fn admit(
         let people = app.spaces.list::<Person>(DEPLOYMENT, None).await?;
         if let Some(o) = people
             .into_iter()
-            .filter(|p| p.owner)
+            .filter(|p| p.owner && !p.removed)
             .min_by_key(|p| p.created)
         {
             return Ok(o);
@@ -637,6 +644,9 @@ async fn new_person(
         version: 0,
         inactive: false,
         removed: false,
+        removed_at: None,
+        removed_by: None,
+        cleared: None,
         space: format!("me-{}", &id[2..]),
         id,
         name: name.into(),
@@ -666,6 +676,7 @@ async fn new_person(
             agents_assigned: true,
             ado_short: Default::default(),
             logo: None,
+            sandbox_limits: Default::default(),
         };
         app.spaces.put(DEPLOYMENT, &d).await?;
     }
@@ -702,6 +713,11 @@ pub struct MeInfo {
     /// Agent ID. None without Entra.
     #[serde(default)]
     pub microsoft: Option<MicrosoftInfo>,
+    /// The leader of the deployment space cannot save to the store: for how
+    /// long, in ms. None while saves go through. The reason is for an owner
+    /// only (`GET /deployment/storage`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_unsaved_ms: Option<u64>,
 }
 
 /// The Microsoft Entra state of a person and of the deployment.
@@ -750,6 +766,7 @@ async fn me(State(app): S, Me(p): Me) -> R<MeInfo> {
         spaces,
         oidc_linked,
         microsoft,
+        store_unsaved_ms: app.spaces.health().unsaved_ms(now_ms()),
     }))
 }
 
@@ -759,20 +776,8 @@ async fn me(State(app): S, Me(p): Me) -> R<MeInfo> {
 #[utoipa::path(delete, path = "/me/microsoft", tag = "setup",
     responses((status = 204, description = "Forgotten")))]
 async fn forget_microsoft(State(app): S, Me(p): Me) -> Result<StatusCode, Fail> {
-    forget_account(&app, &p).await?;
+    crate::identity::forget_all(&app, &p).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// Forgets the person's Microsoft account and the tokens made from it.
-async fn forget_account(app: &App, p: &Person) -> Result<(), Fail> {
-    crate::identity::forget(app, p).await?;
-    if let Some(e) = &app.entra {
-        e.delegated()
-            .lock()
-            .await
-            .retain(|k, _| !k.starts_with(&format!("{} ", p.id)));
-    }
-    Ok(())
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -881,6 +886,10 @@ async fn set_space_nodes(app: &App, mut p: Person, list: Vec<String>) -> R<Perso
     app.spaces
         .patch::<Person>(DEPLOYMENT, &p.id, json!({ "space_nodes": list }))
         .await?;
+    // The next request for the space finds it here, if this node may hold it.
+    if list.contains(&app.node_id) {
+        app.spaces.wanted(&p.space).await;
+    }
     p.space_nodes = Some(list);
     Ok(Json(p))
 }
@@ -893,6 +902,9 @@ pub struct DeploymentPatch {
     /// The colors of the logo, each as `#rrggbb`. Two empty texts put
     /// Ether's own colors back.
     pub logo: Option<LogoColors>,
+    /// The most that a project may set for its sandboxes. Runs that start
+    /// later keep to it, also in projects with a higher value.
+    pub sandbox_limits: Option<crate::sandbox_settings::SandboxLimits>,
     /// The `version` of the object when the form opened. If it changed
     /// since, nothing is saved: 409 `changed` with the current object. Leave
     /// it out to save anyway (the last write wins).
@@ -936,6 +948,10 @@ async fn patch_deployment(
             })
         };
     }
+    if let Some(l) = b.sandbox_limits {
+        l.check().map_err(bad)?;
+        d.sandbox_limits = l;
+    }
     Ok(Json(
         save_edit(&app, DEPLOYMENT, &before, &d, b.version).await?,
     ))
@@ -973,35 +989,54 @@ async fn people(State(app): S, _me: Me) -> R<Vec<Person>> {
 /// Why a removed person cannot sign in.
 const REMOVED: &str = "an owner removed you from this Ether: ask an owner to let you back in";
 
-/// Removes a person at once (owners only): all their sessions end, Ether
-/// forgets their Microsoft account, and nothing new starts for them, also
-/// not their schedules and triggers. They cannot sign in, whatever their
-/// Entra groups say, until an owner lets them back in. What they made stays.
+impl From<crate::offboard::No> for Fail {
+    fn from(n: crate::offboard::No) -> Self {
+        use crate::offboard::No;
+        match n {
+            No::NotOwner => forbidden("only an owner can remove people"),
+            No::Yourself => bad("you cannot remove yourself: another owner does it"),
+            No::LastOwner => bad(
+                "this person is the last owner, and an Ether keeps at least one: make another person an owner first",
+            ),
+            No::NotFound => not_found("person"),
+            No::Space(e) => e.into(),
+        }
+    }
+}
+
+/// What the removal of a person would do now (owners only), for the dialog
+/// before it.
+#[utoipa::path(get, path = "/people/{id}/removal", tag = "setup",
+    params(("id" = String, Path, description = "The person's ID")),
+    responses((status = 200, body = crate::offboard::RemovalPlan), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
+async fn removal_plan(
+    State(app): S,
+    Me(me): Me,
+    Path(id): Path<String>,
+) -> R<crate::offboard::RemovalPlan> {
+    if !me.owner {
+        return Err(forbidden("only an owner can remove people"));
+    }
+    Ok(Json(crate::offboard::plan(&app, &id).await?))
+}
+
+/// Removes a person in one step (owners only). All their sessions and
+/// waiting sign-ins end, their work stops, they leave every project, and
+/// Ether deletes their own models, Git accounts and Microsoft account with
+/// the secrets. They cannot sign in, whatever their Entra groups say, until
+/// an owner lets them back in. What they made stays, with their name.
+/// `cleared` in the answer says that nothing is left to do; without it Ether
+/// goes on by itself. The same call again is safe.
 #[utoipa::path(delete, path = "/people/{id}/access", tag = "setup",
     params(("id" = String, Path, description = "The person's ID")),
     responses((status = 200, body = Person), (status = 400, body = ApiError), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
 async fn remove_person(State(app): S, Me(me): Me, Path(id): Path<String>) -> R<Person> {
-    if !me.owner {
-        return Err(forbidden("only an owner can remove people"));
-    }
-    if me.id == id {
-        return Err(bad("you cannot remove yourself: another owner does it"));
-    }
-    let p = app
-        .spaces
-        .get::<Person>(DEPLOYMENT, &id)
-        .await?
-        .ok_or_else(|| not_found("person"))?;
-    end_access(&app, &p, json!({ "removed": true, "inactive": true })).await?;
-    Ok(Json(Person {
-        removed: true,
-        inactive: true,
-        ..p
-    }))
+    Ok(Json(crate::offboard::remove(&app, &me, &id).await?))
 }
 
 /// Lets a removed person back in (owners only): they can sign in again. With
-/// Entra sign-in their groups still decide.
+/// Entra sign-in their groups still decide. Memberships and accounts do not
+/// come back.
 #[utoipa::path(put, path = "/people/{id}/access", tag = "setup",
     params(("id" = String, Path, description = "The person's ID")),
     responses((status = 200, body = Person), (status = 403, body = ApiError), (status = 404, body = ApiError)))]
@@ -1009,33 +1044,7 @@ async fn restore_person(State(app): S, Me(me): Me, Path(id): Path<String>) -> R<
     if !me.owner {
         return Err(forbidden("only an owner can let people back in"));
     }
-    let p = app
-        .spaces
-        .get::<Person>(DEPLOYMENT, &id)
-        .await?
-        .ok_or_else(|| not_found("person"))?;
-    if !p.removed {
-        return Ok(Json(p));
-    }
-    // With Entra the person stays inactive until a sign-in finds them in a
-    // group.
-    let inactive = app.entra.is_some();
-    app.spaces
-        .write(
-            DEPLOYMENT,
-            crate::model::Cmd::Touch {
-                kind: "person".into(),
-                id: p.id.clone(),
-                parent: None,
-                patch: json!({ "removed": false, "inactive": inactive }),
-            },
-        )
-        .await?;
-    Ok(Json(Person {
-        removed: false,
-        inactive,
-        ..p
-    }))
+    Ok(Json(crate::offboard::restore(&app, &id).await?))
 }
 
 // ---- Your devices ----
@@ -2357,7 +2366,7 @@ async fn end_access(app: &App, p: &Person, patch: Value) -> Result<(), Fail> {
             )
             .await?;
     }
-    forget_account(app, p).await
+    Ok(crate::identity::forget_all(app, p).await?)
 }
 
 /// At a session renewal, and before a schedule or a trigger starts work: the
@@ -2626,19 +2635,15 @@ async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<B
             )));
         }
     }
-    let id = new_id("be");
-    if let Some(s) = &secret {
-        app.set_secret(&id, s.trim()).await?;
-    }
     let azure_mode = azure.as_ref().and(b.azure);
     let (base_url, catalog) = match azure {
         Some((base, catalog)) => (Some(base), catalog),
         None if personal => (None, Default::default()),
         None => (b.base_url, Default::default()),
     };
-    let backend = Backend {
+    let mut backend = Backend {
         version: 0,
-        id,
+        id: new_id("be"),
         name: b.name,
         kind: b.kind,
         base_url,
@@ -2656,7 +2661,15 @@ async fn add_backend(State(app): S, Me(p): Me, Json(b): Json<NewBackend>) -> R<B
         has_secret: secret.is_some(),
         created: now_ms(),
     };
+    if let Some(s) = &secret {
+        // A new key for a model whose key was refused: it stays that model.
+        if let Some(old) = crate::problems::replaced_backend(&app, &backend).await? {
+            (backend.id, backend.created) = (old.id, old.created);
+        }
+        app.set_secret(&backend.id, s.trim()).await?;
+    }
     app.spaces.put(DEPLOYMENT, &backend).await?;
+    app.problems.renewed(&backend.id);
     Ok(Json(backend))
 }
 
@@ -2674,6 +2687,7 @@ async fn delete_backend(
         None => {}
     }
     remove_backend(&app, &id).await?;
+    app.problems.wake();
     if let Some(person) = be.and_then(|b| b.person) {
         app.copilot.forget(&person);
     }
@@ -2938,10 +2952,8 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
     if let Some(org) = &b.org {
         crate::connections::keep_short(&app, person.as_deref(), Some(org)).await?;
     }
-    let id = new_id("git");
-    app.set_secret(&id, &token).await?;
-    let conn = GitConn {
-        id,
+    let mut conn = GitConn {
+        id: new_id("git"),
         host: b.host,
         auth: GitAuth::Pat,
         login,
@@ -2954,8 +2966,20 @@ async fn add_git(State(app): S, Me(p): Me, Json(b): Json<NewGitConn>) -> R<GitCo
         ended: false,
         created: now_ms(),
     };
-    app.spaces.put(DEPLOYMENT, &conn).await?;
+    keep_git(&app, &mut conn, &token).await?;
     Ok(Json(conn))
+}
+
+/// Stores a new connection and its secret. When the host refused the
+/// credential of the same account before, the connection keeps its ID.
+async fn keep_git(app: &App, conn: &mut GitConn, secret: &str) -> Result<(), Fail> {
+    if let Some(id) = crate::problems::replaced_git(app, conn).await? {
+        conn.id = id;
+    }
+    app.set_secret(&conn.id, secret).await?;
+    app.spaces.put(DEPLOYMENT, conn).await?;
+    app.problems.renewed(&conn.id);
+    Ok(())
 }
 
 /// The login of a Microsoft Entra connection: it acts as no one of its own.
@@ -3077,8 +3101,7 @@ async fn add_github_app(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn,
     )
     .await
     .map_err(|e| bad(format!("GitHub gave no installation token: {e}")))?;
-    app.set_secret(&id, pem.trim()).await?;
-    let conn = GitConn {
+    let mut conn = GitConn {
         id,
         host: GitHost::Github,
         auth: GitAuth::App,
@@ -3092,7 +3115,7 @@ async fn add_github_app(app: &App, p: &Person, b: NewGitConn) -> Result<GitConn,
         ended: false,
         created: now_ms(),
     };
-    app.spaces.put(DEPLOYMENT, &conn).await?;
+    keep_git(app, &mut conn, pem.trim()).await?;
     Ok(conn)
 }
 
@@ -3202,6 +3225,7 @@ async fn delete_git(State(app): S, Me(p): Me, Path(id): Path<String>) -> Result<
             )
             .await?;
     }
+    app.problems.wake();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3451,6 +3475,7 @@ pub(crate) async fn make_project(
         prefer_node: None,
         trusted_authors: Vec::new(),
         when_done: WhenDone::default(),
+        sandbox: Default::default(),
     };
     app.spaces.put(&t, &project).await?;
     // The owner assigns the agent at once; for anyone else, an owner adds
@@ -3495,6 +3520,10 @@ pub struct ProjectPatch {
     /// What happens with the changes at the end of a message: `open_pr`
     /// pushes and opens the PR, `keep` keeps them until a person asks.
     pub when_done: Option<WhenDone>,
+    /// The setup command and the size of the project's sandboxes, all of it.
+    /// Inside the deployment's `sandbox_limits`. The owner or the person who
+    /// made the project.
+    pub sandbox: Option<crate::sandbox_settings::ProjectSandbox>,
 }
 
 /// The names as Ether keeps them: no `@`, no empty or double ones.
@@ -3609,6 +3638,19 @@ async fn patch_project(
         }
         pr.trusted_authors = author_names(list)?;
     }
+    if let Some(s) = b.sandbox {
+        if !admin_of(&p, &pr) {
+            return Err(forbidden(
+                "only the owner or the person who made the project sets its sandbox",
+            ));
+        }
+        let limits = app
+            .deployment()
+            .await?
+            .map(|d| d.sandbox_limits)
+            .unwrap_or_default();
+        pr.sandbox = s.checked(&limits).map_err(bad)?;
+    }
     if let Some(n) = b.needs {
         pr.needs = n;
     }
@@ -3629,6 +3671,94 @@ async fn patch_project(
         app.spaces.put(&t, &Watermark { id, at, from: at }).await?;
     }
     Ok(Json(saved))
+}
+
+// ---- The audit (see `crate::audit`) ----
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AuditPlace {
+    /// `next` of the page before.
+    pub cursor: Option<String>,
+    /// 1 to 200. Default 50.
+    pub limit: Option<usize>,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AuditFile {
+    /// Default `csv`.
+    pub format: Option<AuditFormat>,
+}
+
+/// The team space, if `p` may read the audit: an owner all of it, the person
+/// who made a project that project.
+async fn may_audit(app: &App, p: &Person, f: &AuditFilter) -> Result<String, Fail> {
+    let t = team(app).await?;
+    if p.owner {
+        return Ok(t);
+    }
+    let pr = match &f.project {
+        Some(id) => app.spaces.get::<Project>(&t, id).await?,
+        None => None,
+    };
+    if !pr.is_some_and(|pr| pr.admin() == Some(p.id.as_str())) {
+        return Err(forbidden(
+            "only an owner, or the person who made the project, reads the audit",
+        ));
+    }
+    Ok(t)
+}
+
+/// The model calls, Git calls and network connections of the runs in the
+/// team space, newest first. An owner reads all of them; the person who made
+/// a project reads those of that project (send `project`).
+#[utoipa::path(get, path = "/audit", tag = "deployment", params(AuditFilter, AuditPlace),
+    responses((status = 200, body = AuditPage), (status = 403, body = ApiError)))]
+async fn audit_page(
+    State(app): S,
+    Me(p): Me,
+    Q(f): Q<AuditFilter>,
+    Q(at): Q<AuditPlace>,
+) -> R<AuditPage> {
+    let t = may_audit(&app, &p, &f).await?;
+    let cursor = match at.cursor.as_deref() {
+        Some(c) => Some(audit::Cursor::parse(c).ok_or_else(|| bad("this cursor is not valid"))?),
+        None => None,
+    };
+    let limit = at.limit.unwrap_or(50).clamp(1, 200);
+    let names = audit::Names::read(&app, &t).await?;
+    let (entries, next) = audit::page(&app, &t, &names, &f, cursor, limit).await?;
+    Ok(Json(AuditPage::new(&app, entries, next)))
+}
+
+/// All records of the filter as one file.
+#[utoipa::path(get, path = "/audit/export", tag = "deployment", params(AuditFilter, AuditFile),
+    responses((status = 200, body = String, content_type = "text/csv"), (status = 403, body = ApiError)))]
+async fn audit_export(
+    State(app): S,
+    Me(p): Me,
+    Q(f): Q<AuditFilter>,
+    Q(file): Q<AuditFile>,
+) -> Result<Response, Fail> {
+    let t = may_audit(&app, &p, &f).await?;
+    let names = audit::Names::read(&app, &t).await?;
+    let (kind, name) = match file.format.unwrap_or_default() {
+        AuditFormat::Csv => (
+            "text/csv; charset=utf-8",
+            "attachment; filename=\"ether-audit.csv\"",
+        ),
+        AuditFormat::Json => (
+            "application/json",
+            "attachment; filename=\"ether-audit.json\"",
+        ),
+    };
+    let body = audit::export(app, t, names, f, file.format.unwrap_or_default());
+    Ok((
+        [("content-type", kind), ("content-disposition", name)],
+        axum::body::Body::from_stream(body),
+    )
+        .into_response())
 }
 
 /// The owner of the deployment, or the person who made the project.
@@ -3712,10 +3842,12 @@ async fn unarchive_project(State(app): S, Me(p): Me, Path(id): Path<String>) -> 
     Ok(Json(pr))
 }
 
-#[utoipa::path(get, path = "/agents", tag = "agents", responses((status = 200, body = Vec<Agent>)))]
-async fn agents(State(app): S, _me: Me) -> R<Vec<Agent>> {
+#[utoipa::path(get, path = "/agents", tag = "agents", responses((status = 200, body = Vec<ListedAgent>)))]
+async fn agents(State(app): S, Me(p): Me) -> R<Vec<ListedAgent>> {
     let t = team(&app).await?;
-    Ok(Json(app.spaces.list::<Agent>(&t, None).await?))
+    let ids = readable_ids(&app, &p).await?;
+    let all = app.spaces.list::<Agent>(&t, None).await?;
+    Ok(Json(progress::of_agents(&app, &t, all, &ids).await?))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -3826,6 +3958,14 @@ async fn patch_agent(
     }
     if let Some(x) = b.budget_cents {
         a.budget_cents = x;
+        // Ether stopped it at its budget: a higher budget starts it again.
+        let month = crate::runner::month_of(now_ms());
+        if a.stopped
+            && crate::problems::over_budget(&before, &month)
+            && !crate::problems::over_budget(&a, &month)
+        {
+            a.stopped = false;
+        }
     }
     if let Some(x) = b.agent_id {
         let x = AgentIdSetup {
@@ -3842,7 +3982,9 @@ async fn patch_agent(
     if let Some(x) = b.stopped {
         a.stopped = x;
     }
-    Ok(Json(save_edit(&app, &t, &before, &a, b.version).await?))
+    let saved = save_edit(&app, &t, &before, &a, b.version).await?;
+    app.problems.wake();
+    Ok(Json(saved))
 }
 
 /// What an agent's Agent ID reaches on Azure DevOps.
@@ -4222,6 +4364,8 @@ pub struct ListedThread {
     /// The person archived it, and nothing happened in it since. Only this
     /// person's lists leave it out.
     pub archived: bool,
+    #[serde(flatten)]
+    pub progress: Progress,
 }
 
 #[utoipa::path(get, path = "/threads", tag = "threads", params(ThreadFilter),
@@ -4266,10 +4410,16 @@ async fn threads(State(app): S, Me(p): Me, Q(f): Q<ThreadFilter>) -> R<Vec<Liste
             Err(SpaceError::Unavailable(_)) => Default::default(),
             Err(e) => return Err(e.into()),
         };
+    let mut runs = progress::of_threads(&app, &out).await?;
     let out = out
         .into_iter()
         .map(|thread| ListedThread {
             archived: marks.get(&thread.id).is_some_and(|a| a.holds(&thread)),
+            progress: thread
+                .run
+                .as_ref()
+                .and_then(|r| runs.remove(r))
+                .unwrap_or_default(),
             thread,
         })
         .collect();
@@ -4341,6 +4491,9 @@ pub struct NewThread {
     pub backend: Option<String>,
     pub model: Option<String>,
     pub from: Option<String>,
+    /// For a project thread: the agent that works in it, one that has the
+    /// project in its list. None: the agent of the project.
+    pub agent: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -4381,6 +4534,14 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
             (p.space.clone(), None)
         }
     };
+    if let Some(a) = &b.agent {
+        let Some(pr) = &project else {
+            return Err(bad(
+                "an agent works in a project only: choose a project, or leave out the agent",
+            ));
+        };
+        progress::agent_of(&app, &t, a, pr).await?;
+    }
     let title = crate::runner::title_of(text);
     let now = now_ms();
     let mut repos = Vec::new();
@@ -4415,6 +4576,7 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
         quick: false,
         expires: None,
         context: None,
+        agent: b.agent,
     };
     app.spaces.put(&space, &thread).await?;
     app.add_message(
@@ -4664,6 +4826,7 @@ async fn new_quick_chat(State(app): S, Me(p): Me, Json(b): Json<NewQuickChat>) -
         quick: true,
         expires: Some(crate::quick::expires_after(now)),
         context: crate::quick::clean_context(b.context.as_deref()),
+        agent: None,
     };
     app.spaces.put(&space, &thread).await?;
     app.add_message(
@@ -4946,8 +5109,8 @@ pub struct WorkFilter {
 
 /// The work items of the projects that the signed-in person may read.
 #[utoipa::path(get, path = "/work", tag = "work", params(WorkFilter),
-    responses((status = 200, body = Vec<WorkItem>)))]
-async fn work(State(app): S, Me(p): Me, Q(f): Q<WorkFilter>) -> R<Vec<WorkItem>> {
+    responses((status = 200, body = Vec<ListedItem>)))]
+async fn work(State(app): S, Me(p): Me, Q(f): Q<WorkFilter>) -> R<Vec<ListedItem>> {
     let t = team(&app).await?;
     let ids = readable_ids(&app, &p).await?;
     let mut items = app
@@ -4956,7 +5119,7 @@ async fn work(State(app): S, Me(p): Me, Q(f): Q<WorkFilter>) -> R<Vec<WorkItem>>
         .await?;
     items.retain(|i| ids.contains(&i.project));
     items.reverse();
-    Ok(Json(items))
+    Ok(Json(progress::of_items(&app, &t, items).await?))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -4967,18 +5130,37 @@ pub struct NewWorkItem {
     /// Start a run for it at once.
     #[serde(default)]
     pub start: bool,
+    /// An agent that may work in the project, or a person who may read it.
+    pub assignee: Option<Assignee>,
 }
 
 #[utoipa::path(post, path = "/work", tag = "work", request_body = NewWorkItem,
     responses((status = 200, body = WorkItem)))]
 async fn add_work(State(app): S, Me(p): Me, Json(b): Json<NewWorkItem>) -> R<WorkItem> {
     let (t, pr) = readable_project(&app, &p, &b.project).await?;
-    let item = make_item(&app, &t, pr, &b.title, b.body, new_id("wi")).await?;
+    if let Some(a) = &b.assignee {
+        progress::check_assignee(&app, &t, &pr, a).await?;
+    }
+    let new = ItemText {
+        title: b.title,
+        body: b.body.unwrap_or_default(),
+        assignee: b.assignee,
+        by: Some(p.id.clone()),
+    };
+    let item = make_item(&app, &t, pr, new, new_id("wi")).await?;
     if b.start {
         let (item, _) = start_item(&app, &p, &t, item).await?;
         return Ok(Json(item));
     }
     Ok(Json(item))
+}
+
+/// What a new work item starts with. `by`: the person who adds it.
+pub(crate) struct ItemText {
+    pub title: String,
+    pub body: String,
+    pub assignee: Option<Assignee>,
+    pub by: Option<String>,
 }
 
 /// Makes the work item with the ID `id` in the project, once. The number
@@ -4987,8 +5169,7 @@ pub(crate) async fn make_item(
     app: &App,
     t: &str,
     pr: Project,
-    title: &str,
-    body: Option<String>,
+    new: ItemText,
     id: String,
 ) -> Result<WorkItem, Fail> {
     use crate::model::{Cmd, insert_cmd, patch_cmd};
@@ -5003,13 +5184,15 @@ pub(crate) async fn make_item(
         id,
         project: pr.id.clone(),
         key: format!("{}-{n}", pr.key),
-        title: title.trim().into(),
-        body: body.unwrap_or_default(),
+        title: new.title.trim().into(),
+        body: new.body,
         state: ItemState::Todo,
         thread: None,
         prs: Vec::new(),
         created: now,
         updated: now,
+        assignee: new.assignee,
+        created_by: new.by,
     };
     let cmds = vec![
         insert_cmd(&item),
@@ -5037,6 +5220,25 @@ async fn start_item(
     if item.thread.is_some() {
         return Err(bad("the work item has a thread"));
     }
+    let project = app
+        .spaces
+        .get::<Project>(t, &item.project)
+        .await?
+        .ok_or_else(|| not_found("project"))?;
+    // The agent that has the item works on it. With no assignee, the item
+    // goes to the agent of the project.
+    let chosen = match &item.assignee {
+        Some(Assignee::Agent { agent }) => Some(agent.clone()),
+        _ => None,
+    };
+    if let Some(a) = &chosen {
+        progress::agent_of(app, t, a, &project).await?;
+    }
+    if let (None, ActsAs::Agent { agent }) = (&item.assignee, &project.acts_as) {
+        item.assignee = Some(Assignee::Agent {
+            agent: agent.clone(),
+        });
+    }
     let now = now_ms();
     let text = if item.body.is_empty() {
         format!("{}\n\nWork item {}.", item.title, item.key)
@@ -5061,6 +5263,7 @@ async fn start_item(
         quick: false,
         expires: None,
         context: None,
+        agent: chosen,
     };
     app.spaces.put(t, &thread).await?;
     app.add_message(
@@ -5102,6 +5305,10 @@ pub struct WorkPatch {
     pub title: Option<String>,
     pub body: Option<String>,
     pub state: Option<ItemState>,
+    /// An agent that may work in the project, or a person who may read it.
+    pub assignee: Option<Assignee>,
+    /// `true`: the item goes to nobody.
+    pub unassign: Option<bool>,
     /// The `version` of the object when the form opened. If it changed
     /// since, nothing is saved: 409 `changed` with the current object. Leave
     /// it out to save anyway (the last write wins).
@@ -5133,6 +5340,14 @@ async fn patch_work(
     }
     if let Some(x) = b.state {
         item.state = x;
+    }
+    if let Some(a) = b.assignee {
+        let (_, project) = readable_project(&app, &p, &item.project).await?;
+        progress::check_assignee(&app, &t, &project, &a).await?;
+        item.assignee = Some(a);
+    }
+    if b.unassign == Some(true) {
+        item.assignee = None;
     }
     item.updated = now_ms();
     Ok(Json(save_edit(&app, &t, &before, &item, b.version).await?))
@@ -5189,6 +5404,7 @@ async fn answer_inbox(
         .spaces
         .get::<InboxItem>(&space, &id)
         .await?
+        .filter(|i| i.person.as_ref().is_none_or(|x| *x == p.id))
         .ok_or_else(|| not_found("inbox item"))?;
     may_read(&app, &p, item.project.as_deref()).await?;
     if item.resolved.is_some() {
@@ -5212,8 +5428,11 @@ async fn answer_inbox(
                     }
                     crate::runner::answer(&app, &space, run, a).await?;
                 }
-                InboxKind::Failed if a == "Retry" => {
-                    crate::runner::retry(&app, &p, &space, run).await?;
+                InboxKind::Failed
+                    if a == crate::failure::RETRY || a.starts_with(crate::failure::RETRY_WITH) =>
+                {
+                    let more = a != crate::failure::RETRY;
+                    crate::runner::retry(&app, &p, &space, run, more).await?;
                 }
                 _ => {}
             }
@@ -5550,9 +5769,15 @@ pub(crate) async fn nodes_of(app: &App) -> Result<NodesView, Fail> {
         slots: Some(app.slots),
         running: Some(crate::runner::running_count(app)),
     }];
+    // What each other node says of itself (none from an older node).
+    let reports: Vec<crate::update::NodeUpdate> =
+        app.spaces.list(DEPLOYMENT, None).await.unwrap_or_default();
+    let gateways = app.board.live(crate::app::now_ms());
     for (p, r) in mesh.ping_peers(crate::node::PEER_PING_LIMIT).await {
         let problem = r.err().map(|e| e.to_string());
         let id = p.id.to_string();
+        let report = reports.iter().find(|x| x.id == id);
+        let room = gateways.iter().find(|(n, _)| *n == id).map(|(_, c)| c);
         nodes.push(NodeInfo {
             leads: leads_of(&id),
             id,
@@ -5560,9 +5785,9 @@ pub(crate) async fn nodes_of(app: &App) -> Result<NodesView, Fail> {
             this_node: false,
             online: problem.is_none(),
             problem,
-            cert_expires: None,
-            slots: None,
-            running: None,
+            cert_expires: report.and_then(|x| x.cert_expires),
+            slots: room.map(|c| c.slots as usize),
+            running: room.map(|c| c.slots.saturating_sub(c.free) as usize),
         });
     }
     Ok(NodesView {
@@ -5605,7 +5830,12 @@ pub fn restart_event(version: Option<&str>) -> Option<Event> {
 /// `version`; the stream then ends, and the node is back in a few seconds.
 #[utoipa::path(get, path = "/events", tag = "events",
     responses((status = 200, description = "text/event-stream of `change`, `pairing` and `restart` events", body = Change)))]
-async fn events(State(app): S, Me(p): Me) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+async fn events(
+    State(app): S,
+    Me(p): Me,
+    jar: CookieJar,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let session = sha256_hex(&session_token(&jar).unwrap_or_default());
     let spaces = app.spaces_of(&p).await.unwrap_or_default();
     let mut rx = app.spaces.subscribe();
     let mut restart = app.updater.restart_requested();
@@ -5652,6 +5882,10 @@ async fn events(State(app): S, Me(p): Me) -> Sse<impl Stream<Item = Result<Event
                     && dep_seq != Some(seq)
                 {
                     dep_seq = Some(seq);
+                    // Signed out, or removed: the stream ends too.
+                    if session_ended(&app, &session, &p.id).await {
+                        return;
+                    }
                     if let Ok(list) = app.spaces.list::<Pairing>(DEPLOYMENT, None).await {
                         let now = app.now();
                         let ids: Vec<String> = list
@@ -5689,6 +5923,18 @@ async fn events(State(app): S, Me(p): Me) -> Sse<impl Stream<Item = Result<Event
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
+/// Whether the session of an open stream is gone, or an owner removed its
+/// person. No answer of the store now is no reason to end the stream.
+async fn session_ended(app: &App, session: &str, person: &str) -> bool {
+    matches!(
+        app.spaces.get::<Session>(DEPLOYMENT, session).await,
+        Ok(None)
+    ) || matches!(
+        app.spaces.get::<Person>(DEPLOYMENT, person).await,
+        Ok(None | Some(Person { removed: true, .. }))
+    )
+}
+
 /// A small stream from a task that sends into a channel.
 fn async_stream<F, Fut>(f: F) -> impl Stream<Item = Result<Event, Infallible>>
 where
@@ -5705,7 +5951,9 @@ where
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Ether node API", description = "The API of an Ether node. Every node serves it."),
-    servers((url = "/api/v1"))
+    servers((url = "/api/v1")),
+    // A schema that only a query uses is not found from the routes.
+    components(schemas(audit::AuditResult, audit::AuditFormat))
 )]
 struct ApiDoc;
 
@@ -5723,6 +5971,9 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .routes(routes!(invite))
         .routes(routes!(people))
         .routes(routes!(remove_person, restore_person))
+        .routes(routes!(removal_plan))
+        .routes(routes!(audit_page))
+        .routes(routes!(audit_export))
         .routes(routes!(devices))
         .routes(routes!(name_device, sign_out_device))
         .routes(routes!(sign_out_others))

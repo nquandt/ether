@@ -13,6 +13,9 @@ it('names no node to the people of a company', () => {
   expect(errorText(lost)).toBe('Ether did not answer. Is a node on?');
   setCompany(true);
   for (const e of [away, lost, new WritesOffError('no-node')]) expect(errorText(e)).not.toMatch(/node/i);
+  // This one names no node, and says what goes on.
+  const starts = 'Ether starts just now. Try again in a moment.';
+  expect(errorText(new ApiError(503, 'unavailable', starts))).toBe(starts);
   // Every other refusal keeps its words.
   expect(errorText(new ApiError(403, 'forbidden', 'only an owner can do this'))).toBe('only an owner can do this');
 });

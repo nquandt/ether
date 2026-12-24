@@ -103,6 +103,11 @@ pub struct NodeConfig {
     /// How often the leader reads the open PRs, in ms. Default 30 s.
     #[serde(default = "default_pr_poll_ms")]
     pub pr_poll_ms: u64,
+    /// How many days the audit records stay (model calls, Git calls and
+    /// network connections of the runs). The node that leads a space deletes
+    /// the older ones. Default 0: they stay for ever.
+    #[serde(default)]
+    pub audit_days: u32,
     /// Where the Git hosts are. Default: the public hosts.
     #[serde(default)]
     pub git_hosts: GitHosts,
@@ -623,6 +628,7 @@ impl NodeConfig {
             scheduler: default_scheduler(),
             outbox: true,
             pr_poll_ms: default_pr_poll_ms(),
+            audit_days: 0,
             git_hosts: GitHosts::default(),
             copilot_hosts: CopilotHosts::default(),
             msb_home: None,

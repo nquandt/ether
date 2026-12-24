@@ -179,25 +179,37 @@ fn agent_for(p: &Project, agents: &[Agent], asked: Option<&str>) -> Out<(Option<
         ActsAs::Agent { agent } => agents.iter().find(|a| &a.id == agent),
         ActsAs::Owner { .. } => None,
     };
-    if let Some(name) = asked.map(str::trim).filter(|n| !n.is_empty())
-        && !own.is_some_and(|a| a.id == name || a.name.eq_ignore_ascii_case(name))
-    {
-        let has = own.map_or("the Assistant of its owner", |a| a.name.as_str());
-        let why = format!(
-            "the project {} works with {has}, not with that agent",
-            p.name
-        );
-        return Err(no(why));
-    }
-    if let Some(a) = own {
-        if a.stopped {
-            return Err(no(format!("the agent {} is stopped", a.name)));
+    let asked = asked.map(str::trim).filter(|n| !n.is_empty());
+    let a = match asked {
+        // Another agent that an owner gave this project.
+        Some(name) => {
+            let fits = |a: &&Agent| a.id == name || a.name.eq_ignore_ascii_case(name);
+            let here = |a: &&Agent| a.projects.contains(&p.id);
+            let found = own.filter(fits);
+            found.or_else(|| agents.iter().filter(here).find(fits))
         }
-        return Ok((Some(a.id.clone()), a.name.clone()));
-    }
-    match &p.acts_as {
-        ActsAs::Agent { .. } => Err(no("the agent of this project is gone")),
-        ActsAs::Owner { .. } => Ok((None, "Assistant".into())),
+        None => own,
+    };
+    match (a, asked, &p.acts_as) {
+        (Some(a), _, _) if a.stopped => Err(no(format!("the agent {} is stopped", a.name))),
+        (Some(a), _, _) => Ok((Some(a.id.clone()), a.name.clone())),
+        (None, Some(_), _) => {
+            let mut names: Vec<&str> = agents
+                .iter()
+                .filter(|a| a.projects.contains(&p.id))
+                .map(|a| a.name.as_str())
+                .collect();
+            if own.is_none() {
+                names.push("the Assistant of its owner (leave out the agent)");
+            }
+            Err(no(format!(
+                "that agent does not work in the project {}. These do: {}",
+                p.name,
+                names.join(", ")
+            )))
+        }
+        (None, None, ActsAs::Agent { .. }) => Err(no("the agent of this project is gone")),
+        (None, None, ActsAs::Owner { .. }) => Ok((None, "Assistant".into())),
     }
 }
 
@@ -559,9 +571,17 @@ pub async fn run(app: &App, who: &Actor, a: &Action, key: &str) -> Out<Did> {
             body,
         } => {
             let (team, pr) = writable_project(app, who, project).await?;
-            let body = Some(body.clone());
+            let new = api::ItemText {
+                title: title.clone(),
+                body: body.clone(),
+                assignee: None,
+                by: match who {
+                    Actor::Person(p) => Some(p.id.clone()),
+                    Actor::Run { for_person, .. } => for_person.as_ref().map(|p| p.id.clone()),
+                },
+            };
             let id = key_id("wi", &[key]);
-            let i = api::make_item(app, &team, pr, title, body, id).await?;
+            let i = api::make_item(app, &team, pr, new, id).await?;
             let link = item_link(&i);
             Ok(Did::new("Made work item", &i.key, link, &i.title, i.body))
         }
@@ -667,7 +687,7 @@ pub async fn run(app: &App, who: &Actor, a: &Action, key: &str) -> Out<Did> {
 
 /// The page of a work item.
 pub fn item_link(i: &WorkItem) -> String {
-    format!("/projects/{}/work?item={}", i.project, i.id)
+    format!("/work/{}", i.id)
 }
 
 /// The project of a small write: read again, with the check for who does it.
@@ -746,15 +766,22 @@ async fn start(
 ) -> Out<Did> {
     let (team, pr) = api::readable_project(app, p, project).await?;
     open(&pr)?;
-    // The person approved this agent. If the project has another one now,
-    // they see it on a new card first.
+    // The person approved this agent: no other one may do the work.
     let now = match &pr.acts_as {
         ActsAs::Agent { agent } => Some(agent.as_str()),
         ActsAs::Owner { .. } => None,
     };
-    if now != agent {
-        return Err(no("the project has another agent now: ask again"));
-    }
+    let chosen = match agent {
+        Some(a) if now != Some(a) => {
+            // Another agent of the project, or the project changed since.
+            crate::progress::agent_of(app, &team, a, &pr).await?;
+            Some(a.to_string())
+        }
+        None if now.is_some() => {
+            return Err(no("the project has an agent of its own now: ask again"));
+        }
+        _ => None,
+    };
     let id = key_id("th", &[key]);
     let link = format!("/threads/{team}/{id}");
     let at = now_ms();
@@ -777,6 +804,7 @@ async fn start(
             quick: false,
             expires: None,
             context: None,
+            agent: chosen,
         };
         app.spaces.insert(&team, &thread).await?;
     }

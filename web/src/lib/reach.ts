@@ -3,6 +3,7 @@ import { MutationCache, QueryCache } from '@tanstack/react-query';
 import { ApiError, isOffline } from '../api/client';
 import { AccessError } from '../pwa/access';
 import { isCompany } from './company';
+import { plural } from './format';
 
 /**
  * Whether the app reaches a node.
@@ -90,6 +91,41 @@ export function banner(
   return r === 'no-node'
     ? { lead: 'Ether is paused.', text: `${company ? 'It does not answer now' : 'No node is on'}: ${copy}. Changes are off; new messages wait here.` }
     : { lead: 'No connection.', text: `This device is offline: ${copy}. Changes are off; new messages wait here.` };
+}
+
+/** While no node answers, the app asks again this often. */
+export const RETRY_MS = 30_000;
+
+/** Whole seconds until the app asks again, from its last try. */
+export function retryIn(last: number, now: number): number {
+  return Math.max(0, Math.ceil((last + RETRY_MS - now) / 1000));
+}
+
+/**
+ * The strip of a phone with no answer: one line, and a note under it. Only a
+ * phone that lost its own connection knows that the work goes on: `worker` is
+ * who works in the open thread.
+ */
+export function phoneStrip(r: Reach, seconds: number, ageText: string, worker?: string): { text: string; note: string } {
+  const again = seconds > 0 ? `Trying again in ${seconds} s.` : 'Trying again now.';
+  const seen = `Last update ${ageText}.`;
+  if (r === 'no-connection') {
+    return {
+      text: `No connection. ${again}`,
+      note: `${seen} ${worker ? `${worker} keeps working on its node; this` : 'Work continues; this'} phone only lost the connection.`,
+    };
+  }
+  return { text: `Ether does not answer. ${again}`, note: `${seen} You see the copy that this phone kept.` };
+}
+
+/** Say that the store does not save only when it lasts: a single late save is no problem. */
+const UNSAVED_MIN_MS = 60_000;
+
+/** The banner of a store that does not save, or null. */
+export function storeBanner(unsaved: number | null | undefined): { lead: string; text: string } | null {
+  if (!unsaved || unsaved < UNSAVED_MIN_MS) return null;
+  const m = plural(Math.floor(unsaved / 60_000), 'minute');
+  return { lead: `The store has not saved for ${m}.`, text: `Work continues. If the server stops now, the work of the last ${m} is lost.` };
 }
 
 /** How long the app waits for a node that restarts for an update, before it shows the normal offline state. */

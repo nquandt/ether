@@ -381,8 +381,8 @@ impl Keeper {
             let person = match rec.person.as_str() {
                 "" => None,
                 id => match app.spaces.get::<Person>(DEPLOYMENT, id).await? {
-                    Some(p) => Some(p),
-                    None => return Ok(false),
+                    Some(p) if !p.removed => Some(p),
+                    _ => return Ok(false),
                 },
             };
             let team = app

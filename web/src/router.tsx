@@ -6,7 +6,9 @@ import { ThreadPage } from './pages/Thread';
 import { InboxPage } from './pages/Inbox';
 import { ProjectPage } from './pages/Project';
 import { WorkPage } from './pages/Work';
+import { WorkItemPage } from './pages/WorkItem';
 import { SpacePage } from './pages/Space';
+import { SetupTokenPage } from './pages/SetupToken';
 import { AgentsPage } from './pages/Agents';
 import { GoOnce, useProjectLink } from './shell/places';
 import { SettingsPage } from './pages/settings/Settings';
@@ -17,7 +19,13 @@ const rootRoute = createRootRoute({ component: Root });
 
 const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
 
-const home = createRoute({ getParentRoute: () => rootRoute, path: '/', component: Home });
+const home = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/',
+  /** `agent`: "Ask <agent>", the composer starts with that agent. */
+  validateSearch: (s: Record<string, unknown>): { agent?: string } => ({ agent: str(s.agent) }),
+  component: Home,
+});
 
 export const claimRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -59,6 +67,8 @@ const work = createRoute({
   validateSearch: (s: Record<string, unknown>): { in?: string; item?: string } => ({ in: str(s.in), item: str(s.item) }),
   component: WorkPage,
 });
+/** The full page of one work item. The peek of a list has the same content. */
+const workItem = createRoute({ getParentRoute: () => rootRoute, path: '/work/$item', component: WorkItemPage });
 const space = createRoute({ getParentRoute: () => rootRoute, path: '/space', component: SpacePage });
 
 export const projectRoute = createRoute({
@@ -108,7 +118,10 @@ export const agentRoute = createRoute({ getParentRoute: () => rootRoute, path: '
 const settings = createRoute({ getParentRoute: () => rootRoute, path: '/settings', component: SettingsPage });
 const settingsPage = createRoute({ getParentRoute: () => rootRoute, path: '/settings/$page', component: SettingsPage });
 
+const setupToken = createRoute({ getParentRoute: () => rootRoute, path: '/setup/token', component: SetupTokenPage });
+
 const routeTree = rootRoute.addChildren([
+  setupToken,
   home,
   claimRoute,
   signInRoute,
@@ -117,6 +130,7 @@ const routeTree = rootRoute.addChildren([
   threadRoute,
   inbox,
   work,
+  workItem,
   space,
   projectRoute,
   projectSettings,

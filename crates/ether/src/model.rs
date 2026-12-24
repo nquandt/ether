@@ -283,6 +283,16 @@ pub enum Query {
         key: Option<String>,
         limit: Option<i64>,
     },
+    /// The audit records, newest first. Only to a leader that has
+    /// [`crate::audit::CAP_AUDIT`]. With `ended`, not those of a run that
+    /// works.
+    Audit {
+        filter: crate::audit::AuditFilter,
+        cursor: Option<crate::audit::Cursor>,
+        limit: usize,
+        #[serde(default)]
+        ended: bool,
+    },
 }
 
 pub struct Model;
@@ -305,6 +315,7 @@ impl ether_store::Machine for Model {
             CREATE INDEX obj_kind ON obj (kind, sort);",
         )?;
         conn.execute_batch(OUTBOX)?;
+        crate::audit::migrate(conn)?;
         crate::recall::migrate(conn)
     }
 
@@ -312,6 +323,7 @@ impl ether_store::Machine for Model {
         // A space file from before the outbox gets the empty table; the log
         // then fills it like on every other node.
         conn.execute_batch(OUTBOX)?;
+        crate::audit::migrate(conn)?;
         crate::recall::migrate(conn)
     }
 
@@ -947,6 +959,12 @@ pub fn query(conn: &Connection, q: &Query, seq: u64) -> Result<Value, String> {
             let rows = st.query_map(params![due.map(|d| d as i64), state, key, limit], row_json)?;
             Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
         }
+        Query::Audit {
+            filter,
+            cursor,
+            limit,
+            ended,
+        } => crate::audit::query(conn, filter, cursor.as_ref(), (*limit).min(1000), *ended),
     })();
     r.map_err(|e| e.to_string())
 }

@@ -1,17 +1,19 @@
 import { useState } from 'react';
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import type { WorkItem } from '../api/client';
+import type { ListedItem } from '../api/client';
 import { useProjects, useThreads, useWork } from '../api/hooks';
 import { plural, useIsPhone } from '../lib/format';
 import { splitArchived } from '../lib/search';
-import { workGroups } from '../lib/work';
+import { capTodo, workGroups } from '../lib/work';
 import { useCtx } from '../shell/me';
+import { GoOnce } from '../shell/places';
 import { PhoneTop } from '../shell/Shell';
 import { Empty, QueryState } from '../ui/bits';
 import { ProjectForm } from '../ui/forms';
 import { PlacePicker } from '../ui/PlacePicker';
 import { PausedView } from './Paused';
-import { Peek, PhoneWorkList, threadOf, WorkRow } from './Project';
+import { PhoneWorkList, WorkRow } from './Project';
+import { Peek, threadOf } from './WorkItem';
 
 /** Work in the sidebar: the work items of every project, what needs the person first. */
 export function WorkPage() {
@@ -23,6 +25,7 @@ export function WorkPage() {
   const threads = useThreads();
   const work = useWork();
   const [showDone, setShowDone] = useState(false);
+  const [allTodo, setAllTodo] = useState(false);
   const active = splitArchived(projects.data).active;
   const name = (id: string) => active.find((p) => p.id === id)?.name;
 
@@ -41,7 +44,7 @@ export function WorkPage() {
   }
 
   const items = (work.data ?? []).filter((i) => name(i.project) && (!search.in || i.project === search.in));
-  const tOf = (i: WorkItem) => threadOf(i, threads.data);
+  const tOf = (i: ListedItem) => threadOf(i, threads.data);
   const sel = items.find((i) => i.id === search.item);
   const show = (s: { in?: string; item?: string }) => void navigate({ to: '/work', search: { ...search, ...s }, replace: true });
   const open = (item: string) => show({ item });
@@ -56,9 +59,9 @@ export function WorkPage() {
         <PhoneTop title="Work" place="All projects" />
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>
           <QueryState q={work} what="the work items" />
-          <PhoneWorkList items={items} threadOf={tOf} onOpen={open} />
+          <PhoneWorkList items={items} threadOf={tOf} />
           {none}
-          {peek}
+          {search.item && <GoOnce key={search.item} to={{ to: '/work/$item', params: { item: search.item } }} />}
         </div>
       </>
     );
@@ -91,7 +94,7 @@ export function WorkPage() {
                       Show done items
                     </button>
                   ) : (
-                    g.items.map((i) => (
+                    capTodo(g, allTodo).shown.map((i) => (
                       <WorkRow
                         key={i.id}
                         i={i}
@@ -102,6 +105,11 @@ export function WorkPage() {
                         onOpen={() => open(i.id)}
                       />
                     ))
+                  )}
+                  {capTodo(g, allTodo).more > 0 && (
+                    <button className="f-more w-more" onClick={() => setAllTodo(true)}>
+                      {capTodo(g, allTodo).more} more
+                    </button>
                   )}
                 </div>
               ),

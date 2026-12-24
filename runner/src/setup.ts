@@ -1,10 +1,9 @@
 // The setup of a run's sandbox after the clone and before the harness starts,
 // as the thread shows it: what runs now, then how it ended and how long it
-// took. The install of the project's tools (tools.ts) is its only step today;
-// a next step (a command that a project sets, such as `dotnet restore`)
-// comes after it on the same Setup, and so gets the same time limit, stop,
-// output and handling of a failure. Several repositories are set up one
-// after the other on the same Setup too.
+// took: the install of the project's tools (tools.ts), then the command that
+// the project sets (command.ts), each on its own Setup with its own time
+// limit, and with the same stop, output and handling of a failure. The tools
+// of several repositories are installed one after the other on one Setup.
 
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
@@ -92,15 +91,18 @@ export class Setup {
     this.#o.onStep({ state: "done", title: this.#timed(title), detail });
   }
 
-  /** Shows the failure in the thread. Returns its text, for the agent. */
-  failed(title: string, r: Out): string {
+  /**
+   * Shows the failure in the thread. Returns its text, for the agent. `said`
+   * is what the output says, if not the useful lines of mise.
+   */
+  failed(title: string, r: Out, said?: string): string {
     const text = `${r.err}\n${r.out}`;
     const blocked = blockedHosts(text);
     const parts: string[] = [];
     if (r.ended === "limit") parts.push(`It did not finish within ${took(this.#o.limitMs)}, so it was stopped.`);
     if (r.ended === "stop") parts.push("The run was stopped.");
     if (blocked.length) parts.push(blockedText(blocked));
-    const why = r.ended === "stop" ? "" : excerpt(text);
+    const why = said ?? (r.ended === "stop" ? "" : excerpt(text));
     if (why) parts.push(why);
     const detail = parts.join("\n");
     this.#o.onStep({ state: "failed", title: this.#timed(title), detail: detail || null });

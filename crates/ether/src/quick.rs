@@ -215,6 +215,7 @@ mod tests {
             quick,
             expires,
             context: Some("Billing · Work board · 29 items".into()),
+            agent: None,
         }
     }
 

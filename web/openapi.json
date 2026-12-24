@@ -27,7 +27,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/Agent"
+                    "$ref": "#/components/schemas/ListedAgent"
                   }
                 }
               }
@@ -181,6 +181,224 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/audit": {
+      "get": {
+        "tags": [
+          "deployment"
+        ],
+        "summary": "The model calls, Git calls and network connections of the runs in the\nteam space, newest first. An owner reads all of them; the person who made\na project reads those of that project (send `project`).",
+        "operationId": "audit_page",
+        "parameters": [
+          {
+            "name": "person",
+            "in": "query",
+            "description": "The ID of the person whom the run acts as, or who started its thread.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "agent",
+            "in": "query",
+            "description": "The ID of the agent that the run acts as.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AuditKind"
+            }
+          },
+          {
+            "name": "result",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AuditResult"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "The oldest time, in ms.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The newest time, in ms.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next` of the page before.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/audit/export": {
+      "get": {
+        "tags": [
+          "deployment"
+        ],
+        "summary": "All records of the filter as one file.",
+        "operationId": "audit_export",
+        "parameters": [
+          {
+            "name": "person",
+            "in": "query",
+            "description": "The ID of the person whom the run acts as, or who started its thread.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "agent",
+            "in": "query",
+            "description": "The ID of the agent that the run acts as.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AuditKind"
+            }
+          },
+          {
+            "name": "result",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AuditResult"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "The oldest time, in ms.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The newest time, in ms.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "description": "Default `csv`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AuditFormat"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1875,7 +2093,7 @@
         "tags": [
           "setup"
         ],
-        "summary": "Lets a removed person back in (owners only): they can sign in again. With\nEntra sign-in their groups still decide.",
+        "summary": "Lets a removed person back in (owners only): they can sign in again. With\nEntra sign-in their groups still decide. Memberships and accounts do not\ncome back.",
         "operationId": "restore_person",
         "parameters": [
           {
@@ -1922,7 +2140,7 @@
         "tags": [
           "setup"
         ],
-        "summary": "Removes a person at once (owners only): all their sessions end, Ether\nforgets their Microsoft account, and nothing new starts for them, also\nnot their schedules and triggers. They cannot sign in, whatever their\nEntra groups say, until an owner lets them back in. What they made stays.",
+        "summary": "Removes a person in one step (owners only). All their sessions and\nwaiting sign-ins end, their work stops, they leave every project, and\nEther deletes their own models, Git accounts and Microsoft account with\nthe secrets. They cannot sign in, whatever their Entra groups say, until\nan owner lets them back in. What they made stays, with their name.\n`cleared` in the answer says that nothing is left to do; without it Ether\ngoes on by itself. The same call again is safe.",
         "operationId": "remove_person",
         "parameters": [
           {
@@ -1950,6 +2168,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/people/{id}/removal": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "What the removal of a person would do now (owners only), for the dialog\nbefore it.",
+        "operationId": "removal_plan",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The person's ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemovalPlan"
                 }
               }
             }
@@ -3543,7 +3810,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/WorkItem"
+                    "$ref": "#/components/schemas/ListedItem"
                   }
                 }
               }
@@ -4006,6 +4273,46 @@
           }
         }
       },
+      "AgentWork": {
+        "type": "object",
+        "description": "The run that an agent works on.",
+        "required": [
+          "space",
+          "thread",
+          "state",
+          "started"
+        ],
+        "properties": {
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "space": {
+            "type": "string"
+          },
+          "started": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/RunState"
+          },
+          "thread": {
+            "type": "string"
+          }
+        }
+      },
       "ApiError": {
         "type": "object",
         "required": [
@@ -4050,6 +4357,229 @@
             "description": "Default: the newest version that a node shows as available."
           }
         }
+      },
+      "Assignee": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "agent",
+              "kind"
+            ],
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "agent"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "person",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "person"
+                ]
+              },
+              "person": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "Who a work item goes to."
+      },
+      "AuditEntry": {
+        "type": "object",
+        "description": "One record of the audit.",
+        "required": [
+          "id",
+          "kind",
+          "created",
+          "run",
+          "action",
+          "target",
+          "ok",
+          "result"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "What was done, in a word or two: `call`, `fetch`, `push`, `connect`."
+          },
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agent_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bytes_down": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "bytes_up": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The bytes that left the sandbox, and those that came back.",
+            "minimum": 0
+          },
+          "cost_micros": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "At list prices, in millionths of a US dollar.",
+            "minimum": 0
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AuditKind"
+          },
+          "ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "person": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who the run acts as, or who started its thread. None: a schedule or a\ntrigger of a project started it."
+          },
+          "person_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "result": {
+            "type": "string",
+            "description": "The answer in short: `200`, `refused: <why>`."
+          },
+          "run": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string",
+            "description": "The model, the repository, or the host with its port."
+          },
+          "thread": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The thread of the run. None if the run is not there."
+          },
+          "tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "AuditFormat": {
+        "type": "string",
+        "enum": [
+          "csv",
+          "json"
+        ]
+      },
+      "AuditKind": {
+        "type": "string",
+        "enum": [
+          "model",
+          "git",
+          "network"
+        ]
+      },
+      "AuditPage": {
+        "type": "object",
+        "description": "One page of the audit.",
+        "required": [
+          "entries",
+          "keep_days"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEntry"
+            }
+          },
+          "keep_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Ether deletes a record after this number of days. 0: never.",
+            "minimum": 0
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send it as `cursor` for the next page. None: this is the end."
+          }
+        }
+      },
+      "AuditResult": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "failed"
+        ]
       },
       "AuthorKind": {
         "type": "string",
@@ -4348,6 +4878,39 @@
           }
         }
       },
+      "CheckCounts": {
+        "type": "object",
+        "description": "How many checks of a PR are in each state, when Ether last read them.",
+        "required": [
+          "passed",
+          "failed",
+          "running",
+          "total"
+        ],
+        "properties": {
+          "failed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "passed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "running": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Checks that wait or run.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "CheckReport": {
         "type": "object",
         "required": [
@@ -4400,6 +4963,27 @@
           "passed",
           "failed"
         ]
+      },
+      "CiFixed": {
+        "type": "object",
+        "description": "Failed checks of a PR that pass again after fix runs.",
+        "required": [
+          "at",
+          "tries"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "tries": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many fix runs it took.",
+            "minimum": 0
+          }
+        }
       },
       "ClaimBody": {
         "type": "object",
@@ -4674,6 +5258,10 @@
           "name": {
             "type": "string"
           },
+          "sandbox_limits": {
+            "$ref": "#/components/schemas/SandboxLimits",
+            "description": "The most that a project may set for its sandboxes."
+          },
           "team_space": {
             "type": "string",
             "description": "The team space where new projects go."
@@ -4720,6 +5308,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "sandbox_limits": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SandboxLimits",
+                "description": "The most that a project may set for its sandboxes. Runs that start\nlater keep to it, also in projects with a higher value."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "version": {
@@ -4917,6 +5516,82 @@
           "pull_request"
         ]
       },
+      "FailedTry": {
+        "type": "object",
+        "description": "One try of a run that failed. The first makes Ether try again by itself.",
+        "required": [
+          "node",
+          "error",
+          "step",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "error": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string",
+            "description": "The node that ran it."
+          },
+          "step": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The last step that was saved before it failed.",
+            "minimum": 0
+          }
+        }
+      },
+      "Failure": {
+        "type": "object",
+        "description": "Why the run failed.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "during": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The command that ran when it failed."
+          },
+          "had_gb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The memory or disk that the sandbox had, in GB, if that ran out.",
+            "minimum": 0
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FailureKind"
+          },
+          "more_gb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "A retry can have this much. None: the deployment allows no more, or\nmore does not help.",
+            "minimum": 0
+          }
+        }
+      },
+      "FailureKind": {
+        "type": "string",
+        "enum": [
+          "memory",
+          "disk",
+          "empty_repo",
+          "other"
+        ]
+      },
       "FileChange": {
         "type": "object",
         "required": [
@@ -4955,6 +5630,33 @@
           "created"
         ],
         "properties": {
+          "cache_read_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Input from the provider's cache.",
+            "minimum": 0
+          },
+          "cache_write_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Input that the provider put in its cache.",
+            "minimum": 0
+          },
+          "cost_micros": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The cost at list prices, in millionths of a US dollar.",
+            "minimum": 0
+          },
           "created": {
             "type": "integer",
             "format": "int64",
@@ -4963,14 +5665,38 @@
           "id": {
             "type": "string"
           },
+          "input_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The usage as the provider's answer told it, once the answer ended\n(see [`crate::usage`]). None: it told none, the call failed, or the\nrecord is of an older version. New input, without the cached part.",
+            "minimum": 0
+          },
           "kind": {
             "$ref": "#/components/schemas/BackendKind",
             "description": "The backend kind of the run."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model that the call asked for."
           },
           "ms": {
             "type": "integer",
             "format": "int64",
             "description": "From the call to the answer's headers (a stream goes on after it).",
+            "minimum": 0
+          },
+          "output_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
             "minimum": 0
           },
           "path": {
@@ -5457,6 +6183,17 @@
           "created"
         ],
         "properties": {
+          "about": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProblemAbout",
+                "description": "For an item that closes by itself when its cause is gone."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "agent": {
             "type": [
               "string",
@@ -5652,10 +6389,86 @@
         ],
         "description": "What an event trigger does with an event that Ether sees late (it came\nin while Ether was paused)."
       },
+      "ListedAgent": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Agent"
+          },
+          {
+            "type": "object",
+            "required": [
+              "merged_this_month"
+            ],
+            "properties": {
+              "last_run": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "When its last run changed; only runs that the person may read count.",
+                "minimum": 0
+              },
+              "merged_this_month": {
+                "type": "integer",
+                "format": "int64",
+                "description": "How many of its PRs were merged this month.",
+                "minimum": 0
+              },
+              "working": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AgentWork",
+                    "description": "What it works on now, if the person who asks may read it."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "description": "An agent as the lists show it."
+      },
+      "ListedItem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/WorkItem"
+          },
+          {
+            "$ref": "#/components/schemas/Progress"
+          },
+          {
+            "type": "object",
+            "required": [
+              "spent_cents",
+              "runs"
+            ],
+            "properties": {
+              "runs": {
+                "type": "integer",
+                "format": "int64",
+                "description": "How many runs it had.",
+                "minimum": 0
+              },
+              "spent_cents": {
+                "type": "integer",
+                "format": "int64",
+                "description": "What all its runs cost."
+              }
+            }
+          }
+        ],
+        "description": "A work item as the lists show it."
+      },
       "ListedThread": {
         "allOf": [
           {
             "$ref": "#/components/schemas/Thread"
+          },
+          {
+            "$ref": "#/components/schemas/Progress"
           },
           {
             "type": "object",
@@ -5724,6 +6537,15 @@
               "type": "string"
             },
             "description": "The spaces that this person sees: the team space first."
+          },
+          "store_unsaved_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The leader of the deployment space cannot save to the store: for how\nlong, in ms. None while saves go through. The reason is for an owner\nonly (`GET /deployment/storage`).",
+            "minimum": 0
           }
         }
       },
@@ -5936,6 +6758,28 @@
           "just_me",
           "team"
         ]
+      },
+      "MoreRoom": {
+        "type": "object",
+        "description": "More memory or disk than the project has, for the runs of one thread: a\nperson asked for it after a run failed (see [`crate::failure`]).",
+        "properties": {
+          "disk_gb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "memory_gb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        }
       },
       "MoveState": {
         "type": "object",
@@ -6427,6 +7271,13 @@
           "text"
         ],
         "properties": {
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For a project thread: the agent that works in it, one that has the\nproject in its list. None: the agent of the project."
+          },
           "backend": {
             "type": [
               "string",
@@ -6510,6 +7361,17 @@
           "title"
         ],
         "properties": {
+          "assignee": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Assignee",
+                "description": "An agent that may work in the project, or a person who may read it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "body": {
             "type": [
               "string",
@@ -6606,6 +7468,15 @@
               "null"
             ],
             "description": "A newer (or, when pinned, the pinned) version that the source offers."
+          },
+          "cert_expires": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the certificate of the node ends, in ms (none from an older\nnode).",
+            "minimum": 0
           },
           "checked": {
             "type": "integer",
@@ -7072,6 +7943,15 @@
           "created"
         ],
         "properties": {
+          "cleared": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the removal was complete: no session, no running work, no\nmembership and no account is left. None while Ether still works on it.",
+            "minimum": 0
+          },
           "created": {
             "type": "integer",
             "format": "int64",
@@ -7099,6 +7979,22 @@
           "removed": {
             "type": "boolean",
             "description": "An owner removed the person: they cannot sign in and nothing starts\nfor them, whatever their groups say, until an owner lets them back in."
+          },
+          "removed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When an owner removed the person. None also for a person whom an\nearlier version removed.",
+            "minimum": 0
+          },
+          "removed_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The owner who removed them (a person ID)."
           },
           "space": {
             "type": "string",
@@ -7204,8 +8100,30 @@
             "type": "boolean",
             "description": "The branch is gone from the host: the next run makes a new branch."
           },
+          "check_counts": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CheckCounts",
+                "description": "The checks by state. None: Ether did not read them yet, or the PR has\nno checks."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "checks": {
             "$ref": "#/components/schemas/Checks"
+          },
+          "ci_fixed": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CiFixed",
+                "description": "The last time that its failed checks passed again after Ether worked\non them."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "failed_checks": {
             "type": "array",
@@ -7222,6 +8140,15 @@
           },
           "host": {
             "$ref": "#/components/schemas/GitHost"
+          },
+          "merged_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the PR was merged (ms).",
+            "minimum": 0
           },
           "number": {
             "type": "integer",
@@ -7266,6 +8193,82 @@
           },
           "url": {
             "type": "string"
+          }
+        }
+      },
+      "ProblemAbout": {
+        "type": "object",
+        "description": "The problem of an Inbox item: the client shows its main action.",
+        "required": [
+          "cause",
+          "subject"
+        ],
+        "properties": {
+          "cause": {
+            "$ref": "#/components/schemas/ProblemCause"
+          },
+          "subject": {
+            "type": "string",
+            "description": "The ID of the Git connection, the model or the agent."
+          }
+        }
+      },
+      "ProblemCause": {
+        "type": "string",
+        "description": "What is wrong, for an item that closes by itself (see\n[`crate::problems`]).",
+        "enum": [
+          "git_connection",
+          "model_sign_in",
+          "agent_stopped",
+          "budget_used"
+        ]
+      },
+      "Progress": {
+        "type": "object",
+        "description": "How far the newest run of a thread is.",
+        "properties": {
+          "plan_done": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "And how many of them are done.",
+            "minimum": 0
+          },
+          "plan_size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "While the run works and it has a plan: how many items the plan has.",
+            "minimum": 0
+          },
+          "question": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The question that the run waits on."
+          },
+          "run_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The number of the run in its project or space. None: a node of an\nolder version started the run.",
+            "minimum": 0
+          },
+          "step": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "While the run works: its last step.",
+            "minimum": 0
           }
         }
       },
@@ -7349,6 +8352,10 @@
               "$ref": "#/components/schemas/ProjectRepo"
             },
             "description": "The project's repositories, at most [`MAX_REPOS`]. All are equal: a\nsandbox clones each of them, in its own folder."
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/ProjectSandbox",
+            "description": "The setup command and the size of its sandboxes."
           },
           "space": {
             "type": "string"
@@ -7467,6 +8474,17 @@
             },
             "description": "The whole list of repositories. The owner or the person who made the\nproject. New runs only: a run that works keeps its list."
           },
+          "sandbox": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProjectSandbox",
+                "description": "The setup command and the size of the project's sandboxes, all of it.\nInside the deployment's `sandbox_limits`. The owner or the person who\nmade the project."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "trusted_authors": {
             "type": [
               "array",
@@ -7520,6 +8538,53 @@
           }
         }
       },
+      "ProjectSandbox": {
+        "type": "object",
+        "description": "The sandbox settings of a project. A value that is not there: Ether's own.",
+        "properties": {
+          "cpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "disk_gb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Only an Azure sandbox group has a disk limit.",
+            "minimum": 0
+          },
+          "memory_gb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "setup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A shell command that each new sandbox runs after the clone and the\ninstall of the tools, before the agent begins. It runs in the\nrepository's folder (with several, in the folder above them), with\nthe rights of the run."
+          },
+          "setup_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Its time limit; 10 minutes with none.",
+            "minimum": 0
+          }
+        }
+      },
       "Question": {
         "type": "object",
         "required": [
@@ -7535,6 +8600,85 @@
           },
           "text": {
             "type": "string"
+          }
+        }
+      },
+      "RemovalPlan": {
+        "type": "object",
+        "description": "What a removal does, for the dialog before it. Only counts: the names of\na person's accounts are their own.",
+        "required": [
+          "sessions",
+          "waiting_sign_ins",
+          "runs",
+          "projects",
+          "only_member",
+          "models",
+          "git_accounts",
+          "microsoft",
+          "schedules_stop",
+          "schedules_stay",
+          "entra",
+          "last_owner"
+        ],
+        "properties": {
+          "entra": {
+            "type": "boolean",
+            "description": "People sign in through the deployment's Microsoft Entra groups: take\nthe person out of the group too."
+          },
+          "git_accounts": {
+            "type": "integer",
+            "description": "Their own Git accounts.",
+            "minimum": 0
+          },
+          "last_owner": {
+            "type": "boolean",
+            "description": "The person is the last owner: they cannot be removed."
+          },
+          "microsoft": {
+            "type": "boolean",
+            "description": "Ether keeps a Microsoft account of the person."
+          },
+          "models": {
+            "type": "integer",
+            "description": "Their own models (keys and logins).",
+            "minimum": 0
+          },
+          "only_member": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The projects where they are the only member: the owner who removes\nthem takes their place."
+          },
+          "projects": {
+            "type": "integer",
+            "description": "The projects that the person is a member of.",
+            "minimum": 0
+          },
+          "runs": {
+            "type": "integer",
+            "description": "Runs that work, wait or queue for the person.",
+            "minimum": 0
+          },
+          "schedules_stay": {
+            "type": "integer",
+            "description": "Schedules and triggers that the person added to projects that act as\nan agent: they go on.",
+            "minimum": 0
+          },
+          "schedules_stop": {
+            "type": "integer",
+            "description": "Schedules and triggers of projects that act as the person: they stop.",
+            "minimum": 0
+          },
+          "sessions": {
+            "type": "integer",
+            "description": "The devices that are signed in as the person.",
+            "minimum": 0
+          },
+          "waiting_sign_ins": {
+            "type": "integer",
+            "description": "Sign-ins that the person approved and that no device used yet.",
+            "minimum": 0
           }
         }
       },
@@ -7651,6 +8795,17 @@
               "null"
             ]
           },
+          "failure": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Failure",
+                "description": "Why it failed."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "fix_runs": {
             "type": "integer",
             "format": "int32",
@@ -7691,9 +8846,29 @@
           "model": {
             "type": "string"
           },
+          "more_room": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MoreRoom",
+                "description": "More memory or disk than the project sets, for this thread."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "needs": {
             "$ref": "#/components/schemas/Needs",
             "description": "What the run needs of the node that takes it (from its project)."
+          },
+          "number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Its number in the project or the personal space: 1, 2, 3. None: a\nnode of an older version started it (see [`crate::progress`]).",
+            "minimum": 0
           },
           "parked": {
             "type": "boolean",
@@ -7759,6 +8934,17 @@
             "type": "integer",
             "format": "int64"
           },
+          "start": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Start",
+                "description": "What its newest sandbox did before the agent began."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "started": {
             "type": "integer",
             "format": "int64",
@@ -7784,6 +8970,13 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "tries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FailedTry"
+            },
+            "description": "The tries that failed, since a person started or retried it."
           },
           "ui_request": {
             "type": [
@@ -7843,6 +9036,21 @@
               }
             ]
           },
+          "ci_tries": {
+            "type": "integer",
+            "format": "int32",
+            "description": "For the PR loop: the fix runs for failed checks since they last\npassed.",
+            "minimum": 0
+          },
+          "commits": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The commits of the run branch on the host; none before the first push\n(or if an older version pushed it).",
+            "minimum": 0
+          },
           "fixed_sha": {
             "type": [
               "string",
@@ -7879,6 +9087,10 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "unpushed": {
+            "type": "boolean",
+            "description": "The work folder has changes that the branch on the host does not have."
           }
         }
       },
@@ -7931,6 +9143,38 @@
           "host",
           "aca"
         ]
+      },
+      "SandboxLimits": {
+        "type": "object",
+        "description": "The most that a project may set. Of the deployment.",
+        "required": [
+          "cpus",
+          "memory_gb",
+          "disk_gb",
+          "setup_minutes"
+        ],
+        "properties": {
+          "cpus": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "disk_gb": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "memory_gb": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "setup_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
       },
       "Schedule": {
         "type": "object",
@@ -8139,6 +9383,99 @@
           }
         }
       },
+      "Start": {
+        "type": "object",
+        "description": "The start of the run's newest sandbox.",
+        "required": [
+          "at",
+          "steps"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The number of the run's step that says where it was set up: the\nthread shows the start there.",
+            "minimum": 0
+          },
+          "ready": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the agent could begin (ms); none while the sandbox starts.",
+            "minimum": 0
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StartStep"
+            }
+          }
+        }
+      },
+      "StartState": {
+        "type": "string",
+        "enum": [
+          "running",
+          "done",
+          "failed",
+          "stopped"
+        ]
+      },
+      "StartStep": {
+        "type": "object",
+        "required": [
+          "what",
+          "state",
+          "title",
+          "started"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its output, or why it failed."
+          },
+          "ended": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "started": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it began and ended (ms).",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/StartState"
+          },
+          "title": {
+            "type": "string"
+          },
+          "what": {
+            "$ref": "#/components/schemas/StartWhat"
+          }
+        }
+      },
+      "StartWhat": {
+        "type": "string",
+        "enum": [
+          "create",
+          "wake",
+          "connect",
+          "clone",
+          "tools",
+          "command",
+          "other"
+        ]
+      },
       "Step": {
         "type": "object",
         "required": [
@@ -8298,6 +9635,15 @@
           "online"
         ],
         "properties": {
+          "cert_expires": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When its certificate ends, in ms. None for a service that has not\nsaid it yet.",
+            "minimum": 0
+          },
           "kind": {
             "oneOf": [
               {
@@ -8417,6 +9763,13 @@
           "updated"
         ],
         "properties": {
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The agent that the person chose for the thread. None: the agent of\nits project."
+          },
           "context": {
             "type": [
               "string",
@@ -9194,6 +10547,16 @@
           "updated"
         ],
         "properties": {
+          "assignee": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Assignee"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "body": {
             "type": "string"
           },
@@ -9201,6 +10564,13 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "created_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The person who added it. None: it is from before Ether kept this."
           },
           "id": {
             "type": "string"
@@ -9247,6 +10617,17 @@
       "WorkPatch": {
         "type": "object",
         "properties": {
+          "assignee": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Assignee",
+                "description": "An agent that may work in the project, or a person who may read it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "body": {
             "type": [
               "string",
@@ -9268,6 +10649,13 @@
               "string",
               "null"
             ]
+          },
+          "unassign": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true`: the item goes to nobody."
           },
           "version": {
             "type": [

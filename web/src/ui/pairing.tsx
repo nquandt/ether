@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { useLocation } from '@tanstack/react-router';
+import { Link, useLocation } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import type { PairRequest } from '../api/client';
 import { api, call } from '../api/client';
 import { useAct, usePairings } from '../api/hooks';
-import { pairIdOf, requestLine } from '../lib/pairing';
+import { pairIdOf, requestLine, waitingText } from '../lib/pairing';
 import { useCtx } from '../shell/me';
 import { ErrorLine, QueryState } from './bits';
 
@@ -54,7 +54,7 @@ export function PairRequestRow({ r, onLater }: { r: PairRequest; onLater?: () =>
 
 /**
  * The prompt on every signed-in device: an amber banner (it needs you) for
- * each new device that waits. "Not now" hides it on this device; it stays
+ * the new device that waits, or one with a count for more. "Not now" hides it on this device; it stays
  * in Settings, My devices until it expires. The approval page of the
  * QR link shows it instead, and My devices shows it too: one
  * prompt on a page, not two.
@@ -65,6 +65,21 @@ export function PairBanners() {
   const [later, setLater] = useState<string[]>([]);
   if (pairIdOf(loc.pathname) || loc.pathname === '/settings/my-devices') return null;
   const open = (pairings.data ?? []).filter((r) => !later.includes(r.id));
+  if (open.length > 1) {
+    return (
+      <div className="banner warn pair-many" role="alert">
+        <span className="grow">
+          <b>{waitingText(open.length)}</b> <span className="muted">Check the code of each one before you approve it.</span>
+        </span>
+        <Link to="/settings/$page" params={{ page: 'my-devices' }} className="f-btn">
+          Look at them
+        </Link>
+        <button className="f-btn" onClick={() => setLater([...later, ...open.map((r) => r.id)])}>
+          Not now
+        </button>
+      </div>
+    );
+  }
   return (
     <>
       {open.map((r) => (

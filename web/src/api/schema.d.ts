@@ -77,6 +77,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The model calls, Git calls and network connections of the runs in the
+         *     team space, newest first. An owner reads all of them; the person who made
+         *     a project reads those of that project (send `project`).
+         */
+        get: operations["audit_page"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** All records of the filter as one file. */
+        get: operations["audit_export"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/azure-models": {
         parameters: {
             query?: never;
@@ -852,17 +890,41 @@ export interface paths {
         get?: never;
         /**
          * Lets a removed person back in (owners only): they can sign in again. With
-         *     Entra sign-in their groups still decide.
+         *     Entra sign-in their groups still decide. Memberships and accounts do not
+         *     come back.
          */
         put: operations["restore_person"];
         post?: never;
         /**
-         * Removes a person at once (owners only): all their sessions end, Ether
-         *     forgets their Microsoft account, and nothing new starts for them, also
-         *     not their schedules and triggers. They cannot sign in, whatever their
-         *     Entra groups say, until an owner lets them back in. What they made stays.
+         * Removes a person in one step (owners only). All their sessions and
+         *     waiting sign-ins end, their work stops, they leave every project, and
+         *     Ether deletes their own models, Git accounts and Microsoft account with
+         *     the secrets. They cannot sign in, whatever their Entra groups say, until
+         *     an owner lets them back in. What they made stays, with their name.
+         *     `cleared` in the answer says that nothing is left to do; without it Ether
+         *     goes on by itself. The same call again is safe.
          */
         delete: operations["remove_person"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/people/{id}/removal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What the removal of a person would do now (owners only), for the dialog
+         *     before it.
+         */
+        get: operations["removal_plan"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1659,6 +1721,17 @@ export interface components {
              */
             version?: number | null;
         };
+        /** @description The run that an agent works on. */
+        AgentWork: {
+            project?: string | null;
+            /** Format: int64 */
+            run_number?: number | null;
+            space: string;
+            /** Format: int64 */
+            started: number;
+            state: components["schemas"]["RunState"];
+            thread: string;
+        };
         ApiError: {
             /**
              * @description `refused`, `unavailable`, `not_found`, `unauthorized`, `forbidden`,
@@ -1676,6 +1749,76 @@ export interface components {
             /** @description Default: the newest version that a node shows as available. */
             version?: string | null;
         };
+        /** @description Who a work item goes to. */
+        Assignee: {
+            agent: string;
+            /** @enum {string} */
+            kind: "agent";
+        } | {
+            /** @enum {string} */
+            kind: "person";
+            person: string;
+        };
+        /** @description One record of the audit. */
+        AuditEntry: {
+            /** @description What was done, in a word or two: `call`, `fetch`, `push`, `connect`. */
+            action: string;
+            agent?: string | null;
+            agent_name?: string | null;
+            /** Format: int64 */
+            bytes_down?: number | null;
+            /**
+             * Format: int64
+             * @description The bytes that left the sandbox, and those that came back.
+             */
+            bytes_up?: number | null;
+            /**
+             * Format: int64
+             * @description At list prices, in millionths of a US dollar.
+             */
+            cost_micros?: number | null;
+            /** Format: int64 */
+            created: number;
+            id: string;
+            kind: components["schemas"]["AuditKind"];
+            /** Format: int64 */
+            ms?: number | null;
+            ok: boolean;
+            /**
+             * @description Who the run acts as, or who started its thread. None: a schedule or a
+             *     trigger of a project started it.
+             */
+            person?: string | null;
+            person_name?: string | null;
+            project?: string | null;
+            project_name?: string | null;
+            /** @description The answer in short: `200`, `refused: <why>`. */
+            result: string;
+            run: string;
+            /** @description The model, the repository, or the host with its port. */
+            target: string;
+            /** @description The thread of the run. None if the run is not there. */
+            thread?: string | null;
+            /** Format: int64 */
+            tokens?: number | null;
+        };
+        /** @enum {string} */
+        AuditFormat: "csv" | "json";
+        /** @enum {string} */
+        AuditKind: "model" | "git" | "network";
+        /** @description One page of the audit. */
+        AuditPage: {
+            entries: components["schemas"]["AuditEntry"][];
+            /**
+             * Format: int32
+             * @description Ether deletes a record after this number of days. 0: never.
+             */
+            keep_days: number;
+            /** @description Send it as `cursor` for the next page. None: this is the end. */
+            next?: string | null;
+        };
+        /** @enum {string} */
+        AuditResult: "ok" | "failed";
         /** @enum {string} */
         AuthorKind: "person" | "agent" | "system";
         /**
@@ -1789,6 +1932,20 @@ export interface components {
             /** @description The ID of the project whose agent takes the work. */
             project: string;
         };
+        /** @description How many checks of a PR are in each state, when Ether last read them. */
+        CheckCounts: {
+            /** Format: int64 */
+            failed: number;
+            /** Format: int64 */
+            passed: number;
+            /**
+             * Format: int64
+             * @description Checks that wait or run.
+             */
+            running: number;
+            /** Format: int64 */
+            total: number;
+        };
         CheckReport: {
             /** @description What failed, in words. */
             error?: string | null;
@@ -1804,6 +1961,16 @@ export interface components {
         };
         /** @enum {string} */
         Checks: "none" | "pending" | "passed" | "failed";
+        /** @description Failed checks of a PR that pass again after fix runs. */
+        CiFixed: {
+            /** Format: int64 */
+            at: number;
+            /**
+             * Format: int32
+             * @description How many fix runs it took.
+             */
+            tries: number;
+        };
         ClaimBody: {
             code: string;
             email?: string | null;
@@ -1899,6 +2066,8 @@ export interface components {
             logo?: components["schemas"]["LogoColors"] | null;
             mode?: components["schemas"]["Mode"] | null;
             name: string;
+            /** @description The most that a project may set for its sandboxes. */
+            sandbox_limits?: components["schemas"]["SandboxLimits"];
             /** @description The team space where new projects go. */
             team_space: string;
             /**
@@ -1914,6 +2083,7 @@ export interface components {
             logo?: components["schemas"]["LogoColors"] | null;
             mode?: components["schemas"]["Mode"] | null;
             name?: string | null;
+            sandbox_limits?: components["schemas"]["SandboxLimits"] | null;
             /**
              * Format: int64
              * @description The `version` of the object when the form opened. If it changed
@@ -2002,6 +2172,38 @@ export interface components {
          * @enum {string}
          */
         EventKind: "issue" | "pull_request";
+        /** @description One try of a run that failed. The first makes Ether try again by itself. */
+        FailedTry: {
+            /** Format: int64 */
+            at: number;
+            error: string;
+            /** @description The node that ran it. */
+            node: string;
+            /**
+             * Format: int64
+             * @description The last step that was saved before it failed.
+             */
+            step: number;
+        };
+        /** @description Why the run failed. */
+        Failure: {
+            /** @description The command that ran when it failed. */
+            during?: string | null;
+            /**
+             * Format: int32
+             * @description The memory or disk that the sandbox had, in GB, if that ran out.
+             */
+            had_gb?: number | null;
+            kind: components["schemas"]["FailureKind"];
+            /**
+             * Format: int32
+             * @description A retry can have this much. None: the deployment allows no more, or
+             *     more does not help.
+             */
+            more_gb?: number | null;
+        };
+        /** @enum {string} */
+        FailureKind: "memory" | "disk" | "empty_repo" | "other";
         FileChange: {
             /** Format: int64 */
             additions: number;
@@ -2015,16 +2217,42 @@ export interface components {
          *     big the request was, and how it ended.
          */
         GatewayCall: {
+            /**
+             * Format: int64
+             * @description Input from the provider's cache.
+             */
+            cache_read_tokens?: number | null;
+            /**
+             * Format: int64
+             * @description Input that the provider put in its cache.
+             */
+            cache_write_tokens?: number | null;
+            /**
+             * Format: int64
+             * @description The cost at list prices, in millionths of a US dollar.
+             */
+            cost_micros?: number | null;
             /** Format: int64 */
             created: number;
             id: string;
+            /**
+             * Format: int64
+             * @description The usage as the provider's answer told it, once the answer ended
+             *     (see [`crate::usage`]). None: it told none, the call failed, or the
+             *     record is of an older version. New input, without the cached part.
+             */
+            input_tokens?: number | null;
             /** @description The backend kind of the run. */
             kind: components["schemas"]["BackendKind"];
+            /** @description The model that the call asked for. */
+            model?: string | null;
             /**
              * Format: int64
              * @description From the call to the answer's headers (a stream goes on after it).
              */
             ms: number;
+            /** Format: int64 */
+            output_tokens?: number | null;
             /**
              * @description The path after the run token, for example `v1/messages`, as the
              *     sandbox sent it (cut at 200 characters).
@@ -2265,6 +2493,7 @@ export interface components {
             snooze_until?: number | null;
         };
         InboxItem: {
+            about?: components["schemas"]["ProblemAbout"] | null;
             /**
              * @description The agent it is about: the agent of a budget item, or the agent that
              *     the run acts as. None for older items and for runs of a person.
@@ -2327,8 +2556,35 @@ export interface components {
             /** Format: int64 */
             ms: number;
         };
+        /** @description An agent as the lists show it. */
+        ListedAgent: components["schemas"]["Agent"] & {
+            /**
+             * Format: int64
+             * @description When its last run changed; only runs that the person may read count.
+             */
+            last_run?: number | null;
+            /**
+             * Format: int64
+             * @description How many of its PRs were merged this month.
+             */
+            merged_this_month: number;
+            working?: components["schemas"]["AgentWork"] | null;
+        };
+        /** @description A work item as the lists show it. */
+        ListedItem: components["schemas"]["WorkItem"] & components["schemas"]["Progress"] & {
+            /**
+             * Format: int64
+             * @description How many runs it had.
+             */
+            runs: number;
+            /**
+             * Format: int64
+             * @description What all its runs cost.
+             */
+            spent_cents: number;
+        };
         /** @description A thread as one person sees it in a list. */
-        ListedThread: components["schemas"]["Thread"] & {
+        ListedThread: components["schemas"]["Thread"] & components["schemas"]["Progress"] & {
             /**
              * @description The person archived it, and nothing happened in it since. Only this
              *     person's lists leave it out.
@@ -2348,6 +2604,13 @@ export interface components {
             person: components["schemas"]["Person"];
             /** @description The spaces that this person sees: the team space first. */
             spaces: string[];
+            /**
+             * Format: int64
+             * @description The leader of the deployment space cannot save to the store: for how
+             *     long, in ms. None while saves go through. The reason is for an owner
+             *     only (`GET /deployment/storage`).
+             */
+            store_unsaved_ms?: number | null;
         };
         MePatch: {
             /** @description An empty string removes the email. */
@@ -2421,6 +2684,16 @@ export interface components {
         };
         /** @enum {string} */
         Mode: "just_me" | "team";
+        /**
+         * @description More memory or disk than the project has, for the runs of one thread: a
+         *     person asked for it after a run failed (see [`crate::failure`]).
+         */
+        MoreRoom: {
+            /** Format: int32 */
+            disk_gb?: number | null;
+            /** Format: int32 */
+            memory_gb?: number | null;
+        };
         /** @description The state of a move of the store, for polling. */
         MoveState: {
             /**
@@ -2592,6 +2865,11 @@ export interface components {
             task: string;
         };
         NewThread: {
+            /**
+             * @description For a project thread: the agent that works in it, one that has the
+             *     project in its list. None: the agent of the project.
+             */
+            agent?: string | null;
             /** @description A model backend for a personal thread; else the first one. */
             backend?: string | null;
             from?: string | null;
@@ -2618,6 +2896,7 @@ export interface components {
             task: string;
         };
         NewWorkItem: {
+            assignee?: components["schemas"]["Assignee"] | null;
             body?: string | null;
             project: string;
             /** @description Start a run for it at once. */
@@ -2644,6 +2923,12 @@ export interface components {
         NodeUpdate: {
             /** @description A newer (or, when pinned, the pinned) version that the source offers. */
             available?: string | null;
+            /**
+             * Format: int64
+             * @description When the certificate of the node ends, in ms (none from an older
+             *     node).
+             */
+            cert_expires?: number | null;
             /**
              * Format: int64
              * @description When the node last asked the source (ms).
@@ -2835,6 +3120,12 @@ export interface components {
             text: string;
         };
         Person: {
+            /**
+             * Format: int64
+             * @description When the removal was complete: no session, no running work, no
+             *     membership and no account is left. None while Ether still works on it.
+             */
+            cleared?: number | null;
             /** Format: int64 */
             created: number;
             email?: string | null;
@@ -2851,6 +3142,14 @@ export interface components {
              *     for them, whatever their groups say, until an owner lets them back in.
              */
             removed?: boolean;
+            /**
+             * Format: int64
+             * @description When an owner removed the person. None also for a person whom an
+             *     earlier version removed.
+             */
+            removed_at?: number | null;
+            /** @description The owner who removed them (a person ID). */
+            removed_by?: string | null;
             /** @description The person's own space. */
             space: string;
             /**
@@ -2892,11 +3191,18 @@ export interface components {
             branch: string;
             /** @description The branch is gone from the host: the next run makes a new branch. */
             branch_deleted?: boolean;
+            check_counts?: components["schemas"]["CheckCounts"] | null;
             checks: components["schemas"]["Checks"];
+            ci_fixed?: components["schemas"]["CiFixed"] | null;
             failed_checks: string[];
             /** @description The head commit of the PR when Ether last read it. */
             head?: string | null;
             host?: components["schemas"]["GitHost"];
+            /**
+             * Format: int64
+             * @description When the PR was merged (ms).
+             */
+            merged_at?: number | null;
             /** Format: int64 */
             number: number;
             /**
@@ -2925,6 +3231,44 @@ export interface components {
             title: string;
             url: string;
         };
+        /** @description The problem of an Inbox item: the client shows its main action. */
+        ProblemAbout: {
+            cause: components["schemas"]["ProblemCause"];
+            /** @description The ID of the Git connection, the model or the agent. */
+            subject: string;
+        };
+        /**
+         * @description What is wrong, for an item that closes by itself (see
+         *     [`crate::problems`]).
+         * @enum {string}
+         */
+        ProblemCause: "git_connection" | "model_sign_in" | "agent_stopped" | "budget_used";
+        /** @description How far the newest run of a thread is. */
+        Progress: {
+            /**
+             * Format: int64
+             * @description And how many of them are done.
+             */
+            plan_done?: number | null;
+            /**
+             * Format: int64
+             * @description While the run works and it has a plan: how many items the plan has.
+             */
+            plan_size?: number | null;
+            /** @description The question that the run waits on. */
+            question?: string | null;
+            /**
+             * Format: int64
+             * @description The number of the run in its project or space. None: a node of an
+             *     older version started the run.
+             */
+            run_number?: number | null;
+            /**
+             * Format: int64
+             * @description While the run works: its last step.
+             */
+            step?: number | null;
+        };
         Project: {
             acts_as: components["schemas"]["ActsAs"];
             /**
@@ -2952,6 +3296,8 @@ export interface components {
              *     sandbox clones each of them, in its own folder.
              */
             repos: components["schemas"]["ProjectRepo"][];
+            /** @description The setup command and the size of its sandboxes. */
+            sandbox?: components["schemas"]["ProjectSandbox"];
             space: string;
             /**
              * @description Accounts on the Git host that may start and steer agents, besides the
@@ -3007,6 +3353,7 @@ export interface components {
              *     project. New runs only: a run that works keeps its list.
              */
             repos?: components["schemas"]["NewRepo"][] | null;
+            sandbox?: components["schemas"]["ProjectSandbox"] | null;
             /**
              * @description More accounts on the Git host whose issues, PRs, comments and reviews
              *     may start and steer agents: GitHub logins, or Azure DevOps sign-in
@@ -3032,9 +3379,72 @@ export interface components {
              */
             name: string;
         };
+        /** @description The sandbox settings of a project. A value that is not there: Ether's own. */
+        ProjectSandbox: {
+            /** Format: int32 */
+            cpus?: number | null;
+            /**
+             * Format: int32
+             * @description Only an Azure sandbox group has a disk limit.
+             */
+            disk_gb?: number | null;
+            /** Format: int32 */
+            memory_gb?: number | null;
+            /**
+             * @description A shell command that each new sandbox runs after the clone and the
+             *     install of the tools, before the agent begins. It runs in the
+             *     repository's folder (with several, in the folder above them), with
+             *     the rights of the run.
+             */
+            setup?: string | null;
+            /**
+             * Format: int32
+             * @description Its time limit; 10 minutes with none.
+             */
+            setup_minutes?: number | null;
+        };
         Question: {
             options: string[];
             text: string;
+        };
+        /**
+         * @description What a removal does, for the dialog before it. Only counts: the names of
+         *     a person's accounts are their own.
+         */
+        RemovalPlan: {
+            /**
+             * @description People sign in through the deployment's Microsoft Entra groups: take
+             *     the person out of the group too.
+             */
+            entra: boolean;
+            /** @description Their own Git accounts. */
+            git_accounts: number;
+            /** @description The person is the last owner: they cannot be removed. */
+            last_owner: boolean;
+            /** @description Ether keeps a Microsoft account of the person. */
+            microsoft: boolean;
+            /** @description Their own models (keys and logins). */
+            models: number;
+            /**
+             * @description The projects where they are the only member: the owner who removes
+             *     them takes their place.
+             */
+            only_member: string[];
+            /** @description The projects that the person is a member of. */
+            projects: number;
+            /** @description Runs that work, wait or queue for the person. */
+            runs: number;
+            /**
+             * @description Schedules and triggers that the person added to projects that act as
+             *     an agent: they go on.
+             */
+            schedules_stay: number;
+            /** @description Schedules and triggers of projects that act as the person: they stop. */
+            schedules_stop: number;
+            /** @description The devices that are signed in as the person. */
+            sessions: number;
+            /** @description Sign-ins that the person approved and that no device used yet. */
+            waiting_sign_ins: number;
         };
         Repo: {
             default_branch: string;
@@ -3062,6 +3472,7 @@ export interface components {
             backend: string;
             end_choice?: components["schemas"]["EndChoice"] | null;
             error?: string | null;
+            failure?: components["schemas"]["Failure"] | null;
             /**
              * Format: int32
              * @description How many fix runs the PR loop made in a row, for all the PRs.
@@ -3077,8 +3488,15 @@ export interface components {
             /** Format: int64 */
             lease_until: number;
             model: string;
+            more_room?: components["schemas"]["MoreRoom"] | null;
             /** @description What the run needs of the node that takes it (from its project). */
             needs?: components["schemas"]["Needs"];
+            /**
+             * Format: int64
+             * @description Its number in the project or the personal space: 1, 2, 3. None: a
+             *     node of an older version started it (see [`crate::progress`]).
+             */
+            number?: number | null;
             /**
              * @description The run waited on a question past the idle window: its sandbox is
              *     gone and it holds no slot. The answer (or Stop) resumes it on any
@@ -3116,6 +3534,7 @@ export interface components {
             space: string;
             /** Format: int64 */
             spent_cents: number;
+            start?: components["schemas"]["Start"] | null;
             /** Format: int64 */
             started: number;
             state: components["schemas"]["RunState"];
@@ -3129,6 +3548,8 @@ export interface components {
             thread: string;
             /** Format: int64 */
             tokens: number;
+            /** @description The tries that failed, since a person started or retried it. */
+            tries?: components["schemas"]["FailedTry"][];
             /** @description The Pi dialog that waits for the answer. */
             ui_request?: string | null;
             /** Format: int64 */
@@ -3151,6 +3572,18 @@ export interface components {
             branch?: string | null;
             changes?: components["schemas"]["Changes"] | null;
             /**
+             * Format: int32
+             * @description For the PR loop: the fix runs for failed checks since they last
+             *     passed.
+             */
+            ci_tries?: number;
+            /**
+             * Format: int32
+             * @description The commits of the run branch on the host; none before the first push
+             *     (or if an older version pushed it).
+             */
+            commits?: number | null;
+            /**
              * @description For the PR loop: the head commit whose failed checks were sent back,
              *     and the last review comment sent back.
              */
@@ -3171,6 +3604,8 @@ export interface components {
             pr?: components["schemas"]["PrRef"] | null;
             /** Format: int64 */
             seen_comment?: number;
+            /** @description The work folder has changes that the branch on the host does not have. */
+            unpushed?: boolean;
         };
         /** @enum {string} */
         RunState: "queued" | "running" | "needs_input" | "paused" | "done" | "failed" | "stopped";
@@ -3194,6 +3629,17 @@ export interface components {
          * @enum {string}
          */
         SandboxKind: "microsandbox" | "docker" | "host" | "aca";
+        /** @description The most that a project may set. Of the deployment. */
+        SandboxLimits: {
+            /** Format: int32 */
+            cpus: number;
+            /** Format: int32 */
+            disk_gb: number;
+            /** Format: int32 */
+            memory_gb: number;
+            /** Format: int32 */
+            setup_minutes: number;
+        };
         /** @description A schedule of a project: a new thread with `task` every `every_ms`. */
         Schedule: {
             /** Format: int64 */
@@ -3278,6 +3724,39 @@ export interface components {
             repo: string;
             url: string;
         };
+        /** @description The start of the run's newest sandbox. */
+        Start: {
+            /**
+             * Format: int64
+             * @description The number of the run's step that says where it was set up: the
+             *     thread shows the start there.
+             */
+            at: number;
+            /**
+             * Format: int64
+             * @description When the agent could begin (ms); none while the sandbox starts.
+             */
+            ready?: number | null;
+            steps: components["schemas"]["StartStep"][];
+        };
+        /** @enum {string} */
+        StartState: "running" | "done" | "failed" | "stopped";
+        StartStep: {
+            /** @description Its output, or why it failed. */
+            detail?: string | null;
+            /** Format: int64 */
+            ended?: number | null;
+            /**
+             * Format: int64
+             * @description When it began and ended (ms).
+             */
+            started: number;
+            state: components["schemas"]["StartState"];
+            title: string;
+            what: components["schemas"]["StartWhat"];
+        };
+        /** @enum {string} */
+        StartWhat: "create" | "wake" | "connect" | "clone" | "tools" | "command" | "other";
         Step: {
             /**
              * @description The whole shell command of the step (the title has its start), cut at
@@ -3333,6 +3812,12 @@ export interface components {
         };
         /** @description One service of the deployment. */
         SystemService: {
+            /**
+             * Format: int64
+             * @description When its certificate ends, in ms. None for a service that has not
+             *     said it yet.
+             */
+            cert_expires?: number | null;
             kind?: components["schemas"]["ServiceKind"] | null;
             name: string;
             /** @description Whether it answers now. */
@@ -3366,6 +3851,11 @@ export interface components {
          */
         Theme: "system" | "light" | "dark";
         Thread: {
+            /**
+             * @description The agent that the person chose for the thread. None: the agent of
+             *     its project.
+             */
+            agent?: string | null;
             /**
              * @description For a quick chat: the page that the person asked from, in words
              *     ("Billing · Work board · 29 items").
@@ -3623,9 +4113,12 @@ export interface components {
             project: string;
         };
         WorkItem: {
+            assignee?: components["schemas"]["Assignee"] | null;
             body: string;
             /** Format: int64 */
             created: number;
+            /** @description The person who added it. None: it is from before Ether kept this. */
+            created_by?: string | null;
             id: string;
             /** @description For example `BIL-212`. */
             key: string;
@@ -3646,9 +4139,12 @@ export interface components {
             version?: number;
         };
         WorkPatch: {
+            assignee?: components["schemas"]["Assignee"] | null;
             body?: string | null;
             state?: components["schemas"]["ItemState"] | null;
             title?: string | null;
+            /** @description `true`: the item goes to nobody. */
+            unassign?: boolean | null;
             /**
              * Format: int64
              * @description The `version` of the object when the form opened. If it changed
@@ -3680,7 +4176,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Agent"][];
+                    "application/json": components["schemas"]["ListedAgent"][];
                 };
             };
         };
@@ -3790,6 +4286,90 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    audit_page: {
+        parameters: {
+            query?: {
+                /** @description The ID of the person whom the run acts as, or who started its thread. */
+                person?: string;
+                /** @description The ID of the agent that the run acts as. */
+                agent?: string;
+                project?: string;
+                kind?: components["schemas"]["AuditKind"];
+                result?: components["schemas"]["AuditResult"];
+                /** @description The oldest time, in ms. */
+                from?: number;
+                /** @description The newest time, in ms. */
+                to?: number;
+                /** @description `next` of the page before. */
+                cursor?: string;
+                /** @description 1 to 200. Default 50. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditPage"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    audit_export: {
+        parameters: {
+            query?: {
+                /** @description The ID of the person whom the run acts as, or who started its thread. */
+                person?: string;
+                /** @description The ID of the agent that the run acts as. */
+                agent?: string;
+                project?: string;
+                kind?: components["schemas"]["AuditKind"];
+                result?: components["schemas"]["AuditResult"];
+                /** @description The oldest time, in ms. */
+                from?: number;
+                /** @description The newest time, in ms. */
+                to?: number;
+                /** @description Default `csv`. */
+                format?: components["schemas"]["AuditFormat"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5304,6 +5884,44 @@ export interface operations {
             };
         };
     };
+    removal_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The person's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemovalPlan"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     pi_logins: {
         parameters: {
             query?: never;
@@ -6400,7 +7018,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WorkItem"][];
+                    "application/json": components["schemas"]["ListedItem"][];
                 };
             };
         };

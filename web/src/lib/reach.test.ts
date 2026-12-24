@@ -9,9 +9,12 @@ import {
   eventOfError,
   guarded,
   nextReach,
+  phoneStrip,
   reachCaches,
   ReachStore,
+  retryIn,
   signedOutBy,
+  storeBanner,
   UPDATE_GRACE_MS,
   WritesOffError,
   type Clock,
@@ -290,5 +293,37 @@ describe('signed out by another device', () => {
       })
       .catch(() => {});
     expect(asked).toBe(1);
+  });
+});
+
+describe('the strip of the phone', () => {
+  it('counts down to the next try', () => {
+    expect(retryIn(1_000, 1_000)).toBe(30);
+    expect(retryIn(1_000, 23_500)).toBe(8);
+    expect(retryIn(1_000, 99_000)).toBe(0);
+  });
+
+  it('says that the worker goes on only when the phone itself is offline', () => {
+    expect(phoneStrip('no-connection', 8, '3m ago', 'Rook')).toEqual({
+      text: 'No connection. Trying again in 8 s.',
+      note: 'Last update 3m ago. Rook keeps working on its node; this phone only lost the connection.',
+    });
+    expect(phoneStrip('no-connection', 0, '3m ago')).toEqual({
+      text: 'No connection. Trying again now.',
+      note: 'Last update 3m ago. Work continues; this phone only lost the connection.',
+    });
+    const node = phoneStrip('no-node', 8, '3m ago', 'Rook');
+    expect(node.text).toBe('Ether does not answer. Trying again in 8 s.');
+    expect(node.note).not.toContain('Rook');
+  });
+});
+
+describe('the store banner', () => {
+  it('shows after a minute with no save', () => {
+    expect(storeBanner(undefined)).toBeNull();
+    expect(storeBanner(null)).toBeNull();
+    expect(storeBanner(59_000)).toBeNull();
+    expect(storeBanner(60_000)?.lead).toBe('The store has not saved for 1 minute.');
+    expect(storeBanner(6.5 * 60_000)?.lead).toBe('The store has not saved for 6 minutes.');
   });
 });

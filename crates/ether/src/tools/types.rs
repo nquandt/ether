@@ -132,7 +132,7 @@ pub struct RecallIn {
 pub struct HandoverIn {
     /// The project that does the work: its name, key or ID.
     pub project: String,
-    /// The agent: its name or ID. Leave it out for the agent of the project.
+    /// An agent that works in the project: its name or ID. Leave it out for the agent of the project.
     pub agent: Option<String>,
     /// The whole task for the agent. The agent sees only this text: write the
     /// goal, the facts that you found, the files or links, and when it is

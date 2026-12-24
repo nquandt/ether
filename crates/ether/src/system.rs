@@ -52,6 +52,9 @@ pub struct SystemService {
     pub version: Option<String>,
     /// Whether it answers now.
     pub online: bool,
+    /// When its certificate ends, in ms. None for a service that has not
+    /// said it yet.
+    pub cert_expires: Option<u64>,
 }
 
 /// The sandboxes of every gateway that is on.
@@ -104,6 +107,7 @@ pub async fn view(app: &App) -> SystemView {
         kind: Some(app.roles.into()),
         version: Some(app.version.to_string()),
         online: true,
+        cert_expires: Some(mesh.cert().expires * 1000),
     }];
     for (p, r) in mesh.ping_peers(crate::node::PEER_PING_LIMIT).await {
         let id = p.id.to_string();
@@ -113,6 +117,7 @@ pub async fn view(app: &App) -> SystemView {
             kind: report.and_then(|x| x.service),
             version: report.map(|x| x.version.clone()),
             online: r.is_ok(),
+            cert_expires: report.and_then(|x| x.cert_expires),
         });
     }
     services.sort_by_key(|s| match s.kind {
@@ -132,11 +137,7 @@ pub async fn view(app: &App) -> SystemView {
     if let Some(e) = &health.error {
         problems.push(format!("The last save to the store failed: {e}"));
     }
-    problems.extend(cert_problem(
-        &app.node_name,
-        mesh.cert().expires * 1000,
-        app.now(),
-    ));
+    problems.extend(cert_problems(&services, app.now()));
     SystemView {
         services,
         sandboxes,
@@ -185,6 +186,14 @@ fn service_problems(services: &[SystemService], sandboxes: bool) -> Vec<String> 
     out
 }
 
+/// The certificate of each service that ends soon.
+fn cert_problems(services: &[SystemService], now: u64) -> Vec<String> {
+    services
+        .iter()
+        .filter_map(|s| cert_problem(&s.name, s.cert_expires?, now))
+        .collect()
+}
+
 fn cert_problem(name: &str, expires: u64, now: u64) -> Option<String> {
     if expires <= now {
         return Some(format!("The certificate of {name} expired."));
@@ -207,6 +216,7 @@ mod tests {
             kind: None,
             version: Some(version.into()),
             online,
+            cert_expires: None,
         }
     }
 
@@ -246,6 +256,25 @@ mod tests {
                 "No gateway offers sandboxes now, so agents cannot work.",
                 "The services run different versions (1.0.0, 1.1.0). Deploy the same version to each.",
             ]
+        );
+    }
+
+    #[test]
+    fn each_service_warns_of_its_own_certificate() {
+        const DAY: u64 = 86_400_000;
+        let ends = |name, at| SystemService {
+            cert_expires: at,
+            ..service(name, "1.0.0", true)
+        };
+        // An older service does not say its end: nothing to warn of.
+        let all = [
+            ends("web", Some(300 * DAY)),
+            ends("gw", Some(105 * DAY)),
+            ends("gw-old", None),
+        ];
+        assert_eq!(
+            cert_problems(&all, 100 * DAY),
+            ["The certificate of gw expires in 5 days."]
         );
     }
 

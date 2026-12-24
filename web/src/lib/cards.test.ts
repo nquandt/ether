@@ -19,9 +19,9 @@ describe('the cards of a thread', () => {
 
 describe('ownLinks', () => {
   it('makes a link of a path of this app', () => {
-    expect(ownLinks('Made work item [HOU-1](/projects/p1/work?item=w1): Loose tile')).toEqual([
+    expect(ownLinks('Made work item [HOU-1](/work/w1): Loose tile')).toEqual([
       { text: 'Made work item ' },
-      { text: 'HOU-1', href: '/projects/p1/work?item=w1' },
+      { text: 'HOU-1', href: '/work/w1' },
       { text: ': Loose tile' },
     ]);
   });

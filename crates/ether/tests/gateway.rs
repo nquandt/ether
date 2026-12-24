@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::extract::State;
 use axum::http::{HeaderMap, Uri};
+use axum::response::IntoResponse;
 use ether::gateway::{self, GatewayLimits, Route, RunAudit};
 use ether::types::{BackendKind, GatewayCall};
 use ether::{NetworkKind, Node, NodeConfig};
@@ -193,6 +194,126 @@ fn upstream_route(base: &str) -> Route {
         azure: None,
         recall: None,
     }
+}
+
+/// A service that streams an answer with its usage, as each API does it. Its
+/// chat completions tell it only when the request asks for it.
+async fn usage_upstream() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new().fallback(|uri: Uri, body: String| async move {
+        let req: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let events = match uri.path() {
+            "/v1/messages" => vec![
+                json!({"type": "message_start", "message": {"usage":
+                    {"input_tokens": 1000, "cache_read_input_tokens": 10_000, "output_tokens": 1}}}),
+                json!({"type": "message_delta", "usage": {"output_tokens": 2000}}),
+            ],
+            _ => {
+                let mut e = vec![json!({"choices": [{"delta": {"content": "Hi"}}]})];
+                if req["stream_options"]["include_usage"] == true {
+                    e.push(json!({"choices": [], "usage": {"prompt_tokens": 90, "completion_tokens": 10}}));
+                }
+                e
+            }
+        };
+        if req["stream"] != true {
+            return axum::Json(events.last().unwrap().clone()).into_response();
+        }
+        let text: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+        ([("content-type", "text/event-stream")], text).into_response()
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
+
+/// The count of a run comes from the provider's answers: the record of each
+/// call has it, and the runner's report counts only where they told none.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gateway_counts_tokens_and_cost_of_each_answer() {
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let base = usage_upstream().await;
+    let sp = &node.app().spaces;
+    let backend = |kind: &str| -> ether::types::Backend {
+        serde_json::from_value(json!({
+            "id": "be-test", "name": "M", "kind": kind, "models": ["m"], "default_model": "m",
+            "base_url": null, "provider": null, "person": null, "has_secret": true, "created": 1,
+        }))
+        .unwrap()
+    };
+    for (kind, path, model, want) in [
+        // 1000 * 3 + 10,000 * 0.3 + 2000 * 15
+        (
+            BackendKind::Anthropic,
+            "v1/messages",
+            "claude-sonnet-4-6",
+            Some((13_000, 36_000)),
+        ),
+        // The gateway asks for the usage. A model that Ether does not know:
+        // 90 * 2.5 + 10 * 10
+        (
+            BackendKind::Openai,
+            "chat/completions",
+            "own-model",
+            Some((100, 325)),
+        ),
+        // Ether does not know what this service takes: no usage here.
+        (
+            BackendKind::OpenaiCompatible,
+            "chat/completions",
+            "own-model",
+            None,
+        ),
+    ] {
+        let name = serde_json::to_value(kind).unwrap();
+        let name = name.as_str().unwrap();
+        let (token, run) = (format!("usage-token-{name}"), format!("run-usage-{name}"));
+        let mut route = upstream_route(&base);
+        route.kind = kind;
+        let audit = RunAudit {
+            app: node.app().clone(),
+            space: "default".into(),
+            run: run.clone(),
+            calls: 0,
+        };
+        gateway::open_run(&token, route, GatewayLimits::default(), audit);
+        let meter = gateway::meter(&token);
+        let none = ether::usage::Counted::default();
+        let prices = || ether::usage::Prices::of(&backend(name));
+        meter.start(prices(), none, &[]);
+        let r = reqwest::Client::new()
+            .post(format!("http://{}/gw/{token}/{path}", node.gateway()))
+            .json(&json!({"model": model, "stream": true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        // The answer itself is not changed.
+        assert!(r.text().await.unwrap().ends_with("\n\n"));
+        gateway::finish(&token).await;
+
+        let recs = sp.list::<GatewayCall>("default", Some(&run)).await.unwrap();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].model.as_deref(), Some(model));
+        let told = recs[0].cost_micros.map(|c| (recs[0].tokens(), c));
+        assert_eq!(told, want, "{name}");
+        let report = Some((7, 0.02));
+        let b = meter.book(0, none, report);
+        let (tokens, micros) = want.unwrap_or((7, 20_000));
+        assert_eq!(
+            (b.tokens, b.cents),
+            (tokens, micros.div_ceil(10_000) as i64),
+            "{name}"
+        );
+
+        // The run goes on elsewhere before it was booked: the same count,
+        // from the record.
+        let other = ether::usage::Meter::default();
+        other.start(prices(), none, &recs);
+        assert_eq!(other.book(0, none, report).tokens, tokens, "{name}");
+    }
+    node.stop().await;
 }
 
 /// A service that binds each thinking block to all that came before it, as
@@ -466,11 +587,12 @@ async fn a_run_token_reaches_only_its_model_endpoints_within_its_limits() {
     assert_eq!(recs[1].status, 403);
     assert_eq!(recs[13].status, 413);
     assert_eq!(recs[14].status, 413);
+    assert_eq!(recs[0].model.as_deref(), Some("m"));
     let raw = serde_json::to_string(&recs).unwrap();
     for leak in [
         SECRET,
         token,
-        "\"model\"",
+        "messages\":",
         "body-marker-7f3a",
         "authorization",
     ] {

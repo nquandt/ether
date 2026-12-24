@@ -55,7 +55,7 @@ class Sandbox {
     this.store = store;
   }
 
-  async boot(): Promise<this> {
+  async boot(can: string[] = []): Promise<this> {
     await this.g.listen();
     open.add(this);
     const s: Settings = {
@@ -66,7 +66,7 @@ class Sandbox {
     this.code = run(s);
     this.peer = await this.g.peers.next();
     this.hello = (await this.peer.frames.next()) as Hello;
-    this.peer.send({ type: "welcome", version: 2, ops: [...DOWN_TYPES], ack: 0, epoch: 1 });
+    this.peer.send({ type: "welcome", version: 2, ops: [...DOWN_TYPES, ...can], ack: 0, epoch: 1 });
     return this;
   }
 
@@ -185,6 +185,54 @@ test("two repositories: a new sandbox has the work of both, and each ships on it
   assert.deepEqual(s.repos![1].kept_out, ["server.key"]);
   assert.equal(await must(one.dir, "show", "ether/x:new.txt"), "change in one");
   await b.stop();
+});
+
+/** The frames of the start, in short: the time in a title is not the same twice. */
+const start = (l: Up[]): string[] =>
+  l.filter((f) => f.type === "setup").map((f) => `${f.what} ${f.state}: ${f.title.replace(/ \(.*\)$/, "")}`);
+
+test("the start tells the clone, the setup command and that the harness runs, and the command runs once", async () => {
+  const one = await remote("one");
+  const a = await new Sandbox(new Store()).boot(["start"]);
+  assert.ok(a.hello.ops.includes("setup_command"));
+  const st = a.stage([block(one)], null);
+  const setup = { command: "echo ran >> ran.txt\necho ok", limit_ms: 600_000 };
+  await must(one.dir, "config", "receive.denyCurrentBranch", "ignore");
+  a.peer.send({ ...st, setup });
+  const first = await a.until((f) => f.type === "setup" && f.what === "ready");
+  assert.deepEqual(start(first).map((l) => l.replace(/(Clon\w+) .*/, "$1 one")), [
+    "clone running: Cloning one",
+    "clone done: Cloned one",
+    "command running: Running the setup command",
+    "command done: Ran the setup command",
+    "ready done: Ready",
+  ]);
+  const command = first.find((f) => f.type === "setup" && f.what === "command" && f.state === "done");
+  assert.equal(command?.type === "setup" && command.detail, "ok");
+  assert.equal(read(a.work, "one", "ran.txt"), "ran\n");
+  assert.match((await a.turn("t1")).text, /setup command ran in this sandbox: `echo ran >> ran\.txt`/);
+  const s = await a.ship();
+  assert.deepEqual(s.repos!.map((r) => [r.pushed, r.commits]), [[true, 1]]);
+
+  // The next run in the kept sandbox: the command does not run again.
+  assert.equal(await a.next("run-2", { ...a.stage([block(one)], null), setup }), null);
+  const next = await a.until((f) => f.type === "setup" && f.what === "ready");
+  assert.deepEqual(start(next), ["ready done: Ready"]);
+  assert.equal(read(a.work, "one", "ran.txt"), "ran\n");
+  // Nothing new: no push, and the branch keeps its count.
+  assert.deepEqual((await a.ship()).repos!.map((r) => [r.pushed, r.commits]), [[false, 1]]);
+  await a.stop();
+});
+
+test("an older node hears of the setup command only", async () => {
+  const one = await remote("one");
+  const a = await new Sandbox(new Store()).boot();
+  a.peer.send({ ...a.stage([block(one)], null), setup: { command: "exit 3", limit_ms: 600_000 } });
+  const { setup, text } = await a.turn("t1");
+  assert.deepEqual(start(setup), ["command running: Running the setup command", "command failed: The setup command failed"]);
+  assert.equal(setup[1].detail, "It ended with exit code 3.");
+  assert.match(text, /setup command failed: `exit 3`/);
+  await a.stop();
 });
 
 test("a clone that fails does not stop the others; if all fail, the run fails", async () => {

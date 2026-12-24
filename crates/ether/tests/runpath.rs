@@ -614,6 +614,25 @@ fn ado_git_host(s: AdoS, root: PathBuf) -> Router {
     })
 }
 
+/// The run has the tokens that the provider told in its answers (Echo: 150
+/// for each call), not those of the runner's report (the fake Pi says 1000
+/// times as many).
+async fn counted_by_the_gateway(w: &World, run: &str) {
+    let sp = &w.node.app().spaces;
+    let calls = sp
+        .list::<GatewayCall>(&w.space, Some(run))
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.path == "chat/completions" && c.status == 200)
+        .collect::<Vec<_>>();
+    assert!(!calls.is_empty());
+    let sum: u64 = calls.iter().map(GatewayCall::tokens).sum();
+    assert_eq!(sum, 150 * calls.len() as u64, "{calls:?}");
+    let r = sp.get::<Run>(&w.space, run).await.unwrap().unwrap();
+    assert_eq!(r.tokens, sum);
+}
+
 /// The run's Git went to `host` at its real URL through the egress layer:
 /// each connection there was ruled (TLS ended at the proxy) and none was
 /// refused, and no connection passed undecrypted.
@@ -979,6 +998,8 @@ async fn a_run_through_the_runner_pushes_through_the_git_route() {
     assert!(log.ends_with("|Write the notes"), "{log}");
     assert_eq!(w.gh.lock().unwrap().pulls.len(), 1);
 
+    counted_by_the_gateway(&w, &run).await;
+
     // It went through the Git route: the clone and the push are in the
     // run's Git audit.
     let calls = w
@@ -1291,6 +1312,8 @@ async fn a_run_stopped_in_a_turn_goes_on_elsewhere_with_its_files_and_commits() 
         .await;
     in_one_go(&v);
     assert_eq!(v["run"]["id"], *run);
+    // Each call once, those of the lost node too.
+    counted_by_the_gateway(&w, v["run"]["id"].as_str().unwrap()).await;
     let branch = v["thread"]["prs"][0]["branch"].as_str().unwrap();
     let head = head_of(&w.bare, branch).expect("the branch is pushed");
 
@@ -2073,6 +2096,68 @@ async fn a_run_with_no_repository_that_clones_fails_clearly() {
         "{error}"
     );
     assert_eq!(w.pulls(), []);
+    w.node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_repository_is_said_in_plain_words_with_no_retry() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    let bare = w.bare_of("blank");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare"]);
+    w.set_repos(&[], &["blank"]).await;
+    let path = w.thread("Write the notes").await;
+    let v =
+        w.c.wait("the failed run", &path, |v| v["run"]["state"] == "failed")
+            .await;
+    let run = &v["run"];
+    assert_eq!(run["error"], ether::failure::empty_repo("team/blank"));
+    assert_eq!(run["failure"]["kind"], "empty_repo");
+    assert_eq!(run["retries"], 0, "a second try changes nothing");
+    w.node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setup_command_runs_after_the_clone_and_the_commits_are_counted() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    let project = format!("/projects/{}", w.project);
+    let set = json!({"sandbox": {"setup": "cat README.md && echo is-set-up"}});
+    w.c.ok("PATCH", &project, set).await;
+    let path = w.thread("Write the notes").await;
+    let v =
+        w.c.wait("a PR", &path, |v| {
+            v["run"]["state"] == "done" && !v["thread"]["prs"].as_array().unwrap().is_empty()
+        })
+        .await;
+    in_one_go(&v);
+    let start = &v["run"]["start"];
+    let what: Vec<&str> = start["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            assert_eq!(s["state"], "done", "{s}");
+            s["what"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(what, ["create", "connect", "clone", "tools", "command"]);
+    let said = start["steps"][4]["detail"].as_str().unwrap();
+    assert!(
+        said.contains("# App") && said.contains("is-set-up"),
+        "{said}"
+    );
+    assert!(start["ready"].is_u64());
+    let repo = &v["run"]["repos"][0];
+    assert_eq!(
+        (&repo["commits"], &repo["unpushed"]),
+        (&json!(1), &json!(false))
+    );
     w.node.stop().await;
 }
 

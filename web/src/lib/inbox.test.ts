@@ -1,5 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { itemLine, needLine, openItems, updates, updatesSummary, type Item, type Th } from './inbox';
+import {
+  budgetText,
+  ciText,
+  headText,
+  itemLine,
+  itemTone,
+  needLine,
+  openItems,
+  partOf,
+  runText,
+  updates,
+  updatesSummary,
+  waitText,
+  type Item,
+  type Th,
+} from './inbox';
 
 const NOW = 1_800_000_000_000;
 const item = (id: string, over: Partial<Item> = {}): Item => ({
@@ -45,11 +60,68 @@ describe('openItems', () => {
 
 describe('itemLine', () => {
   it('names who asks, or the kind of a problem', () => {
-    expect(itemLine(item('a'), 'Rook', 'Billing', 'Question')).toBe('Rook · Billing');
-    expect(itemLine(item('a'), undefined, 'Billing', 'Question')).toBe('Question · Billing');
-    expect(itemLine(item('a', { kind: 'budget' }), 'Rook', 'Billing', 'Budget')).toBe('Budget · Billing');
+    expect(itemLine(item('a'), 'Rook', 'Billing')).toBe('Rook · Billing');
+    expect(itemLine(item('a'), undefined, 'Billing')).toBe('Question · Billing');
+    expect(itemLine(item('a', { kind: 'budget' }), 'Rook', 'Billing', '$32 of $40')).toBe('Budget · Billing · $32 of $40');
+    expect(itemLine(item('a', { kind: 'review' }), 'Rook', 'Billing', 'CI passed')).toBe('Rook · Billing · CI passed');
     // An effect that Ether gave up on (Retry in the item) reads as a problem.
-    expect(itemLine(item('a', { kind: 'problem' }), 'Rook', 'Billing', 'Problem')).toBe('Problem · Billing');
+    expect(itemLine(item('a', { kind: 'problem' }), 'Rook', 'Billing')).toBe('Problem · Billing');
+  });
+
+  it('names the cause of a problem, with no place when it has none', () => {
+    const git = item('a', { kind: 'problem', about: { cause: 'git_connection', subject: 'g1' } });
+    expect(itemLine(git, undefined, undefined)).toBe('Git connection');
+    expect(headText(git, undefined, undefined, undefined)).toBe('Git connection');
+  });
+});
+
+describe('headText', () => {
+  it('says who asks, where, and for which work item', () => {
+    expect(headText(item('a'), 'Rook', 'Billing', 'BIL-212')).toBe('Rook asks · Billing · BIL-212');
+    expect(headText(item('a', { kind: 'review' }), 'Rook', 'Billing', undefined)).toBe('Rook asks for a review · Billing');
+    expect(headText(item('a', { kind: 'failed' }), 'Rook', 'Billing', undefined)).toBe('Failed · Billing');
+  });
+});
+
+describe('itemTone', () => {
+  const about = (cause: NonNullable<Item['about']>['cause']) => itemTone({ kind: 'problem', about: { cause, subject: 'x' } });
+  it('is red for what stopped and amber for what waits', () => {
+    expect(about('agent_stopped')).toBe('danger');
+    expect(itemTone({ kind: 'failed' })).toBe('danger');
+    for (const c of ['budget_used', 'git_connection', 'model_sign_in'] as const) expect(about(c)).toBe('warn');
+    expect(itemTone({ kind: 'question' })).toBe('warn');
+  });
+});
+
+describe('partOf', () => {
+  const q = item('q');
+  const p = item('p', { kind: 'budget' });
+  const ups = [{ key: 'u', at: 1, title: 'x', line: 'y', item: 'z' }];
+  it('shows updates only in All, and only problems in Problems', () => {
+    expect(partOf('all', [q, p], ups)).toEqual({ open: [q, p], ups });
+    expect(partOf('needs', [q, p], ups)).toEqual({ open: [q, p], ups: [] });
+    expect(partOf('problems', [q, p], ups)).toEqual({ open: [p], ups: [] });
+  });
+});
+
+describe('the state on a row', () => {
+  it('reads the checks of the open PRs', () => {
+    expect(ciText([{ number: 1, checks: 'passed' }])).toBe('CI passed');
+    expect(ciText([{ number: 1, checks: 'passed' }, { number: 2, checks: 'pending' }])).toBe('CI running');
+    expect(ciText([{ number: 1, checks: 'failed', state: 'merged' }, { number: 2, checks: 'passed', state: 'open' }])).toBe('CI passed');
+    expect(ciText([{ number: 1, checks: 'none' }])).toBe('');
+    expect(ciText(undefined)).toBe('');
+  });
+  it('reads the budget and the run', () => {
+    expect(budgetText({ spent_cents: 3200, budget_cents: 4000 })).toBe('$32 of $40');
+    expect(budgetText({ spent_cents: 3250, budget_cents: 4000 })).toBe('$32.50 of $40');
+    expect(budgetText(undefined)).toBe('');
+    expect(runText({ step: 6, plan: [], spent_cents: 184 })).toBe('Step 6 · $1.84 so far');
+    expect(runText(null)).toBe('');
+  });
+  it('says what a waiting run does', () => {
+    expect(waitText('Rook', { parked: true })).toContain('uses no sandbox');
+    expect(waitText('Rook', { parked: false })).toContain('no time limit');
   });
 });
 
@@ -75,6 +147,19 @@ describe('updates', () => {
     expect(list[2]).toMatchObject({ title: 'Rook finished', line: 'Billing · Thread fin' });
     expect(list[3]).toMatchObject({ line: 'Dismissed · My space' });
     expect(list[4]).toMatchObject({ line: 'Snoozed · Billing' });
+  });
+
+  it('says that Ether corrected the checks of a PR, and in how many tries', () => {
+    const fixed = (tries: number) => [{ number: 96, ci_fixed: { at: NOW - 60, tries } }];
+    const list = updates([], [thread('a', { state: 'idle', prs: fixed(2) })], where, NOW);
+    expect(list.map((u) => u.key)).toEqual([`c-a-96-${NOW - 60}`, 't-a']);
+    expect(list[0]).toMatchObject({ title: 'CI fixed on PR #96', line: 'Rook · Billing · 2 tries', thread: { space: 'team', id: 'a' } });
+    expect(updates([], [thread('a', { state: 'running', prs: fixed(1) })], where, NOW)[0]?.line).toBe('Rook · Billing · 1 try');
+  });
+
+  it('does not say that a person dismissed a problem that closed by itself', () => {
+    const p = item('p', { kind: 'problem', resolved: NOW - 5, about: { cause: 'git_connection', subject: 'g' } });
+    expect(updates([p], [], where, NOW)[0]?.line).toBe('Closed · Git connection');
   });
 
   it('is empty with no data', () => {

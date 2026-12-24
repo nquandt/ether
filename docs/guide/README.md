@@ -10,6 +10,7 @@ For how the code works, see [architecture.md](../architecture.md). For setup det
 | --- | --- | --- |
 | [How Ether is put together](how-ether-is-put-together.md) | Nodes, spaces, the store, and who acts, in plain words | written |
 | [Start in your team's Ether](start-in-a-team.md) | For a member of a company's Ether: sign in, the first task, the pull request, the Inbox, your own chats, common problems | written |
+| [Remove a person and read the audit](people-and-audit.md) | For an owner: what a removal ends and keeps, who reads the audit, how long it stays | written |
 | Who Ether is for | One person on one computer, a household, a small team, a company | to write |
 | Install | Install Ether in the user scope or the system scope, on Windows, macOS or Linux | to write |
 | Run Ether in the cloud | Azure Container Apps: a web app (control) and a gateway app that runs the agents, keys in Key Vault, updates by redeploy (today: [deploy-azure.md](../deploy-azure.md)) | to write |
@@ -17,9 +18,9 @@ For how the code works, see [architecture.md](../architecture.md). For setup det
 | Sign in on a new device | Approve from a signed-in device, enter a code, sign in with the deployment's provider (with Microsoft Entra ID, no code: your groups decide), your devices | to write |
 | Projects | Make a project, add members, choose who it acts as, what happens when a message is done, archive it | to write |
 | [Threads](threads.md) | How much detail you see, the panel with the plan and the outputs. Still to write: start a thread, steer a run, stop and retry | started |
-| Work items and pull requests | Start work from an item, the PR card, keep the changes and open the PR later, auto-fix of checks and review comments | to write |
-| Inbox | Questions, reviews, failures, budgets, "While Ether was paused"; answer and snooze | to write |
-| Agents | Make an agent, its model, budget and kill switch, which projects it works on | to write |
+| [Work items](work-items.md) | The board and the list, the page of an item, who has it, what you decide. Still to write: keep the changes and open the PR later, auto-fix | started |
+| [Inbox](inbox.md) | Questions, problems and updates; who sees a problem and when it goes away | written |
+| [Agents](agents.md) | See what an agent does, ask it, its budget and its runs. Still to write: make an agent, its model, its projects | started |
 | [The Assistant](assistant.md) | What the Assistant can see and do, the cards that wait for you. Still to write: your own space | started |
 | Quick chat | Ask about the page you are on: the (+) button or Ctrl+J, keep a chat as a thread. What you can do with an answer: [The Assistant](assistant.md#quick-chat) | to write |
 | [Keyboard shortcuts and the command palette](keyboard-shortcuts.md) | Every shortcut, the palette, the shortcuts sheet | written |

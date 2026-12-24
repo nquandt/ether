@@ -530,12 +530,32 @@ enum Net {
     Direct,
 }
 
-#[tokio::main]
-async fn main() {
+/// The stack of the command: the start of a node in a debug build needs more
+/// than the 1 MB that Windows gives the main thread.
+const STACK: usize = 8 << 20;
+
+fn main() {
     let cli = Cli::parse_from(with_node_group(std::env::args_os().collect()));
-    if let Err(e) = run_cli(cli).await {
-        eprintln!("error: {e}");
-        std::process::exit(1);
+    let command = std::thread::Builder::new()
+        .name("ether".into())
+        .stack_size(STACK)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("the runtime starts")
+                .block_on(run_cli(cli))
+                .map_err(|e| e.to_string())
+        })
+        .expect("a thread starts");
+    match command.join() {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        // The thread said why.
+        Err(_) => std::process::exit(101),
     }
 }
 
@@ -603,7 +623,7 @@ async fn run_node(cmd: NodeCmd, data: PathBuf, data_flag: Option<PathBuf>) -> Re
             http,
             base_url,
             name,
-        } => setup(&data, referee, bucket, space, network, http, base_url, name),
+        } => setup(&data, referee, bucket, space, network, http, base_url, name).await,
         NodeCmd::Run {
             member,
             service,
@@ -1251,7 +1271,7 @@ async fn install(o: Options, print: bool) -> Res {
 }
 
 #[allow(clippy::too_many_arguments)] // one per flag of `ether setup`
-fn setup(
+async fn setup(
     data: &Path,
     referee: Location,
     bucket: Option<Location>,
@@ -1278,6 +1298,11 @@ fn setup(
     cfg.base_url = base_url.map(|u| u.trim_end_matches('/').to_string());
     cfg.save(data)?;
     let id = node_id(data)?;
+    // `check_slots` changes the slots of this start only: not saved.
+    if let Some(note) = ether::harness::check_slots(&mut cfg).await {
+        eprintln!("{note}");
+    }
+    print_checks(&name, &cfg).await;
     println!("Data folder: {}", data.display());
     println!("Node ID: {id}");
     println!();
@@ -1290,6 +1315,15 @@ fn setup(
         "3. To join other nodes, run `ether ticket` on a member node, then `ether join <ticket>` here."
     );
     Ok(())
+}
+
+/// What the node found at its first start.
+async fn print_checks(name: &str, cfg: &NodeConfig) {
+    let checks = ether::first_start::checks(name, cfg).await;
+    for line in ether::first_start::lines(env!("CARGO_PKG_VERSION"), &checks) {
+        println!("{line}");
+    }
+    println!();
 }
 
 async fn run(
@@ -1612,12 +1646,14 @@ async fn up(data: &Path, o: UpOptions) -> Res {
         match node.app().deployment().await {
             Ok(Some(_)) => break,
             Ok(None) => {
+                print_checks(&name, &cfg).await;
                 let (code, link) = node.app().new_claim(true).await?;
                 println!("Claim this deployment: open {link}");
                 if let Some(note) = note {
                     println!("{note}");
                 }
                 println!("(code {code}, one time, 10 minutes; `ether claim` makes a new one)");
+                println!("{}", ether::first_start::SERVICE_HINT);
                 break;
             }
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,

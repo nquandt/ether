@@ -55,7 +55,19 @@ pub fn is_seed(id: &str) -> bool {
 
 /// The kinds that `put` writes.
 const PUT_KINDS: &[&str] = &[
-    "thread", "message", "run", "step", "workitem", "inbox", "schedule", "trigger", "diff", "agent",
+    "thread",
+    "message",
+    "run",
+    "step",
+    "workitem",
+    "inbox",
+    "schedule",
+    "trigger",
+    "diff",
+    "agent",
+    "gwcall",
+    "gitcall",
+    "egresscall",
 ];
 /// The kinds that `mark` accepts (made through the public API).
 const MARK_KINDS: &[&str] = &[
@@ -211,6 +223,9 @@ fn put_of(
             typed::<Run>(data)
         }
         "step" => typed::<Step>(data),
+        "gwcall" => typed::<GatewayCall>(data),
+        "gitcall" => typed::<GitCall>(data),
+        "egresscall" => typed::<EgressCall>(data),
         "workitem" => typed::<WorkItem>(data),
         "inbox" => typed::<InboxItem>(data),
         "schedule" => typed::<Schedule>(data),

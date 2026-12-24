@@ -415,7 +415,7 @@ async fn an_agent_stays_in_its_project() {
     let v = rook.ok("ether_work_read", json!({"item": item.key})).await;
     assert_eq!(v["comments"][0]["by"], "Rook");
     assert_eq!(v["comments"][0]["text"], "Seen it");
-    let link = format!("/projects/{}/work?item={}", w.house, item.id);
+    let link = format!("/work/{}", item.id);
     assert_eq!(
         w.lines(&rook).await,
         [
@@ -618,6 +618,38 @@ async fn a_run_cannot_approve_its_own_card() {
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     w.node.stop().await;
+}
+
+/// A project can have more agents than its own one: the hand-over goes to
+/// the one that the card names, and to no agent that the project does not
+/// have.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hand_over_goes_to_the_agent_that_it_names() {
+    let tmp = TempDir::new().unwrap();
+    let mut w = world(&tmp).await;
+    let run = w.ana_run.clone();
+    let be = w.ana.ok("GET", "/backends", None).await[0]["id"].clone();
+    let wren = json!({"name": "Wren", "backend": be, "projects": [w.house], "budget_cents": 500});
+    let wren = s(&w.ana.ok("POST", "/agents", Some(wren)).await["id"]);
+
+    let hand = json!({"project": "Garden", "agent": "Wren", "brief": "Cut the grass"});
+    let why = run.refused("ether_handover", hand).await;
+    assert!(why.contains("These do: Rook"), "{why}");
+
+    let hand = json!({"project": "House", "agent": "wren", "brief": "Paint the door"});
+    run.ok("ether_handover", hand).await;
+    let card = w.ana.ok("GET", "/cards", None).await[0].clone();
+    assert_eq!(card["title"], "Start a thread with Wren in House");
+    let path = format!("/cards/{}", s(&card["id"]));
+    let v = w
+        .ana
+        .ok("POST", &path, Some(json!({"approve": true})))
+        .await;
+    assert_eq!(v["state"], "approved", "{v}");
+    let made = w.threads().await;
+    let t = made.iter().find(|t| t.title == "Paint the door").unwrap();
+    assert_eq!(t.agent.as_deref(), Some(wren.as_str()));
+    assert_eq!(t.worker, "Wren");
 }
 
 #[tokio::test(flavor = "multi_thread")]

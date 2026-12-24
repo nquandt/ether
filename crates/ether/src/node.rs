@@ -225,6 +225,7 @@ impl Node {
             CAP_REQ.to_string(),
             crate::forward::CAP_PROOF.to_string(),
             crate::store_key::CAP_SEAL.to_string(),
+            crate::audit::CAP_AUDIT.to_string(),
         ]);
         let web_dir = cfg
             .web
@@ -259,6 +260,7 @@ impl Node {
             data_dir: dir.to_path_buf(),
             base_url,
             base_url_set: cfg.base_url.is_some(),
+            audit_days: cfg.audit_days,
             slots: cfg.slots,
             web_dir,
             version: env!("CARGO_PKG_VERSION"),
@@ -283,6 +285,7 @@ impl Node {
             ),
             storage: crate::storage::Ctl::new(cfg.referee.clone(), cfg.bucket().clone()),
             outbox: Default::default(),
+            problems: Default::default(),
             wake_prs: Default::default(),
             authors: Default::default(),
             board: Default::default(),
@@ -493,6 +496,13 @@ impl Node {
                                 // `done` tells the request that waits: the
                                 // first turn ran, or the join failed or was
                                 // not made (dropped).
+                                // A person opts a node in: the "no" of the
+                                // last look at the people can be old.
+                                if inner.spaces.may_hold(&space) == Some(false)
+                                    && let Err(e) = inner.sync_people().await
+                                {
+                                    eprintln!("the personal spaces: {e}");
+                                }
                                 if inner.spaces.may_hold(&space) == Some(false) {
                                     continue;
                                 }
@@ -512,6 +522,16 @@ impl Node {
                 }),
             ));
         }
+        // Removals of people that did not come to their end.
+        tasks.push((
+            "the removed people",
+            tokio::spawn(crate::offboard::run(app.clone(), stopped.clone())),
+        ));
+        // The audit records that are too old.
+        tasks.push((
+            "the old audit records",
+            tokio::spawn(crate::audit::run(app.clone(), stopped.clone())),
+        ));
         // Keep this node's issuer key in the deployment space, and the list of
         // published keys up to date, for the JWKS.
         {
@@ -588,6 +608,11 @@ impl Node {
                 tokio::spawn(app.keeper.clone().run(app.clone(), stopped_too)),
             ));
         }
+        // The Inbox items of what a person must correct.
+        tasks.push((
+            "the Inbox problems",
+            tokio::spawn(crate::problems::run(app.clone(), stopped.clone())),
+        ));
         // The outbox: the outside effects of the spaces that this node leads.
         if cfg.outbox {
             tasks.push((
@@ -1307,7 +1332,10 @@ impl Inner {
                 if let Err(e) = self.lease(p.space.clone()).await {
                     eprintln!("{}: lease failed: {e}", p.space);
                 }
-            } else {
+            } else if crate::spaces::is_personal(&p.space) {
+                // The opt-in is about personal spaces only. A space of the
+                // node's config stays: the next request would join it again,
+                // and the node would leave it again, without end.
                 self.leave(&p.space).await;
             }
         }

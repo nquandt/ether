@@ -464,6 +464,13 @@ impl SandboxGroup for DockerGroup {
         Ok(self.inspect_names(&[&sb.name]).await?.into_iter().next())
     }
 
+    async fn out_of_memory(&self, sb: &SandboxRef) -> bool {
+        // Not by the exit code: 137 is each SIGKILL, also a `docker kill`.
+        docker(&["inspect", "--format", "{{.State.OOMKilled}}", &sb.name])
+            .await
+            .is_ok_and(|o| o.trim() == "true")
+    }
+
     async fn stop(&self, sb: &SandboxRef) -> Result<(), GroupError> {
         docker(&["pause", &sb.name]).await.map(|_| ())
     }

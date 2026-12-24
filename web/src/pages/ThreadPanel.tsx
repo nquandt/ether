@@ -5,15 +5,16 @@
 import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import type { ThreadView } from '../api/client';
-import { useCompany } from '../api/hooks';
-import { LEVELS, type Level } from '../lib/feed';
+import { useAgents, useCompany, useNodes } from '../api/hooks';
+import { pushedText } from '../lib/branch';
+import { LEVELS, nextLevel, type Level } from '../lib/feed';
 import { agoWords, capital, money, plural } from '../lib/format';
 import { hostName } from '../lib/host';
 import { outputsOf, type Output } from '../lib/outputs';
 import { planMarks, planProgress } from '../lib/plan';
-import { allRepos, runBranch } from '../lib/repos';
+import { allRepos, runBranch, runChanges } from '../lib/repos';
 import { spaceName, useCtx } from '../shell/me';
-import { Dot, PlanList, Seg } from '../ui/bits';
+import { Delta, Dot, PlanList } from '../ui/bits';
 import { BranchIc, ChevRight, Close, CubeIc, External, FileIc, FolderIc, PrIc, WorkIc } from '../ui/icons';
 
 /** Whether the panel has more to say than the facts of the run: it then opens by itself. */
@@ -28,6 +29,7 @@ export function ThreadPanel({
   openDiff,
   level,
   setLevel,
+  state,
   stop,
 }: {
   v: ThreadView;
@@ -36,12 +38,14 @@ export function ThreadPanel({
   openDiff: () => void;
   level: Level;
   setLevel: (l: Level) => void;
+  /** The dot and the state of the run, on a phone. */
+  state: ReactNode;
   /** The Stop button of a live run, on a phone. */
   stop?: ReactNode;
 }) {
   const plan = v.run?.plan ?? [];
   const outputs = outputsOf(v);
-  const body = (
+  const shownPlan = (
     <>
       {plan.length > 0 && v.run && (
         <Section title="Plan" note={`${planProgress(plan)} done`}>
@@ -49,6 +53,46 @@ export function ThreadPanel({
           <PlanList plan={plan} runState={v.run.state} />
         </Section>
       )}
+    </>
+  );
+  if (phone) {
+    const files = runChanges(v.run).files.length;
+    const prs = outputs.filter((o) => o.kind === 'pr');
+    return (
+      <>
+        <div className="m-scrim" onClick={close} />
+        <div className="m-sheet tp" role="dialog" aria-label="About this thread">
+          <span className="m-grab" />
+          <div className="rs-h">
+            <b>{v.run ? (v.run.number != null ? `Run ${v.run.number}` : 'Run') : 'Thread'}</b>
+            <span className="rs-st">{state}</span>
+          </div>
+          {shownPlan}
+          {prs.length > 0 && (
+            <Section title="Outputs">
+              {prs.map((o) => (
+                <OutputRow key={o.key} o={o} openDiff={openDiff} />
+              ))}
+            </Section>
+          )}
+          <SheetRows v={v} level={level} setLevel={setLevel} />
+          {(files > 0 || stop) && (
+            <div className="rs-f">
+              {files > 0 && (
+                <button type="button" className="c-cta quiet" onClick={openDiff}>
+                  {plural(files, 'change')}
+                </button>
+              )}
+              {stop}
+            </div>
+          )}
+        </div>
+      </>
+    );
+  }
+  const body = (
+    <>
+      {shownPlan}
       {outputs.length > 0 && (
         <Section title="Outputs">
           {outputs.map((o) => (
@@ -60,21 +104,6 @@ export function ThreadPanel({
       <Facts v={v} />
     </>
   );
-  if (phone) {
-    return (
-      <>
-        <div className="m-scrim" onClick={close} />
-        <div className="m-sheet tp" role="dialog" aria-label="About this thread">
-          <span className="m-grab" />
-          <div className="tp-lv">
-            <Seg label="Detail of the steps" value={level} options={LEVELS} onChange={setLevel} />
-          </div>
-          {body}
-          {stop}
-        </div>
-      </>
-    );
-  }
   return (
     <aside className="side-pane narrow" aria-label="About this thread">
       <div className="pane-head">
@@ -143,8 +172,8 @@ function OutputRow({ o, openDiff }: { o: Output; openDiff: () => void }) {
           </span>
           <span className="tx">
             <span className="t">{plural(o.files, 'file')} changed</span>
-            <span className="d">
-              <span style={{ color: 'var(--ok)' }}>+{o.additions}</span> <span style={{ color: 'var(--danger)' }}>−{o.deletions}</span>
+            <span className="d s">
+              <Delta {...o} />
             </span>
           </span>
           <span className="go">
@@ -212,6 +241,105 @@ function RelatedText({ icon, text, note, code }: { icon: ReactNode; text: string
   );
 }
 
+/** Who the run acts as, in the words of the page. */
+function useActsAs(v: ThreadView): { agent: string | null; as: string | null; month: string | null } {
+  const { me } = useCtx();
+  const agents = useAgents();
+  const acts = v.run?.acts_as;
+  if (acts?.kind !== 'agent') return { agent: null, as: acts?.person === me.person.id ? 'you' : null, month: null };
+  const a = agents.data?.find((x) => x.id === acts.agent);
+  const month = a && a.budget_cents > 0 ? `${a.name} this month: ${money(a.spent_cents)} of ${money(a.budget_cents)}` : null;
+  return { agent: acts.agent, as: a?.agent_id?.user ?? null, month };
+}
+
+/** The run on the sheet of a phone: a row for each fact that a person needs there. */
+function SheetRows({ v, level, setLevel }: { v: ThreadView; level: Level; setLevel: (l: Level) => void }) {
+  const company = useCompany();
+  const nodes = useNodes();
+  const acts = useActsAs(v);
+  const { run, work_item: item } = v;
+  const src = v.thread.source;
+  const branch = runBranch(run);
+  const pushed = pushedText(run);
+  const node = nodes.data?.nodes.find((n) => n.name === run?.holder_name);
+  return (
+    <div className="rs-rows">
+      {run &&
+        (acts.agent ? (
+          <Link className="rs-r" to="/agents/$id" params={{ id: acts.agent }}>
+            <Fact k="Agent" go>
+              {run.worker}
+              {acts.as && ` · acts as ${acts.as}`}
+            </Fact>
+          </Link>
+        ) : (
+          <div className="rs-r">
+            <Fact k="Agent">
+              {run.worker}
+              {acts.as && ` · acts as ${acts.as}`}
+            </Fact>
+          </div>
+        ))}
+      {item && (
+        <Link className="rs-r" to="/projects/$id/$tab" params={{ id: item.project, tab: 'work' }} search={{ view: 'list', item: item.id }}>
+          <Fact k="Work item" go>
+            {item.key} · {item.title}
+          </Fact>
+        </Link>
+      )}
+      {src && (
+        <a className="rs-r" href={src.url} target="_blank" rel="noreferrer">
+          <Fact k={src.kind === 'issue' ? 'Issue' : 'PR'} go>
+            #{src.number} · {src.repo}
+          </Fact>
+        </a>
+      )}
+      {run && (
+        <div className="rs-r">
+          <Fact k="Spend" more={acts.month}>
+            {money(run.spent_cents)} · {run.model}
+          </Fact>
+        </div>
+      )}
+      {run?.holder_name && company === false && (
+        <div className="rs-r">
+          <Fact k="Node">
+            {run.holder_name}
+            {node && !node.online && ' · offline'}
+          </Fact>
+        </div>
+      )}
+      {branch && (
+        <div className="rs-r">
+          <Fact k="Branch" more={pushed}>
+            <span className="mono">{branch}</span>
+          </Fact>
+        </div>
+      )}
+      <button type="button" className="rs-r" onClick={() => setLevel(nextLevel(level))} aria-label="Detail of the steps">
+        <Fact k="Steps">{LEVELS.find((l) => l.value === level)?.label}</Fact>
+      </button>
+    </div>
+  );
+}
+
+function Fact({ k, more, go, children }: { k: string; more?: string | null; go?: boolean; children: ReactNode }) {
+  return (
+    <>
+      <span className="k">{k}</span>
+      <span className="v">
+        <span>{children}</span>
+        {more && <span className="m">{more}</span>}
+      </span>
+      {go && (
+        <span className="go">
+          <ChevRight />
+        </span>
+      )}
+    </>
+  );
+}
+
 /** The facts of the run, as pairs. */
 function Facts({ v }: { v: ThreadView }) {
   const company = useCompany();
@@ -221,6 +349,8 @@ function Facts({ v }: { v: ThreadView }) {
   if (repos.length > 0) rows.push([repos.length > 1 ? 'Repos' : 'Repo', allRepos(repos)]);
   if (run) {
     rows.push(['Worker', run.worker]);
+    const pushed = pushedText(run);
+    if (pushed) rows.push(['Pushed', capital(pushed)]);
     rows.push(['Model', run.model]);
     if (run.holder_name && !company) rows.push(['Node', run.holder_name]);
     rows.push(['Spent', money(run.spent_cents)]);

@@ -86,6 +86,7 @@ pub struct Spec {
     pub session: Option<String>,
     /// The microsandbox home (`MSB_HOME`) of the node, if set in the config.
     pub msb_home: Option<PathBuf>,
+    pub size: crate::sandbox::Size,
 }
 
 pub struct Pi {
@@ -263,13 +264,16 @@ impl Pi {
             pi_args.push(format!("{agent_dir}/sessions/resume.jsonl"));
         }
 
+        let memory = format!("{}M", spec.size.memory_mib);
+        let cpus = spec.size.cpu_milli.div_ceil(1000).max(1).to_string();
+        let pids = spec.size.pids.unwrap_or(512).to_string();
         let (mut cmd, container) = match spec.kind {
             SandboxKind::Docker => {
                 let name = format!("ether-{}", spec.run);
                 let mut c = Command::new("docker");
                 c.args(["run", "-i", "--rm", "--name", &name])
                     .args(["--add-host", "host.docker.internal:host-gateway"])
-                    .args(["--memory", "4g", "--cpus", "2", "--pids-limit", "512"])
+                    .args(["--memory", &memory, "--cpus", &cpus, "--pids-limit", &pids])
                     .arg("-v")
                     .arg(format!("{}:/work", spec.workspace.display()))
                     .arg("-v")
@@ -285,7 +289,7 @@ impl Pi {
                 let mut c = msb_command(spec.msb_home.as_deref());
                 c.args(["run", "--name", &name, "--replace", "--stream", "--quiet"])
                     // The host profile lets the VM reach the node's gateway.
-                    .args(["--net", "public,host", "--cpus", "2", "--memory", "4G"])
+                    .args(["--net", "public,host", "--cpus", &cpus, "--memory", &memory])
                     .arg("--mount-dir")
                     .arg(format!("{}:/work", spec.workspace.display()))
                     .arg("--mount-dir")
@@ -743,6 +747,14 @@ pub const RUNNER_FILES: &[(&str, &str)] = &[
         include_str!("../../../runner/package.json"),
     ),
     (
+        "runner/src/command.ts",
+        include_str!("../../../runner/src/command.ts"),
+    ),
+    (
+        "runner/src/oom.ts",
+        include_str!("../../../runner/src/oom.ts"),
+    ),
+    (
         "runner/src/conn.ts",
         include_str!("../../../runner/src/conn.ts"),
     ),
@@ -906,6 +918,7 @@ mod tests {
                 repo: true,
                 session: None,
                 msb_home: None,
+                size: Default::default(),
             };
             let m = models_json(&spec);
             let p = &m["providers"]["ether"];

@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { etherPages, projectSettingsTitle, PROJECT_PAGES, settingsTitle, shownPage, storagePage, YOU_PAGES } from './settingsPages';
+import { etherPages, projectPages, projectSettingsTitle, PROJECT_PAGES, settingsTitle, shownPage, storagePage, YOU_PAGES } from './settingsPages';
 
 const ids = (owner: boolean, company: boolean | undefined) => etherPages(owner, company).map((p) => p.id);
 
 describe('the shared pages of a person', () => {
   it('shows an owner of a personal Ether the nodes, and no system page', () => {
-    expect(ids(true, false)).toEqual(['general', 'people', 'shared-models', 'shared-git', 'nodes', 'updates']);
+    expect(ids(true, false)).toEqual(['general', 'people', 'shared-models', 'shared-git', 'sandboxes', 'nodes', 'updates', 'audit']);
   });
 
   it('shows an owner of a company the system page, and no nodes', () => {
-    expect(ids(true, true)).toEqual(['general', 'people', 'shared-models', 'shared-git', 'system', 'updates']);
+    expect(ids(true, true)).toEqual(['general', 'people', 'shared-models', 'shared-git', 'sandboxes', 'system', 'updates', 'audit']);
   });
 
   it('shows a member no page that only an owner has', () => {
@@ -21,6 +21,11 @@ describe('the shared pages of a person', () => {
     expect(ids(false, undefined)).toEqual(['people', 'shared-models', 'shared-git']);
     expect(ids(true, undefined)).not.toContain('nodes');
     expect(ids(true, undefined)).not.toContain('system');
+  });
+
+  it('shows the audit of a project to its admin only', () => {
+    expect(projectPages(true).map((p) => p.id)).toContain('audit');
+    expect(projectPages(false).map((p) => p.id)).not.toContain('audit');
   });
 
   it('puts the storage on a page that an owner has', () => {

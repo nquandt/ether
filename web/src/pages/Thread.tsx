@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProper
 import { Link, useCanGoBack, useParams, useRouter } from '@tanstack/react-router';
 import type { InboxItem, Message, PrRef, Run, ThreadView } from '../api/client';
 import { api, call, errorText } from '../api/client';
-import { isActive, useAct, useArchive, useDiff, useInbox, useThread, useThreadCards } from '../api/hooks';
+import { isActive, useAct, useArchive, useCompany, useDiff, useInbox, useThread, useThreadCards } from '../api/hooks';
 import { follows } from '../lib/follow';
 import { liveText } from '../lib/runline';
 import { keptText } from '../lib/kept';
@@ -18,14 +18,17 @@ import { spaceName, useCtx } from '../shell/me';
 import { useProjectLink } from '../shell/places';
 import { COMPOSE_EVENT } from '../shell/commands';
 import { OwnLine, ToolCardBox } from '../ui/ToolCards';
-import { Dot, ErrorLine, PlanList, QueryState, Seg, useEscape } from '../ui/bits';
+import { Delta, Dot, ErrorLine, PlanList, QueryState, Seg, Ticks, useEscape } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
 import { Markdown } from '../ui/Markdown';
 import { StepGroup } from '../ui/steps';
 import { panelContent, PlanBar, ThreadPanel } from './ThreadPanel';
-import { readableError, safeLine, sentence } from '../lib/failure';
+import { pushedText } from '../lib/branch';
+import { failureText } from '../lib/failure';
 import { hostName } from '../lib/host';
+import { isStarting } from '../lib/start';
 import { parseDiff, prsText, runBranch, runChanges, runPrs } from '../lib/repos';
+import { StartBlock } from '../ui/start';
 import { ArchiveIc, ArrowUp, Back, ChevRight, Close, DetailsIc, External, FileIc, Retry, StopIc, UnarchiveIc } from '../ui/icons';
 
 export function ThreadPage() {
@@ -148,9 +151,13 @@ function OneThread({ space, id }: { space: string; id: string }) {
             <BackLink project={v.project?.id} />
             <div className="mid">
               <b role="heading" aria-level={1}>{v.thread.title}</b>
-              <span>
-                {v.project?.name ?? spaceName(me.person.name)} · {stateText(v)}
-              </span>
+              {/* The state opens the sheet with the run. */}
+              <button type="button" className="th-st" onClick={togglePanel} aria-label={`${stateText(v)}. About this run`}>
+                <StateDot v={v} />
+                <span>
+                  {v.project?.name ?? spaceName(me.person.name)} · {stateText(v)}
+                </span>
+              </button>
             </div>
             <ArchiveThread v={v} />
             <button className="f-ib" onClick={togglePanel} aria-label="About this thread">
@@ -183,7 +190,8 @@ function OneThread({ space, id }: { space: string; id: string }) {
             <b title={v.thread.title} role="heading" aria-level={1}>{v.thread.title}</b>
             <span className="st" title={stateText(v)}>
               <StateDot v={v} />
-              <span className="tx">{stateText(v)}</span>
+              <span className="tx wide">{stateText(v)}</span>
+              <span className="tx narrow">{shortState(v)}</span>
             </span>
             <span className="grow" />
             {/* A narrow column shows one button that switches the view. */}
@@ -250,7 +258,13 @@ function OneThread({ space, id }: { space: string; id: string }) {
             openDiff={openDiff}
             level={level}
             setLevel={setLevel}
-            stop={run && isLive(run) ? <StopButton v={v} /> : undefined}
+            state={
+              <>
+                <StateDot v={v} />
+                {shortState(v)}
+              </>
+            }
+            stop={run && isLive(run) ? <StopButton v={v} phone /> : undefined}
           />
         )
       )}
@@ -374,6 +388,16 @@ function runText(v: ThreadView): string {
   }
 }
 
+/** The state with no name: the header of a narrow column, and the sheet of a phone. */
+function shortState(v: ThreadView): string {
+  const r = v.run;
+  if (r?.state === 'running') return `Working · ${since(r.started)}`;
+  if (r?.state === 'needs_input') return 'Asks you';
+  if (r?.state === 'queued') return 'Waiting';
+  if (r?.state === 'failed') return `Failed at step ${Math.max(r.step, 1)}`;
+  return runText(v);
+}
+
 function StateDot({ v }: { v: ThreadView }) {
   const s = v.run?.state;
   if (s === 'running' || s === 'queued') return <Dot tone="info" />;
@@ -383,14 +407,19 @@ function StateDot({ v }: { v: ThreadView }) {
   return null;
 }
 
-function StopButton({ v }: { v: ThreadView }) {
+function StopButton({ v, phone = false }: { v: ThreadView; phone?: boolean }) {
   const stop = useAct(() =>
     call(api.POST('/s/{space}/threads/{id}/stop', { params: { path: { space: v.thread.space, id: v.thread.id } } })),
   );
   return (
-    <button className="f-btn" disabled={stop.blocked || !!v.run?.stop_requested} onClick={() => stop.mutate(undefined)}>
+    <button
+      className={phone ? 'c-cta stop' : 'f-btn danger'}
+      disabled={stop.blocked || !!v.run?.stop_requested}
+      onClick={() => stop.mutate(undefined)}
+      title={stop.error ? `Could not stop it: ${errorText(stop.error)}` : undefined}
+    >
       <StopIc />
-      {v.run?.stop_requested ? 'Stopping…' : 'Stop'}
+      {v.run?.stop_requested ? 'Stopping…' : phone ? 'Stop run' : 'Stop'}
     </button>
   );
 }
@@ -429,6 +458,7 @@ function Conversation({
             </p>
           );
         }
+        if (i.type === 'start') return <StartBlock key={`${level}:${i.key}`} start={i.start} where={i.where} level={level} />;
         if (i.type !== 'message') return <StepGroup key={`${level}:${i.key}`} g={i} level={level} />;
         const { m } = i;
         const mine = m.author_id === me.person.id;
@@ -446,8 +476,7 @@ function Conversation({
             <button className="f-fold" style={{ background: 'none', cursor: 'pointer' }} onClick={openDiff}>
               <FileIc />
               {plural(changes.files.length, 'file')} changed
-              <span style={{ color: 'var(--ok)' }}>+{changes.additions}</span>
-              <span style={{ color: 'var(--danger)' }}>−{changes.deletions}</span>
+              <Delta {...changes} />
             </button>
           )}
           {prs.map((pr) => (
@@ -457,13 +486,12 @@ function Conversation({
           {run.state === 'needs_input' && run.question && <QuestionBox v={v} run={run} />}
           {run.state === 'failed' && <FailedBox v={v} run={run} showDetails={() => setLevel('detailed')} />}
           {run.state === 'stopped' && <p className="sys-msg">Stopped. The work so far is saved on the branch.</p>}
-          {(run.state === 'running' || run.state === 'queued') && (
+          {/* While the sandbox starts, its block says what the run does. */}
+          {(run.state === 'running' || run.state === 'queued') && !(run.start && isStarting(run.start)) && (
             <div className="live-line">
               <span className="f-live" />
               <span>
-                {liveText(run)
-                  .split('`')
-                  .map((t, i) => (i % 2 ? <span key={i} className="mono">{t}</span> : t))}
+                <Ticks text={liveText(run)} />
               </span>
             </div>
           )}
@@ -782,33 +810,58 @@ function QuestionBox({ v, run }: { v: ThreadView; run: Run }) {
 /** The failure box of the ThreadFailed board: where the run stopped, why in
  * words, what is safe, and the ways on. */
 function FailedBox({ v, run, showDetails }: { v: ThreadView; run: Run; showDetails: () => void }) {
+  const phone = useIsPhone();
+  const company = useCompany();
   const item = useRunItem(run, 'failed');
-  const retry = useAct(() => answerRun(v, item, 'Retry'));
-  const step = Math.max(run.step, 1);
+  const retry = useAct((answer: string) => answerRun(v, item, answer));
+  // More room goes only through the Inbox item: as a message it is a text for the agent.
+  const more = run.failure?.more_gb;
+  const may = more != null && !!item?.options.includes(`Retry with ${more} GB`);
+  const t = failureText(may || !run.failure ? run : { ...run, failure: { ...run.failure, more_gb: null } }, company !== false);
+  const again = (r: { label: string; answer: string }, look: string) => (
+    <button className={look} disabled={retry.blocked} onClick={() => retry.mutate(r.answer)}>
+      {look !== 'c-tb' && <Retry />}
+      {r.label}
+    </button>
+  );
   return (
     <div className="box danger">
       <div className="bt">
         <Dot tone="danger" />
-        The run stopped at step {step}
+        {t.title}
       </div>
       <div className="bb">
-        {sentence(readableError(run.error || 'The run failed.'))}
-        {(run.retries ?? 0) > 0 ? ' Ether tried once more, and it failed in the same way.' : ''}
+        <Ticks text={t.why} />
       </div>
-      <span className="bs">{safeLine(step, runBranch(run), prsText(runPrs(run)))}</span>
-      <div className="acts">
-        <button className="f-btn pri" disabled={retry.blocked} onClick={() => retry.mutate(undefined)}>
-          <Retry />
-          Retry from the last step
-        </button>
-        <button className="f-btn" onClick={showDetails}>
-          Details
-        </button>
-        <span className="grow" />
-        <span className="faint" style={{ fontSize: 13 }}>
-          Or tell {run.worker} what to change
+      {t.safe && (
+        <span className="bs">
+          <Ticks text={t.safe} />
         </span>
-      </div>
+      )}
+      {phone ? (
+        <>
+          {again(t.retry, 'c-cta')}
+          <div className="ph-links">
+            {t.asIs && again(t.asIs, 'c-tb')}
+            <span className="grow" />
+            <button className="c-tb" onClick={showDetails}>
+              Details
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="acts">
+          {again(t.retry, 'f-btn pri')}
+          {t.asIs && again(t.asIs, 'f-btn')}
+          <button className="f-btn" onClick={showDetails}>
+            Details
+          </button>
+          <span className="grow" />
+          <span className="faint" style={{ fontSize: 13 }}>
+            Or tell {run.worker} what to change
+          </span>
+        </div>
+      )}
       <ErrorLine error={retry.error} />
     </div>
   );
@@ -853,8 +906,18 @@ function ThreadComposer({ v }: { v: ThreadView }) {
       <div style={{ width: '100%', maxWidth: 720 }}>
         <div className="f-composer">
           <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} queues focusOn={COMPOSE_EVENT} />
-          <div className="bar">
+          <div className="bar th-bar">
+            {run && (
+              <span className="mod" title="The model of this run">
+                {run.model}
+              </span>
+            )}
             <span className="grow" />
+            {run?.state === 'running' && (
+              <span className="hint">
+                <span className="f-kbd">Enter</span> steers now
+              </span>
+            )}
             <button className="send" disabled={!text.trim()} onClick={go} aria-label="Send">
               <ArrowUp />
             </button>
@@ -868,19 +931,22 @@ function ThreadComposer({ v }: { v: ThreadView }) {
 function DiffPane({ space, run, close }: { space: string; run: Run; close: () => void }) {
   const diff = useDiff(space, run.id, true);
   const parsed = useMemo(() => (diff.data?.repos ?? []).flatMap((r) => parseDiff(r.folder, r.text)), [diff.data]);
-  const files = runChanges(run).files;
+  const { files, additions, deletions } = runChanges(run);
   const [sel, setSel] = useState(files[0]?.key ?? '');
   const shown = parsed.find((f) => f.key === sel) ?? parsed[0];
-  const branch = runBranch(run) ?? undefined;
+  const file = files.find((f) => f.key === shown?.key);
+  const branch = runBranch(run);
+  const state = pushedText(run);
   const several = (run.repos ?? []).length > 1;
 
   return (
     <div className="side-pane">
       <div className="pane-head">
-        <b style={{ fontSize: 14, flex: 1 }}>Changes</b>
-        <span className="faint" style={{ fontSize: 13 }} title={branch}>
-          {branch}
+        <b style={{ fontSize: 14 }}>{plural(files.length, 'file')}</b>
+        <span className="d-sum">
+          <Delta additions={additions} deletions={deletions} />
         </span>
+        <span style={{ flex: 1 }} />
         <button className="f-ib" onClick={close} aria-label="Close">
           <Close />
         </button>
@@ -892,17 +958,30 @@ function DiffPane({ space, run, close }: { space: string; run: Run; close: () =>
               {several && <span className="faint">{f.folder}/</span>}
               {f.path}
             </span>
-            <span style={{ color: 'var(--ok)', fontSize: 12 }}>+{f.additions}</span>
-            <span style={{ color: 'var(--danger)', fontSize: 12 }}>−{f.deletions}</span>
+            <span className="d-sum">
+              <Delta {...f} />
+            </span>
           </button>
         ))}
       </div>
-      <div className="scroll" style={{ padding: 12 }}>
+      {file && (
+        <div className="d-path mono" title={file.path}>
+          {several && `${file.folder}/`}
+          {file.path}
+        </div>
+      )}
+      <div className="scroll" style={{ padding: 12, paddingTop: file ? 0 : 12 }}>
         <ErrorLine error={diff.error} />
         {diff.isPending && <p className="muted">Loading the diff…</p>}
         {diff.data && !shown && <p className="muted">The diff is empty.</p>}
         {shown && <DiffLines lines={shown.lines} />}
       </div>
+      {branch && (
+        <div className="d-foot" title={branch}>
+          Branch <span className="mono">{branch}</span>
+          {state && ` · ${state}`}
+        </div>
+      )}
     </div>
   );
 }
