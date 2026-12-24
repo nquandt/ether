@@ -38,6 +38,8 @@ jobs:
           bash .github/scripts/changes.sh "$BASE" > needs.txt
           cat needs.txt
           cat needs.txt >> "$GITHUB_OUTPUT"
+      # Some seconds, and no job below runs for a change of deploy files only.
+      - run: bash deploy/azure/agent-id-setup.test.sh
 
   rust:
     needs: changes
