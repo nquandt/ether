@@ -767,6 +767,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/me/push": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether this device takes notifications, and the key to turn them on. */
+        get: operations["my_push"];
+        /** Turns the notifications on for this device. */
+        put: operations["turn_push_on"];
+        post?: never;
+        /** Turns the notifications off for this device. */
+        delete: operations["turn_push_off"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/push/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sends a notification to this device now, so the person sees that it
+         *     works, or why not.
+         */
+        post: operations["test_push"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/me/space-nodes/{node}": {
         parameters: {
             query?: never;
@@ -2511,6 +2550,8 @@ export interface components {
             last_used: number;
             /** @description A name that the person gave it. */
             name?: string | null;
+            /** @description It takes notifications. */
+            notifications: boolean;
             /** @description The device of this request. */
             this_device: boolean;
         };
@@ -3037,6 +3078,11 @@ export interface components {
             /** @description The person it is for; none means every member. */
             person?: string | null;
             project?: string | null;
+            /**
+             * Format: int64
+             * @description When it went out as a notification (see [`crate::push`]).
+             */
+            pushed?: number | null;
             /** Format: int64 */
             resolved?: number | null;
             run?: string | null;
@@ -4070,6 +4116,24 @@ export interface components {
              */
             setup_minutes?: number | null;
         };
+        /** @description What the browser gives for this device. */
+        PushOn: {
+            auth: string;
+            endpoint: string;
+            /**
+             * @description The address of the web app on this device, for the link of a
+             *     notification.
+             */
+            origin: string;
+            p256dh: string;
+        };
+        /** @description The notifications of the device of this request. */
+        PushView: {
+            /** @description The address of this device; none when the notifications are off. */
+            endpoint?: string | null;
+            /** @description The key that the browser ties the address to. */
+            key: string;
+        };
         Question: {
             options: string[];
             text: string;
@@ -4672,6 +4736,11 @@ export interface components {
             /** @description What it made, as a path of the web app. */
             link?: string | null;
             person: string;
+            /**
+             * Format: int64
+             * @description When it went out as a notification (see [`crate::push`]).
+             */
+            pushed?: number | null;
             /** @description What was done, or why it did not work. */
             result?: string | null;
             /** @description The run that asks; none if the person made the card. */
@@ -6373,6 +6442,128 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    my_push: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    turn_push_on: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PushOn"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    turn_push_off: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    test_push: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
         };
     };

@@ -310,6 +310,7 @@ async fn a_removal_ends_all_that_the_person_has_and_keeps_the_history() {
         last_used: 0,
         label: "Phone".into(),
         name: None,
+        push: None,
     };
     sp.insert(DEPLOYMENT, &device).await.unwrap();
     let waiting = Pairing {

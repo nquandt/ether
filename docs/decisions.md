@@ -893,6 +893,19 @@ What follows from them:
 
 Not checked: a real Azure DevOps organization. The tests use a fake one.
 
+### Notifications on a phone or computer (2026-12-24)
+
+Issue #162. Built ([push.rs](../crates/ether/src/push.rs)). Ether has no app in a store: the installed web app gets the notifications, with Web Push.
+
+- **Only what needs the person.** An open Inbox item, or a card of an agent that waits for approval. A finished run, a comment or an answer sends nothing. The people are exactly those whose Inbox shows the item.
+- **Each person turns it on, for each device.** Settings, My devices. Nothing is on by default, and with nobody on, Ether calls no push service.
+- **The address is a part of the session of the device.** So a sign-out, the end of a session and the removal of a person end the notifications too. A browser that a second person uses belongs to that person from then on.
+- **An item waits 10 seconds** before it goes out, so one that closes at once disturbs nobody. A snoozed item goes out when it comes back. An item that could not go out in one hour goes out no more. No notification shows while Ether is in front (Safari does not permit that rule, so there it shows).
+- **The push service cannot read it.** The text is encrypted for the browser (RFC 8291). The service of Apple, Google, Mozilla or Microsoft sees that a message came, when, and its size. Each message is signed with a key of the deployment (RFC 8292). The contact in the signature is the address of the Ether repository, not of the deployment.
+- **Ether calls only the known push services**: `fcm.googleapis.com`, `*.push.apple.com`, `*.push.services.mozilla.com` and `*.notify.windows.com`. A person gives the address, so without the list they could make the node call any address in its network.
+- **A failure is no Inbox item.** A push service that is off gets the message again each minute. An address that the service does not know any more is removed, and the device shows "off".
+- Not in this version: a choice of kinds or of quiet hours, buttons in the notification, and a notification for a finished run.
+
 ## Open questions
 
 Topology and reach (owner questions, 2026-12-20; for after V1):

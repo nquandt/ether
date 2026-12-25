@@ -22,6 +22,7 @@ import { useProjectLink, useVisits } from './places';
 import { useSettingUp } from './setup';
 import { QuickChat } from './Quick';
 import { PickerMenu } from '../ui/Picker';
+import { clearShown } from '../pwa/push';
 import { OWN_SPACE } from '../ui/PlacePicker';
 
 /** A tooltip with the shortcut of its command: "Inbox (G then I)". */
@@ -49,6 +50,7 @@ export function useSignOut() {
   const qc = useQueryClient();
   return async () => {
     await api.POST('/sign-out').catch(() => undefined);
+    await clearShown().catch(() => undefined);
     qc.clear();
     window.localStorage.removeItem('ether-cache');
     window.location.assign('/');

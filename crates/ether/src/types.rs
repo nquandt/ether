@@ -167,6 +167,22 @@ pub struct Session {
     /// A name that the person gave the device.
     #[serde(default)]
     pub name: Option<String>,
+    /// Where this device takes notifications (see [`crate::push`]); none
+    /// when they are off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<PushTo>,
+}
+
+/// The address of a device at a push service, and the keys of its browser.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PushTo {
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+    /// The address of the web app on the device.
+    pub origin: String,
+    /// The device gets nothing from before this time (ms).
+    pub since: u64,
 }
 obj!(Session, "session", parent: person, sort: created);
 
@@ -2050,6 +2066,9 @@ pub struct InboxItem {
     /// For a request to join a project: the person who asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asker: Option<String>,
+    /// When it went out as a notification (see [`crate::push`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed: Option<u64>,
 }
 obj!(InboxItem, "inbox", sort: created);
 

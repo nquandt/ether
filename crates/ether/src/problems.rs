@@ -545,6 +545,7 @@ fn item_of(p: &Problem, rec: &OpenProblem, person: &str, id: &str) -> InboxItem 
             subject: p.subject.clone(),
         }),
         asker: None,
+        pushed: None,
     }
 }
 

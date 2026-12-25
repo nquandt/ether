@@ -53,6 +53,7 @@ fn card(c: &Caller, person: &Person, row: &Row, plan: act::Plan, id: String) -> 
         created: now_ms(),
         decided: None,
         version: 0,
+        pushed: None,
     }
 }
 
@@ -189,6 +190,7 @@ pub async fn from_chat(
         created: now_ms(),
         decided: None,
         version: 0,
+        pushed: None,
     };
     app.spaces.insert(&p.space, &card).await?;
     Ok(card)

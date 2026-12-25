@@ -18,6 +18,7 @@ import { runCommand } from './commands';
 import { hiddenCommands, isMac, isTyping, match, type Pending } from '../lib/shortcuts';
 import { keepStream } from '../lib/stream';
 import { DesktopShell, PhoneShell } from './Shell';
+import { Notifications } from './Notifications';
 import { TabIcon } from './TabIcon';
 import { TabTitle } from './TabTitle';
 
@@ -74,6 +75,7 @@ function Gate() {
   const ctx = { me: me.data, offline, openMenu: () => setMenu(true) };
   return (
     <MeContext.Provider value={ctx}>
+      <Notifications live={!offline} />
       {phone ? (
         <PhoneShell menu={menu} closeMenu={() => setMenu(false)}>
           <Outlet />

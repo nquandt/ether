@@ -71,6 +71,7 @@ Then the checks that need a deployment (the [remote runner design](https://githu
 - [x] The node's managed identity reads its key from Key Vault (the node's log says `container: node key from Key Vault`). [verified]
 - [x] The node reads and writes the blob container with its managed identity (its spaces open and it leads them). [verified]
 - [x] The app reaches the Git host and the model providers outbound from the VNet (no route or firewall in the way). [verified, with no firewall] Check it again if your VNet has one.
+- [ ] For notifications ([decisions.md](decisions.md#notifications-on-a-phone-or-computer-2026-12-24)): the app reaches `fcm.googleapis.com`, `*.push.apple.com`, `*.push.services.mozilla.com` and `*.notify.windows.com` on port 443. Without them, only the notifications do not work. Nothing is sent before a person turns them on.
 - [x] Only for runs: in an internal environment, a sandbox in the sandbox subnet reaches a port at the environment's internal load balancer. [verified 2026-12-21] So does the gateway app's HTTPS ingress by its FQDN. [verified 2026-12-21] (Below: why an external environment cannot do it.) In an internal environment the web app, and so the claim page, is reachable only from the VNet: claim the node from a machine in the VNet or through a tunnel.
 
 For the sandbox group (the driver and runs on the group are built; see [Runs on the sandbox group](#runs-on-the-sandbox-group)):

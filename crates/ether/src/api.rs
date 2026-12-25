@@ -411,6 +411,7 @@ async fn new_session(
         last_used: now,
         label,
         name: None,
+        push: None,
     };
     app.spaces.put(DEPLOYMENT, &s).await?;
     // The node decides when a session ends (30 days after its last use), so
@@ -1070,6 +1071,8 @@ pub struct Device {
     pub expires: u64,
     /// The device of this request.
     pub this_device: bool,
+    /// It takes notifications.
+    pub notifications: bool,
 }
 
 /// The person's own sessions that have not expired. Expired ones go.
@@ -1100,7 +1103,7 @@ async fn delete_session(app: &App, id: &str) -> Result<(), Fail> {
 }
 
 /// The signed-in person and the session of this request.
-async fn me_and_session(app: &App, jar: &CookieJar) -> Result<(Session, Person), Fail> {
+pub(crate) async fn me_and_session(app: &App, jar: &CookieJar) -> Result<(Session, Person), Fail> {
     session_of(app, jar)
         .await?
         .ok_or_else(|| Fail::new(StatusCode::UNAUTHORIZED, "unauthorized", "sign in first"))
@@ -1117,6 +1120,7 @@ async fn devices(State(app): S, jar: CookieJar) -> R<Vec<Device>> {
         .into_iter()
         .map(|s| Device {
             this_device: s.id == this.id,
+            notifications: s.push.is_some(),
             id: s.id,
             label: if s.label.is_empty() {
                 "A browser".into()
@@ -5433,7 +5437,8 @@ async fn patch_work(
 
 #[utoipa::path(get, path = "/inbox", tag = "inbox", responses((status = 200, body = Vec<InboxItem>)))]
 async fn inbox(State(app): S, Me(p): Me) -> R<Vec<InboxItem>> {
-    let ids = readable_ids(&app, &p).await?;
+    let t = team(&app).await?;
+    let projects = app.spaces.list::<Project>(&t, None).await?;
     let mut out = Vec::new();
     for space in app.spaces_of(&p).await? {
         let q = Query::List {
@@ -5449,12 +5454,19 @@ async fn inbox(State(app): S, Me(p): Me) -> R<Vec<InboxItem>> {
             Err(e) => return Err(e.into()),
         }
     }
-    out.retain(|i| i.person.as_ref().is_none_or(|x| *x == p.id));
-    out.retain(|i| in_readable(i.project.as_deref(), &ids));
-    // A new member does not get their own request.
-    out.retain(|i| i.asker.as_ref() != Some(&p.id));
+    out.retain(|i| shows(i, &p, &projects));
     out.sort_by_key(|t| std::cmp::Reverse(t.created));
     Ok(Json(out))
+}
+
+/// Whether the Inbox of `p` shows the item, if they see its space.
+pub(crate) fn shows(i: &InboxItem, p: &Person, projects: &[Project]) -> bool {
+    i.person.as_ref().is_none_or(|x| *x == p.id)
+        // A new member does not get their own request.
+        && i.asker.as_ref() != Some(&p.id)
+        && i.project.as_ref().is_none_or(|id| {
+            projects.iter().any(|pr| pr.id == *id && pr.readable_by(p))
+        })
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -6084,6 +6096,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .merge(crate::private_feeds::routes())
         .merge(crate::directory::routes())
         .merge(crate::work_source::routes())
+        .merge(crate::push::routes())
         .routes(routes!(projects, add_project))
         .routes(routes!(patch_project))
         .routes(routes!(archive_project))
