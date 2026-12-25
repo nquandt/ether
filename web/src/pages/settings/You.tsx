@@ -2,11 +2,13 @@ import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import type { Backend, Device, MeInfo } from '../../api/client';
 import { api, call } from '../../api/client';
-import { useAct, useBackends, useCompany, useDevices, useGit, useNodes, useOidc, usePairings, useVersion } from '../../api/hooks';
+import { useAct, useBackends, useCompany, useDevices, useGit, useNodes, useOidc, usePairings, usePush, useVersion } from '../../api/hooks';
 import { text } from '../../lib/changed';
 import { deviceRow } from '../../lib/pairing';
+import { pushText } from '../../lib/push';
 import { backendRow, microsoftLine, signInApps, spaceNodeRows } from '../../lib/settings';
 import { setThemeChoice, useThemeChoice, type ThemeChoice } from '../../lib/theme';
+import { askPermission, turnOff, turnOn } from '../../pwa/push';
 import { useCtx } from '../../shell/me';
 import { useSignOut } from '../../shell/Shell';
 import { Confirm, ErrorLine, Field, Group, QueryState, Seg, useConfirm } from '../../ui/bits';
@@ -153,6 +155,7 @@ export function MyDevicesPage() {
     <>
       <YouHead title="My devices">Where you are signed in, and where your personal space is.</YouHead>
       <DevicesPart />
+      <NotificationsPart />
       <BrowserPart />
       <SpaceNodesPart />
     </>
@@ -461,6 +464,47 @@ function LoginRow({ b, onSignInAgain, signInBlocked }: { b: Backend; onSignInAga
       />
       <ErrorLine error={signOut.error} />
     </ExpandRow>
+  );
+}
+
+/** The notifications of this device: turn them on or off, and try one. */
+function NotificationsPart() {
+  const push = usePush();
+  const on = useAct(turnOn);
+  const off = useAct(() => turnOff());
+  const test = useAct(() => call(api.POST('/me/push/test')));
+  const p = push.data;
+  if (!p) {
+    return (
+      <Card title="Notifications">
+        <QueryState q={push} what="the notifications of this device" />
+      </Card>
+    );
+  }
+  const busy = on.blocked || off.blocked;
+  return (
+    <Card title="Notifications">
+      <p className="s-note">{pushText[p.state]}</p>
+      {p.state === 'off' && (
+        <div className="acts">
+          <button className="f-btn" disabled={busy} onClick={() => on.mutate({ key: p.key, answer: askPermission() })}>
+            {on.isPending ? 'Turning on…' : 'Turn on for this device'}
+          </button>
+        </div>
+      )}
+      {p.state === 'on' && (
+        <div className="acts">
+          <button className="f-btn" disabled={busy || test.blocked} onClick={() => test.mutate(undefined)}>
+            Send a test
+          </button>
+          <button className="f-btn" disabled={busy} onClick={() => off.mutate(undefined)}>
+            Turn off
+          </button>
+          {test.isSuccess && <span className="s-note">Sent. It can take some seconds.</span>}
+        </div>
+      )}
+      <ErrorLine error={on.error ?? off.error ?? test.error} />
+    </Card>
   );
 }
 

@@ -2,7 +2,9 @@ import { useCallback, useSyncExternalStore } from 'react';
 import { notifyManager, type QueryKey, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, call } from './client';
 import { guarded, RETRY_MS, useReach, useUpdating } from '../lib/reach';
+import { pushState } from '../lib/push';
 import { mergeRepos } from '../lib/repos';
+import { pushFacts } from '../pwa/push';
 import type { AuditFilter, InboxItem, Thread, ThreadFile } from './client';
 import type { components } from './schema';
 
@@ -40,6 +42,7 @@ export const keys = {
   removal: (id: string) => ['removal', id] as const,
   audit: (f: object) => ['audit', f] as const,
   oidc: ['oidc'] as const,
+  push: ['push'] as const,
   devices: ['devices'] as const,
   pairings: ['pairings'] as const,
   schedules: (id: string) => ['schedules', id] as const,
@@ -185,6 +188,15 @@ export const useRemoval = (id: string, enabled: boolean) =>
   });
 /** The signed-in person's own devices (sessions). */
 export const useDevices = () => useQuery({ queryKey: keys.devices, queryFn: () => call(api.GET('/me/devices')) });
+/** The notifications of this device: what the node and the browser say. */
+export const usePush = () =>
+  useQuery({
+    queryKey: keys.push,
+    queryFn: async () => {
+      const node = await call(api.GET('/me/push'));
+      return { key: node.key, state: pushState(await pushFacts(node.endpoint ?? null)) };
+    },
+  });
 /** New devices that wait for a signed-in person to approve them. */
 export const usePairings = () => useQuery({ queryKey: keys.pairings, queryFn: () => call(api.GET('/pairings')) });
 /**

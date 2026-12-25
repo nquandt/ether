@@ -1004,6 +1004,8 @@ impl Runner {
             // slow answer holds no run and no schedule. The set ends it with
             // this task.
             let mut reads = tokio::task::JoinSet::new();
+            // The notifications too: a push service can be slow.
+            let mut pushes = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
                     _ = tick.tick() => {}
@@ -1024,6 +1026,17 @@ impl Runner {
                     && !matches!(e, SpaceError::Unavailable(_))
                 {
                     eprintln!("runner: {e}");
+                }
+                while pushes.try_join_next().is_some() {}
+                if self.scheduler && pushes.is_empty() {
+                    let app = self.app.clone();
+                    pushes.spawn(async move {
+                        if let Err(e) = crate::push::tick(&app, app.now()).await
+                            && !matches!(e, SpaceError::Unavailable(_))
+                        {
+                            eprintln!("notifications: {e}");
+                        }
+                    });
                 }
                 if tokio::time::Instant::now() >= next_pr {
                     next_pr = tokio::time::Instant::now() + self.pr_poll;
@@ -4027,6 +4040,7 @@ impl Job {
             effect: None,
             about: None,
             asker: None,
+            pushed: None,
             id: key_id("ib", &[&self.run.id, "question", &id, &text]),
             space: self.space.clone(),
             kind: InboxKind::Question,
@@ -4657,6 +4671,7 @@ impl Job {
                     effect: None,
                     about: None,
                     asker: None,
+                    pushed: None,
                     id: key_id("ib", &[&self.run.id, "failed", &self.run.step.to_string()]),
                     space: self.space.clone(),
                     kind: InboxKind::Failed,
@@ -5019,6 +5034,7 @@ fn budget_item(a: &Agent, run: &Run, month: &str) -> InboxItem {
         effect: None,
         about: None,
         asker: None,
+        pushed: None,
         id: key_id(
             "ib",
             &[&a.id, "budget", "80", month, &a.budget_cents.to_string()],

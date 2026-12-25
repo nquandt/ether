@@ -90,7 +90,7 @@ export function requestLine(r: { label: string; created: number; code: string },
 /** The title and detail of a device row: its name or label, then
  * "This device · Safari on iPhone · signed in 12 Dec · used 2h ago". */
 export function deviceRow(
-  d: { label: string; name?: string | null; created: number; last_used: number; this_device: boolean },
+  d: { label: string; name?: string | null; created: number; last_used: number; this_device: boolean; notifications?: boolean },
   now = Date.now(),
 ): { title: string; detail: string } {
   const title = d.name?.trim() || d.label;
@@ -101,6 +101,7 @@ export function deviceRow(
   // Use is recorded once a day: "today" is as exact as it gets.
   const used = now - d.last_used < 86_400_000 ? 'used today' : `used ${agoWords(d.last_used, now)}`;
   if (!d.this_device) parts.push(used);
+  if (d.notifications) parts.push('notifications on');
   return { title, detail: parts.join(' · ') };
 }
 

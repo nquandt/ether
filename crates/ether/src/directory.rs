@@ -181,6 +181,7 @@ async fn ask_to_join(
         body: note.into(),
         options: vec![ADD.into(), DECLINE.into()],
         asker: Some(p.id.clone()),
+        pushed: None,
         ..blank(id, &t, &pr.id, now)
     };
     app.spaces.put(&t, &item).await?;
@@ -226,6 +227,7 @@ fn blank(id: String, space: &str, project: &str, now: u64) -> InboxItem {
         effect: None,
         about: None,
         asker: None,
+        pushed: None,
     }
 }
 

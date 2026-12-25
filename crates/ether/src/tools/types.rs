@@ -504,6 +504,9 @@ pub struct ToolCard {
     /// Goes up with each change: two answers at the same time count as one.
     #[serde(default)]
     pub version: u64,
+    /// When it went out as a notification (see [`crate::push`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed: Option<u64>,
 }
 
 impl Obj for ToolCard {

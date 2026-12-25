@@ -92,6 +92,8 @@ pub struct App {
     pub runner_key: std::sync::OnceLock<Vec<u8>>,
     /// The sandboxes that stay between the turns of their threads.
     pub keeper: Arc<crate::kept::Keeper>,
+    /// The notifications to phones and computers (see [`crate::push`]).
+    pub push: crate::push::Push,
 }
 
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;

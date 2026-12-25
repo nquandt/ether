@@ -1869,6 +1869,122 @@
         }
       }
     },
+    "/me/push": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Whether this device takes notifications, and the key to turn them on.",
+        "operationId": "my_push",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Turns the notifications on for this device.",
+        "operationId": "turn_push_on",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushOn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Turns the notifications off for this device.",
+        "operationId": "turn_push_off",
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/me/push/test": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Sends a notification to this device now, so the person sees that it\nworks, or why not.",
+        "operationId": "test_push",
+        "responses": {
+          "204": {},
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/me/space-nodes/{node}": {
       "put": {
         "tags": [
@@ -6559,7 +6675,8 @@
           "created",
           "last_used",
           "expires",
-          "this_device"
+          "this_device",
+          "notifications"
         ],
         "properties": {
           "created": {
@@ -6592,6 +6709,10 @@
               "null"
             ],
             "description": "A name that the person gave it."
+          },
+          "notifications": {
+            "type": "boolean",
+            "description": "It takes notifications."
           },
           "this_device": {
             "type": "boolean",
@@ -7806,6 +7927,15 @@
               "string",
               "null"
             ]
+          },
+          "pushed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it went out as a notification (see [`crate::push`]).",
+            "minimum": 0
           },
           "resolved": {
             "type": [
@@ -10521,6 +10651,51 @@
           }
         }
       },
+      "PushOn": {
+        "type": "object",
+        "description": "What the browser gives for this device.",
+        "required": [
+          "endpoint",
+          "p256dh",
+          "auth",
+          "origin"
+        ],
+        "properties": {
+          "auth": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string",
+            "description": "The address of the web app on this device, for the link of a\nnotification."
+          },
+          "p256dh": {
+            "type": "string"
+          }
+        }
+      },
+      "PushView": {
+        "type": "object",
+        "description": "The notifications of the device of this request.",
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "endpoint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address of this device; none when the notifications are off."
+          },
+          "key": {
+            "type": "string",
+            "description": "The key that the browser ties the address to."
+          }
+        }
+      },
       "Question": {
         "type": "object",
         "required": [
@@ -12123,6 +12298,15 @@
           },
           "person": {
             "type": "string"
+          },
+          "pushed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it went out as a notification (see [`crate::push`]).",
+            "minimum": 0
           },
           "result": {
             "type": [

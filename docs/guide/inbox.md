@@ -35,6 +35,19 @@ A person who found your project can ask to join it. Each member sees the request
 
 **Snooze** hides an item for an hour or until tomorrow at 9:00.
 
+## Notifications
+
+Your phone or computer can tell you when something needs you, also when Ether is closed.
+
+1. On an iPhone or iPad, put Ether on the Home Screen first: in Safari, use Share and then **Add to Home Screen**. Open Ether from there.
+2. Open **Settings**, **My devices**.
+3. Choose **Turn on for this device**, and allow the notifications. The first time can take half a minute.
+4. Choose **Send a test**.
+
+Do this on each device where you want them. You get one for each new item in **Needs you**: a question, an approval, a review, a problem or a request to join. A tap opens the thread or the Inbox. An item that is answered within 10 seconds sends nothing, and a snoozed item sends one when it comes back.
+
+The text is encrypted: the service of Apple, Google, Mozilla or Microsoft that brings it cannot read it. A sign-out turns the notifications off on that device.
+
 ## Banners
 
 - **The store has not saved for some minutes**: work goes on, but the last minutes are lost if the server stops now. An owner can choose **Check the store**.

@@ -117,6 +117,8 @@ createRoot(document.getElementById('root')!).render(
             // The audit stays on the node.
             q.queryKey[0] !== 'audit' &&
             q.queryKey[0] !== 'removal' &&
+            // What this browser says now.
+            q.queryKey[0] !== 'push' &&
             q.queryKey[0] !== 'copilot-sign-in' &&
             q.queryKey[0] !== 'github-sign-in' &&
             // A claim code is a one-time secret: never kept.
