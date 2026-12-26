@@ -335,6 +335,9 @@ async fn start_run_as(
     if thread.local.is_some() {
         return Err(refused(crate::local_session::IN_THE_TERMINAL));
     }
+    if thread.helper.is_some() {
+        return Err(refused(crate::helpers::FOR_ITS_PARENT));
+    }
     if let Some(id) = &key
         && let Some(r) = app.spaces.get::<Run>(space, id).await?
     {
@@ -626,12 +629,14 @@ pub async fn request_stop(app: &App, space: &str, run: &str) -> Res<()> {
                 space,
                 run,
                 json!({"state": RunState::Stopped, "activity": null, "question": null,
-                       "ui_request": null, "waiting": null}),
+                       "ui_request": null, "waiting": null, "waits_on": null, "updated": now_ms()}),
             )
             .await?;
         app.spaces
             .patch::<Thread>(space, &r.thread, json!({"state": ThreadState::Idle}))
             .await?;
+        crate::helpers::parent_ended(app, &r).await?;
+        app.wake_runs.notify_one();
         return Ok(());
     }
     app.spaces
@@ -660,6 +665,9 @@ pub async fn retry(app: &App, person: &Person, space: &str, run: &str, more: boo
             .is_some_and(|p| p.archived.is_some())
     {
         return Err(refused(crate::api::ARCHIVED));
+    }
+    if r.helper.is_some() {
+        return Err(refused(crate::helpers::FOR_ITS_PARENT));
     }
     if r.state != RunState::Failed {
         return Err(refused("only a failed run starts again"));
@@ -1041,6 +1049,11 @@ impl Runner {
                             }
                         });
                     }
+                    if let Err(e) = self.stop_lost_helpers().await
+                        && !matches!(e, SpaceError::Unavailable(_))
+                    {
+                        eprintln!("helpers: {e}");
+                    }
                     // Quick chats close 24 h after their last message, on the
                     // leader of each personal space.
                     if let Err(e) = crate::quick::sweep(&self.app, self.app.now()).await
@@ -1055,6 +1068,11 @@ impl Runner {
 
     async fn spaces(&self) -> Res<Vec<String>> {
         spaces_of(&self.app).await
+    }
+
+    /// See [`crate::helpers::tick`]. The loop does it each 30 seconds.
+    pub async fn stop_lost_helpers(&self) -> Res<()> {
+        crate::helpers::tick(&self.app, &self.spaces().await?).await
     }
 
     async fn place(
@@ -1097,8 +1115,19 @@ impl Runner {
             let others = self.app.board.live(now);
             for r in runs.into_iter().rev() {
                 // A seeded run is for display only (see `crate::seed`).
-                if crate::seed::is_seed(&r.id) || !claimable(&r, now) {
+                if crate::seed::is_seed(&r.id) {
                     continue;
+                }
+                if !claimable(&r, now) {
+                    // A parked run that waits for helpers comes back when its
+                    // wait is over, as the store says.
+                    let waits = r.parked && r.waits_on.is_some() && r.lease_until < now;
+                    if !waits
+                        || !r.state.active()
+                        || crate::helpers::wait_end(&self.app, &r).await?.is_none()
+                    {
+                        continue;
+                    }
                 }
                 if leads && r.state == RunState::Queued {
                     self.note_waiting(&space, &r, mine.as_ref(), &others).await;
@@ -1179,6 +1208,10 @@ impl Runner {
             let res = job.run().await;
             job.finish(res).await;
             app.running.fetch_sub(1, Ordering::SeqCst);
+            // A free slot, for a helper or for a parent whose wait is over.
+            if job.run.helper.is_some() || job.run.waits_on.is_some() {
+                app.wake_runs.notify_one();
+            }
         });
     }
 
@@ -1286,7 +1319,8 @@ impl Runner {
                     },
                 )
                 .await?;
-            for t in threads {
+            // A helper has no PR.
+            for t in threads.into_iter().filter(|t| t.helper.is_none()) {
                 let Some(run_id) = &t.run else { continue };
                 let Some(run) = app.spaces.get::<Run>(&space, run_id).await? else {
                     continue;
@@ -1774,6 +1808,7 @@ impl GitCtx {
             upstream,
             public: Some(public),
             branch,
+            read_only: run.helper.is_some(),
             cred: crate::git_route::GitCred::Conn {
                 host: match self.host {
                     Host::Github(_) => GitHost::Github,
@@ -2102,10 +2137,14 @@ impl Job {
             patch["stop_requested"] = json!(false);
             patch["state"] = json!(RunState::Running);
             patch["activity"] = json!("Setting up");
+            // An earlier try can have stopped in the middle of a wait.
+            patch["waits_on"] = Value::Null;
+            patch["ui_request"] = Value::Null;
         }
         let step = moved.map(|t| (StepKind::Note, t, None));
         self.commit(step, patch, None).await?;
-        if !waiting {
+        // A reattached run can wait on a question: that stays as it is.
+        if !waiting && !self.waits_now() {
             self.thread_patch(json!({"state": ThreadState::Running}))
                 .await;
         }
@@ -2191,9 +2230,20 @@ impl Job {
             return Ok(Some(End::Stopped));
         }
         // No answer yet: no need to hold a slot for it. Park; the answer
-        // brings the run back.
-        let Some(answer) = cur.answer else {
-            return Ok(Some(End::Parked));
+        // brings the run back. A wait for helpers has its answer in the
+        // store too.
+        let wait = match &cur.waits_on {
+            Some(_) => match crate::helpers::wait_end(&app, &cur).await {
+                Ok(Some(end)) => Some(end),
+                Ok(None) => return Ok(Some(End::Parked)),
+                Err(e) => return Err(e.to_string()),
+            },
+            None => None,
+        };
+        let answer = match (&wait, cur.answer.clone()) {
+            (Some(w), _) => w.text.clone(),
+            (None, Some(a)) => a,
+            (None, None) => return Ok(Some(End::Parked)),
         };
         let st = app
             .spaces
@@ -2211,13 +2261,16 @@ impl Job {
             .and_then(|s| crate::harness::with_answer(s, &answer));
         if session.is_none() {
             // No open question in the session: give the answer as a message.
-            self.note = Some(format!("The answer to your question: {answer}"));
+            self.note = Some(match &wait {
+                Some(_) => format!("Your wait for helpers is over.\n\n{answer}"),
+                None => format!("The answer to your question: {answer}"),
+            });
         }
-        self.run.seen_message = now_ms();
+        let (step, mut patch) = self.answered(&answer, wait.as_ref());
+        patch["activity"] = json!("Setting up");
         self.commit(
-            Some((StepKind::Answer, format!("You answered: {answer}"), None)),
-            json!({"answer": null, "ui_request": null, "question": null, "state": RunState::Running,
-                   "activity": "Setting up", "seen_message": self.run.seen_message}),
+            Some(step),
+            patch,
             // The files stay those of the session.
             session.map(|s| {
                 let mut st = st.clone();
@@ -2229,6 +2282,53 @@ impl Job {
         self.thread_patch(json!({"state": ThreadState::Running}))
             .await;
         Ok(None)
+    }
+
+    /// Whether the run waits on a question or for helpers.
+    fn waits_now(&self) -> bool {
+        self.run.state == RunState::NeedsInput && self.run.ui_request.is_some()
+    }
+
+    /// The activity of a run that waits.
+    fn waiting_activity(&self) -> String {
+        match &self.run.waits_on {
+            Some(w) => crate::helpers::waits_for(w.helpers.len()),
+            None if self.run.helper.is_some() => "Waits for an answer".into(),
+            None => "Waiting for you".into(),
+        }
+    }
+
+    /// The step and the change of the run when it goes on after a question,
+    /// or after a wait for helpers (`wait`).
+    fn answered(
+        &mut self,
+        answer: &str,
+        wait: Option<&crate::helpers::WaitEnd>,
+    ) -> ((StepKind, String, Option<String>), Value) {
+        let step = match (wait, &self.run.waits_on) {
+            (Some(_), Some(w)) => {
+                let title = crate::helpers::waited_for(w.helpers.len());
+                let detail = match answer.len() > 4000 {
+                    true => format!("{}\n…", &answer[..floor(answer, 4000)]),
+                    false => answer.to_string(),
+                };
+                (StepKind::Tool, title, Some(detail))
+            }
+            _ if self.run.helper.is_some() => {
+                let title = "The agent that started it answered".to_string();
+                (StepKind::Answer, title, Some(answer.to_string()))
+            }
+            _ => (StepKind::Answer, format!("You answered: {answer}"), None),
+        };
+        self.run.seen_message = match wait {
+            // A message that is not in the answer comes with the next prompt
+            // or as a steer.
+            Some(w) => w.seen.unwrap_or(self.run.seen_message),
+            None => now_ms(),
+        };
+        let patch = json!({"answer": null, "ui_request": null, "question": null, "waits_on": null,
+            "state": RunState::Running, "activity": "Working", "seen_message": self.run.seen_message});
+        (step, patch)
     }
 
     async fn run_inner(
@@ -2443,7 +2543,10 @@ impl Job {
             self.acks = Some(crate::remote::Acks::stored(acked));
             setup["runner_sandbox"] = json!(sandbox);
             if adopt.is_some() {
-                setup["activity"] = json!("Working");
+                setup["activity"] = match self.waits_now() {
+                    true => json!(self.waiting_activity()),
+                    false => json!("Working"),
+                };
             }
         }
         if reuse.is_some() {
@@ -2629,7 +2732,8 @@ impl Job {
                         crate::remote::saved_diff(e["restore"].as_str(), e["start"].as_str())
                     }),
                     change: crate::step_files::change_of(&st, &key),
-                    kept: g.repo.kept,
+                    // A helper works at the commit of its parent's change.
+                    kept: g.repo.kept || self.run.helper.is_some(),
                 });
                 routes.push(route);
             }
@@ -2651,12 +2755,23 @@ impl Job {
         // The runner registers the tools of the registry; the stdio path has
         // only the older recall tools.
         let who = match (&self.run.project, &quick) {
+            _ if self.run.helper.is_some() => Who::Helper,
             (Some(_), _) => Who::Project,
             (None, Some(_)) => Who::QuickChat,
             (None, None) => Who::Assistant,
         };
         let tools = remote.is_some().then_some(who);
         let mut instructions = self.instructions(recall, tools, quick.as_deref());
+        let mut run_tools = crate::tools::registry::for_run(who, !self.run.repos.is_empty());
+        // Only through the runner: a wait must last over a stop of the node.
+        if remote.is_some()
+            && let Some(n) = crate::helpers::offered(&app, &self.run)
+                .await
+                .map_err(|e| e.to_string())?
+        {
+            run_tools.extend(crate::helpers::tools());
+            instructions.push_str(&crate::helpers::rules(n));
+        }
         let has_session = session.is_some();
         let mut pi = match remote {
             Some((group, kind, command)) => {
@@ -2729,7 +2844,7 @@ impl Job {
                         model: self.run.model.clone(),
                         model_entry: Some(model_entry),
                         api: api.into(),
-                        tools: crate::tools::registry::for_run(who, !self.run.repos.is_empty()),
+                        tools: run_tools,
                         session: crate::remote::saved_session(session),
                         answer: None,
                         restore,
@@ -2860,7 +2975,8 @@ impl Job {
                         res = Err(e);
                     }
                 }
-                Ok(End::Done) if !gits.is_empty() => {
+                // Nothing of a helper leaves its sandbox but its report.
+                Ok(End::Done) if !gits.is_empty() && self.run.helper.is_none() => {
                     if let Some(s) = r.state() {
                         let _ = self.commit(None, json!({}), Some(s)).await;
                     }
@@ -2924,7 +3040,10 @@ impl Job {
         if matches!(end, End::Stopped | End::Handover | End::Parked) {
             return Ok(end);
         }
-        if !shipped && let Some(g) = gits.first() {
+        if !shipped
+            && self.run.helper.is_none()
+            && let Some(g) = gits.first()
+        {
             let now = [self.diff(&ws).await?];
             if self.keeps(&now) {
                 self.keep(&now).await?;
@@ -3461,13 +3580,18 @@ impl Job {
         // (a failed clone, a new sandbox) comes in the prompt.
         let mut s = String::from("You work inside Ether, in a sandbox, in the folder /work.\n");
         s.push_str(&repos_text(&self.run.repos));
-        s.push_str(
+        if self.run.helper.is_some() {
+            s.push_str(crate::helpers::OWN_RULES);
+        }
+        s.push_str(match self.run.helper {
+            Some(_) => "",
+            None =>
             "- Do the task completely. Run the tests if the project has them.\n\
              - Start your first answer with a short plan as a checklist (`- [ ] step`), and send the checklist again with `- [x]` as you finish steps.\n\
              - Use ask_person only when you cannot decide safely by yourself.\n\
              - End with a short summary of what you changed.\n",
-        );
-        if !self.run.repos.is_empty() {
+        });
+        if !self.run.repos.is_empty() && self.run.helper.is_none() {
             s.push_str(end_rules(self.when_done));
         }
         if let Some(who) = tools {
@@ -3523,22 +3647,29 @@ impl Job {
         has_session: bool,
         lost: &mut tokio::sync::watch::Receiver<bool>,
     ) -> Result<End, String> {
-        let prompt = self.prompt(resumed, has_session).await?;
-        let seen = self.run.seen_message;
-        // The runner takes the turn once its sandbox is ready.
-        let activity = match self.starting() {
-            true => "Starting the sandbox",
-            false => "Thinking",
-        };
-        self.commit(
-            None,
-            json!({"seen_message": seen, "activity": activity}),
-            None,
-        )
-        .await?;
-        pi.send(json!({"id": "p1", "type": "prompt", "message": prompt}))
-            .await
-            .map_err(|e| e.to_string())?;
+        if self.waits_now() {
+            // A reattached run that waits: its harness has the turn already,
+            // and a message of the person since then belongs to the wait.
+            self.idle_since = Some(tokio::time::Instant::now());
+            self.r.idle_runs.start(&self.run.id);
+        } else {
+            let prompt = self.prompt(resumed, has_session).await?;
+            let seen = self.run.seen_message;
+            // The runner takes the turn once its sandbox is ready.
+            let activity = match self.starting() {
+                true => "Starting the sandbox",
+                false => "Thinking",
+            };
+            self.commit(
+                None,
+                json!({"seen_message": seen, "activity": activity}),
+                None,
+            )
+            .await?;
+            pi.send(json!({"id": "p1", "type": "prompt", "message": prompt}))
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         let mut text_now = String::new();
         // The end event of a tool has no arguments: keep them from the start.
@@ -3602,7 +3733,9 @@ impl Job {
                             tool_args.insert(id, ev["args"].clone());
                             self.during = ev["args"]["command"].as_str().map(short_command);
                             let title = tool_title(&ev["toolName"], &ev["args"], false);
-                            self.commit(None, json!({"activity": title}), None).await?;
+                            if !self.waits_now() {
+                                self.commit(None, json!({"activity": title}), None).await?;
+                            }
                         }
                         "tool_execution_end" => {
                             let mut ev = ev;
@@ -3614,8 +3747,9 @@ impl Job {
                             self.on_tool(&ev, pi, ws).await?;
                         }
                         "extension_ui_request" => {
-                            self.on_ui(&ev).await?;
+                            self.on_ui(&ev, pi).await?;
                         }
+                        "ether_tool_call" => self.on_helper_tool(&ev, pi).await?,
                         "agent_settled" => {
                             if let Some(e) = self.run.model_error.clone().filter(|_| ev["aborted"] != true) {
                                 return Err(e);
@@ -3713,20 +3847,24 @@ impl Job {
             self.commit(None, json!({"activity": activity}), None)
                 .await?;
         }
-        if let (Some(answer), Some(req)) = (cur.answer.clone(), cur.ui_request.clone()) {
+        let wait = match self.waits_now() {
+            true => crate::helpers::wait_end(&app, &cur)
+                .await
+                .map_err(|e| e.to_string())?,
+            false => None,
+        };
+        let answer = match &wait {
+            Some(w) => Some(w.text.clone()),
+            None => cur.answer.clone().filter(|_| cur.waits_on.is_none()),
+        };
+        if let (Some(answer), Some(req)) = (answer, cur.ui_request.clone()) {
             pi.send(json!({"type": "extension_ui_response", "id": req, "value": answer}))
                 .await
                 .map_err(|e| e.to_string())?;
             self.idle_since = None;
             self.r.idle_runs.end(&self.run.id);
-            self.run.seen_message = now_ms();
-            self.commit(
-                Some((StepKind::Answer, format!("You answered: {answer}"), None)),
-                json!({"answer": null, "ui_request": null, "question": null, "state": RunState::Running,
-                       "activity": "Working", "seen_message": self.run.seen_message}),
-                None,
-            )
-            .await?;
+            let (step, patch) = self.answered(&answer, wait.as_ref());
+            self.commit(Some(step), patch, None).await?;
             self.thread_patch(json!({"state": ThreadState::Running}))
                 .await;
             return Ok(None);
@@ -3931,7 +4069,8 @@ impl Job {
 
     async fn on_tool(&mut self, ev: &Value, pi: &Harness, ws: &Path) -> Result<(), String> {
         let name = ev["toolName"].as_str().unwrap_or("tool");
-        if name == "ask_person" {
+        // Their steps come with the answer.
+        if name == "ask_person" || name == crate::helpers::WAIT && ev["isError"] != true {
             return Ok(());
         }
         let title = tool_title(&ev["toolName"], &ev["args"], true);
@@ -3949,7 +4088,11 @@ impl Job {
         } else {
             out
         };
-        let mut patch = json!({"activity": "Thinking"});
+        let mut patch = match self.waits_now() {
+            // Another call of the same message still waits.
+            true => json!({}),
+            false => json!({"activity": "Thinking"}),
+        };
         if ev["isError"] != true
             && let Some(c) = end_choice(name, &ev["args"])
         {
@@ -3976,10 +4119,75 @@ impl Job {
             .await
     }
 
-    async fn on_ui(&mut self, ev: &Value) -> Result<(), String> {
+    /// A call of one of the tools of [`crate::helpers`]. The answer goes to
+    /// the runner first: the next commit acks the call, so a call with no
+    /// answer comes again after a stop of this node.
+    async fn on_helper_tool(&mut self, ev: &Value, pi: &mut Harness) -> Result<(), String> {
+        let app = self.r.app.clone();
+        let (call, name) = (
+            ev["id"].as_str().unwrap_or_default().to_string(),
+            ev["name"].as_str().unwrap_or_default().to_string(),
+        );
+        let answer = if name == crate::helpers::WAIT {
+            let waits = match self.waits_now() {
+                true => Err(ONE_WAIT.to_string()),
+                false => crate::helpers::wait(&app, &self.run, &call, &ev["args"]).await,
+            };
+            match waits {
+                Ok(w) => return self.wait_for_helpers(call, w).await,
+                Err(e) => Err(e),
+            }
+        } else {
+            let state = pi.state();
+            crate::helpers::on_call(
+                &app,
+                &self.r.deployment,
+                &self.run,
+                &call,
+                &name,
+                &ev["args"],
+                state,
+            )
+            .await
+        };
+        let (text, is_error) = match answer {
+            Ok(t) => (t, false),
+            Err(e) => (e, true),
+        };
+        pi.send(json!({"type": "extension_ui_response", "id": call, "value": text, "is_error": is_error}))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// The run waits for helpers: as on a question, but no person has to do
+    /// anything, so there is no Inbox item and the thread still works.
+    async fn wait_for_helpers(&mut self, call: String, w: HelperWait) -> Result<(), String> {
+        let activity = crate::helpers::waits_for(w.helpers.len());
+        self.commit(
+            None,
+            json!({"state": RunState::NeedsInput, "waits_on": w, "ui_request": call,
+                "activity": activity}),
+            None,
+        )
+        .await?;
+        self.idle_since = Some(tokio::time::Instant::now());
+        self.r.idle_runs.start(&self.run.id);
+        Ok(())
+    }
+
+    async fn on_ui(&mut self, ev: &Value, pi: &mut Harness) -> Result<(), String> {
         let method = ev["method"].as_str().unwrap_or_default();
         if !matches!(method, "select" | "input" | "confirm" | "editor") {
             return Ok(());
+        }
+        if self.run.waits_on.is_some() {
+            return pi
+                .send(
+                    json!({"type": "extension_ui_response", "id": ev["id"], "value": ONE_WAIT,
+                    "is_error": true}),
+                )
+                .await
+                .map_err(|e| e.to_string());
         }
         let text = ev["title"].as_str().unwrap_or("A question").to_string();
         let options: Vec<String> = match method {
@@ -3998,16 +4206,23 @@ impl Job {
             options: options.clone(),
         };
         let id = ev["id"].as_str().unwrap_or_default().to_string();
+        let activity = self.waiting_activity();
         self.commit(
             Some((StepKind::Question, format!("{} asks: {text}", self.run.worker), None)),
-            json!({"state": RunState::NeedsInput, "question": q, "ui_request": id, "activity": "Waiting for you"}),
+            json!({"state": RunState::NeedsInput, "question": q, "ui_request": id, "activity": activity}),
             None,
         )
         .await?;
-        self.thread_patch(json!({"state": ThreadState::NeedsYou}))
-            .await;
         self.idle_since = Some(tokio::time::Instant::now());
         self.r.idle_runs.start(&self.run.id);
+        // The question of a helper goes to its parent, which waits for it:
+        // no person has to do anything.
+        if self.run.helper.is_some() {
+            self.app().wake_runs.notify_one();
+            return Ok(());
+        }
+        self.thread_patch(json!({"state": ThreadState::NeedsYou}))
+            .await;
         let thread = self
             .app()
             .spaces
@@ -4525,10 +4740,11 @@ impl Job {
             Ok(End::Parked) => {
                 // Free the lease and the slot; `place` takes the run again
                 // once the answer (or a Stop) is in.
+                let activity = self.waiting_activity();
                 let _ = self
                     .commit(
                         None,
-                        json!({"lease_until": 0, "parked": true, "activity": "Waiting for you"}),
+                        json!({"lease_until": 0, "parked": true, "activity": activity}),
                         None,
                     )
                     .await;
@@ -4567,16 +4783,19 @@ impl Job {
                 }
                 self.thread_patch(json!({"state": ThreadState::Done, "updated": now_ms()}))
                     .await;
+                self.stop_helpers().await;
             }
             Ok(End::Stopped) => {
                 let mut patch = self.end_start(StartState::Stopped);
                 patch["state"] = json!(RunState::Stopped);
                 patch["activity"] = Value::Null;
+                patch["waits_on"] = Value::Null;
                 let _ = self
                     .commit(Some((StepKind::Note, "Stopped".into(), None)), patch, None)
                     .await;
                 self.thread_patch(json!({"state": ThreadState::Idle, "updated": now_ms()}))
                     .await;
+                self.stop_helpers().await;
             }
             Err(e) => {
                 eprintln!("run {}: {e}", self.run.id);
@@ -4612,7 +4831,7 @@ impl Job {
                 merge(
                     &mut patch,
                     &json!({"state": RunState::Failed, "error": e, "activity": null,
-                        "failure": failure}),
+                        "failure": failure, "waits_on": null}),
                 );
                 let _ = self
                     .commit(
@@ -4623,6 +4842,11 @@ impl Job {
                     .await;
                 self.thread_patch(json!({"state": ThreadState::Failed, "updated": now_ms()}))
                     .await;
+                self.stop_helpers().await;
+                // Its parent hears it, not a person.
+                if self.run.helper.is_some() {
+                    return;
+                }
                 let thread = app
                     .spaces
                     .get::<Thread>(&self.space, &self.run.thread)
@@ -4676,8 +4900,19 @@ impl Job {
     }
 }
 
+/// A second question or wait while one is open.
+const ONE_WAIT: &str = "one question or wait at a time: this message has another one open, so call it again after that";
+
 /// The start of the run's sandbox, and why the run failed.
 impl Job {
+    /// The run ended: its helpers too. What this does not reach, the tick
+    /// does (see [`crate::helpers::tick`]).
+    async fn stop_helpers(&self) {
+        if let Err(e) = crate::helpers::parent_ended(self.app(), &self.run).await {
+            eprintln!("[{}] its helpers still work: {e}", self.run.id);
+        }
+    }
+
     /// What the project sets for this run's sandbox.
     fn sandbox_settings(&mut self, project: Option<&Project>) {
         let own = project.map(|p| p.sandbox.clone()).unwrap_or_default();
@@ -5020,8 +5255,9 @@ fn budget_item(a: &Agent, run: &Run, month: &str) -> InboxItem {
         space: a.space.clone(),
         kind: InboxKind::Budget,
         project: run.project.clone(),
-        thread: Some(run.thread.clone()),
-        run: Some(run.id.clone()),
+        // A helper talks with nobody: the thread that it works for.
+        thread: Some(run.helper.as_ref().unwrap_or(&run.thread).clone()),
+        run: run.helper.is_none().then(|| run.id.clone()),
         agent: Some(a.id.clone()),
         person: None,
         title: format!("{} used 80% of its budget", a.name),

@@ -387,6 +387,7 @@ fn open(
         upstream: upstream.into(),
         public: None,
         branch: branch.into(),
+        read_only: false,
         cred: GitCred::Conn {
             host: GitHost::AzureDevops,
             sandbox: sandbox.into(),

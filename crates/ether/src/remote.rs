@@ -934,7 +934,7 @@ impl Remote {
             "extension_ui_response" => Down::ToolResult {
                 call: text("id"),
                 text: text("value"),
-                is_error: false,
+                is_error: v["is_error"] == json!(true),
             },
             _ => return,
         };
@@ -1155,6 +1155,11 @@ impl Remote {
                     "method": if options.is_empty() { "input" } else { "select" },
                     "title": args["question"].as_str().unwrap_or("A question"),
                     "options": options})
+            }
+            Up::ToolCall {
+                call, name, args, ..
+            } if crate::helpers::is_tool(&name) => {
+                json!({"type": "ether_tool_call", "id": call, "name": name, "args": args})
             }
             Up::ToolCall { call, name, .. } => {
                 let answer = end_answer(&name);

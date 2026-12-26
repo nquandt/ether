@@ -454,30 +454,47 @@ pub fn with_cwd(session: &str, cwd: &str) -> String {
     }
 }
 
-/// A saved session that waits on a question (its last entry is a model
-/// message that calls `ask_person`), with `answer` added as the result of
-/// that call. None when the session does not end with a question.
+/// The tools whose call waits in the saved session: a question, and the wait
+/// for helpers (see [`crate::helpers`]).
+const WAITING: [&str; 2] = ["ask_person", crate::helpers::WAIT];
+
+/// A saved session that waits on a call of one of [`WAITING`], with `answer`
+/// added as the result of that call. The call is in the last model message;
+/// after it can be the results of its other calls. None when the session does
+/// not end so.
 pub fn with_answer(session: &str, answer: &str) -> Option<String> {
-    let last = session.lines().rev().find(|l| !l.trim().is_empty())?;
-    let entry: Value = serde_json::from_str(last).ok()?;
-    let msg = &entry["message"];
-    if entry["type"] != "message" || msg["role"] != "assistant" {
-        return None;
+    let mut last = None;
+    let mut done = Vec::new();
+    let mut calls = None;
+    for l in session.lines().rev().filter(|l| !l.trim().is_empty()) {
+        let entry: Value = serde_json::from_str(l).ok()?;
+        let msg = &entry["message"];
+        last.get_or_insert_with(|| entry["id"].clone());
+        match (entry["type"].as_str()?, msg["role"].as_str()?) {
+            ("message", "toolResult") => done.push(msg["toolCallId"].clone()),
+            ("message", "assistant") => {
+                calls = msg["content"].as_array().cloned();
+                break;
+            }
+            _ => return None,
+        }
     }
-    let call = msg["content"]
-        .as_array()?
-        .iter()
-        .find(|c| c["type"] == "toolCall" && c["name"] == "ask_person")?;
+    let calls = calls?;
+    let call = calls.iter().find(|c| {
+        c["type"] == "toolCall"
+            && WAITING.iter().any(|w| c["name"] == *w)
+            && !done.contains(&c["id"])
+    })?;
     let now = crate::app::now_ms();
     let result = json!({
         "type": "message",
         "id": crate::app::random_hex(4),
-        "parentId": entry["id"],
+        "parentId": last,
         "timestamp": iso_ms(now),
         "message": {
             "role": "toolResult",
             "toolCallId": call["id"],
-            "toolName": "ask_person",
+            "toolName": call["name"],
             "content": [{"type": "text", "text": answer}],
             "isError": false,
             "timestamp": now,
@@ -990,6 +1007,26 @@ mod tests {
         assert_eq!(last["message"]["content"][0]["text"], "Keep it");
         assert_eq!(out.lines().count(), 3);
         // A session that does not wait on a question stays as it is.
+        assert_eq!(with_answer(&out, "again"), None);
+    }
+
+    #[test]
+    fn the_end_of_a_wait_becomes_the_result_of_its_call() {
+        let entry = |id: &str, message: Value| {
+            json!({"type": "message", "id": id, "parentId": "x", "message": message}).to_string()
+        };
+        let calls = json!({"role": "assistant", "content": [
+            {"type": "toolCall", "id": "call_1", "name": "read", "arguments": {}},
+            {"type": "toolCall", "id": "call_2", "name": "ether_helper_wait", "arguments": {}},
+        ]});
+        // The other call of the message has its result already.
+        let read = json!({"role": "toolResult", "toolCallId": "call_1", "content": []});
+        let s = format!("{}\n{}\n", entry("m1", calls), entry("m2", read));
+        let out = with_answer(&s, "The report").unwrap();
+        let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+        assert_eq!(last["parentId"], "m2");
+        assert_eq!(last["message"]["toolCallId"], "call_2");
+        assert_eq!(last["message"]["toolName"], "ether_helper_wait");
         assert_eq!(with_answer(&out, "again"), None);
     }
 

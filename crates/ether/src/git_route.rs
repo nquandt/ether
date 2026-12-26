@@ -73,6 +73,9 @@ pub struct GitRoute {
     pub public: Option<String>,
     /// The run branch, the only branch that a push may update.
     pub branch: String,
+    /// The run may push nothing: it helps another one (see
+    /// [`crate::helpers`]).
+    pub read_only: bool,
     pub cred: GitCred,
     /// The default and protected branches. None: asked of the host at the
     /// first push and kept for the run.
@@ -94,6 +97,7 @@ impl GitRoute {
             upstream: upstream.into(),
             public: None,
             branch: String::new(),
+            read_only: true,
             cred: GitCred::Anonymous,
             guard: None,
             protected: Vec::new(),
@@ -374,6 +378,10 @@ pub fn parse_push(buf: &[u8]) -> Result<Option<PushHead>, String> {
         });
     }
 }
+
+/// Why a helper pushes nothing.
+pub const READ_ONLY: &str =
+    "this agent helps another one, so it pushes nothing: write the change in the report";
 
 /// Why a push may not go to the host, if it may not. `branch` is the run
 /// branch; `guard` the branches that are never pushed.
@@ -1087,8 +1095,14 @@ async fn push(app: &App, call: &Arc<Call>, req: Request) -> Response {
         head.has("side-band-64k") || head.has("side-band"),
         Ordering::SeqCst,
     );
-    let verdict = match guard(app, &call.st).await {
-        Ok(g) => check_push(&head, &call.st.route.branch, &g),
+    let checked = match call.st.route.read_only {
+        true => Ok(Err(READ_ONLY.to_string())),
+        false => guard(app, &call.st)
+            .await
+            .map(|g| check_push(&head, &call.st.route.branch, &g)),
+    };
+    let verdict = match checked {
+        Ok(v) => v,
         Err(e) => {
             return refuse(
                 call,
@@ -1756,6 +1770,7 @@ mod tests {
             upstream: "http://127.0.0.1:9/r.git".into(),
             public: None,
             branch: "b".into(),
+            read_only: false,
             cred: GitCred::Header(String::new()),
             guard: None,
             protected: vec![],

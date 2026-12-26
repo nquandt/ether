@@ -102,6 +102,19 @@ async function runTool(name: string, a: Record<string, unknown>): Promise<{ text
     writeFileSync(p, String(a.content));
     return { text: `Wrote ${a.path}`, isError: false };
   }
+  if (name === "read") {
+    const p = resolve(process.cwd(), String(a.path));
+    return { text: `${a.path}: ${existsSync(p) ? readFileSync(p, "utf8") : "no such file"}`, isError: false };
+  }
+  if (name === "push") {
+    // A push by hand, past the tools: what Git says.
+    try {
+      gitOut("-C", String(a.folder), "push", "origin", `HEAD:refs/heads/${a.branch}`);
+      return { text: "The push went through", isError: false };
+    } catch (e) {
+      return { text: `No push: ${(e as { stderr?: string }).stderr ?? e}`, isError: true };
+    }
+  }
   if (tools.tools.some((t) => t.name === name)) {
     const r = await fetch(`${tools.url}/tool/${encodeURIComponent(name)}`, {
       method: "POST",
@@ -163,6 +176,30 @@ function foundState(text: string): void {
 
 const resumed = readFileSync(sessionFile, "utf8").includes(KEEP);
 
+// A task with "then tool" lines goes on where its session stopped, as Pi
+// does: the model sees the turns before.
+if (readFileSync(sessionFile, "utf8").includes("then tool ")) {
+  type Part = { type: string; text?: string; id?: string; name?: string; arguments?: unknown };
+  for (const line of readFileSync(sessionFile, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    const e = JSON.parse(line) as { type: string; id: string; message: { role: string; content: Part[]; toolCallId?: string } };
+    if (e.type !== "message") continue;
+    last = e.id;
+    n++;
+    const text = e.message.content.map((c) => c.text ?? "").join("");
+    const calls = e.message.content.filter((c) => c.type === "toolCall");
+    if (e.message.role === "toolResult") messages.push({ role: "tool", tool_call_id: e.message.toolCallId, content: text });
+    else
+      messages.push({
+        role: e.message.role,
+        content: text || null,
+        tool_calls: calls.length
+          ? calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: JSON.stringify(c.arguments) } }))
+          : undefined,
+      });
+  }
+}
+
 async function turn(id: string, text: string): Promise<void> {
   if (resumed) each(() => foundState(text));
   // For the test of a lost runner: the runner (this process's parent) dies.
@@ -176,7 +213,7 @@ async function turn(id: string, text: string): Promise<void> {
   aborted = false;
   messages.push({ role: "user", content: text });
   record({ role: "user", content: [{ type: "text", text }] });
-  for (let round = 0; round < 8 && !aborted; round++) {
+  for (let round = 0; round < 12 && !aborted; round++) {
     const m = await call();
     const content: unknown[] = [];
     if (m.text) content.push({ type: "text", text: m.text });

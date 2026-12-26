@@ -1399,7 +1399,15 @@ fn echo(body: &[u8]) -> Response {
     let first_line = task.lines().next().unwrap_or("the task").trim().to_string();
     // `use tool <name> <JSON>`: calls that one tool, then says its answer.
     let used = use_tool(&task);
-    let (tools, text): (Vec<(&str, Value)>, String) = if let Some((name, args)) = &used {
+    // `then tool <name> <JSON>` on lines of their own: one call after the
+    // other, then the answers of all.
+    let next = next_tool(&msgs);
+    let (tools, text): (Vec<(&str, Value)>, String) = if let Some(next) = &next {
+        match next {
+            Ok((name, args)) => (vec![(name.as_str(), args.clone())], String::new()),
+            Err(said) => (Vec::new(), said.clone()),
+        }
+    } else if let Some((name, args)) = &used {
         match called_now(&msgs, name) {
             false => (vec![(name.as_str(), args.clone())], String::new()),
             true => (
@@ -1537,6 +1545,41 @@ fn use_tool(task: &str) -> Option<(String, Value)> {
         .find_map(|l| l.trim().strip_prefix("use tool "))?;
     let (name, args) = line.split_once(' ').unwrap_or((line, "{}"));
     Some((name.to_string(), serde_json::from_str(args).ok()?))
+}
+
+/// The next tool call of a task of the Echo model that has lines with
+/// `then tool <name> <JSON>`, or after the last one what the tools said. In
+/// the JSON, `$1` is the ID of the first helper that the task started, and
+/// so on.
+fn next_tool(msgs: &[Value]) -> Option<Result<(String, Value), String>> {
+    const THEN: &str = "then tool ";
+    let has = |m: &Value| {
+        let text = text_of(&m["content"]);
+        text.lines().any(|l| l.trim_start().starts_with(THEN))
+    };
+    let at = msgs.iter().rposition(|m| m["role"] == "user" && has(m))?;
+    let task = text_of(&msgs[at]["content"]);
+    let lines: Vec<&str> = task
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix(THEN))
+        .collect();
+    let said: Vec<String> = msgs[at..]
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| text_of(&m["content"]))
+        .collect();
+    let Some(line) = lines.get(said.len()) else {
+        return Some(Err(format!("The tools said:\n\n{}", said.join("\n\n"))));
+    };
+    let (name, args) = line.split_once(' ').unwrap_or((line, "{}"));
+    let mut args = args.to_string();
+    let ids = said
+        .iter()
+        .filter_map(|s| s.split_once("Its ID is ")?.1.split_once(". "));
+    for (i, (id, _)) in ids.enumerate() {
+        args = args.replace(&format!("${}", i + 1), id);
+    }
+    Some(Ok((name.into(), serde_json::from_str(&args).ok()?)))
 }
 
 /// The tool that a task of the Echo model asks for at its end.
@@ -1975,6 +2018,7 @@ mod tests {
             upstream: "http://127.0.0.1:9/r.git".into(),
             public: None,
             branch: "b".into(),
+            read_only: false,
             cred: crate::git_route::GitCred::Header(String::new()),
             guard: None,
             protected: vec![],

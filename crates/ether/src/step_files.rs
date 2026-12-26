@@ -520,6 +520,88 @@ pub fn carried(state: &Value, finished: &[String]) -> Value {
     }
 }
 
+/// Copies what a helper starts with (see [`crate::helpers`]): the change and
+/// the local commits of the repositories in `folders`, from `state`, the
+/// `runstate` of its parent. They become pieces of the helper's own thread `to`, because a later
+/// step of the parent deletes the ones of `from`.
+///
+/// The files that git ignores and the secret files stay behind: only the
+/// patch and the commits go over, the runner puts no secret file in a patch,
+/// and commits that hold one are sealed. None when there is nothing to copy.
+pub async fn for_helper(
+    app: &App,
+    from: &Scope,
+    to: &Scope,
+    state: &Value,
+    folders: &[String],
+) -> Result<Option<Value>, &'static str> {
+    let Some(manifest) = manifest_of(state).filter(|_| !folders.is_empty()) else {
+        return Ok(None);
+    };
+    let mut text = Vec::new();
+    for r in &manifest {
+        text.extend(from.get(app, r).await?);
+    }
+    let Ok(mut m) = serde_json::from_slice::<Value>(&text) else {
+        return Err(from.log("the manifest is no JSON"));
+    };
+    let mut any = false;
+    for repo in m["repos"].as_array_mut().into_iter().flatten() {
+        repo["files"] = json!([]);
+        if !folders.iter().any(|f| repo["folder"] == **f) {
+            repo["patch"] = Value::Null;
+            repo["git"] = Value::Null;
+            continue;
+        }
+        let sealed = |b: &Value| {
+            let all = b["pieces"].as_array();
+            b["sealed"] == json!(true)
+                || all.is_some_and(|p| {
+                    p.iter()
+                        .any(|p| !p["ref"].as_str().unwrap_or_default().starts_with('p'))
+                })
+        };
+        if sealed(&repo["git"]["pack"]) {
+            repo["git"] = Value::Null;
+            repo["git_lost"] = json!(
+                "local commits (one holds a secret file); their other content is there as an uncommitted change"
+            );
+        }
+        if sealed(&repo["patch"]) {
+            repo["patch"] = Value::Null;
+        }
+        any |= !repo["patch"].is_null() || !repo["git"].is_null();
+        for blob in ["/patch", "/git/pack"] {
+            let pieces = repo
+                .pointer_mut(blob)
+                .and_then(|b| b["pieces"].as_array_mut());
+            for p in pieces.into_iter().flatten() {
+                let data = from.get(app, p["ref"].as_str().unwrap_or_default()).await?;
+                p["ref"] = json!(to.put(app, false, &BASE64.encode(&data)).await?);
+            }
+        }
+    }
+    if !any {
+        return Ok(None);
+    }
+    for (k, v) in [
+        ("files", json!([])),
+        ("clones", json!([])),
+        ("skipped", json!([])),
+        ("more", json!(0)),
+        ("caches", json!([])),
+    ] {
+        if !m[k].is_null() {
+            m[k] = v;
+        }
+    }
+    let mut refs = Vec::new();
+    for part in m.to_string().as_bytes().chunks(MAX_PIECE) {
+        refs.push(to.put(app, false, &BASE64.encode(part)).await?);
+    }
+    Ok(Some(json!({"manifest": refs, "change": true})))
+}
+
 /// The repositories whose saved change is finished work (see [`carried`]).
 pub fn finished_of(state: &Value) -> Vec<String> {
     state["files"]["finished"]

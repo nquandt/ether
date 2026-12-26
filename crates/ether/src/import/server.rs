@@ -200,6 +200,7 @@ async fn import_thread(
             parent: b.parent.as_deref().map(|s| thread_id(&pr.id, s)),
         }),
         local: None,
+        helper: None,
     };
     let have: HashMap<String, Message> = match &old {
         Some(_) => app

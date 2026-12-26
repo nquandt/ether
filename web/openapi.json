@@ -5984,6 +5984,14 @@
           },
           "thread": {
             "type": "string"
+          },
+          "waits_for": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "While it waits for helpers: how many (see [`crate::helpers`]).",
+            "minimum": 0
           }
         }
       },
@@ -6946,6 +6954,12 @@
             "format": "int64",
             "minimum": 0
           },
+          "helpers_max": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The most helpers that one thread may have at work at the same time;\n0: no agent starts one.",
+            "minimum": 0
+          },
           "id": {
             "type": "string"
           },
@@ -6997,6 +7011,15 @@
               "boolean",
               "null"
             ]
+          },
+          "helpers_max": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The most helpers that may work at the same time for one thread, 0 to\n3. With 0, no agent starts one, also in projects that allow them.",
+            "minimum": 0
           },
           "logo": {
             "oneOf": [
@@ -7904,6 +7927,112 @@
           }
         }
       },
+      "HelperInfo": {
+        "type": "object",
+        "description": "A helper, as the thread of its parent shows it.",
+        "required": [
+          "id",
+          "title",
+          "started",
+          "spent_cents"
+        ],
+        "properties": {
+          "activity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What it does now, or why it failed."
+          },
+          "ended": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "None while it works.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "Its thread."
+          },
+          "question": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What it asks its parent now."
+          },
+          "spent_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What all its runs cost."
+          },
+          "started": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RunState",
+                "description": "The state of its newest run."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "HelperOf": {
+        "type": "object",
+        "description": "For whom a helper works.",
+        "required": [
+          "parent",
+          "parent_run"
+        ],
+        "properties": {
+          "parent": {
+            "type": "string",
+            "description": "The thread of the agent that started it."
+          },
+          "parent_run": {
+            "type": "string",
+            "description": "The run there that it works for now. The helper stops when this run\nends."
+          },
+          "spent_before": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What its runs before the newest one cost."
+          }
+        }
+      },
+      "HelperWait": {
+        "type": "object",
+        "description": "A wait of a run for its helpers.",
+        "required": [
+          "helpers"
+        ],
+        "properties": {
+          "all": {
+            "type": "boolean",
+            "description": "Until all of them finished, not only one."
+          },
+          "helpers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The threads of the helpers."
+          }
+        }
+      },
       "Hit": {
         "type": "object",
         "required": [
@@ -7939,6 +8068,17 @@
               "null"
             ],
             "description": "The web app's path of the thread (or the work item's project)."
+          },
+          "parent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ParentThread",
+                "description": "The thread is a helper's: the thread that it worked for."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "parts": {
             "type": "array",
@@ -9070,6 +9210,13 @@
               "null"
             ],
             "description": "An empty string removes the email."
+          },
+          "helpers": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "The Assistant may start helpers: second agents, each with one task\nand its own sandbox."
           },
           "name": {
             "type": [
@@ -10569,6 +10716,22 @@
           }
         }
       },
+      "ParentThread": {
+        "type": "object",
+        "description": "A thread that another one belongs to.",
+        "required": [
+          "id",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "Part": {
         "type": "object",
         "description": "A piece of a snippet: matched words are `hit`.",
@@ -10614,6 +10777,10 @@
               "string",
               "null"
             ]
+          },
+          "helpers": {
+            "type": "boolean",
+            "description": "The Assistant may start helpers in the person's own space (see\n[`crate::helpers`])."
           },
           "id": {
             "type": "string"
@@ -11088,6 +11255,10 @@
               }
             ]
           },
+          "helpers": {
+            "$ref": "#/components/schemas/ProjectHelpers",
+            "description": "Whether its agents may start helpers, and how many."
+          },
           "hidden": {
             "type": "boolean",
             "description": "Only its members, and the owners of the deployment, find it in the\ndirectory (see [`crate::directory`])."
@@ -11192,6 +11363,22 @@
           }
         }
       },
+      "ProjectHelpers": {
+        "type": "object",
+        "description": "The setting of a project for helpers (see [`crate::helpers`]).",
+        "properties": {
+          "at_once": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many of them may work at the same time for one thread, 1 to 3.\nThe deployment's maximum can make it less.",
+            "minimum": 0
+          },
+          "on": {
+            "type": "boolean",
+            "description": "An agent may start helpers: second agents, each with one task and its\nown sandbox."
+          }
+        }
+      },
       "ProjectPatch": {
         "type": "object",
         "properties": {
@@ -11228,6 +11415,17 @@
               "null"
             ],
             "description": "What the project is for: at most 300 characters."
+          },
+          "helpers": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProjectHelpers",
+                "description": "Whether the project's agents may start helpers, and how many can work\nat the same time for one thread (1 to 3). The owner or the person who\nmade the project."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "hidden": {
             "type": [
@@ -11672,6 +11870,13 @@
             "description": "How many fix runs the PR loop made in a row, for all the PRs.",
             "minimum": 0
           },
+          "helper": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The run of a helper: the thread that it works for. It pushes nothing\nand tells nobody but its parent (see [`crate::helpers`])."
+          },
           "holder": {
             "type": "string",
             "description": "The node that runs it now, and the session lease."
@@ -11856,6 +12061,17 @@
               "null"
             ],
             "description": "Why no node takes the queued run, for example \"Waiting for a node\nwith: label gpu\". The leader of the space writes it."
+          },
+          "waits_on": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HelperWait",
+                "description": "In `needs_input` with no question: the run waits for its helpers."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "worker": {
             "type": "string"
@@ -12665,6 +12881,17 @@
             "description": "For a quick chat: when it closes (ms), 24 h after its last message.",
             "minimum": 0
           },
+          "helper": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HelperOf",
+                "description": "The thread of a helper: another agent started it, with one task. It\nis not in the lists; the thread of that agent shows it (see\n[`crate::helpers`])."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -12854,18 +13081,37 @@
           "thread",
           "archived",
           "messages",
-          "steps"
+          "steps",
+          "helpers"
         ],
         "properties": {
           "archived": {
             "type": "boolean",
             "description": "The person who asks archived it, and nothing happened in it since."
           },
+          "helpers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HelperInfo"
+            },
+            "description": "The agents that help the one of this thread, in the order of their\nstart."
+          },
           "messages": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Message"
             }
+          },
+          "parent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ParentThread",
+                "description": "For the thread of a helper: the thread that it works for."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "project": {
             "oneOf": [
