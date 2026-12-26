@@ -4098,6 +4098,194 @@
         }
       }
     },
+    "/s/{space}/local": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "What the terminal needs before it starts the agent: the person's model\nand the Ether tools. Saves nothing.",
+        "operationId": "set_up",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "backend",
+            "in": "query",
+            "description": "A model backend; else the person's first one.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "model",
+            "in": "query",
+            "description": "A model of it; else its default one.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalSetup"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Starts a local session, or continues the one with the same key: a thread\nin the person's own space.",
+        "operationId": "start",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocalStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalStarted"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/s/{space}/local/{id}/call/{conn}/{*rest}": {
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "One call of the session's model, or of an Ether tool (`ether/<tool>`),\nwith the path that the gateway takes. The answer starts at once: empty\nlines while the call waits, then a [`CallHead`] as one line, then the\nbody as it comes.",
+        "operationId": "call",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "conn",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "rest",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The answer, after a line with its status"
+          }
+        }
+      }
+    },
+    "/s/{space}/local/{id}/events": {
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Saves what was said in the terminal, and that it is still there. The same\nrequest again changes nothing.",
+        "operationId": "events",
+        "parameters": [
+          {
+            "name": "space",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocalEvents"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/s/{space}/runs/{id}/auto-fix": {
       "post": {
         "tags": [
@@ -8260,6 +8448,234 @@
         ],
         "description": "A thread as one person sees it in a list."
       },
+      "LocalEvents": {
+        "type": "object",
+        "required": [
+          "conn"
+        ],
+        "properties": {
+          "closed": {
+            "type": "boolean",
+            "description": "The terminal ends the session."
+          },
+          "conn": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LocalMessage"
+            }
+          },
+          "working": {
+            "type": "boolean",
+            "description": "The agent works now."
+          }
+        }
+      },
+      "LocalMessage": {
+        "type": "object",
+        "required": [
+          "id",
+          "role",
+          "text"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "An ID that the terminal makes. The same ID again replaces the\nmessage: its tool calls come one after the other."
+          },
+          "role": {
+            "$ref": "#/components/schemas/LocalRole"
+          },
+          "text": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ToolLine"
+            }
+          }
+        }
+      },
+      "LocalRole": {
+        "type": "string",
+        "enum": [
+          "person",
+          "agent"
+        ]
+      },
+      "LocalSession": {
+        "type": "object",
+        "description": "Where the agent of a local session works.",
+        "required": [
+          "computer",
+          "folder",
+          "conn",
+          "seen",
+          "open"
+        ],
+        "properties": {
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "computer": {
+            "type": "string",
+            "description": "The name of the computer."
+          },
+          "conn": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The number of the newest connection. An older one may write no more.",
+            "minimum": 0
+          },
+          "folder": {
+            "type": "string",
+            "description": "The folder where it started."
+          },
+          "open": {
+            "type": "boolean",
+            "description": "The terminal did not end the session. With an old `seen`, it stopped\nwithout a word."
+          },
+          "seen": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The last sign of life of the terminal.",
+            "minimum": 0
+          },
+          "working": {
+            "type": "boolean",
+            "description": "The agent works now."
+          }
+        }
+      },
+      "LocalSetup": {
+        "type": "object",
+        "description": "What the terminal needs to start the agent.",
+        "required": [
+          "backend",
+          "backend_name",
+          "model",
+          "api",
+          "entry",
+          "tools",
+          "rules",
+          "company"
+        ],
+        "properties": {
+          "api": {
+            "type": "string",
+            "description": "Pi's name of the API that the model speaks."
+          },
+          "backend": {
+            "type": "string"
+          },
+          "backend_name": {
+            "type": "string",
+            "description": "The name of the backend."
+          },
+          "company": {
+            "type": "boolean",
+            "description": "Other people run the servers of this Ether."
+          },
+          "entry": {
+            "type": "object",
+            "description": "The model as an entry of Pi's model list."
+          },
+          "model": {
+            "type": "string"
+          },
+          "rules": {
+            "type": "string",
+            "description": "What the instructions say about the session and its tools."
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "LocalStart": {
+        "type": "object",
+        "required": [
+          "key",
+          "text",
+          "computer",
+          "folder"
+        ],
+        "properties": {
+          "backend": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "computer": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string",
+            "description": "The ID of the agent's session. The same key again continues the same\nthread."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "description": "The first message, for the title."
+          }
+        }
+      },
+      "LocalStarted": {
+        "type": "object",
+        "required": [
+          "thread",
+          "conn"
+        ],
+        "properties": {
+          "conn": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The number of this connection. A later start of the same session gets\na higher one, and ends this one.",
+            "minimum": 0
+          },
+          "thread": {
+            "type": "string"
+          }
+        }
+      },
       "LogoColors": {
         "type": "object",
         "description": "The colors of the logo, each as `#rrggbb`.",
@@ -11936,6 +12352,17 @@
               {
                 "$ref": "#/components/schemas/Imported",
                 "description": "The thread came from another tool: it is history that nobody writes\nin (see [`crate::import`])."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "local": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LocalSession",
+                "description": "The agent works in a terminal on the person's own computer, not in a\nsandbox (see [`crate::local_session`])."
               },
               {
                 "type": "null"

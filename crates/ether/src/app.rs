@@ -45,6 +45,8 @@ pub struct App {
     pub azure_models: crate::azure_models::AzureModels,
     /// The model services that limit their calls now.
     pub throttle: crate::throttle::Throttle,
+    /// The limits of the model calls of one run.
+    pub gateway_limits: crate::gateway::GatewayLimits,
     /// The clock of sessions, pairing requests and run leases (ms since
     /// 1970). Tests set it with [`App::set_clock`].
     pub clock: std::sync::Mutex<Clock>,

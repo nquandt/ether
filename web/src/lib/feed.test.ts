@@ -287,4 +287,11 @@ describe('importedFeed', () => {
     ]);
     expect(g?.failed).toBe(1);
   });
+
+  it('has one group for calls with no word between them', () => {
+    const run = (n: number) => ({ ...msg('agent', '', n, `a${n}`), tools: [{ title: `Ran \`c${n}\``, failed: n === 2 }] });
+    const f = importedFeed([msg('person', 'Look', 1), run(2), run(3)] as Message[], [], () => 'day');
+    expect(short(f)).toEqual(['(day)', 'Look', '[Ran 2 commands]']);
+    expect(groups(f)[0]?.failed).toBe(1);
+  });
 });

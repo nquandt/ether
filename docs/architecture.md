@@ -411,6 +411,14 @@ sequenceDiagram
 - **The log.** Each call to a registry tool makes a `toolcall` record in the space of the run: who, for whom, the tool and version, the SHA-256 of the input, the result, the time (`GET /s/{space}/runs/{id}/tool-calls`).
 - **What untrusted text can do.** An issue can tell a model to call any tool. The scope, the card and the unknown-tool answer do not depend on the model ([tests/tools.rs](../crates/ether/tests/tools.rs) plays such a model). A card strips control and invisible characters, so it shows what is sent. In the web app a line of Ether links only to pages of the app.
 
+### Local sessions
+
+`ether chat` runs an agent in a terminal on a person's own computer, with no sandbox and no node ([design/local-sessions.md](design/local-sessions.md)). It is the Assistant with the same tools as in a sandbox.
+
+- **On the computer** ([chat.rs](../crates/ether/src/chat.rs)): the CLI asks `GET /s/{space}/local` for the model, the tools and the rules, and starts the pinned Pi with its own TUI. Pi talks to it on loopback, with a random token for that start. [local-session.ts](../runner/local/local-session.ts) reports what is said and done, and asks before commands and before changes outside the start folder. [ether-tools.ts](../runner/assets/ether-tools.ts) is the file that sandboxes use.
+- **On the leader of the space** ([local_session.rs](../crates/ether/src/local_session.rs)): `POST /s/{space}/local` makes the thread and its run, `.../events` saves messages by an ID that the terminal makes (so a repeat changes nothing), and `.../call/{conn}/...` gives a model or tool call to the gateway code. The gateway's token never leaves the process.
+- **The run** is always `done`: it holds the model calls and their count, and no node takes it. Only the person who started the session passes the checks, in their own space.
+
 ### Files that an agent shows
 
 `ether_file_save` is a tool of the registry with one difference: the runner reads the file at the path and adds its bytes and the ID of the call ([saved.ts](../runner/src/saved.ts)). The node then

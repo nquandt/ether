@@ -1575,6 +1575,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/s/{space}/local": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What the terminal needs before it starts the agent: the person's model
+         *     and the Ether tools. Saves nothing.
+         */
+        get: operations["set_up"];
+        put?: never;
+        /**
+         * Starts a local session, or continues the one with the same key: a thread
+         *     in the person's own space.
+         */
+        post: operations["start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/s/{space}/local/{id}/call/{conn}/{*rest}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * One call of the session's model, or of an Ether tool (`ether/<tool>`),
+         *     with the path that the gateway takes. The answer starts at once: empty
+         *     lines while the call waits, then a [`CallHead`] as one line, then the
+         *     body as it comes.
+         */
+        post: operations["call"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/s/{space}/local/{id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Saves what was said in the terminal, and that it is still there. The same
+         *     request again changes nothing.
+         */
+        post: operations["events"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/s/{space}/runs/{id}/auto-fix": {
         parameters: {
             query?: never;
@@ -3198,6 +3264,93 @@ export interface components {
              */
             archived: boolean;
         };
+        LocalEvents: {
+            /** @description The terminal ends the session. */
+            closed?: boolean;
+            /** Format: int64 */
+            conn: number;
+            messages?: components["schemas"]["LocalMessage"][];
+            /** @description The agent works now. */
+            working?: boolean;
+        };
+        LocalMessage: {
+            /**
+             * @description An ID that the terminal makes. The same ID again replaces the
+             *     message: its tool calls come one after the other.
+             */
+            id: string;
+            role: components["schemas"]["LocalRole"];
+            text: string;
+            tools?: components["schemas"]["ToolLine"][];
+        };
+        /** @enum {string} */
+        LocalRole: "person" | "agent";
+        /** @description Where the agent of a local session works. */
+        LocalSession: {
+            branch?: string | null;
+            commit?: string | null;
+            /** @description The name of the computer. */
+            computer: string;
+            /**
+             * Format: int64
+             * @description The number of the newest connection. An older one may write no more.
+             */
+            conn: number;
+            /** @description The folder where it started. */
+            folder: string;
+            /**
+             * @description The terminal did not end the session. With an old `seen`, it stopped
+             *     without a word.
+             */
+            open: boolean;
+            /**
+             * Format: int64
+             * @description The last sign of life of the terminal.
+             */
+            seen: number;
+            /** @description The agent works now. */
+            working?: boolean;
+        };
+        /** @description What the terminal needs to start the agent. */
+        LocalSetup: {
+            /** @description Pi's name of the API that the model speaks. */
+            api: string;
+            backend: string;
+            /** @description The name of the backend. */
+            backend_name: string;
+            /** @description Other people run the servers of this Ether. */
+            company: boolean;
+            /** @description The model as an entry of Pi's model list. */
+            entry: Record<string, never>;
+            model: string;
+            /** @description What the instructions say about the session and its tools. */
+            rules: string;
+            tools: Record<string, never>[];
+        };
+        LocalStart: {
+            backend?: string | null;
+            branch?: string | null;
+            commit?: string | null;
+            computer: string;
+            folder: string;
+            /**
+             * @description The ID of the agent's session. The same key again continues the same
+             *     thread.
+             */
+            key: string;
+            model?: string | null;
+            /** @description The first message, for the title. */
+            text: string;
+        };
+        LocalStarted: {
+            /**
+             * Format: int64
+             * @description The number of this connection. A later start of the same session gets
+             *     a higher one, and ends this one.
+             */
+            conn: number;
+            thread: string;
+        };
         /** @description The colors of the logo, each as `#rrggbb`. */
         LogoColors: {
             background: string;
@@ -4615,6 +4768,7 @@ export interface components {
             expires?: number | null;
             id: string;
             imported?: components["schemas"]["Imported"] | null;
+            local?: components["schemas"]["LocalSession"] | null;
             project?: string | null;
             /** @description The newest PR of each repository that the thread changed. */
             prs: components["schemas"]["PrRef"][];
@@ -8175,6 +8329,106 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InboxItem"];
+                };
+            };
+        };
+    };
+    set_up: {
+        parameters: {
+            query?: {
+                /** @description A model backend; else the person's first one. */
+                backend?: string | null;
+                /** @description A model of it; else its default one. */
+                model?: string | null;
+            };
+            header?: never;
+            path: {
+                space: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocalSetup"];
+                };
+            };
+        };
+    };
+    start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LocalStart"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LocalStarted"];
+                };
+            };
+        };
+    };
+    call: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+                conn: number;
+                rest: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The answer, after a line with its status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    events: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LocalEvents"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

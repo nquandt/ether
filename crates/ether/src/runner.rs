@@ -93,7 +93,7 @@ const NO_PERSON: &str = "only a project that acts as an agent starts work with n
 /// Who a run acts as, its backend and its worker name. With no `starter` the
 /// project itself starts it (a schedule, a trigger, a fix of its PR): only a
 /// project that acts as an agent can.
-async fn actor(
+pub(crate) async fn actor(
     app: &App,
     starter: Option<&Person>,
     space: &str,
@@ -332,6 +332,9 @@ async fn start_run_as(
     if thread.imported.is_some() {
         return Err(refused(crate::import::READ_ONLY));
     }
+    if thread.local.is_some() {
+        return Err(refused(crate::local_session::IN_THE_TERMINAL));
+    }
     if let Some(id) = &key
         && let Some(r) = app.spaces.get::<Run>(space, id).await?
     {
@@ -366,37 +369,11 @@ async fn start_run_as(
     };
     let (repos, finished) = repos_of(project.as_ref(), &thread, prev.as_ref());
     let now = now_ms();
+    let id = key.clone().unwrap_or_else(|| new_id("run"));
     let mut run = Run {
-        number: None,
-        id: key.clone().unwrap_or_else(|| new_id("run")),
-        space: space.into(),
-        thread: thread.id.clone(),
-        project: thread.project.clone(),
-        acts_as,
-        worker: worker.clone(),
-        backend: be.id.clone(),
-        model,
-        state: RunState::Queued,
-        step: 0,
-        plan: Vec::new(),
-        holder: String::new(),
-        holder_name: String::new(),
-        lease_epoch: 0,
-        lease_until: 0,
         repos,
-        spent_cents: 0,
-        counted: Default::default(),
-        tokens: 0,
-        question: None,
-        error: None,
         activity: Some(waiting_text(app).into()),
-        started: now,
-        updated: now,
-        stop_requested: false,
-        answer: None,
-        ui_request: None,
         seen_message: prev.as_ref().map(|p| p.seen_message).unwrap_or(0),
-        retries: 0,
         fix_runs: prev.as_ref().map(|p| p.fix_runs).unwrap_or(0),
         needs: project
             .as_ref()
@@ -406,21 +383,22 @@ async fn start_run_as(
         prefer_node: crate::kept::holder(app, space, &thread.id)
             .await
             .or_else(|| project.as_ref().and_then(|p| p.prefer_node.clone())),
-        waiting: None,
-        parked: false,
-        runner_sandbox: String::new(),
-        model_error: None,
-        runner_ack: 0,
         end_choice: (why != Why::Message).then_some(EndChoice {
             what: WhenDone::OpenPr,
             reason: None,
         }),
         kept: prev.as_ref().and_then(|p| p.kept.clone()),
         ship_only: why == Why::OpenPr,
-        start: None,
-        failure: None,
-        tries: Vec::new(),
         more_room: prev.as_ref().and_then(|p| p.more_room),
+        ..Run::queued(
+            id,
+            &thread,
+            acts_as,
+            worker.clone(),
+            be.id.clone(),
+            model,
+            now,
+        )
     };
     crate::progress::save_new_run(app, space, &mut run, key.is_some()).await?;
     // The next run continues the Pi session of the previous one.
@@ -5096,7 +5074,7 @@ fn plan_of(text: &str) -> Vec<PlanItem> {
         .collect()
 }
 
-fn tool_title(name: &Value, args: &Value, done: bool) -> String {
+pub(crate) fn tool_title(name: &Value, args: &Value, done: bool) -> String {
     if let Some(t) = crate::tools::title(name.as_str().unwrap_or_default(), args, done) {
         return t;
     }

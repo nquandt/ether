@@ -37,6 +37,7 @@ mod githost;
 mod github_manifest;
 mod import;
 mod local;
+mod local_session;
 mod nodeloss;
 mod offboard;
 mod oidc;

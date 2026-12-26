@@ -82,6 +82,8 @@ workspace = true
 aws-lc-rs = "1"
 ether-mesh = { path = "../ether-mesh" }
 ether-trust = { path = "../ether-trust" }
+portable-pty = "0.9.0"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = "0.29"
+vt100 = "0.18.1"

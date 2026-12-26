@@ -1011,6 +1011,33 @@ pub struct Thread {
     /// in (see [`crate::import`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported: Option<Imported>,
+    /// The agent works in a terminal on the person's own computer, not in a
+    /// sandbox (see [`crate::local_session`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalSession>,
+}
+
+/// Where the agent of a local session works.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LocalSession {
+    /// The name of the computer.
+    pub computer: String,
+    /// The folder where it started.
+    pub folder: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// The number of the newest connection. An older one may write no more.
+    pub conn: u64,
+    /// The last sign of life of the terminal.
+    pub seen: u64,
+    /// The terminal did not end the session. With an old `seen`, it stopped
+    /// without a word.
+    pub open: bool,
+    /// The agent works now.
+    #[serde(default)]
+    pub working: bool,
 }
 
 /// Where an imported thread came from.
@@ -1029,6 +1056,16 @@ pub struct Imported {
 }
 
 impl Thread {
+    /// Why nobody can write in the thread from Ether, if that is so.
+    pub fn read_only(&self) -> Option<&'static str> {
+        if self.imported.is_some() {
+            return Some(crate::import::READ_ONLY);
+        }
+        self.local
+            .is_some()
+            .then_some(crate::local_session::IN_THE_TERMINAL)
+    }
+
     /// Lists of threads leave it out: a quick chat, or the thread of a
     /// helper in an imported thread.
     pub fn unlisted(&self) -> bool {
@@ -1453,6 +1490,67 @@ pub struct Run {
     pub more_room: Option<crate::sandbox_settings::MoreRoom>,
 }
 obj!(Run, "run", opt_parent: project, sort: started);
+
+impl Run {
+    /// A new run of `thread` that waits for a node, with nothing behind it.
+    pub fn queued(
+        id: String,
+        thread: &Thread,
+        acts_as: ActsAs,
+        worker: String,
+        backend: String,
+        model: String,
+        now: u64,
+    ) -> Run {
+        Run {
+            number: None,
+            id,
+            space: thread.space.clone(),
+            thread: thread.id.clone(),
+            project: thread.project.clone(),
+            acts_as,
+            worker,
+            backend,
+            model,
+            state: RunState::Queued,
+            step: 0,
+            plan: Vec::new(),
+            holder: String::new(),
+            holder_name: String::new(),
+            lease_epoch: 0,
+            lease_until: 0,
+            repos: Vec::new(),
+            spent_cents: 0,
+            counted: Default::default(),
+            tokens: 0,
+            question: None,
+            error: None,
+            activity: None,
+            started: now,
+            updated: now,
+            stop_requested: false,
+            answer: None,
+            ui_request: None,
+            seen_message: 0,
+            retries: 0,
+            fix_runs: 0,
+            needs: Default::default(),
+            prefer_node: None,
+            waiting: None,
+            parked: false,
+            runner_sandbox: String::new(),
+            model_error: None,
+            runner_ack: 0,
+            end_choice: None,
+            kept: None,
+            ship_only: false,
+            start: None,
+            failure: None,
+            tries: Vec::new(),
+            more_room: None,
+        }
+    }
+}
 upgraded!(Run);
 
 /// A repository of a run. A patch of one of them does not write the others:

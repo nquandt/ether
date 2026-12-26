@@ -236,6 +236,7 @@ impl Node {
             crate::store_key::CAP_SEAL.to_string(),
             crate::audit::CAP_AUDIT.to_string(),
             crate::files::CAP_FILES.to_string(),
+            crate::local_session::CAP_LOCAL.to_string(),
             crate::import::server::CAP_IMPORT.to_string(),
             crate::private_feeds::CAP_PRIVATE_FEEDS.to_string(),
             crate::directory::CAP_DIRECTORY.to_string(),
@@ -288,6 +289,7 @@ impl Node {
             )),
             azure_models: Default::default(),
             throttle: Default::default(),
+            gateway_limits: cfg.gateway_limits,
             clock: crate::app::wall_clock(),
             stopped: stopped.clone(),
             updater: crate::update::Updater::new(

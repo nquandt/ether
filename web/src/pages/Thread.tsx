@@ -8,6 +8,7 @@ import { liveText } from '../lib/runline';
 import { keptText } from '../lib/kept';
 import { clock, longDay, plural, since, useIsPhone } from '../lib/format';
 import { openCards, ownLinks } from '../lib/cards';
+import { localState, localText } from '../lib/local';
 import { feedOf, importedFeed, LEVELS, nextLevel, type Level } from '../lib/feed';
 import { checksText, checksTone, outputsOf, outputsText, reviewText } from '../lib/outputs';
 import { planProgress, splitPlan } from '../lib/plan';
@@ -245,6 +246,8 @@ function OneThread({ space, id }: { space: string; id: string }) {
         </ThreadScroll>
         {v.thread.imported ? (
           <ImportedFoot v={v} />
+        ) : v.thread.local ? (
+          <LocalFoot v={v} />
         ) : v.project?.archived != null ? (
           <p className="muted" style={{ textAlign: 'center', padding: '10px 24px 18px', fontSize: 14 }}>
             {v.project.name} is archived: this thread is read-only.
@@ -377,6 +380,7 @@ function stateText(v: ThreadView): string {
 function runText(v: ThreadView): string {
   const r = v.run;
   if (v.thread.imported) return `Imported from ${v.thread.imported.kind}`;
+  if (v.thread.local) return localText(v.thread.local);
   if (!r) return v.thread.state === 'idle' ? 'No run yet' : v.thread.state;
   switch (r.state) {
     case 'queued':
@@ -407,6 +411,11 @@ function shortState(v: ThreadView): string {
 }
 
 function StateDot({ v }: { v: ThreadView }) {
+  if (v.thread.local) {
+    const now = localState(v.thread.local);
+    if (now === 'lost') return <Dot tone="warn" />;
+    return now === 'closed' ? null : <Dot tone={now === 'working' ? 'info' : 'ok'} />;
+  }
   const s = v.run?.state;
   if (s === 'running' || s === 'queued') return <Dot tone="info" />;
   if (s === 'needs_input') return <Dot tone="warn" />;
@@ -436,6 +445,29 @@ function ImportedFoot({ v }: { v: ThreadView }) {
           </Link>
         )
       )}
+    </div>
+  );
+}
+
+/** In place of the composer: where the agent works, and how to go on with it. */
+function LocalFoot({ v }: { v: ThreadView }) {
+  const l = v.thread.local;
+  if (!l) return null;
+  const here = localState(l);
+  return (
+    <div className="th-old">
+      <span>
+        {here === 'open' || here === 'working' ? 'Open in a terminal' : 'Worked in a terminal'} on {l.computer || 'a computer'}, in{' '}
+        <code>{l.folder}</code>
+        {l.branch ? ` (${l.branch})` : ''}.{' '}
+        {here === 'open' || here === 'working' ? (
+          'Write there.'
+        ) : (
+          <>
+            To go on, run <code>ether chat --resume</code> there.
+          </>
+        )}
+      </span>
     </div>
   );
 }
@@ -481,7 +513,8 @@ function Conversation({
   const run = v.run ?? undefined;
   const prs = runPrs(run);
   const changes = runChanges(run);
-  const old = v.thread.imported != null;
+  // Their tool calls are lines of the messages, not steps of a run.
+  const old = v.thread.imported != null || v.thread.local != null;
   const feed = useMemo(
     () => (old ? importedFeed(v.messages, saved, longDay) : feedOf(v.messages, v.steps, v.run, saved)),
     [old, v.messages, v.steps, v.run, saved],

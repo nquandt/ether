@@ -7,6 +7,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { Type } from "typebox";
 
 interface EtherTool {
@@ -17,7 +18,9 @@ interface EtherTool {
 
 export default function (pi) {
   const dir = process.env.PI_CODING_AGENT_DIR ?? "/root/.pi/agent";
-  const cfg: { url: string; tools: EtherTool[] } = JSON.parse(readFileSync(join(dir, "ether-tools.json"), "utf8"));
+  // `ether chat` runs more than one Pi on one agent folder: each has its own file.
+  const file = process.env.ETHER_TOOLS ?? join(dir, "ether-tools.json");
+  const cfg: { url: string; saved?: string; tools: EtherTool[] } = JSON.parse(readFileSync(file, "utf8"));
   for (const t of cfg.tools) {
     pi.registerTool({
       name: t.name,
@@ -26,10 +29,17 @@ export default function (pi) {
       promptSnippet: t.description.split(". ")[0],
       parameters: Type.Unsafe(t.parameters),
       async execute(id, params) {
+        // In a sandbox the runner puts the bytes of the file in the call. A
+        // terminal has no runner: `saved` is the same code (src/saved.ts).
+        let args = params;
+        if (cfg.saved && t.name === "ether_file_save") {
+          const { withFile } = await import(pathToFileURL(cfg.saved).href);
+          args = await withFile(params, process.cwd(), id);
+        }
         const r = await fetch(`${cfg.url}/tool/${encodeURIComponent(t.name)}`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ id, args: params }),
+          body: JSON.stringify({ id, args }),
         });
         // The runner keeps the answer open with spaces until the node answers.
         const out = JSON.parse(await r.text());

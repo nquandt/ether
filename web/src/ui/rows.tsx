@@ -4,6 +4,7 @@ import { errorText, type ListedThread, type Project, type Thread } from '../api/
 import { isActive, useArchive, usePeople } from '../api/hooks';
 import { threadGroups } from '../lib/work';
 import { ago, useIsPhone } from '../lib/format';
+import { localState, localText } from '../lib/local';
 import { ciText, stepText, type Progress } from '../lib/progress';
 import { prsText } from '../lib/repos';
 import { spaceName, useCtx } from '../shell/me';
@@ -23,6 +24,7 @@ export function threadLine(t: Thread & Progress, where: string, meId: string, by
   const worker = t.worker || 'Assistant';
   const at = where && ` · ${where}`;
   if (t.imported) return { text: `Imported from ${t.imported.kind}${at}` };
+  if (t.local) return { tone: localState(t.local) === 'working' ? 'info' : undefined, text: `${localText(t.local)}${at}` };
   switch (t.state) {
     case 'running':
       return { tone: 'info', text: [`${worker}${at}`, stepText(t)].filter(Boolean).join(' · ') };

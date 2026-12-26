@@ -114,13 +114,20 @@ pub fn gateway_base(kind: SandboxKind, port: u16) -> String {
 /// Pi's `models.json` for a run: one provider, the node's gateway with the
 /// run token. The recall tools (`sandbox/recall.ts`) read the same base.
 pub fn models_json(spec: &Spec) -> Value {
-    json!({"providers": {"ether": {
+    let base = format!("{}/gw/{}", spec.gateway, spec.token);
+    json!({"providers": {"ether": provider(&base, &spec.token, &spec.api, &spec.model_entry)}})
+}
+
+/// Ether as the one model provider of Pi, in a sandbox and in a terminal
+/// (`ether chat`). `entry` is of [`crate::pi_models::entry`].
+pub fn provider(base: &str, key: &str, api: &str, entry: &Value) -> Value {
+    json!({
         "name": "Ether gateway",
-        "baseUrl": format!("{}/gw/{}", spec.gateway, spec.token),
-        "api": spec.api,
-        "apiKey": spec.token,
-        "models": [spec.model_entry]
-    }}})
+        "baseUrl": base,
+        "api": api,
+        "apiKey": key,
+        "models": [entry]
+    })
 }
 
 /// Pi's `settings.json`: no limit on the time that an answer takes. The

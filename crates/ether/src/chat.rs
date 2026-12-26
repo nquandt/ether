@@ -1,0 +1,823 @@
+//! `ether chat`: an agent in this terminal, on this computer, without a
+//! sandbox. The node's side is [`crate::local_session`]. See
+//! `docs/design/local-sessions.md`.
+//!
+//! It starts Pi with its own TUI in the same terminal. Pi talks to this
+//! process on loopback, with a token in the path that is new at each start:
+//!
+//! - `model/...`: a model call, which goes to Ether with the person's
+//!   sign-in. No model credential comes to this computer.
+//! - `tool/<name>`: an Ether tool.
+//! - `event`: what is said and done (`runner/local/local-session.ts`). It becomes
+//!   the thread in the person's own space, without secrets of known shapes.
+//!
+//! A message that Ether does not take now stays here and goes again, so the
+//! person can work on while the network is away from Ether for a moment.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::{Body, Bytes};
+use axum::extract::{Path as UrlPath, Request, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use futures_util::{Stream, StreamExt};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use reqwest::Method;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::process::Command;
+use tokio::sync::Notify;
+
+use crate::app::random_hex;
+use crate::client::{Api, ClientError};
+use crate::import::{ToolLine, clean};
+use crate::local_session::{
+    CallHead, LocalEvents, LocalMessage, LocalRole, LocalSetup, LocalStart, LocalStarted,
+};
+
+const EXTENSION: &str = include_str!("../../../runner/local/local-session.ts");
+const TOOLS_EXTENSION: &str = include_str!("../../../runner/assets/ether-tools.ts");
+/// How a file comes into `ether_file_save`: the code of the sandbox runner,
+/// with its rules (only from the start folder and the temporary folder, no
+/// secrets).
+const SAVED: [(&str, &str); 2] = [
+    ("saved.ts", include_str!("../../../runner/src/saved.ts")),
+    ("secrets.ts", include_str!("../../../runner/src/secrets.ts")),
+];
+const PACKAGE: &str = "@earendil-works/pi-coding-agent";
+/// The oldest Node that Pi takes.
+const NODE: (u64, u64) = (22, 19);
+/// How often an open session with no news says that it is there.
+const ALIVE: Duration = Duration::from_secs(60);
+/// How long one request with messages may take.
+const SEND: Duration = Duration::from_secs(30);
+/// How long the end of a session waits for its last messages.
+const LAST: Duration = Duration::from_secs(10);
+/// How long a model call waits for the first message, which gives the title.
+const TITLE: Duration = Duration::from_secs(2);
+/// The longest output of a command in the thread, in characters: its end.
+const OUTPUT: usize = 4_000;
+/// The most messages of one request.
+const BATCH: usize = 20;
+
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// Choose an earlier session of this computer.
+    pub resume: bool,
+    /// Go on with the newest session of this folder.
+    pub go_on: bool,
+    /// Do not ask before commands and changes.
+    pub auto: bool,
+    pub backend: Option<String>,
+    pub model: Option<String>,
+    /// The first message.
+    pub message: Option<String>,
+}
+
+// ---- The session ----
+
+/// What one session of Pi said, on its way to its thread.
+struct Session {
+    key: String,
+    inner: Mutex<Inner>,
+    /// There is something to send.
+    news: Notify,
+    /// One request at a time.
+    sending: tokio::sync::Mutex<()>,
+    starting: tokio::sync::Mutex<()>,
+    titled: Notify,
+}
+
+#[derive(Default)]
+struct Inner {
+    title: Option<String>,
+    started: Option<LocalStarted>,
+    /// What Ether does not have yet, with the number of its last change.
+    pending: Vec<(u64, LocalMessage)>,
+    changes: u64,
+    /// The newest message of the agent: its tool calls come after it.
+    agent: Option<LocalMessage>,
+    working: bool,
+    /// The person left it: its last request says so, and nothing comes after.
+    left: bool,
+    closed: bool,
+    /// Why Ether did not take the last request.
+    problem: Option<String>,
+}
+
+impl Inner {
+    /// Puts `m` in the queue, in the place of an earlier state of it.
+    fn put(&mut self, m: LocalMessage) {
+        self.changes += 1;
+        let n = self.changes;
+        match self.pending.iter_mut().find(|(_, p)| p.id == m.id) {
+            Some(p) => *p = (n, m),
+            None => self.pending.push((n, m)),
+        }
+    }
+
+    fn status(&self) -> String {
+        match (&self.problem, &self.started) {
+            (Some(p), _) => format!("Ether: not saved now ({p})"),
+            (None, None) => "Ether: the thread starts with your first message".into(),
+            (None, Some(_)) => "Ether: saved in your space".into(),
+        }
+    }
+}
+
+/// Where this process is.
+#[derive(Clone, Debug, Default)]
+pub struct Place {
+    pub computer: String,
+    pub folder: String,
+    pub branch: Option<String>,
+    pub commit: Option<String>,
+}
+
+pub struct Chat {
+    api: Api,
+    space: String,
+    pub setup: LocalSetup,
+    place: Place,
+    now: Mutex<Option<Arc<Session>>>,
+}
+
+/// What the extension tells.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Event {
+    Session {
+        id: String,
+    },
+    Working {
+        on: bool,
+    },
+    Message {
+        role: String,
+        text: String,
+        error: Option<String>,
+    },
+    Tool {
+        name: String,
+        #[serde(default)]
+        args: Value,
+        failed: bool,
+        #[serde(default)]
+        output: String,
+    },
+}
+
+/// `s` without secrets of known shapes.
+fn cleaned(s: &str) -> String {
+    let mut s = s.to_string();
+    clean::text(&mut s, false, &mut |_, _, _| {});
+    s
+}
+
+/// The end of `s`, at most `max` characters.
+fn tail(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    match n > max {
+        true => format!("…{}", s.chars().skip(n - max).collect::<String>()),
+        false => s.into(),
+    }
+}
+
+/// A tool call as a line of the thread.
+fn tool_line(name: &str, args: &Value, failed: bool, output: &str) -> ToolLine {
+    let title = cleaned(&crate::runner::tool_title(&json!(name), args, true));
+    let command = args["command"].as_str().map(cleaned);
+    // The text of a file that the agent read is not for the thread.
+    let shown = (failed || name == "bash") && !output.trim().is_empty();
+    ToolLine {
+        command: command.filter(|c| !title.contains(c.as_str())),
+        title,
+        failed,
+        size: output.len() as u64,
+        output: shown.then(|| tail(&cleaned(output), OUTPUT)),
+        thread: None,
+    }
+}
+
+fn why(e: &ClientError) -> String {
+    match e {
+        ClientError::Http(_) => "Ether does not answer".into(),
+        e => e.to_string(),
+    }
+}
+
+impl Chat {
+    /// Asks Ether what the agent needs.
+    pub async fn open(api: Api, place: Place, o: &Options) -> Result<Arc<Chat>, ClientError> {
+        let me = api.me().await?;
+        let space = me.person.space.clone();
+        let mut path = format!("/s/{space}/local?");
+        for (k, v) in [("backend", &o.backend), ("model", &o.model)] {
+            if let Some(v) = v {
+                path += &format!("{k}={}&", utf8_percent_encode(v, NON_ALPHANUMERIC));
+            }
+        }
+        let req = api.request(Method::GET, &path, None);
+        let text = api.checked(req).await?.text().await?;
+        // An older version answers with the page of its web app.
+        let setup = serde_json::from_str(&text).map_err(|_| {
+            ClientError::Other(format!(
+                "{} has a version of Ether without local sessions: update it first",
+                api.base
+            ))
+        })?;
+        Ok(Arc::new(Chat {
+            api,
+            space,
+            setup,
+            place,
+            now: Mutex::new(None),
+        }))
+    }
+
+    fn session(&self) -> Option<Arc<Session>> {
+        self.now.lock().expect("lock").clone()
+    }
+
+    /// The thread of the session, which starts now if it did not yet.
+    async fn started(&self, s: &Session) -> Result<LocalStarted, ClientError> {
+        let get = |i: &Inner| {
+            i.started.as_ref().map(|t| LocalStarted {
+                thread: t.thread.clone(),
+                conn: t.conn,
+            })
+        };
+        let _one = s.starting.lock().await;
+        if let Some(t) = get(&s.inner.lock().expect("lock")) {
+            return Ok(t);
+        }
+        let titled = s.titled.notified();
+        if s.inner.lock().expect("lock").title.is_none() {
+            let _ = tokio::time::timeout(TITLE, titled).await;
+        }
+        let text = s.inner.lock().expect("lock").title.clone();
+        let body = LocalStart {
+            key: s.key.clone(),
+            text: text.unwrap_or_default(),
+            computer: self.place.computer.clone(),
+            folder: self.place.folder.clone(),
+            branch: self.place.branch.clone(),
+            commit: self.place.commit.clone(),
+            backend: Some(self.setup.backend.clone()),
+            model: Some(self.setup.model.clone()),
+        };
+        let path = format!("/s/{}/local", self.space);
+        let t: LocalStarted = self.api.json(Method::POST, &path, Some(&body)).await?;
+        let mut i = s.inner.lock().expect("lock");
+        i.started = Some(t);
+        Ok(get(&i).expect("just set"))
+    }
+
+    /// Sends what waits, and the end of a session that the person left.
+    async fn flush(&self, s: &Session) -> Result<(), ClientError> {
+        let _one = s.sending.lock().await;
+        loop {
+            let (batch, more, working, closed) = {
+                let i = s.inner.lock().expect("lock");
+                if i.closed || i.started.is_none() && i.pending.is_empty() {
+                    return Ok(());
+                }
+                let batch: Vec<_> = i.pending.iter().take(BATCH).cloned().collect();
+                let more = i.pending.len() > batch.len();
+                (batch, more, i.working, i.left && !more)
+            };
+            let t = self.started(s).await?;
+            let (numbers, messages): (Vec<u64>, Vec<_>) = batch.into_iter().unzip();
+            let body = LocalEvents {
+                conn: t.conn,
+                messages,
+                working,
+                closed,
+            };
+            let path = format!("/s/{}/local/{}/events", self.space, t.thread);
+            let send = self.api.json::<Value, _>(Method::POST, &path, Some(&body));
+            tokio::time::timeout(SEND, send)
+                .await
+                .map_err(|_| ClientError::Other("Ether does not answer".into()))??;
+            let mut i = s.inner.lock().expect("lock");
+            // One that changed meanwhile goes again.
+            i.pending.retain(|(n, _)| !numbers.contains(n));
+            i.problem = None;
+            i.closed = closed;
+            if !more {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Sends the news of a session until it ends.
+    async fn sender(self: Arc<Self>, s: Arc<Session>) {
+        let mut pause = Duration::from_secs(1);
+        loop {
+            let _ = tokio::time::timeout(ALIVE, s.news.notified()).await;
+            while let Err(e) = self.flush(&s).await {
+                s.inner.lock().expect("lock").problem = Some(why(&e));
+                // The person resumed it in another terminal.
+                if matches!(&e, ClientError::Api { code, .. } if code == "taken_over") {
+                    return;
+                }
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(Duration::from_secs(30));
+            }
+            pause = Duration::from_secs(1);
+            if s.inner.lock().expect("lock").left {
+                return;
+            }
+        }
+    }
+
+    /// Takes in what the extension tells. Returns the status for the TUI.
+    async fn event(self: &Arc<Self>, e: Event) -> String {
+        if let Event::Session { id } = &e {
+            if self.session().is_some_and(|s| s.key == *id) {
+                return self.status();
+            }
+            let new = Arc::new(Session {
+                key: id.clone(),
+                inner: Mutex::default(),
+                news: Notify::new(),
+                sending: Default::default(),
+                starting: Default::default(),
+                titled: Notify::new(),
+            });
+            let old = self.now.lock().expect("lock").replace(new.clone());
+            tokio::spawn(self.clone().sender(new));
+            if let Some(old) = old {
+                let me = self.clone();
+                tokio::spawn(async move { me.end(&old).await });
+            }
+            return self.status();
+        }
+        let Some(s) = self.session() else {
+            return String::new();
+        };
+        {
+            let mut i = s.inner.lock().expect("lock");
+            match e {
+                Event::Session { .. } => {}
+                Event::Working { on } => i.working = on,
+                Event::Message { role, text, error } => {
+                    let person = role == "user";
+                    let mut text = cleaned(&text);
+                    if let Some(e) = error {
+                        let gap = if text.is_empty() { "" } else { "\n\n" };
+                        text = format!("{text}{gap}The model call failed: {}", cleaned(&e));
+                    }
+                    if person && i.title.is_none() {
+                        i.title = Some(text.clone());
+                        s.titled.notify_one();
+                    }
+                    let m = LocalMessage {
+                        id: random_hex(12),
+                        role: if person {
+                            LocalRole::Person
+                        } else {
+                            LocalRole::Agent
+                        },
+                        text,
+                        tools: Vec::new(),
+                    };
+                    if !person {
+                        i.agent = Some(m.clone());
+                    }
+                    // A message of tool calls only comes with its first one.
+                    if !m.text.trim().is_empty() {
+                        i.put(m);
+                    }
+                }
+                Event::Tool {
+                    name,
+                    args,
+                    failed,
+                    output,
+                } => {
+                    if let Some(mut m) = i.agent.take() {
+                        m.tools.push(tool_line(&name, &args, failed, &output));
+                        i.put(m.clone());
+                        i.agent = Some(m);
+                    }
+                }
+            }
+        }
+        s.news.notify_one();
+        self.status()
+    }
+
+    fn status(&self) -> String {
+        self.session()
+            .map(|s| s.inner.lock().expect("lock").status())
+            .unwrap_or_default()
+    }
+
+    /// Ends a session: its last messages, and that it is closed. Returns how
+    /// many messages Ether did not take.
+    async fn end(&self, s: &Session) -> usize {
+        {
+            let mut i = s.inner.lock().expect("lock");
+            i.working = false;
+            i.left = true;
+        }
+        s.news.notify_one();
+        let done = tokio::time::timeout(LAST, self.flush(s)).await;
+        match done {
+            Ok(Ok(())) => 0,
+            _ => s.inner.lock().expect("lock").pending.len().max(1),
+        }
+    }
+
+    /// Ends the session of now. Returns the address of its thread, if it has
+    /// one, and how many messages Ether did not take.
+    pub async fn close(&self) -> (Option<String>, usize) {
+        let Some(s) = self.session() else {
+            return (None, 0);
+        };
+        let left = self.end(&s).await;
+        let i = s.inner.lock().expect("lock");
+        let link = i
+            .started
+            .as_ref()
+            .map(|t| format!("{}/threads/{}/{}", self.api.base, self.space, t.thread));
+        (link, left)
+    }
+
+    /// One call of the gateway: its status and headers, then its body.
+    async fn call(
+        &self,
+        rest: &str,
+        headers: &axum::http::HeaderMap,
+        body: Bytes,
+    ) -> Result<
+        (
+            CallHead,
+            impl Stream<Item = Result<Bytes, io::Error>> + use<>,
+        ),
+        ClientError,
+    > {
+        let s = self
+            .session()
+            .ok_or_else(|| ClientError::Other("the session did not start yet".into()))?;
+        let t = self.started(&s).await?;
+        let path = format!(
+            "/s/{}/local/{}/call/{}/{rest}",
+            self.space, t.thread, t.conn
+        );
+        let mut req = self.api.request(Method::POST, &path, None).body(body);
+        for (k, v) in headers {
+            let n = k.as_str();
+            if matches!(n, "content-type" | "accept")
+                || n.starts_with("anthropic-")
+                || n.starts_with("openai-")
+            {
+                req = req.header(k, v);
+            }
+        }
+        let resp = self.api.checked(req).await?;
+        let mut stream = resp.bytes_stream();
+        let mut start: Vec<u8> = Vec::new();
+        loop {
+            // Empty lines while the call waits.
+            let skip = start.iter().take_while(|b| **b == b'\n').count();
+            start.drain(..skip);
+            if let Some(end) = start.iter().position(|b| *b == b'\n') {
+                let head = serde_json::from_slice(&start[..end])
+                    .map_err(|e| ClientError::Other(format!("not an answer of Ether: {e}")))?;
+                let rest = Bytes::from(start.split_off(end + 1));
+                let first = futures_util::stream::iter((!rest.is_empty()).then_some(Ok(rest)));
+                return Ok((
+                    head,
+                    first.chain(stream.map(|c| c.map_err(io::Error::other))),
+                ));
+            }
+            match stream.next().await {
+                Some(c) => start.extend_from_slice(&c?),
+                None => return Err(ClientError::Other("Ether ended the call".into())),
+            }
+        }
+    }
+}
+
+// ---- The loopback address ----
+
+fn failed(e: &ClientError) -> Response {
+    let status = match e {
+        ClientError::Api { status, .. } => *status,
+        ClientError::SignedOut(_) | ClientError::NotSignedIn(_) => 401,
+        _ => 503,
+    };
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let body = json!({"error": {"type": "ether", "message": e.to_string()}});
+    (status, Json(body)).into_response()
+}
+
+async fn on_model(State(chat): State<Arc<Chat>>, req: Request) -> Response {
+    let full = req.uri().path_and_query().map_or("", |p| p.as_str());
+    let Some((_, rest)) = full.split_once("/model/") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let rest = rest.to_string();
+    let headers = req.headers().clone();
+    let Ok(body) = axum::body::to_bytes(req.into_body(), usize::MAX).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    match chat.call(&rest, &headers, body).await {
+        Ok((head, body)) => {
+            let mut r = Response::builder().status(head.status);
+            if let Some(t) = head.content_type {
+                r = r.header(header::CONTENT_TYPE, t);
+            }
+            if let Some(t) = head.retry_after {
+                r = r.header(header::RETRY_AFTER, t);
+            }
+            r.body(Body::from_stream(body))
+                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+        }
+        Err(e) => failed(&e),
+    }
+}
+
+/// The contract of `ether-tools.ts`: `{id, args}` in, `{text, is_error}` out.
+async fn on_tool(
+    State(chat): State<Arc<Chat>>,
+    UrlPath(name): UrlPath<String>,
+    Json(b): Json<Value>,
+) -> Json<Value> {
+    let headers = axum::http::HeaderMap::new();
+    let args = Bytes::from(b["args"].to_string());
+    let answer = async {
+        let (head, body) = chat.call(&format!("ether/{name}"), &headers, args).await?;
+        let body = axum::body::to_bytes(Body::from_stream(body), 1 << 20)
+            .await
+            .map_err(|e| ClientError::Other(e.to_string()))?;
+        Ok::<_, ClientError>((head.status, String::from_utf8_lossy(&body).into_owned()))
+    };
+    let (text, is_error) = match answer.await {
+        Ok((status, text)) => (text, status >= 300),
+        Err(e) => (e.to_string(), true),
+    };
+    Json(json!({ "text": text, "is_error": is_error }))
+}
+
+async fn on_event(State(chat): State<Arc<Chat>>, Json(e): Json<Event>) -> Json<Value> {
+    Json(json!({ "status": chat.event(e).await }))
+}
+
+/// Listens on loopback for Pi. Returns the address with its token.
+pub async fn listen(chat: Arc<Chat>) -> io::Result<String> {
+    let token = random_hex(24);
+    let app = Router::new()
+        .route(
+            &format!("/{token}/model/{{*rest}}"),
+            axum::routing::post(on_model),
+        )
+        .route(
+            &format!("/{token}/tool/{{name}}"),
+            axum::routing::post(on_tool),
+        )
+        .route(&format!("/{token}/event"), axum::routing::post(on_event))
+        .layer(axum::extract::DefaultBodyLimit::disable())
+        .with_state(chat);
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}/{token}", l.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(l, app).await;
+    });
+    Ok(base)
+}
+
+// ---- Pi ----
+
+/// The version of Pi in the sandbox image: local sessions use the same.
+pub fn pi_version() -> &'static str {
+    crate::harness::DOCKERFILE
+        .lines()
+        .find_map(|l| l.strip_prefix("ARG PI_VERSION="))
+        .expect("the image pins Pi")
+        .trim()
+}
+
+/// Where local sessions keep Pi, its settings and its session files.
+pub fn folder() -> Option<PathBuf> {
+    Some(ether_os::folders::data()?.join("ether").join("chat"))
+}
+
+async fn check_node() -> Result<(), String> {
+    let need = format!("`ether chat` needs Node {}.{} or later", NODE.0, NODE.1);
+    let out = Command::new("node")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(|_| {
+            format!("{need}, and there is no `node` on this computer: https://nodejs.org")
+        })?;
+    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let mut parts = v.trim_start_matches('v').split('.').map(str::parse::<u64>);
+    match (parts.next(), parts.next()) {
+        (Some(Ok(a)), Some(Ok(b))) if (a, b) >= NODE => Ok(()),
+        _ => Err(format!("{need}; this computer has {v}")),
+    }
+}
+
+/// The program file of the Pi package in `modules`.
+fn cli_of(modules: &Path) -> io::Result<PathBuf> {
+    let package = modules.join(PACKAGE);
+    let raw = std::fs::read(package.join("package.json"))?;
+    let v: Value = serde_json::from_slice(&raw)?;
+    let bin = v["bin"]["pi"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("the Pi package has no program"))?;
+    Ok(package.join(bin))
+}
+
+/// Pi's program file. It gets the pinned version from npm at the first use,
+/// without the install scripts of packages. `ETHER_CHAT_MODULES` (tests, a
+/// computer with no npm) is a `node_modules` folder with Pi in it.
+async fn pi(dir: &Path) -> Result<PathBuf, String> {
+    if let Some(m) = std::env::var_os("ETHER_CHAT_MODULES") {
+        return cli_of(Path::new(&m)).map_err(|e| format!("ETHER_CHAT_MODULES: {e}"));
+    }
+    let version = pi_version();
+    let home = dir.join(format!("pi-{version}"));
+    if let Ok(cli) = cli_of(&home.join("node_modules")) {
+        return Ok(cli);
+    }
+    println!("Getting Pi {version}, the agent of this terminal (once)...");
+    let new = dir.join(format!("pi-{version}.{}", random_hex(4)));
+    std::fs::create_dir_all(&new).map_err(|e| e.to_string())?;
+    let mut npm = Command::from(ether_os::process::script("npm"));
+    npm.args(["install", "--ignore-scripts", "--no-audit", "--no-fund"])
+        .args(["--loglevel", "error", "--prefix", "."])
+        .arg(format!("{PACKAGE}@{version}"))
+        .current_dir(&new)
+        .stdin(Stdio::null());
+    let ok = npm.status().await.is_ok_and(|s| s.success());
+    // A second `ether chat` can be first: then its copy stays.
+    let moved = ok && std::fs::rename(&new, &home).is_ok();
+    if !moved {
+        let _ = std::fs::remove_dir_all(&new);
+    }
+    cli_of(&home.join("node_modules"))
+        .map_err(|_| "npm could not install Pi: see the lines above".to_string())
+}
+
+/// Pi's settings, with what Ether needs: the gateway holds a call for longer
+/// than Pi waits by itself. The person's other settings stay.
+fn write_settings(agent: &Path) -> io::Result<()> {
+    let file = agent.join("settings.json");
+    let mut v: Value = std::fs::read(&file)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let need = crate::harness::settings_json();
+    let mut changed = false;
+    for (k, x) in need.as_object().expect("an object") {
+        changed |= v[k] != *x;
+        v[k] = x.clone();
+    }
+    match changed {
+        true => ether_os::files::replace_private(&file, &serde_json::to_vec_pretty(&v)?),
+        false => Ok(()),
+    }
+}
+
+/// The branch and the commit of a folder in a Git repository.
+async fn git_of(dir: &Path) -> (Option<String>, Option<String>) {
+    let git = |args: &'static [&'static str]| async move {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .ok()?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (out.status.success() && !s.is_empty()).then_some(s)
+    };
+    tokio::join!(
+        git(&["symbolic-ref", "--short", "-q", "HEAD"]),
+        git(&["rev-parse", "-q", "--verify", "HEAD"])
+    )
+}
+
+/// Removes the files of one start when it ends.
+struct Gone(PathBuf);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `ether chat`: runs until the person leaves the TUI.
+pub async fn run(api: Api, computer: String, o: Options) -> Result<(), String> {
+    let text = |e: io::Error| e.to_string();
+    check_node().await?;
+    let cwd = std::env::current_dir().map_err(text)?;
+    let (branch, commit) = git_of(&cwd).await;
+    let place = Place {
+        computer,
+        folder: cwd.to_string_lossy().into_owned(),
+        branch,
+        commit,
+    };
+    let chat = Chat::open(api, place, &o)
+        .await
+        .map_err(|e| e.to_string())?;
+    let dir = folder().ok_or("this user has no data folder")?;
+    let (agent, sessions) = (dir.join("agent"), dir.join("sessions"));
+    for d in [&dir, &agent, &sessions] {
+        ether_os::files::make_private_dir(d).map_err(text)?;
+    }
+    let cli = pi(&dir).await?;
+    write_settings(&agent).map_err(text)?;
+
+    let base = listen(chat.clone()).await.map_err(text)?;
+    let files = Gone(dir.join(format!("start-{}", random_hex(6))));
+    ether_os::files::make_private_dir(&files.0).map_err(text)?;
+    let put = |name: &str, s: &str| {
+        let p = files.0.join(name);
+        ether_os::files::write_private(&p, s.as_bytes()).map(|()| p)
+    };
+    let extension = put("local-session.ts", EXTENSION).map_err(text)?;
+    let tools_extension = put("ether-tools.ts", TOOLS_EXTENSION).map_err(text)?;
+    let rules = put("ETHER.md", &chat.setup.rules).map_err(text)?;
+    for (name, text_) in SAVED {
+        put(name, text_).map_err(text)?;
+    }
+    let saved = files.0.join(SAVED[0].0);
+    let list = json!({"url": base, "saved": saved, "tools": chat.setup.tools});
+    let tools = put("ether-tools.json", &list.to_string()).map_err(text)?;
+
+    println!(
+        "Model: {} ({}). This session is a thread in your own space.",
+        chat.setup.model, chat.setup.backend_name
+    );
+    if chat.setup.company {
+        println!("The people who run the servers of this Ether can read it.");
+    }
+    if o.auto {
+        println!("The agent does not ask before commands and changes (--auto).");
+    }
+    let mut cmd = Command::new("node");
+    cmd.arg(&cli)
+        .args(["--provider", "ether", "--model", &chat.setup.model, "-na"])
+        .arg("-e")
+        .arg(&extension)
+        .arg("-e")
+        .arg(&tools_extension)
+        .arg("--append-system-prompt")
+        .arg(&rules)
+        .arg("--session-dir")
+        .arg(&sessions);
+    if o.resume {
+        cmd.arg("--resume");
+    } else if o.go_on {
+        cmd.arg("--continue");
+    }
+    if let Some(m) = &o.message {
+        cmd.arg(m);
+    }
+    cmd.env("PI_CODING_AGENT_DIR", &agent)
+        .env("PI_SKIP_VERSION_CHECK", "1")
+        .env("PI_TELEMETRY", "0")
+        .env("ETHER_CHAT_URL", &base)
+        .env("ETHER_CHAT_AUTO", if o.auto { "1" } else { "0" })
+        .env(
+            "ETHER_CHAT_MODEL",
+            crate::harness::provider(
+                &format!("{base}/model"),
+                "ether",
+                &chat.setup.api,
+                &chat.setup.entry,
+            )
+            .to_string(),
+        )
+        .env("ETHER_TOOLS", &tools);
+    let mut child = cmd.spawn().map_err(|e| format!("Pi did not start: {e}"))?;
+    // Ctrl+C is for Pi: this process ends when Pi ends.
+    let keys = tokio::spawn(async { while tokio::signal::ctrl_c().await.is_ok() {} });
+    let end = child.wait().await.map_err(text)?;
+    keys.abort();
+    let (link, left) = chat.close().await;
+    if let Some(l) = link {
+        println!("Thread: {l}\nGo on with it: ether chat --resume");
+    }
+    if left > 0 {
+        println!("Ether did not answer: the last messages of this session are not in the thread.");
+    }
+    match end.success() {
+        true => Ok(()),
+        false => Err(format!("Pi ended with an error ({end})")),
+    }
+}

@@ -127,6 +127,7 @@ fn needs(path: &str) -> Option<&'static str> {
     let seg: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     match seg.as_slice() {
         ["s", _, "threads", _, "files", ..] => Some(crate::files::CAP_FILES),
+        ["s", _, "local", ..] => Some(crate::local_session::CAP_LOCAL),
         ["projects", _, "import", ..] => Some(crate::import::server::CAP_IMPORT),
         ["private-feeds", ..] => Some(crate::private_feeds::CAP_PRIVATE_FEEDS),
         ["projects", _, "join"] => Some(crate::directory::CAP_DIRECTORY),
