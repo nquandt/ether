@@ -22,6 +22,13 @@ describe('helperLine', () => {
     expect(helperLine(h({ state: 'done', ended: 1_010_000 }))).toBe('Finished · under a minute · $0.12');
   });
 
+  it('says what the helper changed', () => {
+    const done = { state: 'done', ended: 1_010_000 };
+    const changes = { files: [{}, {}], additions: 3, deletions: 1 };
+    expect(helperLine(h({ ...done, changes }))).toBe('Finished · under a minute · $0.12 · changed 2 files, +3 -1');
+    expect(helperLine(h({ ...done, changes: { files: [], additions: 0, deletions: 0 } }))).toBe('Finished · under a minute · $0.12');
+  });
+
   it('asks its agent, not the person', () => {
     expect(helperState(h({ state: 'needs_input', question: 'Which branch?' }))).toEqual({ tone: 'warn', text: 'Asks its agent' });
   });

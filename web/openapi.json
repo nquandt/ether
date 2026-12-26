@@ -8022,6 +8022,17 @@
             ],
             "description": "What it does now, or why it failed."
           },
+          "changes": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Changes",
+                "description": "The files that it changed itself, each with the folder of its\nrepository. None when it changed no file, or that is not known."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "ended": {
             "type": [
               "integer",
@@ -12251,6 +12262,17 @@
           "name": {
             "type": "string",
             "description": "`owner/name` on GitHub; `project/repo` or `organization/project/repo`\non Azure DevOps."
+          },
+          "own": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Changes",
+                "description": "Of a helper: what it changed itself, without the change that it\nstarted with. None when that is not known."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "pr": {
             "oneOf": [

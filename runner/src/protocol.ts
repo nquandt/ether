@@ -169,6 +169,8 @@ export interface CheckpointRepo {
   diff_base: string;
   diff_start: string;
   numstat: string;
+  /** Of a helper: the numstat of what it changed itself. */
+  own?: string;
 }
 
 /** A piece of a file for the store; the node seals it if `sealed`. */
@@ -187,6 +189,8 @@ export interface StageFiles {
   max_secret: number;
   max_count: number;
   max_pack: number;
+  /** The run is a helper: keep the change that it started with. */
+  helper?: boolean;
 }
 
 /**
@@ -254,7 +258,9 @@ export interface Stop { type: "stop" }
 export interface Superseded { type: "superseded" }
 export interface Moved { type: "moved"; after_ms: number }
 export interface Ack { type: "ack"; seq: number }
-export interface ToolResult { type: "tool_result"; call: string; text: string; is_error: boolean }
+export interface ToolResult { type: "tool_result"; call: string; text: string; is_error: boolean; take?: TakeRepo[] }
+/** The change of a helper in one repository: the refs of the patch that it started with and of the one that it has now, both against `start`. */
+export interface TakeRepo { folder: string; start: string; before: string[]; after: string[] }
 export interface ModelHead { type: "model_head"; call: string; status: number; content_type: string | null }
 export interface ModelBody { type: "model_body"; call: string; data: string }
 export interface ModelEnd { type: "model_end"; call: string; error: string | null }
@@ -341,7 +347,7 @@ const _downComplete: [Missing<Down["type"], typeof DOWN_TYPES>] extends [never] 
 export const _complete = _upComplete && _downComplete;
 
 /** What this runner can do besides the frame types, for `ops` in `hello`. */
-export const ABILITIES = ["repos", "setup_command"] as const;
+export const ABILITIES = ["repos", "setup_command", "take"] as const;
 /** What a node can do besides the frame types, in `ops` of `welcome`: it takes `setup` frames for the clone and for `ready`. */
 export const NODE_START = "start";
 

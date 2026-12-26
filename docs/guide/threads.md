@@ -69,7 +69,7 @@ Ether remembers your level in this browser.
 
 Open a step to see its output. A shell step also shows the full command.
 
-An agent can start [helpers](agents.md#helpers) for a part of its work. The thread has one line for each, with its state, its time and its cost. **Waits for 2 helpers** means that you need to do nothing.
+An agent can start [helpers](agents.md#helpers) for a part of its work. The thread has one line for each, with its state, its time, its cost and how many files it changed. **Waits for 2 helpers** means that you need to do nothing.
 
 ## The start of the sandbox
 

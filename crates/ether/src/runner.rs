@@ -2829,7 +2829,7 @@ impl Job {
                     scope.clone(),
                     &st,
                 ));
-                let files = crate::step_files::stage(&app, &st).await;
+                let files = crate::step_files::stage(&app, &st, self.run.helper.is_some()).await;
                 instructions.push_str(KEEP_FOLDER);
                 let runner_token = match crate::runner_token::issue(
                     &app,
@@ -3009,8 +3009,19 @@ impl Job {
                         res = Err(e);
                     }
                 }
-                // Nothing of a helper leaves its sandbox but its report.
-                Ok(End::Done) if !gits.is_empty() && self.run.helper.is_none() => {
+                // A helper pushes nothing: its change stays in the store, for
+                // its parent.
+                Ok(End::Done) if self.run.helper.is_some() => {
+                    let saved = self.save_changes(&r.changes()).await;
+                    let end = match saved {
+                        Ok(s) => self.commit(None, s, r.state()).await,
+                        Err(e) => Err(e),
+                    };
+                    if let Err(e) = end {
+                        res = Err(e);
+                    }
+                }
+                Ok(End::Done) if !gits.is_empty() => {
                     if let Some(s) = r.state() {
                         let _ = self.commit(None, json!({}), Some(s)).await;
                     }
@@ -3229,9 +3240,16 @@ impl Job {
             let new = (!c.diff_base.is_empty() || !c.diff_start.is_empty())
                 .then(|| diff_entry(r, &c.diff_base, &json!(c.diff_start), &json!(c.start)));
             let changes = changes_of(&c.numstat);
+            let mut new_state = json!({"host": r.host, "name": r.name});
             if !changes.files.is_empty() || r.changes.is_some() {
-                set.push(json!({"host": r.host, "name": r.name, "changes": changes,
-                    "unpushed": !c.diff_start.trim().is_empty()}));
+                new_state["changes"] = json!(changes);
+                new_state["unpushed"] = json!(!c.diff_start.trim().is_empty());
+            }
+            if self.run.helper.is_some() {
+                new_state["own"] = json!(c.own.as_deref().map(changes_of));
+            }
+            if new_state.as_object().is_some_and(|s| s.len() > 2) {
+                set.push(new_state);
             }
             let at = self.diff.iter().position(|e| diff_key(e) == key);
             match (at, new) {
@@ -4142,7 +4160,9 @@ impl Job {
         {
             patch["end_choice"] = json!(c);
         }
-        if matches!(name, "write" | "edit" | "bash") && !self.run.repos.is_empty() {
+        if matches!(name, "write" | "edit" | "bash" | crate::helpers::TAKE)
+            && !self.run.repos.is_empty()
+        {
             let now = match pi {
                 Harness::Local(_) => self.diff(ws).await.into_iter().collect(),
                 Harness::Remote(r) => r.changes(),
@@ -4172,6 +4192,7 @@ impl Job {
             ev["id"].as_str().unwrap_or_default().to_string(),
             ev["name"].as_str().unwrap_or_default().to_string(),
         );
+        let mut take = None;
         let answer = if name == crate::helpers::WAIT {
             let waits = match self.waits_now() {
                 true => Err(ONE_WAIT.to_string()),
@@ -4179,6 +4200,18 @@ impl Job {
             };
             match waits {
                 Ok(w) => return self.wait_for_helpers(call, w).await,
+                Err(e) => Err(e),
+            }
+        } else if name == crate::helpers::TAKE {
+            let can = matches!(&*pi, Harness::Remote(r) if r.can(crate::runner_protocol::TAKE));
+            let to = &self.r.deployment;
+            match crate::helpers::take(&app, to, &self.run, &call, &ev["args"], can).await {
+                Ok(crate::helpers::Taken::Nothing(t)) => Ok(t),
+                // The runner says how the merge ended.
+                Ok(crate::helpers::Taken::Change(c)) => {
+                    take = Some(c);
+                    Ok(String::new())
+                }
                 Err(e) => Err(e),
             }
         } else {
@@ -4198,9 +4231,12 @@ impl Job {
             Ok(t) => (t, false),
             Err(e) => (e, true),
         };
-        pi.send(json!({"type": "extension_ui_response", "id": call, "value": text, "is_error": is_error}))
-            .await
-            .map_err(|e| e.to_string())
+        pi.send(
+            json!({"type": "extension_ui_response", "id": call, "value": text, "is_error": is_error,
+            "take": take}),
+        )
+        .await
+        .map_err(|e| e.to_string())
     }
 
     /// The run waits for helpers: as on a question, but no person has to do
@@ -4324,6 +4360,7 @@ impl Job {
             folder,
             base: Some(base.into()),
             start: Some(start.into()),
+            own: None,
         })
     }
 

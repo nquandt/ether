@@ -106,6 +106,12 @@ async function runTool(name: string, a: Record<string, unknown>): Promise<{ text
     const p = resolve(process.cwd(), String(a.path));
     return { text: `${a.path}: ${existsSync(p) ? readFileSync(p, "utf8") : "no such file"}`, isError: false };
   }
+  if (name === "commit") {
+    const git = (...g: string[]): string => gitOut("-C", String(a.folder), ...g);
+    git("add", "-A");
+    git("-c", "user.name=Agent", "-c", "user.email=agent@example.invalid", "commit", "-q", "-m", String(a.message));
+    return { text: `Committed ${a.message}`, isError: false };
+  }
   if (name === "push") {
     // A push by hand, past the tools: what Git says.
     try {

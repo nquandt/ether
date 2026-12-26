@@ -380,8 +380,7 @@ pub fn parse_push(buf: &[u8]) -> Result<Option<PushHead>, String> {
 }
 
 /// Why a helper pushes nothing.
-pub const READ_ONLY: &str =
-    "this agent helps another one, so it pushes nothing: write the change in the report";
+pub const READ_ONLY: &str = "this agent helps another one, so it pushes nothing: its files are saved, and that agent can take its change";
 
 /// Why a push may not go to the host, if it may not. `branch` is the run
 /// branch; `guard` the branches that are never pushed.
