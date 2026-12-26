@@ -128,6 +128,15 @@ See [v1-build-spec.md](v1-build-spec.md).
 - microsandbox: https://microsandbox.dev/, source at https://github.com/superradcompany/microsandbox. It is beta, and its Windows support is a preview.
 - **The model gateway has a listener of its own** (2026-12-20). `/gw/<run token>/...` (and the recall tools under it) was on the listener of the web app and the API, which a tunnel serves, so a leaked run token worked from the internet while its run lived. Now the gateway listens only on `gateway_http` in the node config: by default `127.0.0.1:4748`, plus the Docker bridge gateway with the Docker sandbox on Linux, the addresses that each sandbox kind uses to reach the host. The main listener answers 404 for `/gw`, and the gateway listener serves nothing else. Run tokens, routes and the checks at each call do not change. See "The model gateway port" in [install.md](install.md).
 
+### No Docker sandbox kind, and Docker for the work of an agent (owner, 2026-12-26)
+
+Not built yet: [#269](https://github.com/nquandt/ether/issues/269), then [#270](https://github.com/nquandt/ether/issues/270). It replaces "V1 fallback" and "Runs that need Docker" above.
+
+- **Two sandbox kinds:** microsandbox on a computer, Azure Container Apps in the cloud. Virtualization is a basic requirement of a computer that runs agents. A computer without it still serves and leads, with 0 slots.
+- **Docker for an agent is a services VM.** At the first `docker` command, the thread gets a second VM with an engine, and each service is a container of its own there. The agent's sandbox has only the client. A broker checks each request, and the services do not use the CPU and memory of the agent.
+- **One design for both kinds.** Azure sandboxes accept no incoming connections, so both VMs connect out to Ether, which joins them. A proof on microsandbox comes first.
+- **Not one VM for each service:** the networks, names and volumes of Compose would have to be built again. **Not the engine in the agent's VM:** the services would take its memory, and the agent would control the engine.
+
 ## Install scopes (2026-12-20)
 
 See [install.md](install.md).
