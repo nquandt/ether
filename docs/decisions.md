@@ -933,6 +933,16 @@ Issue #162. Built ([push.rs](../crates/ether/src/push.rs)). Ether has no app in 
 - **A failure is no Inbox item.** A push service that is off gets the message again each minute. An address that the service does not know any more is removed, and the device shows "off".
 - Not in this version: a choice of kinds or of quiet hours, buttons in the notification, and a notification for a finished run.
 
+### Helpers (owner, 2026-12-25)
+
+Design: [design/helpers.md](design/helpers.md).
+
+- **One level of helpers, each in a new sandbox,** not subagents in the process or the sandbox of the parent. The node refuses a second level.
+- **A person can find a helper, but it is not one of their threads.** It is a line in the parent's thread and in the search, not in the lists, the Inbox or the board.
+- **A project turns helpers on.** The default is off, also for a project that exists. A person turns them on for their own space. The deployment sets the most.
+- **A helper asks its parent,** and only the parent pushes.
+- First the helpers that read and report; then the ones that change code; then helpers from `ether chat`.
+
 ## Open questions
 
 Topology and reach (owner questions, 2026-12-20; for after V1):
