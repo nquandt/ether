@@ -8,6 +8,7 @@ import { useCtx } from '../../shell/me';
 import { Field } from '../../ui/bits';
 import { Changed, useEdit } from '../../ui/changed';
 import { Card } from '../../ui/SettingsFrame';
+import { HelperMaximumCard } from './Helpers';
 import { EtherHead } from './parts';
 
 /** Which sandboxes keep to the numbers: the same text on both pages. */
@@ -177,6 +178,7 @@ export function SandboxesPage() {
           )}
         </form>
       </Card>
+      <HelperMaximumCard />
     </>
   );
 }

@@ -91,7 +91,10 @@ export function SearchPage() {
               <span className="d" style={{ display: 'block', whiteSpace: 'normal' }}>
                 {h.parts.map((p, i) => (p.hit ? <b key={i}>{p.text}</b> : <span key={i}>{p.text}</span>))}
               </span>
-              <span className="d faint">{line}</span>
+              <span className="d faint">
+                {line}
+                {h.parent && ` · a helper of ${h.parent.title}`}
+              </span>
             </span>
             <span className="w">{ago(h.at)}</span>
           </>

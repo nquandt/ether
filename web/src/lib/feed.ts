@@ -248,7 +248,7 @@ export function setupLabel(rows: Row[], started: number): string {
     .join(' · ');
 }
 
-type FeedRun = Pick<Run, 'state' | 'started' | 'error' | 'start' | 'tries'>;
+type FeedRun = Pick<Run, 'state' | 'started' | 'error' | 'start' | 'tries' | 'waits_on'>;
 
 /** Another node goes on with the run: a line of its own (moved_text in runner.rs). */
 const MOVED = /continues this run|gave this run to|moved this run to/;
@@ -270,7 +270,7 @@ export function feedOf(messages: Message[], steps: Step[], run: FeedRun | null |
   const said = new Set(messages.filter((m) => m.author === 'agent').map((m) => m.body.trim()));
   const people = messages.filter((m) => m.author === 'person').map((m) => m.body.trim());
   const lastQuestion = steps.map((s) => s.kind).lastIndexOf('question');
-  const open = run?.state === 'needs_input' ? lastQuestion : -1;
+  const open = run?.state === 'needs_input' && !run.waits_on ? lastQuestion : -1;
   const askedTexts = new Set(asked.values());
 
   let group: Group | null = null;

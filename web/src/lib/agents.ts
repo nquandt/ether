@@ -1,6 +1,7 @@
 /** Agents: who may work where, the budget, and what one does now. */
 
 import { money } from './format';
+import { waitsFor } from './helpers';
 
 type Ag = { id: string; name: string; projects: string[]; stopped?: boolean };
 type Pr = { id: string; name: string; archived?: number | null; acts_as: { kind: 'agent'; agent: string } | { kind: 'owner'; person: string } };
@@ -55,7 +56,7 @@ export function budgetOf(a: { spent_cents: number; budget_cents: number; month: 
   };
 }
 
-type Work = { project?: string | null; run_number?: number | null; state: string };
+type Work = { project?: string | null; run_number?: number | null; state: string; waits_for?: number | null };
 type Listed = Ag & { spent_cents: number; budget_cents: number; month: string; working?: Work | null };
 
 /** The line of an agent in the list: what needs a look first, then what it does. */
@@ -71,6 +72,7 @@ export function agentLine(
   const b = budgetOf(a, now);
   if (b.near) return { tone: 'warn', text: line(at, `${b.pct}% of budget`) };
   const run = w?.run_number != null ? `run ${w.run_number}` : '';
+  if (w?.waits_for) return { tone: 'info', text: line(at, run, waitsFor(w.waits_for).toLowerCase()) };
   if (w?.state === 'needs_input') return { tone: 'warn', text: line(at, run, 'asks you') };
   if (w?.state === 'queued') return { text: line(at, run, 'queued') };
   if (w) return { tone: 'info', text: line(at, run || 'runs') };
@@ -78,7 +80,7 @@ export function agentLine(
 }
 
 /** Whether an agent works now, for "4 agents · 2 running". */
-export const isRunning = (a: { working?: Work | null }): boolean => a.working?.state === 'running';
+export const isRunning = (a: { working?: Work | null }): boolean => a.working?.state === 'running' || !!a.working?.waits_for;
 
 const RUN: Record<string, string> = {
   queued: 'Queued',

@@ -171,6 +171,12 @@ describe('feedOf', () => {
     expect(short(f)).toEqual(['[Read 1 file]', '(n1 went offline. n2 continues this run from step 5.)', '[Read 1 file]']);
   });
 
+  it('hides no line while a run waits for its helpers: only a question to a person has a box', () => {
+    const s = [step('question', 'Rook asks: Keep it?', 3000)];
+    const lines = (r: Parameters<typeof feedOf>[2]) => feedOf([], s, r).length;
+    expect(lines(run('needs_input'))).toBe(0);
+    expect(lines({ ...run('needs_input'), waits_on: { helpers: ['a'] } })).toBe(1);
+  });
   it('shows a question and an answer that no message holds', () => {
     const f = feedOf([], [step('question', 'Rook asks: Keep it?', 3000), step('answer', 'You answered: Yes', 4000)], run());
     expect(short(f)).toEqual(['(Rook asks: Keep it?)', '(You answered: Yes)']);
