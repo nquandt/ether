@@ -4619,6 +4619,7 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
         context: None,
         agent: b.agent,
         imported: None,
+        local: None,
     };
     app.spaces.put(&space, &thread).await?;
     app.add_message(
@@ -4734,12 +4735,8 @@ async fn post_message(
     if let Some(pr) = &view.project {
         writable(pr)?;
     }
-    if view.thread.imported.is_some() {
-        return Err(Fail::new(
-            StatusCode::CONFLICT,
-            "refused",
-            crate::import::READ_ONLY,
-        ));
+    if let Some(why) = view.thread.read_only() {
+        return Err(Fail::new(StatusCode::CONFLICT, "refused", why));
     }
     let text = b.text.trim();
     if text.is_empty() {
@@ -4810,12 +4807,8 @@ async fn open_thread_pr(
     if let Some(pr) = &view.project {
         writable(pr)?;
     }
-    if view.thread.imported.is_some() {
-        return Err(Fail::new(
-            StatusCode::CONFLICT,
-            "refused",
-            crate::import::READ_ONLY,
-        ));
+    if let Some(why) = view.thread.read_only() {
+        return Err(Fail::new(StatusCode::CONFLICT, "refused", why));
     }
     crate::runner::open_pr(&app, &p, &space, &id)
         .await
@@ -4898,6 +4891,7 @@ async fn new_quick_chat(State(app): S, Me(p): Me, Json(b): Json<NewQuickChat>) -
         context: crate::quick::clean_context(b.context.as_deref()),
         agent: None,
         imported: None,
+        local: None,
     };
     app.spaces.put(&space, &thread).await?;
     app.add_message(
@@ -5338,6 +5332,7 @@ async fn start_item(
         context: None,
         agent: chosen,
         imported: None,
+        local: None,
     };
     app.spaces.put(t, &thread).await?;
     app.add_message(
@@ -6096,6 +6091,7 @@ pub fn router_and_doc() -> (axum::Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .merge(crate::private_feeds::routes())
         .merge(crate::directory::routes())
         .merge(crate::work_source::routes())
+        .merge(crate::local_session::routes())
         .merge(crate::push::routes())
         .routes(routes!(projects, add_project))
         .routes(routes!(patch_project))

@@ -18,6 +18,7 @@ For how the code works, see [architecture.md](../architecture.md). For setup det
 | Sign in on a new device | Approve from a signed-in device, enter a code, sign in with the deployment's provider (with Microsoft Entra ID, no code: your groups decide), your devices | to write |
 | Projects | Make a project, add members, choose who it acts as, what happens when a message is done, archive it. Written: [ask to join a project](start-in-a-team.md#your-first-task), [answer a request](inbox.md#a-request-to-join-a-project) | started |
 | [Threads](threads.md) | How much detail you see, the files that an agent makes for you, the panel with the plan and the outputs, your history from Claude Code. Still to write: start a thread, steer a run, stop and retry | started |
+| [An agent in your terminal](local-sessions.md) | `ether chat`: work on your own computer with no sandbox, its questions, go on with a session, what is saved | written |
 | [Work items](work-items.md) | The board and the list, the page of an item, who has it, items from Azure DevOps, what you decide. Still to write: keep the changes and open the PR later, auto-fix | started |
 | [Inbox](inbox.md) | Questions, problems and updates; who sees a problem and when it goes away | written |
 | [Agents](agents.md) | See what an agent does, ask it, its budget and its runs. Still to write: make an agent, its model, its projects | started |

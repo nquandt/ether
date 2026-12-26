@@ -818,6 +818,7 @@ async fn start(
             context: None,
             agent: chosen,
             imported: None,
+            local: None,
         };
         app.spaces.insert(&team, &thread).await?;
     }

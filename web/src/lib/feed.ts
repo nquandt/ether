@@ -180,7 +180,7 @@ function importedGroup(m: Message): Group {
   return { type: 'steps', key: `${m.id}-tools`, rows, label: '', failed: failed.length, problem: failed.at(-1) ?? null };
 }
 
-/** The feed of an imported thread: its messages with their tool lines and files, and a line for each new day. */
+/** The feed of an imported thread or a local session: its messages with their tool lines and files, and a line for each new day. */
 export function importedFeed(messages: Message[], files: readonly ThreadFile[], day: (ms: number) => string): FeedItem[] {
   const out: FeedItem[] = [];
   let last = '';
@@ -194,6 +194,15 @@ export function importedFeed(messages: Message[], files: readonly ThreadFile[], 
     if (i.type !== 'message' || i.m.body.trim() !== '') out.push(i);
     if (i.type === 'message' && i.m.tools?.length) {
       const g = importedGroup(i.m);
+      // One call after the other with no word between them is one group.
+      const before = out.at(-1);
+      if (before?.type === 'steps') {
+        g.key = before.key;
+        g.rows = [...before.rows, ...g.rows];
+        g.failed += before.failed;
+        g.problem ??= before.problem;
+        out.pop();
+      }
       g.label = stepsLabel(g.rows);
       out.push(g);
     }

@@ -294,6 +294,20 @@ impl Api {
         body: Option<&B>,
         cookie: Option<String>,
     ) -> Result<reqwest::Response> {
+        let mut req = self.request(method, path, cookie);
+        if let Some(b) = body {
+            req = req.json(b);
+        }
+        self.checked(req).await
+    }
+
+    /// A request with the sign-in of this client.
+    pub(crate) fn request(
+        &self,
+        method: Method,
+        path: &str,
+        cookie: Option<String>,
+    ) -> reqwest::RequestBuilder {
         let mut req = self
             .http
             .request(method, format!("{}/api/v1{path}", self.base));
@@ -309,9 +323,11 @@ impl Api {
                 .header("CF-Access-Client-Id", id)
                 .header("CF-Access-Client-Secret", secret);
         }
-        if let Some(b) = body {
-            req = req.json(b);
-        }
+        req
+    }
+
+    /// Sends a request, and makes an error of an answer that is none.
+    pub(crate) async fn checked(&self, req: reqwest::RequestBuilder) -> Result<reqwest::Response> {
         let resp = req.send().await?;
         let status = resp.status();
         if status.is_redirection() {

@@ -110,6 +110,29 @@ enum Cmd {
     Whoami,
     /// Show the state of the node.
     Status,
+    /// Work with an agent in this terminal, on this computer, with its files
+    /// and tools (no sandbox). It uses your models in Ether, and saves the
+    /// conversation as a thread in your own space. Needs Node 22.19 or later.
+    Chat {
+        /// The first message.
+        message: Option<String>,
+        /// Choose an earlier session of this computer, and go on with it.
+        #[arg(long, short)]
+        resume: bool,
+        /// Go on with the newest session of this folder.
+        #[arg(long = "continue", short = 'c', conflicts_with = "resume")]
+        go_on: bool,
+        /// Do not ask before commands, and before changes outside this
+        /// folder.
+        #[arg(long)]
+        auto: bool,
+        /// The ID of a model backend. Default: your first one.
+        #[arg(long)]
+        backend: Option<String>,
+        /// A model of the backend. Default: its default model.
+        #[arg(long)]
+        model: Option<String>,
+    },
     /// Where the data lives: show it, test a cloud location, move the store
     /// there (owner only). The credential comes from the environment, never
     /// from the arguments: `ETHER_AZURE_SAS` or `ETHER_AZURE_ACCOUNT_KEY` for
@@ -657,6 +680,29 @@ async fn run_cli(cli: Cli) -> Res {
         Cmd::Logout => logout(url.as_deref()).await,
         Cmd::Whoami => whoami(way(&client_file()?)).await,
         Cmd::Status => status(way(&client_file()?)?).await,
+        Cmd::Chat {
+            message,
+            resume,
+            go_on,
+            auto,
+            backend,
+            model,
+        } => match way(&client_file()?)? {
+            Target::Http(login) => {
+                let options = ether::chat::Options {
+                    resume,
+                    go_on,
+                    auto,
+                    backend,
+                    model,
+                    message,
+                };
+                Ok(ether::chat::run(api_of(&login)?, client::host_name(), options).await?)
+            }
+            Target::Local(_) => Err(
+                "a session belongs to a person: sign in with `ether login`, then try again".into(),
+            ),
+        },
         Cmd::Storage { cmd } => storage(way(&client_file()?)?, cmd).await,
         Cmd::Import {
             cmd: ImportCmd::Apply { bundle, options },

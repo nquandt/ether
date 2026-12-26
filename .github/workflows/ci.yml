@@ -190,6 +190,10 @@ jobs:
       - run: "cargo test --locked -p ether --test it githost::"
         env:
           ETHER_TEST_PI: "1"
+      # `ether chat` in a terminal, with the TUI of Pi.
+      - run: 'ETHER_CHAT_MODULES="$(npm root -g)" cargo test --locked -p ether --test it local_session:: -- --nocapture'
+        env:
+          ETHER_TEST_PI: "1"
       # The sandbox-group conformance suite on host processes. Docker and
       # microsandbox run it by hand (tests/sandbox_group.rs).
       - run: "cargo test --locked -p ether --test it sandbox_group:: -- --nocapture"
