@@ -431,6 +431,8 @@ sequenceDiagram
 
 `GET /s/{space}/threads/{id}/files` lists them and `GET .../files/{file}/content` serves the bytes, both with the check of the thread. A node that is not the leader forwards both, only to a leader with `files/1`. `content` sets the policy that keeps a page out of Ether; `?scripts=1` permits its scripts only in a frame of the web app ([files.rs](../crates/ether/src/files.rs) `policy`, [decisions.md](decisions.md#files-that-an-agent-shows-2026-12-23)). The service worker does not touch `/api/`, and the browser keeps no file.
 
+In the web app a file has one viewer with two places: the panel next to the conversation (`/threads/{space}/{id}?file=`, [FilePane.tsx](../web/src/pages/FilePane.tsx)) and its own page ([File.tsx](../web/src/pages/File.tsx)). `FileLink` in [files.tsx](../web/src/ui/files.tsx) picks the place by the width of the window. A `canvas.json` shows as a canvas of the other files of the thread, in frames with no scripts ([Canvas.tsx](../web/src/ui/Canvas.tsx), [canvas.ts](../web/src/lib/canvas.ts)).
+
 **Planned:** one "Ether assistant" identity for all users and Entra Agent ID for agents beyond Azure DevOps ([decisions.md](decisions.md#vocabulary-and-identity)); quick chat is in V1 (see the code map).
 
 ## 5. A write
@@ -693,6 +695,7 @@ sequenceDiagram
 | Recall and search | [crates/ether/src/recall.rs](../crates/ether/src/recall.rs) |
 | Ether tools: registry, access, reads, writes, cards, their routes | [crates/ether/src/tools/](../crates/ether/src/tools/) |
 | Files that an agent shows: store, versions, the safe answer; the tool in the runner; the cards and the page | [crates/ether/src/files.rs](../crates/ether/src/files.rs), [runner/src/saved.ts](../runner/src/saved.ts), [web/src/ui/files.tsx](../web/src/ui/files.tsx), [web/src/pages/File.tsx](../web/src/pages/File.tsx) |
+| A file next to the conversation; the design canvas; the place of the reader in a thread | [web/src/pages/FilePane.tsx](../web/src/pages/FilePane.tsx), [web/src/lib/pane.ts](../web/src/lib/pane.ts); [web/src/ui/Canvas.tsx](../web/src/ui/Canvas.tsx), [web/src/lib/canvas.ts](../web/src/lib/canvas.ts); [web/src/lib/place.ts](../web/src/lib/place.ts) (`ThreadScroll` in [Thread.tsx](../web/src/pages/Thread.tsx)) |
 | The directory of the projects and the requests to join (`directory/1`) | [crates/ether/src/directory.rs](../crates/ether/src/directory.rs) |
 | Work items from Azure DevOps (`work-source/1`) | [crates/ether/src/work_source.rs](../crates/ether/src/work_source.rs), [html_text.rs](../crates/ether/src/html_text.rs) (their HTML to Markdown) |
 | Notifications (Web Push) | [crates/ether/src/push.rs](../crates/ether/src/push.rs), [web/sw.js](../web/sw.js), [web/src/pwa/push.ts](../web/src/pwa/push.ts) |

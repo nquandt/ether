@@ -99,15 +99,39 @@ By default a call waits up to 30 minutes. If you see this often, ask the owner t
 
 An agent or the Assistant can save a file for you: a report, a web page, a picture, a table. Ask for it, for example "Make a page with a chart of the build times".
 
-The file shows in the thread where the agent made it. A picture shows at once. Select **Open** to see a file on its own page, or the arrow to download it. The panel lists the newest version of each file under **Outputs**.
+The file shows in the thread where the agent made it. A picture shows at once. Select **Open** to see a file, or the arrow to download it. The panel lists the newest version of each file under **Outputs**.
 
-- **Versions.** When the agent saves the same file again, it is a new version. On the page of the file, choose a version at the top. Ether keeps the last 20.
+- **Versions.** When the agent saves the same file again, it is a new version. Open the file and choose a version at the top. Ether keeps the last 20.
 - **Changes.** You cannot edit a file here. Write in the thread what the agent must change.
 - **Scripts.** A web page opens with its scripts off, so a chart or a button on it may not work. Select **Run the scripts** if you trust the page. A script cannot use your account or read the thread, but it can send what is in the page to another computer.
 - **Other files.** A PDF or an Office file does not show here. Download it. A downloaded file does not have the protection that the page in Ether has: open it only if you trust it.
 - **Who sees it.** Everyone who can read the thread, and nobody else.
 
 One file can have 10 MB, and all files of a thread 100 MB.
+
+### A file next to the thread
+
+On a computer, a file opens in a panel next to the thread. The thread stays where you were in it.
+
+- Drag the left edge of the panel to change its width. With the keyboard, go to the edge with Tab and use the arrow keys. Ether remembers the width in this browser.
+- At the top of the panel you can choose another version, download the file, or open it as a full page.
+- Close it with the cross or with **Esc**. If you selected something inside the file, click in the thread first: the file has the keyboard then.
+- The address has the open file, so you can reload the page or send the link to a person who can see the thread.
+
+On a phone, and in a window that is too narrow for both, a file has its own page. **Back** brings you to the same place in the thread.
+
+### A design canvas
+
+An agent can save a design as many pages, with a `canvas.json` that says where each page is. When you open `canvas.json`, you see the pages together as boards, with their titles and notes.
+
+- Drag to move, or turn the mouse wheel. On a phone, use one finger.
+- Hold **Ctrl** (**Cmd** on a Mac) and turn the wheel to zoom, or pinch. The buttons at the bottom right zoom too, and **Fit** shows everything.
+- The list of boards at the top takes you to a board. Select a board to open its file, and go back to return to the canvas.
+- **JSON** shows the file itself.
+
+You can only look at a canvas, not change it. A board shows the version that the thread had when the canvas was saved. If the thread does not have the file of a board, the board says so.
+
+The scripts of the boards are off. Some design tools make pages that need a script of that tool to fill in their text. Ether does not have it, so such a board shows its template, with parts like `{{ name }}`, and its styles.
 
 ## The panel
 

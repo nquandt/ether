@@ -9,13 +9,13 @@ const store = (kept: Record<string, string> = {}) => ({
 describe('thread preferences', () => {
   it('stay per person', () => {
     const s = store();
-    writePrefs(s, 'p-1', { level: 'verbose', panelClosed: true });
-    expect(readPrefs(s, 'p-1')).toEqual({ level: 'verbose', panelClosed: true });
+    writePrefs(s, 'p-1', { level: 'verbose', panelClosed: true, fileWidth: 640 });
+    expect(readPrefs(s, 'p-1')).toEqual({ level: 'verbose', panelClosed: true, fileWidth: 640 });
     expect(readPrefs(s, 'p-2')).toEqual(DEFAULTS);
   });
 
   it('fall back when the kept value is not one', () => {
-    expect(readPrefs(store({ 'ether-thread-view:p': '{"level":"huge"}' }), 'p')).toEqual(DEFAULTS);
+    expect(readPrefs(store({ 'ether-thread-view:p': '{"level":"huge","fileWidth":"wide"}' }), 'p')).toEqual(DEFAULTS);
     expect(readPrefs(store({ 'ether-thread-view:p': 'no json' }), 'p')).toEqual(DEFAULTS);
     expect(readPrefs(store({ 'ether-thread-view:p': 'null' }), 'p')).toEqual(DEFAULTS);
   });

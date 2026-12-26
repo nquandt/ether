@@ -1,18 +1,22 @@
 /**
- * One file that a run saved for people. What is in it is untrusted: a page
+ * One file that a run saved for people, on its own page or in the panel next
+ * to its thread (pages/FilePane.tsx). What is in it is untrusted: a page
  * is in a frame with no origin (`sandbox` without `allow-same-origin`; the
  * answer of the node has the same rule and allows no network), a drawing is
  * only an image, and text is text. The scripts of a page wait for the person:
  * no browser rule stops WebRTC, so a script can send away what is in its page.
  */
-import { useState } from 'react';
-import { Link, useCanGoBack, useNavigate, useParams, useRouter } from '@tanstack/react-router';
+import { useMemo, useState, type MouseEvent } from 'react';
+import { Link, useCanGoBack, useLocation, useNavigate, useParams, useRouter } from '@tanstack/react-router';
 import type { ThreadFile } from '../api/client';
 import { useFileText, useThread, useThreadFiles } from '../api/hooks';
+import { namedCanvas, parseCanvas } from '../lib/canvas';
 import { contentUrl, fileText, hasScripts, prettyJson, shownAs, sizeText, MAX_SHOWN, versionsOf } from '../lib/files';
 import { agoWords, useIsPhone } from '../lib/format';
-import { Empty, QueryState } from '../ui/bits';
-import { DownloadLink } from '../ui/files';
+import { stepsOf } from '../lib/pane';
+import { Empty, QueryState, Seg } from '../ui/bits';
+import { CanvasView } from '../ui/Canvas';
+import { DownloadLink, OpensFiles } from '../ui/files';
 import { Back } from '../ui/icons';
 import { Markdown } from '../ui/Markdown';
 import { Picker } from '../ui/Picker';
@@ -20,24 +24,21 @@ import { Picker } from '../ui/Picker';
 export function FilePage() {
   const { space, id, file } = useParams({ from: '/threads/$space/$id/files/$file' });
   const phone = useIsPhone();
-  const q = useThreadFiles(space, id);
   const thread = useThread(space, id).data?.thread;
-  const versions = versionsOf(q.data ?? [], file);
-  const f = versions.find((v) => v.id === file);
+  const router = useRouter();
+  const steps = stepsOf(useLocation({ select: (l) => l.state }));
+  const { f, versions, body } = useOneFile(space, id, file);
+  // A board of a canvas opens here too, one step further from the thread.
+  const opens = useMemo(() => ({ beside: false, next: steps ? { files: steps + 1 } : {} }), [steps]);
 
   const picker = f && versions.length > 1 && <VersionPicker space={space} f={f} versions={versions} />;
-  const body = f ? (
-    <Content key={f.id} space={space} f={f} />
-  ) : q.data ? (
-    <Empty title="This file is not here">
-      Ether keeps the newest versions of a file.{' '}
-      <Link className="own-link" to="/threads/$space/$id" params={{ space, id }}>
-        Open the thread
-      </Link>
-    </Empty>
-  ) : (
-    <QueryState q={q} what="the file" />
-  );
+  // Back over the files, so the thread is as the person left it. A click that
+  // opens a new tab, and a page that no thread opened, use the link.
+  const toThread = (e: MouseEvent) => {
+    if (!steps || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    router.history.go(-steps);
+  };
   return (
     <div className="f-col">
       {phone ? (
@@ -62,7 +63,7 @@ export function FilePage() {
       ) : (
         <div className="f-head">
           <span className="crumb">
-            <Link to="/threads/$space/$id" params={{ space, id }} title="Back to the thread">
+            <Link to="/threads/$space/$id" params={{ space, id }} title="Back to the thread" onClick={toThread}>
               {thread?.title ?? 'Thread'}
             </Link>
             <span className="sep">/</span>
@@ -82,9 +83,29 @@ export function FilePage() {
           {f && <DownloadLink space={space} f={f} label="Download" />}
         </div>
       )}
-      {body}
+      <OpensFiles.Provider value={opens}>{body}</OpensFiles.Provider>
     </div>
   );
+}
+
+/** One version of a file with its other versions, and what to show for it. */
+export function useOneFile(space: string, id: string, file: string) {
+  const q = useThreadFiles(space, id);
+  const versions = versionsOf(q.data ?? [], file);
+  const f = versions.find((v) => v.id === file);
+  const body = f ? (
+    <Content key={f.id} space={space} f={f} />
+  ) : q.data ? (
+    <Empty title="This file is not here">
+      Ether keeps the newest versions of a file.{' '}
+      <Link className="own-link" to="/threads/$space/$id" params={{ space, id }}>
+        Open the thread
+      </Link>
+    </Empty>
+  ) : (
+    <QueryState q={q} what="the file" />
+  );
+  return { f, versions, body };
 }
 
 function BackToThread({ space, id }: { space: string; id: string }) {
@@ -107,8 +128,8 @@ function BackToThread({ space, id }: { space: string; id: string }) {
   );
 }
 
-/** Another version takes the place of this one: Back goes to the thread. */
-function VersionPicker({ space, f, versions }: { space: string; f: ThreadFile; versions: ThreadFile[] }) {
+/** Another version takes the place of this one: Back goes to the thread. `beside`: in the panel. */
+export function VersionPicker({ space, f, versions, beside = false }: { space: string; f: ThreadFile; versions: ThreadFile[]; beside?: boolean }) {
   const navigate = useNavigate();
   return (
     <Picker
@@ -116,7 +137,12 @@ function VersionPicker({ space, f, versions }: { space: string; f: ThreadFile; v
       variant="pill"
       value={f.id}
       options={versions.map((v, i) => ({ value: v.id, label: `Version ${v.version}`, hint: i === 0 ? 'Newest' : agoWords(v.created) }))}
-      onChange={(file) => void navigate({ to: '/threads/$space/$id/files/$file', params: { space, id: f.thread, file }, replace: true })}
+      onChange={(file) => {
+        const same = { replace: true, state: true } as const;
+        void (beside
+          ? navigate({ to: '/threads/$space/$id', params: { space, id: f.thread }, search: { file }, ...same })
+          : navigate({ to: '/threads/$space/$id/files/$file', params: { space, id: f.thread, file }, ...same }));
+      }}
     />
   );
 }
@@ -134,7 +160,7 @@ function Content({ space, f }: { space: string; f: ThreadFile }) {
       return <PageContent space={space} f={f} />;
     case 'markdown':
     case 'text':
-      return <TextContent space={space} f={f} />;
+      return namedCanvas(f) ? <CanvasContent space={space} f={f} /> : <TextContent space={space} f={f} />;
     case 'large':
       return (
         <Empty title="This file is too large to show">
@@ -172,6 +198,31 @@ function PageContent({ space, f }: { space: string; f: ThreadFile }) {
         referrerPolicy="no-referrer"
         allow=""
       />
+    </>
+  );
+}
+
+const VIEWS = [
+  { value: 'canvas', label: 'Canvas' },
+  { value: 'json', label: 'JSON' },
+] as const;
+
+/** A `canvas.json`: its boards. One that has another shape is only JSON. */
+function CanvasContent({ space, f }: { space: string; f: ThreadFile }) {
+  const text = useFileText(space, f);
+  const files = useThreadFiles(space, f.thread).data;
+  const canvas = useMemo(() => (text.data === undefined ? null : parseCanvas(text.data)), [text.data]);
+  const [view, setView] = useState<'canvas' | 'json'>('canvas');
+  if (!canvas || !files) return <TextContent space={space} f={f} />;
+  const bar = <Seg label="View" value={view} options={[...VIEWS]} onChange={setView} />;
+  if (view === 'canvas') return <CanvasView space={space} f={f} canvas={canvas} files={files} bar={bar} />;
+  return (
+    <>
+      <div className="cv-bar">
+        <span className="grow" />
+        {bar}
+      </div>
+      <TextContent space={space} f={f} />
     </>
   );
 }

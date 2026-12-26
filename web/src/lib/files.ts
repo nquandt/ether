@@ -1,7 +1,7 @@
 /**
  * The files that the runs of a thread saved for people. The API gives one
  * entry for each version, the oldest first. The content is untrusted: only
- * pages/File.tsx shows its content.
+ * pages/File.tsx and the canvas in ui/Canvas.tsx show it.
  */
 import type { ThreadFile } from '../api/client';
 import { plural } from './format';

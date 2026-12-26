@@ -3733,6 +3733,230 @@ body {
   min-height: 40px;
 }
 
+/* A file next to the conversation. The person sets its width. */
+.o .file-pane {
+  position: relative;
+  container-type: inline-size;
+}
+.o .file-pane .pane-head {
+  gap: 6px;
+}
+.o .file-pane .pane-head > b {
+  flex: 0 1 auto;
+  min-width: 48px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 14px;
+}
+.o .file-pane .pane-head > .fp-d {
+  flex: 0 100 auto;
+  margin-left: 4px;
+  font-size: 13px;
+}
+.o .file-pane .pane-head > .grow {
+  flex: 1;
+}
+.o .file-pane .pane-head > .pick {
+  flex: none;
+}
+@container (max-width: 520px) {
+  .o .file-pane .pane-head > .fp-d {
+    display: none;
+  }
+}
+.o .pane-grip {
+  position: absolute;
+  inset: 0 auto 0 -5px;
+  width: 9px;
+  z-index: 3;
+  cursor: col-resize;
+  touch-action: none;
+}
+.o .pane-grip::after {
+  content: '';
+  position: absolute;
+  inset: 0 3px;
+  border-radius: 2px;
+}
+.o .pane-grip:hover::after {
+  background: var(--input);
+}
+.o .pane-grip:focus-visible {
+  outline: none;
+}
+.o .pane-grip.on::after,
+.o .pane-grip:focus-visible::after {
+  background: var(--ring);
+}
+/* A frame takes the pointer from the page: a drag over it would stop. */
+body.resizing iframe {
+  pointer-events: none;
+}
+body.resizing * {
+  cursor: col-resize !important;
+  user-select: none;
+}
+.o .fl-card:has([aria-current]) {
+  border-color: var(--ring);
+}
+
+/* A design canvas. The parts in it have the pixels of the canvas; --z is its
+   scale, so a title has the same size on the screen at every zoom. */
+.o .cv-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+.o .cv-bar .grow {
+  flex: 1;
+}
+.o .cv {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  /* clip: a board that gets the focus cannot scroll the window. */
+  overflow: hidden;
+  overflow: clip;
+  background: var(--field);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.o .cv:active {
+  cursor: grabbing;
+}
+.o .cv:focus-visible {
+  outline-offset: -2px;
+}
+.o .cv-w {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  transform-origin: 0 0;
+}
+.o .cv-b {
+  position: absolute;
+  background: var(--card);
+  box-shadow: 0 0 0 calc(1px / var(--z)) var(--input);
+}
+.o .cv-b > iframe,
+.o .cv-b > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  pointer-events: none;
+}
+.o .cv-b > iframe {
+  /* As on the page of the file: black on white when the page has no colors. */
+  background: #fff;
+  color-scheme: light;
+}
+.o .cv-b > img {
+  object-fit: contain;
+}
+.o .cv-t {
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  max-width: 100%;
+  padding-bottom: calc(5px / var(--z));
+  font-size: calc(12px / var(--z));
+  line-height: 1.3;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.o .cv-o {
+  position: absolute;
+  inset: 0;
+  -webkit-touch-callout: none;
+}
+.o .cv-o:hover {
+  box-shadow: 0 0 0 calc(2px / var(--z)) var(--ring);
+}
+.o .cv-o:focus-visible {
+  outline: calc(2px / var(--z)) solid var(--ring);
+  outline-offset: 0;
+}
+.o .cv-none {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: safe center;
+  justify-content: center;
+  margin: 0;
+  padding: calc(4px / var(--z)) calc(6px / var(--z));
+  overflow: hidden;
+  text-align: center;
+  overflow-wrap: anywhere;
+  font-size: calc(13px / var(--z));
+  line-height: 1.4;
+  color: var(--muted-foreground);
+}
+.o .cv-none b {
+  display: block;
+  font-weight: 600;
+}
+.o .cv-n {
+  position: absolute;
+  width: max-content;
+  margin: 0;
+  line-height: 1.25;
+  font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  color: var(--foreground);
+}
+.o .cv-zoom {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--background);
+  cursor: default;
+}
+.o .cv-zoom .pc {
+  min-width: 48px;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.o .cv-zoom .pc:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.o.ph-app .cv-bar {
+  padding: 8px 16px;
+}
+.o.ph-app .cv-zoom .f-ib,
+.o.ph-app .cv-zoom .pc {
+  min-width: 44px;
+  height: 44px;
+}
+.o.ph-app .cv-bar .pick {
+  min-height: 40px;
+}
+
 /* The filters of the Search page. On a phone the kinds scroll sideways and the
    two dates share the width, so nothing goes past the edge. */
 .o .s-kinds {

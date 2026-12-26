@@ -144,6 +144,17 @@ export const External = ({ size = 14 }: P) => (
     <path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5" />
   </Svg>
 );
+/** The file on its own page. */
+export const FullPageIc = ({ size = 16 }: P) => (
+  <Svg size={size}>
+    <path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7" />
+  </Svg>
+);
+export const MinusIc = ({ size = 16 }: P) => (
+  <Svg size={size} w={1.8}>
+    <path d="M5 12h14" />
+  </Svg>
+);
 export const Retry = ({ size = 15 }: P) => (
   <Svg size={size}>
     <path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4.5v3.7h3.7" />

@@ -16,7 +16,7 @@ import { planMarks, planProgress } from '../lib/plan';
 import { allRepos, runBranch, runChanges } from '../lib/repos';
 import { spaceName, useCtx } from '../shell/me';
 import { Delta, Dot, PlanList } from '../ui/bits';
-import { FileKindIc } from '../ui/files';
+import { FileKindIc, FileLink } from '../ui/files';
 import { BranchIc, ChevRight, Close, CubeIc, External, FileIc, FolderIc, PrIc, WorkIc } from '../ui/icons';
 
 /** Whether the panel has more to say than the facts of the run: it then opens by itself. */
@@ -172,7 +172,7 @@ function OutputRow({ space, o, openDiff }: { space: string; o: Output; openDiff:
       );
     case 'file':
       return (
-        <Link className="tp-r" to="/threads/$space/$id/files/$file" params={{ space, id: o.file.thread, file: o.file.id }}>
+        <FileLink space={space} f={o.file} className="tp-r">
           <span className="i">
             <FileKindIc f={o.file} />
           </span>
@@ -183,7 +183,7 @@ function OutputRow({ space, o, openDiff }: { space: string; o: Output; openDiff:
           <span className="go">
             <ChevRight />
           </span>
-        </Link>
+        </FileLink>
       );
     case 'changes':
       return (

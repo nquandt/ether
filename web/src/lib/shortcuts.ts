@@ -67,7 +67,7 @@ export const COMMANDS: readonly Command[] = [
   { id: 'theme', title: 'Switch the theme', group: 'Settings', writes: true },
   { id: 'send', title: 'Send the message', group: 'While typing', keys: { key: 'Enter' }, local: true, noPalette: true },
   { id: 'new-line', title: 'New line', group: 'While typing', keys: { key: 'Shift+Enter' }, local: true, noPalette: true },
-  { id: 'close', title: 'Close the palette, a dialog or quick chat', group: 'While typing', keys: { key: 'Escape' }, local: true, noPalette: true },
+  { id: 'close', title: 'Close the palette, a dialog, quick chat or an open file', group: 'While typing', keys: { key: 'Escape' }, local: true, noPalette: true },
 ];
 
 /**

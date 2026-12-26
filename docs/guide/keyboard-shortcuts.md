@@ -22,7 +22,9 @@ On a Mac, use **Cmd** where this page says **Ctrl**.
 | ? | Show the keyboard shortcuts |
 | Enter | Send the message (in a composer) |
 | Shift+Enter | Start a new line (in a composer) |
-| Esc | Close the palette, a dialog or Quick chat |
+| Esc | Close the palette, a dialog, Quick chat, or the file next to a thread |
+| Left, Right | Change the width of the file next to a thread, when its edge has the focus. With Shift: larger steps. Home and End: the smallest and the largest width |
+| Arrow keys, +, -, 0 | Move a design canvas, zoom, and show all of it, when the canvas has the focus |
 
 For "G then T", press G, let go, and press T within a second and a half.
 

@@ -1,14 +1,19 @@
 /**
- * How a person reads threads: the detail level, and whether the side panel
- * is closed. Kept in this browser under the person's ID, so two people on
+ * How a person reads threads: the detail level, whether the side panel is
+ * closed, and how wide a file is next to the thread. Kept in this browser under the person's ID, so two people on
  * one computer do not share it.
  */
 import { useSyncExternalStore } from 'react';
 import { LEVELS, type Level } from './feed';
 
-export type ThreadPrefs = { level: Level; panelClosed: boolean };
+export type ThreadPrefs = {
+  level: Level;
+  panelClosed: boolean;
+  /** Pixels; null until the person moved the edge of the panel. */
+  fileWidth: number | null;
+};
 
-export const DEFAULTS: ThreadPrefs = { level: 'compact', panelClosed: false };
+export const DEFAULTS: ThreadPrefs = { level: 'compact', panelClosed: false, fileWidth: null };
 
 type Store = Pick<Storage, 'getItem' | 'setItem'>;
 
@@ -20,6 +25,7 @@ export function readPrefs(store: Store, person: string): ThreadPrefs {
     return {
       level: LEVELS.find((l) => l.value === p?.level)?.value ?? DEFAULTS.level,
       panelClosed: p?.panelClosed === true,
+      fileWidth: Number.isFinite(p?.fileWidth) ? p!.fileWidth! : DEFAULTS.fileWidth,
     };
   } catch {
     return DEFAULTS;

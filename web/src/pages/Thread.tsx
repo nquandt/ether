@@ -1,29 +1,32 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { Link, useCanGoBack, useParams, useRouter } from '@tanstack/react-router';
+import { Link, useCanGoBack, useLocation, useNavigate, useParams, useRouter, useSearch } from '@tanstack/react-router';
 import type { InboxItem, Message, PrRef, Run, ThreadFile, ThreadView } from '../api/client';
 import { api, call, errorText } from '../api/client';
 import { isActive, useAct, useArchive, useCompany, useDiff, useInbox, useThread, useThreadCards, useThreadFiles } from '../api/hooks';
 import { follows } from '../lib/follow';
+import { stepsOf, useHasSplit } from '../lib/pane';
+import { anchorAt, goToAnchor, places, type Anchor, type Place } from '../lib/place';
 import { liveText } from '../lib/runline';
 import { keptText } from '../lib/kept';
 import { clock, longDay, plural, since, useIsPhone } from '../lib/format';
 import { openCards, ownLinks } from '../lib/cards';
 import { localControl, localState, localText } from '../lib/local';
-import { feedOf, importedFeed, LEVELS, nextLevel, type Level } from '../lib/feed';
+import { feedOf, importedFeed, LEVELS, nextLevel, type FeedItem, type Level } from '../lib/feed';
 import { checksText, checksTone, outputsOf, outputsText, reviewText } from '../lib/outputs';
 import { planProgress, splitPlan } from '../lib/plan';
 import { panelShown, readPrefs, useIsWide, writePrefs, type ThreadPrefs } from '../lib/threadPrefs';
 import { outbox, useQueued, type QueuedView } from '../lib/outbox';
 import { useReach } from '../lib/reach';
 import { spaceName, useCtx } from '../shell/me';
-import { useProjectLink } from '../shell/places';
+import { GoOnce, useProjectLink } from '../shell/places';
 import { COMPOSE_EVENT } from '../shell/commands';
 import { OwnLine, ToolCardBox } from '../ui/ToolCards';
 import { Delta, Dot, ErrorLine, PlanList, QueryState, Seg, Ticks, useEscape } from '../ui/bits';
 import { TextBox } from '../ui/Composer';
 import { Markdown } from '../ui/Markdown';
 import { StepGroup } from '../ui/steps';
-import { FileCard } from '../ui/files';
+import { FileCard, OpensFiles, type Opens } from '../ui/files';
+import { FilePane } from './FilePane';
 import { panelContent, PlanBar, ThreadPanel } from './ThreadPanel';
 import { pushedText } from '../lib/branch';
 import { failureText } from '../lib/failure';
@@ -35,8 +38,13 @@ import { ArchiveIc, ArrowUp, Back, ChevRight, Close, DetailsIc, External, FileIc
 
 export function ThreadPage() {
   const { space, id } = useParams({ from: '/threads/$space/$id' });
+  const open = useOpenFile(space, id);
   // Another thread starts anew: its panel, its open groups, its place.
-  return <OneThread key={`${space}/${id}`} space={space} id={id} />;
+  return (
+    <OpensFiles.Provider value={open.opens}>
+      <OneThread key={`${space}/${id}`} space={space} id={id} open={open} />
+    </OpensFiles.Provider>
+  );
 }
 
 /** Archives the open thread for this person, or puts it back. The page stays, so a second press undoes it. */
@@ -93,7 +101,7 @@ function useThreadPrefs(person: string): [ThreadPrefs, (p: Partial<ThreadPrefs>)
 
 const NONE: ThreadFile[] = [];
 
-function OneThread({ space, id }: { space: string; id: string }) {
+function OneThread({ space, id, open }: { space: string; id: string; open: OpenFile }) {
   const phone = useIsPhone();
   const wide = useIsWide();
   const { me } = useCtx();
@@ -105,11 +113,14 @@ function OneThread({ space, id }: { space: string; id: string }) {
   const setLevel = (l: Level) => setPrefs({ level: l });
   const [asked, setAsked] = useState<boolean | null>(null);
   const [diff, setDiff] = useState(false);
+  const { file, steps, beside, closeFile } = open;
+  // The file lies over the changes, and they over the panel: Escape takes the top one.
   const closeTop = useCallback(() => {
+    if (file) return closeFile();
     setDiff(false);
     setAsked((a) => (phone ? false : a));
-  }, [phone]);
-  useEscape(diff || (phone && asked === true), closeTop);
+  }, [phone, file, closeFile]);
+  useEscape(!!file || diff || (phone && asked === true), closeTop);
 
   if (!q.data) {
     // The phone hides the tab bar on a thread: the back link is the way out,
@@ -138,18 +149,25 @@ function OneThread({ space, id }: { space: string; id: string }) {
     // The sheet of a phone closes after each look: that says nothing about the panel.
     if (!phone) setPrefs({ panelClosed: !on });
   };
-  // The changes lie over the panel; closed, the panel is back.
+  // The changes and a file lie over the panel; closed, the panel is back.
   const togglePanel = () => {
-    showPanel(diff || !panel);
+    showPanel(diff || !!file || !panel);
     setDiff(false);
+    if (file) closeFile();
   };
   const openDiff = () => {
     if (phone) setAsked(false);
     setDiff(true);
+    if (file) closeFile();
   };
+  const diffShows = diff && !file;
+  const panelShows = panel && !diff && !file;
 
   return (
     <div style={{ display: 'flex', flex: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
+      {file && !beside && (
+        <GoOnce to={{ to: '/threads/$space/$id/files/$file', params: { space, id, file }, state: true }} />
+      )}
       <div className="f-col">
         {phone ? (
           <div className="c-nav th-nav">
@@ -217,8 +235,8 @@ function OneThread({ space, id }: { space: string; id: string }) {
             </button>
             {files > 0 && (
               <button
-                className={'f-btn' + (diff ? ' on' : '')}
-                onClick={() => setDiff(!diff)}
+                className={'f-btn' + (diffShows ? ' on' : '')}
+                onClick={() => (diffShows ? setDiff(false) : openDiff())}
                 aria-label={`Changes, ${plural(files, 'file')}`}
                 title="Changes"
               >
@@ -230,10 +248,10 @@ function OneThread({ space, id }: { space: string; id: string }) {
             {canStop(v) && <StopButton v={v} />}
             <ArchiveThread v={v} />
             <button
-              className={'f-ib' + (panel && !diff ? ' on' : '')}
+              className={'f-ib' + (panelShows ? ' on' : '')}
               onClick={togglePanel}
               aria-label="About this thread"
-              aria-pressed={panel && !diff}
+              aria-pressed={panelShows}
               title={plan.length > 0 ? `Plan (${planProgress(plan)}), outputs and details` : 'Outputs and details'}
             >
               <DetailsIc />
@@ -256,7 +274,19 @@ function OneThread({ space, id }: { space: string; id: string }) {
           <ThreadComposer v={v} />
         )}
       </div>
-      {diff && run ? (
+      {file ? (
+        beside && (
+          <FilePane
+            space={space}
+            id={id}
+            file={file}
+            steps={steps}
+            width={prefs.fileWidth}
+            onWidth={(fileWidth) => setPrefs({ fileWidth })}
+            close={closeFile}
+          />
+        )
+      ) : diff && run ? (
         <DiffPane space={space} run={run} close={() => setDiff(false)} />
       ) : (
         panel && (
@@ -280,6 +310,41 @@ function OneThread({ space, id }: { space: string; id: string }) {
       )}
     </div>
   );
+}
+
+interface OpenFile {
+  file: string | undefined;
+  /** How many files the person opened one after the other in this thread; 0 for a link from elsewhere. */
+  steps: number;
+  /** The window has room for the file next to the conversation. */
+  beside: boolean;
+  opens: Opens;
+  closeFile: () => void;
+}
+
+/**
+ * The file that is open next to the conversation: it is in the address, so a
+ * reload, a link and Back work. Each file is a step in the history, and Close
+ * goes back over them, so that the next Back leaves the thread. A window with
+ * no room for both shows the page of the file.
+ */
+function useOpenFile(space: string, id: string): OpenFile {
+  const { file } = useSearch({ from: '/threads/$space/$id' });
+  const steps = stepsOf(useLocation({ select: (l) => l.state }));
+  const navigate = useNavigate();
+  const router = useRouter();
+  const phone = useIsPhone();
+  const beside = useHasSplit() && !phone;
+  const opens = useMemo(
+    () => ({ beside, open: file, next: !file ? { files: 1 } : steps ? { files: steps + 1 } : {} }),
+    [beside, file, steps],
+  );
+  const closeFile = useCallback(() => {
+    if (steps) router.history.go(-steps);
+    // A link from elsewhere: there is no thread before it to go back to.
+    else void navigate({ to: '/threads/$space/$id', params: { space, id }, search: {}, replace: true });
+  }, [steps, router, navigate, space, id]);
+  return { file, steps, beside, opens, closeFile };
 }
 
 /** The plan and the outputs under the header of a phone, as on the ThreadPhone board: a tap opens the sheet. */
@@ -306,33 +371,90 @@ function PhoneStrip({ v, saved, open }: { v: ThreadView; saved: readonly ThreadF
  * The scrolling part of a thread. It opens at the end, and keeps the end in
  * view while content arrives, until the reader scrolls up. A message that the
  * reader sends brings the end back.
+ *
+ * Back opens it where the reader left it (lib/place.ts). When the text wraps
+ * in another way because a panel opens or changes its width, what the reader
+ * sees first stays first.
  */
 function ThreadScroll({ v, level, children }: { v: ThreadView; level: Level; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const last = useRef(0);
   const queued = useWaiting(v);
+  // The place that Back brings back. It holds until the reader moves: files and pictures over it load late.
+  const hold = useRef<Extract<Place, { end: false }> | null>(null);
+  const here = useRef<Anchor | null>(null);
+  const width = useRef(0);
+  const entry = useLocation({ select: (l) => l.state.__TSR_key ?? '' });
+  const key = `${v.thread.space}/${v.thread.id}:${entry}`;
+  const at = useRef(key);
 
-  const toEnd = useCallback(() => {
+  const parts = () => {
     const el = box.current;
-    if (!el) return;
-    // With no way to scroll, the reader is at the end.
-    if (el.scrollHeight <= el.clientHeight) follow.current = true;
-    if (!follow.current) return;
-    el.scrollTop = el.scrollHeight;
-    last.current = el.scrollTop;
+    const feed = el?.firstElementChild;
+    return el && feed ? { el, feed } : null;
+  };
+
+  /** Notes where the reader is. */
+  const note = useCallback(() => {
+    const p = parts();
+    if (!p) return;
+    here.current = follow.current ? null : (hold.current?.anchor ?? anchorAt(p.el, p.feed));
+    places.set(at.current, follow.current ? { end: true } : (hold.current ?? { end: false, top: p.el.scrollTop, anchor: here.current }));
   }, []);
 
+  /** After each change of a size: the end, or the place of the reader. */
+  const settle = useCallback(() => {
+    const p = parts();
+    if (!p) return;
+    const { el, feed } = p;
+    const wraps = width.current !== el.clientWidth;
+    width.current = el.clientWidth;
+    if (hold.current) {
+      const { anchor, top } = hold.current;
+      if (!anchor || !goToAnchor(el, feed, anchor)) el.scrollTop = top;
+    } else {
+      // With no way to scroll, the reader is at the end.
+      if (el.scrollHeight <= el.clientHeight) follow.current = true;
+      if (follow.current) el.scrollTop = el.scrollHeight;
+      else if (wraps && here.current) {
+        goToAnchor(el, feed, here.current);
+        // The place stays the one that the reader chose: each move of the edge starts from it.
+        last.current = el.scrollTop;
+        return;
+      }
+    }
+    last.current = el.scrollTop;
+    note();
+  }, [note]);
+
   useLayoutEffect(() => {
-    const el = box.current;
-    const content = el?.firstElementChild;
-    if (!el || !content) return;
-    toEnd();
-    const sizes = new ResizeObserver(toEnd);
-    sizes.observe(el);
-    sizes.observe(content);
-    return () => sizes.disconnect();
-  }, [toEnd]);
+    const p = parts();
+    if (!p) return;
+    const kept = places.get(at.current);
+    if (kept && !kept.end) {
+      hold.current = kept;
+      follow.current = false;
+    }
+    settle();
+    const sizes = new ResizeObserver(settle);
+    sizes.observe(p.el);
+    sizes.observe(p.feed);
+    const save = () => places.save();
+    window.addEventListener('pagehide', save);
+    return () => {
+      sizes.disconnect();
+      window.removeEventListener('pagehide', save);
+      save();
+    };
+  }, [settle]);
+
+  // A panel that opens is a new entry in the history, with the same place.
+  useLayoutEffect(() => {
+    if (at.current === key) return;
+    at.current = key;
+    note();
+  }, [key, note]);
 
   // The steps open where the reader is: the page does not jump to the end.
   const shown = useRef(level);
@@ -340,14 +462,16 @@ function ThreadScroll({ v, level, children }: { v: ThreadView; level: Level; chi
     if (shown.current === level) return;
     shown.current = level;
     follow.current = false;
+    hold.current = null;
   }, [level]);
 
   const newest = queued.at(-1)?.cid;
   useLayoutEffect(() => {
     if (!newest) return;
     follow.current = true;
-    toEnd();
-  }, [newest, toEnd]);
+    hold.current = null;
+    settle();
+  }, [newest, settle]);
 
   return (
     <div
@@ -356,12 +480,18 @@ function ThreadScroll({ v, level, children }: { v: ThreadView; level: Level; chi
       style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}
       // What the reader opens stays where it is: the page does not jump to the end.
       onClickCapture={(e) => {
-        if ((e.target as Element).closest('[aria-expanded="false"], .st-o button')) follow.current = false;
+        if (!(e.target as Element).closest('[aria-expanded="false"], .st-o button')) return;
+        follow.current = false;
+        hold.current = null;
       }}
       onScroll={(e) => {
         const el = e.currentTarget;
+        // Only a move of the reader counts, not the one that `settle` made.
+        if (Math.abs(el.scrollTop - last.current) < 1) return;
+        hold.current = null;
         follow.current = follows(follow.current, last.current, { top: el.scrollTop, height: el.clientHeight, full: el.scrollHeight });
         last.current = el.scrollTop;
+        note();
       }}
     >
       {children}
@@ -564,29 +694,30 @@ function Conversation({
     [old, v.messages, v.steps, v.run, saved],
   );
 
+  const item = (i: FeedItem) => {
+    if (i.type === 'line') return <p className="sys-msg">{i.text}</p>;
+    if (i.type === 'start') return <StartBlock key={level} start={i.start} where={i.where} level={level} />;
+    if (i.type === 'file') return <FileCard space={v.thread.space} f={i.f} newest={i.newest} />;
+    if (i.type !== 'message') return <StepGroup key={level} g={i} level={level} space={v.thread.space} />;
+    const { m } = i;
+    const mine = m.author_id === me.person.id;
+    if (i.asked == null) return <MessageView m={m} mine={mine} named={i.named} />;
+    return (
+      <p className="sys-msg">
+        {run?.worker} asked: {i.asked} {mine ? 'You' : m.author_name} answered
+        {m.from === 'phone' ? ' from the phone' : ''}: <span style={{ color: 'var(--foreground)' }}>{m.body}</span>
+      </p>
+    );
+  };
+
   return (
     <div className="convo" style={{ padding: '32px 24px 20px' }}>
-      {feed.map((i) => {
-        if (i.type === 'line') {
-          return (
-            <p key={i.key} className="sys-msg">
-              {i.text}
-            </p>
-          );
-        }
-        if (i.type === 'start') return <StartBlock key={`${level}:${i.key}`} start={i.start} where={i.where} level={level} />;
-        if (i.type === 'file') return <FileCard key={i.key} space={v.thread.space} f={i.f} newest={i.newest} />;
-        if (i.type !== 'message') return <StepGroup key={`${level}:${i.key}`} g={i} level={level} space={v.thread.space} />;
-        const { m } = i;
-        const mine = m.author_id === me.person.id;
-        if (i.asked == null) return <MessageView key={i.key} m={m} mine={mine} named={i.named} />;
-        return (
-          <p key={i.key} className="sys-msg">
-            {run?.worker} asked: {i.asked} {mine ? 'You' : m.author_name} answered
-            {m.from === 'phone' ? ' from the phone' : ''}: <span style={{ color: 'var(--foreground)' }}>{m.body}</span>
-          </p>
-        );
-      })}
+      {feed.map((i) => (
+        // No box of its own: only the name of the item, for the place of the reader.
+        <div key={i.key} data-item={i.key} style={{ display: 'contents' }}>
+          {item(i)}
+        </div>
+      ))}
       <LocalQuestionBox key={v.thread.local?.question?.id} v={v} />
       {run && (
         <>
