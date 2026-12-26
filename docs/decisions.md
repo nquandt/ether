@@ -943,6 +943,15 @@ Design: [design/helpers.md](design/helpers.md).
 - **A helper asks its parent,** and only the parent pushes.
 - First the helpers that read and report; then the ones that change code; then helpers from `ether chat`.
 
+Decided in the build of step 1 (2026-12-25):
+
+- **The thread of a parent that waits stays `running`.** Only the run is `needs_input`, with `waits_on`. So no list and no notification says that it needs a person.
+- **A helper that works takes no message.** The parent waits first. It keeps the order of the messages clear, and a new task for a helper at work is a new helper.
+- **More work for a finished helper goes on with its own files,** not with the newest files of the parent. For those, the parent starts a new helper.
+- **Only runs through the runner have helpers.** The tools must last over a stop of the node, and the older stdio path has no durable tool calls.
+- **A local commit that has a secret file is not copied.** The other changes of that commit are there as changes that are not committed.
+- **A run that already has helpers keeps the tools** when the setting goes off, so that it can still hear and stop them. It starts no new one.
+
 ## Open questions
 
 Topology and reach (owner questions, 2026-12-20; for after V1):

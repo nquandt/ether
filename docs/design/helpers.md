@@ -1,6 +1,6 @@
 # Helpers: an agent gives a part of its work to a second agent
 
-Status: step 1 is in work. Decision: [decisions.md, Helpers](../decisions.md#helpers-owner-2026-12-25).
+Status: step 1 is built ([architecture.md, Helpers](../architecture.md#helpers)); steps 2 and 3 are not. Decision: [decisions.md, Helpers](../decisions.md#helpers-owner-2026-12-25).
 
 An agent in a sandbox can start a **helper**: a second agent, with one task, in its own new sandbox. It is not a process next to the first agent and not a worktree in the same sandbox. So a helper cannot break the files of its parent, it can run on another computer, and it goes on when a node stops, as each run does.
 
@@ -14,7 +14,7 @@ A thread with a parent. It has its own run, messages, steps and sandbox, so ever
 | --- | --- |
 | Acts as | the same person or agent as the parent run |
 | Repositories, project, setup, private packages, egress | the same as the parent |
-| Files at the start | a clone, with the change and the commits of the parent's last step in it. Ignored files and secret files of the parent do not go along |
+| Files at the start | a clone, with the change and the commits of the parent's last step in it. Ignored files and secret files of the parent do not go along, and no commit that has a secret file: its other changes are there with no commit |
 | Context | only the task text. The parent writes everything that the helper must know |
 | Tools of Ether | the reading ones. No work items, schedules, handover or helpers |
 | Result | its last message, the report |
@@ -26,8 +26,10 @@ A thread with a parent. It has its own run, messages, steps and sandbox, so ever
 | --- | --- |
 | `ether_helper_start` | starts one with a short title and the task; answers at once with its ID |
 | `ether_helper_wait` | waits until one (or all) of the named helpers finished, or one asks something |
-| `ether_helper_message` | answers the question of a helper, or gives a finished one more work: it goes on with what it knows |
+| `ether_helper_message` | answers the question of a helper, or gives a finished one more work: it goes on with what it knows and with its own files. One that works takes no message |
 | `ether_helper_stop` | stops one |
+
+Only a run through the runner has them (each sandbox kind that Ether starts today; not the older stdio path).
 
 The agent decides when to use one. Its instructions say when that is good (large reading, a second opinion on a change, parts that do not depend on each other) and when not (a small task: a start costs a sandbox and a new context).
 
@@ -45,7 +47,7 @@ A helper that cannot decide asks its **parent**, not a person. The wait of the p
 
 ## Ends
 
-- **The parent ends or is stopped:** its helpers that still work are stopped. The instructions tell the agent to wait before it ends its message.
+- **The parent ends or is stopped:** its helpers that still work are stopped. A failure with an automatic retry is not an end. The instructions tell the agent to wait before it ends its message.
 - **A helper fails:** the wait says so, with the reason. The parent decides what to do. No Inbox item.
 - **The parent moves to another node:** the helpers go on.
 
@@ -58,13 +60,13 @@ A helper that cannot decide asks its **parent**, not a person. The wait of the p
 | Helpers on or off | a person's own settings, for the personal space | off |
 | The most helpers at the same time | deployment; 0 is off everywhere | 3 |
 
-The people who can change the other settings of a project change these. When helpers are off, the agent gets no helper tools and no text about them, and the node refuses the call. A change to off lets the helpers at work finish and starts no new one.
+The owner and the person who made the project change the project settings. When helpers are off, the agent gets no helper tools and no text about them, and the node refuses the call. A change to off lets the helpers at work finish and starts no new one.
 
 A helper takes a normal slot of a node. Its cost counts for the same agent budget as its parent.
 
 ## In the web app
 
-- The parent's thread shows one line for each helper: title, state, time and cost. It opens the full session. The cost of the thread says how much of it is from helpers.
+- The parent's thread shows one line for each helper: title, state, time and cost. It opens the full session. Next to the cost of the run, the details of the thread say what its helpers cost.
 - The page of a helper has a link to its parent and a Stop button. A person writes in the parent's thread, not there.
 - A helper is not in Threads, Recent, Inbox, Work or the count of a project. Search finds it and says which thread it is from.
 - Who can read the parent's thread can read its helpers, and nobody else.
