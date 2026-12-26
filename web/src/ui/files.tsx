@@ -1,10 +1,32 @@
-import { Link } from '@tanstack/react-router';
+import { createContext, useContext, type ReactNode } from 'react';
+import { Link, type HistoryState } from '@tanstack/react-router';
 import type { ThreadFile } from '../api/client';
 import { contentUrl, fileText, shownAs } from '../lib/files';
 import { DownloadIc, FileIc, ImageIc } from './icons';
 
 export function FileKindIc({ f, size }: { f: ThreadFile; size?: number }) {
   return shownAs(f) === 'image' ? <ImageIc size={size} /> : <FileIc size={size} />;
+}
+
+/**
+ * How the page shows a file that a person opens: `beside` the conversation
+ * (`?file=` in the address), or on its own page. `open`: the one that is in
+ * the panel now. `next`: what the history keeps with the next file.
+ */
+export type Opens = { beside: boolean; open?: string; next: HistoryState };
+export const OpensFiles = createContext<Opens>({ beside: false, next: {} });
+
+/** The link that opens a file, where the page has room for it. */
+export function FileLink({ space, f, className, label, title, children }: { space: string; f: ThreadFile; className: string; label?: string; title?: string; children?: ReactNode }) {
+  const o = useContext(OpensFiles);
+  const open = o.open === f.id;
+  const look = { className, title, 'aria-label': label, 'aria-current': open || undefined, draggable: false, children };
+  return o.beside ? (
+    // The file that is open already makes no second entry in the history.
+    <Link to="/threads/$space/$id" params={{ space, id: f.thread }} search={{ file: f.id }} state={open ? true : o.next} replace={open} {...look} />
+  ) : (
+    <Link to="/threads/$space/$id/files/$file" params={{ space, id: f.thread, file: f.id }} state={o.next} {...look} />
+  );
 }
 
 /** Saves the file on the device of the person. */
@@ -22,14 +44,13 @@ export function DownloadLink({ space, f, label }: { space: string; f: ThreadFile
  * rest is a row. An older version is only a row, and always says its number.
  */
 export function FileCard({ space, f, newest }: { space: string; f: ThreadFile; newest: boolean }) {
-  const params = { space, id: f.thread, file: f.id };
   const shown = shownAs(f);
   return (
     <div className="fl-card" role="group" aria-label={`File ${f.name}`}>
       {newest && shown === 'image' && (
-        <Link className="fl-im" to="/threads/$space/$id/files/$file" params={params} aria-label={`Open ${f.name}`}>
+        <FileLink space={space} f={f} className="fl-im" label={`Open ${f.name}`}>
           <img src={contentUrl(space, f)} alt={f.name} loading="lazy" decoding="async" />
-        </Link>
+        </FileLink>
       )}
       <div className="fl-r">
         <span className="i">
@@ -42,9 +63,9 @@ export function FileCard({ space, f, newest }: { space: string; f: ThreadFile; n
           <span className="d">{fileText(f, newest ? f.version : 2)}</span>
         </span>
         {shown !== 'none' && (
-          <Link className="f-btn" to="/threads/$space/$id/files/$file" params={params} aria-label={`Open ${f.name}, version ${f.version}`}>
+          <FileLink space={space} f={f} className="f-btn" label={`Open ${f.name}, version ${f.version}`}>
             Open
-          </Link>
+          </FileLink>
         )}
         <DownloadLink space={space} f={f} />
       </div>

@@ -129,3 +129,26 @@ describe('desktop headers', () => {
     expect(thread).toContain('hd-narrow');
   });
 });
+
+describe('a file next to the conversation', () => {
+  const app = read('./styles/app.css');
+  const canvas = read('./ui/Canvas.tsx');
+  const pane = read('./pages/FilePane.tsx');
+
+  it('does not lose the handle to a frame during a drag', () => {
+    expect(pane).toContain("classList.add('resizing')");
+    expect(rules(app, 'body.resizing iframe')).toMatch(/pointer-events:\s*none/);
+    expect(rules(app, '.o .pane-grip')).toMatch(/touch-action:\s*none/);
+  });
+
+  it('moves the canvas also when the drag starts on a board', () => {
+    expect(app).toMatch(/\.o \.cv-b > iframe,\s*\.o \.cv-b > img \{[^}]*pointer-events:\s*none/);
+    expect(rules(app, '.o .cv')).toMatch(/touch-action:\s*none/);
+  });
+
+  it('shows the boards with no scripts and no origin', () => {
+    expect(canvas.match(/<iframe[^>]*>/g)).toHaveLength(1);
+    expect(canvas).toMatch(/<iframe[^>]* sandbox="" /);
+    expect(canvas).not.toMatch(/srcDoc|dangerouslySetInnerHTML|allow-scripts/);
+  });
+});

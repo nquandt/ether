@@ -62,6 +62,8 @@ const threads = createRoute({
 export const threadRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/threads/$space/$id',
+  /** `file`: a saved file that is open next to the conversation. */
+  validateSearch: (s: Record<string, unknown>): { file?: string } => ({ file: str(s.file) }),
   component: ThreadPage,
 });
 
