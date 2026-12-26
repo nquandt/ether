@@ -324,7 +324,7 @@ const BoardView = memo(function BoardView({
 }) {
   const shown = f && shownAs(f);
   return (
-    <div className="cv-b" data-board={b.name} style={{ left: b.x, top: b.y, width: b.w, height: b.h }}>
+    <div className="cv-b" data-board={b.name} style={{ left: b.x, top: b.y, width: b.w, height: b.h, '--w': `${Math.min(b.w, b.h * 1.6)}px` } as CSSProperties}>
       {titled && <span className="cv-t">{b.title}</span>}
       {!f ? (
         <p className="cv-none" title={b.title}>

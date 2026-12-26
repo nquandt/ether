@@ -107,6 +107,13 @@ export const ImageIc = ({ size = 16 }: P) => (
     <path d="M4 18l5-5 4 4 3-3 5 5" />
   </Svg>
 );
+export const CanvasIc = ({ size = 16 }: P) => (
+  <Svg size={size}>
+    <rect x="3" y="4" width="10" height="9" rx="1.5" />
+    <rect x="16" y="4" width="5" height="9" rx="1.5" />
+    <rect x="3" y="16" width="18" height="4.5" rx="1.5" />
+  </Svg>
+);
 export const DownloadIc = ({ size = 16 }: P) => (
   <Svg size={size}>
     <path d="M12 4v11m-5-5l5 5 5-5M5 20h14" />

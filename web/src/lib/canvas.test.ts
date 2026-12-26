@@ -213,7 +213,7 @@ describe('liveBoards', () => {
 });
 
 describe('the canvases of a thread', () => {
-  const canvas = (title: string, ...names: string[]) => parse({ title, boards: Object.fromEntries(names.map((n) => [n, { x: 0, y: 0, w: 720, h: 700 }])) })!;
+  const canvas = (title: string, ...names: string[]) => parse({ title, boards: Object.fromEntries(names.map((n) => [n, { x: 0, y: 0, w: 720, h: 700, title: n.startsWith('Act') ? 'The act board' : '' }])) })!;
   const save = (id: string, name: string, version: number, created: number) => file({ id, name, version, created, kind: name.endsWith('.json') ? 'json' : 'html' });
   // Two canvases with one file name, and a board name that both have.
   const files = [
@@ -235,6 +235,8 @@ describe('the canvases of a thread', () => {
 
   it('are different files when their titles are', () => {
     expect(shownName(by('b'), shelf)).toBe('Query options');
+    expect(shownName(by('a-act2'), shelf)).toBe('The act board');
+    expect(shownName(by('note'), shelf)).toBe('notes.html');
     expect(ids(versionsOf(files, 'b', shelf))).toEqual(['b']);
     expect(savedText(files, by('b'), shelf)).toBe('Canvas · 1 board');
     expect(savedText(files, by('a'), shelf)).toBe('Canvas · 2 boards');

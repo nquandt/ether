@@ -54,7 +54,7 @@ export function ThreadPanel({
 }) {
   const plan = v.run?.plan ?? [];
   const outputs = outputsOf(v, saved, shelf);
-  const about = (f: ThreadFile) => ({ name: shownName(f, shelf), text: savedText(saved, f, shelf) });
+  const about = (f: ThreadFile) => ({ name: shownName(f, shelf), text: savedText(saved, f, shelf), canvas: shelf.canvases.has(f.id) });
   const shownPlan = (
     <>
       {plan.length > 0 && v.run && (
@@ -151,7 +151,7 @@ export function PlanBar({ plan, runState }: { plan: { state: string }[]; runStat
   );
 }
 
-function OutputRow({ space, o, about, openDiff }: { space: string; o: Output; about: (f: ThreadFile) => { name: string; text: string }; openDiff: () => void }) {
+function OutputRow({ space, o, about, openDiff }: { space: string; o: Output; about: (f: ThreadFile) => { name: string; text: string; canvas: boolean }; openDiff: () => void }) {
   switch (o.kind) {
     case 'pr':
       return (
@@ -179,7 +179,7 @@ function OutputRow({ space, o, about, openDiff }: { space: string; o: Output; ab
       return (
         <FileLink space={space} f={o.file} className="tp-r">
           <span className="i">
-            <FileKindIc f={o.file} />
+            <FileKindIc f={o.file} canvas={about(o.file).canvas} />
           </span>
           <span className="tx">
             <span className="t">{about(o.file).name}</span>
