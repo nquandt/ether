@@ -729,13 +729,13 @@ What an agent saves is untrusted: a web page or an issue that it read can decide
 
 ## Local sessions (owner, 2026-12-25)
 
-Build step 1 is in: the terminal and its thread. Design: [design/local-sessions.md](design/local-sessions.md). A person can run an agent in a terminal on their own computer, without a sandbox, for work that needs the tools of that computer.
+All steps are in: the terminal and its thread, the web app, and a resume on another computer. Design: [design/local-sessions.md](design/local-sessions.md). A person can run an agent in a terminal on their own computer, without a sandbox, for work that needs the tools of that computer.
 
 - **The goal is history:** the sessions become context in the own space. Messages are saved as they come, recall finds them from later chats, and a local session can search earlier threads.
 - **Always a thread in the own space.** The session uses the person's models through Ether, and the web app shows it from its first moment. It is never in a project.
 - **The same session as in a sandbox, on another computer and folder.** The two share what they can. Each Ether tool of the Assistant is there in both, with the same rules.
 - **Pi with its own TUI,** the same version as in the sandboxes. The sandbox path (Pi in RPC mode) stays as it is.
-- **Started and resumed by hand, in a terminal.** No node takes it over, and nothing starts it again. The web app controls it only while the terminal is open. A start from the web can come later, for a computer whose person turned it on there.
+- **Started and resumed by hand, in a terminal.** No node takes it over, and nothing starts it again. The web app controls it only while the terminal is open. What a person writes there acts at once or is refused, never later. A start from the web can come later, for a computer whose person turned it on there.
 - **Another computer may resume it,** with a clear warning that files and tools may be missing. Ether does not block it.
 - **No files are saved.** The start folder can be anything, with or without Git. Ether keeps the conversation, not the tree: no step files, no diff, no restore, no "Open PR".
 - **It asks before commands and before changes outside the start folder;** `--auto` in the terminal turns that off.

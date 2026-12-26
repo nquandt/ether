@@ -8,7 +8,7 @@ import { liveText } from '../lib/runline';
 import { keptText } from '../lib/kept';
 import { clock, longDay, plural, since, useIsPhone } from '../lib/format';
 import { openCards, ownLinks } from '../lib/cards';
-import { localState, localText } from '../lib/local';
+import { localControl, localState, localText } from '../lib/local';
 import { feedOf, importedFeed, LEVELS, nextLevel, type Level } from '../lib/feed';
 import { checksText, checksTone, outputsOf, outputsText, reviewText } from '../lib/outputs';
 import { planProgress, splitPlan } from '../lib/plan';
@@ -227,7 +227,7 @@ function OneThread({ space, id }: { space: string; id: string }) {
                 <span className="muted">{files}</span>
               </button>
             )}
-            {run && isLive(run) && <StopButton v={v} />}
+            {canStop(v) && <StopButton v={v} />}
             <ArchiveThread v={v} />
             <button
               className={'f-ib' + (panel && !diff ? ' on' : '')}
@@ -246,7 +246,7 @@ function OneThread({ space, id }: { space: string; id: string }) {
         </ThreadScroll>
         {v.thread.imported ? (
           <ImportedFoot v={v} />
-        ) : v.thread.local ? (
+        ) : v.thread.local && !localControl(v.thread.local) ? (
           <LocalFoot v={v} />
         ) : v.project?.archived != null ? (
           <p className="muted" style={{ textAlign: 'center', padding: '10px 24px 18px', fontSize: 14 }}>
@@ -274,7 +274,7 @@ function OneThread({ space, id }: { space: string; id: string }) {
                 {shortState(v)}
               </>
             }
-            stop={run && isLive(run) ? <StopButton v={v} phone /> : undefined}
+            stop={canStop(v) ? <StopButton v={v} phone /> : undefined}
           />
         )
       )}
@@ -413,7 +413,7 @@ function shortState(v: ThreadView): string {
 function StateDot({ v }: { v: ThreadView }) {
   if (v.thread.local) {
     const now = localState(v.thread.local);
-    if (now === 'lost') return <Dot tone="warn" />;
+    if (now === 'lost' || now === 'asks') return <Dot tone="warn" />;
     return now === 'closed' ? null : <Dot tone={now === 'working' ? 'info' : 'ok'} />;
   }
   const s = v.run?.state;
@@ -453,21 +453,65 @@ function ImportedFoot({ v }: { v: ThreadView }) {
 function LocalFoot({ v }: { v: ThreadView }) {
   const l = v.thread.local;
   if (!l) return null;
-  const here = localState(l);
+  const here = !['lost', 'closed'].includes(localState(l));
   return (
     <div className="th-old">
       <span>
-        {here === 'open' || here === 'working' ? 'Open in a terminal' : 'Worked in a terminal'} on {l.computer || 'a computer'}, in{' '}
+        {here ? 'Open in a terminal' : 'Worked in a terminal'} on {l.computer || 'a computer'}, in{' '}
         <code>{l.folder}</code>
         {l.branch ? ` (${l.branch})` : ''}.{' '}
-        {here === 'open' || here === 'working' ? (
-          'Write there.'
+        {here ? (
+          'It takes messages only there.'
         ) : (
           <>
-            To go on, run <code>ether chat --resume</code> there.
+            To go on, run <code>ether chat --resume {v.thread.id}</code> there.
           </>
         )}
       </span>
+    </div>
+  );
+}
+
+/** Something works that a person can stop from here. */
+function canStop(v: ThreadView): boolean {
+  const l = v.thread.local;
+  if (l) return localControl(l) && !!l.working;
+  return !!v.run && isLive(v.run);
+}
+
+/** What the agent in a terminal asks. The first answer counts, here or there. */
+function LocalQuestionBox({ v }: { v: ThreadView }) {
+  const l = v.thread.local;
+  const q = l?.question;
+  const answer = useAct((a: string) =>
+    call(
+      api.POST('/s/{space}/local/{id}/answer', {
+        params: { path: { space: v.thread.space, id: v.thread.id } },
+        body: { question: q?.id ?? '', answer: a },
+      }),
+    ),
+  );
+  if (!l || !q || localState(l) !== 'asks') return null;
+  const [head, ...rest] = q.text.split('\n');
+  return (
+    <div className="box warn">
+      <div className="bt">
+        <Dot tone="warn" />
+        {head}
+      </div>
+      {rest.length > 0 && <pre className="bb mono local-q">{rest.join('\n')}</pre>}
+      {l.control ? (
+        <div className="acts">
+          {q.options.map((o, i) => (
+            <button key={o} className={'f-btn' + (i === 0 ? ' pri' : '')} disabled={answer.blocked} onClick={() => answer.mutate(o)}>
+              {o}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <span className="bs">Answer in the terminal on {l.computer}.</span>
+      )}
+      <ErrorLine error={answer.error} />
     </div>
   );
 }
@@ -543,6 +587,7 @@ function Conversation({
           </p>
         );
       })}
+      <LocalQuestionBox key={v.thread.local?.question?.id} v={v} />
       {run && (
         <>
           {changes.files.length > 0 && (
@@ -944,8 +989,23 @@ function ThreadComposer({ v }: { v: ThreadView }) {
   const phone = useIsPhone();
   const [text, setText] = useState('');
   const run = v.run;
-  const ph =
-    run?.state === 'needs_input'
+  const local = v.thread.local;
+  // To a terminal a message goes now or not at all: one that waits in the
+  // browser would act on that computer at a time that nobody expects.
+  const tell = useAct(async (t: string) => {
+    await call(
+      api.POST('/s/{space}/threads/{id}/messages', {
+        params: { path: { space: v.thread.space, id: v.thread.id } },
+        body: { text: t },
+      }),
+    );
+    setText((now) => (now.trim() === t ? '' : now));
+  });
+  const ph = local
+    ? local.working
+      ? `Steer the agent on ${local.computer}`
+      : `Write to the agent on ${local.computer}`
+    : run?.state === 'needs_input'
       ? 'Reply'
       : run && isLive(run)
         ? `Steer ${run.worker}`
@@ -959,15 +1019,20 @@ function ThreadComposer({ v }: { v: ThreadView }) {
   const go = () => {
     const t = text.trim();
     if (!t) return;
+    if (local) {
+      if (!tell.blocked) tell.mutate(t);
+      return;
+    }
     outbox.add(v.thread.space, v.thread.id, t);
     setText('');
   };
   if (phone) {
     return (
       <div className="c-comp" style={{ paddingBottom: 12 }}>
+        <ErrorLine error={tell.error} />
         <div className="c-field">
-          <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} queues focusOn={COMPOSE_EVENT} />
-          <button className="c-round send" disabled={!text.trim()} onClick={go} aria-label="Send">
+          <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} queues={!local} focusOn={COMPOSE_EVENT} />
+          <button className="c-round send" disabled={!text.trim() || (!!local && tell.blocked)} onClick={go} aria-label="Send">
             <ArrowUp />
           </button>
         </div>
@@ -977,8 +1042,9 @@ function ThreadComposer({ v }: { v: ThreadView }) {
   return (
     <div style={{ display: 'flex', justifyContent: 'center', padding: '0 24px 18px', flex: 'none' }}>
       <div style={{ width: '100%', maxWidth: 720 }}>
+        <ErrorLine error={tell.error} />
         <div className="f-composer">
-          <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} queues focusOn={COMPOSE_EVENT} />
+          <TextBox value={text} onChange={setText} onSend={go} placeholder={ph} queues={!local} focusOn={COMPOSE_EVENT} />
           <div className="bar th-bar">
             {run && (
               <span className="mod" title="The model of this run">
@@ -991,7 +1057,7 @@ function ThreadComposer({ v }: { v: ThreadView }) {
                 <span className="f-kbd">Enter</span> steers now
               </span>
             )}
-            <button className="send" disabled={!text.trim()} onClick={go} aria-label="Send">
+            <button className="send" disabled={!text.trim() || (!!local && tell.blocked)} onClick={go} aria-label="Send">
               <ArrowUp />
             </button>
           </div>

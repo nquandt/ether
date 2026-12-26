@@ -9,20 +9,34 @@ ether chat
 
 You need `ether login` once on each computer. The computer does not have to be a node. It needs Node.js 22.19 or later. The first start gets the agent program (Pi) from npm.
 
+If Windows does not find `ether`, use the full path, `& "C:\Program Files\Ether\ether.exe" chat`, or add that folder to your PATH.
+
 The agent works in the folder where you start it. The folder can be anything; it does not have to be a Git repository. It uses your models in Ether, and it has the same Ether tools as the Assistant in a normal chat: it can search your history, read your projects, add work items and show you files. A change of your setup, such as a new project, waits for you as a card in the thread and in the Inbox.
 
 ## It is a thread in your own space
 
 With your first message, the session becomes a thread in your own space. Each message is saved when it is complete. So a later chat, in a terminal or in the browser, can find what you did and why.
 
-The thread shows the computer, the folder, and if the terminal is open. You can read along in the browser. You write in the terminal.
+The thread shows the computer, the folder, and what the terminal does: **Working**, **Asks you**, **Open**, **Not connected** or **Closed**.
 
-- **Saved:** what you and the agent say, the tools that the agent used, and the output of its commands (the end of a long one).
+- **Saved:** what you and the agent say, the tools that the agent used, and the output of its commands (the end of a long one). For a resume on another computer, Ether also keeps the full session of the agent. That has the text of the files that the agent read.
 - **Not saved:** the files of your computer. Ether cannot bring back a file that the agent changed.
 
 Ether takes out secrets of known shapes before it saves the thread. It cannot know every secret, so do not show one to the agent.
 
 Only you see your sessions in Ether. In a company, the people who run the servers can read what is stored there, and `ether chat` says so when it starts.
+
+## From the browser or your phone
+
+While the terminal is open, you can use its thread in the web app too:
+
+- **Write a message.** While the agent works, the message steers it. Else it starts the next turn.
+- **Answer a question.** The first answer counts, in the terminal or in the web app.
+- **Stop** the agent.
+
+The terminal shows what comes from the web app. A message to a terminal that is not connected is refused, so an old message never acts on your computer later. You start and resume a session only in a terminal.
+
+`ether chat --no-web-control` makes the thread read-only in the web app. Use it when somebody else can be at a browser where you are signed in.
 
 ## Its questions
 
@@ -39,7 +53,12 @@ It does not ask before it reads a file, or before it changes a file in that fold
 | --- | --- |
 | `ether chat --continue` | goes on with the newest session of this folder |
 | `ether chat --resume` | shows the sessions of this computer, and goes on with the one that you choose |
+| `ether chat --resume <thread>` | goes on with the session of this thread, also from another computer. Use the ID or the address of the thread. |
 | `ether chat "Why is my disk full?"` | starts with this message |
 | `ether chat --model <name>` | uses another model |
 
-The session goes on in the same thread. When Ether does not answer for a moment, the line under the input says that the session is not saved now. The messages wait on your computer and go to Ether when it answers again.
+The session goes on in the same thread. When you leave the terminal, it shows the command for that session.
+
+**On another computer,** the conversation comes back, but the files and the tools do not. `ether chat` tells you and the agent so. The session goes on in the current folder. If the session is still open in another terminal, `ether chat` asks before it ends it there. If the session went on in two places, you choose one of them. A session of more than 32 MB goes on only on its own computer.
+
+When Ether does not answer for a moment, the line under the input says that the session is not saved now. The messages wait on your computer and go to Ether when it answers again.

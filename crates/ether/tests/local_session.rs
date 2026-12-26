@@ -5,8 +5,9 @@
 //! - model calls and Ether tools go through the API with the person's
 //!   sign-in, and the tools are the ones of the Assistant in a sandbox;
 //! - only the person who started a session reaches it;
-//! - nothing but its terminal can go on with it: no message from the web,
-//!   and no node takes its run.
+//! - the web app reaches the terminal while that is open: a message, an
+//!   answer and a stop; no node takes the run;
+//! - a session goes on on another computer, with its history.
 //!
 //! The first tests talk to `ether chat` as its Pi extension does, so they
 //! need no Node. The last one runs the real program with the real Pi in a
@@ -23,6 +24,7 @@ use std::time::{Duration, Instant};
 use axum::http::header;
 use axum::response::IntoResponse;
 use ether::chat::{Chat, Options, Place, listen};
+use ether::chat_session;
 use ether::client::{Api, ClientFile, Login};
 use ether::model::DEPLOYMENT;
 use ether::types::Backend;
@@ -244,20 +246,32 @@ struct Terminal {
 
 impl Terminal {
     async fn open(p: &Person, session: &str) -> Terminal {
-        let api = Api::of(&p.login(), "test-box").unwrap();
+        let t = Terminal::on(p, "test-box", &Options::default(), None).await;
+        t.event(json!({"type": "session", "id": session})).await;
+        t
+    }
+
+    /// A terminal on `computer`, before its session starts.
+    async fn on(p: &Person, computer: &str, o: &Options, chosen: Option<String>) -> Terminal {
+        let api = Api::of(&p.login(), computer).unwrap();
         let place = Place {
-            computer: "test-box".into(),
+            computer: computer.into(),
             folder: "/home/ben/tools".into(),
             ..Place::default()
         };
-        let chat = Chat::open(api, place, &Options::default()).await.unwrap();
-        let t = Terminal {
+        let chat = Chat::open(api, place, o, chosen).await.unwrap();
+        Terminal {
             url: listen(chat.clone()).await.unwrap(),
             chat,
             http: reqwest::Client::new(),
-        };
-        t.event(json!({"type": "session", "id": session})).await;
-        t
+        }
+    }
+
+    /// The next orders from the web app.
+    async fn orders(&self) -> Value {
+        let r = self.http.get(format!("{}/orders", self.url)).send();
+        let r = tokio::time::timeout(GUARD, r).await.expect("an order");
+        r.unwrap().json().await.unwrap()
     }
 
     async fn post(&self, path: &str, body: Value) -> (StatusCode, String) {
@@ -319,7 +333,9 @@ async fn a_session_is_history_that_a_later_chat_finds() {
 
     let v = w.ben.thread("the thread", |_| true).await;
     let id = v["thread"]["id"].as_str().unwrap().to_string();
-    assert!(link.unwrap().ends_with(&id));
+    let (thread, page) = link.unwrap();
+    assert_eq!(thread, id);
+    assert!(page.ends_with(&id));
     assert_eq!(v["thread"]["title"], "Why does the label printer stop?");
     assert_eq!(v["thread"]["project"], Value::Null);
     let l = &v["thread"]["local"];
@@ -429,11 +445,30 @@ async fn only_its_person_and_its_terminal_reach_a_session() {
         assert!(s.is_client_error(), "{method} {path}: {s} {v}");
     }
 
-    // Not a message from the web.
-    let path = format!("/s/{}/threads/{id}/messages", w.ben.space);
-    let (s, e) = w.ben.send("POST", &path, json!({"text": "Go on"})).await;
-    assert_eq!(s, StatusCode::CONFLICT, "{e}");
-    assert!(e.to_string().contains("ether chat"), "{e}");
+    // Nor its messages, orders and session file.
+    for (method, path, body) in [
+        ("GET", format!("{at}/{id}"), Value::Null),
+        ("GET", format!("{at}/{id}/orders/{conn}"), Value::Null),
+        ("POST", format!("{at}/{id}/session/{conn}"), json!({})),
+        (
+            "POST",
+            format!("{at}/{id}/answer"),
+            json!({"question": "q", "answer": "Yes"}),
+        ),
+        (
+            "POST",
+            format!("/s/{}/threads/{id}/messages", w.ben.space),
+            json!({"text": "Go on"}),
+        ),
+        (
+            "POST",
+            format!("/s/{}/threads/{id}/stop", w.ben.space),
+            Value::Null,
+        ),
+    ] {
+        let (s, v) = w.ana.send(method, &path, body).await;
+        assert!(s.is_client_error(), "{method} {path}: {s} {v}");
+    }
 
     // A normal thread is no local session.
     let v = w.ben.ok("POST", "/threads", json!({"text": "Plain"})).await;
@@ -464,6 +499,245 @@ async fn only_its_person_and_its_terminal_reach_a_session() {
             ("person", "And now the network")
         ]
     );
+}
+
+/// Sends until the terminal of the thread listens.
+async fn told(p: &mut Person, path: &str, body: Value) {
+    let begun = Instant::now();
+    loop {
+        let (s, v) = p.send("POST", path, body.clone()).await;
+        if s.is_success() {
+            return;
+        }
+        assert_eq!(s, StatusCode::CONFLICT, "{v}");
+        assert!(begun.elapsed() < GUARD, "{path}: {v}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_web_app_writes_answers_and_stops() {
+    let mut w = world().await;
+    let t = Terminal::open(&w.ben, "s-1").await;
+    t.says("user", "Clean my disk").await;
+    let v = w.ben.thread("the thread", |_| true).await;
+    let id = v["thread"]["id"].as_str().unwrap().to_string();
+    let thread = format!("/s/{}/threads/{id}", w.ben.space);
+    let local = format!("/s/{}/local/{id}", w.ben.space);
+
+    let say = json!({"text": "Only the logs", "client_id": "c-1"});
+    told(&mut w.ben, &format!("{thread}/messages"), say.clone()).await;
+    assert_eq!(
+        t.orders().await,
+        json!([{"type": "say", "text": "Only the logs"}])
+    );
+    // The same message again (a lost answer) is no second order.
+    w.ben
+        .ok("POST", &format!("{thread}/messages"), say.clone())
+        .await;
+
+    let q = json!({"id": "q-1", "text": "Run `rm a.log`?", "options": ["Yes", "No"]});
+    t.event(json!({"type": "question", "question": q})).await;
+    w.ben
+        .thread("the question", |v| {
+            v["thread"]["local"]["question"]["id"] == "q-1"
+        })
+        .await;
+    let answer = format!("{local}/answer");
+    for wrong in [
+        json!({"question": "q-0", "answer": "Yes"}),
+        json!({"question": "q-1", "answer": "Perhaps"}),
+    ] {
+        let (s, v) = w.ben.send("POST", &answer, wrong).await;
+        assert!(s.is_client_error(), "{v}");
+    }
+    let yes = json!({"question": "q-1", "answer": "Yes"});
+    w.ben.ok("POST", &answer, yes.clone()).await;
+    assert_eq!(
+        t.orders().await,
+        json!([{"type": "answer", "question": "q-1", "answer": "Yes"}])
+    );
+    t.event(json!({"type": "question", "question": null})).await;
+    let v = w
+        .ben
+        .thread("no question", |v| {
+            v["thread"]["local"].get("question").is_none()
+        })
+        .await;
+    let (s, _) = w.ben.send("POST", &answer, yes).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert_eq!(
+        bodies(&v),
+        [("person", "Clean my disk"), ("person", "Only the logs")]
+    );
+
+    w.ben
+        .ok("POST", &format!("{thread}/stop"), Value::Null)
+        .await;
+    assert_eq!(t.orders().await, json!([{"type": "stop"}]));
+
+    // A closed session takes nothing, and nothing waits for it.
+    assert_eq!(t.chat.close().await.1, 0);
+    for path in ["messages", "stop"] {
+        let (s, e) = w
+            .ben
+            .send(
+                "POST",
+                &format!("{thread}/{path}"),
+                json!({"text": "Go on"}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{e}");
+        assert!(e.to_string().contains("ether chat"), "{e}");
+    }
+    let v = w.ben.ok("GET", &thread, Value::Null).await;
+    assert_eq!(v["messages"].as_array().unwrap().len(), 2);
+
+    // `--no-web-control`.
+    let o = Options {
+        no_web_control: true,
+        ..Options::default()
+    };
+    let t = Terminal::on(&w.ben, "test-box", &o, None).await;
+    t.event(json!({"type": "session", "id": "s-1"})).await;
+    t.says("user", "Only here").await;
+    w.ben
+        .thread("the open session", |v| v["thread"]["local"]["open"] == true)
+        .await;
+    let (s, e) = w.ben.send("POST", &format!("{thread}/messages"), say).await;
+    assert_eq!(s, StatusCode::OK, "the first message again: {e}");
+    let (s, e) = w
+        .ben
+        .send("POST", &format!("{thread}/messages"), json!({"text": "Hi"}))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+}
+
+/// One computer with a folder for sessions, and Pi's file of a session.
+struct Computer {
+    name: &'static str,
+    dir: TempDir,
+}
+
+impl Computer {
+    fn new(name: &'static str) -> Computer {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir(dir.path().join("sessions")).unwrap();
+        std::fs::create_dir(dir.path().join("work")).unwrap();
+        Computer { name, dir }
+    }
+
+    fn sessions(&self) -> std::path::PathBuf {
+        self.dir.path().join("sessions")
+    }
+
+    fn work(&self) -> std::path::PathBuf {
+        self.dir.path().join("work")
+    }
+
+    /// Pi writes `ids` at the end of the session file.
+    fn write(&self, file: &std::path::Path, ids: &[&str]) {
+        let mut s = std::fs::read_to_string(file).unwrap_or_else(|_| {
+            format!(
+                "{}\n",
+                json!({"type": "session", "id": "s-1", "cwd": self.work()})
+            )
+        });
+        for i in ids {
+            s += &format!("{}\n", json!({"type": "message", "id": i}));
+        }
+        std::fs::write(file, s).unwrap();
+    }
+
+    async fn resume(
+        &self,
+        p: &Person,
+        thread: &str,
+        answer: Option<&str>,
+    ) -> Result<chat_session::Resumed, String> {
+        let api = Api::of(&p.login(), self.name).unwrap();
+        let ask = |_: &str| answer.map(String::from);
+        let (dir, cwd) = (self.sessions(), self.work());
+        chat_session::resume(&api, &dir, self.name, &cwd, thread, &ask).await
+    }
+
+    /// A turn in a terminal here, which adds `ids`, and its end.
+    async fn turn(&self, p: &Person, file: &std::path::Path, ids: &[&str], chosen: bool) {
+        let chosen = chosen.then(|| "s-1".to_string());
+        let t = Terminal::on(p, self.name, &Options::default(), chosen).await;
+        t.event(json!({"type": "session", "id": "s-1", "file": file}))
+            .await;
+        t.says("user", ids[0]).await;
+        self.write(file, ids);
+        assert_eq!(t.chat.close().await.1, 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_goes_on_on_another_computer() {
+    let mut w = world().await;
+    let (one, two) = (Computer::new("one"), Computer::new("two"));
+    let f1 = one.sessions().join("2026_s-1.jsonl");
+    one.turn(&w.ben, &f1, &["a"], false).await;
+    let v = w.ben.thread("the thread", |_| true).await;
+    let id = v["thread"]["id"].as_str().unwrap().to_string();
+
+    // The same computer: its own file, its folder, and nothing to say.
+    let r = one.resume(&w.ben, &id, None).await.unwrap();
+    assert_eq!((r.file, r.folder, r.note), (f1.clone(), one.work(), None));
+
+    // Another one gets the file from Ether, in its folder, with a caution.
+    let r = two.resume(&w.ben, &id, None).await.unwrap();
+    assert_eq!((r.key.as_str(), &r.folder), ("s-1", &two.work()));
+    let note = r.note.unwrap();
+    assert!(note.contains("was on one"), "{note}");
+    let f2 = r.file;
+    let text = std::fs::read_to_string(&f2).unwrap();
+    assert_eq!(chat_session::entries(&text).len(), 1);
+    let head: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(head["cwd"], json!(two.work()));
+    two.turn(&w.ben, &f2, &["b"], true).await;
+
+    // The first one, by Pi's own list: it lacks `b`, so Ether keeps its file.
+    let files = async |p: &mut Person| {
+        let path = format!("/s/{}/local/{id}", p.space);
+        let v = p.ok("GET", &path, Value::Null).await;
+        chat_session::entries(v["session"].as_str().unwrap())
+            .into_iter()
+            .collect::<String>()
+    };
+    one.turn(&w.ben, &f1, &["c"], false).await;
+    assert_eq!(files(&mut w.ben).await, "ab");
+
+    // Now both have something of their own: the person chooses.
+    let e = one.resume(&w.ben, &id, None).await.unwrap_err();
+    assert!(e.contains("1 or 2"), "{e}");
+    let r = one.resume(&w.ben, &id, Some("1\n")).await.unwrap();
+    let text = std::fs::read_to_string(&r.file).unwrap();
+    assert!(chat_session::entries(&text).contains("c"));
+    let r = one.resume(&w.ben, &id, Some("2")).await.unwrap();
+    assert_eq!(r.file, f1);
+    let text = std::fs::read_to_string(&f1).unwrap();
+    assert!(chat_session::entries(&text).contains("b"));
+    // The other file stays, under a name that Pi does not list.
+    let old = std::fs::read_dir(one.sessions()).unwrap();
+    let old = old.filter(|f| f.as_ref().unwrap().path().extension().unwrap() == "old");
+    assert_eq!(old.count(), 1);
+
+    // An open session goes on elsewhere only when the person says so.
+    let t = Terminal::on(&w.ben, "one", &Options::default(), Some("s-1".into())).await;
+    t.event(json!({"type": "session", "id": "s-1", "file": f1}))
+        .await;
+    t.says("user", "still here").await;
+    w.ben
+        .thread("the open session", |v| v["thread"]["local"]["open"] == true)
+        .await;
+    let e = two.resume(&w.ben, &id, Some("")).await.unwrap_err();
+    assert!(e.contains("stays on one"), "{e}");
+    two.resume(&w.ben, &id, Some("y")).await.unwrap();
+    // Not somebody else's.
+    let e = two.resume(&w.ana, &id, Some("y")).await.unwrap_err();
+    assert!(e.contains("no session"), "{e}");
 }
 
 /// The real `ether chat` with the real Pi in a terminal.
@@ -588,14 +862,71 @@ async fn the_terminal_works_with_pi() {
         assert!(first.contains("There is no sandbox"));
     }
 
+    // The same from the web app: a message, and the answer to a question.
+    let thread = format!("/s/{}/threads/{id}", w.ben.space);
+    let run = json!({"text": "RUN echo web > web.txt"});
+    told(&mut w.ben, &format!("{thread}/messages"), run).await;
+    see(&mut keys, "RUN echo web > web.txt").await;
+    let v = w
+        .ben
+        .thread("the question", |v| {
+            v["thread"]["local"]["question"]["id"].is_string()
+        })
+        .await;
+    let q = &v["thread"]["local"]["question"];
+    assert!(q["text"].as_str().unwrap().contains("echo web > web.txt"));
+    assert!(!work.join("web.txt").exists(), "it asks first");
+    let yes = json!({"question": q["id"], "answer": "Yes"});
+    let path = format!("/s/{}/local/{id}/answer", w.ben.space);
+    w.ben.ok("POST", &path, yes).await;
+    let v = w
+        .ben
+        .thread("the answer after the command from the web", |v| {
+            let done = v["thread"]["local"]["working"] == false;
+            let all = v["messages"].as_array().unwrap();
+            done && work.join("web.txt").exists()
+                && all.last().unwrap()["author"] == "agent"
+                && all.last().unwrap()["body"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("I read")
+        })
+        .await;
+    let sent = bodies(&v);
+    let sent = sent.iter().filter(|m| m.1.contains("echo web"));
+    assert_eq!(sent.count(), 1, "Pi's report of it is no second message");
+    // A stop while it asks: no command, and the terminal is free again.
+    let run = json!({"text": "RUN echo no > no.txt"});
+    w.ben.ok("POST", &format!("{thread}/messages"), run).await;
+    w.ben
+        .thread("the second question", |v| {
+            v["thread"]["local"]["question"]["id"].is_string()
+        })
+        .await;
+    w.ben
+        .ok("POST", &format!("{thread}/stop"), Value::Null)
+        .await;
+    w.ben
+        .thread("the stop", |v| {
+            let l = &v["thread"]["local"];
+            l["working"] == false && l.get("question").is_none()
+        })
+        .await;
+    assert!(!work.join("no.txt").exists());
+
     // Ctrl+D on an empty line ends Pi, and Pi ends `ether chat`.
     keys.write_all(b"\x04").unwrap();
-    see(&mut keys, "ether chat --resume").await;
+    see(&mut keys, "ether chat --resume th_").await;
     let v = w
         .ben
         .thread("the end", |v| v["thread"]["local"]["open"] == false)
         .await;
     assert_eq!(v["thread"]["id"], id.as_str());
+    // Ether has the session for another computer.
+    let path = format!("/s/{}/local/{id}", w.ben.space);
+    let saved = w.ben.ok("GET", &path, Value::Null).await;
+    let session = saved["session"].as_str().unwrap();
+    assert!(session.contains("echo web > web.txt"), "{session}");
     let status = tokio::task::spawn_blocking(move || child.wait().unwrap())
         .await
         .unwrap();

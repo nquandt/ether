@@ -1038,6 +1038,21 @@ pub struct LocalSession {
     /// The agent works now.
     #[serde(default)]
     pub working: bool,
+    /// The person may write, answer and stop from the web app while the
+    /// terminal is open.
+    #[serde(default)]
+    pub control: bool,
+    /// What the agent asks the person now, in the terminal and in the thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<LocalQuestion>,
+}
+
+/// A question before an action on the person's computer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LocalQuestion {
+    pub id: String,
+    pub text: String,
+    pub options: Vec<String>,
 }
 
 /// Where an imported thread came from.
@@ -1058,12 +1073,7 @@ pub struct Imported {
 impl Thread {
     /// Why nobody can write in the thread from Ether, if that is so.
     pub fn read_only(&self) -> Option<&'static str> {
-        if self.imported.is_some() {
-            return Some(crate::import::READ_ONLY);
-        }
-        self.local
-            .is_some()
-            .then_some(crate::local_session::IN_THE_TERMINAL)
+        self.imported.as_ref().map(|_| crate::import::READ_ONLY)
     }
 
     /// Lists of threads leave it out: a quick chat, or the thread of a

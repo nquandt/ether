@@ -4755,6 +4755,11 @@ async fn post_message(
             return Ok(Json(view));
         }
     }
+    // Refused, not kept: a message must not act on the computer hours later.
+    let terminal = match &view.thread.local {
+        Some(l) => Some(crate::local_session::terminal(&id, l)?),
+        None => None,
+    };
     // Such a run has no turn, so nothing would read the message.
     if view
         .run
@@ -4780,6 +4785,10 @@ async fn post_message(
         tools: Vec::new(),
     };
     app.put_message(&space, &m).await?;
+    if let Some(t) = terminal {
+        t.send(crate::local_session::Order::Say { text: text.into() });
+        return Ok(Json(thread_view(&app, &p, &space, &id).await?));
+    }
     let active = view.run.as_ref().is_some_and(|r| r.state.active());
     if !active {
         crate::runner::start_run(&app, &p, &space, &id, None, None).await?;
@@ -4827,6 +4836,10 @@ async fn stop_thread(
     Path((space, id)): Path<(String, String)>,
 ) -> R<ThreadView> {
     let view = thread_view(&app, &p, &space, &id).await?;
+    if let Some(l) = &view.thread.local {
+        crate::local_session::terminal(&id, l)?.send(crate::local_session::Order::Stop);
+        return Ok(Json(view));
+    }
     if let Some(r) = view.run {
         crate::runner::request_stop(&app, &space, &r.id).await?;
     }

@@ -33,7 +33,7 @@ test("it asks before commands, unknown tools and changes outside, and keeps the 
   extension({ registerProvider() {}, on: (n: string, f: (e: unknown, c: unknown) => unknown) => void on.set(n, f) });
   const asked: string[] = [];
   let answer: string | undefined = "Yes";
-  const c = { cwd: work, ui: { select: async (t: string) => (asked.push(t), answer) } };
+  const c = { cwd: work, ui: { setStatus() {}, select: async (t: string) => (asked.push(t), answer) } };
   const call = async (toolName: string, input: unknown) => (await on.get("tool_call")!({ toolName, input }, c)) as { block?: boolean } | undefined;
 
   for (const [t, i] of [["read", { path: "/etc/hosts" }], ["edit", { path: "a.txt" }], ["write", { path: "src/b" }], ["ether_recall_search", {}]] as const) {

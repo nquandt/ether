@@ -3764,6 +3764,15 @@ body {
 }
 
 /* The foot of an imported thread, in place of the composer. */
+.o .local-q {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
 .o .th-old {
   display: flex;
   flex-wrap: wrap;

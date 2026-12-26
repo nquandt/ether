@@ -116,9 +116,11 @@ enum Cmd {
     Chat {
         /// The first message.
         message: Option<String>,
-        /// Choose an earlier session of this computer, and go on with it.
-        #[arg(long, short)]
-        resume: bool,
+        /// Go on with the session of this thread (its ID or its address),
+        /// also from another computer. With no thread: choose an earlier
+        /// session of this computer.
+        #[arg(long, short, num_args = 0..=1, value_name = "THREAD")]
+        resume: Option<Option<String>>,
         /// Go on with the newest session of this folder.
         #[arg(long = "continue", short = 'c', conflicts_with = "resume")]
         go_on: bool,
@@ -126,6 +128,10 @@ enum Cmd {
         /// folder.
         #[arg(long)]
         auto: bool,
+        /// The web app only shows the session: no messages, answers or stop
+        /// from there.
+        #[arg(long)]
+        no_web_control: bool,
         /// The ID of a model backend. Default: your first one.
         #[arg(long)]
         backend: Option<String>,
@@ -685,6 +691,7 @@ async fn run_cli(cli: Cli) -> Res {
             resume,
             go_on,
             auto,
+            no_web_control,
             backend,
             model,
         } => match way(&client_file()?)? {
@@ -693,6 +700,7 @@ async fn run_cli(cli: Cli) -> Res {
                     resume,
                     go_on,
                     auto,
+                    no_web_control,
                     backend,
                     model,
                     message,
