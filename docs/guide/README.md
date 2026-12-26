@@ -24,6 +24,7 @@ For how the code works, see [architecture.md](../architecture.md). For setup det
 | [Agents](agents.md) | See what an agent does, ask it, its budget and its runs. Still to write: make an agent, its model, its projects | started |
 | [The Assistant](assistant.md) | What the Assistant can see and do, the cards that wait for you. Still to write: your own space | started |
 | Quick chat | Ask about the page you are on: the (+) button or Ctrl+J, keep a chat as a thread. What you can do with an answer: [The Assistant](assistant.md#quick-chat) | to write |
+| [Voice to text](voice.md) | Turn it on, speak a message on the phone or the computer, what happens when it pauses | written |
 | [Keyboard shortcuts and the command palette](keyboard-shortcuts.md) | Every shortcut, the palette, the shortcuts sheet | written |
 | Schedules and triggers | Runs on a timer or on new issues and PRs; what happens when Ether was off | to write |
 | Search and history | Search across your space and your projects; archived projects | to write |

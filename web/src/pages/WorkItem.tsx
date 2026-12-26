@@ -11,6 +11,7 @@ import { AssigneePicker, useAssigned } from '../ui/assignee';
 import { Dot, Empty, ErrorLine, QueryState, useEscape } from '../ui/bits';
 import { Back, Close, External } from '../ui/icons';
 import { TextBox } from '../ui/Composer';
+import { finishFirst } from '../ui/dictate';
 import { Markdown } from '../ui/Markdown';
 import { Picker } from '../ui/Picker';
 import { PausedView } from './Paused';
@@ -187,9 +188,9 @@ function Comments({ item, closed, outside }: { item: string; closed: boolean; ou
   const there = useSourceComments(item, outside);
   const [text, setText] = useState('');
   const add = useAct(() => call(api.POST('/work/{id}/comments', { params: { path: { id: item } }, body: { body: text.trim() } })));
-  const send = () => {
+  const send = finishFirst(() => {
     if (text.trim() && !add.blocked) add.mutate(undefined, { onSuccess: () => setText('') });
-  };
+  });
   const list = talk(comments.data ?? [], (outside && there.data) || []);
   if (closed && !list.length) return null;
   return (

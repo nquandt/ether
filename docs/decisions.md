@@ -1001,6 +1001,40 @@ Decided in the build of step 2 (2026-12-26), helpers that change code:
 - **When Ether cannot tell what the helper itself changed, it refuses the take.** A wrong guess could remove work of the parent.
 - **The change stays as long as the thread of the helper,** in the step files, not on a branch.
 
+### Voice to text (2026-12-26)
+
+A person can speak into a message box, on a phone too ([architecture.md](architecture.md#voice-to-text), [guide](guide/voice.md), #272).
+
+**The choice: NVIDIA Parakeet TDT 0.6B v2, 8-bit, in [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 2.0.4,** on the processor of one node. It is for English only. sherpa-onnx has release files for Windows, Linux and macOS, x64 and arm64.
+
+Measured on a computer with 6 cores (Ryzen 5 3600), no GPU, 4 threads. Other builds used the same computer, so an idle one is faster. "Errors" is the word error rate for 116 sentences (16 minutes) of LibriSpeech test-clean.
+
+| Model | Load | Memory after use | 5 s of speech | 20 s of speech | Errors |
+| --- | --- | --- | --- | --- | --- |
+| **Parakeet v2** | 1.9 s | 1.2 GB | about 0.5 s | 1.8 s | 1.72 % |
+| Parakeet v3 (25 languages) | 2.2 s | 1.2 GB | 0.4 s | 1.3 s | 1.68 % |
+| Parakeet Ultra (25 languages) | 1.8 s | 1.2 GB | about 0.5 s | 1.5 s | 1.37 % |
+| Moonshine base (English) | 1.3 s | 0.3 GB | 0.2 s | 0.9 s | 2.81 % |
+| Nemotron streaming (English) | 3.9 s | 0.8 GB | 2.0 s | 5.8 s | 2.35 % |
+
+- **Why not v3 or Ultra:** they often give no text at all for audio that begins in the middle of a sentence. In a test with cuts every 8 seconds, v3 lost 683 words of 239 sentences in this way. Speech has pauses inside sentences, so this happens in normal use. v2 had no such loss.
+- **Why not a streaming model:** it uses about six times more processor time, has more errors, and its text is not much earlier. Ether reads the open phrase again each time there is more of it, and shows that as a guess.
+- **Why not Moonshine:** more errors, and it does not say when each word was, which the cut needs. Its models for other languages have a non-commercial license.
+- **Licenses,** read at the source: sherpa-onnx Apache-2.0, ONNX Runtime MIT, Silero VAD MIT, Parakeet v2 CC BY 4.0 (named in [NOTICE](../NOTICE)). Ether downloads them and does not ship them.
+
+Measured with the real engine process, sound at normal speed: the text of a phrase comes 1.1 to 1.8 seconds after the last word (0.5 s of that is the pause, up to 0.5 s the size of a part). The process is ready 3 seconds after its start, uses 0.6 GB then and 1.1 GB after use, and is gone after 5 minutes with no dictation. A dictation of 13.7 minutes (2,988 words of a computer voice, sent as fast as the node took it) had no error.
+
+Decided in the build:
+
+- **The cut of a phrase with no pause.** After 16 seconds, Ether cuts in the widest gap between two words in the later part. The next reading begins up to 2 seconds before the cut, and only its words after the cut count. Test: 239 sentences of LibriSpeech, a cut every 8 seconds at most, 924 cuts: 1.93 % errors, and 1.77 % for the same sentences with no cut. No cut doubled a word.
+- **A process of its own.** A crash in a library in C++ must not stop the node. The process gets no secret in its environment, and it has no network code of ours.
+- **Finished words go into the text; the guess does not.** The guess changes all the time, so it is below the field. The person can type while they speak.
+- **Ether never sends by itself.** Send while the person speaks only stops the microphone, because the last words are not there yet.
+- **No limit on the length.** The limits are on the audio that is not text yet, on the size of a part, and on the dictations at once.
+- **One node for a deployment.** The other nodes pass the audio on. Without that node there is no microphone. A model on each node would cost 1.2 GB of memory each.
+- **Not for a company's deployment yet,** and not for nodes in containers: the small web role has no memory for it, and the engine is not in the image. The setting refuses with a clear text.
+- **No correction pass.** The models understand raw text. The place for one is the function that puts a finished phrase into the field ([dictate.tsx](../web/src/ui/dictate.tsx)), or a step before Send.
+
 ## Open questions
 
 Topology and reach (owner questions, 2026-12-20; for after V1):

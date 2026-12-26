@@ -96,6 +96,16 @@ fn with_node_group(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// The process that turns speech into text. The node starts it.
+    #[command(hide = true)]
+    SpeechEngine {
+        /// The folder of the engine and the model.
+        #[arg(long)]
+        dir: PathBuf,
+        /// The threads of the model.
+        #[arg(long, default_value_t = 4)]
+        threads: usize,
+    },
     /// Sign in to an Ether as yourself: this computer shows a code, and a
     /// browser where you are signed in approves it. The CLI is then a
     /// device of yours ("CLI on <host>" in Your devices).
@@ -640,6 +650,11 @@ const STACK: usize = 8 << 20;
 
 fn main() {
     let cli = Cli::parse_from(with_node_group(std::env::args_os().collect()));
+    if let Cmd::SpeechEngine { dir, threads } = &cli.cmd {
+        // The node reads why from the output.
+        let ok = ether::speech::run_engine(dir, *threads).is_ok();
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     let command = std::thread::Builder::new()
         .name("ether".into())
         .stack_size(STACK)
@@ -676,6 +691,7 @@ async fn run_cli(cli: Cli) -> Res {
     let way = |file: &ClientFile| client::choose(file, url.as_deref(), &data, data_flag.is_some());
     match cli.cmd {
         Cmd::Node { cmd } => run_node(cmd, data, data_flag).await,
+        Cmd::SpeechEngine { .. } => unreachable!("main runs it"),
         Cmd::Login { url: arg } => {
             let target = arg
                 .or(url.clone())

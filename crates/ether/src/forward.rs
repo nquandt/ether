@@ -166,6 +166,9 @@ pub async fn layer(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
     if req.extensions().get::<ForwardedFor>().is_some() {
         return next.run(req).await;
     }
+    if let Some(node) = crate::speech::elsewhere(&app, req.uri().path()).await {
+        return to_node(&app, &node, req).await;
+    }
     let Some(space) = target(req.method(), req.uri().path()) else {
         return next.run(req).await;
     };
@@ -386,8 +389,10 @@ impl Leader {
         let Some(proof) = env.proof else {
             return Ok(moved());
         };
-        // A hint is for this node, whoever leads (see [`tell`]).
-        if env.uri != HINT && !self.app.spaces.leads(&env.space) {
+        // A hint and a dictation are for this node, whoever leads (see
+        // [`tell`] and [`to_node`]).
+        let here = env.uri == HINT || crate::speech::forwards(&env.uri);
+        if !here && !self.app.spaces.leads(&env.space) {
             return Ok(moved());
         }
         let mut req = Request::builder()
@@ -424,7 +429,7 @@ impl Leader {
     }
 }
 
-/// The one request that goes to a node which does not lead its space.
+/// The hint that goes to a node which does not lead its space.
 const HINT: &str = "/typing";
 
 /// Passes the hint of a person ([`crate::typing`]) to `node`, which can start
@@ -445,6 +450,116 @@ pub async fn tell(app: Arc<App>, node: String, body: Vec<u8>, proof: String) {
     if app.spaces.know(id).await {
         let call = app.spaces.mesh().http_call(id, raw, false);
         let _ = tokio::time::timeout(FORWARD_LIMIT, call).await;
+    }
+}
+
+/// The node `node`, if it answers and says that it has `cap`.
+async fn node_with(app: &App, node: &str, cap: &str) -> Option<EndpointId> {
+    let id = node.parse::<EndpointId>().ok()?;
+    if !app.spaces.know(id).await {
+        return None;
+    }
+    let mesh = app.spaces.mesh();
+    if mesh.caps(&id).is_none() {
+        let _ = tokio::time::timeout(FORWARD_LIMIT, mesh.ping(id)).await;
+    }
+    let caps = mesh.caps(&id)?;
+    caps.iter().any(|c| c == cap).then_some(id)
+}
+
+pub async fn can(app: &App, node: &str, cap: &str) -> bool {
+    node_with(app, node, cap).await.is_some()
+}
+
+/// Sends one request to `node`, which need not lead the deployment space
+/// ([`crate::speech`]). Its answer, or why there is none.
+async fn send_to(
+    app: &App,
+    node: &str,
+    env: &Envelope,
+    again: bool,
+) -> Result<(Head, BodyStream), String> {
+    let id = node_with(app, node, crate::speech::CAP_SPEECH)
+        .await
+        .ok_or("it does not answer")?;
+    let raw = serde_json::to_vec(env).expect("envelopes serialize");
+    let call = app.spaces.mesh().http_call(id, raw, again);
+    let (head, body) = tokio::time::timeout(FORWARD_LIMIT, call)
+        .await
+        .map_err(|_| "it does not answer")?
+        .map_err(|e| e.to_string())?;
+    let head: Head = serde_json::from_slice(&head).map_err(|e| e.to_string())?;
+    if head.moved {
+        return Err("it does not take the request".into());
+    }
+    Ok((head, body))
+}
+
+/// Asks `node` for a JSON object, as the person of `proof`.
+pub async fn ask<T: serde::de::DeserializeOwned>(
+    app: &App,
+    node: &str,
+    method: Method,
+    uri: &str,
+    body: Vec<u8>,
+    proof: String,
+) -> Option<T> {
+    let again = method == Method::GET;
+    let env = Envelope {
+        space: DEPLOYMENT.into(),
+        method: method.to_string(),
+        uri: uri.into(),
+        headers: vec![("content-type".into(), "application/json".into())],
+        body,
+        proof: Some(proof),
+    };
+    let (head, mut stream) = send_to(app, node, &env, again).await.ok()?;
+    let mut all = Vec::new();
+    while let Some(c) = stream.next().await {
+        all.extend(c.ok()?);
+    }
+    (head.status == 200).then(|| serde_json::from_slice(&all).ok())?
+}
+
+/// Passes the request of a dictation to `node`, which has the engine.
+async fn to_node(app: &App, node: &str, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let body = match axum::body::to_bytes(body, crate::speech::MAX_PART).await {
+        Ok(b) => b,
+        Err(e) => return (StatusCode::PAYLOAD_TOO_LARGE, e.to_string()).into_response(),
+    };
+    let jar = axum_extra::extract::CookieJar::from_headers(&parts.headers);
+    let env = Envelope {
+        space: DEPLOYMENT.into(),
+        method: parts.method.to_string(),
+        uri: parts
+            .uri
+            .path_and_query()
+            .map_or_else(|| parts.uri.path().to_string(), |p| p.as_str().to_string()),
+        headers: vec![("content-type".into(), "application/octet-stream".into())],
+        body: body.to_vec(),
+        proof: Some(crate::api::session_token(&jar).unwrap_or_default()),
+    };
+    match send_to(app, node, &env, false).await {
+        Ok((head, stream)) => {
+            let body = Body::from_stream(
+                stream.map(|c| c.map(Bytes::from).map_err(std::io::Error::other)),
+            );
+            let mut resp = Response::new(body);
+            *resp.status_mut() =
+                StatusCode::from_u16(head.status).unwrap_or(StatusCode::BAD_GATEWAY);
+            for (n, v) in head.headers {
+                if let (false, Ok(n), Ok(v)) =
+                    (hop(&n), HeaderName::try_from(n), HeaderValue::try_from(v))
+                {
+                    resp.headers_mut().append(n, v);
+                }
+            }
+            resp.headers_mut()
+                .insert(FORWARDED_HEADER, HeaderValue::from_static("1"));
+            resp
+        }
+        Err(e) => unavailable(format!("the node with the speech engine: {e}")),
     }
 }
 

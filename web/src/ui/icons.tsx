@@ -262,3 +262,10 @@ export const PrIc = ({ size = 16 }: P) => (
     <path d="M6.5 8.2v7.6M17.5 15.8V9.5a3 3 0 0 0-3-3H12M14.2 4 11.7 6.5 14.2 9" />
   </Svg>
 );
+/** Speak: a microphone. */
+export const MicIc = ({ size = 18 }: P) => (
+  <Svg size={size}>
+    <rect x="9" y="3.5" width="6" height="11" rx="3" />
+    <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" />
+  </Svg>
+);

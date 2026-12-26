@@ -75,7 +75,7 @@ Ranked by value to a person who uses Ether every day. V1 unless noted.
 18. **Quick chat hand-off**: the "Start a thread with <agent>" box and the actions an answer proposes (QuickChat, QuickChatDock). M. Done 2026-12-23.
 19. **Work item full page** and a phone page with "< Work" (WorkItem, WorkItemPhone). M. Done after 0.1.21.
 
-After V1: the activity timeline on work items (L), issue sync "Synced with GitHub" (L), Terminal and Preview tabs (L), comment on a line (L), read-only sandbox runs in a quick chat (L), voice input (M), node pairing by `ether pair` with QR and short code (L), standby and node events (L), the bench score (L), the agent Access block and Pause (M), blue Inbox info kinds (M), the guided `ether setup` terminal (L), phone swipe and select in the Inbox (M), the Spend page and the account switcher (M, L).
+After V1: the activity timeline on work items (L), issue sync "Synced with GitHub" (L), Terminal and Preview tabs (L), comment on a line (L), read-only sandbox runs in a quick chat (L), node pairing by `ether pair` with QR and short code (L), standby and node events (L), the bench score (L), the agent Access block and Pause (M), blue Inbox info kinds (M), the guided `ether setup` terminal (L), phone swipe and select in the Inbox (M), the Spend page and the account switcher (M, L).
 
 ## Bugs seen
 
@@ -131,7 +131,7 @@ No ranked item is open. Of the V1 rows that still say partial, some need data th
 | Start | Composer "where" pill (project or space) | present | Matches. | S | no | V1 |
 | Start | Composer agent pill ("Rook") | present | The pill lists the agents that the project may use; a new thread keeps its agent. | M | no | V1 |
 | Start | Composer model label | partial | A picker pill, for personal threads only; the board shows quiet text. | S | no | V1 |
-| Start | Composer mic (voice input) | missing | No voice input (in "Not in V1 yet"). | M | no (browser speech) | after V1 |
+| Start | Composer mic (voice input) | present | With a speech engine on ([voice.md](guide/voice.md)). | M | no | after V1 |
 | Start | "N need you" banner | present | Matches, with "Inbox" before the chevron. | S | no | V1 |
 | Start | Running rows with progress ("step 6 of ~9", "CI 3 of 5") | present | "Run 32 · step 2 of ~4", "CI 3 of 5". Since 2026-12-23 the rows are on Threads, not on the start page. | M | no | V1 |
 | Start | Recent rows ("You and Assistant", "opened PR #41") | present | Matches. A thread that another person started reads "Someone and ..." without the name. | S | no | V1 |
@@ -143,7 +143,7 @@ No ranked item is open. Of the V1 rows that still say partial, some need data th
 | StartPhone | Running rows with progress | present | As on desktop. | M | no | V1 |
 | StartPhone | Recent rows | present | Matches. | S | no | V1 |
 | StartPhone | Docked composer: + button and "Start a task or ask" | present | + opens the where, repo and model pills. | S | no | V1 |
-| StartPhone | Composer mic | missing | A send button in its place; no voice input. | M | no | after V1 |
+| StartPhone | Composer mic | present | Next to the send button. | M | no | after V1 |
 | StartPhone | Tab bar with the Inbox pip | present | Matches. | S | no | V1 |
 | MenuPhone | Scrim, sheet with grab handle | present | The sheet is content height. | S | no | V1 |
 | MenuPhone | Profile row: avatar, name, "space · deployment" | present | Matches. | S | no | V1 |
@@ -209,7 +209,7 @@ No ranked item is open. Of the V1 rows that still say partial, some need data th
 | Thread | Composer placeholder "Steer Rook" | present | Matches. | S | no | V1 |
 | Thread | Composer model chip "model · effort" | partial | The model. A run has no effort in its data. | S | effort yes | V1 |
 | Thread | Composer hint "Enter steers now" | present | While the run works. | S | no | V1 |
-| Thread | Composer mic | missing | No voice input. | M | no | after V1 |
+| Thread | Composer mic | present | As on Start. | M | no | after V1 |
 | ThreadDiff | Header while the split is open | present | The title, the state in one or two words, and the buttons. | S | no | V1 |
 | ThreadDiff | Changes button pressed | present | Matches. | S | no | V1 |
 | ThreadDiff | Pane title "6 files +184 −39" | present | Matches. | S | no | V1 |
