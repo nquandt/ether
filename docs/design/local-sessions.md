@@ -160,6 +160,7 @@ The questions are not a wall. A permitted command can do what the person can do.
 - The thread ID comes from Pi's session ID, so a session that goes on is the same thread.
 - One run holds the model calls, their count and the Ether tools. Its state is always `done`, so **no node takes it**, whatever its version. The tool calls are lines of the messages, as in an imported thread.
 - Only the leader of the space needs the new routes (`local/1`).
+- A new question, and the end of a turn that the person did not stop, make a notice for the phone ([decisions.md](../decisions.md#notifications-when-an-agent-finishes-and-from-ether-chat-owner-2026-12-26)). The `local` record keeps the last question and the last end that had one, so a terminal that connects again sends nothing twice.
 - A computer that is silent makes the state "Not connected", not a failed run.
 
 ## A company deployment

@@ -1953,6 +1953,44 @@
             }
           }
         }
+      },
+      "patch": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Changes what this device gets a notification for.",
+        "operationId": "change_push",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/me/push/test": {
@@ -8812,6 +8850,13 @@
             "format": "int64",
             "minimum": 0
           },
+          "ended": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An ID of the last turn that ended, if the person did not stop it.\nRequests can say it again."
+          },
           "messages": {
             "type": "array",
             "items": {
@@ -11586,6 +11631,19 @@
           }
         }
       },
+      "PushChange": {
+        "type": "object",
+        "description": "What this device gets a notification for, besides what needs the person.",
+        "required": [
+          "finished"
+        ],
+        "properties": {
+          "finished": {
+            "type": "boolean",
+            "description": "The end of a turn that the person started."
+          }
+        }
+      },
       "PushOn": {
         "type": "object",
         "description": "What the browser gives for this device.",
@@ -11615,7 +11673,8 @@
         "type": "object",
         "description": "The notifications of the device of this request.",
         "required": [
-          "key"
+          "key",
+          "finished"
         ],
         "properties": {
           "endpoint": {
@@ -11624,6 +11683,10 @@
               "null"
             ],
             "description": "The address of this device; none when the notifications are off."
+          },
+          "finished": {
+            "type": "boolean",
+            "description": "The device also gets a notification when an agent finishes."
           },
           "key": {
             "type": "string",

@@ -44,7 +44,9 @@ Your phone or computer can tell you when something needs you, also when Ether is
 3. Choose **Turn on for this device**, and allow the notifications. The first time can take half a minute.
 4. Choose **Send a test**.
 
-Do this on each device where you want them. You get one for each new item in **Needs you**: a question, an approval, a review, a problem or a request to join. A tap opens the thread or the Inbox. An item that is answered within 10 seconds sends nothing, and a snoozed item sends one when it comes back.
+Do this on each device where you want them. You get one for each new item in **Needs you**: a question, an approval, a review, a problem or a request to join. A tap opens the thread or the Inbox. An item that is answered within 10 seconds sends nothing, and a snoozed item sends one when it comes back. A question of an agent in your terminal (`ether chat`) sends one too; a tap opens its thread.
+
+**Tell me when an agent finishes** is a switch below that, for each device. It is off until you turn it on. Then you also get a notification when an agent ends a turn that you started with your own message, in a chat or in `ether chat`. It shows the first line of the answer. You get none when you stopped the agent, when you already wrote again, or when something else tells you: a question, an approval, a failed run or a pull request to review. Schedules, triggers and helpers send none.
 
 The text is encrypted: the service of Apple, Google, Mozilla or Microsoft that brings it cannot read it. A sign-out turns the notifications off on that device.
 

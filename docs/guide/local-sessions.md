@@ -34,9 +34,11 @@ While the terminal is open, you can use its thread in the web app too:
 - **Answer a question.** The first answer counts, in the terminal or in the web app.
 - **Stop** the agent.
 
+If you turn notifications on in **Settings**, **My devices**, your phone tells you when the agent asks something that you did not answer in 10 seconds. A tap opens the thread. With **Tell me when an agent finishes**, it also tells you when the agent ends its turn. See [Notifications](inbox.md#notifications).
+
 The terminal shows what comes from the web app. A message to a terminal that is not connected is refused, so an old message never acts on your computer later. You start and resume a session only in a terminal.
 
-`ether chat --no-web-control` makes the thread read-only in the web app. Use it when somebody else can be at a browser where you are signed in.
+`ether chat --no-web-control` makes the thread read-only in the web app. Your phone still tells you about a question, but you answer it in the terminal. Use it when somebody else can be at a browser where you are signed in.
 
 ## Its questions
 

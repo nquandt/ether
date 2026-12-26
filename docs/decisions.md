@@ -926,14 +926,35 @@ Not checked: a real Azure DevOps organization. The tests use a fake one.
 
 Issue #162. Built ([push.rs](../crates/ether/src/push.rs)). Ether has no app in a store: the installed web app gets the notifications, with Web Push.
 
-- **Only what needs the person.** An open Inbox item, or a card of an agent that waits for approval. A finished run, a comment or an answer sends nothing. The people are exactly those whose Inbox shows the item.
+- **Only what needs the person.** An open Inbox item, or a card of an agent that waits for approval. A comment or an answer sends nothing. The end of a turn is a choice of its own (next section). The people are exactly those whose Inbox shows the item.
 - **Each person turns it on, for each device.** Settings, My devices. Nothing is on by default, and with nobody on, Ether calls no push service.
 - **The address is a part of the session of the device.** So a sign-out, the end of a session and the removal of a person end the notifications too. A browser that a second person uses belongs to that person from then on.
 - **An item waits 10 seconds** before it goes out, so one that closes at once disturbs nobody. A snoozed item goes out when it comes back. An item that could not go out in one hour goes out no more. No notification shows while Ether is in front (Safari does not permit that rule, so there it shows).
 - **The push service cannot read it.** The text is encrypted for the browser (RFC 8291). The service of Apple, Google, Mozilla or Microsoft sees that a message came, when, and its size. Each message is signed with a key of the deployment (RFC 8292). The contact in the signature is the address of the Ether repository, not of the deployment.
 - **Ether calls only the known push services**: `fcm.googleapis.com`, `*.push.apple.com`, `*.push.services.mozilla.com` and `*.notify.windows.com`. A person gives the address, so without the list they could make the node call any address in its network.
 - **A failure is no Inbox item.** A push service that is off gets the message again each minute. An address that the service does not know any more is removed, and the device shows "off".
-- Not in this version: a choice of kinds or of quiet hours, buttons in the notification, and a notification for a finished run.
+- Not in this version: a choice of more kinds or of quiet hours, and buttons in the notification.
+
+### Notifications when an agent finishes, and from `ether chat` (owner, 2026-12-26)
+
+Built ([notice.rs](../crates/ether/src/notice.rs)). Two more notifications, and no new Inbox items.
+
+**"Tell me when an agent finishes"** is a switch for each device, in Settings, My devices. It is off by default, also on a device that already has notifications. A new address of the device keeps it.
+
+- **Only for a turn that this person started with their own message,** in a thread of their own or of a project. A schedule, a trigger, a helper, a fix run for a PR and a card that starts a thread send nothing. In a thread where two people write, the end of a turn goes to the one whose message started it.
+- **One notification, not two.** Nothing goes out when the turn left a question, a card, a failed run or a review item, because that sends a notification itself. When Ether still opens the PR, the end waits for it: normally the review item takes its place. A turn that the person stopped sends nothing.
+- **Only while it is news.** After 10 seconds it goes out, but not when the person wrote again or a new run started.
+- **The text** is the title of the thread and the first line of the agent's last message, with no Markdown signs. It is not in the number on the app icon, because nothing waits for the person.
+
+**A local session** (`ether chat`) sends the same at the end of a turn, with the same switch. **A question in the terminal** goes to each device with notifications on, without the switch, because the agent waits for the person.
+
+- **No Inbox item for the question.** It lives only as long as the terminal has it open, and it is on the thread page already. An Inbox item would stay when the terminal goes, and nobody could answer it.
+- **A session that takes nothing from the web app** (`--no-web-control`) sends its questions too. The person cannot answer on the phone, but they know that the agent waits.
+- **A closed session sends nothing.** A terminal that is not connected (no sign of life for 3 minutes) cannot take an answer: its question waits, and goes out when the terminal is back and still asks, in the first hour.
+- **A turn that ends because the model call failed** sends its end, with the error as the text. Nothing else tells the person.
+- **The terminal says when a turn ended,** with an ID for each end. So a turn that is shorter than one request is not lost, and a request that comes again sends nothing new. An `ether chat` of an earlier version sends no ends, but its questions go out.
+
+**How it goes out once.** What ends the turn or asks the question also writes a small object, the notice, in the same write. The leader of the space reads the notices after a change in the space, looks at each one when it is due, and deletes it. So a tick reads no runs and no messages of the whole space, and a new leader or a restart sends nothing again that went out.
 
 ### Helpers (owner, 2026-12-25)
 

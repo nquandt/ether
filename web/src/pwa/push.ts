@@ -2,7 +2,7 @@
 // lib/push.ts; the service worker (web/sw.js) shows them.
 
 import { api, call } from '../api/client';
-import { keyBytes, type PushFacts } from '../lib/push';
+import { keyBytes, type PushFacts, type Shown } from '../lib/push';
 
 const nav = navigator as Navigator & { standalone?: boolean };
 
@@ -55,7 +55,7 @@ export async function turnOn({ key, answer }: { key: string; answer: Promise<Not
 /** After a sign-out nothing of the person stays on the device. */
 export async function clearShown(): Promise<void> {
   setBadge(0);
-  await closeNotifications(await shownTags());
+  await closeNotifications((await shown()).map((n) => n.tag));
 }
 
 export async function turnOff(): Promise<void> {
@@ -69,9 +69,13 @@ export function setBadge(n: number): void {
   void nav.setAppBadge(n).catch(() => undefined);
 }
 
-export async function shownTags(): Promise<string[]> {
+export async function shown(): Promise<Shown[]> {
   const list = await (await registration())?.getNotifications();
-  return (list ?? []).map((n) => n.tag);
+  return (list ?? []).map((n) => {
+    // web/sw.js puts the page in the data; what Safari shows itself has none.
+    const to = (n.data as { navigate?: string } | null)?.navigate;
+    return { tag: n.tag, path: to ? new URL(to, window.location.origin).pathname : null };
+  });
 }
 
 export async function closeNotifications(tags: string[]): Promise<void> {

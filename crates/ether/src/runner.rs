@@ -393,6 +393,10 @@ async fn start_run_as(
         kept: prev.as_ref().and_then(|p| p.kept.clone()),
         ship_only: why == Why::OpenPr,
         more_room: prev.as_ref().and_then(|p| p.more_room),
+        // A run with a key is one that Ether starts.
+        starter: starter
+            .filter(|_| why == Why::Message && key.is_none())
+            .map(|p| p.id.clone()),
         ..Run::queued(
             id,
             &thread,
@@ -3412,7 +3416,7 @@ impl Job {
         // Before the write: the next run of the thread may come at once.
         let place = app.keeper.reserve(&rec);
         match self
-            .commit_and(None, done, None, Vec::new(), vec![cmd])
+            .commit_and(None, done, None, Vec::new(), self.at_the_end(vec![cmd]))
             .await
         {
             Ok(out) => {
@@ -4779,7 +4783,8 @@ impl Job {
                     None => false,
                 };
                 if !kept {
-                    let _ = self.commit(None, done, None).await;
+                    let more = self.at_the_end(Vec::new());
+                    let _ = self.commit_and(None, done, None, Vec::new(), more).await;
                 }
                 self.thread_patch(json!({"state": ThreadState::Done, "updated": now_ms()}))
                     .await;
@@ -4905,6 +4910,14 @@ const ONE_WAIT: &str = "one question or wait at a time: this message has another
 
 /// The start of the run's sandbox, and why the run failed.
 impl Job {
+    /// The commands of the write that ends the run well: `cmds`, and then the
+    /// notice for the person who started it.
+    fn at_the_end(&self, mut cmds: Vec<Cmd>) -> Vec<Cmd> {
+        let n = crate::notice::Notice::of_run(&self.run, now_ms());
+        cmds.extend(n.as_ref().map(crate::model::put_cmd));
+        cmds
+    }
+
     /// The run ended: its helpers too. What this does not reach, the tick
     /// does (see [`crate::helpers::tick`]).
     async fn stop_helpers(&self) {

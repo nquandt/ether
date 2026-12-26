@@ -22,7 +22,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Path as UrlPath, Request, State};
@@ -77,6 +77,8 @@ const AGAIN: Duration = Duration::from_secs(2);
 const OUTPUT: usize = 4_000;
 /// The most messages of one request.
 const BATCH: usize = 20;
+/// Ether hears no more of the end of a turn that is older than this.
+const OLD: Duration = Duration::from_millis(crate::push::LATE_MS);
 
 #[derive(Clone, Debug, Default)]
 pub struct Options {
@@ -134,6 +136,8 @@ struct Inner {
     agent: Option<LocalMessage>,
     working: bool,
     question: Option<LocalQuestion>,
+    /// The last turn that ended by itself, and when.
+    ended: Option<(String, Instant)>,
     /// What the person has to know about the saved session.
     note: Option<String>,
     /// The person left it: its last request says so, and nothing comes after.
@@ -199,11 +203,12 @@ enum Event {
         file: Option<PathBuf>,
     },
     /// None: the question is closed.
-    Question {
-        question: Option<LocalQuestion>,
-    },
+    Question { question: Option<LocalQuestion> },
     Working {
         on: bool,
+        /// The person stopped it.
+        #[serde(default)]
+        stopped: bool,
     },
     Message {
         role: String,
@@ -343,7 +348,7 @@ impl Chat {
     async fn flush(&self, s: &Session) -> Result<(), ClientError> {
         let _one = s.sending.lock().await;
         loop {
-            let (batch, more, working, question, closed) = {
+            let (batch, more, working, question, ended, closed) = {
                 let i = s.inner.lock().expect("lock");
                 if i.closed || i.started.is_none() && i.pending.is_empty() {
                     return Ok(());
@@ -351,7 +356,10 @@ impl Chat {
                 let batch: Vec<_> = i.pending.iter().take(BATCH).cloned().collect();
                 let more = i.pending.len() > batch.len();
                 let question = i.question.clone();
-                (batch, more, i.working, question, i.left && !more)
+                // An old end is no news: Ether did not answer for long.
+                let ended = i.ended.clone().filter(|_| !more);
+                let ended = ended.filter(|(_, at)| at.elapsed() < OLD).map(|(id, _)| id);
+                (batch, more, i.working, question, ended, i.left && !more)
             };
             let t = self.started(s).await?;
             let (numbers, messages): (Vec<u64>, Vec<_>) = batch.into_iter().unzip();
@@ -360,6 +368,7 @@ impl Chat {
                 messages,
                 working,
                 question,
+                ended,
                 closed,
             };
             let path = format!("/s/{}/local/{}/events", self.space, t.thread);
@@ -551,7 +560,12 @@ impl Chat {
             let mut i = s.inner.lock().expect("lock");
             match e {
                 Event::Session { .. } => {}
-                Event::Working { on } => i.working = on,
+                Event::Working { on, stopped } => {
+                    if i.working && !on && !stopped {
+                        i.ended = Some((random_hex(12), Instant::now()));
+                    }
+                    i.working = on;
+                }
                 Event::Question { question } => {
                     i.question = question.map(|q| LocalQuestion {
                         text: cleaned(&q.text),

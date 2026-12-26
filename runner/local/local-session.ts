@@ -156,7 +156,7 @@ export default function (pi) {
   });
   pi.on("session_shutdown", () => polling?.abort());
   pi.on("agent_start", () => send({ type: "working", on: true }));
-  pi.on("agent_settled", () => send({ type: "working", on: false }));
+  pi.on("agent_settled", (e) => send({ type: "working", on: false, stopped: e.aborted === true }));
   pi.on("message_end", (e) => {
     const m = e.message;
     if (m.role !== "user" && m.role !== "assistant") return;

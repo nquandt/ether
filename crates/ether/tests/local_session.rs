@@ -570,6 +570,40 @@ async fn told(p: &mut Person, path: &str, body: Value) {
     }
 }
 
+/// The end of a turn is news for the person (tests/push.rs), but not when
+/// they stopped it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_the_person_stopped_has_no_end() {
+    let mut w = world().await;
+    let t = Terminal::open(&w.ben, "s-1").await;
+    t.says("user", "Clean my disk").await;
+    let working =
+        |on: bool, stopped: bool| json!({"type": "working", "on": on, "stopped": stopped});
+    t.event(working(true, false)).await;
+    t.event(json!({"type": "working", "on": false})).await;
+    let v = w
+        .ben
+        .thread("the end", |v| v["thread"]["local"]["ended"].is_string())
+        .await;
+    let first = v["thread"]["local"]["ended"].clone();
+    t.event(working(true, false)).await;
+    w.ben
+        .thread("the next turn", |v| v["thread"]["local"]["working"] == true)
+        .await;
+    t.event(working(false, true)).await;
+    let v = w
+        .ben
+        .thread("the stop", |v| v["thread"]["local"]["working"] == false)
+        .await;
+    assert_eq!(v["thread"]["local"]["ended"], first);
+    // One more that ends by itself.
+    t.event(working(true, false)).await;
+    t.event(working(false, false)).await;
+    w.ben
+        .thread("the second end", |v| v["thread"]["local"]["ended"] != first)
+        .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_web_app_writes_answers_and_stops() {
     let mut w = world().await;

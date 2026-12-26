@@ -19,6 +19,10 @@
 //! when it comes back. [`InboxItem::pushed`] keeps that it went out. A device
 //! gets nothing from before it turned the notifications on, and nothing that
 //! is older than [`LATE_MS`].
+//!
+//! **Without an Inbox item.** The end of a turn, and a question in a local
+//! session, are a [`Notice`]. The end of a turn goes only to a device that
+//! wants it ([`PushTo::finished`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -48,6 +52,7 @@ use crate::api::{ApiError, Fail, R, S, bad, me_and_session, shows};
 use crate::app::App;
 use crate::authors::clip;
 use crate::model::{Cmd, DEPLOYMENT, Obj, Query};
+use crate::notice::{About, Fate, Notice, look};
 use crate::spaces::{Res, SpaceError};
 use crate::tools::types::{CardState, ToolCard};
 use crate::types::{Agent, InboxItem, InboxKind, Person, Project, PushTo, Secret, Session};
@@ -371,10 +376,17 @@ fn note(
     json!({"web_push": 8030, "notification": n})
 }
 
-/// What goes out: an item of the Inbox, or a card that waits for approval.
+/// What goes out: an item of the Inbox, a card that waits for approval, or a
+/// notice with its text.
 enum What {
     Item(InboxItem),
     Card(ToolCard),
+    Notice {
+        n: Notice,
+        space: String,
+        title: String,
+        body: String,
+    },
 }
 
 impl What {
@@ -382,6 +394,7 @@ impl What {
         match self {
             What::Item(i) => &i.id,
             What::Card(c) => &c.id,
+            What::Notice { n, .. } => &n.id,
         }
     }
 
@@ -397,6 +410,7 @@ impl What {
                 (c.state == CardState::Waiting && c.run.is_some() && c.pushed.is_none())
                     .then_some(c.created)
             }
+            What::Notice { n, .. } => Some(n.at),
         }
     }
 
@@ -404,12 +418,26 @@ impl What {
         match self {
             What::Item(i) => shows(i, p, projects),
             What::Card(c) => c.person == p.id,
+            What::Notice { n, .. } => n.person == p.id,
+        }
+    }
+
+    /// Whether a device of such a person wants it.
+    fn is_wanted(&self, to: &PushTo) -> bool {
+        match self {
+            What::Notice { n, .. } => match n.about {
+                About::Finished { .. } => to.finished,
+                About::Asks { .. } => true,
+            },
+            _ => true,
         }
     }
 
     fn heading(&self, agents: &[Agent], projects: &[Project]) -> String {
-        let What::Item(i) = self else {
-            return "Needs your approval".into();
+        let i = match self {
+            What::Item(i) => i,
+            What::Card(_) => return "Needs your approval".into(),
+            What::Notice { title, .. } => return title.clone(),
         };
         let agent = agents.iter().find(|a| Some(&a.id) == i.agent.as_ref());
         let project = projects.iter().find(|p| Some(&p.id) == i.project.as_ref());
@@ -424,6 +452,7 @@ impl What {
         match self {
             What::Item(i) => &i.title,
             What::Card(c) => &c.title,
+            What::Notice { body, .. } => body,
         }
     }
 
@@ -439,6 +468,7 @@ impl What {
                 space, thread: t, ..
             }) => format!("/threads/{space}/{t}"),
             What::Item(_) => "/inbox".into(),
+            What::Notice { n, space, .. } => format!("/threads/{space}/{}", n.thread),
         }
     }
 
@@ -446,6 +476,7 @@ impl What {
         let kind = match self {
             What::Item(_) => InboxItem::KIND,
             What::Card(_) => ToolCard::KIND,
+            What::Notice { n, .. } => return app.spaces.delete::<Notice>(space, &n.id).await,
         };
         patch(app, space, kind, self.id(), json!({ "pushed": now })).await
     }
@@ -506,7 +537,7 @@ async fn open_items(app: &App, p: &Person, projects: &[Project], now: u64) -> Op
 }
 
 /// The items that the Inbox shows of a space.
-async fn newest(app: &App, space: &str) -> Res<Vec<InboxItem>> {
+pub(crate) async fn newest(app: &App, space: &str) -> Res<Vec<InboxItem>> {
     let q = Query::List {
         kind: "inbox".into(),
         parent: None,
@@ -578,6 +609,20 @@ async fn tick_space(app: &Arc<App>, space: &str, seen: &mut Seen, now: u64) -> R
             out.push((at, w));
         }
     }
+    let mut notices = Vec::new();
+    for n in app.spaces.list::<Notice>(space, None).await? {
+        let from = seen.again.get(&n.id).copied().unwrap_or(0);
+        if n.at + LATE_MS <= now {
+            app.spaces.delete::<Notice>(space, &n.id).await?;
+        } else if now < (n.at + DELAY_MS).max(from) {
+            waits = true;
+        } else {
+            notices.push(n);
+        }
+    }
+    if !notices.is_empty() {
+        out.extend(news(app, space, notices, now).await?);
+    }
     if !out.is_empty() {
         waits |= send_all(app, space, out, seen, now).await?;
     }
@@ -588,6 +633,47 @@ async fn tick_space(app: &Arc<App>, space: &str, seen: &mut Seen, now: u64) -> R
         seen.quiet.insert(space.into(), seq);
     }
     Ok(())
+}
+
+/// The notices that are still news, with their text. The others go, unless
+/// their time comes later.
+async fn news(app: &App, space: &str, notices: Vec<Notice>, now: u64) -> Res<Vec<(u64, What)>> {
+    let readers = readers(app, now).await?;
+    let Some(team) = app.deployment().await?.map(|d| d.team_space) else {
+        return Ok(Vec::new());
+    };
+    let projects = app.spaces.every::<Project>(&team, None).await?;
+    let mut out = Vec::new();
+    for n in notices {
+        let at = n.at;
+        let mut w = What::Notice {
+            n: n.clone(),
+            space: space.into(),
+            title: String::new(),
+            body: String::new(),
+        };
+        // Most people have no such device: then nothing more is read.
+        let reader = readers.iter().find(|r| {
+            r.person.id == n.person
+                && app.can_see(&r.person, space, &team)
+                && r.devices.iter().any(|(_, to)| w.is_wanted(to))
+        });
+        let fate = match reader {
+            Some(r) => look(app, space, &n, &r.person, &projects, now).await?,
+            None => Fate::Drop,
+        };
+        match fate {
+            Fate::Hold => {}
+            Fate::Drop => w.mark(app, space, now).await?,
+            Fate::Send { title: t, body: b } => {
+                if let What::Notice { title, body, .. } = &mut w {
+                    (*title, *body) = (t, b);
+                }
+                out.push((at, w));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Sends `items` of `space` to each device that must have them. True when
@@ -622,13 +708,19 @@ async fn send_all(
                 .devices
                 .iter()
                 .filter(|(s, to)| {
-                    to.since <= at && !seen.done.contains(&(id.into(), at, s.clone()))
+                    to.since <= at
+                        && w.is_wanted(to)
+                        && !seen.done.contains(&(id.into(), at, s.clone()))
                 })
                 .collect();
             if mine.is_empty() {
                 continue;
             }
-            let open = open_items(app, &r.person, &projects, now).await;
+            // A notice is not in the Inbox: the number stays.
+            let open = match &w {
+                What::Notice { .. } => None,
+                _ => open_items(app, &r.person, &projects, now).await,
+            };
             for (session, to) in mine {
                 let n = note(&to.origin, &title, w.title(), &w.page(), id, open);
                 let key = &key;
@@ -638,7 +730,8 @@ async fn send_all(
         if calls.is_empty() {
             // For nobody with a device: no write. When each device has it, the
             // mark was not written yet.
-            if !seen.done.iter().any(|(i, t, _)| i == id && *t == at) {
+            let has = seen.done.iter().any(|(i, t, _)| i == id && *t == at);
+            if !has && !matches!(w, What::Notice { .. }) {
                 continue;
             }
         }
@@ -675,6 +768,15 @@ pub struct PushView {
     pub key: String,
     /// The address of this device; none when the notifications are off.
     pub endpoint: Option<String>,
+    /// The device also gets a notification when an agent finishes.
+    pub finished: bool,
+}
+
+/// What this device gets a notification for, besides what needs the person.
+#[derive(Deserialize, ToSchema)]
+pub struct PushChange {
+    /// The end of a turn that the person started.
+    pub finished: bool,
 }
 
 /// What the browser gives for this device.
@@ -695,6 +797,7 @@ async fn my_push(State(app): S, jar: CookieJar) -> R<PushView> {
     let (s, _) = me_and_session(&app, &jar).await?;
     Ok(Json(PushView {
         key: public_key(&signer(&app).await?),
+        finished: s.push.as_ref().is_some_and(|p| p.finished),
         endpoint: s.push.map(|p| p.endpoint),
     }))
 }
@@ -728,13 +831,38 @@ async fn turn_push_on(
         }
     }
     // A new address of a device that had one: it misses nothing.
-    let since = s.push.map_or_else(|| app.now(), |p| p.since);
+    let (since, finished) = s
+        .push
+        .map_or_else(|| (app.now(), false), |p| (p.since, p.finished));
     let to = PushTo {
         endpoint: b.endpoint,
         p256dh: b.p256dh,
         auth: b.auth,
         origin,
         since,
+        finished,
+    };
+    app.spaces
+        .patch::<Session>(DEPLOYMENT, &s.id, json!({ "push": to }))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Changes what this device gets a notification for.
+#[utoipa::path(patch, path = "/me/push", tag = "setup", request_body = PushChange,
+    responses((status = 204), (status = 400, body = ApiError), (status = 401, body = ApiError)))]
+async fn change_push(
+    State(app): S,
+    jar: CookieJar,
+    Json(b): Json<PushChange>,
+) -> Result<StatusCode, Fail> {
+    let (s, _) = me_and_session(&app, &jar).await?;
+    let Some(to) = s.push else {
+        return Err(bad("the notifications are off on this device"));
+    };
+    let to = PushTo {
+        finished: b.finished,
+        ..to
     };
     app.spaces
         .patch::<Session>(DEPLOYMENT, &s.id, json!({ "push": to }))
@@ -785,7 +913,7 @@ async fn test_push(State(app): S, jar: CookieJar) -> Result<StatusCode, Fail> {
 
 pub fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new()
-        .routes(routes!(my_push, turn_push_on, turn_push_off))
+        .routes(routes!(my_push, turn_push_on, change_push, turn_push_off))
         .routes(routes!(test_push))
 }
 

@@ -54,6 +54,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use data_encoding::BASE64;
 use ether::harness::SandboxKind;
+use ether::notice::{About, Notice};
 use ether::runner_protocol::Down;
 use ether::step_files::{CheckpointKey, Scope};
 use ether::types::{AuthorKind, EgressCall, GatewayCall, GitCall, Run, Thread, ThreadState};
@@ -1256,6 +1257,45 @@ async fn stop_while_the_runner_waits_on_a_question() {
         git(&w.bare, &["for-each-ref", "--format=%(refname)"]),
         "refs/heads/main"
     );
+    w.node.stop().await;
+}
+
+/// A turn that ends well leaves a notice for the person who started it (see
+/// push.rs for what comes of it), a turn that they stopped leaves none.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_turn_that_ends_well_leaves_a_notice() {
+    if !enabled() {
+        return;
+    }
+    // No leader sends and removes it here.
+    let mut w = world_with(On::Github, |c| c.scheduler = false).await;
+    let path = w.thread("Say hello").await;
+    let v = w.c.ok("GET", &path, Value::Null).await;
+    let first = v["run"]["id"].as_str().unwrap().to_string();
+    let space = w.space.clone();
+    let app = w.node.app().clone();
+    let notices = async || app.spaces.list::<Notice>(&space, None).await.unwrap();
+    w.done(&path, &first).await;
+    let got = notices().await;
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].person, w.ana.0);
+    assert_eq!(got[0].about, About::Finished { run: Some(first) });
+
+    // The next turn, in the sandbox that stayed.
+    w.message(&path, "Say it again").await;
+    assert_eq!(notices().await.len(), 2);
+
+    let path = w.thread("Move the route, ask me first").await;
+    w.c.wait("the question", &path, |v| {
+        v["run"]["state"] == "needs_input"
+    })
+    .await;
+    w.c.ok("POST", &format!("{path}/stop"), json!({})).await;
+    w.c.wait("the stop", &path, |v| {
+        v["run"]["state"] == "stopped" && v["thread"]["state"] != "running"
+    })
+    .await;
+    assert_eq!(notices().await.len(), 2);
     w.node.stop().await;
 }
 

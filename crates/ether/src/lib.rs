@@ -50,6 +50,7 @@ pub mod local_session;
 pub mod logo;
 pub mod model;
 pub mod node;
+pub mod notice;
 pub mod offboard;
 pub mod oidc;
 pub mod outbox;

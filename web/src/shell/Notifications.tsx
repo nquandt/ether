@@ -1,9 +1,18 @@
-import { useEffect } from 'react';
-import { useRouter } from '@tanstack/react-router';
+import { useEffect, useSyncExternalStore } from 'react';
+import { useLocation, useRouter } from '@tanstack/react-router';
 import { api, call } from '../api/client';
 import { needsYou, useCards, useInbox } from '../api/hooks';
 import { doneTags, mustRenew, pathOf } from '../lib/push';
-import { closeNotifications, pushFacts, setBadge, shownTags, subscribe } from '../pwa/push';
+import { closeNotifications, pushFacts, setBadge, shown, subscribe } from '../pwa/push';
+
+const onFocus = (change: () => void) => {
+  window.addEventListener('focus', change);
+  window.addEventListener('blur', change);
+  return () => {
+    window.removeEventListener('focus', change);
+    window.removeEventListener('blur', change);
+  };
+};
 
 /**
  * Keeps the notifications of this device right while Ether is open: a tap
@@ -14,6 +23,9 @@ export function Notifications({ live }: { live: boolean }) {
   const router = useRouter();
   const inbox = useInbox();
   const cards = useCards();
+  const path = useLocation({ select: (l) => l.pathname });
+  // The page that the person looks at: a page behind another window is none.
+  const here = useSyncExternalStore(onFocus, () => document.hasFocus()) ? path : null;
 
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return;
@@ -42,9 +54,9 @@ export function Notifications({ live }: { live: boolean }) {
     if (!fresh) return;
     const open = [...needsYou(inbox.data), ...(cards.data ?? [])].map((i) => i.id);
     setBadge(open.length);
-    void shownTags()
-      .then((shown) => closeNotifications(doneTags(shown, open)))
+    void shown()
+      .then((list) => closeNotifications(doneTags(list, open, here)))
       .catch(() => undefined);
-  }, [fresh, read, inbox.data, cards.data]);
+  }, [fresh, read, inbox.data, cards.data, here]);
   return null;
 }

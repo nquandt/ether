@@ -783,7 +783,8 @@ export interface paths {
         delete: operations["turn_push_off"];
         options?: never;
         head?: never;
-        patch?: never;
+        /** Changes what this device gets a notification for. */
+        patch: operations["change_push"];
         trace?: never;
     };
     "/me/push/test": {
@@ -3408,6 +3409,11 @@ export interface components {
             closed?: boolean;
             /** Format: int64 */
             conn: number;
+            /**
+             * @description An ID of the last turn that ended, if the person did not stop it.
+             *     Requests can say it again.
+             */
+            ended?: string | null;
             messages?: components["schemas"]["LocalMessage"][];
             question?: components["schemas"]["LocalQuestion"] | null;
             /** @description The agent works now. */
@@ -4479,6 +4485,11 @@ export interface components {
              */
             setup_minutes?: number | null;
         };
+        /** @description What this device gets a notification for, besides what needs the person. */
+        PushChange: {
+            /** @description The end of a turn that the person started. */
+            finished: boolean;
+        };
         /** @description What the browser gives for this device. */
         PushOn: {
             auth: string;
@@ -4494,6 +4505,8 @@ export interface components {
         PushView: {
             /** @description The address of this device; none when the notifications are off. */
             endpoint?: string | null;
+            /** @description The device also gets a notification when an agent finishes. */
+            finished: boolean;
             /** @description The key that the browser ties the address to. */
             key: string;
         };
@@ -6900,6 +6913,43 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    change_push: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PushChange"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
             401: {
                 headers: {
