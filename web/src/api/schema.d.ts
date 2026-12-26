@@ -3363,6 +3363,15 @@ export interface components {
             text: string;
             tools?: components["schemas"]["ToolLine"][];
         };
+        /** @description A model that the person can use in a local session. */
+        LocalModel: {
+            api: string;
+            backend: string;
+            backend_name: string;
+            /** @description The model as an entry of Pi's model list. */
+            entry: Record<string, never>;
+            model: string;
+        };
         /** @description A question before an action on the person's computer. */
         LocalQuestion: {
             id: string;
@@ -3425,6 +3434,11 @@ export interface components {
             /** @description The model as an entry of Pi's model list. */
             entry: Record<string, never>;
             model: string;
+            /**
+             * @description All models that the person can change to in the session, this one
+             *     first.
+             */
+            models?: components["schemas"]["LocalModel"][];
             /** @description What the instructions say about the session and its tools. */
             rules: string;
             tools: Record<string, never>[];

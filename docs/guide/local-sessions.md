@@ -56,6 +56,7 @@ It does not ask before it reads a file, or before it changes a file in that fold
 | `ether chat --resume <thread>` | goes on with the session of this thread, also from another computer. Use the ID or the address of the thread. |
 | `ether chat "Why is my disk full?"` | starts with this message |
 | `ether chat --model <name>` | uses another model |
+| `/model` in the session | shows all your models in Ether, and changes to one of them. Do not use `/login`: it goes around Ether |
 
 The session goes on in the same thread. When you leave the terminal, it shows the command for that session.
 

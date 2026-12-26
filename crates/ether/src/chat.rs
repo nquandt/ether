@@ -42,8 +42,8 @@ use crate::chat_session::{self, Resumed};
 use crate::client::{Api, ClientError};
 use crate::import::{ToolLine, clean};
 use crate::local_session::{
-    CallHead, LocalEvents, LocalMessage, LocalRole, LocalSaved, LocalSetup, LocalStart,
-    LocalStarted, Numbered, Order,
+    BACKEND, CallHead, LocalEvents, LocalMessage, LocalModel, LocalRole, LocalSaved, LocalSetup,
+    LocalStart, LocalStarted, MODEL, Numbered, Order,
 };
 use crate::types::LocalQuestion;
 
@@ -278,12 +278,22 @@ impl Chat {
         let req = api.request(Method::GET, &path, None);
         let text = api.checked(req).await?.text().await?;
         // An older version answers with the page of its web app.
-        let setup = serde_json::from_str(&text).map_err(|_| {
+        let mut setup: LocalSetup = serde_json::from_str(&text).map_err(|_| {
             ClientError::Other(format!(
                 "{} has a version of Ether without local sessions: update it first",
                 api.base
             ))
         })?;
+        // Version 0.1.26 tells only of the one model.
+        if setup.models.is_empty() {
+            setup.models.push(LocalModel {
+                backend: setup.backend.clone(),
+                backend_name: setup.backend_name.clone(),
+                model: setup.model.clone(),
+                api: setup.api.clone(),
+                entry: setup.entry.clone(),
+            });
+        }
         Ok(Arc::new(Chat {
             api,
             space,
@@ -640,6 +650,7 @@ impl Chat {
     async fn call(
         &self,
         rest: &str,
+        model: Option<&LocalModel>,
         headers: &axum::http::HeaderMap,
         body: Bytes,
     ) -> Result<
@@ -658,6 +669,11 @@ impl Chat {
             self.space, t.thread, t.conn
         );
         let mut req = self.api.request(Method::POST, &path, None).body(body);
+        if let Some(m) = model {
+            for (k, v) in [(BACKEND, &m.backend), (MODEL, &m.model)] {
+                req = req.header(k, utf8_percent_encode(v, NON_ALPHANUMERIC).to_string());
+            }
+        }
         for (k, v) in headers {
             let n = k.as_str();
             if matches!(n, "content-type" | "accept")
@@ -710,12 +726,19 @@ async fn on_model(State(chat): State<Arc<Chat>>, req: Request) -> Response {
     let Some((_, rest)) = full.split_once("/model/") else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let rest = rest.to_string();
+    // `<place in the list of models>/<path of the API>`
+    let found = rest.split_once('/').and_then(|(i, rest)| {
+        let m = chat.setup.models.get(i.parse::<usize>().ok()?)?;
+        Some((m.clone(), rest.to_string()))
+    });
+    let Some((model, rest)) = found else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let headers = req.headers().clone();
     let Ok(body) = axum::body::to_bytes(req.into_body(), usize::MAX).await else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    match chat.call(&rest, &headers, body).await {
+    match chat.call(&rest, Some(&model), &headers, body).await {
         Ok((head, body)) => {
             let mut r = Response::builder().status(head.status);
             if let Some(t) = head.content_type {
@@ -740,7 +763,9 @@ async fn on_tool(
     let headers = axum::http::HeaderMap::new();
     let args = Bytes::from(b["args"].to_string());
     let answer = async {
-        let (head, body) = chat.call(&format!("ether/{name}"), &headers, args).await?;
+        let (head, body) = chat
+            .call(&format!("ether/{name}"), None, &headers, args)
+            .await?;
         let body = axum::body::to_bytes(Body::from_stream(body), 1 << 20)
             .await
             .map_err(|e| ClientError::Other(e.to_string()))?;
@@ -759,6 +784,41 @@ async fn on_event(State(chat): State<Arc<Chat>>, Json(e): Json<Event>) -> Json<V
 
 async fn on_orders(State(chat): State<Arc<Chat>>) -> Json<Vec<Order>> {
     Json(chat.next_orders().await)
+}
+
+/// Pi's providers: one for each connection to a model service, so that two of
+/// them can have a model of the same name. The first is `ether`.
+fn providers(base: &str, models: &[LocalModel]) -> Value {
+    let mut names: Vec<(&str, String)> = Vec::new();
+    let mut all = serde_json::Map::new();
+    for (i, m) in models.iter().enumerate() {
+        let url = format!("{base}/model/{i}");
+        let mut entry = m.entry.clone();
+        entry["api"] = json!(m.api);
+        entry["baseUrl"] = json!(url);
+        let name = match names.iter().find(|(id, _)| *id == m.backend) {
+            Some((_, n)) => n.clone(),
+            None => {
+                let mut n = match names.is_empty() {
+                    true => "ether".to_string(),
+                    false => format!("ether: {}", m.backend_name.replace('/', " ")),
+                };
+                if all.contains_key(&n) {
+                    n = format!("{n} ({})", m.backend);
+                }
+                names.push((&m.backend, n.clone()));
+                n
+            }
+        };
+        match all.get_mut(&name) {
+            Some(p) => p["models"].as_array_mut().expect("a list").push(entry),
+            None => {
+                let p = crate::harness::provider(&url, "ether", &m.api, &entry);
+                all.insert(name, p);
+            }
+        }
+    }
+    Value::Object(all)
 }
 
 /// Listens on loopback for Pi. Returns the address with its token.
@@ -967,7 +1027,7 @@ pub async fn run(api: Api, computer: String, o: Options) -> Result<(), String> {
     let tools = put("ether-tools.json", &list.to_string()).map_err(text)?;
 
     println!(
-        "Model: {} ({}). This session is a thread in your own space.",
+        "Model: {} ({}). /model shows your others. This session is a thread in your own space.",
         chat.setup.model, chat.setup.backend_name
     );
     if chat.setup.company {
@@ -1007,14 +1067,8 @@ pub async fn run(api: Api, computer: String, o: Options) -> Result<(), String> {
         .env("ETHER_CHAT_URL", &base)
         .env("ETHER_CHAT_AUTO", if o.auto { "1" } else { "0" })
         .env(
-            "ETHER_CHAT_MODEL",
-            crate::harness::provider(
-                &format!("{base}/model"),
-                "ether",
-                &chat.setup.api,
-                &chat.setup.entry,
-            )
-            .to_string(),
+            "ETHER_CHAT_MODELS",
+            providers(&base, &chat.setup.models).to_string(),
         )
         .env("ETHER_TOOLS", &tools);
     let mut child = cmd.spawn().map_err(|e| format!("Pi did not start: {e}"))?;

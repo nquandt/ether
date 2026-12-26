@@ -177,6 +177,8 @@ struct World {
     ana: Person,
     ben: Person,
     asked: Asked,
+    /// What the model service of the connection "Other" got.
+    other: Asked,
 }
 
 async fn world() -> World {
@@ -216,24 +218,31 @@ async fn world() -> World {
         .await;
     node.sync_people().await.unwrap();
     let (url, asked) = model().await;
+    let (other_url, other) = model().await;
     // A personal chat uses a model of the person's own. The API takes a key of
     // a known service only, so the fake's address goes in behind it.
-    let be = json!({"name": "Fake", "kind": "openai", "personal": true, "secret": "k-1",
-        "models": ["small"], "default_model": "small"});
-    let be = ben.ok("POST", "/backends", be).await;
-    let patch = json!({"kind": "openai_compatible", "base_url": url});
-    let id = be["id"].as_str().unwrap();
-    let spaces = &node.app().spaces;
-    spaces
-        .patch::<Backend>(DEPLOYMENT, id, patch)
-        .await
-        .unwrap();
+    for (name, url, models) in [
+        ("Fake", url, json!(["small", "vendor/big"])),
+        ("Other", other_url, json!(["small"])),
+    ] {
+        let be = json!({"name": name, "kind": "openai", "personal": true, "secret": "k-1",
+            "models": models, "default_model": "small"});
+        let be = ben.ok("POST", "/backends", be).await;
+        let patch = json!({"kind": "openai_compatible", "base_url": url});
+        let id = be["id"].as_str().unwrap();
+        let spaces = &node.app().spaces;
+        spaces
+            .patch::<Backend>(DEPLOYMENT, id, patch)
+            .await
+            .unwrap();
+    }
     World {
         tmp,
         node,
         ana,
         ben,
         asked,
+        other,
     }
 }
 
@@ -315,7 +324,7 @@ async fn a_session_is_history_that_a_later_chat_finds() {
     t.says("user", "Why does the label printer stop?").await;
     let ask = json!({"model": "small", "stream": true,
         "messages": [{"role": "user", "content": "Why does the label printer stop?"}]});
-    let (s, answer) = t.post("model/chat/completions", ask).await;
+    let (s, answer) = t.post("model/0/chat/completions", ask).await;
     assert_eq!(s, StatusCode::OK, "{answer}");
     assert!(answer.starts_with("data: "), "{answer}");
     assert!(answer.contains("I read: Why does"), "{answer}");
@@ -379,6 +388,52 @@ async fn a_session_is_history_that_a_later_chat_finds() {
     };
     assert_eq!(hits(&mut w.ben).await, 1);
     assert_eq!(hits(&mut w.ana).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_person_changes_the_model() {
+    let mut w = world().await;
+    let t = Terminal::open(&w.ben, "s-1").await;
+    let models = &t.chat.setup.models;
+    let names: Vec<_> = models
+        .iter()
+        .map(|m| (m.backend_name.as_str(), m.model.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("Fake", "small"),
+            ("Fake", "vendor/big"),
+            ("Other", "small")
+        ]
+    );
+    t.says("user", "Hello").await;
+    // The second connection has a model of the same name: the call must go
+    // to its service, and later back.
+    for (i, big, other) in [(0, 0, 0), (1, 1, 0), (2, 1, 1), (0, 1, 1)] {
+        let m = &models[i];
+        let ask = json!({"model": m.model, "stream": true,
+            "messages": [{"role": "user", "content": "Hello"}]});
+        let (s, answer) = t.post(&format!("model/{i}/chat/completions"), ask).await;
+        assert_eq!(s, StatusCode::OK, "{answer}");
+        assert!(answer.contains("I read: Hello"), "{answer}");
+        let asked = w.asked.lock().unwrap().clone();
+        assert_eq!(
+            asked.iter().filter(|a| a["model"] == "vendor/big").count(),
+            big
+        );
+        assert_eq!(w.other.lock().unwrap().len(), other);
+        let v = w.ben.thread("the thread", |_| true).await;
+        assert_eq!(v["run"]["backend"], m.backend);
+        assert_eq!(v["run"]["model"], m.model);
+    }
+    // Each call counts once.
+    t.says("assistant", "Hello").await;
+    w.ben
+        .thread("the count", |v| v["run"]["tokens"] == 60)
+        .await;
+    let (s, _) = t.post("model/9/chat/completions", json!({})).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -975,6 +1030,16 @@ async fn the_terminal_works_with_pi() {
     let two = w.tmp.path().join("two");
     let mut tui = Tui::start(&w.ben, "two", &two, &["--resume", &id]);
     tui.see("echo web > web.txt").await;
+    // With another model, of the second connection.
+    tui.press("/model");
+    tui.see("/model").await;
+    tui.press("\r");
+    tui.see("vendor/big").await;
+    tui.see("[ether: Other]").await;
+    tui.press("other");
+    tui.see("→   small [ether: Other]").await;
+    tui.press("\r");
+    tui.see("(ether: Other) small").await;
     tui.write("And now here").await;
     let v = w
         .ben
@@ -985,7 +1050,7 @@ async fn the_terminal_works_with_pi() {
     assert_eq!(v["thread"]["local"]["computer"], "two");
     {
         // The model gets what was said before, and the caution.
-        let asked = w.asked.lock().unwrap();
+        let asked = w.other.lock().unwrap();
         let last = asked.last().unwrap().to_string();
         assert!(last.contains("RUN echo hi > made.txt"));
         assert!(last.contains("This session was on one"));

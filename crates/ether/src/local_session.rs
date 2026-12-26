@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -43,8 +43,8 @@ use crate::model::{Cmd, DEPLOYMENT};
 use crate::runner_protocol::Tool;
 use crate::tools::registry::{self, Who};
 use crate::types::{
-    AuthorKind, Backend, GatewayCall, LocalQuestion, LocalSession, Message, Mode, Person, Run,
-    RunState, Thread, ThreadState,
+    ActsAs, AuthorKind, Backend, GatewayCall, LocalQuestion, LocalSession, Message, Mode, Person,
+    Run, RunState, Thread, ThreadState,
 };
 
 /// The capability of a node that serves local sessions. A leader of an
@@ -117,7 +117,28 @@ pub struct LocalSetup {
     pub rules: String,
     /// Other people run the servers of this Ether.
     pub company: bool,
+    /// All models that the person can change to in the session, this one
+    /// first.
+    #[serde(default)]
+    pub models: Vec<LocalModel>,
 }
+
+/// A model that the person can use in a local session.
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+pub struct LocalModel {
+    pub backend: String,
+    pub backend_name: String,
+    pub model: String,
+    pub api: String,
+    /// The model as an entry of Pi's model list.
+    #[schema(value_type = Object)]
+    pub entry: Value,
+}
+
+/// The headers of a model call that name its model, percent-encoded: the
+/// person can change it in the terminal at any time.
+pub const BACKEND: &str = "x-ether-backend";
+pub const MODEL: &str = "x-ether-model";
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct LocalStart {
@@ -334,16 +355,25 @@ async fn set_up(
     let t = draft(&p, String::new(), String::new(), LocalSession::default());
     let (acts_as, be, model, _) =
         crate::runner::actor(&app, Some(&p), &space, &t, c.backend, c.model).await?;
-    let (api, route) = gateway::route_for(&be, &acts_as, &model, None).map_err(bad)?;
+    let first = local_model(&be, &acts_as, &model).map_err(bad)?;
+    let is_team = app.deployment().await?.and_then(|d| d.mode) == Some(Mode::Team);
+    let mut models = vec![first.clone()];
+    for b in app.spaces.list::<Backend>(DEPLOYMENT, None).await? {
+        if !b.serves_person(&p.id, is_team) {
+            continue;
+        }
+        for m in &b.models {
+            if b.id == be.id && *m == model {
+                continue;
+            }
+            // A model that is not set up completely does not stop the others.
+            models.extend(local_model(&b, &acts_as, m).ok());
+        }
+    }
     Ok(Json(LocalSetup {
-        entry: crate::pi_models::entry(
-            route.kind,
-            route.provider.as_deref(),
-            api,
-            &model,
-            be.catalog_name(&model),
-        ),
-        api: api.into(),
+        entry: first.entry,
+        api: first.api,
+        models,
         backend: be.id.clone(),
         backend_name: be.name.clone(),
         model,
@@ -351,6 +381,23 @@ async fn set_up(
         rules: format!("{RULES}{}", registry::rules(Who::Assistant)),
         company: app.company(),
     }))
+}
+
+fn local_model(be: &Backend, acts_as: &ActsAs, model: &str) -> Result<LocalModel, String> {
+    let (api, route) = gateway::route_for(be, acts_as, model, None)?;
+    Ok(LocalModel {
+        backend: be.id.clone(),
+        backend_name: be.name.clone(),
+        model: model.into(),
+        entry: crate::pi_models::entry(
+            route.kind,
+            route.provider.as_deref(),
+            api,
+            model,
+            be.catalog_name(model),
+        ),
+        api: api.into(),
+    })
 }
 
 /// Starts a local session, or continues the one with the same key: a thread
@@ -797,6 +844,45 @@ async fn close_token(thread: &str) {
     }
 }
 
+/// The backend and the model that a call names.
+fn named_model(headers: &HeaderMap) -> Option<(String, String)> {
+    let one = |h: &str| {
+        let v = headers.get(h)?.to_str().ok()?;
+        let v = percent_encoding::percent_decode_str(v).decode_utf8().ok()?;
+        Some(v.into_owned())
+    };
+    one(BACKEND).zip(one(MODEL))
+}
+
+/// The run gets the model that the person changed to, and the next token its
+/// route.
+async fn change_model(
+    app: &Arc<App>,
+    p: &Person,
+    space: &str,
+    thread: &Thread,
+    backend: String,
+    model: String,
+) -> Result<(), Fail> {
+    let _one = ONE.lock().await;
+    let run = match &thread.run {
+        Some(r) => app.spaces.get::<Run>(space, r).await?,
+        None => None,
+    };
+    let run = run.ok_or_else(|| not_found("run"))?;
+    if run.backend == backend && run.model == model {
+        return Ok(());
+    }
+    let (_, be, model, _) =
+        crate::runner::actor(app, Some(p), space, thread, Some(backend), Some(model)).await?;
+    // The calls until now, with the prices of their own model.
+    book(app, space, &thread.id, &run.id).await?;
+    let patch = json!({"backend": be.id, "model": model, "updated": now_ms()});
+    app.spaces.patch::<Run>(space, &run.id, patch).await?;
+    close_token(&thread.id).await;
+    Ok(())
+}
+
 /// The gateway token of the session, a new one at its first call here.
 async fn token_of(
     app: &Arc<App>,
@@ -886,6 +972,9 @@ async fn call(
     req: Request,
 ) -> Result<Response, Fail> {
     let (thread, _) = mine(&app, &p, &space, &id, conn).await?;
+    if let Some((backend, model)) = named_model(req.headers()) {
+        change_model(&app, &p, &space, &thread, backend, model).await?;
+    }
     let token = token_of(&app, &p, &space, &thread).await?;
     // The path as it came: the gateway refuses an encoded one.
     let full = req.uri().path_and_query().map(|p| p.as_str().to_string());
@@ -903,6 +992,8 @@ async fn call(
         .parse()
         .map_err(|_| bad("not a path of the gateway"))?;
     parts.headers.remove(header::COOKIE);
+    parts.headers.remove(BACKEND);
+    parts.headers.remove(MODEL);
     let inner = Request::from_parts(parts, Body::from(body));
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
     tokio::spawn(async move {

@@ -14,8 +14,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 
 const base = process.env.ETHER_CHAT_URL ?? "";
 const auto = process.env.ETHER_CHAT_AUTO === "1";
-/** The provider as a sandbox has it in its models.json. */
-const provider = JSON.parse(process.env.ETHER_CHAT_MODEL ?? '{"models":[]}');
+/** The providers as a sandbox has its one in its models.json. */
+const providers = JSON.parse(process.env.ETHER_CHAT_MODELS ?? "{}");
 
 const YES = "Yes";
 const ALWAYS = "Yes, and do not ask again in this session";
@@ -46,11 +46,13 @@ export function outside(cwd: string, path: string): boolean {
 }
 
 export default function (pi) {
-  pi.registerProvider("ether", {
-    ...provider,
-    // Pi fills these in for a model in its models.json, but not here.
-    models: provider.models.map((m) => ({ reasoning: false, input: ["text"], ...m })),
-  });
+  for (const [name, provider] of Object.entries<any>(providers)) {
+    pi.registerProvider(name, {
+      ...provider,
+      // Pi fills these in for a model in its models.json, but not here.
+      models: provider.models.map((m) => ({ reasoning: false, input: ["text"], ...m })),
+    });
+  }
 
   let ctx = null;
   /** Kinds of questions that the person answered for the whole session. */

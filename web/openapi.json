@@ -8721,6 +8721,35 @@
           }
         }
       },
+      "LocalModel": {
+        "type": "object",
+        "description": "A model that the person can use in a local session.",
+        "required": [
+          "backend",
+          "backend_name",
+          "model",
+          "api",
+          "entry"
+        ],
+        "properties": {
+          "api": {
+            "type": "string"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "backend_name": {
+            "type": "string"
+          },
+          "entry": {
+            "type": "object",
+            "description": "The model as an entry of Pi's model list."
+          },
+          "model": {
+            "type": "string"
+          }
+        }
+      },
       "LocalQuestion": {
         "type": "object",
         "description": "A question before an action on the person's computer.",
@@ -8877,6 +8906,13 @@
           },
           "model": {
             "type": "string"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LocalModel"
+            },
+            "description": "All models that the person can change to in the session, this one\nfirst."
           },
           "rules": {
             "type": "string",
