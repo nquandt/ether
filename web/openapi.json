@@ -4175,6 +4175,15 @@
                 "null"
               ]
             }
+          },
+          {
+            "name": "helpers",
+            "in": "query",
+            "description": "The terminal can serve the helper tools. It gets them if the person has\nhelpers on.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {

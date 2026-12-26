@@ -21,6 +21,14 @@ export default function (pi) {
   // `ether chat` runs more than one Pi on one agent folder: each has its own file.
   const file = process.env.ETHER_TOOLS ?? join(dir, "ether-tools.json");
   const cfg: { url: string; saved?: string; tools: EtherTool[] } = JSON.parse(readFileSync(file, "utf8"));
+  // A wait for helpers in a terminal lasts for minutes. A message of the
+  // person ends it: the agent sees the message now, and the helpers go on.
+  const waits = new Set<AbortController>();
+  if (cfg.saved) {
+    pi.on("input", (e) => {
+      if (e.streamingBehavior === "steer") for (const w of waits) w.abort();
+    });
+  }
   for (const t of cfg.tools) {
     pi.registerTool({
       name: t.name,
@@ -28,7 +36,7 @@ export default function (pi) {
       description: t.description,
       promptSnippet: t.description.split(". ")[0],
       parameters: Type.Unsafe(t.parameters),
-      async execute(id, params) {
+      async execute(id, params, signal) {
         // In a sandbox the runner puts the bytes of the file in the call. A
         // terminal has no runner: `saved` is the same code (src/saved.ts).
         let args = params;
@@ -36,13 +44,32 @@ export default function (pi) {
           const { withFile } = await import(pathToFileURL(cfg.saved).href);
           args = await withFile(params, process.cwd(), id);
         }
-        const r = await fetch(`${cfg.url}/tool/${encodeURIComponent(t.name)}`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ id, args }),
-        });
-        // The runner keeps the answer open with spaces until the node answers.
-        const out = JSON.parse(await r.text());
+        const call = async (signal?: AbortSignal) => {
+          const r = await fetch(`${cfg.url}/tool/${encodeURIComponent(t.name)}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ id, args }),
+            signal,
+          });
+          // The runner keeps the answer open with spaces until the node answers.
+          return JSON.parse(await r.text());
+        };
+        let out;
+        if (cfg.saved && t.name.startsWith("ether_helper_")) {
+          // `signal`: the person stopped the agent.
+          const wrote = new AbortController();
+          if (t.name === "ether_helper_wait") waits.add(wrote);
+          try {
+            out = await call(AbortSignal.any([wrote.signal, ...(signal ? [signal] : [])]));
+          } catch (e) {
+            if (!wrote.signal.aborted || signal?.aborted) throw e;
+            out = { text: "The person wrote a message, so this wait ended. The helpers still work. Read the message first; you can wait again later." };
+          } finally {
+            waits.delete(wrote);
+          }
+        } else {
+          out = await call();
+        }
         if (out.is_error) throw new Error(out.text);
         return { content: [{ type: "text", text: out.text }], details: {} };
       },

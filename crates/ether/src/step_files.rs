@@ -627,28 +627,10 @@ pub async fn from_helper(
     let Some(manifest) = manifest_of(state) else {
         return Ok(None);
     };
-    let lost = |e: &str| format!("the change of the helper could not be read: {e}");
+    let lost = lost_change;
     let m = from.manifest(app, &manifest).await.map_err(lost)?;
     let mut out = Vec::new();
-    for repo in m["repos"].as_array().into_iter().flatten() {
-        let name = repo["name"].as_str().unwrap_or_default();
-        let Some(start) = repo["start"]
-            .as_str()
-            .filter(|_| repo.get("given").is_some())
-        else {
-            if repo["start"].is_null() && repo["patch"].is_null() {
-                continue;
-            }
-            // Its patch has the change of the parent in it too. With no way to
-            // tell them apart, a take could undo work of the parent.
-            return Err(format!(
-                "it is not known what the helper itself changed in {name}, so its change cannot be taken: \
-                 ask it for a report of what to change, and make the changes yourself"
-            ));
-        };
-        if repo["given"] == repo["patch"] {
-            continue;
-        }
+    for (repo, name, start) in own_changes(&m)? {
         let folder = folder_of(repo).ok_or_else(|| format!("you have no repository {name}"))?;
         let mut sides = [Vec::new(), Vec::new()];
         for (side, blob) in sides.iter_mut().zip([&repo["given"], &repo["patch"]]) {
@@ -668,6 +650,69 @@ pub async fn from_helper(
         });
     }
     Ok(Some(out))
+}
+
+fn lost_change(e: &str) -> String {
+    format!("the change of the helper could not be read: {e}")
+}
+
+/// The repositories in the manifest of a helper where it changed something
+/// itself, each with its name and its start commit. The error is a text for
+/// the agent.
+fn own_changes(m: &Value) -> Result<Vec<(&Value, &str, &str)>, String> {
+    let mut out = Vec::new();
+    for repo in m["repos"].as_array().into_iter().flatten() {
+        let name = repo["name"].as_str().unwrap_or_default();
+        let Some(start) = repo["start"]
+            .as_str()
+            .filter(|_| repo.get("given").is_some())
+        else {
+            if repo["start"].is_null() && repo["patch"].is_null() {
+                continue;
+            }
+            // Its patch has the change of the parent in it too. With no way to
+            // tell them apart, a take could undo work of the parent.
+            return Err(format!(
+                "it is not known what the helper itself changed in {name}, so its change cannot be taken: \
+                 ask it for a report of what to change, and make the changes yourself"
+            ));
+        };
+        if repo["given"] != repo["patch"] {
+            out.push((repo, name, start));
+        }
+    }
+    Ok(out)
+}
+
+/// The change of a helper that started with a clean clone of one repository:
+/// the start commit and the patch on it. None when it changed nothing. The
+/// error is a text for the agent.
+pub async fn own_patch(
+    app: &App,
+    from: &Scope,
+    state: &Value,
+    most: u64,
+) -> Result<Option<(String, Vec<u8>)>, String> {
+    let Some(manifest) = manifest_of(state) else {
+        return Ok(None);
+    };
+    let m = from.manifest(app, &manifest).await.map_err(lost_change)?;
+    let Some((repo, _, start)) = own_changes(&m)?.into_iter().next() else {
+        return Ok(None);
+    };
+    let mut patch = Vec::new();
+    for p in repo["patch"]["pieces"].as_array().into_iter().flatten() {
+        let r = p["ref"].as_str().unwrap_or_default();
+        patch.extend(from.get(app, r).await.map_err(lost_change)?);
+        if patch.len() as u64 > most {
+            return Err(format!(
+                "the change of the helper is larger than {} MB, so it cannot come as a patch: \
+                 ask it for a report of what to change",
+                most >> 20
+            ));
+        }
+    }
+    Ok((!patch.is_empty()).then(|| (start.into(), patch)))
 }
 
 /// The repositories whose saved change is finished work (see [`carried`]).

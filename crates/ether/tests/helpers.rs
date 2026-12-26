@@ -836,3 +836,136 @@ async fn a_helper_of_the_assistant_is_only_for_its_person() {
     }
     w.node.stop().await;
 }
+
+/// A helper of a local session (`ether chat`; this test is its extension):
+/// it works in a clone of the default branch, and its change comes as a patch
+/// file outside the project, which `git apply` takes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_session_takes_the_change_of_its_helper() {
+    use ether::chat::{Chat, Options, Place, listen};
+    use ether::client::{Api, Login};
+    if !enabled() {
+        return;
+    }
+    let mut w = world_with(On::Github, |c| c.slots = 1).await;
+    w.c.ok("PATCH", "/me", json!({"helpers": true})).await;
+    let mine = json!({"host": "github", "token": "gh-test-token", "personal": true});
+    w.c.ok("POST", "/git", mine).await;
+    let login = Login {
+        url: w.c.base.clone(),
+        token: w
+            .c
+            .cookie
+            .as_ref()
+            .unwrap()
+            .split_once('=')
+            .unwrap()
+            .1
+            .into(),
+        person_id: String::new(),
+        person: String::new(),
+        owner: false,
+        label: "CLI on test-box".into(),
+    };
+    let work = w._tmp.path().join("work");
+    let files = w._tmp.path().join("start of chat");
+    std::fs::create_dir_all(&files).unwrap();
+    git(
+        w._tmp.path(),
+        &["clone", "-q", &w.bare.to_string_lossy(), "work"],
+    );
+    // Work of the person that is in no commit, in another file.
+    std::fs::write(work.join("own.txt"), "own").unwrap();
+    let place = Place {
+        computer: "test-box".into(),
+        folder: work.to_string_lossy().into_owned(),
+        files: Some(files.clone()),
+        ..Place::default()
+    };
+    // The terminal has a model service of a kind that it can use; the Echo
+    // model of the run is for its helpers.
+    let be = json!({"name": "Fake", "kind": "openai", "personal": true, "secret": "k-1",
+        "models": ["small"], "default_model": "small"});
+    let be = w.c.ok("POST", "/backends", be).await;
+    let o = Options {
+        backend: be["id"].as_str().map(String::from),
+        ..Options::default()
+    };
+    let chat = Chat::open(Api::of(&login, "test-box").unwrap(), place, &o, None)
+        .await
+        .unwrap();
+    let url = listen(chat.clone()).await.unwrap();
+    let http = reqwest::Client::new();
+    let post = |path: String, body: Value| {
+        let r = http.post(format!("{url}/{path}")).json(&body).send();
+        async move { r.await.unwrap().json::<Value>().await.unwrap() }
+    };
+    post("event".into(), json!({"type": "session", "id": "s-1"})).await;
+    let hello = json!({"type": "message", "role": "user", "text": "Change the app"});
+    post("event".into(), hello).await;
+    let begun = Instant::now();
+    let t = loop {
+        let l = w.c.send("GET", "/threads", None).await.1;
+        if let Some(t) = l
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["local"].is_object())
+        {
+            break t.clone();
+        }
+        assert!(begun.elapsed() < GUARD);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    w.space = t["space"].as_str().unwrap().into();
+    let echo = json!({"backend": w.backend, "model": "echo"});
+    let app = w.node.app();
+    let run = t["run"].as_str().unwrap();
+    app.spaces.patch::<Run>(&w.space, run, echo).await.unwrap();
+    let tool = async |name: &str, args: Value| {
+        let r = post(format!("tool/{name}"), json!({"id": "c", "args": args})).await;
+        assert_eq!(r["is_error"], false, "{r}");
+        r["text"].as_str().unwrap().to_string()
+    };
+
+    let does = task(&[
+        write("app/README.md", "# App, by a helper\n"),
+        write("app/new/note.txt", "new\n"),
+        read("app/own.txt"),
+    ]);
+    let args = json!({"title": "Writer", "task": does, "repository": "team/app"});
+    let said = tool(helpers::START, args).await;
+    let id = said.split_once("Its ID is ").unwrap().1;
+    let id = id.split_once('.').unwrap().0;
+    let said = tool(helpers::WAIT, json!({})).await;
+    assert!(said.contains("finished. It changed 2 files"), "{said}");
+    // It does not see the computer.
+    assert!(said.contains("app/own.txt: no such file"), "{said}");
+
+    let said = tool(helpers::TAKE, json!({"helper": id})).await;
+    let start = git(&w.bare, &["rev-parse", "main"]);
+    assert!(said.contains(&start), "{said}");
+    assert!(said.contains("README.md +1 -1"), "{said}");
+    assert!(said.contains("new/note.txt +1 -0"), "{said}");
+    let patch = files.join(format!("helper-{id}.patch"));
+    assert!(said.contains(&*patch.to_string_lossy()), "{said}");
+    // Nothing changed until the agent applies it.
+    assert_eq!(git(&work, &["status", "--porcelain"]), "?? own.txt");
+    git(&work, &["apply", "--3way", &patch.to_string_lossy()]);
+    let now = |f: &str| {
+        std::fs::read_to_string(work.join(f))
+            .unwrap()
+            .replace("\r\n", "\n")
+    };
+    assert_eq!(now("README.md"), "# App, by a helper\n");
+    assert_eq!(now("new/note.txt"), "new\n");
+    assert_eq!(now("own.txt"), "own");
+    // The same again gives the same.
+    assert_eq!(tool(helpers::TAKE, json!({"helper": id})).await, said);
+
+    // Nothing of it is on the Git host.
+    assert_eq!(w.branches(), ["main"]);
+    assert!(w.gh.lock().unwrap().pulls.is_empty());
+    chat.close().await;
+    w.node.stop().await;
+}

@@ -15,6 +15,9 @@
 //!   leader of the space keeps the orders in memory only.
 //! - The agent's own session is saved in the `runstate` of the run, as for a
 //!   run in a sandbox, so a person can resume it on another computer.
+//! - A call of a helper tool ([`crate::helpers`]) is answered here. A helper is
+//!   its own run in a sandbox, with nothing of the computer. It works until it
+//!   is done or the person closes the session.
 //! - A model call goes to the gateway code on the leader of the space, with
 //!   a token that never leaves this process.
 
@@ -38,6 +41,7 @@ use utoipa_axum::routes;
 use crate::api::{Fail, Me, R, S, bad, forbidden, not_found};
 use crate::app::{App, key_id, now_ms, random_hex};
 use crate::gateway;
+use crate::helpers;
 use crate::import::ToolLine;
 use crate::model::{Cmd, DEPLOYMENT, Obj};
 use crate::notice::Notice;
@@ -70,6 +74,9 @@ const MAX_LABEL: usize = 400;
 /// request can pass a node that waits [`crate::spaces::FORWARD_LIMIT`] for
 /// its start.
 const BEAT: Duration = Duration::from_secs(4);
+/// How long a wait for helpers stays open, before the agent hears that they
+/// still work.
+const WAIT: Duration = Duration::from_secs(120);
 /// A model token that nobody used for this long goes: its terminal stopped
 /// without a word.
 const IDLE: Duration = Duration::from_secs(3600);
@@ -98,6 +105,10 @@ pub struct Choice {
     pub backend: Option<String>,
     /// A model of it; else its default one.
     pub model: Option<String>,
+    /// The terminal can serve the helper tools. It gets them if the person has
+    /// helpers on.
+    #[serde(default)]
+    pub helpers: bool,
 }
 
 /// What the terminal needs to start the agent.
@@ -140,6 +151,9 @@ pub struct LocalModel {
 /// person can change it in the terminal at any time.
 pub const BACKEND: &str = "x-ether-backend";
 pub const MODEL: &str = "x-ether-model";
+/// The header of a call of a helper tool with the ID of the call, the same one
+/// when the call goes again: then it does nothing twice.
+pub const CALL: &str = "x-ether-call";
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct LocalStart {
@@ -246,6 +260,14 @@ pub struct CallHead {
     pub status: u16,
     pub content_type: Option<String>,
     pub retry_after: Option<String>,
+}
+
+impl CallHead {
+    fn line(&self) -> Bytes {
+        let mut line = serde_json::to_vec(self).expect("a head is JSON");
+        line.push(b'\n');
+        line.into()
+    }
 }
 
 // ---- Who ----
@@ -376,6 +398,14 @@ async fn set_up(
             models.extend(local_model(&b, &acts_as, m).ok());
         }
     }
+    let mut tools = registry::core(Who::Assistant);
+    let mut rules = format!("{RULES}{}", registry::rules(Who::Assistant));
+    if c.helpers
+        && let Ok(at_once) = helpers::allowed(&app, None, &acts_as).await?
+    {
+        tools.extend(helpers::local_tools());
+        rules += &helpers::local_rules(at_once);
+    }
     Ok(Json(LocalSetup {
         entry: first.entry,
         api: first.api,
@@ -383,8 +413,8 @@ async fn set_up(
         backend: be.id.clone(),
         backend_name: be.name.clone(),
         model,
-        tools: registry::core(Who::Assistant),
-        rules: format!("{RULES}{}", registry::rules(Who::Assistant)),
+        tools,
+        rules,
         company: app.company(),
     }))
 }
@@ -588,6 +618,12 @@ async fn events(
     if b.closed {
         BOXES.lock().expect("lock").remove(&id);
         close_token(&id).await;
+        // If this node stops now, the tick of the leader does it.
+        if let Some(r) = &thread.run
+            && let Some(r) = app.spaces.get::<Run>(&space, r).await?
+        {
+            helpers::parent_ended(&app, &r).await?;
+        }
     }
     Ok(Json(json!({})))
 }
@@ -1000,10 +1036,15 @@ async fn token_of(
 async fn call(
     State(app): S,
     Me(p): Me,
-    Path((space, id, conn, _rest)): Path<(String, String, u64, String)>,
+    Path((space, id, conn, rest)): Path<(String, String, u64, String)>,
     req: Request,
 ) -> Result<Response, Fail> {
-    let (thread, _) = mine(&app, &p, &space, &id, conn).await?;
+    let (thread, local) = mine(&app, &p, &space, &id, conn).await?;
+    if let Some(name) = rest.strip_prefix("ether/")
+        && helpers::is_helper_tool(name)
+    {
+        return helper_call(app, thread, local, name.to_string(), req).await;
+    }
     if let Some((backend, model)) = named_model(req.headers()) {
         change_model(&app, &p, &space, &thread, backend, model).await?;
     }
@@ -1038,9 +1079,7 @@ async fn call(
             content_type: h(header::CONTENT_TYPE),
             retry_after: h(header::RETRY_AFTER),
         };
-        let mut line = serde_json::to_vec(&head).expect("a head is JSON");
-        line.push(b'\n');
-        if tx.send(Ok(line.into())).await.is_err() {
+        if tx.send(Ok(head.line())).await.is_err() {
             return;
         }
         let mut body = body.into_data_stream();
@@ -1052,6 +1091,81 @@ async fn call(
             };
             let Some(chunk) = next else { return };
             if tx.send(chunk.map_err(std::io::Error::other)).await.is_err() {
+                return;
+            }
+        }
+    });
+    stream(rx)
+}
+
+/// One call of a helper tool, answered as each other call. It changes nothing
+/// on the computer: a take gives a [`helpers::LocalTake`].
+async fn helper_call(
+    app: Arc<App>,
+    thread: Thread,
+    local: LocalSession,
+    name: String,
+    req: Request,
+) -> Result<Response, Fail> {
+    let id = req.headers().get(CALL).and_then(|v| v.to_str().ok());
+    let call = label(id.ok_or_else(|| bad("a call of a helper tool has an ID"))?);
+    let run = match &thread.run {
+        Some(r) => app.spaces.get::<Run>(&thread.space, r).await?,
+        None => None,
+    };
+    let run = run.ok_or_else(|| not_found("run"))?;
+    // A late call must not start work for a session that ended.
+    if !local.open && matches!(name.as_str(), helpers::START | helpers::MESSAGE) {
+        return Err(bad("this session is closed"));
+    }
+    let body = axum::body::to_bytes(req.into_body(), MAX_BODY)
+        .await
+        .map_err(|e| Fail::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", e.to_string()))?;
+    let args: Value = serde_json::from_slice(&body).map_err(|e| bad(e.to_string()))?;
+    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+    tokio::spawn(async move {
+        let deployment = app.deployment_id.as_str();
+        let work = async {
+            match name.as_str() {
+                helpers::WAIT => {
+                    let mut stopped = app.stopped.clone();
+                    tokio::select! {
+                        r = helpers::wait_here(&app, &run, &call, &args, WAIT) => Some(r),
+                        // The person stopped the agent, or the terminal is away.
+                        _ = tx.closed() => None,
+                        // The terminal calls again, on the next leader.
+                        _ = stopped.wait_for(|s| *s) => None,
+                    }
+                }
+                helpers::TAKE => Some(
+                    helpers::take_here(&app, deployment, &run, &call, &args)
+                        .await
+                        .map(|t| json!(t).to_string()),
+                ),
+                // The session has no saved files on the node: no state.
+                _ => {
+                    let none = Some(Value::Null);
+                    Some(helpers::answer(&app, deployment, &run, &call, &name, &args, none).await)
+                }
+            }
+        };
+        let Some(answer) = with_beat(work, &tx).await else {
+            return;
+        };
+        let (status, text) = match answer {
+            Ok(text) => (StatusCode::OK, text),
+            Err(e) => {
+                let (status, _, text) = e.parts();
+                (status, text)
+            }
+        };
+        let head = CallHead {
+            status: status.as_u16(),
+            content_type: None,
+            retry_after: None,
+        };
+        for part in [head.line(), text.into()] {
+            if tx.send(Ok(part)).await.is_err() {
                 return;
             }
         }

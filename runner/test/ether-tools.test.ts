@@ -1,0 +1,81 @@
+// The Ether tools as Pi has them: in a terminal, a wait for helpers ends when
+// the person stops the agent or writes.
+
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+// Pi gives its extensions this module.
+const typebox = "data:text/javascript,export const Type = { Unsafe: (s) => s }";
+registerHooks({
+  resolve: (name, context, next) => (name === "typebox" ? { url: typebox, shortCircuit: true } : next(name, context)),
+});
+// Pi loads this file itself, so it has no types for Pi and is not in the typecheck.
+const file: string = "../assets/ether-tools.ts";
+const { default: extension } = await import(file);
+
+type Out = { content: { text: string }[] };
+type Tool = { name: string; execute: (id: string, params: unknown, signal?: AbortSignal) => Promise<Out> };
+
+test("a wait in a terminal ends with a stop or a message", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ether-tools-"));
+  let came = () => {};
+  let left = () => {};
+  const server = createServer((req, res) => {
+    // A wait never ends by itself; the others answer.
+    if (!req.url!.endsWith("ether_helper_wait")) return void res.end(JSON.stringify({ text: "ok" }));
+    res.on("close", () => left());
+    came();
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const load = (saved?: string) => {
+    const at = join(dir, "tools.json");
+    const tools = ["ether_helper_wait", "ether_recall_search"].map((name) => ({ name, description: "A. B", parameters: {} }));
+    writeFileSync(at, JSON.stringify({ url, saved, tools }));
+    process.env.ETHER_TOOLS = at;
+    const on = new Map<string, (e: unknown) => unknown>();
+    const all = new Map<string, Tool>();
+    extension({ on: (n: string, f: (e: unknown) => unknown) => void on.set(n, f), registerTool: (t: Tool) => void all.set(t.name, t) });
+    return { on, all };
+  };
+  try {
+    // In a sandbox the node ends the wait.
+    assert.equal(load().on.has("input"), false);
+
+    const { on, all } = load("saved.ts");
+    const wait = async (signal?: AbortSignal) => {
+      const here = new Promise<void>((r) => (came = r));
+      const gone = new Promise<void>((r) => (left = r));
+      const end = all.get("ether_helper_wait")!.execute("c1", {}, signal);
+      await here;
+      return { end, gone };
+    };
+    const stop = new AbortController();
+    const one = await wait(stop.signal);
+    stop.abort();
+    await assert.rejects(one.end);
+    await one.gone;
+
+    const two = await wait(new AbortController().signal);
+    // Words for the next turn do not end it.
+    on.get("input")!({ text: "a", streamingBehavior: "followUp" });
+    on.get("input")!({ text: "b", streamingBehavior: "steer" });
+    assert.match((await two.end).content[0].text, /The person wrote a message/);
+    await two.gone;
+
+    // The other tools go as before, also after a stop.
+    const other = all.get("ether_recall_search")!.execute("c2", {}, stop.signal);
+    assert.equal((await other).content[0].text, "ok");
+  } finally {
+    delete process.env.ETHER_TOOLS;
+    server.closeAllConnections();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

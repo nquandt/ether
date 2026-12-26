@@ -3403,7 +3403,7 @@ pub struct NewRepo {
     pub default_branch: Option<String>,
 }
 
-fn repo_name(name: &str) -> String {
+pub(crate) fn repo_name(name: &str) -> String {
     let n = name.trim();
     n.strip_suffix(".git").unwrap_or(n).to_string()
 }

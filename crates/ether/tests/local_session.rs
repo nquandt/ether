@@ -14,7 +14,12 @@
 //! terminal, only with `ETHER_TEST_PI=1` (and with `ETHER_CHAT_MODULES`, a
 //! `node_modules` folder with Pi). The model is a fake in this process.
 //!
+//! Its helpers are in local_helpers.rs.
+//!
 //! A wait looks at what the node has, with an upper bound as a guard only.
+
+#[path = "local_helpers.rs"]
+mod helpers;
 
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
@@ -28,7 +33,7 @@ use ether::chat_session;
 use ether::client::{Api, ClientFile, Login};
 use ether::model::DEPLOYMENT;
 use ether::types::Backend;
-use ether::{NetworkKind, Node, NodeConfig};
+use ether::{GitHosts, NetworkKind, Node, NodeConfig};
 use ether_mesh::node_id;
 use ether_trust::{CertBody, ManualWall, Membership, OwnerKey, Spaces, TrustRoot};
 use reqwest::StatusCode;
@@ -124,7 +129,8 @@ impl Person {
 type Asked = Arc<Mutex<Vec<Value>>>;
 
 /// A model that speaks the OpenAI chat API. The words of the last message
-/// say what it does: `RUN <command>`, `SAVE <file>`, else it answers.
+/// say what it does: `RUN <command>`, `SAVE <file>`, `CALL <tool> <input>`,
+/// else it answers.
 async fn model() -> (String, Asked) {
     let asked = Asked::default();
     let seen = asked.clone();
@@ -144,6 +150,11 @@ async fn model() -> (String, Asked) {
             let user = last["role"] == "user";
             let (delta, end) = match (user, text.split_once(' ')) {
                 (true, Some(("RUN", c))) => (tool("bash", json!({"command": c})), "tool_calls"),
+                (true, Some(("CALL", c))) => {
+                    let (name, args) = c.split_once(' ').unwrap();
+                    let args = serde_json::from_str(args).unwrap();
+                    (tool(name, args), "tool_calls")
+                }
                 (true, Some(("SAVE", p))) => {
                     (tool("ether_file_save", json!({"path": p})), "tool_calls")
                 }
@@ -203,6 +214,10 @@ async fn world() -> World {
     cfg.http = "127.0.0.1:0".into();
     // Free slots: a queued run would start.
     cfg.slots = 0;
+    cfg.git_hosts = GitHosts {
+        github_api: Some(helpers::github().await),
+        ..Default::default()
+    };
     let node = Node::start(&dir, &cfg, Some(member), ManualWall::new(T0))
         .await
         .expect("node starts");
@@ -262,10 +277,22 @@ impl Terminal {
 
     /// A terminal on `computer`, before its session starts.
     async fn on(p: &Person, computer: &str, o: &Options, chosen: Option<String>) -> Terminal {
+        Terminal::at(p, computer, o, chosen, None).await
+    }
+
+    /// `files`: the folder of the start. Without one it has no helpers.
+    async fn at(
+        p: &Person,
+        computer: &str,
+        o: &Options,
+        chosen: Option<String>,
+        files: Option<std::path::PathBuf>,
+    ) -> Terminal {
         let api = Api::of(&p.login(), computer).unwrap();
         let place = Place {
             computer: computer.into(),
             folder: "/home/ben/tools".into(),
+            files,
             ..Place::default()
         };
         let chat = Chat::open(api, place, o, chosen).await.unwrap();
@@ -949,6 +976,7 @@ async fn the_terminal_works_with_pi() {
         return;
     }
     let mut w = world().await;
+    w.ben.ok("PATCH", "/me", json!({"helpers": true})).await;
     // Not a Git repository.
     let one = w.tmp.path().join("one");
     let work = one.join("work folder");
@@ -1128,7 +1156,34 @@ async fn the_terminal_works_with_pi() {
                 && last(v, "I read: (no output)")
         })
         .await;
+
+    // A helper starts with no question. No node takes it here, so the wait
+    // for it ends with the message of the person, which the agent reads.
+    let start = r#"CALL ether_helper_start {"title":"One","task":"Look"}"#;
+    let text = json!({"text": start});
+    w.ben.ok("POST", &format!("{thread}/messages"), text).await;
+    let v = w
+        .ben
+        .thread("the helper", |v| {
+            let said = bodies(v).last().unwrap().1;
+            said.starts_with("I read: The helper") && v["thread"]["local"]["working"] == false
+        })
+        .await;
+    assert_eq!(v["helpers"][0]["state"], "queued", "{v:#}");
+    tui.write("CALL ether_helper_wait {}").await;
+    // The tool is on the screen while it runs.
+    tui.see("ether_helper_wait\n").await;
+    tui.write("Never mind").await;
+    w.ben
+        .thread("the end of the wait", |v| last(v, "I read: Never mind"))
+        .await;
+    let helper = v["helpers"][0]["id"].as_str().unwrap();
+    let helper = format!("/s/{}/threads/{helper}", w.ben.space);
+    let h = w.ben.ok("GET", &helper, Value::Null).await;
+    assert_eq!(h["run"]["state"], "queued", "{h:#}");
     tui.leave().await;
+    let h = w.ben.ok("GET", &helper, Value::Null).await;
+    assert_eq!(h["run"]["state"], "stopped", "{h:#}");
     assert_eq!(w.ben.threads().await.len(), 1);
     drop(w.node);
 }

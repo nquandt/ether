@@ -13,6 +13,10 @@
 //! - `event`: what is said and done (`runner/local/local-session.ts`). It becomes
 //!   the thread in the person's own space, without secrets of known shapes.
 //!
+//! A tool of [`crate::helpers`] is also a request to Ether. The change that a
+//! helper made comes as a patch into the files of this start; the agent
+//! applies it with its own tools.
+//!
 //! A message that Ether does not take now stays here and goes again, so the
 //! person can work on while the network is away from Ether for a moment.
 //! After each turn Ether gets Pi's session file too, so that the person can
@@ -40,10 +44,11 @@ use tokio::sync::Notify;
 use crate::app::random_hex;
 use crate::chat_session::{self, Resumed};
 use crate::client::{Api, ClientError};
+use crate::helpers;
 use crate::import::{ToolLine, clean};
 use crate::local_session::{
-    BACKEND, CallHead, LocalEvents, LocalMessage, LocalModel, LocalRole, LocalSaved, LocalSetup,
-    LocalStart, LocalStarted, MODEL, Numbered, Order,
+    BACKEND, CALL, CallHead, LocalEvents, LocalMessage, LocalModel, LocalRole, LocalSaved,
+    LocalSetup, LocalStart, LocalStarted, MODEL, Numbered, Order,
 };
 use crate::types::LocalQuestion;
 
@@ -73,8 +78,14 @@ const POLL: Duration = Duration::from_secs(25);
 const QUIET: Duration = Duration::from_secs(15);
 /// The pause before the request for orders goes again.
 const AGAIN: Duration = Duration::from_secs(2);
+/// How long a call of a helper tool goes on, with all its tries. Longer than
+/// one wait on the node, and shorter than the 5 minutes that Pi's `fetch`
+/// waits for an answer.
+const HELPER: Duration = Duration::from_secs(240);
 /// The longest output of a command in the thread, in characters: its end.
 const OUTPUT: usize = 4_000;
+/// The longest answer of a helper tool: a patch in base64.
+const ANSWER: usize = 2 * helpers::MAX_PATCH as usize;
 /// The most messages of one request.
 const BATCH: usize = 20;
 /// Ether hears no more of the end of a turn that is older than this.
@@ -175,6 +186,9 @@ pub struct Place {
     pub folder: String,
     pub branch: Option<String>,
     pub commit: Option<String>,
+    /// The folder for the files of this start, outside the project. None: the
+    /// agent gets no helpers.
+    pub files: Option<PathBuf>,
 }
 
 pub struct Chat {
@@ -279,6 +293,9 @@ impl Chat {
             if let Some(v) = v {
                 path += &format!("{k}={}&", utf8_percent_encode(v, NON_ALPHANUMERIC));
             }
+        }
+        if place.files.is_some() {
+            path += "helpers=true";
         }
         let req = api.request(Method::GET, &path, None);
         let text = api.checked(req).await?.text().await?;
@@ -660,7 +677,9 @@ impl Chat {
         (link, left)
     }
 
-    /// One call of the gateway: its status and headers, then its body.
+    /// One call of the gateway or of a helper tool: its status and headers,
+    /// then its body. A call with [`CALL`] can go again, so it also ends when
+    /// the connection is silent.
     async fn call(
         &self,
         rest: &str,
@@ -690,14 +709,15 @@ impl Chat {
         }
         for (k, v) in headers {
             let n = k.as_str();
-            if matches!(n, "content-type" | "accept")
+            if matches!(n, "content-type" | "accept" | CALL)
                 || n.starts_with("anthropic-")
                 || n.starts_with("openai-")
             {
                 req = req.header(k, v);
             }
         }
-        let resp = self.api.checked(req).await?;
+        let again = headers.contains_key(CALL);
+        let resp = within(again, SEND, self.api.checked(req)).await??;
         let mut stream = resp.bytes_stream();
         let mut start: Vec<u8> = Vec::new();
         loop {
@@ -714,12 +734,107 @@ impl Chat {
                     first.chain(stream.map(|c| c.map_err(io::Error::other))),
                 ));
             }
-            match stream.next().await {
+            match within(again, QUIET, stream.next()).await? {
                 Some(c) => start.extend_from_slice(&c?),
                 None => return Err(ClientError::Other("Ether ended the call".into())),
             }
         }
     }
+
+    /// One call of a helper tool. While Ether is away it goes again with the
+    /// same ID, so it does nothing twice.
+    async fn helper(&self, files: &Path, name: &str, args: Bytes) -> Result<String, String> {
+        let id = random_hex(12).parse().expect("hex is a header value");
+        let headers =
+            axum::http::HeaderMap::from_iter([(axum::http::HeaderName::from_static(CALL), id)]);
+        let until = tokio::time::Instant::now() + HELPER;
+        loop {
+            let one = self.helper_once(name, &headers, args.clone());
+            let e = match tokio::time::timeout_at(until, one).await {
+                Ok(Ok((status, text))) if status < 300 => {
+                    return match name {
+                        helpers::TAKE => keep_patch(files, &text),
+                        _ => Ok(text),
+                    };
+                }
+                Ok(Ok((status, text))) if status < 500 => return Err(text),
+                Ok(Err(e @ (ClientError::SignedOut(_) | ClientError::NotSignedIn(_)))) => {
+                    return Err(e.to_string());
+                }
+                Ok(Err(ClientError::Api {
+                    status, message, ..
+                })) if status < 500 => return Err(message),
+                Ok(Ok((_, text))) => text,
+                Ok(Err(e)) => why(&e),
+                Err(_) => "Ether does not answer".into(),
+            };
+            let next = tokio::time::Instant::now() + AGAIN;
+            if next >= until {
+                return Err(format!(
+                    "{e}. Helpers that work go on: call the tool again later"
+                ));
+            }
+            tokio::time::sleep_until(next).await;
+        }
+    }
+
+    async fn helper_once(
+        &self,
+        name: &str,
+        headers: &axum::http::HeaderMap,
+        args: Bytes,
+    ) -> Result<(u16, String), ClientError> {
+        let (head, body) = self
+            .call(&format!("ether/{name}"), None, headers, args)
+            .await?;
+        tokio::pin!(body);
+        let mut text = Vec::new();
+        while let Some(c) = within(true, QUIET, body.next()).await? {
+            let c = c.map_err(|e| ClientError::Other(e.to_string()))?;
+            text.extend_from_slice(&c);
+            if text.len() > ANSWER {
+                return Err(ClientError::Other("the answer is too large".into()));
+            }
+        }
+        Ok((head.status, String::from_utf8_lossy(&text).into_owned()))
+    }
+}
+
+/// `f`, for at most `most` if the call can go again.
+async fn within<T>(
+    again: bool,
+    most: Duration,
+    f: impl Future<Output = T>,
+) -> Result<T, ClientError> {
+    match again {
+        true => tokio::time::timeout(most, f)
+            .await
+            .map_err(|_| ClientError::Other("Ether does not answer".into())),
+        false => Ok(f.await),
+    }
+}
+
+/// Puts the patch of a [`helpers::LocalTake`] into the files of this start.
+/// The text for the agent.
+fn keep_patch(files: &Path, answer: &str) -> Result<String, String> {
+    let cut = |e: String| format!("the change did not come in full, call the tool again: {e}");
+    let t: helpers::LocalTake = serde_json::from_str(answer).map_err(|e| cut(e.to_string()))?;
+    let Some(patch) = t.patch else {
+        return Ok(t.text);
+    };
+    let patch = data_encoding::BASE64
+        .decode(patch.as_bytes())
+        .map_err(|e| cut(e.to_string()))?;
+    // An ID of Ether is letters, digits and `_`. It is a file name here.
+    let name: String = t
+        .helper
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "_-".contains(*c))
+        .collect();
+    let path = files.join(format!("helper-{name}.patch"));
+    ether_os::files::replace_private(&path, &patch)
+        .map_err(|e| format!("the patch could not be written: {e}"))?;
+    Ok(t.text + &helpers::patch_text(&path.to_string_lossy()))
 }
 
 // ---- The loopback address ----
@@ -776,6 +891,15 @@ async fn on_tool(
 ) -> Json<Value> {
     let headers = axum::http::HeaderMap::new();
     let args = Bytes::from(b["args"].to_string());
+    if let Some(files) = &chat.place.files
+        && helpers::is_helper_tool(&name)
+    {
+        let (text, is_error) = match chat.helper(files, &name, args).await {
+            Ok(t) => (t, false),
+            Err(e) => (e, true),
+        };
+        return Json(json!({ "text": text, "is_error": is_error }));
+    }
     let answer = async {
         let (head, body) = chat
             .call(&format!("ether/{name}"), None, &headers, args)
@@ -1004,12 +1128,15 @@ pub async fn run(api: Api, computer: String, o: Options) -> Result<(), String> {
         cwd = r.folder.clone();
         resumed = Some(r);
     }
+    let files = Gone(dir.join(format!("start-{}", random_hex(6))));
+    ether_os::files::make_private_dir(&files.0).map_err(text)?;
     let (branch, commit) = git_of(&cwd).await;
     let place = Place {
         computer,
         folder: cwd.to_string_lossy().into_owned(),
         branch,
         commit,
+        files: Some(files.0.clone()),
     };
     let chosen = resumed.as_ref().map(|r| r.key.clone());
     let chat = Chat::open(api, place, &o, chosen)
@@ -1019,8 +1146,6 @@ pub async fn run(api: Api, computer: String, o: Options) -> Result<(), String> {
     write_settings(&agent).map_err(text)?;
 
     let base = listen(chat.clone()).await.map_err(text)?;
-    let files = Gone(dir.join(format!("start-{}", random_hex(6))));
-    ether_os::files::make_private_dir(&files.0).map_err(text)?;
     let put = |name: &str, s: &str| {
         let p = files.0.join(name);
         ether_os::files::write_private(&p, s.as_bytes()).map(|()| p)

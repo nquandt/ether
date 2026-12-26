@@ -69,7 +69,7 @@ export function MyHelpersCard() {
       <div className="form">
         <label className="switch">
           <input type="checkbox" checked={on} disabled={set.blocked} onChange={(e) => set.mutate(e.target.checked)} />
-          The Assistant may start helpers in my own chats
+          The Assistant may start helpers in my own chats and in <span className="mono">ether chat</span>
         </label>
         <p className="s-note">
           {WHAT} {COST} They use the model of your chat.
