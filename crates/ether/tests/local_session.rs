@@ -1029,6 +1029,10 @@ async fn the_terminal_works_with_pi() {
     let sent = bodies(&v);
     let sent = sent.iter().filter(|m| m.1.contains("echo web"));
     assert_eq!(sent.count(), 1, "Pi's report of it is no second message");
+    // The end of the turn is news for the person's phone; that of a turn that
+    // they stop is not.
+    let ended = v["thread"]["local"]["ended"].clone();
+    assert!(ended.is_string(), "{v:#}");
     // A stop while it asks: no command, and the terminal is free again.
     let run = json!({"text": "RUN echo no > no.txt"});
     w.ben.ok("POST", &format!("{thread}/messages"), run).await;
@@ -1040,12 +1044,14 @@ async fn the_terminal_works_with_pi() {
     w.ben
         .ok("POST", &format!("{thread}/stop"), Value::Null)
         .await;
-    w.ben
+    let v = w
+        .ben
         .thread("the stop", |v| {
             let l = &v["thread"]["local"];
             l["working"] == false && l.get("question").is_none()
         })
         .await;
+    assert_eq!(v["thread"]["local"]["ended"], ended);
     assert!(!work.join("no.txt").exists());
 
     tui.leave().await;
