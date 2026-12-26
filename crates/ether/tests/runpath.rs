@@ -2165,6 +2165,43 @@ async fn a_setup_command_runs_after_the_clone_and_the_commits_are_counted() {
     w.node.stop().await;
 }
 
+/// The real runner waits with no stage, and works when the message comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sandbox_that_started_before_the_message_does_its_run() {
+    if !enabled() {
+        return;
+    }
+    let mut w = world().await;
+    let here = json!({"project": w.project});
+    let (s, v) = w.c.send("POST", "/typing", Some(here)).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let end = Instant::now() + GUARD;
+    while w.sandboxes().is_empty() {
+        assert!(Instant::now() < end, "no sandbox");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let one = w.sandboxes();
+    let path = w.thread("Write the notes").await;
+    let v =
+        w.c.wait("a PR", &path, |v| {
+            v["run"]["state"] == "done" && !v["thread"]["prs"].as_array().unwrap().is_empty()
+        })
+        .await;
+    in_one_go(&v);
+    assert_eq!(v["run"]["runner_sandbox"], one[0]);
+    assert_eq!(w.sandboxes(), one, "no second sandbox");
+    let steps = v["run"]["start"]["steps"].as_array().unwrap();
+    let what: Vec<_> = steps.iter().map(|s| (&s["what"], &s["state"])).collect();
+    let done = json!("done");
+    let names = ["create", "connect", "clone", "tools"].map(|n| json!(n));
+    assert_eq!(what, names.iter().map(|n| (n, &done)).collect::<Vec<_>>());
+
+    // The next message goes on in it.
+    let v = w.message(&path, "What is in it? Change nothing").await;
+    assert_eq!(v["run"]["runner_sandbox"], one[0]);
+    w.node.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_push_loses_nothing_and_a_replay_makes_no_second_pr() {
     if !enabled() {

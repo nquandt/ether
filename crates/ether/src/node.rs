@@ -321,6 +321,7 @@ impl Node {
                 cfg.sandbox_warm_ms,
                 cfg.sandbox_keep_ms,
                 cfg.sandbox_kept_max,
+                cfg.sandbox_typing_ms,
             ),
         });
         // What this node offers runs, from its config; the group's probe
@@ -711,6 +712,7 @@ impl Node {
                 egress: Some(egress),
                 egress_local,
             });
+            let _ = app.keeper.runner.set(Arc::downgrade(&runner));
             let (tx, rx) = watch::channel(false);
             (tx, runner.spawn(rx))
         };

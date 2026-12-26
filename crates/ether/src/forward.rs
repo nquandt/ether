@@ -386,7 +386,8 @@ impl Leader {
         let Some(proof) = env.proof else {
             return Ok(moved());
         };
-        if !self.app.spaces.leads(&env.space) {
+        // A hint is for this node, whoever leads (see [`tell`]).
+        if env.uri != HINT && !self.app.spaces.leads(&env.space) {
             return Ok(moved());
         }
         let mut req = Request::builder()
@@ -420,6 +421,30 @@ impl Leader {
                 .map(|c| c.map(|b| b.to_vec()).map_err(|e| e.to_string())),
         );
         Ok((serde_json::to_vec(&head).expect("heads serialize"), stream))
+    }
+}
+
+/// The one request that goes to a node which does not lead its space.
+const HINT: &str = "/typing";
+
+/// Passes the hint of a person ([`crate::typing`]) to `node`, which can start
+/// a sandbox. Nobody hears of a failure: an older node knows no such path.
+pub async fn tell(app: Arc<App>, node: String, body: Vec<u8>, proof: String) {
+    let Ok(id) = node.parse::<EndpointId>() else {
+        return;
+    };
+    let env = Envelope {
+        space: DEPLOYMENT.into(),
+        method: Method::POST.to_string(),
+        uri: HINT.into(),
+        headers: vec![("content-type".into(), "application/json".into())],
+        body,
+        proof: Some(proof),
+    };
+    let raw = serde_json::to_vec(&env).expect("envelopes serialize");
+    if app.spaces.know(id).await {
+        let call = app.spaces.mesh().http_call(id, raw, false);
+        let _ = tokio::time::timeout(FORWARD_LIMIT, call).await;
     }
 }
 
