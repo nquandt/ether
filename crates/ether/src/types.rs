@@ -1665,6 +1665,10 @@ pub struct RunRepo {
     /// The files that the run changed; none until it changed one.
     #[serde(default)]
     pub changes: Option<Changes>,
+    /// Of a helper: what it changed itself, without the change that it
+    /// started with. None when that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<Changes>,
     /// It has changes that no push had: a message kept them (see
     /// [`Run::kept`]).
     #[serde(default)]
@@ -1703,6 +1707,7 @@ impl RunRepo {
             branch: None,
             pr: None,
             changes: None,
+            own: None,
             kept: false,
             commits: None,
             unpushed: false,

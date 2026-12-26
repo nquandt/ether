@@ -3,7 +3,7 @@
 //!
 //! A helper is a thread with a parent ([`HelperOf`]). Its run is a run as each
 //! other one: a node takes it, it resumes, moves and counts. What is special
-//! is here: who may start one and how many work at the same time, the four
+//! is here: who may start one and how many work at the same time, the
 //! tools of the parent, the end of a wait, and the stop of the helpers when
 //! their parent ends.
 //!
@@ -16,7 +16,7 @@ use utoipa::ToSchema;
 
 use crate::app::{App, key_id, now_ms, sha256_hex};
 use crate::model::{CHANGED, Cmd, DEPLOYMENT, Obj, Query, insert_cmd, put_cmd};
-use crate::runner_protocol::Tool;
+use crate::runner_protocol::{TakeRepo, Tool};
 use crate::spaces::{Res, SpaceError};
 use crate::step_files::Scope;
 use crate::tools::access::{self, Caller};
@@ -34,10 +34,11 @@ pub fn most() -> u32 {
 pub const START: &str = "ether_helper_start";
 pub const WAIT: &str = "ether_helper_wait";
 pub const MESSAGE: &str = "ether_helper_message";
+pub const TAKE: &str = "ether_helper_take";
 pub const STOP: &str = "ether_helper_stop";
 
 pub fn is_tool(name: &str) -> bool {
-    matches!(name, START | WAIT | MESSAGE | STOP)
+    matches!(name, START | WAIT | MESSAGE | TAKE | STOP)
 }
 
 /// Why a person cannot write to a helper.
@@ -49,6 +50,8 @@ pub const FOR_ITS_PARENT: &str =
 const TITLE: usize = 80;
 const TASK: usize = 50_000;
 const REPORT: usize = 12_000;
+/// The changed files of a helper that the answer of a wait names.
+const FILES: usize = 50;
 
 /// Counts the starts of the helpers of one thread, so that two starts at the
 /// same moment do not both take the last place.
@@ -93,6 +96,10 @@ pub struct HelperInfo {
     /// What it does now, or why it failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
+    /// The files that it changed itself, each with the folder of its
+    /// repository. None when it changed no file, or that is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Changes>,
 }
 
 /// A thread that another one belongs to.
@@ -123,14 +130,14 @@ pub fn tools() -> Vec<Tool> {
     vec![
         tool(
             START,
-            "Start a helper: a second agent with one task, in its own new sandbox. It reads and reports. \
+            "Start a helper: a second agent with one task, in its own new sandbox. It reads and reports, or it changes files that you then take with ether_helper_take. \
              It has the repositories with your changes as they are now, but no ignored files and no secret files. \
              It knows only the task text. The answer is its ID, at once: go on with your own work, then call ether_helper_wait.",
             vec![
                 text("title", "What it does, in a few words"),
                 text(
                     "task",
-                    "The whole task: what to find out, the facts and the paths that it must know, and what its report must say",
+                    "The whole task: what to find out or which files to change, the facts and the paths that it must know, and what its report must say",
                 ),
             ],
             json!(["title", "task"]),
@@ -163,6 +170,14 @@ pub fn tools() -> Vec<Tool> {
             json!(["helper", "message"]),
         ),
         tool(
+            TAKE,
+            "Take the change of a helper that finished into your own files. It is a merge: your own changes stay. \
+             If the same lines changed on both sides, nothing is taken and the answer names the files. \
+             The change comes as uncommitted work, in all repositories or in none. After more work of the helper, take again: only the new part comes.",
+            vec![text("helper", "The ID of the helper")],
+            json!(["helper"]),
+        ),
+        tool(
             STOP,
             "Stop a helper that you do not need any more.",
             vec![text("helper", "The ID of the helper")],
@@ -178,10 +193,11 @@ pub fn rules(at_once: u32) -> String {
         n => format!("At most {n} helpers can work at the same time."),
     };
     format!(
-        "\nYou can give a part of your work to a helper: a second agent in its own sandbox (ether_helper_start, ether_helper_wait, ether_helper_message, ether_helper_stop). {most}\n\
-         - It is good for a large reading task, for a second opinion on your change, and for questions that do not depend on each other. \
+        "\nYou can give a part of your work to a helper: a second agent in its own sandbox (ether_helper_start, ether_helper_wait, ether_helper_message, ether_helper_take, ether_helper_stop). {most}\n\
+         - It is good for a large reading task, for a second opinion on your change, and for questions or changes that do not depend on each other. \
          It is not good for a small task: each start costs a sandbox and a new context.\n\
-         - A helper only reads and reports. Its files are thrown away, so make each change yourself.\n\
+         - A helper can also change files. It cannot push. The answer of the wait names the files that it changed; ether_helper_take puts the change into your files. Then read it and test it: you push it as your own work.\n\
+         - Give each helper its own files to change, and do not edit those files before you took its change. If you need no change, say in the task that it must only read and report.\n\
          - It knows only what you write in the task.\n\
          - It asks you, not the person. Answer with ether_helper_message. If you cannot decide, use ask_person first.\n\
          - Your helpers stop when your message ends: wait for them before that.\n\
@@ -191,8 +207,8 @@ pub fn rules(at_once: u32) -> String {
 
 /// The instructions of a helper about its own place.
 pub const OWN_RULES: &str = "\nYou are a helper: another agent gave you one task. You know only what the task says.\n\
-     - Read, run what you need, and report. The folders of the repositories have the change of that agent as it was when you started: `git status` and `git diff` show it.\n\
-     - Your files are thrown away. You cannot push, and nobody takes a change from you: write what to change in your report.\n\
+     - Read, run what you need, and report. Change files only if the task asks for a change. The folders of the repositories have the change of that agent as it was when you started: `git status` and `git diff` show it.\n\
+     - You cannot push. The change in the folders of the repositories is saved when you end, in a commit or not, and the agent can take it. Ignored files, secret files and files outside of the repositories do not go along. Say in your report what you changed and what you tested.\n\
      - ask_person asks the agent that started you. No person reads this. Use it only when you cannot go on.\n\
      - Your last message is your report, and the only one that the agent gets. Say what you found, with file names and lines, and what you could not find out. Keep it short.\n";
 
@@ -311,7 +327,23 @@ fn info(t: &Thread, run: Option<&Run>) -> HelperInfo {
             true => r.activity.clone(),
             false => r.error.clone(),
         }),
+        changes: run.and_then(own_changes),
     }
+}
+
+/// The files that a helper changed itself, in all its repositories.
+fn own_changes(run: &Run) -> Option<Changes> {
+    let mut all = Changes::default();
+    for r in &run.repos {
+        let Some(own) = &r.own else { continue };
+        all.additions += own.additions;
+        all.deletions += own.deletions;
+        all.files.extend(own.files.iter().map(|f| FileChange {
+            path: format!("{}/{}", r.folder, f.path),
+            ..f.clone()
+        }));
+    }
+    (!all.files.is_empty()).then_some(all)
 }
 
 /// The question that a helper waits on.
@@ -556,6 +588,17 @@ async fn object(app: &App, space: &str, kind: &str, id: &str) -> Res<Value> {
     app.spaces.query(space, q).await
 }
 
+/// The saved files of `thread`: the one of the parent `run`, or of a helper.
+fn scope(deployment: &str, run: &Run, thread: &str) -> Scope {
+    Scope {
+        deployment: deployment.into(),
+        space: run.space.clone(),
+        thread: thread.into(),
+        owner: crate::identity::label(&run.acts_as),
+        meter: Default::default(),
+    }
+}
+
 async fn start(
     app: &App,
     deployment: &str,
@@ -608,14 +651,10 @@ async fn start(
     may_start(app, c, &thread).await?;
     // The files of the parent's last step, in pieces of its own: a later step
     // of the parent deletes the ones that it does not name any more.
-    let scope = |thread: &str| Scope {
-        deployment: deployment.into(),
-        space: space.clone(),
-        thread: thread.into(),
-        owner: crate::identity::label(&parent.acts_as),
-        meter: Default::default(),
-    };
-    let (from, to) = (scope(&parent.thread), scope(&id));
+    let (from, to) = (
+        scope(deployment, parent, &parent.thread),
+        scope(deployment, parent, &id),
+    );
     let mut state = match state {
         Some(s) => s,
         None => object(app, space, "runstate", &parent.id).await?,
@@ -748,6 +787,68 @@ async fn message(app: &App, c: &Caller, call: &str, args: &Value) -> Out<String>
     .await?;
     app.wake_runs.notify_one();
     Ok(said)
+}
+
+/// The answer to a call of [`TAKE`].
+#[derive(Debug)]
+pub enum Taken {
+    /// There is no change: the text for the agent.
+    Nothing(String),
+    /// For the runner of the parent, which merges it.
+    Change(Vec<TakeRepo>),
+}
+
+/// What the parent `run` takes from a helper. `can`: its runner can merge a
+/// change. It writes only pieces that the next sweep removes, so the same call
+/// can come again.
+pub async fn take(
+    app: &App,
+    deployment: &str,
+    run: &Run,
+    call: &str,
+    args: &Value,
+    can: bool,
+) -> Result<Taken, String> {
+    let begun = std::time::Instant::now();
+    let caller = access::caller(app, &run.space, &run.id).await;
+    let caller = caller.map_err(|e| e.parts().2)?;
+    let out = match &caller.refused {
+        Some(why) => Err(no(why.clone())),
+        None => take_of(app, deployment, run, args, can).await,
+    };
+    let said = out.as_ref().map(|_| String::new()).map_err(No::clone);
+    record(app, &caller, call, TAKE, args, &said, begun).await;
+    out.map_err(|e| e.parts().2)
+}
+
+async fn take_of(app: &App, deployment: &str, run: &Run, args: &Value, can: bool) -> Out<Taken> {
+    let t = named(app, run, word(args, "helper", 200)?).await?;
+    let last = run_of(app, &t).await?;
+    let last = last.ok_or_else(|| no("the run of this helper is gone"))?;
+    if !can {
+        return Err(no(
+            "the runner of your sandbox is too old to take a change: make the changes yourself from the report",
+        ));
+    }
+    if last.state.active() {
+        return Err(no(
+            "this helper still works: wait for it or stop it first, then take its change",
+        ));
+    }
+    let scope = |thread: &str| scope(deployment, run, thread);
+    let state = object(app, &run.space, "runstate", &last.id).await?;
+    // A helper has the folders of its parent. In another repository with the
+    // same folder, its start commit is not there, and the runner says so.
+    let folder = |r: &Value| {
+        let mine = |m: &&RunRepo| r["folder"] == *m.folder;
+        run.repos.iter().find(mine).map(|m| m.folder.clone())
+    };
+    let (from, to) = (scope(&t.id), scope(&run.thread));
+    let change = crate::step_files::from_helper(app, &from, &to, &state, folder).await;
+    Ok(match change.map_err(no)?.filter(|c| !c.is_empty()) {
+        Some(c) => Taken::Change(c),
+        None => Taken::Nothing(format!("The helper \"{}\" changed no file.", t.title)),
+    })
 }
 
 async fn stop(app: &App, c: &Caller, args: &Value) -> Out<String> {
@@ -886,6 +987,25 @@ async fn report(app: &App, r: &Run) -> Res<Option<String>> {
     Ok(all.iter().rev().find(mine).map(|m| m.body.clone()))
 }
 
+/// The files that a helper changed, for its parent, with an empty line after
+/// them.
+fn changed(c: &Changes) -> String {
+    let n = c.files.len();
+    let mut s = format!(
+        "It changed {n} file{} (+{} -{}). They are not in your files until you take them with ether_helper_take:\n",
+        if n == 1 { "" } else { "s" },
+        c.additions,
+        c.deletions
+    );
+    for f in c.files.iter().take(FILES) {
+        s.push_str(&format!("- {} +{} -{}\n", f.path, f.additions, f.deletions));
+    }
+    if n > FILES {
+        s.push_str(&format!("- and {} more\n", n - FILES));
+    }
+    s + "\n"
+}
+
 /// What the parent hears of one helper.
 fn outcome(t: &Thread, run: Option<&Run>, last: Option<&str>) -> String {
     let who = format!("The helper \"{}\" ({})", t.title, t.id);
@@ -912,17 +1032,30 @@ fn outcome(t: &Thread, run: Option<&Run>, last: Option<&str>) -> String {
             false => part,
         }
     };
+    let changed = match own_changes(run).filter(|_| !run.state.active()) {
+        Some(c) => changed(&c),
+        None => String::new(),
+    };
     match (run.state, last) {
-        (RunState::Done, Some(s)) => format!("{who} finished. Its report:\n\n{}", said(s)),
-        (RunState::Done, None) => format!("{who} finished with no report."),
+        (RunState::Done, Some(s)) => {
+            format!("{who} finished. {changed}Its report:\n\n{}", said(s))
+        }
+        (RunState::Done, None) => format!("{who} finished with no report. {changed}")
+            .trim_end()
+            .into(),
         (RunState::Failed, _) => {
             let why = run.error.as_deref().unwrap_or("no reason is known");
-            format!("{who} failed: {}", cut(why, 2000))
+            format!("{who} failed: {}\n\n{changed}", cut(why, 2000))
+                .trim_end()
+                .into()
         }
         (RunState::Stopped, Some(s)) => {
-            format!("{who} was stopped. The last that it said:\n\n{}", said(s))
+            format!(
+                "{who} was stopped. {changed}The last that it said:\n\n{}",
+                said(s)
+            )
         }
-        (RunState::Stopped, None) => format!("{who} was stopped."),
+        (RunState::Stopped, None) => format!("{who} was stopped. {changed}").trim_end().into(),
         _ => format!("{who} still works."),
     }
 }
@@ -1006,6 +1139,46 @@ mod tests {
         assert!(s.contains("ether_thread_read: thread th-2"), "{s}");
         let s = outcome(&helper(), Some(&run("done")), Some("Found it."));
         assert!(s.ends_with("Its report:\n\nFound it."), "{s}");
+    }
+
+    #[test]
+    fn the_parent_hears_which_files_a_helper_changed() {
+        let mut r = run("done");
+        let own = |n: usize| {
+            let file = |i| json!({"path": format!("f{i}"), "additions": 2, "deletions": 1});
+            let files: Vec<Value> = (0..n).map(file).collect();
+            serde_json::from_value(json!({"files": files, "additions": 2 * n, "deletions": n}))
+        };
+        r.repos = vec![
+            RunRepo::new(GitHost::Github, "o/api", None),
+            RunRepo::new(GitHost::Github, "o/web", None),
+        ];
+        // Its change has the one that it started with in it.
+        r.repos[0].changes = own(3).unwrap();
+        r.repos[0].own = own(0).unwrap();
+        let s = outcome(&helper(), Some(&r), Some("Done."));
+        assert!(s.contains("finished. Its report:\n\nDone."), "{s}");
+        assert!(info(&helper(), Some(&r)).changes.is_none());
+
+        r.repos[1].own = own(1).unwrap();
+        let s = outcome(&helper(), Some(&r), Some("Done."));
+        assert!(s.contains("It changed 1 file (+2 -1)."), "{s}");
+        assert!(
+            s.contains(":\n- web/f0 +2 -1\n\nIts report:\n\nDone."),
+            "{s}"
+        );
+        assert_eq!(info(&helper(), Some(&r)).changes.unwrap().files.len(), 1);
+
+        r.repos[1].own = own(FILES + 2).unwrap();
+        r.state = RunState::Failed;
+        let s = outcome(&helper(), Some(&r), None);
+        assert!(
+            s.contains("failed: no reason is known\n\nIt changed 52 files"),
+            "{s}"
+        );
+        assert!(s.ends_with("- and 2 more"), "{s}");
+        r.state = RunState::Running;
+        assert!(outcome(&helper(), Some(&r), None).ends_with("still works."));
     }
 
     #[test]

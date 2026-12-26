@@ -3099,6 +3099,7 @@ export interface components {
         HelperInfo: {
             /** @description What it does now, or why it failed. */
             activity?: string | null;
+            changes?: components["schemas"]["Changes"] | null;
             /**
              * Format: int64
              * @description None while it works.
@@ -4705,6 +4706,7 @@ export interface components {
              *     on Azure DevOps.
              */
             name: string;
+            own?: components["schemas"]["Changes"] | null;
             pr?: components["schemas"]["PrRef"] | null;
             /** Format: int64 */
             seen_comment?: number;

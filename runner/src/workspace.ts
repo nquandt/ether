@@ -389,10 +389,11 @@ export function addErrors(err: string): { blank: string[]; other: boolean } {
   return { blank: [...known], other: lines.some((_, i) => blank[i] === undefined && !known.has(again[i] ?? "")) };
 }
 
-/** The change in the work folder, made with a temporary index. */
-export async function change(work: string, index: string, p: Points): Promise<Change> {
-  const none = { diff_base: "", diff_start: "", numstat: "", patch: Buffer.alloc(0), hidden: [], nested: [] };
-  if (!(await isRepo(work))) return none;
+/**
+ * Puts all that the work folder has, but no ignored file, into the temporary
+ * index `index`; the repositories inside with no commit yet, which stay out.
+ */
+export async function stageAll(work: string, index: string): Promise<string[]> {
   rmSync(index, { force: true });
   const env = { GIT_INDEX_FILE: index };
   if (!copyIndex(work, index) && (await head(work))) await git(work, ["read-tree", "HEAD"], env);
@@ -400,6 +401,15 @@ export async function change(work: string, index: string, p: Points): Promise<Ch
   const add = await git(work, ["add", "-A", "--ignore-errors"], { ...env, LC_ALL: "C" });
   const { blank, other } = addErrors(add.err);
   if (add.code !== 0 && (!blank.length || other)) throw new Error(`git add for a checkpoint failed: ${add.err.trim()}`);
+  return blank;
+}
+
+/** The change in the work folder, made with a temporary index. */
+export async function change(work: string, index: string, p: Points): Promise<Change> {
+  const none = { diff_base: "", diff_start: "", numstat: "", patch: Buffer.alloc(0), hidden: [], nested: [] };
+  if (!(await isRepo(work))) return none;
+  const env = { GIT_INDEX_FILE: index };
+  const blank = await stageAll(work, index);
   // With no commit yet: the change against the empty tree.
   const empty = (await git(work, ["hash-object", "-t", "tree", "--stdin"], {}, "")).out.trim();
   const { hidden, nested } = await hideSecrets(work, p.start ?? p.base ?? empty, env);

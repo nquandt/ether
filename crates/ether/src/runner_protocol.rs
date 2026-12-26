@@ -306,6 +306,10 @@ pub struct CheckpointRepo {
     pub diff_base: String,
     pub diff_start: String,
     pub numstat: String,
+    /// Of a helper: the numstat of what it changed itself, without the change
+    /// that it started with. None when the runner cannot tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<String>,
 }
 
 /// The refs of the pieces of a step's manifest.
@@ -370,6 +374,10 @@ pub enum Down {
         call: String,
         text: String,
         is_error: bool,
+        /// The change of a helper: the runner merges it into the work folder
+        /// and answers with how that ended, in place of `text`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        take: Option<Vec<TakeRepo>>,
     },
     ModelHead {
         call: String,
@@ -463,6 +471,22 @@ pub const START: &str = "start";
 /// [`Stage::repos`].
 pub const REPOS: &str = "repos";
 
+/// The ability of a runner, in the `ops` of its `hello`, to merge the change
+/// of a helper ([`Down::ToolResult`]).
+pub const TAKE: &str = "take";
+
+/// The change of a helper in one repository: the refs of two patches against
+/// the commit `start`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TakeRepo {
+    pub folder: String,
+    pub start: String,
+    /// What the helper started with; empty: no change.
+    pub before: Vec<String>,
+    /// What it has now.
+    pub after: Vec<String>,
+}
+
 /// A repository of a stage.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StageRepo {
@@ -500,6 +524,9 @@ pub struct StageFiles {
     pub max_secret: u64,
     pub max_count: u64,
     pub max_pack: u64,
+    /// The run is a helper: the runner keeps the change that it started with.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub helper: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -931,6 +958,7 @@ mod tests {
                     max_secret: 3,
                     max_count: 4,
                     max_pack: 5,
+                    helper: true,
                 }),
                 repos: None,
                 ship_only: true,
@@ -982,6 +1010,18 @@ mod tests {
                 call: "k1".into(),
                 text: "t".into(),
                 is_error: false,
+                take: None,
+            },
+            Down::ToolResult {
+                call: "k2".into(),
+                text: String::new(),
+                is_error: false,
+                take: Some(vec![TakeRepo {
+                    folder: "app".into(),
+                    start: "b".into(),
+                    before: Vec::new(),
+                    after: vec!["p0".into()],
+                }]),
             },
             Down::ModelHead {
                 call: "m1".into(),
@@ -1087,6 +1127,7 @@ mod tests {
             diff_base: String::new(),
             diff_start: String::new(),
             numstat: String::new(),
+            own: Some("1\t0\tx\n".into()),
         }]);
         let v = serde_json::to_value(&ck).unwrap();
         check(&root["$defs"]["checkpoint"], &root, &v).unwrap();

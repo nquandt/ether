@@ -16,6 +16,7 @@ import type { StageFiles } from "./protocol.ts";
 import { innerLink, KEEP, scan } from "./scan.ts";
 import type { Found, Scan } from "./scan.ts";
 import { isSecretFile, isSecretName } from "./secrets.ts";
+import { numstat, treeOf } from "./take.ts";
 import { git, isRepo, pool } from "./workspace.ts";
 import type { Change, Points, SavedChange } from "./workspace.ts";
 
@@ -81,6 +82,16 @@ interface Tree {
   /** With no repository in it, every file is saved. */
   repo: boolean;
   tracker: GitTracker | null;
+  /** Of a helper: what it started with; null when it is not known. */
+  given: Given | null;
+}
+
+/** The change that a helper started with, and the tree with it. */
+interface Given {
+  blob: Blob | null;
+  tree: string;
+  /** The last answer of `own`. */
+  last?: { patch: Buffer; own: string };
 }
 
 /** Repositories whose local commits are looked at at the same time. */
@@ -118,6 +129,8 @@ export class StepFiles {
   private manifest: Manifest | null = null;
   private clones = new Map<string, { key: string; clone: Clone }>();
   private lost: string[] = [];
+  /** The folders whose saved change did not come back. */
+  private readonly broken = new Set<string>();
 
   constructor(o: StepOptions) {
     this.o = o;
@@ -190,6 +203,7 @@ export class StepFiles {
     const b = await this.fetch(m.patch);
     if (Buffer.isBuffer(b)) return { base: m.base ?? m.start, start: m.start, patch: b };
     this.lost.push(`the newest change of ${folder || "the work folder"}: an older one may be there`);
+    this.broken.add(folder);
     return saved;
   }
 
@@ -211,13 +225,14 @@ export class StepFiles {
       const dir = join(this.o.work, place.folder);
       const old = kept?.has(place.folder) ?? false;
       // A folder with no commit is one that the agent has, not a clone.
-      const t: Tree = { place, dir, points: p, repo: p.start !== null && (await isRepo(dir)), tracker: null };
+      const t: Tree = { place, dir, points: p, repo: p.start !== null && (await isRepo(dir)), tracker: null, given: null };
       const r = old ? null : this.saved(place);
       if (t.repo) {
         if (!place.folder) await exclude(dir);
         t.tracker = await GitTracker.open(dir, join(this.o.state, `gitstate-${this.trees.length}`), p, old);
         if (r?.git && place.change) await this.commits(t, r.git, r.start);
         if (r?.git_lost && place.change) this.lose(place.folder, r.git_lost);
+        if (this.o.files.helper) t.given = await this.begun(t);
       }
       this.trees.push(t);
       files.push(...(r?.files ?? []).map((f) => ({ ...f, path: under(place.folder, f.path) })));
@@ -230,6 +245,41 @@ export class StepFiles {
     // The agent finds its keep folder; a link in its place stays as it is.
     if (!this.linked(`${KEEP}/x`)) mkdirSync(join(this.o.work, KEEP), { recursive: true });
     return note(told, this.lost, moved);
+  }
+
+  /**
+   * What a helper started with in this repository. Null when that is not
+   * sure: its own change is then not known, and nobody takes it.
+   */
+  private async begun(t: Tree): Promise<Given | null> {
+    const { place, points, dir } = t;
+    if (this.broken.has(place.folder) || points.start === null) return null;
+    const r = this.saved(place);
+    // A manifest that is there, but could not be read.
+    if (!r && this.o.files.manifest && !this.manifest) return null;
+    let patch: Buffer | "missing" | "sealed" | null = null;
+    if (r) {
+      if (r.given === undefined) return null;
+      if (r.start !== points.start && (r.given || r.patch)) return null;
+      if (r.given) patch = await this.fetch(r.given);
+      if (typeof patch === "string") return null;
+    }
+    return { blob: r?.given ?? null, tree: await treeOf(dir, this.index(), points.start, patch) };
+  }
+
+  /** Of a helper: the numstat of what it changed itself in the repository of `folder`. Undefined when that is not known. */
+  async own(folder: string, c: Change): Promise<string | undefined> {
+    const t = this.trees.find((x) => x.place.folder === folder);
+    if (!t?.given || t.points.start === null) return undefined;
+    if (!t.given.last?.patch.equals(c.patch)) {
+      const now = await treeOf(t.dir, this.index(), t.points.start, c.patch);
+      t.given.last = { patch: c.patch, own: await numstat(t.dir, t.given.tree, now) };
+    }
+    return t.given.last.own;
+  }
+
+  private index(): string {
+    return join(this.o.state, "own-index");
   }
 
   private lose(folder: string, what: string): void {
@@ -443,7 +493,7 @@ export class StepFiles {
         add(s, folder, null);
         continue;
       }
-      const r: Repo = { host, name, folder, start: t.points.start, base: t.points.base, files: [], patch: null, git: null, git_lost: null };
+      const r: Repo = { host, name, folder, start: t.points.start, base: t.points.base, files: [], patch: null, ...(t.given ? { given: t.given.blob } : {}), git: null, git_lost: null };
       // New secret files that Git does not ignore: the diff leaves them out.
       const at = new Set(s.files.map((f) => f.path));
       for (const path of c.hidden) {
@@ -655,7 +705,7 @@ function refsIn(m: Manifest, own: string[]): Set<string> {
   for (const l of [m.files, ...m.repos.map((r) => r.files)]) {
     for (const f of l) if (f.link === undefined) for (const p of f.pieces) refs.add(p.ref);
   }
-  for (const r of m.repos) for (const b of [r.patch, r.git?.pack]) for (const p of b?.pieces ?? []) refs.add(p.ref);
+  for (const r of m.repos) for (const b of [r.patch, r.given, r.git?.pack]) for (const p of b?.pieces ?? []) refs.add(p.ref);
   return refs;
 }
 

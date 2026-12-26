@@ -41,6 +41,11 @@ export interface Repo {
   /** Ignored and secret files; the paths are from the repository's folder. */
   files: Entry[];
   patch: Blob | null;
+  /**
+   * Of a helper: the patch against `start` that it started with, the change
+   * of its parent (null: none). Not there when it is not known.
+   */
+  given?: Blob | null;
   git: GitState | null;
   /** Why local commits or the staged state are not in it. */
   git_lost: string | null;

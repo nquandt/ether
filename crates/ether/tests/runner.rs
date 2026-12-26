@@ -311,6 +311,7 @@ async fn a_run_over_the_runner_connection() {
         call: call.clone(),
         text: "Keep as redirect".into(),
         is_error: false,
+        take: None,
     });
     let mut last = 0;
     let mut replay_checked = false;
