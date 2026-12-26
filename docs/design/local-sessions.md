@@ -89,7 +89,7 @@ Both use the same parts, and what Ether adds for one is there for the other:
 | `ask_person`, `keep_changes`, `open_pr` | sandbox only: in a terminal the agent asks the person there, and uses the computer's own `git` |
 | `ether-runner` | sandbox only: it clones, saves checkpoints and shuts the sandbox down, and a local session has none of these. Pi runs with its TUI in place of RPC. |
 
-A new tool of the Assistant must work in both. A test compares the two lists.
+A new tool of the Assistant must work in both. A test compares the two lists. The tools for [helpers](#helpers) are in both too, with other texts and another start and take.
 
 ## Parts
 
@@ -162,6 +162,12 @@ The questions are not a wall. A permitted command can do what the person can do.
 - Only the leader of the space needs the new routes (`local/1`).
 - A new question, and the end of a turn that the person did not stop, make a notice for the phone ([decisions.md](../decisions.md#notifications-when-an-agent-finishes-and-from-ether-chat-owner-2026-12-26)). The `local` record keeps the last question and the last end that had one, so a terminal that connects again sends nothing twice.
 - A computer that is silent makes the state "Not connected", not a failed run.
+
+## Helpers
+
+The agent can give a part of its work to a helper in a sandbox, if the person has helpers on ([helpers.md](helpers.md#from-a-local-session)). The helper gets the task text and, if the agent names one, a clone of a repository from its Git host. It gets nothing of the computer. Its change comes back as a patch file in Ether's own folder, and the agent applies it with its normal tools and questions.
+
+The tool calls go the way of the other Ether tools, but the API answers them itself, not the gateway code. A wait ends after 2 minutes, and the agent calls again. The terminal sends a call that broke again, with the same ID.
 
 ## A company deployment
 

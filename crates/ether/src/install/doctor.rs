@@ -38,8 +38,6 @@ pub struct Facts {
     /// Linux: whether this user can open /dev/kvm (user scope), or whether
     /// the `ether` user is in the group kvm (system scope).
     pub kvm: Option<bool>,
-    /// Whether Docker answers.
-    pub docker: Option<bool>,
     /// Where the store (the bucket) is, without a secret.
     pub store: Option<String>,
     /// The store is a folder: the data is only on this computer.
@@ -168,7 +166,6 @@ pub async fn gather(env: &Env, scope: Option<Scope>, data: Option<PathBuf>) -> F
         msb_ready,
         image,
         kvm,
-        docker: Some(crate::harness::docker_state().await.is_ok()),
         store,
         store_only_here,
         restart_current,
@@ -300,8 +297,8 @@ pub fn advice(f: &Facts) -> Vec<String> {
             ));
         }
     }
-    if f.msb_ready != Some(true) && f.docker != Some(true) {
-        out.push("no sandbox driver works: the node serves and leads, and runs no agents. Fix microsandbox (above), or start Docker as the fallback".into());
+    if f.msb_ready != Some(true) {
+        out.push("microsandbox does not run here: the node serves and leads, and runs no agents until this is fixed (see above)".into());
     }
     out
 }
@@ -380,7 +377,6 @@ pub fn report(f: &Facts) -> String {
     if f.kvm.is_some() {
         line("kvm access", opt(f.kvm));
     }
-    line("docker", opt(f.docker));
     if f.restart_current.is_some() {
         line(
             "restart after update",
@@ -422,7 +418,6 @@ mod tests {
             msb_ready: Some(true),
             image: Some(true),
             kvm: (os == Os::Linux).then_some(true),
-            docker: Some(false),
             store: Some("/var/lib/ether/referee".into()),
             store_only_here: true,
             restart_current: (os == Os::Windows && scope == Scope::System).then_some(true),
@@ -455,7 +450,7 @@ mod tests {
         assert!(a.contains(
             "dism /online /enable-feature /featurename:HypervisorPlatform /all /norestart"
         ));
-        assert!(a.contains("no sandbox driver works"));
+        assert!(a.contains("runs no agents"));
     }
 
     #[test]

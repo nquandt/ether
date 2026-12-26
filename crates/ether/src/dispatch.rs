@@ -51,7 +51,7 @@ impl Needs {
         self.kind.is_none() && self.image.is_none() && self.labels.is_empty()
     }
 
-    /// The needs in words, for example `kind docker, label gpu`.
+    /// The needs in words, for example `kind microsandbox, label gpu`.
     pub fn words(&self) -> String {
         let mut out = Vec::new();
         if let Some(k) = self.kind {
@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn a_node_that_lacks_the_image_has_no_free_slot_and_the_run_says_why() {
-        let mut c = cap(2, &[D], &[], 0);
+        let mut c = cap(2, &[M], &[], 0);
         assert_eq!(free(&c, 1), 1);
         c.image_missing = true;
         c.free = free(&c, 0);
@@ -249,25 +249,25 @@ mod tests {
         let one = [("a".to_string(), c.clone())];
         assert!(reason(&one, &none, true).unwrap().contains("sandbox image"));
         // Another node is only busy, or free.
-        let busy = reason(&all(cap(0, &[D], &[], 0)), &none, false).unwrap();
+        let busy = reason(&all(cap(0, &[M], &[], 0)), &none, false).unwrap();
         assert!(busy.contains("free slot"), "{busy}");
-        assert_eq!(reason(&all(cap(1, &[D], &[], 0)), &none, false), None);
+        assert_eq!(reason(&all(cap(1, &[M], &[], 0)), &none, false), None);
     }
 
-    const D: SandboxKind = SandboxKind::Docker;
     const M: SandboxKind = SandboxKind::Microsandbox;
+    const A: SandboxKind = SandboxKind::Aca;
 
     #[test]
     fn a_node_qualifies_by_kind_image_and_every_label() {
-        let c = cap(1, &[D], &["gpu", "big-disk"], 0);
+        let c = cap(1, &[M], &["gpu", "big-disk"], 0);
         assert!(qualifies(&c, &Needs::default()));
         let need = |kind, image: Option<&str>, labels: &[&str]| Needs {
             kind,
             image: image.map(String::from),
             labels: labels.iter().map(|l| l.to_string()).collect(),
         };
-        assert!(qualifies(&c, &need(Some(D), Some("img"), &["gpu"])));
-        assert!(!qualifies(&c, &need(Some(M), None, &[])));
+        assert!(qualifies(&c, &need(Some(M), Some("img"), &["gpu"])));
+        assert!(!qualifies(&c, &need(Some(A), None, &[])));
         assert!(!qualifies(&c, &need(None, Some("other"), &[])));
         assert!(!qualifies(&c, &need(None, None, &["gpu", "windows"])));
     }
@@ -283,8 +283,8 @@ mod tests {
             repos: &[],
             since: 10_000,
         };
-        let mine = cap(1, &[D], &[], 10_000);
-        let pref = vec![("node-p".to_string(), cap(1, &[D], &[], 10_000))];
+        let mine = cap(1, &[M], &[], 10_000);
+        let pref = vec![("node-p".to_string(), cap(1, &[M], &[], 10_000))];
         let w = want(Some("node-p"));
         assert_eq!(claim("node-a", &mine, &pref, &w, 10_000), Claim::Hold);
         assert_eq!(claim("node-a", &mine, &pref, &w, 14_999), Claim::Hold);
@@ -293,11 +293,11 @@ mod tests {
         assert_eq!(claim("node-p", &mine, &[], &w, 10_000), Claim::Take);
         // No hold when the preferred machine is busy, or not live (the
         // caller passes live records only), or there is no preference.
-        let busy = vec![("node-p".to_string(), cap(0, &[D], &[], 10_000))];
+        let busy = vec![("node-p".to_string(), cap(0, &[M], &[], 10_000))];
         assert_eq!(claim("node-a", &mine, &busy, &w, 10_000), Claim::Take);
         // Busy in a record from before the run waited: its slot may be free
         // now (the thread's last turn ended there), so the hold applies.
-        let before = vec![("node-p".to_string(), cap(0, &[D], &[], 9_999))];
+        let before = vec![("node-p".to_string(), cap(0, &[M], &[], 9_999))];
         assert_eq!(claim("node-a", &mine, &before, &w, 10_000), Claim::Hold);
         assert_eq!(claim("node-a", &mine, &before, &w, 15_000), Claim::Take);
         assert_eq!(claim("node-a", &mine, &[], &w, 10_000), Claim::Take);
@@ -310,7 +310,7 @@ mod tests {
             labels: vec!["gpu".into()],
             ..Default::default()
         };
-        let mine_gpu = cap(1, &[D], &["gpu"], 10_000);
+        let mine_gpu = cap(1, &[M], &["gpu"], 10_000);
         let w = Want {
             needs: &gpu,
             prefer: Some("node-p"),
@@ -334,8 +334,8 @@ mod tests {
             repos: &repos,
             since: 0,
         };
-        let mine = cap(1, &[D], &[], 0);
-        let mut cached = cap(1, &[D], &[], 0);
+        let mine = cap(1, &[M], &[], 0);
+        let mut cached = cap(1, &[M], &[], 0);
         cached.repos = vec!["o/r".into()];
         let others = vec![("node-c".to_string(), cached.clone())];
         assert_eq!(claim("node-a", &mine, &others, &w, 0), Claim::Hold);
@@ -351,15 +351,15 @@ mod tests {
     #[test]
     fn the_queued_reason_comes_from_the_live_records() {
         let gpu = Needs {
-            kind: Some(D),
+            kind: Some(M),
             labels: vec!["gpu".into()],
             ..Default::default()
         };
-        let a = ("node-a".to_string(), cap(0, &[D], &[], 0));
-        let b = ("node-b".to_string(), cap(0, &[D], &[], 0));
+        let a = ("node-a".to_string(), cap(0, &[M], &[], 0));
+        let b = ("node-b".to_string(), cap(0, &[M], &[], 0));
         assert_eq!(
             reason(&[a.clone(), b.clone()], &gpu, false).as_deref(),
-            Some("Waiting for a node with: kind docker, label gpu")
+            Some("Waiting for a node with: kind microsandbox, label gpu")
         );
         let none = Needs::default();
         assert_eq!(
@@ -373,13 +373,13 @@ mod tests {
         // A company: no nodes in the words.
         assert_eq!(
             reason(&[a.clone(), b.clone()], &gpu, true).as_deref(),
-            Some("Waiting for a sandbox with: kind docker, label gpu")
+            Some("Waiting for a sandbox with: kind microsandbox, label gpu")
         );
         assert_eq!(
             reason(&[a.clone(), b.clone()], &none, true).as_deref(),
             Some("Waiting for a free sandbox")
         );
-        let free = ("node-c".to_string(), cap(1, &[D], &[], 0));
+        let free = ("node-c".to_string(), cap(1, &[M], &[], 0));
         assert_eq!(reason(&[a, b, free], &none, false), None);
         assert_eq!(
             reason(&[], &none, false),
@@ -393,8 +393,8 @@ mod tests {
     fn a_record_older_than_30_s_is_offline() {
         assert_eq!(RECORD_EVERY, Duration::from_secs(10));
         let board = Board::default();
-        board.seen("node-b", Some(cap(1, &[D], &[], 100_000)));
-        board.seen("node-c", Some(cap(1, &[D], &[], 75_000)));
+        board.seen("node-b", Some(cap(1, &[M], &[], 100_000)));
+        board.seen("node-c", Some(cap(1, &[M], &[], 75_000)));
         board.seen("node-d", None);
         let ids = |now| {
             board

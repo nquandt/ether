@@ -408,7 +408,7 @@ mod tests {
         conformance::Env {
             deployment: format!("test{}", crate::app::random_hex(4)),
             node: "node_a".into(),
-            kind: SandboxKind::Docker,
+            kind: SandboxKind::Microsandbox,
             image: "ether-sandbox:fake".into(),
             command: vec!["sleep".into(), "600".into()],
             faults,
@@ -420,7 +420,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_fake_group_passes_the_conformance_suite() {
-        let g = FakeGroup::new(SandboxKind::Docker, 8);
+        let g = FakeGroup::new(SandboxKind::Microsandbox, 8);
         let report = conformance::run(&g, &env(Some(&g)))
             .await
             .expect("conformance");
@@ -485,7 +485,7 @@ mod tests {
                 self.0.exec(sb, a).await
             }
         }
-        let g = Leaky(FakeGroup::new(SandboxKind::Docker, 8));
+        let g = Leaky(FakeGroup::new(SandboxKind::Microsandbox, 8));
         let err = conformance::run(&g, &env(None))
             .await
             .expect_err("must fail");

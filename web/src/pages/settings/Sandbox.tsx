@@ -13,7 +13,7 @@ import { EtherHead } from './parts';
 
 /** Which sandboxes keep to the numbers: the same text on both pages. */
 const WHERE =
-  'Docker and microsandbox keep to the CPUs and the memory; the disk is the free disk of the machine. Azure sandbox groups keep to all three. A run with no sandbox (on the host) has no limits.';
+  'microsandbox keeps to the CPUs and the memory; the disk is the free disk of the machine. Azure sandbox groups keep to all three. A run with no sandbox (on the host) has no limits.';
 
 /** The text of `of(object)` of a form's four numbers, for "Review changes". */
 const numberFields = (form: Form, of: (o: Record<string, unknown>) => unknown) =>

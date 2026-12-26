@@ -74,7 +74,7 @@ ether storage move <location> [--no-wait]
 - A data folder with no node gets a one-node deployment, as `ether up` makes it: the config, an owner key in `owner/` and a membership. The install shows the recovery key one time: on a terminal it prints it; else (a script, a service, a job whose output a log keeps) it writes it to `recovery-key-<deployment>.txt` in the data folder, readable only by the user that runs the install, and prints only that path. Move that file somewhere safe and delete it. Then `ether --data <data> claim` prints a claim link.
 - `--member` saves a membership from `ether owner sign` (a node of an existing deployment).
 - `ether uninstall` removes the start of the node (and in the system scope the program folder). The data folder stays unless `--purge`.
-- `ether doctor` shows which scopes are installed, the data folder, whether a node runs, the `msb` in use, whether `msb doctor` passes, whether the sandbox image is there, Docker, and on Linux KVM access. It also checks the public address (see "Check the public address"). It ends with what is missing and the command that fixes it.
+- `ether doctor` shows which scopes are installed, the data folder, whether a node runs, the `msb` in use, whether `msb doctor` passes, whether the sandbox image is there, and on Linux KVM access. It also checks the public address (see "Check the public address"). It ends with what is missing and the command that fixes it.
 - `ether storage show` says where the data of the deployment lives (as the signed-in owner over the API, or over the local socket of the node; see "Which way a client command goes"). With a folder it says that the data is only on this computer.
 - `ether storage test <location>` tests a cloud location and `ether storage move <location>` moves the store there (see "Cloud storage" in [v1-progress.md](v1-progress.md)). Only an owner may. The credential comes from the environment, never from the command line, and goes to the node in the request body; the CLI never prints or logs it: `ETHER_AZURE_SAS` or `ETHER_AZURE_ACCOUNT_KEY` for Azure Blob (or no secret with Entra: `ETHER_AZURE_AUTH`, see "Azure Blob with Microsoft Entra" below), `ETHER_S3_ACCESS_KEY_ID` and `ETHER_S3_SECRET_ACCESS_KEY` for R2 and S3. The node keeps it in `storage.key` in its data folder. Locations: `azure+https://<account>.blob.core.windows.net/<container>[/<prefix>]`, `s3+https://<account id>.r2.cloudflarestorage.com/<bucket>?region=auto`, `s3+https://<endpoint>/<bucket>?region=<region>`. Stop the other nodes first; afterwards set them up with `ether setup --referee <location>` and the same environment.
 - `ether service install` and `ether service uninstall` still work: the system scope on Windows, the user scope on Linux and macOS.
@@ -96,11 +96,11 @@ Only one node runs on a data folder: the node holds a lock on `node.lock` in it.
 
 ## Sandboxes
 
-Runs use microsandbox (`msb` 0.8.7) where it runs, else Docker. See [decisions.md](decisions.md), "Sandboxes". A sandbox of both kinds has no way to the internet or to your network but the node's egress proxy, which says which hosts are open ([decisions.md](decisions.md#egress-layer-2026-12-21)).
+Runs use microsandbox (`msb` 0.8.7), so a computer that runs agents needs virtualization (the table below). A computer without it serves the web app and leads, with 0 slots. See [decisions.md](decisions.md), "Sandboxes". A sandbox has no way to the internet or to your network but the node's egress proxy, which says which hosts are open ([decisions.md](decisions.md#egress-layer-2026-12-21)).
 
 The open hosts are the Git hosts and the public package hosts: npm, NuGet, crates.io, Rust, Go, .NET, PyPI, Node.js and the Debian packages. To change the package hosts, edit `egress.packages` in `config.json` and start the node again. It takes `all` (the default), `none`, or a list of names and hosts, for example `npm,node,packages.example.com`. A sandbox can only read from these hosts.
 
-**The sandbox image.** Each version of Ether has its own image (`ghcr.io/nquandt/ether-sandbox:<tag>`; `ether node sandbox-image --name` prints the name). The node gets it by itself, also after an update that changes the image. The node serves at once, and runs wait until the image is here ("Waiting for the sandbox image"). If the registry does not answer, the node builds the image when Docker runs on the computer, else it tries again after 30 s, then more slowly, up to every 10 minutes. For a computer that cannot reach the registry, run `ether node sandbox-image`: it builds the image with Docker. Ether does not remove the images of older versions: remove them with `msb image rm` or `docker image rm`.
+**The sandbox image.** Each version of Ether has its own image (`ghcr.io/nquandt/ether-sandbox:<tag>`; `ether node sandbox-image --name` prints the name). The node gets it by itself, also after an update that changes the image. The node serves at once, and runs wait until the image is here ("Waiting for the sandbox image"). If the registry does not answer, the node builds the image when Docker runs on the computer, else it tries again after 30 s, then more slowly, up to every 10 minutes. For a computer that cannot reach the registry, run `ether node sandbox-image`: it builds the image with Docker. Ether does not remove the images of older versions: remove them with `msb image rm`, and with `docker image rm` where Docker built them.
 
 - **User scope**: install microsandbox for yourself with its own installer, pinned to 0.8.7:
   - Windows (PowerShell): `$env:MSB_INSTALL_VERSION='0.8.7'; irm https://github.com/superradcompany/microsandbox/releases/download/v0.8.7/install.ps1 | iex`
@@ -116,7 +116,20 @@ What each OS needs:
 | Linux, system scope | the `ether` user is in the group `kvm` | the installer does it; else `sudo usermod -aG kvm ether` |
 | macOS | Apple silicon | nothing more |
 
-Docker is the fallback. In the Linux system scope, `sudo usermod -aG docker ether` lets the node use it (the `docker` group is as strong as root, so the installer only prints this).
+### From the Docker sandbox of an older version
+
+Older versions could run agents in Docker containers. That kind is gone. A node with `"sandbox": "docker"` in its `config.json` uses microsandbox now, and says so in its log at each start until you change the value to `microsandbox`. If microsandbox does not run on the computer, the node has 0 slots; `ether doctor` says what is missing. Docker is needed only to build the sandbox image from source.
+
+Ether does not remove what the old sandboxes left in Docker. To remove it, first update every node on the computer: a node of the old version still uses its containers. A kept sandbox of a thread is removed too; the thread goes on in a new one, from its last checkpoint. The labels below are only on what Ether made. In a shell (on Windows, Git Bash):
+
+```
+docker ps -aq --filter label=ether.run | xargs -r docker rm -f
+docker ps -aq --filter label=ether.egress | xargs -r docker rm -f
+docker network ls -q --filter label=ether.egress | xargs -r docker network rm
+docker image ls ghcr.io/nquandt/ether-sandbox    # then docker image rm <name>, if you do not need them
+```
+
+In the Linux system scope, if you put the `ether` user in the group `docker` for this, take it out: `sudo gpasswd -d ether docker`. That group is as strong as root.
 
 ### The model gateway port
 
@@ -125,11 +138,9 @@ Sandboxes call models through the node's gateway (`/gw/<run token>/...`). It has
 | Sandbox | The node listens on (default) | The sandbox calls |
 | --- | --- | --- |
 | microsandbox | `127.0.0.1:4748` | `host.microsandbox.internal:4748` (microsandbox sends it to the host's loopback) |
-| Docker Desktop (Windows, macOS) | `127.0.0.1:4748` | `host.docker.internal:4748` (Docker Desktop sends it to the host's loopback) |
-| Docker on Linux | `127.0.0.1:4748` and the Docker bridge gateway (`docker network inspect bridge`, often `172.17.0.1`) at port 4748 | `host.docker.internal:4748` (`host-gateway`, the bridge gateway) |
 | host (tests only) | `127.0.0.1:4748` | `127.0.0.1:4748` |
 
-To change it, set `gateway_http` in `config.json` to a list of addresses on one port, for example `["127.0.0.1:4758"]` (add the bridge gateway for Docker on Linux, or the address of a Docker network that your engine uses for `host-gateway`). Keep these addresses off any tunnel, proxy, port forward or public interface: a run token works on the gateway while its run lives. No firewall rule is needed for it; a host firewall that blocks the Docker bridge must let the containers reach port 4748 on it. If the port is in use, the node does not start and says so.
+To change it, set `gateway_http` in `config.json` to a list of addresses on one port, for example `["127.0.0.1:4758"]`. Keep these addresses off any tunnel, proxy, port forward or public interface: a run token works on the gateway while its run lives. No firewall rule is needed for it. If the port is in use, the node does not start and says so.
 
 ## Windows
 
@@ -245,11 +256,11 @@ What happens when a node goes away:
 - **No answered write is lost**: the leader answers a write only once it is shipped to the store (the bucket, or the local folder). Writes that come within 200 ms of each other share one ship (`ship_group_ms` in `config.json`). A write that cannot be shipped within 10 s, or whose leader lost the lease before the ship, ends with 503 and `Retry-After`: it was not saved. Measured on one Windows computer with a folder store (release builds, 100 writes one after the other, then 20 writes after 0.5 s with none, then 10 writes at once, five times): a read is the same (0.7 ms); a write one after the other went from 3.7 ms to 201 ms (each waits for the next ship); a lone write from 15 ms to 28 ms; 10 writes at once from 33 ms to 202 ms in all (one ship). On two Linux nodes with an Azure Blob store, a write on the leader takes 0.04–0.2 s, and a request through the follower 0.13 s for a read and 0.18–0.39 s for a write (before whole requests: 0.31 s and 0.2 s). Before, a crash could lose the writes of the last second, even though they were answered.
 - **Work on GitHub or Azure DevOps is not done twice**: a change that needs the Git host (open a PR, a comment on the PR, the issue or the work item) is a row of the space's outbox, written in the same write as the change, so it is shipped with it. Only the leader of the space carries the rows out, the oldest of each PR or issue first, with a wait after a failure (5 s, doubling, at most 10 minutes). A node can stop after the call and before it records the result; the next leader then calls again, and first looks for what the earlier call made: a PR of the branch with the hidden marker `<!-- ether:<key> -->` in its body, a comment with the same marker (on Azure DevOps PRs, a thread with the property `ether.key`, which the API keeps). It records what it found and creates nothing a second time. After 6 failed tries the row waits, and the Inbox shows a problem with Retry.
 - **The node comes back**: it starts as a follower of the new leader (the lease epoch went up, so its old leases are fenced) and serves again at once. Each node logs `space <space>: leader, epoch N` or `space <space>: follower of <node ID>` when its role changes.
-- **No sandbox**: a node where neither microsandbox nor Docker runs starts with 0 slots: it serves and leads, and runs no agents. The other nodes take the runs.
+- **No sandbox**: a node where microsandbox does not run starts with 0 slots: it serves and leads, and runs no agents. The other nodes take the runs.
 
 Update the nodes one by one: v0.1.7 and later work on one store, and a run goes on when its node stops for the update. Until every node has the new version, keep one repository in each project. With `ETHER_CHECKPOINT_KEY` set, the store is encrypted only when no old node is left; after that, there is no way back to the old version.
 
-Checked on 2026-12-21 on one computer, with two or three Linux machines in containers (each with its own sandbox engine, data folder and node key) and a folder store, and with the runner path on (the default since 0.1.21):
+Checked on 2026-12-21 on one computer, with two or three Linux machines in containers (each with its own sandbox engine, data folder and node key) and a folder store, and with the runner path on (the default since 0.1.21). The Docker sandbox of that version is gone now:
 
 - Runs spread over three machines with one slot each; the fourth run waits, and goes to the machine that is free first (Docker and microsandbox).
 - A machine loses its power in the middle of a turn: another one takes the run 21 to 29 s later and has all files, also ignored and secret files and local commits (Docker and microsandbox).

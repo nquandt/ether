@@ -4923,7 +4923,7 @@ export interface components {
          * @description How a run's harness runs.
          * @enum {string}
          */
-        SandboxKind: "microsandbox" | "docker" | "host" | "aca";
+        SandboxKind: "microsandbox" | "host" | "aca";
         /** @description The most that a project may set. Of the deployment. */
         SandboxLimits: {
             /** Format: int32 */
@@ -8832,6 +8832,11 @@ export interface operations {
                 backend?: string | null;
                 /** @description A model of it; else its default one. */
                 model?: string | null;
+                /**
+                 * @description The terminal can serve the helper tools. It gets them if the person has
+                 *     helpers on.
+                 */
+                helpers?: boolean;
             };
             header?: never;
             path: {

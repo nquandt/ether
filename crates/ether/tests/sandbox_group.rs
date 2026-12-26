@@ -3,10 +3,10 @@
 //! - The fake group: always.
 //! - The host group: with `ETHER_TEST_HOST_GROUP=1` (needs `node` on the
 //!   PATH).
-//! - The Docker group: with `ETHER_TEST_DOCKER_GROUP=1` (needs Docker and
-//!   the sandbox image, `ETHER_TEST_IMAGE` or the default tag).
-//! - The microsandbox group: with `ETHER_TEST_MSB_GROUP=1` (needs `msb`;
-//!   `ETHER_TEST_MSB_HOME` for its home, and the image as above).
+//! - The microsandbox group: with `ETHER_TEST_MSB_GROUP=1` (needs `msb`,
+//!   `ETHER_TEST_MSB_HOME` for its home, and the sandbox image,
+//!   `ETHER_TEST_IMAGE` or the default tag). The workflow `sandbox-image.yml`
+//!   runs it.
 //! - The ACA sandbox group: with `ETHER_TEST_ACA_GROUP=1`, the group's
 //!   resource ID in `ETHER_ACA_TEST_GROUP` and its region in
 //!   `ETHER_ACA_TEST_REGION` (or the host in `ETHER_ACA_TEST_ENDPOINT`).
@@ -28,8 +28,8 @@
 //!   and a public host is refused. It deletes its sandbox and checks that
 //!   none is left.
 //!
-//! Without its variable a test passes at once and says it skipped: CI never
-//! depends on Docker or microsandbox.
+//! Without its variable a test passes at once and says it skipped: the
+//! normal CI does not depend on microsandbox.
 
 use ether::sandbox::conformance::{self, Env, Report};
 use ether::sandbox::egress::EgressProxy;
@@ -39,7 +39,7 @@ use std::collections::BTreeMap;
 use ether::sandbox::aca::{AcaAuth, AcaConfig, AcaGroup};
 use ether::sandbox::{
     EgressPolicy, LABEL_DEPLOYMENT, LABEL_RUN, Route, SandboxGroup, SandboxKind, SandboxRef,
-    SandboxSpec, Secret, Size, docker, host, labels, msb, sandbox_name,
+    SandboxSpec, Secret, Size, host, labels, msb, sandbox_name,
 };
 
 fn on(var: &str) -> bool {
@@ -73,8 +73,8 @@ fn show(name: &str, r: &Report) {
 
 #[tokio::test]
 async fn the_fake_group_conforms() {
-    let g = FakeGroup::new(SandboxKind::Docker, 4);
-    let mut e = env(SandboxKind::Docker, "ether-sandbox:fake".into(), None);
+    let g = FakeGroup::new(SandboxKind::Microsandbox, 4);
+    let mut e = env(SandboxKind::Microsandbox, "ether-sandbox:fake".into(), None);
     e.faults = Some(&g);
     let r = conformance::run(&g, &e).await.expect("conformance");
     show("fake", &r);
@@ -101,31 +101,6 @@ async fn the_host_group_conforms() {
     };
     let r = conformance::run(&g, &e).await.expect("conformance");
     show("host", &r);
-}
-
-#[tokio::test]
-async fn the_docker_group_conforms() {
-    if !on("ETHER_TEST_DOCKER_GROUP") {
-        eprintln!("skipped: set ETHER_TEST_DOCKER_GROUP=1 to run");
-        return;
-    }
-    let img = image(ether::sandbox_image::reference());
-    let e = env(
-        SandboxKind::Docker,
-        img.clone(),
-        Some("host.docker.internal"),
-    );
-    let g = docker::DockerGroup::new(docker::DockerOpts {
-        deployment: e.deployment.clone(),
-        node: e.node.clone(),
-        images: vec![img.clone()],
-        forwarder_image: img,
-        proxy: EgressProxy::new(),
-        slots: 4,
-    });
-    let r = conformance::run(&g, &e).await;
-    g.teardown().await.expect("teardown");
-    show("docker", &r.expect("conformance"));
 }
 
 #[tokio::test]

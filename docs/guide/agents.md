@@ -30,6 +30,8 @@ In the thread, each helper has a line with its state, its time, its cost and how
 
 You cannot write to a helper: write in the thread of its agent. You can stop one on its own page. When the agent finishes or you stop it, its helpers stop too.
 
+An agent in your terminal can have helpers too: see [Helpers of a session](local-sessions.md#helpers-of-a-session).
+
 A helper is not in **Threads** or the **Inbox**. **Search** finds it and says which thread it is from.
 
 ## The page of an agent
