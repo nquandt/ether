@@ -4,6 +4,7 @@
  * `Output`, one more line in `outputsOf` and one more row in pages/ThreadPanel.tsx.
  */
 import type { PrRef, ThreadFile, ThreadView } from '../api/client';
+import type { Shelf } from './canvas';
 import { newestFiles } from './files';
 import { capital, plural } from './format';
 import { hostName } from './host';
@@ -67,14 +68,14 @@ function prOutput(pr: PrRef): Output {
  * thread keeps the newest PR of each repository, also from an older run; the
  * run's own copy of a PR wins.
  */
-export function outputsOf(v: Pick<ThreadView, 'thread' | 'run'>, files: readonly ThreadFile[] = []): Output[] {
+export function outputsOf(v: Pick<ThreadView, 'thread' | 'run'>, files: readonly ThreadFile[] = [], shelf?: Shelf): Output[] {
   const now = runPrs(v.run);
   const seen = new Set(now.map((p) => p.url));
   const prs = [...now, ...(v.thread.prs ?? []).filter((p) => !seen.has(p.url))];
   const c = runChanges(v.run);
   return [
     ...prs.map(prOutput),
-    ...newestFiles(files).map((n) => ({ kind: 'file' as const, key: `file:${n.file.name}`, ...n })),
+    ...newestFiles(files, shelf).map((n) => ({ kind: 'file' as const, key: `file:${shelf?.canvases.get(n.file.id)?.key ?? n.file.name}`, ...n })),
     ...(c.files.length > 0 ? [{ kind: 'changes' as const, key: 'changes', files: c.files.length, additions: c.additions, deletions: c.deletions }] : []),
   ];
 }

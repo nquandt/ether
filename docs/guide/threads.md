@@ -124,7 +124,7 @@ On a phone, and in a window that is too narrow for both, a file has its own page
 
 ### A design canvas
 
-An agent can save a design as many pages, with a `canvas.json` that says where each page is. When you open `canvas.json`, you see the pages together as boards, with their titles and notes.
+An agent can save a design as many pages, with a `canvas.json` that says where each page is. The thread shows one card for it, with the title of the canvas, in place of a card for each page. When you open it, you see the pages together as boards, with their titles and notes. Two canvases with different titles are two cards.
 
 - Drag to move, or turn the mouse wheel. On a phone, use one finger.
 - Hold **Ctrl** (**Cmd** on a Mac) and turn the wheel to zoom, or pinch. The buttons at the bottom right zoom too, and **Fit** shows everything.

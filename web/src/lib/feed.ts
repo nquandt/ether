@@ -11,6 +11,7 @@
  */
 import type { Message, Run, Start, Step, ThreadFile } from '../api/client';
 import { answeredQuestions } from './answers';
+import { NO_CANVAS, type Shelf } from './canvas';
 import { newestFiles } from './files';
 import { plural } from './format';
 import { lasted } from './start';
@@ -81,7 +82,7 @@ export type FeedItem =
   /** The start of the run's newest sandbox; `where`: what its step says ("Set up on mini-1"). */
   | { type: 'start'; key: string; start: Start; where: string | null }
   /** A file that the run saved, at the time it did; `newest`: no later version of it. */
-  | { type: 'file'; key: string; f: ThreadFile; newest: boolean }
+  | { type: 'file'; key: string; f: ThreadFile; newest: boolean; at: number }
   /** A question or an answer that no message of the thread holds, or a line of Ether. */
   | { type: 'line'; key: string; text: string };
 
@@ -181,11 +182,11 @@ function importedGroup(m: Message): Group {
 }
 
 /** The feed of an imported thread or a local session: its messages with their tool lines and files, and a line for each new day. */
-export function importedFeed(messages: Message[], files: readonly ThreadFile[], day: (ms: number) => string): FeedItem[] {
+export function importedFeed(messages: Message[], files: readonly ThreadFile[], day: (ms: number) => string, shelf?: Shelf): FeedItem[] {
   const out: FeedItem[] = [];
   let last = '';
-  for (const i of feedOf(messages, [], null, files)) {
-    const at = i.type === 'message' ? i.m.created : i.type === 'file' ? i.f.created : null;
+  for (const i of feedOf(messages, [], null, files, shelf)) {
+    const at = i.type === 'message' ? i.m.created : i.type === 'file' ? i.at : null;
     const today = at == null ? last : day(at);
     if (at != null && today !== last) {
       last = today;
@@ -264,10 +265,34 @@ const ENDED = /^Failed(, retrying once)?$/;
 const noTime = (title: string) => title.replace(/ \(\d[^)]* m?s\)$/, '');
 
 /**
+ * The files as the feed shows them. A canvas and its boards are one file, once
+ * for each message of a person, where the last of them was saved.
+ */
+function filesShown(files: readonly ThreadFile[], shelf: Shelf, messages: readonly Message[]): { f: ThreadFile; at: number }[] {
+  const asks = messages.filter((m) => m.author === 'person').map((m) => m.created);
+  const canvases = new Map<string, { f: ThreadFile; at: number }>();
+  const out: { f: ThreadFile; at: number }[] = [];
+  for (const f of files) {
+    const c = shelf.of(f);
+    if (!c) {
+      out.push({ f, at: f.created });
+      continue;
+    }
+    const key = `${asks.filter((t) => t < f.created).length}\n${c.key}`;
+    const before = canvases.get(key);
+    if (before) out.splice(out.indexOf(before), 1);
+    const now = { f: before && before.f.created > c.f.created ? before.f : c.f, at: f.created };
+    canvases.set(key, now);
+    out.push(now);
+  }
+  return out;
+}
+
+/**
  * The feed of a thread. The steps keep their own order (they are numbered);
  * a message or a file goes before the first step that came after it.
  */
-export function feedOf(messages: Message[], steps: Step[], run: FeedRun | null | undefined, files: readonly ThreadFile[] = []): FeedItem[] {
+export function feedOf(messages: Message[], steps: Step[], run: FeedRun | null | undefined, files: readonly ThreadFile[] = [], shelf: Shelf = NO_CANVAS): FeedItem[] {
   const out: FeedItem[] = [];
   const asked = answeredQuestions(steps, messages);
   const answers = new Set([...asked.keys()].map((id) => messages.find((m) => m.id === id)?.body.trim()));
@@ -281,11 +306,12 @@ export function feedOf(messages: Message[], steps: Step[], run: FeedRun | null |
   let writer: string | null = null;
   let next = 0;
   let saved = 0;
-  const newest = new Set(newestFiles(files).map((n) => n.file.id));
+  const newest = new Set(newestFiles(files, shelf).map((n) => n.file.id));
+  const shown = filesShown(files, shelf, messages);
   const filesUntil = (time: number) => {
-    for (let f = files[saved]; f && f.created <= time; f = files[++saved]) {
+    for (let s = shown[saved]; s && s.at <= time; s = shown[++saved]) {
       group = null;
-      out.push({ type: 'file', key: f.id, f, newest: newest.has(f.id) });
+      out.push({ type: 'file', key: `${s.f.id}@${s.at}`, f: s.f, newest: newest.has(s.f.id), at: s.at });
     }
   };
   const messagesUntil = (time: number) => {

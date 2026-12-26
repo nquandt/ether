@@ -9,9 +9,9 @@
 import { useMemo, useState, type MouseEvent } from 'react';
 import { Link, useCanGoBack, useLocation, useNavigate, useParams, useRouter } from '@tanstack/react-router';
 import type { ThreadFile } from '../api/client';
-import { useFileText, useThread, useThreadFiles } from '../api/hooks';
-import { namedCanvas, parseCanvas } from '../lib/canvas';
-import { contentUrl, fileText, hasScripts, prettyJson, shownAs, sizeText, MAX_SHOWN, versionsOf } from '../lib/files';
+import { useFileText, useSaved, useThread, useThreadFiles } from '../api/hooks';
+import { boardOf, namedCanvas, shownName, type Shelf } from '../lib/canvas';
+import { contentUrl, hasScripts, prettyJson, savedText, shownAs, sizeText, MAX_SHOWN, versionNumber, versionsOf } from '../lib/files';
 import { agoWords, useIsPhone } from '../lib/format';
 import { stepsOf } from '../lib/pane';
 import { Empty, QueryState, Seg } from '../ui/bits';
@@ -27,7 +27,7 @@ export function FilePage() {
   const thread = useThread(space, id).data?.thread;
   const router = useRouter();
   const steps = stepsOf(useLocation({ select: (l) => l.state }));
-  const { f, versions, body } = useOneFile(space, id, file);
+  const { f, name = 'File', about, versions, body } = useOneFile(space, id, file);
   // A board of a canvas opens here too, one step further from the thread.
   const opens = useMemo(() => ({ beside: false, next: steps ? { files: steps + 1 } : {} }), [steps]);
 
@@ -47,9 +47,9 @@ export function FilePage() {
             <BackToThread space={space} id={id} />
             <div className="mid">
               <b role="heading" aria-level={1}>
-                {f?.name ?? 'File'}
+                {name}
               </b>
-              {f && <span>{fileText(f, versions.length)}</span>}
+              {f && <span>{about}</span>}
             </div>
           </div>
           {f && (
@@ -68,13 +68,13 @@ export function FilePage() {
             </Link>
             <span className="sep">/</span>
           </span>
-          <b role="heading" aria-level={1} title={f?.name}>
-            {f?.name ?? 'File'}
+          <b role="heading" aria-level={1} title={f && name}>
+            {name}
           </b>
           {f && (
             <span className="st">
               <span className="tx">
-                {fileText(f, versions.length)} · {f.worker} saved it {agoWords(f.created)}
+                {about} · {f.worker} saved it {agoWords(f.created)}
               </span>
             </span>
           )}
@@ -91,11 +91,13 @@ export function FilePage() {
 /** One version of a file with its other versions, and what to show for it. */
 export function useOneFile(space: string, id: string, file: string) {
   const q = useThreadFiles(space, id);
-  const versions = versionsOf(q.data ?? [], file);
-  const f = versions.find((v) => v.id === file);
+  const { files, shelf } = useSaved(space, id);
+  const own = versionsOf(files, file, shelf);
+  const f = own.find((v) => v.id === file);
+  const versions = own.map((v) => ({ f: v, n: versionNumber(files, v, shelf) }));
   const body = f ? (
-    <Content key={f.id} space={space} f={f} />
-  ) : q.data ? (
+    <Content key={f.id} space={space} f={f} files={files} shelf={shelf} />
+  ) : q.data && (files.length > 0 || q.data.length === 0) ? (
     <Empty title="This file is not here">
       Ether keeps the newest versions of a file.{' '}
       <Link className="own-link" to="/threads/$space/$id" params={{ space, id }}>
@@ -105,7 +107,7 @@ export function useOneFile(space: string, id: string, file: string) {
   ) : (
     <QueryState q={q} what="the file" />
   );
-  return { f, versions, body };
+  return { f, name: f && shownName(f, shelf), about: f && savedText(files, f, shelf, own[0] === f), versions, body };
 }
 
 function BackToThread({ space, id }: { space: string; id: string }) {
@@ -129,14 +131,14 @@ function BackToThread({ space, id }: { space: string; id: string }) {
 }
 
 /** Another version takes the place of this one: Back goes to the thread. `beside`: in the panel. */
-export function VersionPicker({ space, f, versions, beside = false }: { space: string; f: ThreadFile; versions: ThreadFile[]; beside?: boolean }) {
+export function VersionPicker({ space, f, versions, beside = false }: { space: string; f: ThreadFile; versions: { f: ThreadFile; n: number }[]; beside?: boolean }) {
   const navigate = useNavigate();
   return (
     <Picker
       label="Version"
       variant="pill"
       value={f.id}
-      options={versions.map((v, i) => ({ value: v.id, label: `Version ${v.version}`, hint: i === 0 ? 'Newest' : agoWords(v.created) }))}
+      options={versions.map((v, i) => ({ value: v.f.id, label: `Version ${v.n}`, hint: i === 0 ? 'Newest' : agoWords(v.f.created) }))}
       onChange={(file) => {
         const same = { replace: true, state: true } as const;
         void (beside
@@ -147,7 +149,7 @@ export function VersionPicker({ space, f, versions, beside = false }: { space: s
   );
 }
 
-function Content({ space, f }: { space: string; f: ThreadFile }) {
+function Content({ space, f, files, shelf }: { space: string; f: ThreadFile; files: readonly ThreadFile[]; shelf: Shelf }) {
   const shown = shownAs(f);
   switch (shown) {
     case 'image':
@@ -157,10 +159,10 @@ function Content({ space, f }: { space: string; f: ThreadFile }) {
         </div>
       );
     case 'page':
-      return <PageContent space={space} f={f} />;
+      return <PageContent space={space} f={f} board={boardOf(f, shelf)} />;
     case 'markdown':
     case 'text':
-      return namedCanvas(f) ? <CanvasContent space={space} f={f} /> : <TextContent space={space} f={f} />;
+      return namedCanvas(f) ? <CanvasContent space={space} f={f} files={files} shelf={shelf} /> : <TextContent space={space} f={f} />;
     case 'large':
       return (
         <Empty title="This file is too large to show">
@@ -172,7 +174,8 @@ function Content({ space, f }: { space: string; f: ThreadFile }) {
   }
 }
 
-function PageContent({ space, f }: { space: string; f: ThreadFile }) {
+/** `board`: the page has the size of a board. In a larger window it keeps that size: around it the page has no color. */
+function PageContent({ space, f, board }: { space: string; f: ThreadFile; board?: { w: number; h: number } }) {
   const [run, setRun] = useState(false);
   const small = f.size <= MAX_SHOWN;
   const text = useFileText(space, f, small);
@@ -189,15 +192,18 @@ function PageContent({ space, f }: { space: string; f: ThreadFile }) {
           </button>
         </div>
       )}
-      <iframe
-        key={String(run)}
-        className="fv-page"
-        src={contentUrl(space, f, run ? 'scripts' : undefined)}
-        title={f.name}
-        sandbox={run ? 'allow-scripts' : ''}
-        referrerPolicy="no-referrer"
-        allow=""
-      />
+      <div className="fv-room">
+        <iframe
+          key={String(run)}
+          className="fv-page"
+          style={board && { maxWidth: board.w, maxHeight: board.h }}
+          src={contentUrl(space, f, run ? 'scripts' : undefined)}
+          title={f.name}
+          sandbox={run ? 'allow-scripts' : ''}
+          referrerPolicy="no-referrer"
+          allow=""
+        />
+      </div>
     </>
   );
 }
@@ -208,14 +214,12 @@ const VIEWS = [
 ] as const;
 
 /** A `canvas.json`: its boards. One that has another shape is only JSON. */
-function CanvasContent({ space, f }: { space: string; f: ThreadFile }) {
-  const text = useFileText(space, f);
-  const files = useThreadFiles(space, f.thread).data;
-  const canvas = useMemo(() => (text.data === undefined ? null : parseCanvas(text.data)), [text.data]);
+function CanvasContent({ space, f, files, shelf }: { space: string; f: ThreadFile; files: readonly ThreadFile[]; shelf: Shelf }) {
+  const canvas = shelf.read.get(f.id);
   const [view, setView] = useState<'canvas' | 'json'>('canvas');
-  if (!canvas || !files) return <TextContent space={space} f={f} />;
+  if (!canvas) return <TextContent space={space} f={f} />;
   const bar = <Seg label="View" value={view} options={[...VIEWS]} onChange={setView} />;
-  if (view === 'canvas') return <CanvasView space={space} f={f} canvas={canvas} files={files} bar={bar} />;
+  if (view === 'canvas') return <CanvasView space={space} f={f} canvas={canvas} files={files} read={shelf.read} bar={bar} />;
   return (
     <>
       <div className="cv-bar">

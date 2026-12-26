@@ -1,7 +1,7 @@
 import { createContext, useContext, type ReactNode } from 'react';
 import { Link, type HistoryState } from '@tanstack/react-router';
 import type { ThreadFile } from '../api/client';
-import { contentUrl, fileText, shownAs } from '../lib/files';
+import { contentUrl, shownAs } from '../lib/files';
 import { DownloadIc, FileIc, ImageIc } from './icons';
 
 export function FileKindIc({ f, size }: { f: ThreadFile; size?: number }) {
@@ -43,10 +43,10 @@ export function DownloadLink({ space, f, label }: { space: string; f: ThreadFile
  * A file in the thread, where the run saved it. An image shows itself, the
  * rest is a row. An older version is only a row, and always says its number.
  */
-export function FileCard({ space, f, newest }: { space: string; f: ThreadFile; newest: boolean }) {
+export function FileCard({ space, f, name, text, newest }: { space: string; f: ThreadFile; name: string; text: string; newest: boolean }) {
   const shown = shownAs(f);
   return (
-    <div className="fl-card" role="group" aria-label={`File ${f.name}`}>
+    <div className="fl-card" role="group" aria-label={`File ${name}`}>
       {newest && shown === 'image' && (
         <FileLink space={space} f={f} className="fl-im" label={`Open ${f.name}`}>
           <img src={contentUrl(space, f)} alt={f.name} loading="lazy" decoding="async" />
@@ -57,13 +57,13 @@ export function FileCard({ space, f, newest }: { space: string; f: ThreadFile; n
           <FileKindIc f={f} />
         </span>
         <span className="tx">
-          <span className="t" title={f.name}>
-            {f.name}
+          <span className="t" title={name}>
+            {name}
           </span>
-          <span className="d">{fileText(f, newest ? f.version : 2)}</span>
+          <span className="d">{text}</span>
         </span>
         {shown !== 'none' && (
-          <FileLink space={space} f={f} className="f-btn" label={`Open ${f.name}, version ${f.version}`}>
+          <FileLink space={space} f={f} className="f-btn" label={`Open ${name}, ${text}`}>
             Open
           </FileLink>
         )}

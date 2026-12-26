@@ -129,15 +129,25 @@ function asSaved(name: string): string {
  * The version of a board is the newest one until the canvas was saved again:
  * a board can change without its canvas, and an agent saves the canvas and
  * its boards in any order. So the newest canvas shows the newest boards.
+ * `read`: the canvases of the thread. A later one with another title, and
+ * without this board, does not end the time of the board.
  */
-export function boardFiles(boards: readonly Board[], files: readonly ThreadFile[], canvas: ThreadFile): Map<string, ThreadFile> {
-  const next = Math.min(...files.filter((f) => f.name === canvas.name && f.version > canvas.version).map((f) => f.created));
+export function boardFiles(boards: readonly Board[], files: readonly ThreadFile[], canvas: ThreadFile, read?: ReadonlyMap<string, Canvas>): Map<string, ThreadFile> {
+  const later = files.filter((f) => f.name === canvas.name && f.version > canvas.version);
+  const title = read?.get(canvas.id)?.title;
+  const ends = (f: ThreadFile, base: string) => {
+    const c = read?.get(f.id);
+    return !c || c.title === title || c.boards.some((b) => asSaved(baseName(b.name)) === base);
+  };
+  const nexts = new Map<string, number>();
   const names = new Map<string, ThreadFile>();
   const bases = new Map<string, Set<string>>();
   for (const f of files) {
     const base = baseName(f.name);
     bases.set(base, (bases.get(base) ?? new Set()).add(f.name));
     const now = names.get(f.name);
+    const next = nexts.get(base) ?? Math.min(...later.filter((l) => ends(l, base)).map((l) => l.created));
+    nexts.set(base, next);
     const inTime = f.created < next;
     // In time, the newest; when no version is in time, the oldest there is.
     const better = !now || (inTime ? now.created >= next || f.version > now.version : now.created >= next && f.version < now.version);
@@ -154,6 +164,63 @@ export function boardFiles(boards: readonly Board[], files: readonly ThreadFile[
     if (f && f.name !== canvas.name) out.set(b.name, f);
   }
   return out;
+}
+
+/** One saved version of a canvas. */
+export interface CanvasFile {
+  f: ThreadFile;
+  canvas: Canvas;
+  /** The same for each version of one canvas: agents call every canvas `canvas.json`, so its title tells them apart. */
+  key: string;
+  /** Each file that is a board of it, by the name of the file. */
+  boards: ReadonlyMap<string, Board>;
+}
+
+/** The canvases of a thread, and which of them each file belongs to. */
+export interface Shelf {
+  /** By the ID of the file, the oldest first. */
+  canvases: ReadonlyMap<string, CanvasFile>;
+  read: ReadonlyMap<string, Canvas>;
+  /** The canvas that a file is, or is a board of. */
+  of: (f: ThreadFile) => CanvasFile | undefined;
+}
+
+export const NO_CANVAS: Shelf = { canvases: new Map(), read: new Map(), of: () => undefined };
+
+/** `read`: the canvases by the ID of their file; a file that is none is not in it. */
+export function shelfOf(files: readonly ThreadFile[], read: ReadonlyMap<string, Canvas>): Shelf {
+  const all: CanvasFile[] = [];
+  for (const f of files) {
+    const canvas = read.get(f.id);
+    if (!canvas) continue;
+    const saved = boardFiles(canvas.boards, files, f, read);
+    const boards = new Map(canvas.boards.flatMap((b) => (saved.has(b.name) ? [[saved.get(b.name)!.name, b] as const] : [])));
+    all.push({ f, canvas, key: `${f.name}\n${canvas.title}`, boards });
+  }
+  if (all.length === 0) return NO_CANVAS;
+  all.sort((a, b) => a.f.created - b.f.created || a.f.version - b.f.version);
+  const canvases = new Map(all.map((c) => [c.f.id, c]));
+  return {
+    canvases,
+    read,
+    of: (f) => {
+      const own = canvases.get(f.id);
+      if (own) return own;
+      // The last canvas before the file was saved; a board can also come before its canvas.
+      const has = all.filter((c) => c.boards.has(f.name));
+      return has.filter((c) => c.f.created <= f.created).at(-1) ?? has[0];
+    },
+  };
+}
+
+/** The board that a file is, in its canvas. */
+export function boardOf(f: ThreadFile, shelf: Shelf): Board | undefined {
+  return shelf.of(f)?.boards.get(f.name);
+}
+
+/** The name that people see: a canvas has a title. */
+export function shownName(f: ThreadFile, shelf: Shelf): string {
+  return shelf.canvases.get(f.id)?.canvas.title || f.name;
 }
 
 // ---- The view: `x` and `y` are where the point 0,0 of the canvas is in the window, `z` is the scale. ----

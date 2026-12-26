@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProper
 import { Link, useCanGoBack, useLocation, useNavigate, useParams, useRouter, useSearch } from '@tanstack/react-router';
 import type { InboxItem, Message, PrRef, Run, ThreadFile, ThreadView } from '../api/client';
 import { api, call, errorText } from '../api/client';
-import { isActive, useAct, useArchive, useCompany, useDiff, useInbox, useThread, useThreadCards, useThreadFiles } from '../api/hooks';
+import { isActive, useAct, useArchive, useCompany, useDiff, useInbox, useThread, useThreadCards, useSaved } from '../api/hooks';
 import { follows } from '../lib/follow';
 import { stepsOf, useHasSplit } from '../lib/pane';
 import { anchorAt, goToAnchor, places, type Anchor, type Place } from '../lib/place';
@@ -13,6 +13,8 @@ import { clock, longDay, plural, since, useIsPhone } from '../lib/format';
 import { openCards, ownLinks } from '../lib/cards';
 import { localControl, localState, localText } from '../lib/local';
 import { feedOf, importedFeed, LEVELS, nextLevel, type FeedItem, type Level } from '../lib/feed';
+import { shownName, type Shelf } from '../lib/canvas';
+import { savedText } from '../lib/files';
 import { checksText, checksTone, outputsOf, outputsText, reviewText } from '../lib/outputs';
 import { planProgress, splitPlan } from '../lib/plan';
 import { panelShown, readPrefs, useIsWide, writePrefs, type ThreadPrefs } from '../lib/threadPrefs';
@@ -102,15 +104,13 @@ function useThreadPrefs(person: string): [ThreadPrefs, (p: Partial<ThreadPrefs>)
   return [prefs, change];
 }
 
-const NONE: ThreadFile[] = [];
-
 function OneThread({ space, id, open }: { space: string; id: string; open: OpenFile }) {
   const phone = useIsPhone();
   const wide = useIsWide();
   const { me } = useCtx();
   const projectLink = useProjectLink();
   const q = useThread(space, id);
-  const saved = useThreadFiles(space, id).data ?? NONE;
+  const { files: saved, shelf } = useSaved(space, id);
   const [prefs, setPrefs] = useThreadPrefs(me.person.id);
   const { level } = prefs;
   const setLevel = (l: Level) => setPrefs({ level: l });
@@ -146,7 +146,7 @@ function OneThread({ space, id, open }: { space: string; id: string; open: OpenF
   const run = v.run ?? undefined;
   const files = runChanges(run).files.length;
   const plan = run?.plan ?? [];
-  const panel = panelShown({ asked, closed: prefs.panelClosed, content: panelContent(v, saved), wide: wide && !phone });
+  const panel = panelShown({ asked, closed: prefs.panelClosed, content: panelContent(v, saved, shelf), wide: wide && !phone });
   const showPanel = (on: boolean) => {
     setAsked(on);
     // The sheet of a phone closes after each look: that says nothing about the panel.
@@ -267,9 +267,9 @@ function OneThread({ space, id, open }: { space: string; id: string; open: OpenF
             </button>
           </div>
         )}
-        {phone && <PhoneStrip v={v} saved={saved} open={() => showPanel(true)} />}
+        {phone && <PhoneStrip v={v} saved={saved} shelf={shelf} open={() => showPanel(true)} />}
         <ThreadScroll v={v} level={level}>
-          <Conversation v={v} saved={saved} level={level} setLevel={setLevel} openDiff={openDiff} />
+          <Conversation v={v} saved={saved} shelf={shelf} level={level} setLevel={setLevel} openDiff={openDiff} />
         </ThreadScroll>
         {v.thread.imported ? (
           <ImportedFoot v={v} />
@@ -304,6 +304,7 @@ function OneThread({ space, id, open }: { space: string; id: string; open: OpenF
           <ThreadPanel
             v={v}
             saved={saved}
+            shelf={shelf}
             close={() => showPanel(false)}
             phone={phone}
             openDiff={openDiff}
@@ -359,9 +360,9 @@ function useOpenFile(space: string, id: string): OpenFile {
 }
 
 /** The plan and the outputs under the header of a phone, as on the ThreadPhone board: a tap opens the sheet. */
-function PhoneStrip({ v, saved, open }: { v: ThreadView; saved: readonly ThreadFile[]; open: () => void }) {
+function PhoneStrip({ v, saved, shelf, open }: { v: ThreadView; saved: readonly ThreadFile[]; shelf: Shelf; open: () => void }) {
   const plan = v.run?.plan ?? [];
-  const out = outputsText(outputsOf(v, saved));
+  const out = outputsText(outputsOf(v, saved, shelf));
   if (plan.length === 0 && !out) return null;
   return (
     <button type="button" className="ph-strip" onClick={open}>
@@ -684,12 +685,14 @@ function useRunItem(run: Run | undefined, kind: InboxItem['kind']): InboxItem | 
 function Conversation({
   v,
   saved,
+  shelf,
   level,
   setLevel,
   openDiff,
 }: {
   v: ThreadView;
   saved: readonly ThreadFile[];
+  shelf: Shelf;
   level: Level;
   setLevel: (l: Level) => void;
   openDiff: () => void;
@@ -701,14 +704,14 @@ function Conversation({
   // Their tool calls are lines of the messages, not steps of a run.
   const old = v.thread.imported != null || v.thread.local != null;
   const feed = useMemo(
-    () => (old ? importedFeed(v.messages, saved, longDay) : feedOf(v.messages, v.steps, v.run, saved)),
-    [old, v.messages, v.steps, v.run, saved],
+    () => (old ? importedFeed(v.messages, saved, longDay, shelf) : feedOf(v.messages, v.steps, v.run, saved, shelf)),
+    [old, v.messages, v.steps, v.run, saved, shelf],
   );
 
   const item = (i: FeedItem) => {
     if (i.type === 'line') return <p className="sys-msg">{i.text}</p>;
     if (i.type === 'start') return <StartBlock key={level} start={i.start} where={i.where} level={level} />;
-    if (i.type === 'file') return <FileCard space={v.thread.space} f={i.f} newest={i.newest} />;
+    if (i.type === 'file') return <FileCard space={v.thread.space} f={i.f} name={shownName(i.f, shelf)} text={savedText(saved, i.f, shelf, i.newest)} newest={i.newest} />;
     if (i.type !== 'message') return <StepGroup key={level} g={i} level={level} space={v.thread.space} />;
     const { m } = i;
     const mine = m.author_id === me.person.id;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ThreadFile } from '../api/client';
-import { contentUrl, fileText, hasScripts, MAX_SHOWN, newestFiles, prettyJson, shownAs, sizeText, versionsOf } from './files';
+import { NO_CANVAS } from './canvas';
+import { contentUrl, hasScripts, MAX_SHOWN, newestFiles, prettyJson, savedText, shownAs, sizeText, versionsOf } from './files';
 
 const file = (o: Partial<ThreadFile>): ThreadFile =>
   ({ id: 'f1', thread: 't1', name: 'a.html', version: 1, kind: 'html', size: 2048, created: 1, ...o }) as ThreadFile;
@@ -26,9 +27,10 @@ describe('the files of a thread', () => {
   });
 
   it('says what a file is', () => {
-    expect(fileText(file({}))).toBe('Page · 2 KB');
-    expect(fileText(file({}), 2)).toBe('Page · 2 KB · Version 1');
-    expect(fileText(file({ kind: 'pdf', size: 3 << 20, version: 4 }))).toBe('PDF · 3.0 MB · Version 4');
+    const text = (f: ThreadFile, newest?: boolean) => savedText([f], f, NO_CANVAS, newest);
+    expect(text(file({}))).toBe('Page · 2 KB');
+    expect(text(file({}), false)).toBe('Page · 2 KB · Version 1');
+    expect(text(file({ kind: 'pdf', size: 3 << 20, version: 4 }))).toBe('PDF · 3.0 MB · Version 4');
     expect(sizeText(1)).toBe('1 byte');
   });
 });

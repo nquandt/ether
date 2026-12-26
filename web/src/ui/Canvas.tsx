@@ -42,12 +42,12 @@ const NUDGE = 80;
 /** The height of the title of a board on the screen. */
 const TITLE = 21;
 
-export function CanvasView({ space, f, canvas, files, bar }: { space: string; f: ThreadFile; canvas: Canvas; files: readonly ThreadFile[]; bar: ReactNode }) {
+export function CanvasView({ space, f, canvas, files, read, bar }: { space: string; f: ThreadFile; canvas: Canvas; files: readonly ThreadFile[]; read: ReadonlyMap<string, Canvas>; bar: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const hint = useId();
   const bounds = useMemo(() => boundsOf(canvas), [canvas]);
   const room = useMemo(() => roomAbove(canvas), [canvas]);
-  const saved = useMemo(() => boardFiles(canvas.boards, files, f), [canvas, files, f]);
+  const saved = useMemo(() => boardFiles(canvas.boards, files, f, read), [canvas, files, f, read]);
   const [at, setAt] = useState<{ v: View; s: Size } | null>(null);
   const all = at ? fit(bounds, at.s).z : 1;
 
