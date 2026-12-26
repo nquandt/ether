@@ -1001,6 +1001,20 @@ Decided in the build of step 2 (2026-12-26), helpers that change code:
 - **When Ether cannot tell what the helper itself changed, it refuses the take.** A wrong guess could remove work of the parent.
 - **The change stays as long as the thread of the helper,** in the step files, not on a branch.
 
+Helpers from `ether chat` (owner, 2026-12-26):
+
+- **A helper of a local session is a separate worker in a sandbox.** It gets the task text and, if named, a clone of a repository that the person connected. It gets no files, no uncommitted changes, no tools, no sign-ins and no network of the computer.
+- **It gives back a report and a change; nothing changes on the computer by itself.** The local agent applies the change with its normal tools, so the normal questions apply.
+- **Not built:** subagents in the process of the terminal, a mode with a sandbox on the computer, and a fork of the conversation.
+
+Decided in the build of step 3 (2026-12-26):
+
+- **A wait ends after 2 minutes** with "still works", and the agent calls again. The run of a session is always `done`, so it cannot wait in `needs_input`, and a request that stays open for an hour breaks on the way.
+- **The change comes as a patch file outside the project,** in the folder of this start of `ether chat`. It is the whole change since the start commit, also at a second take.
+- **One repository for each helper,** the default branch or a branch that is pushed.
+- **Only the end of the session stops its helpers.** A terminal with no connection does not: then the work of a long helper would be lost with each sleep of the computer.
+- **A start asks no question in the terminal,** as each other Ether tool. The person permitted helpers with the setting.
+
 ## Open questions
 
 Topology and reach (owner questions, 2026-12-20; for after V1):

@@ -49,6 +49,17 @@ There is no sandbox: the agent can do what you can do. So it asks you first:
 
 It does not ask before it reads a file, or before it changes a file in that folder. **Yes, and do not ask again in this session** stops the questions of that kind. `ether chat --auto` starts with no questions at all. In a session, `/auto` turns all questions off, and `/auto off` turns them on again. Be careful: there is no sandbox, so nothing stops a command that deletes files.
 
+## Helpers of a session
+
+The agent in your terminal can give a part of its work to a [helper](agents.md#helpers): a second agent in a sandbox, not on your computer. It is good for research, for reading a large repository, or for a separate change. Turn it on in **Settings**, **My models**, then start `ether chat` again.
+
+- **What the helper gets:** the task that your agent writes and, if your agent names one, a new copy of a repository that you connected in Ether. It does not see your files, your changes that you did not push, your tools or your sign-ins.
+- **What comes back:** a report. If the helper changed files, your agent gets the change as a patch file. Nothing on your computer changes until your agent applies it, and it asks you as for each other command.
+- **While your agent waits,** you can write a message or press Esc. The helper works on.
+- **When you leave `ether chat`,** the helpers of the session stop. When only the connection is away, they work on, and the report waits for your agent.
+
+The page of the thread shows each helper. Select one to read what it did, or to stop it.
+
 ## Go on with a session
 
 | Command | Does |
