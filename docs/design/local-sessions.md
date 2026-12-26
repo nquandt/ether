@@ -4,6 +4,13 @@ Status: design, not built. Decision: [decisions.md, Local sessions](../decisions
 
 Some work needs the tools, files and sign-ins of one computer, and a sandbox does not have them. A **local session** is an agent in a terminal on that computer. It uses the person's models through Ether, and it is a thread in the person's own space from its first moment.
 
+**The goal is history.** Work on the person's own computer must become context for later work, as work in a sandbox does. So:
+
+- Each message is a normal message of the thread, saved when it is complete, not at the end of the session. A session that stops hard keeps what was said before.
+- The full-text index of the space takes the messages and the title with no more work, so recall and `ether_thread_read` find a local session from any later chat of that person.
+- A local session has the same recall tools, so it finds earlier threads too.
+- Tool calls are lines under a message. They show in the thread; recall does not search them, as today.
+
 ## What a person does
 
 | Command | Does |

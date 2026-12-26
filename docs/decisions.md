@@ -731,6 +731,7 @@ What an agent saves is untrusted: a web page or an issue that it read can decide
 
 Not built. Design and the test of Pi's TUI: [design/local-sessions.md](design/local-sessions.md). A person can run an agent in a terminal on their own computer, without a sandbox, for work that needs the tools of that computer.
 
+- **The goal is history:** the sessions become context in the own space. Messages are saved as they come, recall finds them from later chats, and a local session can search earlier threads.
 - **Always a thread in the own space.** The session uses the person's models through Ether, and the web app shows it from its first moment. It is never in a project.
 - **Pi with its own TUI,** the same version as in the sandboxes. The sandbox path (Pi in RPC mode) stays as it is.
 - **Started and resumed by hand, in a terminal.** No node takes it over, and nothing starts it again. The web app controls it only while the terminal is open. A start from the web can come later, for a computer whose person turned it on there.
