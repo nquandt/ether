@@ -739,7 +739,7 @@ Not built. Design and the test of Pi's TUI: [design/local-sessions.md](design/lo
 - **It asks before commands and before changes outside the start folder;** `--auto` in the terminal turns that off.
 - **Model calls go over the signed-in connection of the CLI.** The gateway's listener stays private.
 - **Only its author** sees, controls and resumes it; the owner of the deployment has no exception.
-- **Off in a company deployment,** with no setting for it: there is no sandbox and no egress rule, and who runs the servers could read it.
+- **On in a company deployment too.** Who runs the servers can read a session; the guide and the command say so.
 
 ## Reading a thread (owner, 2026-12-22)
 

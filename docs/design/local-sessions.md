@@ -50,15 +50,16 @@ flowchart LR
     PI --- X
     X -- "loopback, one-time token" --> CLI
   end
-  CLI -- "one WebSocket, the person's sign-in" --> API["Ether API"]
+  CLI -- "HTTPS, the person's sign-in" --> API["Ether API"]
   API --> S["Own space: thread, session file"]
   API --> GW["Model gateway code"]
 ```
 
-- **`ether chat`** starts the pinned Pi in the same terminal, with an agent folder of its own, so the person's own Pi settings stay apart. It listens on loopback, with a random token for this start. It cleans what it sends, and it holds the connection.
+- **`ether chat`** starts the pinned Pi in the same terminal, with an agent folder of its own, so the person's own Pi settings stay apart. It listens on loopback, with a random token for this start. It cleans what it sends to the thread, and it keeps the contact with Ether.
 - **Pi** is the same version as in the sandbox image. The CLI puts it in the user's folder at the first use. It needs Node 22.19 or later; the CLI says so when it is missing.
 - **The extension** reports messages and tool calls, takes messages and a stop from the web, and asks the questions. The Ether tools come from the extension that sandboxes use too ([ether-tools.ts](../../runner/assets/ether-tools.ts)).
-- **Model calls** go over the WebSocket, not to the gateway's listener. That listener stays private ([decisions.md, Gateway limits](../decisions.md#gateway-limits-2026-12-20)), and a computer that is not a node cannot reach it. The API gives the calls to the gateway code as a run of this person: the same route, limits, count and audit. No model credential goes to the computer.
+- **The connection** is ordinary requests to the API with the CLI's sign-in: events go up, a request that waits brings messages and stops down, and answers of the model stream. So the forward to the leader of the space, and a proxy in front of Ether, work as for the web app.
+- **Model calls** go to the API too, not to the gateway's listener. That listener stays private ([decisions.md, Gateway limits](../decisions.md#gateway-limits-2026-12-20)), and a computer that is not a node cannot reach it. The API gives the calls to the gateway code as a run of this person: the same route, limits, count and audit. No model credential goes to the computer.
 
 The sandbox path does not change: Pi in RPC mode with `ether-runner`.
 
@@ -74,7 +75,7 @@ The sandbox path does not change: Pi in RPC mode with `ether-runner`.
 - Ether cannot put files back.
 - The agent can save one file on purpose, with `ether_file_save`.
 
-**Secrets.** The CLI takes secrets of known shapes out of all that it sends, with the cleaner of the import ([clean.rs](../../crates/ether/src/import/clean.rs)). It cannot know every secret. What the agent reads becomes part of the conversation, so it goes to the store. The file on the computer stays as it is.
+**Secrets.** The CLI takes secrets of known shapes out of the thread and of the saved session file, with the cleaner of the import ([clean.rs](../../crates/ether/src/import/clean.rs)). It cannot know every secret. A model call is not changed, as with every agent. What the agent reads becomes part of the conversation, so it goes to the store. The file on the computer stays as it is.
 
 ## Resume
 
@@ -105,7 +106,7 @@ The questions are not a wall. A permitted command can do what the person can do.
 
 ## A company deployment
 
-A local session has no sandbox, no egress rules and no agent identity. The people who run the servers could also read what it holds of a person's computer. So with Microsoft Entra ID as the sign-in it is off, and there is no setting for it. In a personal deployment it is on.
+Local sessions are on there too (owner, 2026-12-25). There is no sandbox, no egress rule and no agent identity: the agent works as the person, on the person's computer. **The people who run the servers can read a session**, and so the text of each file that the agent read. The user guide says so, and `ether chat` says it in one line when it starts.
 
 ## Later: a start from the web
 
@@ -131,9 +132,7 @@ Not tested: macOS and Linux, a real model, a long session, Pi's `/new` and `/for
 
 ## Build order
 
-1. **The connection and the thread:** `ether chat`, the pinned Pi, the extension, model calls over the WebSocket, the thread with messages and steps (read-only in the web app). The checks above become a test in CI.
+1. **The connection and the thread:** `ether chat`, the pinned Pi, the extension, model calls through the API, the thread with messages and steps (read-only in the web app). The checks above become a test in CI.
 2. **Control from the web:** messages, questions, stop, the states Open, Not connected and Closed.
 3. **Resume:** the saved session file, another computer, the takeover.
 4. **The rest:** the user guide.
-
-A company deployment refuses local sessions from step 1.
