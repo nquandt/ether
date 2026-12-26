@@ -4768,7 +4768,7 @@ export interface components {
          * @description How a run's harness runs.
          * @enum {string}
          */
-        SandboxKind: "microsandbox" | "docker" | "host" | "aca";
+        SandboxKind: "microsandbox" | "host" | "aca";
         /** @description The most that a project may set. Of the deployment. */
         SandboxLimits: {
             /** Format: int32 */

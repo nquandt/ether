@@ -12349,7 +12349,6 @@
         "description": "How a run's harness runs.",
         "enum": [
           "microsandbox",
-          "docker",
           "host",
           "aca"
         ]
