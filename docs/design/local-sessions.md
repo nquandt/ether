@@ -148,7 +148,7 @@ Pi's own `/new`, `/fork` and `/resume` change the session. Each Pi session is on
 
 - Reads, and changes in the start folder with `edit` and `write`: no question.
 - Commands, and changes outside the start folder: a question, in the terminal and in the thread. The first answer counts, and the other place closes its question.
-- `--auto`: no questions. Only the terminal sets it, never the web app.
+- `--auto`, or `/auto` in the session: no questions. Only the terminal sets it, never the web app: Pi does not read a message from there as a command. `/auto off` asks again about everything.
 
 The questions are not a wall. A permitted command can do what the person can do.
 

@@ -30,10 +30,12 @@ test("a change outside the start folder is one, also through a link", () => {
 
 test("it asks before commands, unknown tools and changes outside, and keeps the answer for one kind", async () => {
   const on = new Map<string, (e: unknown, c: unknown) => unknown>();
-  extension({ registerProvider() {}, on: (n: string, f: (e: unknown, c: unknown) => unknown) => void on.set(n, f) });
+  let auto = async (_args: string, _c: unknown) => {};
+  const registerCommand = (_n: string, o: { handler: typeof auto }) => void (auto = o.handler);
+  extension({ registerProvider() {}, registerCommand, on: (n: string, f: (e: unknown, c: unknown) => unknown) => void on.set(n, f) });
   const asked: string[] = [];
   let answer: string | undefined = "Yes";
-  const c = { cwd: work, ui: { setStatus() {}, select: async (t: string) => (asked.push(t), answer) } };
+  const c = { cwd: work, ui: { setStatus() {}, notify() {}, select: async (t: string) => (asked.push(t), answer) } };
   const call = async (toolName: string, input: unknown) => (await on.get("tool_call")!({ toolName, input }, c)) as { block?: boolean } | undefined;
 
   for (const [t, i] of [["read", { path: "/etc/hosts" }], ["edit", { path: "a.txt" }], ["write", { path: "src/b" }], ["ether_recall_search", {}]] as const) {
@@ -54,4 +56,17 @@ test("it asks before commands, unknown tools and changes outside, and keeps the 
   assert.equal(await call("bash", { command: "rm x" }), undefined);
   assert.equal(asked.length, before);
   assert.equal((await call("edit", { path: "../a.txt" }))?.block, true);
+
+  // `/auto` stops all questions; off, it asks again, also what "do not ask again" stopped.
+  await auto("", c);
+  const until = asked.length;
+  assert.equal(await call("edit", { path: "../a.txt" }), undefined);
+  assert.equal(await call("something_new", {}), undefined);
+  await auto("on", c);
+  await auto("of", c);
+  assert.equal(await call("bash", { command: "ls" }), undefined);
+  assert.equal(asked.length, until);
+  await auto("off", c);
+  assert.equal((await call("bash", { command: "ls" }))?.block, true);
+  assert.equal(asked.length, until + 1);
 });

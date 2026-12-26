@@ -45,7 +45,7 @@ There is no sandbox: the agent can do what you can do. So it asks you first:
 - before each command;
 - before it changes a file outside the folder where you started it.
 
-It does not ask before it reads a file, or before it changes a file in that folder. **Yes, and do not ask again in this session** stops the questions of that kind. `ether chat --auto` starts with no questions at all.
+It does not ask before it reads a file, or before it changes a file in that folder. **Yes, and do not ask again in this session** stops the questions of that kind. `ether chat --auto` starts with no questions at all. In a session, `/auto` turns all questions off, and `/auto off` turns them on again. Be careful: there is no sandbox, so nothing stops a command that deletes files.
 
 ## Go on with a session
 

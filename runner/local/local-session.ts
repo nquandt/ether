@@ -6,14 +6,14 @@
 // - It tells what is said and done, for the thread in Ether.
 // - It takes what the person writes, answers or stops in the web app.
 // - It asks the person before a command, and before a change outside the
-//   start folder. ETHER_CHAT_AUTO=1 (`ether chat --auto`) turns that off.
+//   start folder. ETHER_CHAT_AUTO=1 (`ether chat --auto`) or `/auto` turns that off.
 
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const base = process.env.ETHER_CHAT_URL ?? "";
-const auto = process.env.ETHER_CHAT_AUTO === "1";
+const startsAuto = process.env.ETHER_CHAT_AUTO === "1";
 /** The providers as a sandbox has its one in its models.json. */
 const providers = JSON.parse(process.env.ETHER_CHAT_MODELS ?? "{}");
 
@@ -57,6 +57,9 @@ export default function (pi) {
   let ctx = null;
   /** Kinds of questions that the person answered for the whole session. */
   let always = new Set<string>();
+  /** No questions at all. */
+  let auto = startsAuto;
+  const showAuto = () => ctx?.ui.setStatus("ether-auto", auto ? "Auto: no questions (/auto off)" : undefined);
   /** Messages from the web app: Ether has them, so Pi's report of them is no news. */
   const fromWeb: string[] = [];
   /** The question that is open now, and how the web app answers it. */
@@ -121,9 +124,31 @@ export default function (pi) {
     }
   };
 
+  // Only the terminal runs this: a message from the web app is never a command.
+  pi.registerCommand("auto", {
+    description: "Turn the questions before commands and changes off or on (/auto on, /auto off)",
+    handler: async (text, c) => {
+      const want = text.trim().toLowerCase();
+      if (!["", "on", "off"].includes(want)) return c.ui.notify("Use /auto, /auto on or /auto off", "warning");
+      auto = want ? want === "on" : !auto;
+      // Off means that it asks about everything again.
+      if (!auto) always.clear();
+      ctx = c;
+      showAuto();
+      c.ui.notify(
+        auto
+          ? "Auto is on: the agent does not ask before commands and changes in this session"
+          : "Auto is off: the agent asks before commands, and before changes outside the start folder",
+        auto ? "warning" : "info",
+      );
+    },
+  });
+
   pi.on("session_start", async (_e, c) => {
     ctx = c;
     always = new Set();
+    auto = startsAuto;
+    showAuto();
     await send({ type: "session", id: c.sessionManager.getSessionId(), file: c.sessionManager.getSessionFile() });
     polling?.abort();
     polling = new AbortController();

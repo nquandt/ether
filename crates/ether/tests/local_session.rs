@@ -1055,6 +1055,39 @@ async fn the_terminal_works_with_pi() {
         assert!(last.contains("RUN echo hi > made.txt"));
         assert!(last.contains("This session was on one"));
     }
+
+    // `/auto` from the web app is a message to the agent, never the command.
+    let work = two.join("work folder");
+    let last = |v: &Value, text: &str| {
+        bodies(v).last().unwrap().1 == text && v["thread"]["local"]["working"] == false
+    };
+    let auto = json!({"text": "/auto on"});
+    w.ben.ok("POST", &format!("{thread}/messages"), auto).await;
+    w.ben
+        .thread("the answer to the message", |v| last(v, "I read: /auto on"))
+        .await;
+    tui.write("RUN echo a > a.txt").await;
+    tui.see("The agent wants to run a command").await;
+    assert!(!work.join("a.txt").exists(), "it still asks");
+    tui.press("\r");
+    w.ben
+        .thread("the first command", |v| last(v, "I read: (no output)"))
+        .await;
+    // In the terminal it stops the questions.
+    tui.write("/auto on").await;
+    tui.see("Auto: no questions").await;
+    tui.write("RUN echo b > b.txt").await;
+    let begun = Instant::now();
+    while !work.join("b.txt").exists() {
+        assert!(begun.elapsed() < GUARD, "it runs without a question");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    w.ben
+        .thread("the command without a question", |v| {
+            bodies(v).iter().any(|m| m.1.contains("echo b > b.txt"))
+                && last(v, "I read: (no output)")
+        })
+        .await;
     tui.leave().await;
     assert_eq!(w.ben.threads().await.len(), 1);
     drop(w.node);

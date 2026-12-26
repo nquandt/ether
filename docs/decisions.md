@@ -738,7 +738,7 @@ All steps are in: the terminal and its thread, the web app, and a resume on anot
 - **Started and resumed by hand, in a terminal.** No node takes it over, and nothing starts it again. The web app controls it only while the terminal is open. What a person writes there acts at once or is refused, never later. A start from the web can come later, for a computer whose person turned it on there.
 - **Another computer may resume it,** with a clear warning that files and tools may be missing. Ether does not block it.
 - **No files are saved.** The start folder can be anything, with or without Git. Ether keeps the conversation, not the tree: no step files, no diff, no restore, no "Open PR".
-- **It asks before commands and before changes outside the start folder;** `--auto` in the terminal turns that off.
+- **It asks before commands and before changes outside the start folder;** `--auto` or `/auto` in the terminal turns that off.
 - **Model calls go over the signed-in connection of the CLI.** The gateway's listener stays private.
 - **Only its author** sees, controls and resumes it; the owner of the deployment has no exception.
 - **On in a company deployment too.** Who runs the servers can read a session; the guide and the command say so.
