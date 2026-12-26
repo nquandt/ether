@@ -740,89 +740,136 @@ async fn a_session_goes_on_on_another_computer() {
     assert!(e.contains("no session"), "{e}");
 }
 
-/// The real `ether chat` with the real Pi in a terminal.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_terminal_works_with_pi() {
-    let on = std::env::var_os("ETHER_TEST_PI").is_some_and(|v| !v.is_empty() && v != "0");
-    let modules = std::env::var_os("ETHER_CHAT_MODULES");
-    let (true, Some(modules)) = (on, modules) else {
-        eprintln!("skipped: set ETHER_TEST_PI=1 and ETHER_CHAT_MODULES to run Pi in a terminal");
-        return;
-    };
-    let mut w = world().await;
-    let home = w.tmp.path().join("home");
-    // Not a Git repository.
-    let work = w.tmp.path().join("work folder");
-    std::fs::create_dir_all(&work).unwrap();
-    let mut file = ClientFile::default();
-    file.put(w.ben.login());
-    let config = home.join("config");
-    let mac = home.join("Library/Application Support");
-    std::fs::create_dir_all(&mac).unwrap();
-    file.save(&config.join("ether").join("client.json"))
-        .unwrap();
+type Keys = Box<dyn Write + Send>;
 
-    let pty = portable_pty::native_pty_system()
-        .openpty(portable_pty::PtySize {
-            rows: ROWS.get(),
-            cols: COLS.get(),
-            ..Default::default()
-        })
-        .unwrap();
-    let mut cmd = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_ether"));
-    cmd.arg("chat");
-    cmd.cwd(&work);
-    cmd.env("HOME", &home);
-    for k in ["APPDATA", "XDG_CONFIG_HOME"] {
-        cmd.env(k, &config);
-    }
-    for k in ["LOCALAPPDATA", "XDG_DATA_HOME"] {
-        cmd.env(k, home.join("data"));
-    }
-    cmd.env("ETHER_CHAT_MODULES", modules);
-    cmd.env("PI_OFFLINE", "1");
-    cmd.env("TERM", "xterm-256color");
-    cmd.env_remove("ETHER_URL");
-    let mut child = pty.slave.spawn_command(cmd).unwrap();
-    drop(pty.slave);
-    let mut keys = pty.master.take_writer().unwrap();
-    let mut out = pty.master.try_clone_reader().unwrap();
-    // A terminal that says where its cursor is: Windows asks for it first.
-    let screen = Arc::new(Mutex::new(vt100::Parser::new(ROWS, COLS, 0)));
-    let shown = screen.clone();
-    let (ask, asks) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        let mut b = [0u8; 8192];
-        while let Ok(n @ 1..) = out.read(&mut b) {
-            shown.lock().unwrap().process(&b[..n]);
-            if b[..n].windows(4).any(|w| w == b"\x1b[6n") {
-                let _ = ask.send(());
-            }
+/// The real `ether chat` in a terminal of a computer.
+struct Tui {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    keys: Keys,
+    screen: Arc<Mutex<vt100::Parser>>,
+    asks: std::sync::mpsc::Receiver<()>,
+    _master: Box<dyn portable_pty::MasterPty + Send>,
+}
+
+impl Tui {
+    /// `home` is the user's folder there, and `work` the start folder.
+    fn start(p: &Person, computer: &str, dir: &std::path::Path, args: &[&str]) -> Tui {
+        let (home, work) = (dir.join("home"), dir.join("work folder"));
+        std::fs::create_dir_all(&work).unwrap();
+        let mut file = ClientFile::default();
+        file.put(p.login());
+        let config = home.join("config");
+        let mac = home.join("Library/Application Support");
+        std::fs::create_dir_all(&mac).unwrap();
+        file.save(&config.join("ether").join("client.json"))
+            .unwrap();
+
+        let pty = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize {
+                rows: ROWS.get(),
+                cols: COLS.get(),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut cmd = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_ether"));
+        cmd.arg("chat");
+        cmd.args(args);
+        cmd.cwd(&work);
+        cmd.env("HOME", &home);
+        for k in ["COMPUTERNAME", "HOSTNAME"] {
+            cmd.env(k, computer);
         }
-    });
-    let see = async |keys: &mut Box<dyn Write + Send>, what: &str| {
+        for k in ["APPDATA", "XDG_CONFIG_HOME"] {
+            cmd.env(k, &config);
+        }
+        for k in ["LOCALAPPDATA", "XDG_DATA_HOME"] {
+            cmd.env(k, home.join("data"));
+        }
+        cmd.env("PI_OFFLINE", "1");
+        cmd.env("TERM", "xterm-256color");
+        cmd.env_remove("ETHER_URL");
+        let child = pty.slave.spawn_command(cmd).unwrap();
+        drop(pty.slave);
+        let keys = pty.master.take_writer().unwrap();
+        let mut out = pty.master.try_clone_reader().unwrap();
+        // A terminal that says where its cursor is: Windows asks for it first.
+        let screen = Arc::new(Mutex::new(vt100::Parser::new(ROWS, COLS, 0)));
+        let shown = screen.clone();
+        let (ask, asks) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let mut b = [0u8; 8192];
+            while let Ok(n @ 1..) = out.read(&mut b) {
+                shown.lock().unwrap().process(&b[..n]);
+                if b[..n].windows(4).any(|w| w == b"\x1b[6n") {
+                    let _ = ask.send(());
+                }
+            }
+        });
+        Tui {
+            child,
+            keys,
+            screen,
+            asks,
+            _master: pty.master,
+        }
+    }
+
+    async fn see(&mut self, what: &str) {
         let begun = Instant::now();
         loop {
-            if asks.try_recv().is_ok() {
-                keys.write_all(b"\x1b[1;1R").unwrap();
+            if self.asks.try_recv().is_ok() {
+                self.keys.write_all(b"\x1b[1;1R").unwrap();
             }
-            let now = screen.lock().unwrap().screen().contents();
+            let now = self.screen.lock().unwrap().screen().contents();
             if now.contains(what) {
                 return;
             }
             assert!(begun.elapsed() < GUARD, "no {what:?} on:\n{now}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    };
-    let enter = |keys: &mut Box<dyn Write + Send>| keys.write_all(b"\r").unwrap();
+    }
 
-    see(&mut keys, "the thread starts with your first message").await;
-    keys.write_all(b"RUN echo hi > made.txt").unwrap();
-    see(&mut keys, "RUN echo hi > made.txt").await;
-    enter(&mut keys);
-    see(&mut keys, "The agent wants to run a command").await;
+    fn press(&mut self, keys: &str) {
+        self.keys.write_all(keys.as_bytes()).unwrap();
+    }
+
+    async fn write(&mut self, text: &str) {
+        self.press(text);
+        self.see(text).await;
+        self.press("\r");
+    }
+
+    /// Ctrl+D on an empty line ends Pi, and Pi ends `ether chat`.
+    async fn leave(mut self) {
+        self.press("\x04");
+        self.see("ether chat --resume th_").await;
+        let mut child = self.child;
+        let status = tokio::task::spawn_blocking(move || child.wait().unwrap())
+            .await
+            .unwrap();
+        assert!(status.success());
+    }
+}
+
+/// The real `ether chat` with the real Pi in a terminal.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_terminal_works_with_pi() {
+    let on = std::env::var_os("ETHER_TEST_PI").is_some_and(|v| !v.is_empty() && v != "0");
+    if !on || std::env::var_os("ETHER_CHAT_MODULES").is_none() {
+        eprintln!("skipped: set ETHER_TEST_PI=1 and ETHER_CHAT_MODULES to run Pi in a terminal");
+        return;
+    }
+    let mut w = world().await;
+    // Not a Git repository.
+    let one = w.tmp.path().join("one");
+    let work = one.join("work folder");
+    let mut tui = Tui::start(&w.ben, "one", &one, &[]);
+
+    tui.see("the thread starts with your first message").await;
+    tui.write("RUN echo hi > made.txt").await;
+    tui.see("The agent wants to run a command").await;
     assert!(!work.join("made.txt").exists(), "it asks first");
-    enter(&mut keys);
+    tui.press("\r");
     let v = w
         .ben
         .thread("the answer after the command", |v| {
@@ -838,9 +885,7 @@ async fn the_terminal_works_with_pi() {
     assert_eq!(v["thread"]["local"]["open"], true);
 
     // The code of the sandbox runner takes the file from this folder.
-    keys.write_all(b"SAVE made.txt").unwrap();
-    see(&mut keys, "SAVE made.txt").await;
-    enter(&mut keys);
+    tui.write("SAVE made.txt").await;
     let id = v["thread"]["id"].as_str().unwrap().to_string();
     w.ben
         .thread("the saved file", |v| {
@@ -866,7 +911,7 @@ async fn the_terminal_works_with_pi() {
     let thread = format!("/s/{}/threads/{id}", w.ben.space);
     let run = json!({"text": "RUN echo web > web.txt"});
     told(&mut w.ben, &format!("{thread}/messages"), run).await;
-    see(&mut keys, "RUN echo web > web.txt").await;
+    tui.see("RUN echo web > web.txt").await;
     let v = w
         .ben
         .thread("the question", |v| {
@@ -914,9 +959,7 @@ async fn the_terminal_works_with_pi() {
         .await;
     assert!(!work.join("no.txt").exists());
 
-    // Ctrl+D on an empty line ends Pi, and Pi ends `ether chat`.
-    keys.write_all(b"\x04").unwrap();
-    see(&mut keys, "ether chat --resume th_").await;
+    tui.leave().await;
     let v = w
         .ben
         .thread("the end", |v| v["thread"]["local"]["open"] == false)
@@ -927,9 +970,27 @@ async fn the_terminal_works_with_pi() {
     let saved = w.ben.ok("GET", &path, Value::Null).await;
     let session = saved["session"].as_str().unwrap();
     assert!(session.contains("echo web > web.txt"), "{session}");
-    let status = tokio::task::spawn_blocking(move || child.wait().unwrap())
-        .await
-        .unwrap();
-    assert!(status.success());
+
+    // Another computer: Pi shows the conversation, and it goes on.
+    let two = w.tmp.path().join("two");
+    let mut tui = Tui::start(&w.ben, "two", &two, &["--resume", &id]);
+    tui.see("echo web > web.txt").await;
+    tui.write("And now here").await;
+    let v = w
+        .ben
+        .thread("the answer on the other computer", |v| {
+            bodies(v).last().unwrap().1 == "I read: And now here"
+        })
+        .await;
+    assert_eq!(v["thread"]["local"]["computer"], "two");
+    {
+        // The model gets what was said before, and the caution.
+        let asked = w.asked.lock().unwrap();
+        let last = asked.last().unwrap().to_string();
+        assert!(last.contains("RUN echo hi > made.txt"));
+        assert!(last.contains("This session was on one"));
+    }
+    tui.leave().await;
+    assert_eq!(w.ben.threads().await.len(), 1);
     drop(w.node);
 }
