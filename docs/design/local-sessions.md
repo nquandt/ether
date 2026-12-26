@@ -1,0 +1,131 @@
+# Local sessions: an agent in a terminal, without a sandbox
+
+Status: design, not built. Decision: [decisions.md, Local sessions](../decisions.md#local-sessions-owner-2026-12-25).
+
+Some work needs the tools, files and sign-ins of one computer, and a sandbox does not have them. A **local session** is an agent in a terminal on that computer. It uses the person's models through Ether, and it is a thread in the person's own space from its first moment.
+
+## What a person does
+
+| Command | Does |
+| --- | --- |
+| `ether chat` | starts a session in the current folder; Git is not needed |
+| `ether chat --resume` | lists the person's local sessions and continues one |
+| `ether chat --resume <thread>` | continues that one |
+| `ether chat --auto` | does not ask before commands and changes |
+
+The computer needs the `ether` CLI and a sign-in (`ether login`). It does not have to be a node. The terminal shows Pi's own TUI.
+
+In the web app the thread has the mark "Local", with the name of the computer and the folder:
+
+- **Open:** the person reads along, sends messages, answers questions and stops the agent.
+- **Not connected:** the terminal lost its connection (sleep, network). The thread goes on when it connects again.
+- **Closed:** the thread can be read, renamed and archived. There is no message box; the page shows the resume command.
+
+## Compared with a run in a sandbox
+
+| | Sandbox run | Local session |
+| --- | --- | --- |
+| Started by | a person, a schedule, a trigger, an agent | a person, in a terminal |
+| Space | own space or a project | own space only |
+| Files | a clone, saved at each step | the computer's own; never saved |
+| After a crash or a restart | another node goes on with it | stays closed until a person resumes it |
+| Pull request | Ether pushes and opens it | the agent uses the `git` and the sign-ins of the computer |
+| Isolation | the sandbox | none: the questions below, and the person |
+
+## Parts
+
+```mermaid
+flowchart LR
+  subgraph PC["The person's computer"]
+    CLI["ether chat"]
+    PI["Pi, own TUI"]
+    X["Ether extension"]
+    CLI -- starts --> PI
+    PI --- X
+    X -- "loopback, one-time token" --> CLI
+  end
+  CLI -- "one WebSocket, the person's sign-in" --> API["Ether API"]
+  API --> S["Own space: thread, session file"]
+  API --> GW["Model gateway code"]
+```
+
+- **`ether chat`** starts the pinned Pi in the same terminal, with an agent folder of its own, so the person's own Pi settings stay apart. It listens on loopback, with a random token for this start. It cleans what it sends, and it holds the connection.
+- **Pi** is the same version as in the sandbox image. The CLI puts it in the user's folder at the first use. It needs Node 22.19 or later; the CLI says so when it is missing.
+- **The extension** reports messages and tool calls, takes messages and a stop from the web, and asks the questions. The Ether tools come from the extension that sandboxes use too ([ether-tools.ts](../../runner/assets/ether-tools.ts)).
+- **Model calls** go over the WebSocket, not to the gateway's listener. That listener stays private ([decisions.md, Gateway limits](../decisions.md#gateway-limits-2026-12-20)), and a computer that is not a node cannot reach it. The API gives the calls to the gateway code as a run of this person: the same route, limits, count and audit. No model credential goes to the computer.
+
+The sandbox path does not change: Pi in RPC mode with `ether-runner`.
+
+## What is saved
+
+- Messages and tool calls. The thread cuts long tool output.
+- Pi's session file, after each message and each tool call. A resume needs it.
+- The computer's name, the start folder and, in a Git repository, the branch and the commit ID.
+
+**No files.** Ether makes no scan, no diff and no checkpoint of the folder. [Step files](step-files.md) are for sandboxes only: a start folder can be a whole home folder, and its files are not a copy that Ether made. So:
+
+- The thread shows the changes of the `edit` and `write` tools, because their calls hold the text. It does not show what a command changed.
+- Ether cannot put files back.
+- The agent can save one file on purpose, with `ether_file_save`.
+
+**Secrets.** The CLI takes secrets of known shapes out of all that it sends, with the cleaner of the import ([clean.rs](../../crates/ether/src/import/clean.rs)). It cannot know every secret. What the agent reads becomes part of the conversation, so it goes to the store. The file on the computer stays as it is.
+
+## Resume
+
+Only a person resumes, by hand. Ether never starts a local session.
+
+- **On the same computer** Pi continues from the file on the disk.
+- **On another computer** it continues from the saved file, in the current folder. The CLI first says that the session comes from another computer and folder, and that files and tools may be missing. The agent gets the same note, so that it looks again before it trusts a path. Ether does not block this.
+- **While it is open somewhere else** the CLI asks whether to take it over. Each connection has a number that only goes up; a write with an older number is refused, and the older terminal says that it is no longer connected.
+- **Two different files.** If the file on the disk and the saved one both went on, the CLI shows both times and asks which one to use.
+
+Pi's own `/new`, `/fork` and `/resume` change the session. Each Pi session is one thread, so the CLI changes the thread with it.
+
+## Questions before an action
+
+- Reads, and changes in the start folder with `edit` and `write`: no question.
+- Commands, and changes outside the start folder: a question, in the terminal and in the thread. The first answer counts, and the other place closes its question.
+- `--auto`: no questions. Only the terminal sets it, never the web app.
+
+The questions are not a wall. A permitted command can do what the person can do.
+
+**A sign-in to Ether now reaches further.** Someone who uses the person's web session can send a message to an open terminal. The questions do not stop that person, because they can answer them too. So the terminal shows each message and answer from the web as such, and `ether chat --no-web-control` makes the thread read-only in the web app.
+
+## State in the space
+
+- A local thread has a `local` record: computer, folder, connection number, last contact, open or closed.
+- Each turn is a run, so the lists, the spend, the audit and the notifications work as for others. It is marked local, and **no node may take it**, also not when its lease is over. A node of an older version does not know the mark, so the API starts a local session only when every node of the space says that it knows it (`local/1`).
+- A computer that is silent makes the state "Not connected", not a failed run.
+
+## A company deployment
+
+A local session has no sandbox, no egress rules and no agent identity. With Microsoft Entra ID as the sign-in, it is off until an owner turns it on. In a personal deployment it is on.
+
+## Later: a start from the web
+
+A person can turn on, at the computer itself, that they may start local sessions there from the web. It is off by default, for that one person only, and it lists the permitted folders. It needs a process that stays on, so the computer must be a node. It is not part of the first build.
+
+## What was tested
+
+2026-12-25, on Windows, with Pi 1.5.2, its real TUI in a pseudo-terminal, a fake model and a small extension:
+
+| Check | Result |
+| --- | --- |
+| The TUI starts in a folder with no Git, and the extension reports it | works |
+| A message from outside starts a turn | works |
+| A question shows in the terminal; an answer from outside runs the command and closes the question | works |
+| "No" in the terminal blocks the command | works |
+| A message typed in the terminal is reported | works |
+| A stop from outside during a model answer | works, 50 ms |
+| A message from outside during a turn (steer) | works |
+| Resume in another folder, with the folder in the session's header changed | works, with the earlier conversation |
+| Resume with a folder that does not exist | Pi asks where to continue, before the extension starts; so the CLI changes the header first, as the runner does ([session.ts](../../runner/src/session.ts) `withCwd`) |
+
+Not tested: macOS and Linux, a real model, a long session, Pi's `/new` and `/fork`, and a lost connection.
+
+## Build order
+
+1. **The connection and the thread:** `ether chat`, the pinned Pi, the extension, model calls over the WebSocket, the thread with messages and steps (read-only in the web app). The checks above become a test in CI.
+2. **Control from the web:** messages, questions, stop, the states Open, Not connected and Closed.
+3. **Resume:** the saved session file, another computer, the takeover.
+4. **The rest:** the setting for a company deployment, and the user guide.
