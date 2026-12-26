@@ -82,9 +82,22 @@ jobs:
             ls -l /dev/kvm || true
             exit 1
           fi
-          v=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";$/\1/p' crates/ether/src/install/msb.rs)
-          curl -fsSL "https://github.com/superradcompany/microsandbox/releases/download/v$v/install.sh" \
-            | MSB_INSTALL_VERSION="$v" sh
+          # The version and the SHA-256 that Ether's own installer pins.
+          f=crates/ether/src/install/msb.rs
+          b=microsandbox-linux-x86_64.tar.gz
+          v=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";$/\1/p' $f)
+          sha=$(sed -n "/\"$b\"/{n;s/^ *\"\([0-9a-f]*\)\",\$/\1/p}" $f)
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/superradcompany/microsandbox/releases/download/v$v/$b"
+          echo "$sha  $b" | sha256sum -c -
+          mkdir -p msb "$HOME/.microsandbox/bin" "$HOME/.microsandbox/lib"
+          tar -xzf "$b" -C msb
+          install -m 755 msb/msb "$HOME/.microsandbox/bin/msb"
+          lib=$(cd msb && ls libkrunfw.so.*)
+          major=${lib#libkrunfw.so.}
+          cp "msb/$lib" "$HOME/.microsandbox/lib/"
+          ln -sf "$lib" "$HOME/.microsandbox/lib/libkrunfw.so.${major%%.*}"
+          ln -sf "libkrunfw.so.${major%%.*}" "$HOME/.microsandbox/lib/libkrunfw.so"
           echo "$HOME/.microsandbox/bin" >> "$GITHUB_PATH"
           "$HOME/.microsandbox/bin/msb" doctor
       # The way of a person who builds the image from source. Docker takes
