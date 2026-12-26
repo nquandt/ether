@@ -1070,7 +1070,7 @@ async fn call(
     let inner = Request::from_parts(parts, Body::from(body));
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
     tokio::spawn(async move {
-        let serve = gateway::serve(&app, gateway::Caller::Http(None), inner, tx.closed());
+        let serve = gateway::serve(&app, gateway::Caller::Http, inner, tx.closed());
         let answer = with_beat(serve, &tx).await;
         let (parts, body) = answer.into_parts();
         let h = |k: header::HeaderName| Some(parts.headers.get(k)?.to_str().ok()?.to_string());

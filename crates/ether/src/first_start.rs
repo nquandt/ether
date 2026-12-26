@@ -16,38 +16,7 @@ pub struct Check {
     pub text: String,
 }
 
-/// The Docker engine: its version, cores and memory in bytes.
-#[derive(Debug, PartialEq, Eq)]
-struct Engine {
-    version: String,
-    cores: u32,
-    memory: u64,
-}
-
-/// Reads `docker info --format "{{.ServerVersion}} {{.NCPU}} {{.MemTotal}}"`.
-fn parse_engine(out: &str) -> Option<Engine> {
-    let mut parts = out.split_whitespace();
-    Some(Engine {
-        version: parts.next()?.into(),
-        cores: parts.next()?.parse().ok()?,
-        memory: parts.next()?.parse().ok()?,
-    })
-}
-
-async fn engine() -> Option<Engine> {
-    let out = tokio::process::Command::new("docker")
-        .args([
-            "info",
-            "--format",
-            "{{.ServerVersion}} {{.NCPU}} {{.MemTotal}}",
-        ])
-        .output()
-        .await
-        .ok()?;
-    parse_engine(&String::from_utf8_lossy(&out.stdout))
-}
-
-fn sandboxes(kind: SandboxKind, slots: usize, cores: usize, docker: Option<Engine>) -> Check {
+fn sandboxes(kind: SandboxKind, slots: usize, cores: usize) -> Check {
     let check = |ok, text| Check {
         ok,
         name: "Sandboxes",
@@ -60,19 +29,12 @@ fn sandboxes(kind: SandboxKind, slots: usize, cores: usize, docker: Option<Engin
         );
     }
     let at_once = format!("{slots} at the same time");
-    let text = match (kind, docker) {
-        (SandboxKind::Docker, Some(d)) => format!(
-            "{at_once}, {EACH} · Docker {}, {} cores, {} GB",
-            d.version,
-            d.cores,
-            (d.memory as f64 / (1u64 << 30) as f64).round()
-        ),
-        (SandboxKind::Docker, None) => format!("{at_once}, {EACH} · Docker"),
-        (SandboxKind::Microsandbox, _) => {
+    let text = match kind {
+        SandboxKind::Microsandbox => {
             format!("{at_once}, {EACH} · microsandbox, {cores} cores")
         }
-        (SandboxKind::Aca, _) => format!("{at_once} · Azure Container Apps"),
-        (SandboxKind::Host, _) => {
+        SandboxKind::Aca => format!("{at_once} · Azure Container Apps"),
+        SandboxKind::Host => {
             return check(
                 false,
                 format!("{at_once} · no sandbox: agents work on this computer directly"),
@@ -104,11 +66,7 @@ fn places(cfg: &NodeConfig) -> [Check; 2] {
 }
 
 /// The parts of the node `name`. `slots` is what its sandbox check gave.
-pub async fn checks(name: &str, cfg: &NodeConfig) -> Vec<Check> {
-    let docker = match cfg.sandbox {
-        SandboxKind::Docker if cfg.slots > 0 => engine().await,
-        _ => None,
-    };
+pub fn checks(name: &str, cfg: &NodeConfig) -> Vec<Check> {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let mut out = vec![
         Check {
@@ -116,7 +74,7 @@ pub async fn checks(name: &str, cfg: &NodeConfig) -> Vec<Check> {
             name: "Node name",
             text: name.into(),
         },
-        sandboxes(cfg.sandbox, cfg.slots, cores, docker),
+        sandboxes(cfg.sandbox, cfg.slots, cores),
     ];
     out.extend(places(cfg));
     out
@@ -142,23 +100,10 @@ mod tests {
     use ether_bucket::Location;
 
     #[test]
-    fn the_engine_says_its_version_cores_and_memory() {
-        let e = parse_engine("28.4.0 10 34359738368\n").unwrap();
-        let c = sandboxes(SandboxKind::Docker, 4, 1, Some(e));
-        assert!(c.ok);
-        assert_eq!(
-            c.text,
-            "4 at the same time, each with 2 cores and 4 GB of memory · Docker 28.4.0, 10 cores, 32 GB"
-        );
-        assert_eq!(parse_engine(""), None);
-        assert_eq!(parse_engine("28.4.0 0"), None);
-    }
-
-    #[test]
     fn a_node_with_no_sandbox_says_so() {
-        assert!(!sandboxes(SandboxKind::Docker, 0, 8, None).ok);
-        assert!(!sandboxes(SandboxKind::Host, 2, 8, None).ok);
-        let c = sandboxes(SandboxKind::Microsandbox, 2, 8, None);
+        assert!(!sandboxes(SandboxKind::Microsandbox, 0, 8).ok);
+        assert!(!sandboxes(SandboxKind::Host, 2, 8).ok);
+        let c = sandboxes(SandboxKind::Microsandbox, 2, 8);
         assert!(c.ok && c.text.contains("8 cores"), "{c:?}");
     }
 

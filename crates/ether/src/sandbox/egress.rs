@@ -24,9 +24,7 @@
 //! request per connection, so every request passes the policy.
 //!
 //! The proxy knows the sandbox of a connection by the port it reaches (one
-//! listener per sandbox: microsandbox, host, the fake group), or by a line
-//! that the Docker group's forwarder sends first, with a secret and the
-//! sandbox's address on the internal network ([`EgressProxy::open_shared`]).
+//! listener per sandbox, [`EgressProxy::open`]).
 //!
 //! **Ruled hosts** ([`EgressPolicy::ruled`]): a `CONNECT` to a ruled host on
 //! port 443 is not tunnelled. The proxy answers it, terminates TLS itself with
@@ -331,10 +329,6 @@ struct State {
     policies: HashMap<String, EgressPolicy>,
     /// One listener per sandbox: its address and task.
     ports: HashMap<String, (SocketAddr, JoinHandle<()>)>,
-    /// The shared listener: a sandbox by its address on the internal
-    /// network.
-    by_ip: HashMap<IpAddr, String>,
-    shared: Vec<JoinHandle<()>>,
 }
 
 /// The next connection of a listener. An error of `accept` is of one
@@ -359,9 +353,6 @@ impl Drop for EgressProxy {
     fn drop(&mut self) {
         let st = self.state.get_mut().expect("lock");
         for (_, (_, t)) in st.ports.drain() {
-            t.abort();
-        }
-        for t in st.shared.drain(..) {
             t.abort();
         }
     }
@@ -457,106 +448,23 @@ impl EgressProxy {
         })
     }
 
-    /// Sets the policy of a sandbox behind the shared listener, and the
-    /// address it calls from.
-    pub fn map_ip(&self, ip: IpAddr, sandbox: &str, policy: EgressPolicy) -> Result<(), String> {
-        policy.validate()?;
-        let mut st = self.state.lock().expect("lock");
-        st.by_ip.retain(|_, s| s != sandbox);
-        st.by_ip.insert(ip, sandbox.to_string());
-        st.policies.insert(sandbox.to_string(), policy);
-        Ok(())
-    }
-
     /// Forgets a sandbox: its listener closes, and its policy goes.
     pub fn close(&self, sandbox: &str) {
         let mut st = self.state.lock().expect("lock");
         st.policies.remove(sandbox);
-        st.by_ip.retain(|_, s| s != sandbox);
         if let Some((_, t)) = st.ports.remove(sandbox) {
             t.abort();
         }
     }
 
-    /// The shared listener of the Docker group, on each of `binds` at one
-    /// port (the port of the first). Each connection starts with a line
-    /// `ETHER-FWD <secret> <address>`, which the forwarder on the internal
-    /// network writes; a connection without the secret is closed.
-    pub async fn open_shared(
-        self: &Arc<Self>,
-        binds: &[IpAddr],
-        secret: String,
-    ) -> std::io::Result<u16> {
-        let mut port = 0;
-        let secret = Arc::new(secret);
-        for ip in binds {
-            let listener = TcpListener::bind(SocketAddr::new(*ip, port)).await?;
-            port = listener.local_addr()?.port();
-            let weak = Arc::downgrade(self);
-            let secret = secret.clone();
-            let task = tokio::spawn(async move {
-                loop {
-                    let (c, _) = accepted(|| listener.accept()).await;
-                    let Some(me) = weak.upgrade() else { return };
-                    let secret = secret.clone();
-                    tokio::spawn(async move { me.serve_forwarded(c, &secret).await });
-                }
-            });
-            self.state.lock().expect("lock").shared.push(task);
-        }
-        Ok(port)
-    }
-
-    async fn serve_forwarded(&self, mut c: TcpStream, secret: &str) {
-        let mut buf = Vec::new();
-        let Some(end) = read_until(&mut c, &mut buf, b"\r\n", 512).await else {
-            return;
-        };
-        let line = String::from_utf8_lossy(&buf[..end]).into_owned();
-        let rest = buf[end + 2..].to_vec();
-        let mut parts = line.split(' ');
-        let (Some("ETHER-FWD"), Some(s), Some(ip)) = (parts.next(), parts.next(), parts.next())
-        else {
-            return;
-        };
-        if !constant_eq(s.as_bytes(), secret.as_bytes()) {
-            return;
-        }
-        let ip = ip.trim_start_matches("::ffff:");
-        let sandbox = ip
-            .parse::<IpAddr>()
-            .ok()
-            .and_then(|ip| self.state.lock().expect("lock").by_ip.get(&ip).cloned());
-        let policy = sandbox
-            .as_deref()
-            .and_then(|s| self.policy(s))
-            .unwrap_or_else(EgressPolicy::deny_all);
-        self.handle_audited(c, rest, &policy, sandbox.as_deref().unwrap_or(""))
-            .await;
-    }
-
     async fn serve(&self, c: TcpStream, sandbox: &str) {
         let policy = self.policy(sandbox).unwrap_or_else(EgressPolicy::deny_all);
-        self.handle_audited(c, Vec::new(), &policy, sandbox).await;
-    }
-
-    async fn handle_audited(
-        &self,
-        c: TcpStream,
-        pre: Vec<u8>,
-        policy: &EgressPolicy,
-        sandbox: &str,
-    ) {
         let hooks = self.hooks.get().cloned();
-        let rec = handle(c, pre, policy, sandbox, hooks.as_ref()).await;
+        let rec = handle(c, &policy, sandbox, hooks.as_ref()).await;
         if let (Some(rec), Some(h)) = (rec, hooks) {
             h.audit(rec);
         }
     }
-}
-
-fn constant_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// Reads into `buf` until `pat`; the index of `pat`, or none at `max` bytes
@@ -668,15 +576,15 @@ impl Head {
     }
 }
 
-/// Serves one connection from a sandbox under `policy`. `pre` holds bytes
-/// already read from it. The record of the connection, once it has a target.
+/// Serves one connection from a sandbox under `policy`. The record of the
+/// connection, once it has a target.
 async fn handle(
     mut c: TcpStream,
-    mut buf: Vec<u8>,
     policy: &EgressPolicy,
     sandbox: &str,
     hooks: Option<&Arc<dyn EgressHooks>>,
 ) -> Option<EgressRecord> {
+    let mut buf = Vec::new();
     let Some(end) = read_until(&mut c, &mut buf, b"\r\n\r\n", HEAD_MAX).await else {
         if buf.len() >= HEAD_MAX {
             refuse(c, 431, "the request head is too large").await;
