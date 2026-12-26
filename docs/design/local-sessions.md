@@ -21,6 +21,12 @@ In the web app the thread has the mark "Local", with the name of the computer an
 - **Not connected:** the terminal lost its connection (sleep, network). The thread goes on when it connects again.
 - **Closed:** the thread can be read, renamed and archived. There is no message box; the page shows the resume command.
 
+## Who
+
+Only the person who started a local session sees it, writes in it, answers its questions, stops it and resumes it. The owner of the deployment has no exception. "Another computer" is always one where the same person is signed in. A test covers each of these for a second person and for an owner.
+
+This is a rule of the API. A person who runs a node that serves the space can read its data, as with every personal thread today.
+
 ## Compared with a run in a sandbox
 
 | | Sandbox run | Local session |
@@ -99,7 +105,7 @@ The questions are not a wall. A permitted command can do what the person can do.
 
 ## A company deployment
 
-A local session has no sandbox, no egress rules and no agent identity. With Microsoft Entra ID as the sign-in, it is off until an owner turns it on. In a personal deployment it is on.
+A local session has no sandbox, no egress rules and no agent identity. The people who run the servers could also read what it holds of a person's computer. So with Microsoft Entra ID as the sign-in it is off, and there is no setting for it. In a personal deployment it is on.
 
 ## Later: a start from the web
 
@@ -128,4 +134,6 @@ Not tested: macOS and Linux, a real model, a long session, Pi's `/new` and `/for
 1. **The connection and the thread:** `ether chat`, the pinned Pi, the extension, model calls over the WebSocket, the thread with messages and steps (read-only in the web app). The checks above become a test in CI.
 2. **Control from the web:** messages, questions, stop, the states Open, Not connected and Closed.
 3. **Resume:** the saved session file, another computer, the takeover.
-4. **The rest:** the setting for a company deployment, and the user guide.
+4. **The rest:** the user guide.
+
+A company deployment refuses local sessions from step 1.

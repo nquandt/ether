@@ -738,7 +738,8 @@ Not built. Design and the test of Pi's TUI: [design/local-sessions.md](design/lo
 - **No files are saved.** The start folder can be anything, with or without Git. Ether keeps the conversation, not the tree: no step files, no diff, no restore, no "Open PR".
 - **It asks before commands and before changes outside the start folder;** `--auto` in the terminal turns that off.
 - **Model calls go over the signed-in connection of the CLI.** The gateway's listener stays private.
-- **Off in a company deployment** until an owner turns it on: there is no sandbox and no egress rule.
+- **Only its author** sees, controls and resumes it; the owner of the deployment has no exception.
+- **Off in a company deployment,** with no setting for it: there is no sandbox and no egress rule, and who runs the servers could read it.
 
 ## Reading a thread (owner, 2026-12-22)
 
