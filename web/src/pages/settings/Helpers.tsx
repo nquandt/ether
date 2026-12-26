@@ -14,7 +14,7 @@ import { Card } from '../../ui/SettingsFrame';
 /** The most that the node takes (`MOST` in helpers.rs). */
 const MOST = 3;
 
-const WHAT = 'A helper is a second agent with one task, in its own sandbox. It reads and reports: it changes no code.';
+const WHAT = 'A helper is a second agent with one task, in its own sandbox. It reads and reports, or changes code that its agent then takes. It never pushes.';
 const COST = 'Each helper costs a sandbox and its own model calls, so a message can cost more.';
 
 /** The helpers of a project, on its page "How work is done". */

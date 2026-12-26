@@ -8,6 +8,7 @@ type Helper = {
   ended?: number | null;
   spent_cents: number;
   question?: string | null;
+  changes?: { files: unknown[]; additions: number; deletions: number } | null;
 };
 type Waits = { state: string; waits_on?: { helpers: string[] } | null };
 
@@ -43,10 +44,12 @@ export function helperState(h: Helper): { tone: HelperTone; text: string } {
   }
 }
 
-/** The line of a helper: "Finished · 3m · $0.12". */
+/** The line of a helper: "Finished · 3m · $0.12 · changed 2 files, +3 -1". */
 export function helperLine(h: Helper, now = Date.now()): string {
   const m = since(h.started, h.ended ?? now);
-  return [helperState(h).text, m === 'just now' ? 'under a minute' : m, money(h.spent_cents)].join(' · ');
+  const c = h.changes;
+  const changed = c && c.files.length > 0 ? [`changed ${plural(c.files.length, 'file')}, +${c.additions} -${c.deletions}`] : [];
+  return [helperState(h).text, m === 'just now' ? 'under a minute' : m, money(h.spent_cents), ...changed].join(' · ');
 }
 
 /** What the helpers of a thread cost, all its runs together: a run counts only its own model calls. */
