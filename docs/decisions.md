@@ -128,6 +128,15 @@ See [v1-build-spec.md](v1-build-spec.md).
 - microsandbox: https://microsandbox.dev/, source at https://github.com/superradcompany/microsandbox. It is beta, and its Windows support is a preview.
 - **The model gateway has a listener of its own** (2026-12-20). `/gw/<run token>/...` (and the recall tools under it) was on the listener of the web app and the API, which a tunnel serves, so a leaked run token worked from the internet while its run lived. Now the gateway listens only on `gateway_http` in the node config: by default `127.0.0.1:4748`, plus the Docker bridge gateway with the Docker sandbox on Linux, the addresses that each sandbox kind uses to reach the host. The main listener answers 404 for `/gw`, and the gateway listener serves nothing else. Run tokens, routes and the checks at each call do not change. See "The model gateway port" in [install.md](install.md).
 
+### No Docker sandbox kind, and Docker for the work of an agent (owner, 2026-12-26)
+
+Not built yet: [#269](https://github.com/nquandt/ether/issues/269), then [#270](https://github.com/nquandt/ether/issues/270). It replaces "V1 fallback" and "Runs that need Docker" above.
+
+- **Two sandbox kinds:** microsandbox on a computer, Azure Container Apps in the cloud. Virtualization is a basic requirement of a computer that runs agents. A computer without it still serves and leads, with 0 slots.
+- **Docker for an agent is a services VM.** At the first `docker` command, the thread gets a second VM with an engine, and each service is a container of its own there. The agent's sandbox has only the client. A broker checks each request, and the services do not use the CPU and memory of the agent.
+- **One design for both kinds.** Azure sandboxes accept no incoming connections, so both VMs connect out to Ether, which joins them. A proof on microsandbox comes first.
+- **Not one VM for each service:** the networks, names and volumes of Compose would have to be built again. **Not the engine in the agent's VM:** the services would take its memory, and the agent would control the engine.
+
 ## Install scopes (2026-12-20)
 
 See [install.md](install.md).
@@ -935,14 +944,35 @@ Not checked: a real Azure DevOps organization. The tests use a fake one.
 
 Issue #162. Built ([push.rs](../crates/ether/src/push.rs)). Ether has no app in a store: the installed web app gets the notifications, with Web Push.
 
-- **Only what needs the person.** An open Inbox item, or a card of an agent that waits for approval. A finished run, a comment or an answer sends nothing. The people are exactly those whose Inbox shows the item.
+- **Only what needs the person.** An open Inbox item, or a card of an agent that waits for approval. A comment or an answer sends nothing. The end of a turn is a choice of its own (next section). The people are exactly those whose Inbox shows the item.
 - **Each person turns it on, for each device.** Settings, My devices. Nothing is on by default, and with nobody on, Ether calls no push service.
 - **The address is a part of the session of the device.** So a sign-out, the end of a session and the removal of a person end the notifications too. A browser that a second person uses belongs to that person from then on.
 - **An item waits 10 seconds** before it goes out, so one that closes at once disturbs nobody. A snoozed item goes out when it comes back. An item that could not go out in one hour goes out no more. No notification shows while Ether is in front (Safari does not permit that rule, so there it shows).
 - **The push service cannot read it.** The text is encrypted for the browser (RFC 8291). The service of Apple, Google, Mozilla or Microsoft sees that a message came, when, and its size. Each message is signed with a key of the deployment (RFC 8292). The contact in the signature is the address of the Ether repository, not of the deployment.
 - **Ether calls only the known push services**: `fcm.googleapis.com`, `*.push.apple.com`, `*.push.services.mozilla.com` and `*.notify.windows.com`. A person gives the address, so without the list they could make the node call any address in its network.
 - **A failure is no Inbox item.** A push service that is off gets the message again each minute. An address that the service does not know any more is removed, and the device shows "off".
-- Not in this version: a choice of kinds or of quiet hours, buttons in the notification, and a notification for a finished run.
+- Not in this version: a choice of more kinds or of quiet hours, and buttons in the notification.
+
+### Notifications when an agent finishes, and from `ether chat` (owner, 2026-12-26)
+
+Built ([notice.rs](../crates/ether/src/notice.rs)). Two more notifications, and no new Inbox items.
+
+**"Tell me when an agent finishes"** is a switch for each device, in Settings, My devices. It is off by default, also on a device that already has notifications. A new address of the device keeps it.
+
+- **Only for a turn that this person started with their own message,** in a thread of their own or of a project. A schedule, a trigger, a helper, a fix run for a PR and a card that starts a thread send nothing. In a thread where two people write, the end of a turn goes to the one whose message started it.
+- **One notification, not two.** Nothing goes out when the turn left a question, a card, a failed run or a review item, because that sends a notification itself. When Ether still opens the PR, the end waits for it: normally the review item takes its place. A turn that the person stopped sends nothing.
+- **Only while it is news.** After 10 seconds it goes out, but not when the person wrote again or a new run started.
+- **The text** is the title of the thread and the first line of the agent's last message, with no Markdown signs. It is not in the number on the app icon, because nothing waits for the person.
+
+**A local session** (`ether chat`) sends the same at the end of a turn, with the same switch. **A question in the terminal** goes to each device with notifications on, without the switch, because the agent waits for the person.
+
+- **No Inbox item for the question.** It lives only as long as the terminal has it open, and it is on the thread page already. An Inbox item would stay when the terminal goes, and nobody could answer it.
+- **A session that takes nothing from the web app** (`--no-web-control`) sends its questions too. The person cannot answer on the phone, but they know that the agent waits.
+- **A closed session sends nothing.** A terminal that is not connected (no sign of life for 3 minutes) cannot take an answer: its question waits, and goes out when the terminal is back and still asks, in the first hour.
+- **A turn that ends because the model call failed** sends its end, with the error as the text. Nothing else tells the person.
+- **The terminal says when a turn ended,** with an ID for each end. So a turn that is shorter than one request is not lost, and a request that comes again sends nothing new. An `ether chat` of an earlier version sends no ends, but its questions go out.
+
+**How it goes out once.** What ends the turn or asks the question also writes a small object, the notice, in the same write. The leader of the space reads the notices after a change in the space, looks at each one when it is due, and deletes it. So a tick reads no runs and no messages of the whole space, and a new leader or a restart sends nothing again that went out.
 
 ### Helpers (owner, 2026-12-25)
 
@@ -962,6 +992,14 @@ Decided in the build of step 1 (2026-12-25):
 - **Only runs through the runner have helpers.** The tools must last over a stop of the node, and the older stdio path has no durable tool calls.
 - **A local commit that has a secret file is not copied.** The other changes of that commit are there as changes that are not committed.
 - **A run that already has helpers keeps the tools** when the setting goes off, so that it can still hear and stop them. It starts no new one.
+
+Decided in the build of step 2 (2026-12-26), helpers that change code:
+
+- **The parent takes a change with a tool; nothing comes by itself.** The answer of the wait names the changed files, and the agent decides.
+- **A take is all or nothing.** If one file does not fit, no file of the parent changes. There are no conflict marks.
+- **The change comes as uncommitted work,** without the commits of the helper. The parent makes the commits of its PR.
+- **When Ether cannot tell what the helper itself changed, it refuses the take.** A wrong guess could remove work of the parent.
+- **The change stays as long as the thread of the helper,** in the step files, not on a branch.
 
 ## Open questions
 

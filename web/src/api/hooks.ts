@@ -216,7 +216,7 @@ export const usePush = () =>
     queryKey: keys.push,
     queryFn: async () => {
       const node = await call(api.GET('/me/push'));
-      return { key: node.key, state: pushState(await pushFacts(node.endpoint ?? null)) };
+      return { key: node.key, finished: node.finished, state: pushState(await pushFacts(node.endpoint ?? null)) };
     },
   });
 /** New devices that wait for a signed-in person to approve them. */

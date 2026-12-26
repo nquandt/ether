@@ -1,6 +1,6 @@
 # Helpers: an agent gives a part of its work to a second agent
 
-Status: step 1 is built ([architecture.md, Helpers](../architecture.md#helpers)); steps 2 and 3 are not. Decision: [decisions.md, Helpers](../decisions.md#helpers-owner-2026-12-25).
+Status: steps 1 and 2 are built ([architecture.md, Helpers](../architecture.md#helpers)); step 3 is not. Decision: [decisions.md, Helpers](../decisions.md#helpers-owner-2026-12-25).
 
 An agent in a sandbox can start a **helper**: a second agent, with one task, in its own new sandbox. It is not a process next to the first agent and not a worktree in the same sandbox. So a helper cannot break the files of its parent, it can run on another computer, and it goes on when a node stops, as each run does.
 
@@ -17,7 +17,7 @@ A thread with a parent. It has its own run, messages, steps and sandbox, so ever
 | Files at the start | a clone, with the change and the commits of the parent's last step in it. Ignored files and secret files of the parent do not go along, and no commit that has a secret file: its other changes are there with no commit |
 | Context | only the task text. The parent writes everything that the helper must know |
 | Tools of Ether | the reading ones. No work items, schedules, handover or helpers |
-| Result | its last message, the report |
+| Result | its last message, the report; and its change, if it made one |
 | Push, PR | never. The Git route refuses a push of a helper |
 
 ## Tools of the parent
@@ -27,6 +27,7 @@ A thread with a parent. It has its own run, messages, steps and sandbox, so ever
 | `ether_helper_start` | starts one with a short title and the task; answers at once with its ID |
 | `ether_helper_wait` | waits until one (or all) of the named helpers finished, or one asks something |
 | `ether_helper_message` | answers the question of a helper, or gives a finished one more work: it goes on with what it knows and with its own files. One that works takes no message |
+| `ether_helper_take` | [takes the change](#take-the-change-of-a-helper) of one that does not work any more into the parent's own files |
 | `ether_helper_stop` | stops one |
 
 Only a run through the runner has them (each sandbox kind that Ether starts today; not the older stdio path).
@@ -44,6 +45,34 @@ A message of a person in the parent's thread ends the wait. The agent reads the 
 ## Questions
 
 A helper that cannot decide asks its **parent**, not a person. The wait of the parent ends with the question. The parent answers, or asks the person with `ask_person` and then answers. So a person has one place where questions come.
+
+## Take the change of a helper
+
+A helper may change files when its task asks for that. Its change is everything in its repositories that is different from what it started with, in a commit or not. The rules are those of a checkpoint: no ignored files and no secret files. Files outside of the repositories are not in it.
+
+**Where the change is.** There is no second store. The step files of a helper ([step-files.md](step-files.md)) already have its change, on each node and after its sandbox is gone. But that patch starts at the commit, so it has the change of the parent in it too. For this reason the manifest of a helper also keeps `given`: the patch that the helper started with. Its own change is the difference between the two.
+
+**What the parent hears.** The answer of a wait names the files that the helper changed itself, with the lines (at most 50 files). A helper that changed nothing has no such text.
+
+**The take.** The node copies the two patches into pieces of the parent's thread, the reverse of the start of a helper. It sends their names to the runner of the parent in the answer to the tool call (`take` in `tool_result`). The runner makes a merge with three sides in temporary Git trees: what the helper started with, what it has now, and the files of the parent now. Then:
+
+| | What happens |
+| --- | --- |
+| It fits | The change goes into the work folder. The index, the commits and the branches of the parent stay. The answer names the files. The commits of the helper come as content, not as commits |
+| The same lines changed on both sides | Nothing changes in any file. The answer names the files. The whole change of the helper is a patch in `.ether/keep/`, to read |
+| A file of the parent is in the way, also one that Git ignores | The same: nothing changes, and the answer names it |
+| More than one repository | All or none. A conflict in one repository stops the take in each one |
+| The parent takes twice | Nothing changes: "You have the whole change already". No record is necessary, because the same merge gives the same files. If the parent edited those lines after the first take, it is a conflict. If the parent put the old lines back, the take brings the change again |
+| The helper got more work after a take | The next take brings only the new part |
+| The helper changed nothing | The answer says so |
+| The helper still works | The node refuses. The parent waits for it, or stops it, first |
+| The helper failed or was stopped | The parent can take what its last step saved |
+
+After a take, the change is the parent's own work. The parent reads it, tests it and pushes it. The Git route refuses a push of a helper, as before.
+
+**Older versions.** A runner says in its `hello` that it can `take`. The node refuses the take for one that cannot. An older runner in the sandbox of a helper does not keep `given`. Then nobody can tell the change of the helper from the change of the parent, and a wrong guess could remove work of the parent. So the node refuses the take, and the parent works from the report. The same is true when a saved patch did not come back, or when the start commit of the helper changed.
+
+**Limits.** A file that Git ignores, but that the helper put into a commit, goes into the parent's work folder. There Git ignores it again, so it is not in the PR until the parent adds it. The page of a helper shows its files against the base, so the change of its parent is in that list too.
 
 ## Ends
 
@@ -66,7 +95,7 @@ A helper takes a normal slot of a node. Its cost counts for the same agent budge
 
 ## In the web app
 
-- The parent's thread shows one line for each helper: title, state, time and cost. It opens the full session. Next to the cost of the run, the details of the thread say what its helpers cost.
+- The parent's thread shows one line for each helper: title, state, time, cost and, if it changed files, how many files and lines. It opens the full session. Next to the cost of the run, the details of the thread say what its helpers cost.
 - The page of a helper has a link to its parent and a Stop button. A person writes in the parent's thread, not there.
 - A helper is not in Threads, Recent, Inbox, Work or the count of a project. Search finds it and says which thread it is from.
 - Who can read the parent's thread can read its helpers, and nobody else.
@@ -74,11 +103,14 @@ A helper takes a normal slot of a node. Its cost counts for the same agent budge
 ## Steps
 
 1. **Helpers that read and report,** with wait, questions, limits, settings and the web app.
-2. **Helpers that change code.** The helper returns its change on a branch in the store; the parent takes it into its own files. Only the parent pushes.
+2. **Helpers that change code.** The change of the helper stays in the store; the parent takes it into its own files. Only the parent pushes.
 3. **Helpers from `ether chat`.** The session is on a computer and the helper is in a sandbox.
 
 ## Considered
 
+- **A branch in the store for the change of a helper.** It is a second path next to the step files, with its own rules for secret files and for the end of its life.
+- **Conflict marks in the files of the parent.** The agent would have to repair files that worked before, and a build in between fails. A patch to read is enough.
+- **A record of what was taken.** The merge finds it from the files.
 - **Processes or worktrees in the parent's sandbox.** Cheap, but they share memory, ports and packages, and one of them can stop the others. A harness can still do this by itself; Ether does not see it.
 - **More levels.** Hard to follow and to pay for. One level covers what people do with them now.
 - **Questions of a helper to the person.** The person sees a question with no context, from an agent that they did not start.

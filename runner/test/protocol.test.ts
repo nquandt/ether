@@ -24,7 +24,7 @@ const ckpt: Checkpoint = {
   sha_diff_base: "0".repeat(64),
   sha_diff_start: "0".repeat(64),
   files: { manifest: ["p1"] },
-  repos: [{ folder: "app", base: "a".repeat(40), start: "a".repeat(40), diff_base: "", diff_start: "", numstat: "" }],
+  repos: [{ folder: "app", base: "a".repeat(40), start: "a".repeat(40), diff_base: "", diff_start: "", numstat: "", own: "1\t0\tx\n" }],
 };
 
 const stage: Stage = {
@@ -53,7 +53,7 @@ const stage: Stage = {
   ship_only: true,
   setup: { command: "dotnet restore", limit_ms: 600_000 },
   diff: { base: "a".repeat(40), start: "b".repeat(40), patch: "" },
-  files: { manifest: null, change: true, secrets: true, max_file: 1, max_total: 1, max_secret: 1, max_count: 1, max_pack: 1 },
+  files: { manifest: null, change: true, secrets: true, max_file: 1, max_total: 1, max_secret: 1, max_count: 1, max_pack: 1, helper: true },
   repos: [
     {
       folder: "app",
@@ -132,7 +132,7 @@ const DOWN: Down[] = [
   { type: "superseded" },
   { type: "moved", after_ms: 0 },
   { type: "ack", seq: 4 },
-  { type: "tool_result", call: "k1", text: "Keep as redirect", is_error: false },
+  { type: "tool_result", call: "k1", text: "Keep as redirect", is_error: false, take: [{ folder: "app", start: "b".repeat(40), before: [], after: ["p1"] }] },
   { type: "model_head", call: "m1", status: 200, content_type: "text/event-stream" },
   { type: "model_body", call: "m1", data: "e30=" },
   { type: "model_end", call: "m1", error: null },

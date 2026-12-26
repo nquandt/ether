@@ -93,7 +93,7 @@
         },
         "image": { "description": "The sandbox image digest, if the runner knows it.", "type": ["string", "null"] },
         "ack": { "description": "The last ack the runner holds (0: none).", "type": "integer", "minimum": 0 },
-        "ops": { "description": "The frame types the runner knows, and its other abilities: `repos` is a stage with a list of repositories, `setup_command` a stage with a setup command.", "type": "array", "items": { "type": "string" } },
+        "ops": { "description": "The frame types the runner knows, and its other abilities: `repos` is a stage with a list of repositories, `setup_command` a stage with a setup command, `take` a `tool_result` with the change of a helper.", "type": "array", "items": { "type": "string" } },
         "state": {
           "type": "object",
           "required": ["staged", "turn", "pending_tools", "parked"],
@@ -311,7 +311,8 @@
               "start": { "type": ["string", "null"] },
               "diff_base": { "type": "string" },
               "diff_start": { "type": "string" },
-              "numstat": { "type": "string" }
+              "numstat": { "type": "string" },
+              "own": { "description": "Of a helper (`stage.files.helper`): the `git diff --numstat` of what it changed itself, without the change that it started with. Not there when the runner cannot tell.", "type": "string" }
             }
           }
         }
@@ -530,7 +531,8 @@
             "max_total": { "type": "integer" },
             "max_secret": { "type": "integer" },
             "max_count": { "type": "integer" },
-            "max_pack": { "type": "integer" }
+            "max_pack": { "type": "integer" },
+            "helper": { "description": "The run is a helper: the runner keeps the change that it started with (`given` in the manifest), and says what it changed itself. An older runner ignores it.", "type": "boolean" }
           }
         },
         "repos": {
@@ -639,7 +641,22 @@
         "type": { "const": "tool_result" },
         "call": { "type": "string" },
         "text": { "type": "string" },
-        "is_error": { "type": "boolean" }
+        "is_error": { "type": "boolean" },
+        "take": {
+          "description": "The change of a helper, one entry for each repository that it changed. The runner merges it into the work folder and answers the tool with how that ended, in place of `text`. `before` and `after` are the refs of two patches against the commit `start`: what the helper started with, and what it has now (empty: no change). Only to a runner whose `ops` name `take`.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["folder", "start", "before", "after"],
+            "additionalProperties": false,
+            "properties": {
+              "folder": { "type": "string" },
+              "start": { "type": "string" },
+              "before": { "type": "array", "items": { "type": "string" } },
+              "after": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
       }
     },
     "model_head": {

@@ -943,6 +943,13 @@ impl Remote {
         &self.sb.name
     }
 
+    /// Whether the runner can do `what` (see `Hello::ops`).
+    pub fn can(&self, what: &str) -> bool {
+        self.conn
+            .hello()
+            .is_some_and(|h| h.ops.iter().any(|o| o == what))
+    }
+
     /// Whether the node keeps the sandbox awake now.
     pub fn keeps_alive(&self) -> bool {
         self.keepalive.running()
@@ -964,6 +971,7 @@ impl Remote {
                 call: text("id"),
                 text: text("value"),
                 is_error: v["is_error"] == json!(true),
+                take: serde_json::from_value(v["take"].clone()).ok(),
             },
             _ => return,
         };
@@ -1197,6 +1205,7 @@ impl Remote {
                     is_error: answer.is_none(),
                     text: answer
                         .map_or_else(|| format!("this node has no tool {name}"), String::from),
+                    take: None,
                 });
                 return None;
             }
@@ -1256,6 +1265,7 @@ impl Remote {
                 diff_base: c.diff_base.clone(),
                 diff_start: c.diff_start.clone(),
                 numstat: c.numstat.clone(),
+                own: None,
             }],
             None => Vec::new(),
         }

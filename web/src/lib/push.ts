@@ -56,5 +56,16 @@ export function pathOf(data: unknown): string | null {
   return m.path.startsWith('/') && !m.path.startsWith('//') ? m.path : null;
 }
 
-/** The notifications whose items need the person no more. */
-export const doneTags = (shown: string[], open: string[]): string[] => shown.filter((t) => t !== 'test' && !open.includes(t));
+export type Shown = {
+  tag: string;
+  /** The page that a tap opens, if the browser tells it. */
+  path: string | null;
+};
+
+/**
+ * The notifications that are done: their item needs the person no more. The
+ * end of a turn and a question of a local session have no item (their tag
+ * starts with "nt_"): these are done when the person is on their thread.
+ */
+export const doneTags = (shown: Shown[], open: string[], here: string | null): string[] =>
+  shown.filter((n) => (n.tag.startsWith('nt_') ? n.path !== null && n.path === here : n.tag !== 'test' && !open.includes(n.tag))).map((n) => n.tag);

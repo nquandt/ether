@@ -39,7 +39,8 @@ use crate::api::{Fail, Me, R, S, bad, forbidden, not_found};
 use crate::app::{App, key_id, now_ms, random_hex};
 use crate::gateway;
 use crate::import::ToolLine;
-use crate::model::{Cmd, DEPLOYMENT};
+use crate::model::{Cmd, DEPLOYMENT, Obj};
+use crate::notice::Notice;
 use crate::runner_protocol::Tool;
 use crate::tools::registry::{self, Who};
 use crate::types::{
@@ -229,6 +230,10 @@ pub struct LocalEvents {
     /// What the agent asks the person now.
     #[serde(default)]
     pub question: Option<LocalQuestion>,
+    /// An ID of the last turn that ended, if the person did not stop it.
+    /// Requests can say it again.
+    #[serde(default)]
+    pub ended: Option<String>,
     /// The terminal ends the session.
     #[serde(default)]
     pub closed: bool,
@@ -420,20 +425,23 @@ async fn start(
     let _one = ONE.lock().await;
     let old = app.spaces.get::<Thread>(&space, &id).await?;
     let computer = label(&b.computer);
+    let before = old
+        .as_ref()
+        .and_then(|t| t.local.clone())
+        .unwrap_or_default();
     let local = LocalSession {
         computer,
         folder: label(&b.folder),
         branch: b.branch.as_deref().map(label),
         commit: b.commit.as_deref().map(label),
-        conn: 1 + old
-            .as_ref()
-            .and_then(|t| t.local.as_ref())
-            .map_or(0, |l| l.conn),
+        conn: 1 + before.conn,
         seen: now_ms(),
         open: true,
         working: false,
         control: b.control,
         question: None,
+        asked: before.asked,
+        ended: before.ended,
     };
     let title = match crate::runner::title_of(&b.text) {
         t if t.trim().is_empty() => "Local session".into(),
@@ -545,12 +553,35 @@ async fn events(
     local.seen = now_ms();
     local.open = !b.closed;
     local.working = b.working && !b.closed;
+    let at = local.seen.max(updated);
+    let mut notices = Vec::new();
+    if let Some(q) = local.question.as_ref().map(|q| q.id.clone())
+        && local.asked.as_ref() != Some(&q)
+    {
+        notices.push(Notice::of_question(&thread, &q, at));
+        local.asked = Some(q);
+    }
+    if let Some(turn) = b.ended.map(|t| label(&t))
+        && local.ended.as_ref() != Some(&turn)
+    {
+        notices.push(Notice::of_local_turn(&thread, &turn, at));
+        local.ended = Some(turn);
+    }
     let mut patch = json!({ "local": local });
     // A sign of life is not news: the thread keeps its place in the lists.
     if updated > thread.updated {
         patch["updated"] = json!(updated);
     }
-    app.spaces.patch::<Thread>(&space, &id, patch).await?;
+    let mut cmds = vec![Cmd::Patch {
+        kind: Thread::KIND.into(),
+        id: id.clone(),
+        patch,
+    }];
+    cmds.extend(notices.iter().map(crate::model::put_cmd));
+    let effects = Vec::new();
+    app.spaces
+        .write(&space, Cmd::Batch { cmds, effects })
+        .await?;
     if let Some(r) = &thread.run {
         book(&app, &space, &id, r).await?;
     }

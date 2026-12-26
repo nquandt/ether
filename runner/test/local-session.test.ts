@@ -70,3 +70,26 @@ test("it asks before commands, unknown tools and changes outside, and keeps the 
   assert.equal((await call("bash", { command: "ls" }))?.block, true);
   assert.equal(asked.length, until + 1);
 });
+
+test("it tells whether the person stopped the turn", async () => {
+  const on = new Map<string, (e: unknown, c: unknown) => unknown>();
+  extension({ registerProvider() {}, registerCommand() {}, on: (n: string, f: (e: unknown, c: unknown) => unknown) => void on.set(n, f) });
+  const told: unknown[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    told.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify({ status: "" }));
+  };
+  try {
+    await on.get("agent_start")!({}, {});
+    await on.get("agent_settled")!({ aborted: false }, {});
+    await on.get("agent_settled")!({ aborted: true }, {});
+  } finally {
+    globalThis.fetch = real;
+  }
+  assert.deepEqual(told, [
+    { type: "working", on: true },
+    { type: "working", on: false, stopped: false },
+    { type: "working", on: false, stopped: true },
+  ]);
+});

@@ -13,7 +13,7 @@ import { withAnswer, withCwd } from "./session.ts";
 
 export const HARNESS = "pi";
 /** The tools whose end may change files: a checkpoint goes first. */
-const CHANGES_FILES = new Set(["write", "edit", "bash"]);
+const CHANGES_FILES = new Set(["write", "edit", "bash", "ether_helper_take"]);
 
 /** The generic Ether tools extension, written into the agent folder. */
 const EXTENSION = join(dirname(fileURLToPath(import.meta.url)), "..", "assets", "ether-tools.ts");

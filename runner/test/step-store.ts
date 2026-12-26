@@ -83,7 +83,7 @@ export class Store {
     const m = this.read(refs);
     const live = new Set(refs);
     const files = [m.files, ...m.repos.map((r) => r.files)].flat();
-    const blobs = m.repos.flatMap((r) => [r.patch, r.git?.pack ?? null]);
+    const blobs = m.repos.flatMap((r) => [r.patch, r.given, r.git?.pack ?? null]);
     for (const f of files) if (f.link === undefined) f.pieces.forEach((p) => live.add(p.ref));
     for (const b of blobs) b?.pieces.forEach((p) => live.add(p.ref));
     for (const r of [...this.pieces.keys()]) if (!live.has(r)) this.pieces.delete(r);

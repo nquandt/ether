@@ -475,6 +475,7 @@ function NotificationsPart() {
   const on = useAct(turnOn);
   const off = useAct(() => turnOff());
   const test = useAct(() => call(api.POST('/me/push/test')));
+  const set = useAct((finished: boolean) => call(api.PATCH('/me/push', { body: { finished } })));
   const p = push.data;
   if (!p) {
     return (
@@ -495,6 +496,15 @@ function NotificationsPart() {
         </div>
       )}
       {p.state === 'on' && (
+        <div className="form">
+          <label className="switch">
+            <input type="checkbox" checked={p.finished} disabled={busy || set.blocked} onChange={(e) => set.mutate(e.target.checked)} />
+            Tell me when an agent finishes
+          </label>
+          <p className="s-note">Only for work that you started with your own message. You get no second notification when something needs you.</p>
+        </div>
+      )}
+      {p.state === 'on' && (
         <div className="acts">
           <button className="f-btn" disabled={busy || test.blocked} onClick={() => test.mutate(undefined)}>
             Send a test
@@ -505,7 +515,7 @@ function NotificationsPart() {
           {test.isSuccess && <span className="s-note">Sent. It can take some seconds.</span>}
         </div>
       )}
-      <ErrorLine error={on.error ?? off.error ?? test.error} />
+      <ErrorLine error={on.error ?? off.error ?? set.error ?? test.error} />
     </Card>
   );
 }

@@ -43,5 +43,17 @@ it('opens only a page of Ether', () => {
 });
 
 it('closes the notifications of items that are done', () => {
-  expect(doneTags(['a', 'b', 'test'], ['b'])).toEqual(['a']);
+  const shown = ['a', 'b', 'test'].map((tag) => ({ tag, path: '/inbox' }));
+  expect(doneTags(shown, ['b'], '/inbox')).toEqual(['a']);
+});
+
+it('closes the end of a turn only on its thread', () => {
+  const shown = [
+    { tag: 'nt_1', path: '/threads/s/1' },
+    { tag: 'nt_2', path: '/threads/s/2' },
+    { tag: 'nt_3', path: null },
+  ];
+  expect(doneTags(shown, [], '/')).toEqual([]);
+  expect(doneTags(shown, [], null)).toEqual([]);
+  expect(doneTags(shown, [], '/threads/s/1')).toEqual(['nt_1']);
 });

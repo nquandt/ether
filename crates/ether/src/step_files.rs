@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Semaphore, mpsc};
 
 use crate::app::App;
-use crate::runner_protocol::{Down, StageFiles};
+use crate::runner_protocol::{Down, StageFiles, TakeRepo};
 use crate::spaces::{Res, SpaceError};
 use crate::types::{Run, Thread};
 
@@ -332,6 +332,15 @@ impl Scope {
         Down::FileData { call, data, error }
     }
 
+    /// Reads a manifest.
+    async fn manifest(&self, app: &App, refs: &[String]) -> Result<Value, &'static str> {
+        let mut text = Vec::new();
+        for r in refs {
+            text.extend(self.get(app, r).await?);
+        }
+        serde_json::from_slice(&text).map_err(|_| self.log("the manifest is no JSON"))
+    }
+
     /// The refs that a manifest names, its own pieces included; none when
     /// it cannot be read.
     async fn named(&self, app: &App, manifest: &[String]) -> Option<BTreeSet<String>> {
@@ -464,7 +473,7 @@ fn refs_of(json: &[u8]) -> Option<BTreeSet<String>> {
     let mut blobs: Vec<&Value> = m["files"].as_array()?.iter().collect();
     for r in m["repos"].as_array()? {
         blobs.extend(r["files"].as_array()?);
-        blobs.extend([&r["patch"], &r["git"]["pack"]]);
+        blobs.extend([&r["patch"], &r["given"], &r["git"]["pack"]]);
     }
     let mut out = BTreeSet::new();
     for b in blobs {
@@ -481,7 +490,7 @@ pub fn manifest_of(state: &Value) -> Option<Vec<String>> {
 }
 
 /// The step files of a stage, for a run with this `runstate`.
-pub async fn stage(app: &App, state: &Value) -> StageFiles {
+pub async fn stage(app: &App, state: &Value, helper: bool) -> StageFiles {
     let secrets = match app.checkpoint_keys.seal_key().await {
         Ok(k) => k.is_some(),
         Err(e) => {
@@ -498,6 +507,7 @@ pub async fn stage(app: &App, state: &Value) -> StageFiles {
         max_secret: MAX_SECRET,
         max_count: MAX_COUNT,
         max_pack: MAX_PACK,
+        helper,
     }
 }
 
@@ -538,18 +548,13 @@ pub async fn for_helper(
     let Some(manifest) = manifest_of(state).filter(|_| !folders.is_empty()) else {
         return Ok(None);
     };
-    let mut text = Vec::new();
-    for r in &manifest {
-        text.extend(from.get(app, r).await?);
-    }
-    let Ok(mut m) = serde_json::from_slice::<Value>(&text) else {
-        return Err(from.log("the manifest is no JSON"));
-    };
+    let mut m = from.manifest(app, &manifest).await?;
     let mut any = false;
     for repo in m["repos"].as_array_mut().into_iter().flatten() {
         repo["files"] = json!([]);
         if !folders.iter().any(|f| repo["folder"] == **f) {
             repo["patch"] = Value::Null;
+            repo["given"] = Value::Null;
             repo["git"] = Value::Null;
             continue;
         }
@@ -580,6 +585,8 @@ pub async fn for_helper(
                 p["ref"] = json!(to.put(app, false, &BASE64.encode(&data)).await?);
             }
         }
+        // Its own change is what it has more than this (see [`from_helper`]).
+        repo["given"] = repo["patch"].clone();
     }
     if !any {
         return Ok(None);
@@ -600,6 +607,67 @@ pub async fn for_helper(
         refs.push(to.put(app, false, &BASE64.encode(part)).await?);
     }
     Ok(Some(json!({"manifest": refs, "change": true})))
+}
+
+/// The way back: what the parent needs to take the change of its helper, from
+/// `state`, the `runstate` of the helper. The patches become pieces of the
+/// parent's thread `to`, where its runner reads them; the next sweep there
+/// removes them. `folder_of` gives the folder of a repository in the
+/// workspace of the parent.
+///
+/// None when the helper has no saved files, so it changed nothing. The error
+/// is a text for the agent.
+pub async fn from_helper(
+    app: &App,
+    from: &Scope,
+    to: &Scope,
+    state: &Value,
+    folder_of: impl Fn(&Value) -> Option<String>,
+) -> Result<Option<Vec<TakeRepo>>, String> {
+    let Some(manifest) = manifest_of(state) else {
+        return Ok(None);
+    };
+    let lost = |e: &str| format!("the change of the helper could not be read: {e}");
+    let m = from.manifest(app, &manifest).await.map_err(lost)?;
+    let mut out = Vec::new();
+    for repo in m["repos"].as_array().into_iter().flatten() {
+        let name = repo["name"].as_str().unwrap_or_default();
+        let Some(start) = repo["start"]
+            .as_str()
+            .filter(|_| repo.get("given").is_some())
+        else {
+            if repo["start"].is_null() && repo["patch"].is_null() {
+                continue;
+            }
+            // Its patch has the change of the parent in it too. With no way to
+            // tell them apart, a take could undo work of the parent.
+            return Err(format!(
+                "it is not known what the helper itself changed in {name}, so its change cannot be taken: \
+                 ask it for a report of what to change, and make the changes yourself"
+            ));
+        };
+        if repo["given"] == repo["patch"] {
+            continue;
+        }
+        let folder = folder_of(repo).ok_or_else(|| format!("you have no repository {name}"))?;
+        let mut sides = [Vec::new(), Vec::new()];
+        for (side, blob) in sides.iter_mut().zip([&repo["given"], &repo["patch"]]) {
+            for p in blob["pieces"].as_array().into_iter().flatten() {
+                let r = p["ref"].as_str().unwrap_or_default();
+                let data = from.get(app, r).await.map_err(lost)?;
+                let new = to.put(app, false, &BASE64.encode(&data)).await;
+                side.push(new.map_err(lost)?);
+            }
+        }
+        let [before, after] = sides;
+        out.push(TakeRepo {
+            folder,
+            start: start.into(),
+            before,
+            after,
+        });
+    }
+    Ok(Some(out))
 }
 
 /// The repositories whose saved change is finished work (see [`carried`]).

@@ -54,6 +54,7 @@ import { runCommand } from "./command.ts";
 import { oomKills, stopReason } from "./oom.ts";
 import { DEFAULT_SETUP_MS, Setup, took } from "./setup.ts";
 import { IMAGE_MISE, INSTALL_HINT, installAll, miseEnv } from "./tools.ts";
+import { take } from "./take.ts";
 import { change, checkpoint, head, pool, prepare, ship, withSession } from "./workspace.ts";
 import type { Step } from "./setup.ts";
 import type { Change, Points } from "./workspace.ts";
@@ -263,12 +264,18 @@ export async function run(s: Settings): Promise<number> {
     // A repository whose folder the agent removed keeps its last checkpoint.
     const there = repos.filter((r) => !r.folder || existsSync(join(r.dir, ".git")));
     const made = await pool(AT_ONCE, there, (r, i) => change(r.dir, join(s.state, `ckpt-index-${i}`), r.points));
+    // What a helper changed itself. The folders take turns: they share one index file.
+    const own = new Map<string, string>();
+    for (const [i, { folder }] of there.entries()) {
+      const o = await files?.own(folder, made[i]);
+      if (o !== undefined) own.set(folder, o);
+    }
     const body: Checkpoint = stage.repos?.length
       ? {
           ...checkpoint(HARNESS, SESSION_FORMAT, reason, null, { base: null, start: null }, { diff_base: "", diff_start: "", numstat: "" }),
           repos: there.map(({ folder, points }, i) => {
             const { diff_base, diff_start, numstat } = made[i];
-            return { folder, ...points, diff_base, diff_start, numstat };
+            return { folder, ...points, diff_base, diff_start, numstat, ...(own.has(folder) ? { own: own.get(folder)! } : {}) };
           }),
         }
       : checkpoint(HARNESS, SESSION_FORMAT, reason, null, there[0].points, made[0]);
@@ -534,6 +541,22 @@ export async function run(s: Settings): Promise<number> {
         serial(() => end(0));
         return;
       case "tool_result":
+        if (!d.take) return forward.onDown(d);
+        // A helper's change goes into the files between two steps. The same
+        // answer may come twice, after a break of the connection.
+        serial(async () => {
+          if (!stage || !d.take || !forward.pendingTools().includes(d.call)) return;
+          const fetch = async (refs: string[]): Promise<Buffer> => {
+            const got = await Promise.all(refs.map((r) => link.get(r)));
+            if (!got.every((b) => Buffer.isBuffer(b))) throw new Error("the store no longer has it");
+            return Buffer.concat(got);
+          };
+          const into = repos
+            .filter((r) => existsSync(join(r.dir, ".git")))
+            .map(({ folder, dir, git }) => ({ folder, dir, base: git?.base ?? null }));
+          forward.onDown({ ...d, ...(await take(stage.work, into, d.take, join(s.state, "take-index"), fetch)) });
+        });
+        return;
       case "model_head":
       case "model_body":
       case "model_end":

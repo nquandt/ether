@@ -37,6 +37,14 @@ fn wait() -> String {
     then(helpers::WAIT, json!({}))
 }
 
+fn write(path: &str, content: &str) -> String {
+    then("write", json!({"path": path, "content": content}))
+}
+
+fn take(helper: &str) -> String {
+    then(helpers::TAKE, json!({"helper": helper}))
+}
+
 fn read(path: &str) -> String {
     then("read", json!({"path": path}))
 }
@@ -127,7 +135,8 @@ async fn a_helper_reads_the_change_of_its_parent_and_reports() {
     let v = w.ends(&path).await;
     let said = last_agent_message(&v);
     assert!(said.contains("\"Read the plan\""), "{said}");
-    assert!(said.contains("finished. Its report:"), "{said}");
+    assert!(said.contains("finished. It changed "), "{said}");
+    assert!(said.contains("Its report:"), "{said}");
     assert!(said.contains("app/README.md: # App"), "{said}");
     assert!(said.contains("app/plan.txt: the plan"), "{said}");
     assert!(said.contains("app/.env: no such file"), "{said}");
@@ -373,7 +382,7 @@ async fn starts_at_the_same_moment_keep_the_limit() {
 async fn only_the_change_of_the_parent_goes_along() {
     use data_encoding::BASE64;
     use ether::runner_protocol::Down;
-    use ether::step_files::{Scope, for_helper};
+    use ether::step_files::{Scope, for_helper, from_helper};
 
     async fn put(node: &Node, s: &Scope, data: &str) -> String {
         let data = BASE64.encode(data.as_bytes());
@@ -446,11 +455,225 @@ async fn only_the_change_of_the_parent_goes_along() {
     assert!(r("/repos/1/git_lost").contains("secret file"));
     assert_eq!(copy["repos"][2]["patch"], Value::Null);
     assert_eq!(copy["repos"][2]["git"], Value::Null);
+
+    // The way back. A new helper has no change of its own yet.
+    let folder = |r: &Value| r["folder"].as_str().map(|f| format!("my-{f}"));
+    let mut m = copy.clone();
+    for r in m["repos"].as_array_mut().unwrap() {
+        r["start"] = json!("abc");
+        r["name"] = json!("o/r");
+    }
+    let state = |m: String| json!({"files": {"manifest": [m], "change": true}});
+    let none = put(node, &to, &m.to_string()).await;
+    let none = from_helper(node.app(), &to, &from, &state(none), folder).await;
+    assert_eq!(none, Ok(Some(Vec::new())));
+    let new = put(node, &to, "change one and more").await;
+    m["repos"][0]["patch"] = blob(&new);
+    m["repos"][2]["patch"] = blob(&new);
+    let some = put(node, &to, &m.to_string()).await;
+    let some = from_helper(node.app(), &to, &from, &state(some), folder).await;
+    let some = some.unwrap().unwrap();
+    assert_eq!(some.len(), 2, "{some:?}");
+    assert_eq!((&*some[0].folder, &*some[0].start), ("my-api", "abc"));
+    // In pieces of the parent's thread.
+    assert_ne!(some[0].after[0], new);
+    assert_eq!(get(node, &from, &some[0].before[0]).await, "change one");
+    let after = get(node, &from, &some[0].after[0]).await;
+    assert_eq!(after, "change one and more");
+    assert_eq!((&*some[1].folder, some[1].before.len()), ("my-ops", 0));
+    // From a runner that does not keep what the helper started with.
+    m["repos"][0].as_object_mut().unwrap().remove("given");
+    let old = put(node, &to, &m.to_string()).await;
+    let old = from_helper(node.app(), &to, &from, &state(old), folder).await;
+    assert!(old.unwrap_err().contains("it is not known"));
+    let files = from_helper(node.app(), &to, &from, &json!({}), folder).await;
+    assert_eq!(files, Ok(None));
+
     // The parent has its own pieces as before.
     assert_eq!(get(node, &from, &one).await, "change one");
     // No change yet: a plain clone.
     let none = for_helper(node.app(), &from, &to, &json!({}), &folders).await;
     assert_eq!(none, Ok(None));
+    w.node.stop().await;
+}
+
+/// The change of a helper, a commit of it too, goes into the files of its
+/// parent and into the parent's PR. Its ignored and secret files do not. A
+/// second take changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parent_takes_the_change_of_its_helper() {
+    if !enabled() {
+        return;
+    }
+    let mut w = on(2, 2).await;
+    let secret = format!("TOKEN={ENV_SECRET}");
+    let path = w
+        .thread(&task(&[
+            write("app/plan.txt", "the plan"),
+            start(
+                "Writer",
+                &[
+                    write("app/new.txt", "one\ntwo\n"),
+                    then("commit", json!({"folder": "app", "message": "A step"})),
+                    write("app/late.txt", "late\n"),
+                    write("app/.env", &secret),
+                    write("app/local/x.txt", "ignored"),
+                    then("push", json!({"folder": "app", "branch": "ether/helper"})),
+                ],
+            ),
+            start("Reader", &[read("app/plan.txt")]),
+            then(helpers::WAIT, json!({"all": true})),
+            read("app/new.txt"),
+            take("$1"),
+            read("app/new.txt"),
+            read("app/local/x.txt"),
+            take("$1"),
+            take("$2"),
+        ]))
+        .await;
+    let v = w.ends(&path).await;
+    let said = last_agent_message(&v);
+    let wait = "It changed 2 files (+3 -0). They are not in your files until you take them with \
+                ether_helper_take:\n- app/late.txt +1 -0\n- app/new.txt +2 -0\n\nIts report:";
+    assert!(said.contains(wait), "{said}");
+    assert_eq!(said.matches("It changed").count(), 1, "{said}");
+    assert!(said.contains("No push: "), "{said}");
+    let (before, after) = said.split_once("is in your files now").expect(&said);
+    assert!(before.contains("app/new.txt: no such file"), "{said}");
+    assert!(
+        after.contains(":\n- app/late.txt +1 -0\n- app/new.txt +2 -0\n\n"),
+        "{said}"
+    );
+    assert!(after.contains("app/new.txt: one\ntwo"), "{said}");
+    assert!(after.contains("app/local/x.txt: no such file"), "{said}");
+    assert!(
+        after.contains("You have the whole change of this helper already"),
+        "{said}"
+    );
+    assert!(
+        after.contains("The helper \"Reader\" changed no file."),
+        "{said}"
+    );
+
+    // The page of the parent says what each one changed.
+    assert_eq!(v["helpers"][0]["changes"]["additions"], 3, "{v:#}");
+    let files = v["helpers"][0]["changes"]["files"].to_string();
+    assert!(
+        files.contains("app/new.txt") && !files.contains("plan"),
+        "{files}"
+    );
+    assert!(v["helpers"][1]["changes"].is_null(), "{v:#}");
+
+    // One PR, of the parent, with all of it.
+    let pulls: Vec<Pull> = w.gh.lock().unwrap().pulls.clone();
+    assert_eq!(pulls.len(), 1, "{pulls:?}");
+    assert_eq!(w.branches().len(), 2, "{:?}", w.branches());
+    let files = git(&w.bare, &["ls-tree", "-r", "--name-only", &pulls[0].1]);
+    for f in ["plan.txt", "new.txt", "late.txt"] {
+        assert!(files.lines().any(|l| l == f), "{f}: {files}");
+    }
+    assert!(
+        !files.contains(".env") && !files.contains("local"),
+        "{files}"
+    );
+    w.node.stop().await;
+}
+
+/// The same lines changed on both sides: the take changes nothing and names
+/// the file, and the parent's work goes on. After more work of the helper
+/// that fits, a take brings it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_that_does_not_fit_changes_nothing() {
+    if !enabled() {
+        return;
+    }
+    let mut w = on(2, 1).await;
+    let fits = task(&[write("app/plan.txt", "the plan\n")]);
+    let path = w
+        .thread(&task(&[
+            write("app/plan.txt", "the plan\n"),
+            start(
+                "Writer",
+                &[
+                    write("app/plan.txt", "of the helper\n"),
+                    write("app/fits.txt", "fits\n"),
+                ],
+            ),
+            wait(),
+            write("app/plan.txt", "of the parent\n"),
+            take("$1"),
+            read("app/fits.txt"),
+            read("app/plan.txt"),
+            then(helpers::MESSAGE, json!({"helper": "$1", "message": fits})),
+            wait(),
+            take("$1"),
+        ]))
+        .await;
+    let v = w.ends(&path).await;
+    let said = last_agent_message(&v);
+    let (no, yes) = said.split_once("is in your files now").expect(&said);
+    assert!(no.contains("Nothing was taken"), "{said}");
+    assert!(no.contains("in these files:\n- app/plan.txt\n\n"), "{said}");
+    assert!(no.contains(".ether/keep/helper-change-app.patch"), "{said}");
+    assert!(no.contains("app/fits.txt: no such file"), "{said}");
+    assert!(no.contains("app/plan.txt: of the parent"), "{said}");
+    assert!(yes.contains(":\n- app/fits.txt +1 -0\n\n"), "{said}");
+    let branch = w.gh.lock().unwrap().pulls[0].1.clone();
+    let show = |f: &str| git(&w.bare, &["show", &format!("{branch}:{f}")]);
+    assert_eq!(show("plan.txt").trim(), "of the parent");
+    assert_eq!(show("fits.txt").trim(), "fits");
+    w.node.stop().await;
+}
+
+/// The change of a helper is in the store: the parent takes it on another
+/// node, after the one where the helper finished died. A helper that works
+/// gives nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_outlives_the_node_of_the_helper() {
+    if !enabled() {
+        return;
+    }
+    let mut w = on(3, 2).await;
+    let path = w
+        .thread(&task(&[
+            write("app/plan.txt", "the plan"),
+            start("Writer", &[write("app/new.txt", "one\ntwo\n")]),
+            endless("Works on"),
+            then(helpers::WAIT, json!({"all": true})),
+            take("$1"),
+            read("app/new.txt"),
+        ]))
+        .await;
+    // The writer is done, and the other one has saved a step.
+    let v =
+        w.c.wait("the end of the writer", &path, |v| {
+            v["run"]["state"] == "needs_input" && v["helpers"][0]["state"] == "done"
+        })
+        .await;
+    let works = w.helper(&v, 1);
+    w.c.wait("the step of the other one", &works, |v| {
+        let steps = v["steps"].as_array();
+        steps.is_some_and(|s| s.iter().any(|s| s["kind"] == "tool"))
+    })
+    .await;
+    let id = v["run"]["id"].as_str().unwrap();
+    let app = w.node.app();
+    let run = app.spaces.get::<Run>(&w.space, id).await.unwrap().unwrap();
+    let args = json!({"helper": v["helpers"][1]["id"]});
+    for (can, why) in [(true, "still works"), (false, "too old")] {
+        let no = helpers::take(app, "dep-1", &run, "call-x", &args, can).await;
+        assert!(no.unwrap_err().contains(why), "{why}");
+    }
+    move_to_node_b(&mut w).await;
+    let v = w.ends(&path).await;
+    let said = last_agent_message(&v);
+    assert!(said.contains("is in your files now"), "{said}");
+    assert!(said.contains("app/new.txt: one\ntwo"), "{said}");
+    let files = v["helpers"][0]["changes"]["files"].to_string();
+    assert!(
+        files.contains("new.txt") && !files.contains("plan.txt"),
+        "{files}"
+    );
     w.node.stop().await;
 }
 
@@ -562,7 +785,8 @@ async fn a_wait_outlives_its_node() {
     move_to_node_b(&mut w).await;
     let v = w.ends(&path).await;
     let said = last_agent_message(&v);
-    assert!(said.contains("finished. Its report:"), "{said}");
+    assert!(said.contains("finished. It changed "), "{said}");
+    assert!(said.contains("Its report:"), "{said}");
     assert_eq!(v["helpers"].as_array().unwrap().len(), 1, "{v:#}");
     assert_eq!(v["helpers"][0]["state"], "done", "{v:#}");
     w.node.stop().await;

@@ -187,6 +187,9 @@ pub struct PushTo {
     pub origin: String,
     /// The device gets nothing from before this time (ms).
     pub since: u64,
+    /// It also tells the person when an agent finishes.
+    #[serde(default)]
+    pub finished: bool,
 }
 obj!(Session, "session", parent: person, sort: created);
 
@@ -1096,6 +1099,15 @@ pub struct LocalSession {
     /// What the agent asks the person now, in the terminal and in the thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<LocalQuestion>,
+    /// The last question and the last end of a turn that Ether made a
+    /// [`crate::notice::Notice`] for: a request that comes again makes no
+    /// second one. Internal: not in the API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(ignore)]
+    pub asked: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(ignore)]
+    pub ended: Option<String>,
 }
 
 /// A question before an action on the person's computer.
@@ -1575,6 +1587,12 @@ pub struct Run {
     /// In `needs_input` with no question: the run waits for its helpers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_on: Option<HelperWait>,
+    /// The person whose own message started it: they can get a notification
+    /// at its end (see [`crate::notice`]). None for a schedule, a trigger, a
+    /// helper, and a run that Ether starts. Internal: not in the API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(ignore)]
+    pub starter: Option<String>,
 }
 obj!(Run, "run", opt_parent: project, sort: started);
 
@@ -1647,6 +1665,7 @@ impl Run {
             more_room: None,
             helper: thread.helper.as_ref().map(|h| h.parent.clone()),
             waits_on: None,
+            starter: None,
         }
     }
 }
@@ -1675,6 +1694,10 @@ pub struct RunRepo {
     /// The files that the run changed; none until it changed one.
     #[serde(default)]
     pub changes: Option<Changes>,
+    /// Of a helper: what it changed itself, without the change that it
+    /// started with. None when that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<Changes>,
     /// It has changes that no push had: a message kept them (see
     /// [`Run::kept`]).
     #[serde(default)]
@@ -1713,6 +1736,7 @@ impl RunRepo {
             branch: None,
             pr: None,
             changes: None,
+            own: None,
             kept: false,
             commits: None,
             unpushed: false,
