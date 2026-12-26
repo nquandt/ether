@@ -717,8 +717,9 @@ async fn message(app: &App, c: &Caller, call: &str, args: &Value) -> Out<String>
     let run = Run {
         repos: last.repos.clone(),
         seen_message: last.seen_message,
-        prefer_node: crate::kept::holder(app, space, &t.id)
+        prefer_node: crate::kept::idle_of(app, space, &t.id)
             .await
+            .map(|k| k.node)
             .or_else(|| c.run.prefer_node.clone()),
         ..new_run(key_id("run", &[&c.run.id, call]), &t, &c.run, now)
     };

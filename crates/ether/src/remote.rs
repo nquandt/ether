@@ -509,6 +509,61 @@ impl Drop for Keepalive {
     }
 }
 
+/// The sandbox that `spec` asks the group for.
+fn sandbox_spec(spec: &RemoteSpec, layer: &Layer, name: String) -> SandboxSpec {
+    let (_, state) = folders(spec.kind);
+    let (host, port) = spec.listener.host_port();
+    let tls = spec.listener.tls();
+    let authority = match (host.contains(':'), tls && port == 443) {
+        (_, true) => host.clone(),
+        (true, false) => format!("[{host}]:{port}"),
+        (false, false) => format!("{host}:{port}"),
+    };
+    let scheme = if tls { "wss" } else { "ws" };
+    let mut env = BTreeMap::from([
+        (
+            "ETHER_RUNNER_URL".to_string(),
+            format!("{scheme}://{authority}/runner"),
+        ),
+        ("ETHER_RUNNER_RUN".to_string(), spec.run.clone()),
+        ("ETHER_RUNNER_EPOCH".to_string(), spec.epoch.to_string()),
+        ("ETHER_RUNNER_STATE".to_string(), state.to_string()),
+    ]);
+    if spec.token_in_env {
+        env.insert("ETHER_RUNNER_TOKEN".to_string(), spec.runner_token.clone());
+    }
+    if let Some(e) = &spec.egress {
+        env.insert("ETHER_EGRESS_GITHUB".to_string(), e.github.clone());
+        match &e.trust {
+            Trust::Pem(pem) => {
+                env.insert("ETHER_EGRESS_CA".to_string(), crate::egress_gw::ca_env(pem));
+            }
+            Trust::File(f) => {
+                env.insert("ETHER_EGRESS_CA_FILE".to_string(), f.clone());
+            }
+        }
+    }
+    let mut labels = sandbox::labels(
+        &spec.deployment,
+        &spec.space,
+        &spec.run,
+        spec.epoch,
+        &spec.node,
+        spec.kind,
+    );
+    labels.insert(sandbox::LABEL_IDENTITY.into(), spec.identity.clone());
+    SandboxSpec {
+        name,
+        image: spec.image.clone(),
+        labels,
+        size: spec.size,
+        egress: layer.policy(spec.egress.as_ref().map(|e| &e.key)),
+        env,
+        command: spec.command.clone(),
+        reference: None,
+    }
+}
+
 /// A run's runner in its sandbox. See the module documentation.
 pub struct Remote {
     conn: RunnerConn,
@@ -546,7 +601,7 @@ impl Remote {
     /// Registers the runner, then creates its sandbox (or finds the one of
     /// this run and epoch). With [`RemoteSpec::adopt`], registers the
     /// sandbox that is there at this epoch, with no create.
-    pub async fn start(spec: RemoteSpec) -> Result<Remote, String> {
+    pub async fn start(mut spec: RemoteSpec) -> Result<Remote, String> {
         let runner_token = spec.runner_token.clone();
         // A reattached runner took its stage from an earlier owner.
         let list = spec.adopt.is_none() && spec.stage.repos.is_some();
@@ -571,8 +626,7 @@ impl Remote {
         });
         let layer = Layer::of(&spec);
         // A reattached runner has its stage already and ignores this one.
-        let (_, state) = folders(spec.kind);
-        conn.send(&Down::Stage(Box::new(spec.stage)));
+        conn.send(&Down::Stage(Box::new(std::mem::take(&mut spec.stage))));
         if spec.adopt.is_some() {
             let sb = SandboxRef {
                 name,
@@ -611,63 +665,12 @@ impl Remote {
                 finished: spec.finished,
             });
         }
-        let (host, port) = spec.listener.host_port();
-        let tls = spec.listener.tls();
-        let egress = layer.policy(spec.egress.as_ref().map(|e| &e.key));
-        let authority = match (host.contains(':'), tls && port == 443) {
-            (_, true) => host.clone(),
-            (true, false) => format!("[{host}]:{port}"),
-            (false, false) => format!("{host}:{port}"),
-        };
-        let scheme = if tls { "wss" } else { "ws" };
-        let mut env = BTreeMap::from([
-            (
-                "ETHER_RUNNER_URL".to_string(),
-                format!("{scheme}://{authority}/runner"),
-            ),
-            ("ETHER_RUNNER_RUN".to_string(), spec.run.clone()),
-            ("ETHER_RUNNER_EPOCH".to_string(), spec.epoch.to_string()),
-            ("ETHER_RUNNER_STATE".to_string(), state.to_string()),
-        ]);
-        if spec.token_in_env {
-            env.insert("ETHER_RUNNER_TOKEN".to_string(), runner_token);
+        if let Some(e) = &spec.egress
+            && !crate::gateway::bind_egress(&spec.gateway_token, e.key.expose(), &name)
+        {
+            return Err("the run token is not live".into());
         }
-        let name = sandbox::sandbox_name(&spec.deployment, &spec.run, spec.epoch);
-        if let Some(e) = &spec.egress {
-            env.insert("ETHER_EGRESS_GITHUB".to_string(), e.github.clone());
-            match &e.trust {
-                Trust::Pem(pem) => {
-                    env.insert("ETHER_EGRESS_CA".to_string(), crate::egress_gw::ca_env(pem));
-                }
-                Trust::File(f) => {
-                    env.insert("ETHER_EGRESS_CA_FILE".to_string(), f.clone());
-                }
-            }
-            if !crate::gateway::bind_egress(&spec.gateway_token, e.key.expose(), &name) {
-                return Err("the run token is not live".into());
-            }
-        }
-        let sspec = SandboxSpec {
-            name,
-            image: spec.image,
-            labels: {
-                let mut l = sandbox::labels(
-                    &spec.deployment,
-                    &spec.space,
-                    &spec.run,
-                    spec.epoch,
-                    &spec.node,
-                    spec.kind,
-                );
-                l.insert(sandbox::LABEL_IDENTITY.into(), spec.identity.clone());
-                l
-            },
-            size: spec.size,
-            egress,
-            env,
-            command: spec.command,
-            reference: None,
-        };
+        let sspec = sandbox_spec(&spec, &layer, name);
         // The run's sandboxes of an older epoch serve no one: their node
         // lost the run (it stopped, or died with the sandbox still up in a
         // group that every node reaches). Remove them now, not at the next
@@ -721,6 +724,21 @@ impl Remote {
         })
     }
 
+    /// Creates the sandbox of `spec` before the message that it waits for.
+    /// It has no rights: its runner gets no stage and no run token, and its
+    /// egress key is bound to no run. One try, which takes no other
+    /// sandbox's room.
+    pub async fn prepare(spec: &RemoteSpec) -> Result<Keepalive, String> {
+        let layer = Layer::of(spec);
+        let name = sandbox::sandbox_name(&spec.deployment, &spec.run, spec.epoch);
+        let sb = spec
+            .group
+            .create(&sandbox_spec(spec, &layer, name))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(Keepalive::start(spec.group.clone(), sb))
+    }
+
     /// Takes a kept sandbox (`spec.adopt`, with what the node has of it) for
     /// the next run of its thread. Once this returns, the runner's work
     /// folder is right for the run and its harness starts. An error: the
@@ -731,6 +749,7 @@ impl Remote {
             conn: old,
             keepalive,
             key: known,
+            fresh,
             ..
         } = held;
         let conn = runner_conn::expect(Expect {
@@ -788,14 +807,14 @@ impl Remote {
             acks: spec.acks.clone(),
             ckpt: None,
             queue: VecDeque::new(),
-            down_since: None,
+            down_since: fresh.then_some(start),
             next_look: None,
             error: None,
             gave_up: false,
             looking: None,
-            seen: true,
+            seen: !fresh,
             list: spec.stage.repos.is_some(),
-            setup: false,
+            setup: fresh && spec.stage.setup.is_some() && !spec.stage.ship_only,
             finished: spec.finished.clone(),
         };
         tokio::time::timeout_at(start + REUSE_CONNECT, async {
@@ -838,7 +857,17 @@ impl Remote {
             if !crate::gateway::bind_egress(&spec.gateway_token, key.expose(), &r.sb.name) {
                 return Err("the run token is not live".into());
             }
-            tokio::time::sleep_until(set + r.group.egress_settle(r.sb.kind)).await;
+            // A new sandbox had this key from its create on.
+            if !fresh {
+                tokio::time::sleep_until(set + r.group.egress_settle(r.sb.kind)).await;
+            }
+        }
+        // It waited with no stage: from here on it is a sandbox that just
+        // started.
+        if fresh {
+            r.connected();
+            r.conn.send(&Down::Stage(Box::new(spec.stage)));
+            return Ok(r);
         }
         let next = Down::Next {
             run: spec.run.clone(),
@@ -1529,6 +1558,7 @@ mod tests {
             conn: Some(idle.conn),
             keepalive: Some(idle.keepalive),
             key: None,
+            fresh: false,
         };
         let t = tokio::time::Instant::now();
         let e = Remote::reuse(next, held).await.err().expect("no runner");

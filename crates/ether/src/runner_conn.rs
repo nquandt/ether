@@ -518,20 +518,20 @@ enum NoSlot {
 /// free here.
 async fn adopt_slot(app: &App, c: &crate::runner_token::Claims) -> Result<Arc<Slot>, NoSlot> {
     let key = format!("sandbox:{}", c.b);
-    let mut run = match app.spaces.get::<Run>(&c.s, &c.r).await {
-        Ok(Some(r)) => r,
-        Ok(None) => return Err(NoSlot::Refuse(RefuseCode::Run, "the run is gone".into())),
+    let made_by = match app.spaces.get::<Run>(&c.s, &c.r).await {
+        Ok(r) => r,
         Err(_) => return Err(NoSlot::Moved(MOVED_RETRY_MS)),
     };
     let live = |r: &Run| matches!(r.state, RunState::Running | RunState::NeedsInput);
-    if !live(&run) {
-        // Its run ended. A kept sandbox waits for the next run of its
+    let mut run = made_by.clone();
+    if !made_by.as_ref().is_some_and(live) {
+        // Its run ended, or none made it (it waited for a message). A kept sandbox waits for the next run of its
         // thread, or a later run uses it now.
         match app.spaces.get::<KeptSandbox>(&c.s, &c.b).await {
             Ok(Some(k)) => match &k.run {
                 None => return Err(NoSlot::Moved(MOVED_MAX_MS)),
                 Some(r) => match app.spaces.get::<Run>(&c.s, r).await {
-                    Ok(Some(r)) if live(&r) => run = r,
+                    Ok(Some(r)) if live(&r) => run = Some(r),
                     _ => return Err(NoSlot::Moved(MOVED_RETRY_MS)),
                 },
             },
@@ -539,6 +539,9 @@ async fn adopt_slot(app: &App, c: &crate::runner_token::Claims) -> Result<Arc<Sl
             Err(_) => return Err(NoSlot::Moved(MOVED_RETRY_MS)),
         }
     }
+    let Some(run) = run else {
+        return Err(NoSlot::Refuse(RefuseCode::Run, "the run is gone".into()));
+    };
     if !live(&run) {
         return Err(NoSlot::Refuse(
             RefuseCode::Fenced,

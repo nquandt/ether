@@ -27,6 +27,8 @@ use crate::throttle::Why as Limit;
 use crate::tools::registry::Who;
 use crate::types::*;
 
+mod waiting;
+
 /// The runs that run on the node of `app` now.
 pub fn running_count(app: &App) -> usize {
     app.running.load(Ordering::SeqCst)
@@ -297,6 +299,13 @@ pub async fn open_pr(app: &App, starter: &Person, space: &str, thread_id: &str) 
 
 const NOTHING_KEPT: &str = "this thread has no changes that wait for a PR";
 
+/// Whether `person` may start the next run of `thread` now.
+pub(crate) async fn may_start(app: &App, person: &Person, thread: &Thread) -> Res<()> {
+    actor(app, Some(person), &thread.space, thread, None, None)
+        .await
+        .map(drop)
+}
+
 /// What a run is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Why {
@@ -383,7 +392,7 @@ async fn start_run_as(
             .map(|p| p.needs.clone())
             .unwrap_or_default(),
         // Best where the sandbox of the thread's last turn still is.
-        prefer_node: crate::kept::holder(app, space, &thread.id)
+        prefer_node: crate::kept::holder(app, space, &thread.id, &thread.created_by)
             .await
             .or_else(|| project.as_ref().and_then(|p| p.prefer_node.clone())),
         end_choice: (why != Why::Message).then_some(EndChoice {
@@ -2411,8 +2420,19 @@ impl Job {
                 .map_err(|e| e.to_string())?;
         }
         // The sandbox of the thread's last turn, if it still is as this run
-        // would make it (see `crate::kept`).
+        // would make it (see `crate::kept`), or the new one that waits for
+        // this message: its print has no thread.
         let mut reuse = None;
+        let typist = match &remote {
+            Some((_, kind, command)) if self.run.helper.is_none() && !self.run.ship_only => {
+                let thread = std::mem::take(&mut self.run.thread);
+                let egress = sandbox_egress.as_ref();
+                let print = self.print_of(*kind, command, project.as_ref(), egress);
+                self.run.thread = thread;
+                Some((self.person.clone(), print))
+            }
+            _ => None,
+        };
         if remote.is_some()
             && adopt.is_none()
             && !resumed
@@ -2426,25 +2446,24 @@ impl Job {
                     &self.run.thread,
                     &self.run.id,
                     &self.print,
+                    typist.as_ref().map(|(p, print)| (&**p, &**print)),
                 )
                 .await
             && let Some(h) = t.held.take()
         {
-            match crate::identity::rebind(
-                &app,
-                &h.rec.id,
-                &self.space,
-                &self.run.id,
-                &self.run.acts_as,
-            )
-            .await
-            {
+            let (id, run, who) = (&h.rec.id, &self.run.id, &self.run.acts_as);
+            let bound = match h.fresh {
+                true => crate::identity::bind(&app, id, &self.space, run, who).await,
+                false => crate::identity::rebind(&app, id, &self.space, run, who).await,
+            };
+            match bound {
                 Ok(()) => reuse = Some((t, h)),
                 Err(e) => {
                     app.keeper.drop_rec(&app, &h.rec, &e.to_string()).await;
                 }
             }
         }
+        let fresh = reuse.as_ref().is_some_and(|(_, h)| h.fresh);
         // This run has its slot; the warm sandboxes have the rest.
         if remote.is_some() {
             app.keeper.make_room(&app).await;
@@ -2549,7 +2568,7 @@ impl Job {
                 };
             }
         }
-        if reuse.is_some() {
+        if reuse.is_some() && !fresh {
             self.begin_start();
             let title = "Waking the thread's sandbox";
             merge(
@@ -2574,13 +2593,24 @@ impl Job {
         if let Some((_taken, mut h)) = reuse {
             // The claim: the record and the run change in one write, so of
             // this and a give-up one wins.
-            setup["activity"] = json!("Waking the sandbox");
-            let claim = crate::kept::edit(
-                &h.rec,
-                json!({"run": self.run.id, "ready": false, "node": app.node_id}),
-            );
+            let mut claim = json!({"run": self.run.id, "ready": false, "node": app.node_id});
+            let mut place = None;
+            if fresh {
+                // From now on it is a sandbox of this thread.
+                claim["thread"] = json!(self.run.thread);
+                claim["print"] = json!(self.print);
+                place = Some(Cmd::Touch {
+                    kind: "kept".into(),
+                    id: h.rec.id.clone(),
+                    parent: Some(self.run.thread.clone()),
+                    patch: json!({}),
+                });
+            } else {
+                setup["activity"] = json!("Waking the sandbox");
+            }
+            let claim = std::iter::once(crate::kept::edit(&h.rec, claim));
             match self
-                .commit_and(None, setup, None, Vec::new(), vec![claim])
+                .commit_and(None, setup, None, Vec::new(), claim.chain(place).collect())
                 .await
             {
                 Ok(out) => {
@@ -2787,7 +2817,7 @@ impl Job {
                     owner: crate::identity::label(&self.run.acts_as),
                     meter: Default::default(),
                 };
-                if adopt.is_none() {
+                if adopt.is_none() || fresh {
                     crate::step_files::sweep(&app, &scope, &self.run.id, self.epoch, &st).await;
                 }
                 self.keeper = Some(crate::step_files::Keeper::start(
@@ -2813,7 +2843,7 @@ impl Job {
                         return Err(format!("no runner token: {e}"));
                     }
                 };
-                let restore = (adopt.is_none() && has_session).then(|| {
+                let restore = ((adopt.is_none() || fresh) && has_session).then(|| {
                     crate::kept::restore_note(!stage_repos.is_empty()) + &self.left_note()
                 });
                 let spec = crate::remote::RemoteSpec {
@@ -3286,6 +3316,7 @@ impl Job {
     ) -> Result<Remote, Result<End, String>> {
         let app = self.r.app.clone();
         let rec = held.rec.clone();
+        let fresh = held.fresh;
         let mut stop = self.stop.clone();
         let r = tokio::select! {
             r = Remote::reuse(spec, held) => r.map_err(Err),
@@ -3297,15 +3328,23 @@ impl Job {
             Ok(r) => {
                 let step = (
                     StepKind::Setup,
-                    match app.company() {
-                        true => "Continued in the same sandbox".to_string(),
-                        false => format!("Continued in the same sandbox on {}", app.node_name),
+                    match (app.company(), fresh) {
+                        (true, true) => "Set up the sandbox".to_string(),
+                        (false, true) => format!("Set up on {}", app.node_name),
+                        (true, false) => "Continued in the same sandbox".to_string(),
+                        (false, false) => {
+                            format!("Continued in the same sandbox on {}", app.node_name)
+                        }
                     },
                     note,
                 );
                 let ready = crate::kept::edit(&rec, json!({"ready": true}));
                 let title = "Woke the thread's sandbox";
-                let mut woke = self.start_step(StartWhat::Wake, StartState::Done, title, None);
+                let mut woke = match fresh {
+                    // Its runner is there, and tells the rest.
+                    true => self.created(),
+                    false => self.start_step(StartWhat::Wake, StartState::Done, title, None),
+                };
                 woke["activity"] = json!("Working");
                 match self
                     .commit_and(Some(step), woke, None, Vec::new(), vec![ready])
@@ -3450,6 +3489,7 @@ impl Job {
             conn: Some(idle.conn),
             keepalive: Some(idle.keepalive),
             key,
+            fresh: false,
         });
         if let Some(why) = failed {
             app.keeper.discard(&app, &id, &why).await;

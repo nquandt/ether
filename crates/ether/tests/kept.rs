@@ -12,6 +12,10 @@ use ether::types::{ActsAs, Agent, KeptSandbox, Project};
 
 use super::*;
 
+/// The sandbox that starts when a person begins to type.
+#[path = "waiting.rs"]
+mod waiting;
+
 const MIN: u64 = 60_000;
 const HOUR: u64 = 60 * MIN;
 const S4: &str = "{\"turn\":2}\n";
@@ -531,12 +535,14 @@ async fn a_kept_sandbox_serves_only_its_thread_and_its_fingerprint() {
     let keeper = app.keeper.clone();
     // Not for another thread, whatever its fingerprint.
     let other = keeper
-        .pick(&app, SPACE, "th-other", "run-x", &k.print)
+        .pick(&app, SPACE, "th-other", "run-x", &k.print, None)
         .await;
     assert!(other.is_none());
     assert_eq!(records(&a, &p.thread).await.len(), 1);
     // The same thread, but its run would make another sandbox.
-    let changed = keeper.pick(&app, SPACE, &p.thread, "run-x", "other").await;
+    let changed = keeper
+        .pick(&app, SPACE, &p.thread, "run-x", "other", None)
+        .await;
     assert!(changed.is_none());
     gone(&w, &a, &spec.name, &p.thread).await;
     a.stop().await;

@@ -5287,6 +5287,46 @@
         }
       }
     },
+    "/typing": {
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Says that the person begins to write a message, so that its sandbox can\nstart. A hint: 204 also when nothing starts. The sandbox has no rights\nbefore the message, and goes after about two minutes without one.",
+        "operationId": "typing",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Typing"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/updates": {
       "get": {
         "tags": [
@@ -13465,6 +13505,44 @@
         "properties": {
           "node": {
             "type": "string"
+          }
+        }
+      },
+      "Typing": {
+        "type": "object",
+        "description": "Where the person writes: in a thread, or the first message of a new one.",
+        "properties": {
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For a new thread: as in the request that makes it."
+          },
+          "repos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ThreadRepo"
+            }
+          },
+          "space": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The space of `thread`."
+          },
+          "thread": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

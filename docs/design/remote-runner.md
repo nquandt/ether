@@ -202,7 +202,7 @@ With the neutral protocol the node stores the session as opaque bytes. `stage` c
 
 **After a turn ends:** the sandbox is kept for the next message of the thread, first warm, then suspended. See section 15.
 
-There is no warm pool of empty sandboxes in V1. Nothing depends on a kept sandbox: the checkpoint is the state, and a parked run resumes from it.
+There is no warm pool of empty sandboxes in V1. One sandbox starts when a person begins to type (section 15). Nothing depends on a kept sandbox: the checkpoint is the state, and a parked run resumes from it.
 
 After a park, only what Git sees in `/work` comes back. The restore note tells the agent that tools it installed, and ignored files, are gone (section 15, "What a new sandbox has").
 
@@ -891,7 +891,7 @@ The next message of a thread reuses the sandbox of the one before, so installed 
 
 One record per kept sandbox, `KeptSandbox` (kind `kept`), in the space of its thread. Its ID is the sandbox name. It names the thread, the run and epoch that created the sandbox (`origin`, `since`: the labels and the runner token say the same), the holder node, a fingerprint, the last ack, the ends of the two windows, and `run`: the run that uses it now, or none.
 
-"A living sandbox with no run" is a state of its own (`run` is none). A later step can start a sandbox before the first message and put it in this state; that is not built.
+"A living sandbox with no run" is a state of its own (`run` is none). A sandbox that starts before the first message is in this state too, with no thread (see [below](#before-the-message-a-sandbox-for-a-person-who-types)).
 
 ```mermaid
 stateDiagram-v2
@@ -912,7 +912,9 @@ stateDiagram-v2
 | `sandbox_keep_ms` (`ETHER_SANDBOX_KEEP_MS`) | 48 h, after the warm window; only on a group with `suspend` | not suspended: deleted at the end of the warm window |
 | `sandbox_kept_max` (`ETHER_SANDBOX_KEPT_MAX`) | 20 suspended sandboxes per node on a shared group, the node's slots on a machine's own group | none suspended |
 
-With both windows 0, a sandbox is deleted at the end of its run, as before. No sandbox is kept past 6 days after its first run started, because its runner token ends after 7.
+| `sandbox_typing_ms` (`ETHER_SANDBOX_TYPING_MS`) | 2 min, from the first key of a message | no sandbox starts before the message |
+
+With the warm and the suspended window 0, a sandbox is deleted at the end of its run, as before. No sandbox is kept past 6 days after its first run started, because its runner token ends after 7.
 
 - **Who changes the state.** Each change is a compare-and-set on the record's version, in one write with what belongs to it. "Done" and "idle" are one write. The claim is one write with the new run's `runner_sandbox`. A give-up deletes the record first, then the sandbox. So of a claim, a give-up and a sweep, one wins, and the others leave the sandbox alone.
 - **Warm.** The runner stays connected and the node's keepalive runs (every 100 s on ACA, whose own auto-suspend is 300 s), so the group does not suspend it early. The keepalive stops when the warm window ends.
@@ -965,6 +967,27 @@ Background processes that the agent left keep running. While the sandbox is idle
 - **The holder stops or moves:** on a shared group a stop frees the record (`node` is empty), and another gateway takes it over within 30 s. The same goes for a holder with no live node record. On a machine's own group a stop deletes them, and a start deletes what a crash left.
 - **The sweep** reads the record of each sandbox whose creating run has ended. It keeps an idle one in its window, and one that its present run uses. It deletes the rest.
 - **Azure's own auto-delete** is the safety net if no gateway runs: `keep` + 1 h after the suspend. It counts from the suspend, so it never ends a long run.
+
+### Before the message: a sandbox for a person who types
+
+The start of a sandbox takes time: on ACA the gateway is reachable 11 to 13 s after the create. A person needs some seconds to write a message. So the sandbox starts at the first key (issue #122).
+
+**The hint.** The web app calls `POST /typing` once when a text field is no longer empty (after 300 ms), with where the message goes: the thread, or the project, the agent and the repositories of a new chat. It calls again only when the place changes, or with a key after two minutes. It does not wait for the answer and shows no error. An older node answers 404. The node answers 204 also when it starts nothing. It checks first that this person may start a run there, with the checks of the message itself.
+
+**Which node.** For a thread: the node that holds its sandbox. For a new chat: the preferred machine of the project, else this node, else the node with the most free slots (from a web node that runs no sandbox). The hint goes there over the mesh with the person's session, as a forwarded request does, and at most one time.
+
+**The waiting sandbox** is a `KeptSandbox` with an empty `thread`; `person` is who types. Its fingerprint is the one of the first run, with no thread. Because it is a kept sandbox:
+
+- the claim is the same compare-and-set. A run of this person with the same fingerprint takes it, and the claim writes the thread into the record. The run then sends the plain `stage`, not `next`: nothing ran in it before. If the group is still making it, the run waits for that and starts no second one;
+- the check every 30 s deletes it when the person, the agent or the project loses access. A clean stop deletes it. After a crash, the record is there and another gateway (or the next start of the machine) deletes the sandbox. The record is written before the create, so there is no sandbox without one.
+
+**No rights before the message.** No run exists, so there is no run token for models, Git, packages or tools. The connection slot has no token: a model or Git call answers 403, and the step files are closed. The egress key in the policy belongs to no run, so the egress gateway refuses it. The runner has no stage: no repository, instruction or setup command is there. The run brings all of this with its claim. The runner token only says which sandbox calls.
+
+**A suspended sandbox of a thread** is resumed in the same way. It has no token until the message comes. With no message it is suspended again after two minutes, for the rest of its window.
+
+**Limits.** At most one waits for a person on a node: another place ends the first one. It takes only a free slot, and never one of a warm sandbox. A run does not wait for it: when a run needs the slot or the group is full, the waiting ones go first. If the message needs another sandbox (another project, agent, repository, image, size or node), the waiting one is deleted and the run starts as always.
+
+**Not built:** a thread with no kept sandbox gets none before the message; with several gateways, a sandbox that is resumed on one and a new one on another can wait for the same person at the same time, for two minutes at most.
 
 ### What a new sandbox has
 

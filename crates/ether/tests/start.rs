@@ -11,7 +11,7 @@ use ether::types::{InboxItem, InboxKind, Project};
 use super::*;
 
 /// A node whose sandboxes have a memory limit, as in Azure; no call leaves.
-async fn aca_node(w: &World) -> Node {
+pub(super) async fn aca_node(w: &World) -> Node {
     let node = w
         .start_with("node-a", Roles::BOTH, |c| {
             let group = "/subscriptions/s/resourceGroups/g/providers/Microsoft.App/sandboxGroups/x";

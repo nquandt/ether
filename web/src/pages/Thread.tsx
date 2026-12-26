@@ -36,6 +36,7 @@ import { pushedText } from '../lib/branch';
 import { failureText } from '../lib/failure';
 import { hostName } from '../lib/host';
 import { isStarting } from '../lib/start';
+import { useTyping } from '../lib/typing';
 import { parseDiff, prsText, runBranch, runChanges, runPrs } from '../lib/repos';
 import { StartBlock } from '../ui/start';
 import { ArchiveIc, ArrowUp, Back, ChevRight, Close, DetailsIc, External, FileIc, Retry, StopIc, UnarchiveIc } from '../ui/icons';
@@ -511,7 +512,7 @@ function ThreadScroll({ v, level, children }: { v: ThreadView; level: Level; chi
   );
 }
 
-function isLive(r: Run): boolean {
+export function isLive(r: Run): boolean {
   return r.state === 'queued' || r.state === 'running' || r.state === 'needs_input' || r.state === 'paused';
 }
 
@@ -1141,6 +1142,7 @@ function ThreadComposer({ v }: { v: ThreadView }) {
   const [text, setText] = useState('');
   const run = v.run;
   const local = v.thread.local;
+  useTyping(text, local || (run && isLive(run)) ? null : { space: v.thread.space, thread: v.thread.id });
   // To a terminal a message goes now or not at all: one that waits in the
   // browser would act on that computer at a time that nobody expects.
   const tell = useAct(async (t: string) => {

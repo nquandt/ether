@@ -502,9 +502,8 @@ struct Posted {
     cookie: String,
 }
 
-/// The owner claims node `a` and adds a model; a thread in the team space
-/// with one message, and its queued run.
-async fn post_run(a: &Node, id: &str) -> Posted {
+/// The owner claims node `a` and adds a model: their session, and both.
+async fn an_owner(a: &Node) -> (String, Person, Value) {
     let http = reqwest::Client::new();
     let base = format!("http://{}/api/v1", a.http());
     let (code, _) = a.app().new_claim(true).await.unwrap();
@@ -532,6 +531,13 @@ async fn post_run(a: &Node, id: &str) -> Posted {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let be: Value = resp.json().await.unwrap();
+    (cookie, me, be)
+}
+
+/// The owner claims node `a` and adds a model; a thread in the team space
+/// with one message, and its queued run.
+async fn post_run(a: &Node, id: &str) -> Posted {
+    let (cookie, me, be) = an_owner(a).await;
     let now = ether::app::now_ms();
     let thread = Thread {
         id: format!("th-{id}"),

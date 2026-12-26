@@ -1410,6 +1410,8 @@ pub struct FileChange {
 pub struct KeptSandbox {
     pub id: String,
     pub space: String,
+    /// Empty: it waits for a message that `person` writes now, and no run
+    /// had it yet ([`KeptSandbox::waits`]).
     pub thread: String,
     pub project: Option<String>,
     /// The agent that it acts as; none for a person.
@@ -1440,6 +1442,14 @@ pub struct KeptSandbox {
     pub version: u64,
 }
 obj!(KeptSandbox, "kept", parent: thread, sort: born);
+
+impl KeptSandbox {
+    /// Whether it was started because its person began to type: it belongs
+    /// to no thread and has no rights.
+    pub fn waits(&self) -> bool {
+        self.thread.is_empty()
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 #[serde(remote = "Self")]
