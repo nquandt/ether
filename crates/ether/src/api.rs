@@ -660,6 +660,7 @@ async fn new_person(
         owner,
         created: now_ms(),
         storage_nudge_dismissed: false,
+        helpers: false,
         theme: Theme::System,
         // The first owner claims on this node, their own: it holds their
         // personal space. Anyone else opts a node in (Settings).
@@ -683,6 +684,7 @@ async fn new_person(
             ado_short: Default::default(),
             logo: None,
             sandbox_limits: Default::default(),
+            helpers_max: crate::helpers::MOST,
         };
         app.spaces.put(DEPLOYMENT, &d).await?;
     }
@@ -793,6 +795,9 @@ pub struct MePatch {
     pub email: Option<String>,
     /// Hide (or show again) the nudge to add cloud storage.
     pub storage_nudge_dismissed: Option<bool>,
+    /// The Assistant may start helpers: second agents, each with one task
+    /// and its own sandbox.
+    pub helpers: Option<bool>,
     /// The theme of the web client: `system`, `light` or `dark`.
     pub theme: Option<Theme>,
     /// The `version` of the object when the form opened. If it changed
@@ -819,6 +824,9 @@ async fn patch_me(State(app): S, Me(mut p): Me, Json(b): Json<MePatch>) -> R<Per
     }
     if let Some(d) = b.storage_nudge_dismissed {
         p.storage_nudge_dismissed = d;
+    }
+    if let Some(h) = b.helpers {
+        p.helpers = h;
     }
     if let Some(t) = b.theme {
         p.theme = t;
@@ -911,6 +919,9 @@ pub struct DeploymentPatch {
     /// The most that a project may set for its sandboxes. Runs that start
     /// later keep to it, also in projects with a higher value.
     pub sandbox_limits: Option<crate::sandbox_settings::SandboxLimits>,
+    /// The most helpers that may work at the same time for one thread, 0 to
+    /// 3. With 0, no agent starts one, also in projects that allow them.
+    pub helpers_max: Option<u32>,
     /// The `version` of the object when the form opened. If it changed
     /// since, nothing is saved: 409 `changed` with the current object. Leave
     /// it out to save anyway (the last write wins).
@@ -957,6 +968,12 @@ async fn patch_deployment(
     if let Some(l) = b.sandbox_limits {
         l.check().map_err(bad)?;
         d.sandbox_limits = l;
+    }
+    if let Some(n) = b.helpers_max {
+        if n > crate::helpers::MOST {
+            return Err(bad("at most 3 helpers can work at the same time"));
+        }
+        d.helpers_max = n;
     }
     Ok(Json(
         save_edit(&app, DEPLOYMENT, &before, &d, b.version).await?,
@@ -3490,6 +3507,7 @@ pub(crate) async fn make_project(
         trusted_authors: Vec::new(),
         when_done: WhenDone::default(),
         sandbox: Default::default(),
+        helpers: Default::default(),
         description: String::new(),
         hidden: false,
         work_source: None,
@@ -3541,6 +3559,10 @@ pub struct ProjectPatch {
     /// Inside the deployment's `sandbox_limits`. The owner or the person who
     /// made the project.
     pub sandbox: Option<crate::sandbox_settings::ProjectSandbox>,
+    /// Whether the project's agents may start helpers, and how many can work
+    /// at the same time for one thread (1 to 3). The owner or the person who
+    /// made the project.
+    pub helpers: Option<ProjectHelpers>,
     /// What the project is for: at most 300 characters.
     pub description: Option<String>,
     /// `true`: people who are not members do not find it in the directory.
@@ -3613,6 +3635,17 @@ async fn patch_project(
     }
     if let Some(w) = b.when_done {
         pr.when_done = w;
+    }
+    if let Some(h) = b.helpers {
+        if !admin_of(&p, &pr) {
+            return Err(forbidden(
+                "only the owner or the person who made the project changes its helpers",
+            ));
+        }
+        if !(1..=crate::helpers::MOST).contains(&h.at_once) {
+            return Err(bad("1, 2 or 3 helpers can work at the same time"));
+        }
+        pr.helpers = h;
     }
     if let Some(a) = b.agent {
         let mut agent = app
@@ -3845,7 +3878,8 @@ pub(crate) async fn archive(app: &App, p: &Person, id: &str) -> Result<Project, 
         .list_q::<Thread>(&t, q)
         .await?
         .into_iter()
-        .filter(|th| th.project.as_deref() == Some(id) && th.works())
+        // A helper stops with the thread that it works for.
+        .filter(|th| th.project.as_deref() == Some(id) && th.works() && th.helper.is_none())
         .count();
     if working > 0 {
         let what = if working == 1 {
@@ -4122,6 +4156,7 @@ async fn agent_runs(State(app): S, Me(p): Me, Path(id): Path<String>) -> R<Vec<R
                 .await?
                 .into_iter()
                 .filter(|r| matches!(&r.acts_as, ActsAs::Agent { agent } if *agent == id))
+                .filter(|r| r.helper.is_none())
                 .take(AGENT_RUNS),
         );
     }
@@ -4547,6 +4582,12 @@ pub struct ThreadView {
     pub steps: Vec<Step>,
     pub project: Option<Project>,
     pub work_item: Option<WorkItem>,
+    /// The agents that help the one of this thread, in the order of their
+    /// start.
+    pub helpers: Vec<crate::helpers::HelperInfo>,
+    /// For the thread of a helper: the thread that it works for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<crate::helpers::ParentThread>,
 }
 
 #[utoipa::path(post, path = "/threads", tag = "threads", request_body = NewThread,
@@ -4620,6 +4661,7 @@ async fn new_thread(State(app): S, Me(p): Me, Json(b): Json<NewThread>) -> R<Thr
         agent: b.agent,
         imported: None,
         local: None,
+        helper: None,
     };
     app.spaces.put(&space, &thread).await?;
     app.add_message(
@@ -4688,7 +4730,11 @@ pub(crate) async fn thread_view(
         Err(SpaceError::Unavailable(_)) => false,
         Err(e) => return Err(e.into()),
     };
+    let helpers = crate::helpers::infos(app, space, id).await?;
+    let parent = crate::helpers::parent(app, &thread).await?;
     Ok(ThreadView {
+        helpers,
+        parent,
         archived,
         thread,
         messages,
@@ -4795,7 +4841,11 @@ async fn post_message(
     } else if let Some(r) = &view.run
         && r.state == RunState::NeedsInput
     {
-        crate::runner::answer(&app, &space, &r.id, text).await?;
+        match r.waits_on {
+            // The message ends the wait: the run finds it in the thread.
+            Some(_) => app.wake_runs.notify_one(),
+            None => crate::runner::answer(&app, &space, &r.id, text).await?,
+        }
     }
     Ok(Json(thread_view(&app, &p, &space, &id).await?))
 }
@@ -4905,6 +4955,7 @@ async fn new_quick_chat(State(app): S, Me(p): Me, Json(b): Json<NewQuickChat>) -
         agent: None,
         imported: None,
         local: None,
+        helper: None,
     };
     app.spaces.put(&space, &thread).await?;
     app.add_message(
@@ -5346,6 +5397,7 @@ async fn start_item(
         agent: chosen,
         imported: None,
         local: None,
+        helper: None,
     };
     app.spaces.put(t, &thread).await?;
     app.add_message(

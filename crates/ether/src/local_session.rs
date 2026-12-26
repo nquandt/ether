@@ -314,6 +314,7 @@ fn draft(p: &Person, id: String, title: String, local: LocalSession) -> Thread {
         agent: None,
         imported: None,
         local: Some(local),
+        helper: None,
     }
 }
 

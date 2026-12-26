@@ -117,6 +117,10 @@ pub struct Person {
     /// membership and no account is left. None while Ether still works on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleared: Option<u64>,
+    /// The Assistant may start helpers in the person's own space (see
+    /// [`crate::helpers`]).
+    #[serde(default)]
+    pub helpers: bool,
     /// Goes up by one with each save from an edit form. Send it back as
     /// `version` in the PATCH: if the object changed since, the answer is
     /// 409 `changed` with the current object.
@@ -330,6 +334,10 @@ pub struct Deployment {
     /// The most that a project may set for its sandboxes.
     #[serde(default)]
     pub sandbox_limits: crate::sandbox_settings::SandboxLimits,
+    /// The most helpers that one thread may have at work at the same time;
+    /// 0: no agent starts one.
+    #[serde(default = "crate::helpers::most")]
+    pub helpers_max: u32,
     /// Goes up by one with each save from an edit form. Send it back as
     /// `version` in the PATCH: if the object changed since, the answer is
     /// 409 `changed` with the current object.
@@ -720,9 +728,34 @@ pub struct Project {
     /// Ether (see [`crate::work_source`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_source: Option<WorkSource>,
+    /// Whether its agents may start helpers, and how many.
+    #[serde(default)]
+    pub helpers: ProjectHelpers,
 }
 obj!(Project, "project", sort: created);
 upgraded!(Project);
+
+/// The setting of a project for helpers (see [`crate::helpers`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ProjectHelpers {
+    /// An agent may start helpers: second agents, each with one task and its
+    /// own sandbox.
+    #[serde(default)]
+    pub on: bool,
+    /// How many of them may work at the same time for one thread, 1 to 3.
+    /// The deployment's maximum can make it less.
+    #[serde(default = "crate::helpers::most")]
+    pub at_once: u32,
+}
+
+impl Default for ProjectHelpers {
+    fn default() -> Self {
+        Self {
+            on: false,
+            at_once: crate::helpers::MOST,
+        }
+    }
+}
 
 /// The outside tool that a project takes work items from. Ether only reads
 /// the items there, and adds comments: the tool stays correct.
@@ -1015,6 +1048,24 @@ pub struct Thread {
     /// sandbox (see [`crate::local_session`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<LocalSession>,
+    /// The thread of a helper: another agent started it, with one task. It
+    /// is not in the lists; the thread of that agent shows it (see
+    /// [`crate::helpers`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper: Option<HelperOf>,
+}
+
+/// For whom a helper works.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct HelperOf {
+    /// The thread of the agent that started it.
+    pub parent: String,
+    /// The run there that it works for now. The helper stops when this run
+    /// ends.
+    pub parent_run: String,
+    /// What its runs before the newest one cost.
+    #[serde(default)]
+    pub spent_before: i64,
 }
 
 /// Where the agent of a local session works.
@@ -1073,18 +1124,24 @@ pub struct Imported {
 impl Thread {
     /// Why nobody can write in the thread from Ether, if that is so.
     pub fn read_only(&self) -> Option<&'static str> {
-        self.imported.as_ref().map(|_| crate::import::READ_ONLY)
+        match &self.helper {
+            Some(_) => Some(crate::helpers::FOR_ITS_PARENT),
+            None => self.imported.as_ref().map(|_| crate::import::READ_ONLY),
+        }
     }
 
-    /// Lists of threads leave it out: a quick chat, or the thread of a
-    /// helper in an imported thread.
+    /// Lists of threads leave it out: a quick chat, the thread of a helper,
+    /// or that of a helper in an imported thread.
     pub fn unlisted(&self) -> bool {
-        self.quick || self.imported.as_ref().is_some_and(|i| i.parent.is_some())
+        self.quick
+            || self.helper.is_some()
+            || self.imported.as_ref().is_some_and(|i| i.parent.is_some())
     }
 }
 
 /// The parent of every quick chat, so that one list finds them (see
-/// [`crate::quick`]). Other threads have no parent.
+/// [`crate::quick`]). The parent of a helper is the thread that it works for.
+/// Other threads have no parent.
 pub const QUICK_PARENT: &str = "quick";
 
 upgraded!(Thread);
@@ -1094,7 +1151,10 @@ impl Obj for Thread {
         &self.id
     }
     fn parent(&self) -> Option<&str> {
-        self.quick.then_some(QUICK_PARENT)
+        match &self.helper {
+            Some(h) => Some(&h.parent),
+            None => self.quick.then_some(QUICK_PARENT),
+        }
     }
     fn sort(&self) -> i64 {
         self.updated as i64
@@ -1498,8 +1558,25 @@ pub struct Run {
     /// More memory or disk than the project sets, for this thread.
     #[serde(default)]
     pub more_room: Option<crate::sandbox_settings::MoreRoom>,
+    /// The run of a helper: the thread that it works for. It pushes nothing
+    /// and tells nobody but its parent (see [`crate::helpers`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper: Option<String>,
+    /// In `needs_input` with no question: the run waits for its helpers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_on: Option<HelperWait>,
 }
 obj!(Run, "run", opt_parent: project, sort: started);
+
+/// A wait of a run for its helpers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct HelperWait {
+    /// The threads of the helpers.
+    pub helpers: Vec<String>,
+    /// Until all of them finished, not only one.
+    #[serde(default)]
+    pub all: bool,
+}
 
 impl Run {
     /// A new run of `thread` that waits for a node, with nothing behind it.
@@ -1558,6 +1635,8 @@ impl Run {
             failure: None,
             tries: Vec::new(),
             more_room: None,
+            helper: thread.helper.as_ref().map(|h| h.parent.clone()),
+            waits_on: None,
         }
     }
 }

@@ -18,6 +18,7 @@ import { Picker } from '../../ui/Picker';
 import { RepoList } from '../../ui/RepoList';
 import { Card, PageHead, SettingsFrame, useSaved } from '../../ui/SettingsFrame';
 import { ProjectAudit } from './Audit';
+import { ProjectHelpersCard } from './Helpers';
 import { ProjectSandboxPage } from './Sandbox';
 import { WorkItemsPage } from './WorkItems';
 
@@ -92,47 +93,47 @@ function General({ p }: { p: Project }) {
   };
   return (
     <>
-      <Card>
-        <form
-          className="form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            save.save();
-          }}
-        >
-          <Field label="Name">
-            <input className="inp" value={name} onChange={(e) => setName(e.target.value)} />
-          </Field>
-          <Field label="Description" hint="What the project is for, in a line. People see it when they look for a project.">
-            <input className="inp" maxLength={300} value={about} onChange={(e) => setAbout(e.target.value)} />
-          </Field>
-          {admin ? (
-            <>
-              <p className="muted">
-                Repositories: a run has all of them, each in its own folder, and opens one PR in each that it changes. A change here is for
-                new runs. An agent can read all of them: do not put a public repository with authors from outside and a private one in one
-                project, unless people trust that.
-              </p>
-              <RepoList value={repos} onChange={setRepos} />
-            </>
-          ) : (
-            <p className="mono">{listText(p.repos)}</p>
-          )}
-          <div className="f-kv">
-            <span>Key</span>
-            <span className="mono">{p.key}</span>
-          </div>
-          <Changed edit={save} fields={fields} load={load} />
-          <div className="acts">
-            {!(name === p.name && about === (p.description ?? '') && sameRepos) && (
-              <button className="f-btn pri" disabled={save.blocked || repos.length === 0 || listProblem(repos) != null}>
-                Save
-              </button>
+        <Card>
+          <form
+            className="form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              save.save();
+            }}
+          >
+            <Field label="Name">
+              <input className="inp" value={name} onChange={(e) => setName(e.target.value)} />
+            </Field>
+            <Field label="Description" hint="What the project is for, in a line. People see it when they look for a project.">
+              <input className="inp" maxLength={300} value={about} onChange={(e) => setAbout(e.target.value)} />
+            </Field>
+            {admin ? (
+              <>
+                <p className="muted">
+                  Repositories: a run has all of them, each in its own folder, and opens one PR in each that it changes. A change here is for
+                  new runs. An agent can read all of them: do not put a public repository with authors from outside and a private one in one
+                  project, unless people trust that.
+                </p>
+                <RepoList value={repos} onChange={setRepos} />
+              </>
+            ) : (
+              <p className="mono">{listText(p.repos)}</p>
             )}
-          </div>
-        </form>
-      </Card>
-      {admin && <ArchiveCard p={p} />}
+            <div className="f-kv">
+              <span>Key</span>
+              <span className="mono">{p.key}</span>
+            </div>
+            <Changed edit={save} fields={fields} load={load} />
+            <div className="acts">
+              {!(name === p.name && about === (p.description ?? '') && sameRepos) && (
+                <button className="f-btn pri" disabled={save.blocked || repos.length === 0 || listProblem(repos) != null}>
+                  Save
+                </button>
+              )}
+            </div>
+          </form>
+        </Card>
+        {admin && <ArchiveCard p={p} />}
     </>
   );
 }
@@ -166,7 +167,9 @@ function HowWorkIsDone({ p }: { p: Project }) {
   );
   const acts = p.acts_as.kind === 'agent' ? p.acts_as.agent : '';
   const team = me.deployment.mode === 'team';
+  const admin = useAdmin(p);
   return (
+    <>
     <Card>
       <div className="form">
         <Field label="Acts as" hint="Who pushes, opens PRs and pays for the model. A project with more than one member needs an agent.">
@@ -209,6 +212,8 @@ function HowWorkIsDone({ p }: { p: Project }) {
         <ErrorLine error={setDone.error} />
       </div>
     </Card>
+    <ProjectHelpersCard p={p} admin={admin} />
+    </>
   );
 }
 

@@ -2292,6 +2292,8 @@ export interface components {
             started: number;
             state: components["schemas"]["RunState"];
             thread: string;
+            /** @description While it waits for helpers: how many (see [`crate::helpers`]). */
+            waits_for?: number | null;
         };
         ApiError: {
             /**
@@ -2638,6 +2640,12 @@ export interface components {
             checklist_done?: boolean;
             /** Format: int64 */
             created: number;
+            /**
+             * Format: int32
+             * @description The most helpers that one thread may have at work at the same time;
+             *     0: no agent starts one.
+             */
+            helpers_max?: number;
             id: string;
             logo?: components["schemas"]["LogoColors"] | null;
             mode?: components["schemas"]["Mode"] | null;
@@ -2656,6 +2664,12 @@ export interface components {
         };
         DeploymentPatch: {
             checklist_done?: boolean | null;
+            /**
+             * Format: int32
+             * @description The most helpers that may work at the same time for one thread, 0 to
+             *     3. With 0, no agent starts one, also in projects that allow them.
+             */
+            helpers_max?: number | null;
             logo?: components["schemas"]["LogoColors"] | null;
             mode?: components["schemas"]["Mode"] | null;
             name?: string | null;
@@ -3081,6 +3095,51 @@ export interface components {
             /** @description Where the person enters the code. */
             verification_uri: string;
         };
+        /** @description A helper, as the thread of its parent shows it. */
+        HelperInfo: {
+            /** @description What it does now, or why it failed. */
+            activity?: string | null;
+            /**
+             * Format: int64
+             * @description None while it works.
+             */
+            ended?: number | null;
+            /** @description Its thread. */
+            id: string;
+            /** @description What it asks its parent now. */
+            question?: string | null;
+            /**
+             * Format: int64
+             * @description What all its runs cost.
+             */
+            spent_cents: number;
+            /** Format: int64 */
+            started: number;
+            state?: components["schemas"]["RunState"] | null;
+            title: string;
+        };
+        /** @description For whom a helper works. */
+        HelperOf: {
+            /** @description The thread of the agent that started it. */
+            parent: string;
+            /**
+             * @description The run there that it works for now. The helper stops when this run
+             *     ends.
+             */
+            parent_run: string;
+            /**
+             * Format: int64
+             * @description What its runs before the newest one cost.
+             */
+            spent_before?: number;
+        };
+        /** @description A wait of a run for its helpers. */
+        HelperWait: {
+            /** @description Until all of them finished, not only one. */
+            all?: boolean;
+            /** @description The threads of the helpers. */
+            helpers: string[];
+        };
         Hit: {
             /** @description The project is archived (read-only). */
             archived: boolean;
@@ -3094,6 +3153,7 @@ export interface components {
             kind: components["schemas"]["Kind"];
             /** @description The web app's path of the thread (or the work item's project). */
             link?: string | null;
+            parent?: components["schemas"]["ParentThread"] | null;
             parts: components["schemas"]["Part"][];
             project?: string | null;
             project_name?: string | null;
@@ -3493,6 +3553,11 @@ export interface components {
         MePatch: {
             /** @description An empty string removes the email. */
             email?: string | null;
+            /**
+             * @description The Assistant may start helpers: second agents, each with one task
+             *     and its own sandbox.
+             */
+            helpers?: boolean | null;
             name?: string | null;
             /** @description Hide (or show again) the nudge to add cloud storage. */
             storage_nudge_dismissed?: boolean | null;
@@ -4044,6 +4109,11 @@ export interface components {
             outcome: components["schemas"]["PairOutcome"];
             person?: components["schemas"]["Person"] | null;
         };
+        /** @description A thread that another one belongs to. */
+        ParentThread: {
+            id: string;
+            title: string;
+        };
         /** @description A piece of a snippet: matched words are `hit`. */
         Part: {
             hit: boolean;
@@ -4059,6 +4129,11 @@ export interface components {
             /** Format: int64 */
             created: number;
             email?: string | null;
+            /**
+             * @description The Assistant may start helpers in the person's own space (see
+             *     [`crate::helpers`]).
+             */
+            helpers?: boolean;
             id: string;
             /**
              * @description The person is in neither Entra group any more: nothing starts for
@@ -4251,6 +4326,8 @@ export interface components {
             /** @description What it is for, in a line or two, for the directory of the projects. */
             description?: string;
             git?: components["schemas"]["ProjectGit"] | null;
+            /** @description Whether its agents may start helpers, and how many. */
+            helpers?: components["schemas"]["ProjectHelpers"];
             /**
              * @description Only its members, and the owners of the deployment, find it in the
              *     directory (see [`crate::directory`]).
@@ -4304,6 +4381,20 @@ export interface components {
              */
             protected?: string[];
         };
+        /** @description The setting of a project for helpers (see [`crate::helpers`]). */
+        ProjectHelpers: {
+            /**
+             * Format: int32
+             * @description How many of them may work at the same time for one thread, 1 to 3.
+             *     The deployment's maximum can make it less.
+             */
+            at_once?: number;
+            /**
+             * @description An agent may start helpers: second agents, each with one task and its
+             *     own sandbox.
+             */
+            on?: boolean;
+        };
         ProjectPatch: {
             /** @description Acts as the signed-in owner (only while the project has one member). */
             acts_as_owner?: boolean | null;
@@ -4314,6 +4405,7 @@ export interface components {
             default_branch?: string | null;
             /** @description What the project is for: at most 300 characters. */
             description?: string | null;
+            helpers?: components["schemas"]["ProjectHelpers"] | null;
             /**
              * @description `true`: people who are not members do not find it in the directory.
              *     The owner or the person who made the project.
@@ -4484,6 +4576,11 @@ export interface components {
              * @description How many fix runs the PR loop made in a row, for all the PRs.
              */
             fix_runs?: number;
+            /**
+             * @description The run of a helper: the thread that it works for. It pushes nothing
+             *     and tells nobody but its parent (see [`crate::helpers`]).
+             */
+            helper?: string | null;
             /** @description The node that runs it now, and the session lease. */
             holder: string;
             holder_name: string;
@@ -4565,6 +4662,7 @@ export interface components {
              *     with: label gpu". The leader of the space writes it.
              */
             waiting?: string | null;
+            waits_on?: components["schemas"]["HelperWait"] | null;
             worker: string;
         };
         /**
@@ -4884,6 +4982,7 @@ export interface components {
              * @description For a quick chat: when it closes (ms), 24 h after its last message.
              */
             expires?: number | null;
+            helper?: components["schemas"]["HelperOf"] | null;
             id: string;
             imported?: components["schemas"]["Imported"] | null;
             local?: components["schemas"]["LocalSession"] | null;
@@ -4948,7 +5047,13 @@ export interface components {
         ThreadView: {
             /** @description The person who asks archived it, and nothing happened in it since. */
             archived: boolean;
+            /**
+             * @description The agents that help the one of this thread, in the order of their
+             *     start.
+             */
+            helpers: components["schemas"]["HelperInfo"][];
             messages: components["schemas"]["Message"][];
+            parent?: components["schemas"]["ParentThread"] | null;
             project?: components["schemas"]["Project"] | null;
             run?: components["schemas"]["Run"] | null;
             steps: components["schemas"]["Step"][];

@@ -241,6 +241,9 @@ pub struct AgentWork {
     pub run_number: Option<u64>,
     pub state: RunState,
     pub started: u64,
+    /// While it waits for helpers: how many (see [`crate::helpers`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<usize>,
 }
 
 /// `agents` with what they do. `readable`: the projects that the person who
@@ -272,6 +275,8 @@ fn listed_agent(
     let mine: Vec<&Run> = runs
         .iter()
         .filter(|r| matches!(&r.acts_as, ActsAs::Agent { agent: a } if *a == agent.id))
+        // A helper is a part of the run that started it.
+        .filter(|r| r.helper.is_none())
         .collect();
     let merged: BTreeSet<_> = mine
         .iter()
@@ -294,6 +299,7 @@ fn listed_agent(
         .or_else(|| seen.iter().find(|r| r.state.active()));
     ListedAgent {
         working: now.map(|r| AgentWork {
+            waits_for: r.waits_on.as_ref().map(|w| w.helpers.len()),
             space: r.space.clone(),
             thread: r.thread.clone(),
             project: r.project.clone(),

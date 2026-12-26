@@ -325,6 +325,9 @@ pub struct Hit {
     pub id: String,
     pub thread: Option<String>,
     pub thread_title: Option<String>,
+    /// The thread is a helper's: the thread that it worked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<crate::helpers::ParentThread>,
     pub project: Option<String>,
     pub project_name: Option<String>,
     /// The project is archived (read-only).
@@ -532,6 +535,7 @@ pub async fn search_in(app: &App, reach: &Reach, f: &Filter) -> Result<SearchRes
                 id: r.id,
                 thread: r.thread,
                 thread_title: r.thread_title,
+                parent: None,
                 project: r.project.clone(),
                 project_name: project.map(|p| p.name.clone()),
                 archived: project.is_some_and(|p| p.archived.is_some()),
@@ -543,6 +547,20 @@ pub async fn search_in(app: &App, reach: &Reach, f: &Filter) -> Result<SearchRes
             }
         })
         .collect();
+    let mut hits: Vec<Hit> = hits;
+    let mut parents = std::collections::HashMap::new();
+    for h in &mut hits {
+        let Some(t) = &h.thread else { continue };
+        let at = (h.space.clone(), t.clone());
+        if !parents.contains_key(&at) {
+            let of = match app.spaces.get::<crate::types::Thread>(&at.0, &at.1).await {
+                Ok(Some(t)) => crate::helpers::parent(app, &t).await.ok().flatten(),
+                _ => None,
+            };
+            parents.insert(at.clone(), of);
+        }
+        h.parent = parents[&at].clone();
+    }
     Ok(SearchResult { hits, missing })
 }
 
@@ -566,13 +584,18 @@ pub fn as_text(r: &SearchResult) -> String {
             (Some(p), false) => format!("project {p}"),
             (None, _) => "own space".to_string(),
         };
+        let of = h.parent.as_ref().map(|p| {
+            let title = &p.title;
+            format!(" (a helper of thread \"{title}\", {})", p.id)
+        });
         s.push_str(&format!(
-            "{}. [{}] {} · {} · thread \"{}\"\n   space={} thread={}{}\n   {}\n",
+            "{}. [{}] {} · {} · thread \"{}\"{}\n   space={} thread={}{}\n   {}\n",
             i + 1,
             h.kind.as_str(),
             day_of(h.at),
             place,
             h.thread_title.as_deref().unwrap_or("-"),
+            of.unwrap_or_default(),
             h.space,
             h.thread.as_deref().unwrap_or("-"),
             h.project

@@ -219,6 +219,7 @@ mod tests {
             agent: None,
             imported: None,
             local: None,
+            helper: None,
         }
     }
 

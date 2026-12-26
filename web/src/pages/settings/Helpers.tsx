@@ -1,0 +1,110 @@
+import type { Project } from '../../api/client';
+import { api, call } from '../../api/client';
+import { useAct } from '../../api/hooks';
+import { atOnce, lowerMax } from '../../lib/helpers';
+import { useCtx } from '../../shell/me';
+import { ErrorLine, Field } from '../../ui/bits';
+import { Picker } from '../../ui/Picker';
+import { Card } from '../../ui/SettingsFrame';
+
+// Helpers: second agents that an agent starts for a part of its work
+// (docs/design/helpers.md). Off until a project, or a person for their own
+// chats, turns them on.
+
+/** The most that the node takes (`MOST` in helpers.rs). */
+const MOST = 3;
+
+const WHAT = 'A helper is a second agent with one task, in its own sandbox. It reads and reports: it changes no code.';
+const COST = 'Each helper costs a sandbox and its own model calls, so a message can cost more.';
+
+/** The helpers of a project, on its page "How work is done". */
+export function ProjectHelpersCard({ p, admin }: { p: Project; admin: boolean }) {
+  const { me } = useCtx();
+  const set = useAct((helpers: { on: boolean; at_once: number }) =>
+    call(api.PATCH('/projects/{id}', { params: { path: { id: p.id } }, body: { helpers } })),
+  );
+  const now = { on: p.helpers?.on ?? false, at_once: p.helpers?.at_once ?? MOST };
+  const less = lowerMax(now.at_once, me.deployment.helpers_max ?? MOST);
+  return (
+    <Card title="Helpers">
+      <div className="form">
+        <label className="switch">
+          <input
+            type="checkbox"
+            checked={now.on}
+            disabled={!admin || set.blocked}
+            onChange={(e) => set.mutate({ ...now, on: e.target.checked })}
+          />
+          Agents of this project may start helpers
+        </label>
+        <p className="s-note">
+          {WHAT} {COST}
+        </p>
+        {now.on && (
+          <Field label="At the same time" hint="For one thread. Each one takes a place on a computer.">
+            <Picker
+              label="At the same time"
+              value={String(now.at_once)}
+              disabled={!admin || set.blocked}
+              onChange={(v) => set.mutate({ ...now, at_once: Number(v) })}
+              options={atOnce(MOST)}
+            />
+          </Field>
+        )}
+        {now.on && less && <p className="s-note">{less}</p>}
+        {!admin && <p className="s-note">Only an owner and the person who made the project change this.</p>}
+        <ErrorLine error={set.error} />
+      </div>
+    </Card>
+  );
+}
+
+/** The helpers of a person's own chats. */
+export function MyHelpersCard() {
+  const { me } = useCtx();
+  const set = useAct((helpers: boolean) => call(api.PATCH('/me', { body: { helpers } })));
+  const on = me.person.helpers ?? false;
+  return (
+    <Card title="Helpers">
+      <div className="form">
+        <label className="switch">
+          <input type="checkbox" checked={on} disabled={set.blocked} onChange={(e) => set.mutate(e.target.checked)} />
+          The Assistant may start helpers in my own chats
+        </label>
+        <p className="s-note">
+          {WHAT} {COST} They use the model of your chat.
+        </p>
+        {on && me.deployment.helpers_max === 0 && <p className="s-note">{lowerMax(MOST, 0)}</p>}
+        <ErrorLine error={set.error} />
+      </div>
+    </Card>
+  );
+}
+
+/** The most helpers in this Ether, for its owners. */
+export function HelperMaximumCard() {
+  const { me } = useCtx();
+  const set = useAct((n: number) => call(api.PATCH('/deployment', { body: { helpers_max: n } })));
+  return (
+    <Card title="Helpers">
+      <div className="form">
+        <Field
+          label="The most at the same time"
+          hint="For one thread. Projects and people turn helpers on in their own settings; this is the most that they get."
+        >
+          <Picker
+            label="The most helpers at the same time"
+            value={String(me.deployment.helpers_max ?? MOST)}
+            disabled={set.blocked}
+            onChange={(v) => set.mutate(Number(v))}
+            options={[{ value: '0', label: 'None: off everywhere' }, ...atOnce(MOST)]}
+          />
+        </Field>
+        <p className="s-note">
+          {WHAT} {COST}
+        </p>
+        <ErrorLine error={set.error} />
+      </div>
+    </Card>
+  );
+}

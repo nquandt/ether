@@ -222,12 +222,16 @@ function thought(rows: Row[]): string | null {
 export function stepsLabel(rows: Row[]): string {
   const of = (k: Kind) => rows.filter((r) => r.kind === k);
   const names = (k: Kind) => new Set(of(k).map((r) => r.text)).size;
+  const tools = of('tool');
+  const helpers = tools.filter((r) => r.text.startsWith('Started a helper')).length;
+  const others = tools.length - helpers;
   const parts = [
     names('edit') > 0 && `changed ${plural(names('edit'), 'file')}`,
     of('shell').length > 0 && `ran ${plural(of('shell').length, 'command')}`,
     names('read') > 0 && `read ${plural(names('read'), 'file')}`,
     of('search').length > 0 && `searched ${of('search').length === 1 ? 'once' : `${of('search').length} times`}`,
-    of('tool').length > 0 && `used ${plural(of('tool').length, 'other tool')}`,
+    helpers > 0 && `started ${plural(helpers, 'helper')}`,
+    others > 0 && `used ${plural(others, 'other tool')}`,
     of('setup').length > 0 && plural(of('setup').length, 'setup step'),
     of('push').length > 0 && `pushed ${of('push').length === 1 ? 'the branch' : plural(of('push').length, 'branch', 'branches')}`,
     of('pr').length > 0 && `updated ${of('pr').length === 1 ? 'the PR' : plural(of('pr').length, 'PR')}`,
@@ -248,7 +252,7 @@ export function setupLabel(rows: Row[], started: number): string {
     .join(' · ');
 }
 
-type FeedRun = Pick<Run, 'state' | 'started' | 'error' | 'start' | 'tries'>;
+type FeedRun = Pick<Run, 'state' | 'started' | 'error' | 'start' | 'tries' | 'waits_on'>;
 
 /** Another node goes on with the run: a line of its own (moved_text in runner.rs). */
 const MOVED = /continues this run|gave this run to|moved this run to/;
@@ -270,7 +274,7 @@ export function feedOf(messages: Message[], steps: Step[], run: FeedRun | null |
   const said = new Set(messages.filter((m) => m.author === 'agent').map((m) => m.body.trim()));
   const people = messages.filter((m) => m.author === 'person').map((m) => m.body.trim());
   const lastQuestion = steps.map((s) => s.kind).lastIndexOf('question');
-  const open = run?.state === 'needs_input' ? lastQuestion : -1;
+  const open = run?.state === 'needs_input' && !run.waits_on ? lastQuestion : -1;
   const askedTexts = new Set(asked.values());
 
   let group: Group | null = null;

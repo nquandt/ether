@@ -220,6 +220,7 @@ fn git_route(up: &Upstream, limits: GitLimits, mirror: Option<PathBuf>) -> GitRo
         upstream: format!("{}/acme/app.git", up.base),
         public: None,
         branch: BRANCH.into(),
+        read_only: false,
         cred: GitCred::Header(cred()),
         guard: Some(Guard {
             default_branch: "main".into(),
@@ -552,6 +553,41 @@ async fn a_push_or_a_fetch_over_its_cap_fails() {
             .any(|r| r.op == "fetch" && r.result.contains("max_fetch_bytes")),
         "{recs:#?}"
     );
+    node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_reads_its_repository_and_pushes_nothing() {
+    if !has_git() {
+        eprintln!("skipped: no git");
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let node = start(&tmp).await;
+    let up = fake_host(&tmp).await;
+    let sandbox = tmp.path().join("sandbox");
+    std::fs::create_dir_all(&sandbox).unwrap();
+    let token = "git-route-helper-token";
+    let route = GitRoute {
+        read_only: true,
+        ..git_route(&up, GitLimits::default(), None)
+    };
+    open(&node, token, "run-helper", route);
+    let url = format!("http://{}/git/{token}/{NAME}.git", node.gateway());
+    ok(&sandbox, &["clone", "-q", &url, "work"]).await;
+    let work = sandbox.join("work");
+    std::fs::write(work.join("a.txt"), "a\n").unwrap();
+    ok(&work, &["add", "-A"]).await;
+    ok(&work, &["commit", "-q", "-m", "A change"]).await;
+    // Not even the branch that its run names.
+    let to = format!("HEAD:refs/heads/{BRANCH}");
+    let (good, text) = git(&work, &["push", "origin", &to]).await;
+    assert!(!good, "{text}");
+    assert_eq!(up.head_of(BRANCH).await, None);
+    gateway::finish(token).await;
+    let recs = audit(&node, "run-helper").await;
+    let push = recs.iter().find(|r| r.op == "push").expect("a push record");
+    assert!(push.result.contains("helps another one"), "{push:?}");
     node.stop().await;
 }
 

@@ -171,6 +171,12 @@ describe('feedOf', () => {
     expect(short(f)).toEqual(['[Read 1 file]', '(n1 went offline. n2 continues this run from step 5.)', '[Read 1 file]']);
   });
 
+  it('hides no line while a run waits for its helpers: only a question to a person has a box', () => {
+    const s = [step('question', 'Rook asks: Keep it?', 3000)];
+    const lines = (r: Parameters<typeof feedOf>[2]) => feedOf([], s, r).length;
+    expect(lines(run('needs_input'))).toBe(0);
+    expect(lines({ ...run('needs_input'), waits_on: { helpers: ['a'] } })).toBe(1);
+  });
   it('shows a question and an answer that no message holds', () => {
     const f = feedOf([], [step('question', 'Rook asks: Keep it?', 3000), step('answer', 'You answered: Yes', 4000)], run());
     expect(short(f)).toEqual(['(Rook asks: Keep it?)', '(You answered: Yes)']);
@@ -217,6 +223,11 @@ describe('rows', () => {
 
   it('counts a file once', () => {
     expect(stepsLabel(rows([step('tool', 'Edited a', 1), step('tool', 'Wrote a', 2), step('tool', 'Edited b', 3)]))).toBe('Changed 2 files');
+  });
+
+  it('says how many helpers started, apart from the other tools', () => {
+    const s = [step('tool', 'Started a helper: Read the logs', 1), step('tool', 'Started a helper: Read the tests', 2), step('tool', 'Waited for 2 helpers', 3)];
+    expect(stepsLabel(rows(s))).toBe('Started 2 helpers · used 1 other tool');
   });
 
   it('names a group of model calls only', () => {
@@ -279,7 +290,7 @@ describe('importedFeed', () => {
     const m = [msg('person', 'Look', 1), { ...msg('agent', '', 2, 'import'), tools }, msg('agent', 'Done', 20)] as Message[];
     const file = { id: 'f', name: 'a.html', version: 1, created: 5 } as unknown as ThreadFile;
     const f = importedFeed(m, [file], (ms) => (ms < 10 ? 'day 1' : 'day 2'));
-    expect(short(f)).toEqual(['(day 1)', 'Look', '[Ran 1 command · used 1 other tool]', '{a.html 1 newest}', '(day 2)', 'Done']);
+    expect(short(f)).toEqual(['(day 1)', 'Look', '[Ran 1 command · started 1 helper]', '{a.html 1 newest}', '(day 2)', 'Done']);
     const g = groups(f)[0];
     expect(g?.rows.map((r) => [r.tool, r.text, r.hint, r.thread ?? null])).toEqual([
       ['Shell', 'ls src', '2 KB', null],

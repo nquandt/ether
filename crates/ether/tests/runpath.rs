@@ -38,6 +38,9 @@
 //! `ETHER_TEST_RUNNER=1` (the `runner` CI job sets it). The waits poll the
 //! thread through the API; their time limit is a guard only.
 
+#[path = "helpers.rs"]
+mod helpers;
+
 use crate::fake_entra;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

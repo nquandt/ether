@@ -4,6 +4,7 @@ import type { Agent, ListedAgent } from '../api/client';
 import { api, call } from '../api/client';
 import { useAct, useAgentRuns, useAgents, useBackends, useProjects, useThreads } from '../api/hooks';
 import { agentLine, budgetOf, isRunning, projectForAgent, runState } from '../lib/agents';
+import { waitsText } from '../lib/helpers';
 import { ago, money, plural, useIsPhone } from '../lib/format';
 import { useCtx } from '../shell/me';
 import { PhoneTop } from '../shell/Shell';
@@ -254,7 +255,7 @@ function RecentRuns({ agent }: { agent: string }) {
                 {t?.title ?? 'A thread'}
               </span>
               <span className="d">
-                {runState(r.state)} · {money(r.spent_cents)}
+                {waitsText(r) ?? runState(r.state)} · {money(r.spent_cents)}
               </span>
             </span>
             <span className="w">{ago(r.started)}</span>

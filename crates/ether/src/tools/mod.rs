@@ -69,7 +69,7 @@ impl From<crate::api::Fail> for No {
 }
 
 impl No {
-    fn parts(self) -> (StatusCode, ToolResult, String) {
+    pub(crate) fn parts(self) -> (StatusCode, ToolResult, String) {
         match self {
             No::Unknown => (
                 StatusCode::NOT_FOUND,
@@ -272,6 +272,10 @@ pub fn title(name: &str, args: &Value, done: bool) -> Option<String> {
                 name.chars().take(60).collect(),
             )
         }
+        crate::helpers::START => ("Starting a helper", "Started a helper", of("title")),
+        crate::helpers::WAIT => ("Waiting for a helper", "Waited for a helper", String::new()),
+        crate::helpers::MESSAGE => ("Writing to a helper", "Wrote to a helper", String::new()),
+        crate::helpers::STOP => ("Stopping a helper", "Stopped a helper", String::new()),
         "ether_project_list" => (
             "Looking at the projects",
             "Looked at the projects",

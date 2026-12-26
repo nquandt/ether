@@ -411,6 +411,32 @@ sequenceDiagram
 - **The log.** Each call to a registry tool makes a `toolcall` record in the space of the run: who, for whom, the tool and version, the SHA-256 of the input, the result, the time (`GET /s/{space}/runs/{id}/tool-calls`).
 - **What untrusted text can do.** An issue can tell a model to call any tool. The scope, the card and the unknown-tool answer do not depend on the model ([tests/tools.rs](../crates/ether/tests/tools.rs) plays such a model). A card strips control and invisible characters, so it shows what is sent. In the web app a line of Ether links only to pages of the app.
 
+### Helpers
+
+An agent gives a part of its work to a second agent in its own sandbox ([design/helpers.md](design/helpers.md), [helpers.rs](../crates/ether/src/helpers.rs)). Off until a project or a person turns it on.
+
+```mermaid
+sequenceDiagram
+  participant P as Parent run
+  participant S as Store of the space
+  participant H as Helper run
+  P->>S: ether_helper_start: thread, message, run and a copy of the changed files
+  Note over H: any node with a free slot takes it
+  P->>S: ether_helper_wait: needs_input, waits_on
+  Note over P: parks when it is idle or a queued run needs the slot
+  H->>S: last message (the report), or a question
+  S-->>P: a node that looks finds the end of the wait
+  P->>P: The wait answers with the report
+```
+
+- **What it is.** A thread with `helper` (its parent thread and run) and a normal run with `helper`. `Thread::unlisted` keeps it out of the lists. It acts as the parent run does, so its cost, the budget and the kill switch are the same.
+- **The tools** (`ether_helper_start`, `_wait`, `_message`, `_stop`) have no route: they are durable tool calls, as `ask_person`, and the job of the run answers them (`on_helper_tool` in [runner.rs](../crates/ether/src/runner.rs)). The objects have IDs from the run and the call, so a call that comes again makes nothing twice. The answer goes out before the next commit, because that commit acknowledges the call. Only a run through the runner has them.
+- **The wait.** The run is `needs_input` with `waits_on`; its thread stays `running`, and there is no Inbox item. `wait_end` reads the store only, so each node finds the same end: a helper finished, one asks, or the person wrote. The job looks at each check; `place` looks for a parked run. The answer becomes the result of the open tool call in Pi's session (`with_answer`), as the answer to a question does.
+- **The files.** `for_helper` in [step_files.rs](../crates/ether/src/step_files.rs) copies the change and the local commits of the parent's last step into pieces of the helper's thread. A later step of the parent deletes its own pieces, so they are never shared. Ignored files, secret files and a commit that has a secret file do not go along.
+- **The limits.** `place` in helpers.rs counts the helpers at work and writes the new one in one batch with a counter of the thread (`helpercount`); of two starts at the same moment the second counts again. The maximum is the smaller value of the project and the deployment.
+- **No push.** The Git route refuses each push of a helper's run ([git_route.rs](../crates/ether/src/git_route.rs) `READ_ONLY`), and nothing ships at its end.
+- **The end of the parent.** Done, failed (after the retry) or stopped: its helpers stop (`parent_ended`). The leader of the space looks again every 30 s for a helper whose parent run does not work any more (`tick`), so a crash between the two leaves none.
+
 ### Local sessions
 
 `ether chat` runs an agent in a terminal on a person's own computer, with no sandbox and no node ([design/local-sessions.md](design/local-sessions.md)). It is the Assistant with the same tools as in a sandbox.
@@ -675,6 +701,7 @@ sequenceDiagram
 | HTTP API and router | [crates/ether/src/api.rs](../crates/ether/src/api.rs) |
 | Data objects and commands | [crates/ether/src/types.rs](../crates/ether/src/types.rs), [crates/ether/src/model.rs](../crates/ether/src/model.rs) |
 | Runs, placement, PR loop | [crates/ether/src/runner.rs](../crates/ether/src/runner.rs) |
+| Helpers: agents that an agent starts | [crates/ether/src/helpers.rs](../crates/ether/src/helpers.rs), tests in [tests/helpers.rs](../crates/ether/tests/helpers.rs) |
 | Run numbers, progress and spend on the lists | [crates/ether/src/progress.rs](../crates/ether/src/progress.rs) |
 | Space outbox (outside effects) | [crates/ether/src/outbox.rs](../crates/ether/src/outbox.rs) |
 | Sandboxes and Pi | [crates/ether/src/harness.rs](../crates/ether/src/harness.rs), [sandbox/](../sandbox/) |

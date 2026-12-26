@@ -81,7 +81,10 @@ pub async fn caller(app: &App, space: &str, run: &str) -> Out<Caller> {
             }
             let projects = project.filter(|_| may).into_iter().collect();
             (
-                Who::Project,
+                match run.helper {
+                    Some(_) => Who::Helper,
+                    None => Who::Project,
+                },
                 Reach {
                     own: None,
                     projects,
@@ -91,6 +94,7 @@ pub async fn caller(app: &App, space: &str, run: &str) -> Out<Caller> {
         None => {
             let thread = app.spaces.get::<Thread>(space, &run.thread).await?;
             let who = match thread.is_some_and(|t| t.quick) {
+                _ if run.helper.is_some() => Who::Helper,
                 true => Who::QuickChat,
                 false => Who::Assistant,
             };
@@ -152,6 +156,7 @@ impl Caller {
         let Some(name) = name else {
             return match self.who {
                 Who::Project => self.reach.projects.first(),
+                Who::Helper if self.run.project.is_some() => self.reach.projects.first(),
                 _ => None,
             }
             .ok_or_else(|| no("say which project: its name, key or ID"));

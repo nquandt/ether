@@ -69,6 +69,8 @@ Ether remembers your level in this browser.
 
 Open a step to see its output. A shell step also shows the full command.
 
+An agent can start [helpers](agents.md#helpers) for a part of its work. The thread has one line for each, with its state, its time and its cost. **Waits for 2 helpers** means that you need to do nothing.
+
 ## The start of the sandbox
 
 A run works in a sandbox: a small, separate computer. Before the agent begins, Ether makes the sandbox, connects to it, clones the repositories, installs the tools that they declare, and runs the setup command of the project. The thread shows each of these steps with its time. When the sandbox is ready, they fold into one line, such as "Set up on mini-1 · 4 steps · 32s". Click the line to see them again.

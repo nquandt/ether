@@ -216,7 +216,7 @@ fn agent_for(p: &Project, agents: &[Agent], asked: Option<&str>) -> Out<(Option<
 /// Reads the input of the write `name` and checks it. Writes nothing.
 pub async fn plan(app: &App, c: &Caller, name: &str, args: &Value) -> Out<Plan> {
     let me = match c.who {
-        Who::Project => None,
+        Who::Project | Who::Helper => None,
         _ => Some(c.person()?),
     };
     match name {
@@ -819,6 +819,7 @@ async fn start(
             agent: chosen,
             imported: None,
             local: None,
+            helper: None,
         };
         app.spaces.insert(&team, &thread).await?;
     }

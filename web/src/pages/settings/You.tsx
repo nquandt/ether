@@ -17,6 +17,7 @@ import { GitForm, GithubSignInButtons, kindName, ModelForm, useCopilotSignIn, us
 import { PairRequestRow } from '../../ui/pairing';
 import { Card, useSaved } from '../../ui/SettingsFrame';
 import { oidcStart } from '../SignIn';
+import { MyHelpersCard } from './Helpers';
 import { AddButton, DefaultModel, EmptyLine, ExpandRow, GitRow, ModelList, YouHead } from './parts';
 
 // The pages of Settings that are only for the person.
@@ -96,6 +97,7 @@ export function MyModelsPage() {
         <ErrorLine error={copilot.error} />
         {addPi && <ModelForm scope="personal" onDone={() => setAddPi(false)} />}
       </Card>
+      <MyHelpersCard />
     </>
   );
 }

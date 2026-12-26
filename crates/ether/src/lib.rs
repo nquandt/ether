@@ -38,6 +38,7 @@ pub mod github_public;
 pub mod github_user;
 pub mod handover;
 pub mod harness;
+pub mod helpers;
 pub mod html_text;
 pub mod identity;
 pub mod import;

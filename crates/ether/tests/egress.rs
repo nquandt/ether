@@ -254,6 +254,7 @@ fn open_run_as(node: &Node, token: &str, run: &str, up: &Upstream, cred: GitCred
         upstream: format!("{}/acme/app.git", up.base),
         public: Some(PUBLIC.into()),
         branch: BRANCH.into(),
+        read_only: false,
         cred,
         guard: Some(Guard {
             default_branch: "main".into(),

@@ -59,36 +59,53 @@ function iso(ms: number): string {
   return new Date(ms).toISOString();
 }
 
+/** The tools whose call waits in the saved session (`WAITING` in harness.rs). */
+const WAITING = ["ask_person", "ether_helper_wait"];
+
 /**
- * A session that waits on a question (its last entry is a model message
- * that calls `ask_person`), with `answer` added as the result of that call.
- * Null when the session does not end with a question.
+ * A session that waits on a call of one of `WAITING`, with `answer` added as
+ * the result of that call. The call is in the last model message; after it
+ * can be the results of its other calls. Null when the session does not end
+ * so.
  */
 export function withAnswer(session: string, answer: string, now = Date.now()): string | null {
   const lines = session.split("\n").filter((l) => l.trim() !== "");
-  const last = lines[lines.length - 1];
-  if (!last) return null;
-  let entry: { type?: string; id?: unknown; message?: { role?: string; content?: unknown } };
-  try {
-    entry = JSON.parse(last);
-  } catch {
-    return null;
+  type Entry = {
+    type?: string;
+    id?: unknown;
+    message?: { role?: string; content?: unknown; toolCallId?: unknown };
+  };
+  let lastId: unknown;
+  let content: unknown;
+  const done = new Set<unknown>();
+  for (let i = lines.length - 1; i >= 0 && content === undefined; i--) {
+    let entry: Entry;
+    try {
+      entry = JSON.parse(lines[i]);
+    } catch {
+      return null;
+    }
+    lastId ??= entry.id;
+    if (entry.type !== "message") return null;
+    if (entry.message?.role === "toolResult") done.add(entry.message.toolCallId);
+    else if (entry.message?.role === "assistant") content = entry.message.content ?? null;
+    else return null;
   }
-  if (entry.type !== "message" || entry.message?.role !== "assistant") return null;
-  const content = Array.isArray(entry.message.content) ? entry.message.content : [];
-  const call = content.find(
-    (c: { type?: string; name?: string }) => c?.type === "toolCall" && c?.name === "ask_person",
-  ) as { id?: unknown } | undefined;
+  const calls = Array.isArray(content) ? content : [];
+  const call = calls.find(
+    (c: { type?: string; name?: string; id?: unknown }) =>
+      c?.type === "toolCall" && WAITING.includes(c.name ?? "") && !done.has(c.id),
+  ) as { id?: unknown; name: string } | undefined;
   if (!call) return null;
   const result = {
     type: "message",
     id: randomBytes(4).toString("hex"),
-    parentId: entry.id,
+    parentId: lastId,
     timestamp: iso(now),
     message: {
       role: "toolResult",
       toolCallId: call.id,
-      toolName: "ask_person",
+      toolName: call.name,
       content: [{ type: "text", text: answer }],
       isError: false,
       timestamp: now,
